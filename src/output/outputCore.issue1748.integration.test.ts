@@ -556,14 +556,17 @@ describe("#1801 const-backed paint in production artifacts", () => {
 });
 
 describe("#2257 exact instance Layer selection in real SVG and PDF output", () => {
-  it.each([false, true])("keeps only the selected instance's Layer geometry, imported=%s", async imported => {
+  it.each([false, true].flatMap(imported => [false, true].map(layerFirst => ({ imported, layerFirst }))))(
+    "keeps only the selected instance's Layer geometry with equal public names (imported=$imported, Layer first=$layerFirst)",
+    async ({ imported, layerFirst }) => {
+    const table = layerFirst ? "layer seam: layer Seam, seam: Outline" : "seam: Outline, layer seam: layer Seam";
     const definition = [
       "module Piece() {", "  layer Seam", "  layer Draft",
       "  style Thread {", "    color: #0f4f81,", "  }",
       "  line Outline = segment(start: (0, 0), end: (20, 0))",
       "  line Stitch[Thread] in Seam = segment(start: (0, 5), end: (20, 5))",
       "  line Helper in Draft = segment(start: (0, 400), end: (20, 400))",
-      "  export { seam: layer Seam }", "}"
+      "  export { " + table + " }", "}"
     ].join("\n");
     const callee = imported ? "p::Piece()" : "Piece()";
     const root = [
@@ -571,6 +574,7 @@ describe("#2257 exact instance Layer selection in real SVG and PDF output", () =
       "group Left {", "  instance A = " + callee,
       "  line Decoy in Seam = segment(start: (0, 420), end: (20, 420))", "}",
       "group Right {", "  instance B = " + callee, "}",
+      "const OrdinaryLength: number = Left::A.seam#length",
       "layout L {", "  place Left(at: (10, 10))", "  place Right(at: (260, 40))", "}",
       "svg SA(layout: L, layers: [Left::A.seam], margin: 0)",
       "svg SB(layout: L, layers: [Right::B.seam], margin: 0)",
@@ -698,7 +702,7 @@ it.each([false, true])("#2257 selects nested inheritors, not overrides or siblin
   ].join("\n");
   const outer = [
     "module Outer() {", "  layer Seam", "  instance Inside in Seam = " + (imported ? "child::Leaf()" : "Leaf()"),
-    "  export { seam: layer Seam }", "}"
+    "  export { layer seam: layer Seam }", "}"
   ].join("\n");
   const callee = imported ? "lib::Outer()" : "Outer()";
   const source = [

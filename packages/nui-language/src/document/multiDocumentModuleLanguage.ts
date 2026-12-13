@@ -234,10 +234,9 @@ const publicGeometryMemberIdentity = (documentId: DocumentId, statementId: strin
   qualifySemanticIdentity(documentId, dslSemanticIdentityKey({ kind: "module", target: { kind: "moduleSource", statementId } }));
 
 const publicExportSlotIdentity = (documentId: DocumentId, definition: ModuleDefinitionSemantic, slot: ModuleSourceExportEntry) =>
-  qualifySemanticIdentity(documentId, dslSemanticIdentityKey({ kind: "module", target: {
-    kind: "moduleExportSlot", statementId: slot.blockStatementId, moduleStatementId: definition.statementId,
-    entryIndex: slot.entryIndex
-  } }));
+  qualifySemanticIdentity(documentId, dslSemanticIdentityKey({
+    kind: "module", target: publicSlotTarget(slot, definition.statementId)
+  }));
 
 const exactPublicExportSlotRange = (
   artifact: MultiDocumentGraphNode<unknown>["artifact"],
@@ -965,10 +964,7 @@ const provePublicMemberRename = (
         if (slot) {
           if (!sameIdentity(publicExportSlotIdentity(identity.documentId, definition, slot), identity) ||
               slot.targetStatementId !== entry.exportedStatementId || slot.name !== entry.name) return [];
-          return [{ entry, target: {
-            kind: "moduleExportSlot", statementId: slot.blockStatementId,
-            moduleStatementId: definition.statementId, entryIndex: slot.entryIndex
-          } }];
+          return [{ entry, target: publicSlotTarget(slot, definition.statementId) }];
         }
         return entry.kind === "geometry" &&
           sameIdentity(publicGeometryMemberIdentity(identity.documentId, entry.exportedStatementId), identity)

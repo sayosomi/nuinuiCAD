@@ -294,7 +294,7 @@ describe("#2257 typed public Layer slot syntax", () => {
   it("projects the keyword, group and Layer terminal separately from the public name", () => {
     const normalizedSource = [
       "nui 1", "module Piece() {", "  // 🧵",
-      "  export {", "    seam: layer Group::縫い目, // retained",
+      "  export {", "    layer seam: layer Group::縫い目, // retained",
       "    shape: Group::縫い目,", "  }", "}"
     ].join("\n");
     const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: 31 });
@@ -302,6 +302,10 @@ describe("#2257 typed public Layer slot syntax", () => {
     const block = parsed.statements.find(row => row.kind === "moduleExportBlock");
     expect(block?.entries).toHaveLength(2);
     const [layer, ordinary] = block!.entries;
+    const publicLayerFrom = normalizedSource.indexOf("layer seam");
+    expect(layer?.publicLayerKeywordPhysicalSpan).toEqual({
+      sourceRevision: 31, segments: [{ from: publicLayerFrom, to: publicLayerFrom + 5 }]
+    });
     const layerFrom = normalizedSource.indexOf("layer Group");
     expect(layer?.layerKeywordPhysicalSpan).toEqual({ sourceRevision: 31, segments: [{ from: layerFrom, to: layerFrom + 5 }] });
     const tokens = [layer?.namePhysicalSpan, ...layer?.targetSegmentPhysicalSpans ?? []];
@@ -317,7 +321,7 @@ describe("#2257 typed public Layer slot syntax", () => {
 
   it.each(["layer Group.S", "layer Group?.S", "layer Group::S#x", "layer Group::S[1]", "layer ::S", "layer Group::"])(
     "refuses unsupported typed target %s without publishing it", target => {
-      const source = "export { seam: " + target + " }";
+      const source = "export { layer seam: " + target + " }";
       const result = parseDslModuleExportBlock(source)!;
       expect(result.entries).toEqual([]);
       const from = source.indexOf(target);
@@ -325,9 +329,11 @@ describe("#2257 typed public Layer slot syntax", () => {
     }
   );
 
-  it("retains one public namespace and does not reclassify a bare ordinary target named layer", () => {
-    const duplicate = parseDslModuleExportBlock("export { seam: Shape, seam: layer Seam }")!;
-    expect(duplicate.diagnostics.map(row => row.code)).toEqual(["module-export-name-duplicate"]);
+  it("rejects duplicates within a namespace and keeps a bare ordinary target named layer", () => {
+    for (const table of ["export { seam: Shape, seam: Other }", "export { layer seam: layer Seam, layer seam: layer Other }"]) {
+      const duplicate = parseDslModuleExportBlock(table)!;
+      expect(duplicate.diagnostics.map(row => row.code)).toEqual(["module-export-name-duplicate"]);
+    }
     const ordinary = parseDslModuleExportBlock("export { shape: layer }")!;
     expect(ordinary.diagnostics).toEqual([]);
     expect(ordinary.entries[0]?.layerKeywordSpan).toBeUndefined();
@@ -340,7 +346,7 @@ it("#2257 publishes a typed Layer slot without adding a value export, even with 
     "nui 1", "module Piece() {", "  group G {", "    layer Seam",
     "    line Seam = segment(start: (0, 0), end: (20, 0))",
     "    line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
-    "  }", "  export { seamLayer: layer G::Seam, seamLine: G::Seam }", "}",
+    "  }", "  export { layer seamLayer: layer G::Seam, seamLine: G::Seam }", "}",
     "instance A = Piece()"
   ].join("\r\n");
   const { currentCompiled: doc, diagnostics } = compileFreshCanonicalText(source);
@@ -374,17 +380,17 @@ it("#2257 publishes a typed Layer slot without adding a value export, even with 
   expect(lineRhs).toEqual([[ "reference", lineElementId
     ? { kind: "element", elementId: lineElementId } : { kind: "module", target: { kind: "moduleSource", statementId: lineId }}]]);
   expect(matches("seamLayer", "seamLayer:")).toEqual([["declaration", { kind: "module", target: {
-    kind: "moduleExportSlot", statementId: blockId, moduleStatementId: definition!.statementId, entryIndex: 0
+    kind: "moduleExportSlot", statementId: blockId, moduleStatementId: definition!.statementId, entryIndex: 0, namespace: "layer"
   } }]]);
 });
 
 it.each([
   ["bad: G::Seam", "module-export-reference-unresolved", "Seam"],
-  ["bad: layer G::Shape", "module-export-reference-ineligible", "Shape"],
-  ["bad: layer default", "module-export-reference-unresolved", "default"],
-  ["bad: layer Missing", "module-export-reference-unresolved", "Missing"],
-  ["bad: layer Outer", "module-export-reference-unresolved", "Outer"],
-  ["first: layer G::Seam, again: layer G::Seam", "module-export-target-duplicate", "layer G::Seam"]
+  ["layer bad: layer G::Shape", "module-export-reference-ineligible", "Shape"],
+  ["layer bad: layer default", "module-export-reference-unresolved", "default"],
+  ["layer bad: layer Missing", "module-export-reference-unresolved", "Missing"],
+  ["layer bad: layer Outer", "module-export-reference-unresolved", "Outer"],
+  ["layer first: layer G::Seam, layer again: layer G::Seam", "module-export-target-duplicate", "layer G::Seam"]
 ] as const)("#2257 rejects %s without partial source or value export authority", (entry, code, token) => {
   const source = [
     "nui 1", "layer Outer", "module Piece() {",
@@ -399,4 +405,57 @@ it.each([
   const definition = doc.moduleSemanticAnalysis?.definitions.find(row => row.name === "Piece");
   expect(definition?.sourceExportEntries).toEqual([]);
   expect(definition?.exports).toEqual([]);
+});
+
+describe("#2257 disjoint public Layer and ordinary namespaces", () => {
+  it.each([false, true])("allows a shared public and backing spelling in either order (Layer first=%s)", layerFirst => {
+    const entries = layerFirst ? "layer Outline: layer Outline, Outline: Outline" :
+      "Outline: Outline, layer Outline: layer Outline";
+    const source = [
+      "nui 1", "module Pattern() {", "  layer Outline",
+      "  line Outline = segment(start: (0, 0), end: (20, 0))",
+      "  export { " + entries + " }", "}", "instance A = Pattern()",
+      "const Length: number = A.Outline#length"
+    ].join("\r\n");
+    const { currentCompiled: doc, diagnostics } = compileFreshCanonicalText(source);
+    expect(diagnostics).toEqual([]);
+    const definition = doc.moduleSemanticAnalysis?.definitions.find(row => row.name === "Pattern");
+    const layerIndex = doc.statements.findIndex(row => row.kind === "layerDeclaration" && row.name === "Outline");
+    const lineIndex = doc.statements.findIndex(row => row.kind === "element" && row.name === "Outline");
+    expect(layerIndex).toBeGreaterThan(0);
+    expect(lineIndex).toBeGreaterThan(layerIndex);
+    const ids = doc.statementMap?.statementIdByStatementIndex;
+    expect(definition?.sourceExportEntries?.map(row => [row.name, row.targetStatementId, row.entryIndex])).toEqual([
+      ["Outline", ids?.get(layerFirst ? layerIndex : lineIndex), 0],
+      ["Outline", ids?.get(layerFirst ? lineIndex : layerIndex), 1]
+    ]);
+    expect(definition?.exports.map(row => [row.name, row.kind, row.exportedStatementId])).toEqual([
+      ["Outline", "geometry", ids?.get(lineIndex)]
+    ]);
+  });
+
+  it.each(["Outline: layer Outline", "layer Outline: Outline"])("refuses the one-sided mapping %s", entry => {
+    const source = "export { " + entry + " }";
+    expect(parseDslModuleExportBlock(source)?.diagnostics).toMatchObject([
+      { code: "module-export-entry-invalid", span: { start: 9, end: 9 + entry.length } }
+    ]);
+  });
+});
+
+it("#2257 does not take the next Layer declaration into a genuinely unclosed export table", () => {
+  const normalizedSource = [
+    "nui 1", "module M() {", "  export {", "    layer Seam: layer Backing,",
+    "  layer Separate", "  point P = coordinate(x: 1, y: 2)", "}"
+  ].join("\n");
+  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: 42 });
+  expect(parsed.diagnostics.map(row => row.code)).toEqual(["module-export-block-unclosed"]);
+  expect(parsed.statements.find(row => row.kind === "moduleExportBlock")).toMatchObject({
+    line: 3, endLine: 4, entries: []
+  });
+  expect(parsed.statements.find(row => row.name === "Separate")).toMatchObject({
+    kind: "layerDeclaration", line: 5, enclosing: { statementIndex: 1, branch: "then" }
+  });
+  expect(parsed.statements.find(row => row.name === "P")).toMatchObject({
+    kind: "element", line: 6, enclosing: { statementIndex: 1, branch: "then" }
+  });
 });

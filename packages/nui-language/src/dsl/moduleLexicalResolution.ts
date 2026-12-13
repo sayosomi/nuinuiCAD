@@ -9,6 +9,7 @@ import {
   type SourceLexicalNamespaceIndex
 } from "./sourceLexicalNamespaceIndex";
 import type { DslModuleExportEntry, DslStatement } from "./dslTypes";
+import { moduleExportNameKey } from "./dslExportParser";
 import type { DslReferencePath } from "./dslReferenceTokens";
 import type { DslNonArrayValueType } from "./dslValueTypes";
 
@@ -179,27 +180,34 @@ export const resolveModuleExportTable = <T, D>(
   const targetIds = new Set<string>();
   let invalid = false;
   for (const [entryIndex, entry] of block.entries.entries()) {
-    const lookup = resolveModuleExportEntryTarget(input, block.index, scope, entry.targetSegments.map(segment => segment.name),
-      entry.layerKeywordSpan !== undefined);
+    const isLayer = entry.layerKeywordSpan !== undefined;
+    if (isLayer !== (entry.publicLayerKeywordSpan !== undefined)) {
+      invalid = true;
+      reportInvalid?.(block.index, entry, "ineligible");
+      continue;
+    }
+    const nameKey = moduleExportNameKey(entry.name, isLayer);
+    const lookup = resolveModuleExportEntryTarget(input, block.index, scope,
+      entry.targetSegments.map(segment => segment.name), isLayer);
     if (lookup.kind === "invalid") {
       invalid = true;
       reportInvalid?.(block.index, entry, lookup.reason, lookup.segmentIndex);
       continue;
     }
     const target = lookup.declarations.at(-1)!;
-    if (targetIds.has(target.statementId) || result.has(entry.name)) {
+    if (targetIds.has(target.statementId) || result.has(nameKey)) {
       invalid = true;
       reportInvalid?.(block.index, entry, "duplicate");
       continue;
     }
     targetIds.add(target.statementId);
-    result.set(entry.name, { entry, target, entryIndex, declarations: lookup.declarations });
+    result.set(nameKey, { entry, target, entryIndex, declarations: lookup.declarations });
   }
   if (invalid) result.clear();
   return { block, entries: result };
 };
 
-/** Source-only projection of a complete table. No table, or an invalid or empty table, grants no public names. */
+/** Ordinary value/geometry projection of one complete table. Layer slots never enter this lookup. */
 export const moduleExplicitExportTargets = <T, D>(
   input: ModuleLexicalResolutionInput<T, D>,
   statements: readonly DslStatement[],
@@ -209,7 +217,10 @@ export const moduleExplicitExportTargets = <T, D>(
   const blocks = statements.flatMap((statement, index) =>
     statement.kind === "moduleExportBlock" && statement.enclosing?.statementIndex === definitionIndex
       ? [{ entries: statement.entries, index }] : []);
-  return resolveModuleExportTable(input, blocks, `module:${definitionId}`)?.entries;
+  const table = resolveModuleExportTable(input, blocks, `module:${definitionId}`);
+  return table && new Map(Array.from(table.entries.values())
+    .filter(slot => slot.entry.layerKeywordSpan === undefined)
+    .map(slot => [slot.entry.name, slot]));
 };
 
 const isDescendantOrSelf = (index: SourceLexicalNamespaceIndex, child: ScopeId, ancestor: ScopeId): boolean => {

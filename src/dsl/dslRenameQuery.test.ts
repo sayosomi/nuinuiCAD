@@ -2216,7 +2216,8 @@ it("#2257 renames the public Layer slot, backing Layer and same-name line indepe
     "nui 1", "module Piece() {", "  layer Seam",
     "  line Seam = segment(start: (0, 0), end: (20, 0))",
     "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
-    "  export { publicSeam: layer Seam, publicLine: Seam }", "}",
+    "  layer Spare",
+    "  export { layer publicSeam: layer Seam, publicLine: Seam, layer taken: layer Spare }", "}",
     "group Placed {", "  instance A = Piece()", "}", "layout L {", "  place Placed(at: (0, 0))", "}",
     "svg S(layout: L, layers: [Placed::A.publicSeam], margin: 0)"
   ].join("\n");
@@ -2235,5 +2236,28 @@ it("#2257 renames the public Layer slot, backing Layer and same-name line indepe
       expect(compile(applyEdits(source, plan!.edits), 40, true).diagnostics).toEqual([]);
     }
   }
-  expect(planDslRenameEdits(state, at(source, "publicSeam:"), "publicLine")).toBeNull();
+  const layerCollision = planDslRenameEdits(state, at(source, "publicSeam:"), "taken");
+  expect(layerCollision).toBeNull();
+  const layerToOrdinary = planDslRenameEdits(state, at(source, "publicSeam:"), "publicLine");
+  expect(layerToOrdinary?.edits).toEqual([at(source, "publicSeam:"), at(source, ".publicSeam", 1)].map(from => ({
+    from, to: from + 10, expectedText: "publicSeam", newText: "publicLine"
+  })));
+  const lineToLayer = planDslRenameEdits(state, at(source, "publicLine:"), "publicSeam");
+  expect(lineToLayer?.edits).toEqual([{
+    from: at(source, "publicLine:"), to: at(source, "publicLine:") + 10,
+    expectedText: "publicLine", newText: "publicSeam"
+  }]);
+  for (const [plan, name] of [[layerToOrdinary, "publicLine"], [lineToLayer, "publicSeam"]] as const) {
+    const current = compile(applyEdits(source, plan!.edits), 40, true);
+    expect(current.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+    const definition = current.moduleSemanticAnalysis?.definitions.find(item => item.name === "Piece");
+    const id = (kind: string) => current.statementMap?.statementIdByStatementIndex?.get(
+      current.statements.findIndex(row => row.kind === kind && row.name === "Seam"));
+    expect(id("element")).toBeTruthy();
+    expect(id("layerDeclaration")).toBeTruthy();
+    expect(definition?.sourceExportEntries?.slice(0, 2).map(slot =>
+      [slot.name, slot.entryIndex, slot.targetStatementId])).toEqual([
+      [name, 0, id("layerDeclaration")], [name, 1, id("element")]
+    ]);
+  }
 });

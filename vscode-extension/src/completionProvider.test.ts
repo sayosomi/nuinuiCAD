@@ -1544,7 +1544,7 @@ it("#2257 projects native CRLF completion ranges for public selectors and typed 
   const lines = [
     "nui 1", "// 🧵", "module Piece() {", "  layer Seam",
     "  line Seam = segment(start: (0, 0), end: (20, 0))",
-    "  export { publicSeam: layer Seam, publicLine: Seam }", "}",
+    "  export { layer publicSeam: layer Seam, publicLine: Seam }", "}",
     "group Placed {", "  instance A = Piece()", "}",
     "layout L {", "  place Placed(at: (0, 0))", "}",
     "svg S(layout: L, layers: [Placed::A.publicSeam, default], margin: 0)"

@@ -930,7 +930,7 @@ it("#2257 keeps public Layer output spelling and trivia across a real output edi
   const source = [
     "nui 1", "module Piece() {", "  layer Seam",
     "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
-    "  export { seam: layer Seam } // keep the public mapping", "}",
+    "  export { layer seam: layer Seam } // keep the public mapping", "}",
     "group Placed {", "  instance A = Piece()", "}",
     "layout L {", "  place Placed(at: (10, 10))", "}",
     "svg S(", "  layout: L,", "  layers: [default, ::Placed::A.seam], // preserve exact selector",
@@ -979,7 +979,7 @@ it("#2257 patches only a public Layer print overlap literal while retaining its 
   const source = [
     "nui 1", "module Piece() {", "  layer 縫い目",
     "  line Stitch in 縫い目 = segment(start: (0, 5), end: (20, 5))",
-    "  export { seam: layer 縫い目 } // retain slot", "}",
+    "  export { layer seam: layer 縫い目 } // retain slot", "}",
     "group Placed {", "  instance A = Piece()", "}",
     "layout L {", "  place Placed(at: (10, 10))", "}",
     "print P(", "  layout: L,", "  layers: [default, ::Placed::A.seam], // retain receiver",

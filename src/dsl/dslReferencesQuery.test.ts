@@ -863,7 +863,7 @@ it("#2257 keeps the authored output slot, backing Layer, Group and receiver as s
   const source = [
     "nui 1", "module Piece() {", "  layer Seam",
     "  line Edge in Seam = segment(start: (0, 0), end: (20, 0))",
-    "  export { publicSeam: layer Seam }", "}",
+    "  export { layer publicSeam: layer Seam }", "}",
     "group Placed {", "  instance A = Piece()", "  instance B = Piece()", "}",
     "layout L {", "  place Placed(at: (0, 0))", "}",
     "print P(layout: L, layers: [Placed::A.publicSeam], paper: a4, overlap: 0)",

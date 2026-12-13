@@ -92,9 +92,11 @@ const sameScopeCollision = (
     const definition = analysis.definitionsByStatementId.get(target.moduleStatementId);
     const slots = definition?.sourceExportEntries;
     const current = slots?.find(slot =>
-      slot.blockStatementId === target.statementId && slot.entryIndex === target.entryIndex);
+      slot.blockStatementId === target.statementId && slot.entryIndex === target.entryIndex &&
+      Boolean(slot.layerKeywordSpan) === (target.namespace === "layer"));
     if (!current) return unavailable();
-    const conflict = slots?.find(slot => slot !== current && slot.name === newName);
+    const conflict = slots?.find(slot => slot !== current && slot.name === newName &&
+      Boolean(slot.layerKeywordSpan) === Boolean(current.layerKeywordSpan));
     if (!conflict) return null;
     const conflictingRange = moduleSemanticDeclarationRange(rangeIndex, {
       ...target, statementId: conflict.blockStatementId, entryIndex: conflict.entryIndex
@@ -271,6 +273,10 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument) =
         target: targetFingerprint(record.target),
         fields: record.fields.map((field) => ({ field: field.field, expression: expressionFingerprint(field.expression) }))
       })),
+      publicLayers: (definition.sourceExportEntries ?? []).flatMap(slot => slot.layerKeywordSpan ? [{
+        block: slot.blockStatementId, index: slot.entryIndex, target: slot.targetStatementId,
+        segments: slot.declarationStatementIds
+      }] : []),
       exports: definition.exports.map((entry) => entry.kind === "geometry"
         ? { id: entry.exportedStatementId, kind: entry.kind, category: entry.category }
         : entry.kind === "record"

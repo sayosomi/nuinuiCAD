@@ -107,7 +107,7 @@ it("#2257 round-trips the two same-Layer but distinct instance selectors as plai
   const source = [
     "nui 1", "module Piece() {", "  layer Seam",
     "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
-    "  export { seam: layer Seam }", "}",
+    "  export { layer seam: layer Seam }", "}",
     "group Front {", "  instance A = Piece()", "  instance B = Piece()", "}",
     "layout L {", "  place Front(at: (0, 0))", "}",
     "svg S(layout: L, layers: [Front::A.seam, Front::B.seam], margin: 0)"

@@ -624,7 +624,7 @@ describe("#2257 public Module Layer output selection", () => {
     "  line Outline = segment(start: (0, 0), end: (20, 0))",
     "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
     "  line Helper in Draft = segment(start: (0, 400), end: (20, 400))",
-    "  export { seam: layer Seam, outline: Outline }", "}",
+    "  export { layer seam: layer Seam, outline: Outline }", "}",
     "group Left {", "  instance A = Piece()",
     "  line Caller in Seam = segment(start: (0, 420), end: (20, 420))", "}",
     "group Right {", "  instance B = Piece()", "}",
@@ -722,7 +722,7 @@ it("#2257 round-trips generated source without collapsing the receiver and publi
   const saved = [
     "nui 1", "module 型紙() {", "  layer 内側",
     "  line 縫い in 内側 = segment(start: (0, 5), end: (20, 5))",
-    "  export { 公開: layer 内側 }", "}",
+    "  export { layer 公開: layer 内側 }", "}",
     "group 前 {", "  instance 部品 = 型紙()", "}",
     "layout L {", "  place 前(at: (10, 10))", "}",
     'svg S(layout: L, layers: [default, ::前::部品.公開], margin: 0)'

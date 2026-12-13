@@ -106,9 +106,12 @@ not shorthand for `export { Edge: Edge }`. Public names are unique in their own 
 An absent or empty block publishes nothing. The old `export` declaration prefix
 is not used for Module members.
 
-Publish a named Layer with an explicit typed target, for example
-`export { seam: layer Seam }`. The right side resolves only in the Layer
+Publish a named Layer with `layer` on both sides of the colon, for example
+`export { layer seam: layer Seam }`. The right side resolves only in the Layer
 namespace, even if a drawable has the same name; `default` cannot be published.
+The public Layer and ordinary namespaces can share a name, such as
+`export { Outline: Outline, layer Outline: layer Outline }`. A Layer selector
+uses the Layer slot, and a value or drawable reference uses the ordinary slot.
 A public Layer slot is not a value or drawable. It is available as an instance
 selector in `print` and `svg` layer lists. The left side has its own public
 identity; the right side still refers to the original Layer declaration.
@@ -119,7 +122,7 @@ nui 1
 module Piece() {
   layer Seam
   line Stitch in Seam = segment(start: (0, 5), end: (20, 5))
-  export { seam: layer Seam }
+  export { layer seam: layer Seam }
 }
 group Pieces {
   instance A = Piece()

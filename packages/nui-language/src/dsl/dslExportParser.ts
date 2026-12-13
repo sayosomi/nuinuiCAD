@@ -241,6 +241,16 @@ export type DslModuleExportBlockParseResult = {
   diagnostics: readonly (DslExportDiagnostic & { firstNameSpan?: DslSpan })[];
 };
 
+/** Public name and namespace jointly select a slot, never its backing target. */
+export const moduleExportNameKey = (name: string, layer: boolean): string =>
+  (layer ? "layer:" : "ordinary:") + name;
+
+const layerKeywordAt = (text: string, start: number, end: number): DslSpan | undefined => {
+  const keywordEnd = start + "layer".length;
+  return keywordEnd < end && text.slice(start, keywordEnd) === "layer" && whitespace.test(text[keywordEnd]!)
+    ? { start, end: keywordEnd } : undefined;
+};
+
 /** Parse the closed slot mapping. The caller retains ordinary declaration
  * identity and Module scope authority; an entry itself is never executable. */
 export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportBlockParseResult | null => {
@@ -260,7 +270,10 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
   const spans = splitDslTopLevelSpans(logicalText, { start: open + 1, end: end - 1 }, ",");
   for (const [index, span] of spans.entries()) {
     if (span.start === span.end && index === spans.length - 1) continue;
-    const parsedName = readDslReferencePathSegments(logicalText, span.start, span.end);
+    const publicLayerKeywordSpan = layerKeywordAt(logicalText, span.start, span.end);
+    const nameStart = publicLayerKeywordSpan
+      ? trimSpan(logicalText, publicLayerKeywordSpan.end, span.end).start : span.start;
+    const parsedName = readDslReferencePathSegments(logicalText, nameStart, span.end);
     const name = parsedName.kind === "valid" && !parsedName.absolute && parsedName.segments.length === 1
       ? parsedName.segments[0] : undefined;
     const delimiter = name && trimDslSpan(logicalText, { start: name.end, end: span.end }).start;
@@ -273,10 +286,16 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
     }
     const nameSpan = { start: name.start, end: name.end };
     const targetSpan = trimDslSpan(logicalText, { start: delimiter + 1, end: span.end });
-    const layerKeywordEnd = targetSpan.start + "layer".length;
-    const typedLayer = logicalText.slice(targetSpan.start, layerKeywordEnd) === "layer" &&
-      layerKeywordEnd < targetSpan.end && whitespace.test(logicalText[layerKeywordEnd]!);
-    const referenceStart = typedLayer ? trimSpan(logicalText, layerKeywordEnd, targetSpan.end).start : targetSpan.start;
+    const layerKeywordSpan = layerKeywordAt(logicalText, targetSpan.start, targetSpan.end);
+    if (Boolean(publicLayerKeywordSpan) !== Boolean(layerKeywordSpan)) {
+      diagnostics.push({
+        code: "module-export-entry-invalid",
+        message: "Layer を公開する場合は公開名と内部参照の両方に layer が必要です。",
+        span
+      });
+      continue;
+    }
+    const referenceStart = layerKeywordSpan ? trimSpan(logicalText, layerKeywordSpan.end, targetSpan.end).start : targetSpan.start;
     const text = logicalText.slice(referenceStart, targetSpan.end);
     const parsed = parseDslSourceReference(text);
     const segments = readDslReferencePathSegments(logicalText, referenceStart, targetSpan.end);
@@ -285,15 +304,16 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
       diagnostics.push({ code: "module-export-target-invalid", message: "Module 内の宣言を指す参照が必要です。", span: targetSpan });
       continue;
     }
-    const firstNameSpan = names.get(name.name);
+    const nameKey = moduleExportNameKey(name.name, layerKeywordSpan !== undefined);
+    const firstNameSpan = names.get(nameKey);
     if (firstNameSpan) {
       diagnostics.push({ code: "module-export-name-duplicate", message: "公開名が重複しています。", span: nameSpan, firstNameSpan });
       continue;
     }
-    names.set(name.name, nameSpan);
+    names.set(nameKey, nameSpan);
     entries.push({
       name: name.name, nameSpan, targetSpan, targetSegments: segments.segments,
-      ...(typedLayer ? { layerKeywordSpan: { start: targetSpan.start, end: layerKeywordEnd } } : {})
+      ...(layerKeywordSpan && publicLayerKeywordSpan ? { layerKeywordSpan, publicLayerKeywordSpan } : {})
     });
   }
   return { entries, diagnostics };

@@ -1805,13 +1805,15 @@ export {
 }
 ```
 
-Each entry must use `PublicName: InternalTarget`. The colon and both sides are
+Each ordinary entry uses `PublicName: InternalTarget`. The colon and both sides are
 required; shorthand such as `export { Corner }` is invalid.
 
-The typed form `PublicName: layer InternalLayer` publishes a named Layer
-declaration owned by the Module. The explicit `layer` keyword selects the
-Layer namespace even when another declaration has identical spelling; an
-ordinary untyped entry cannot publish a Layer. The builtin `default` is not
+The typed form `layer PublicName: layer InternalLayer` publishes a named Layer
+declaration owned by the Module. Both `layer` keywords are required; a keyword
+on just one side is invalid. Public Layer and ordinary names are unique
+within their own namespaces, and may have the same spelling across them.
+The right side selects the Layer namespace; an ordinary entry cannot publish
+a Layer. The builtin `default` is not
 publishable. This public slot creates no value export or drawable. It is
 available only as a Layer selector on an instance in `print` and `svg`.
 

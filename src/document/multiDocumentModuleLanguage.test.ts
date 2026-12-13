@@ -974,7 +974,7 @@ it("#2257 projects an authored Layer slot from its exact defining saved artifact
   const library = savedSource("layer-slot-library", "layer-slot-v1", [
     "nui 1", "export module Piece() {", "  layer Seam",
     "  line Edge in Seam = segment(start: (0, 0), end: (20, 0))",
-    "  export { publicSeam: layer Seam, publicEdge: Edge }", "}"
+    "  export { layer publicSeam: layer Seam, publicEdge: Edge }", "}"
   ].join("\n"));
   const root = rootSource("layer-slot-caller", [
     "nui 1", 'import "./library.nui" as lib', "instance A = lib::Piece()"
@@ -1010,11 +1010,12 @@ it("#2257 sends an imported Layer selector to the saved public slot, and F2 edit
     "nui 1", "export module Piece() {", "  layer Seam",
     "  line Seam = segment(start: (0, 0), end: (20, 0))",
     "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
-    "  export { publicSeam: layer Seam, publicLine: Seam }", "}"
+    "  export { layer publicSeam: layer Seam, publicLine: Seam }", "}"
   ].join("\n"));
   const root = rootSource("2257-language-root", [
     "nui 1", 'import "./piece.nui" as p',
     "group Placed {", "  instance A = p::Piece()", "  instance B = p::Piece()", "}",
+    "const Ordinary: number = Placed::A.publicLine#length",
     "layout L {", "  place Placed(at: (0, 0))", "}",
     "svg SA(layout: L, layers: [Placed::A.publicSeam], margin: 0)",
     "svg SB(layout: L, layers: [Placed::B.publicSeam], margin: 0)"
@@ -1044,7 +1045,7 @@ it("#2257 sends an imported Layer selector to the saved public slot, and F2 edit
     reverseImporters: { status: "complete", indexes: [definingIndex] } });
   expect(refs?.references.map(row => [row.source.documentId, row.range])).toEqual(starts.map(from => [root.documentId, refRange(from)]));
   const renamed = planMultiDocumentRename({
-    index, documentId: root.documentId, position: starts[0]! + 1, newName: "visibleSeam",
+    index, documentId: root.documentId, position: starts[0]! + 1, newName: "publicLine",
     reverseImporters: { status: "complete", indexes: [definingIndex] },
     proveDocument: createMultiDocumentModuleRenameDocumentProof({
       graph, analysis, graphs: [defining.graph],
@@ -1052,9 +1053,14 @@ it("#2257 sends an imported Layer selector to the saved public slot, and F2 edit
     })
   });
   expect(renamed, JSON.stringify(renamed)).toMatchObject({ status: "ok", plan: { documents: [
-    { source: { documentId: library.documentId }, edits: [{ ...refRange(left), expectedText: "publicSeam", newText: "visibleSeam" }] },
-    { source: { documentId: root.documentId }, edits: starts.map(from => ({ ...refRange(from), expectedText: "publicSeam", newText: "visibleSeam" })) }
+    { source: { documentId: library.documentId }, edits: [{ ...refRange(left), expectedText: "publicSeam", newText: "publicLine" }] },
+    { source: { documentId: root.documentId }, edits: starts.map(from => ({ ...refRange(from), expectedText: "publicSeam", newText: "publicLine" })) }
   ] } });
+  const ordinary = root.normalizedSource.indexOf("publicLine#length");
+  const ordinarySlot = library.normalizedSource.indexOf("publicLine:");
+  expect(queryMultiDocumentDefinition({ index, documentId: root.documentId, position: ordinary + 1 })).toMatchObject({
+    target: { source: { documentId: library.documentId }, range: { from: ordinarySlot, to: ordinarySlot + 10 } }
+  });
   const offer = queryDslCompletion({
     source: root, position: starts[0]! + 3, semantic: { sourceRevision: root.sourceRevision, compiled }
   });

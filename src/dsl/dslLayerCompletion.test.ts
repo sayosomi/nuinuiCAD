@@ -314,7 +314,7 @@ describe("#2257 role-specific Layer completion", () => {
     "nui 1", "layer Elsewhere", "module Piece() {", "  layer Seam",
     "  line Seam = segment(start: (0, 0), end: (10, 0))", "  layer Hidden",
     "  group Inner {", "    layer Mark", "  }",
-    "  export { publicSeam: layer Seam, publicLine: Seam }", "}",
+    "  export { layer publicSeam: layer Seam, publicLine: Seam }", "}",
     "group Placed {", "  instance A = Piece()", "}",
     "layout L {", "  place Placed(at: (0, 0))", "}"
   ].join("\n");

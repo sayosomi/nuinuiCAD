@@ -160,7 +160,7 @@ it("#2257 preserves the typed Layer target, qualified selector and comments thro
       "nui 1", "// 🧵", "module Piece() {", "  layer 縫い目",
       "  line 縫い目 = segment(start: (0, 0), end: (3, 4))",
       "  line Stitch in 縫い目 = segment(start: (0, 0), end: (1, 2))",
-      "  export { seam: layer 縫い目, edge: 縫い目 } // retained", "}",
+      "  export { layer seam: layer 縫い目, edge: 縫い目 } // retained", "}",
       "group Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
       "layout L {", "  place Pieces(at: (10, 10))", "}",
       "svg One(layout: L, layers: [Pieces::A.seam])",
@@ -181,7 +181,7 @@ it("#2257 preserves the typed Layer target, qualified selector and comments thro
     source.slice(0, offsetAt(edit.range.start)) + edit.newText + source.slice(offsetAt(edit.range.end)),
   unformatted);
   expect(edits.length).toBeGreaterThan(0);
-  expect(after).toContain("export { seam:layer 縫い目, edge: 縫い目 } // retained");
+  expect(after).toContain("export { layer seam:layer 縫い目, edge: 縫い目 } // retained");
   expect(after).toContain("Pieces::A.seam");
   expect(after).toContain("Pieces::B.seam");
   const compiled = compileDslDocument(after);
