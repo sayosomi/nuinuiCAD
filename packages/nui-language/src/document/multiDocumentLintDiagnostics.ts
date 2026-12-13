@@ -1,10 +1,12 @@
-import type { DslValueType } from "../dsl/dslValueTypes";
-import type { ModuleRecordValueExpressionSemantic } from "../dsl/moduleSemanticTypes";
-import { parseDslReferenceToken } from "../dsl/dslReferenceTokens";
-import { resolveSourceLexicalPath } from "../dsl/sourceLexicalNamespaceIndex";
+import { authoredRecordImportsForAnalysis, documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
+import { dslRequiredValueTypeOf, isDslArrayValueType } from "../dsl/dslValueTypes";
+import type { GenericArraySourceTarget } from "../dsl/geometryArraySemanticAnalysis";
+import type { DslArraySemanticValue } from "../dsl/geometryArraySemantics";
+import { moduleOwnerIndexOf } from "../dsl/moduleSemanticAnalysis";
 import type { DslDiagnosticPresentation } from "../dsl/dslTypes";
 import {
   analyzeMultiDocumentModuleSemantics,
+  analyzeAuthoredModuleSemanticsForLint,
   type MultiDocumentModuleSemanticAnalysis
 } from "./multiDocumentModuleSemantics";
 import {
@@ -13,7 +15,6 @@ import {
   type MultiDocumentSemanticOccurrenceIndex
 } from "./multiDocumentLanguageQueries";
 import {
-  createGraphExternalNamespaceResolver,
   type MultiDocumentGraphNode,
   type MultiDocumentImportDirective,
   type MultiDocumentImportGraph
@@ -154,78 +155,142 @@ const addReExportUses = (
   }
 };
 
-const addDirectModuleUses = (
-  graph: MultiDocumentImportGraph<unknown>,
-  analysis: MultiDocumentModuleSemanticAnalysis,
-  used: Set<string>
-): void => {
-  for (const [documentId, node] of graph.nodes) {
-    const documentAnalysis = analysis.analysesByDocument.get(documentId);
-    if (!documentAnalysis) return;
-    const externalNamespaceResolver = createGraphExternalNamespaceResolver(graph, documentId);
-    for (const instance of documentAnalysis.instances) {
-      if (instance.calleeResolution !== "resolved" || !instance.callee) continue;
-      const statement = node.artifact.parsed.statements[instance.statementIndex];
-      if (!statement || statement.kind !== "moduleInstance" || statement.moduleName.length === 0) continue;
-      const path = parseDslReferenceToken(statement.moduleName);
-      if (path.segments.length < 2) continue;
-      const lookup = resolveSourceLexicalPath(
-        node.artifact.sourceLexicalNamespace,
-        instance.statementIndex,
-        path,
-        { externalNamespaceResolver }
-      );
-      if (lookup.kind !== "external") continue;
-      const directive = node.artifact.imports.find((candidate) =>
-        candidate.identity.localIdentity === lookup.namespace.statementId
-      );
-      if (directive) used.add(identityKey(directive.identity));
+type AuthoredView = Extract<ReturnType<typeof analyzeAuthoredModuleSemanticsForLint>, { status: "available" }>;
+
+const exactMappedRecordCoverage = (view: AuthoredView): boolean => {
+  const checked = new Map<string, number>();
+  const key = (
+    statementId: string, statementIndex: number, ownerIndex: number | null, span: { start: number; end: number },
+    source: string, result: string, binder: string
+  ) => JSON.stringify([statementId, statementIndex, ownerIndex, span.start, span.end, source, result, binder]);
+  const register = (bodies: AuthoredView["analysis"]["mappedRecordCollectionBodies"], ownerIndex: number | null) => {
+    for (const body of bodies) {
+      const k = key(body.statementId, body.statementIndex, ownerIndex, body.expression.span,
+        body.sourceTypeIdentity, body.resultTypeIdentity, body.binderId);
+      checked.set(k, (checked.get(k) ?? 0) + 1);
     }
+  };
+  register(view.analysis.mappedRecordCollectionBodies, null);
+  for (const definition of view.analysis.definitions) {
+    register(definition.mappedRecordCollectionBodies ?? [], definition.statementIndex);
   }
+  for (const collection of view.sourceLexicalNamespace.geometryArraySemanticAnalysis?.genericValues ?? []) {
+    const visit = (value: DslArraySemanticValue<GenericArraySourceTarget>): boolean => {
+      if (value.kind === "if") return visit(value.thenValue) && visit(value.elseValue);
+      if (value.kind === "match") return value.arms.every(arm => visit(arm.value));
+      if (value.kind === "coalesce") return visit(value.left) && visit(value.right);
+      if (value.kind !== "map" || (value.sourceElementType.kind !== "record" && value.resultElementType.kind !== "record")) return true;
+      if (value.sourceElementType.kind !== "record" || !value.sourceElementType.identity ||
+          value.resultElementType.kind !== "record" || !value.resultElementType.identity ||
+          view.statementIdByStatementIndex.get(collection.statementIndex) !== collection.statementId ||
+          moduleOwnerIndexOf(view.parsed.statements, collection.statementIndex) !== collection.ownerModuleDefinitionStatementIndex) return false;
+      const k = key(collection.statementId, collection.statementIndex, collection.ownerModuleDefinitionStatementIndex,
+        value.bodySpan, value.sourceElementType.identity, value.resultElementType.identity, value.binderId);
+      if (checked.get(k) !== 1) return false;
+      checked.delete(k);
+      return true;
+    };
+    if (collection.value && !visit(collection.value)) return false;
+  }
+  return checked.size === 0;
 };
 
-/** Type/constructor names have no @ value-reference occurrence. Account for
- * them from the canonical parsed types and checked record expressions. */
-const addRecordUses = (graph: MultiDocumentImportGraph, analysis: MultiDocumentModuleSemanticAnalysis, used: Set<string>) => {
-  for (const [documentId, node] of graph.nodes) {
-    const resolver = createGraphExternalNamespaceResolver(graph, documentId);
-    const markRecordName = (statementIndex: number, name: string) => {
-      const path = parseDslReferenceToken(name);
-      if (path.segments.length !== 2) return;
-      const lookup = resolveSourceLexicalPath(node.artifact.sourceLexicalNamespace, statementIndex, path, { externalNamespaceResolver: resolver });
-      if (lookup.kind === "external" && (lookup.member.value as { family?: string }).family === "record") {
-        used.add(identityKey({ documentId, localIdentity: lookup.namespace.statementId }));
+const collectAuthoredUses = (
+  graph: MultiDocumentImportGraph, node: MultiDocumentGraphNode, view: AuthoredView
+): ReadonlySet<string> | null => {
+  const documentId = node.documentId;
+  if (!exactMappedRecordCoverage(view)) return null;
+  // Record carry typing/next currently has no comprehensive authored role
+  // proof. Do not silently infer an unused alias in its owning document.
+  for (const statement of view.parsed.statements) {
+    if (statement.kind !== "element") continue;
+    if (statement.forCarries?.some(carry => {
+      const type = dslRequiredValueTypeOf(carry.valueType);
+      return type?.kind === "record" || (isDslArrayValueType(type) && dslRequiredValueTypeOf(type.elementType)?.kind === "record");
+    })) return null;
+  }
+  const imports = new Map(node.artifact.imports.map(entry => [entry.identity.localIdentity, entry]));
+  const edgeByImport = new Map(node.imports.map(edge => [edge.importIdentity.localIdentity, edge]));
+  const used = new Set<string>();
+  const sites = new Map<string, string>();
+  const prove = (
+    role: "type" | "constructor" | "callee", index: number, id: string, owner: number | null,
+    span: { start: number; end: number }, name: string, memberName: string, importIndex: number, importId: string, target: string
+  ) => {
+    const statement = view.parsed.statements[index];
+    const importStatement = view.parsed.statements[importIndex];
+    const directive = imports.get(importId);
+    const edge = edgeByImport.get(importId);
+    const text = statement && view.parsed.logicalStatementByRangeFrom.get(statement.documentRange.from)?.logicalText;
+    if (!statement || !directive || !edge?.targetDocumentId || edge.status !== "resolved" ||
+        edge.importIdentity.documentId !== documentId || directive.identity.documentId !== documentId ||
+        importStatement?.kind !== "import" || importStatement.alias !== directive.alias ||
+        importStatement.importPath !== directive.importPath || view.statementIdByStatementIndex.get(importIndex) !== importId ||
+        view.statementIdByStatementIndex.get(index) !== id || owner !== moduleOwnerIndexOf(view.parsed.statements, index) ||
+        span.start < 0 || span.end <= span.start || text === undefined || span.end > text.length ||
+        text.slice(span.start, span.end) !== name) return false;
+    const authoredName = `${directive.alias}::${memberName}`;
+    if (name !== authoredName && name !== `::${authoredName}`) return false;
+    const exported = graph.nodes.get(edge.targetDocumentId)?.publicApi.publicEntriesByName.get(memberName);
+    if (!exported || (role === "callee"
+      ? exported.family !== "module" || identityKey(exported.identity) !== target
+      : exported.family !== "record" || documentRecordTypeIdentity(exported.identity.documentId, exported.identity.localIdentity) !== target)) return false;
+    const site = JSON.stringify([role, id, index, owner, span.start, span.end]);
+    const value = JSON.stringify([importId, target]);
+    const prior = sites.get(site);
+    if (prior !== undefined && prior !== value) return false;
+    sites.set(site, value);
+    used.add(identityKey(directive.identity));
+    return true;
+  };
+  for (const instance of view.analysis.instances) {
+    const receipt = instance.authoredCalleeImport;
+    if (!receipt) continue;
+    const statement = view.parsed.statements[instance.statementIndex];
+    const defining = instance.callee?.definitionIdentity;
+    if (statement?.kind !== "moduleInstance" || instance.calleeResolution !== "resolved" ||
+        instance.documentId !== documentId || !defining ||
+        receipt.span.start !== statement.moduleNameSpan?.start || receipt.span.end !== statement.moduleNameSpan.end) return null;
+    const owner = moduleOwnerIndexOf(view.parsed.statements, instance.statementIndex);
+    if ((owner === null ? null : view.statementIdByStatementIndex.get(owner)) !== instance.callerModuleDefinitionStatementId ||
+        !prove("callee", instance.statementIndex, instance.statementId, owner, receipt.span, statement.moduleName,
+          receipt.memberName, receipt.statementIndex, receipt.statementId, identityKey(defining))) return null;
+  }
+  const records = view.sourceLexicalNamespace.recordSemanticAnalysis;
+  for (const rows of [records ? authoredRecordImportsForAnalysis(records) : [], view.analysis.authoredRecordImports ?? []]) {
+    for (const row of rows) {
+      const statement = view.parsed.statements[row.statementIndex];
+      if (row.role === "type" && statement?.kind === "moduleDefinition") {
+        const parameterIndex = statement.parameters.findIndex(parameter => parameter.typeSpan?.start === row.span.start);
+        const parameter = statement.parameters[parameterIndex];
+        const type = dslRequiredValueTypeOf(parameter?.valueType);
+        if (isDslArrayValueType(type)) {
+          const checked = view.sourceLexicalNamespace.geometryArraySemanticAnalysis?.genericModuleParametersBySlot
+            .get(`${row.statementId}:${parameterIndex}`);
+          const element = checked && dslRequiredValueTypeOf(checked.valueType.elementType);
+          if (!element || element.kind !== "record" || element.identity !== row.nominalIdentity ||
+              checked.definitionStatementIndex !== row.statementIndex || checked.parameterIndex !== parameterIndex) return null;
+        }
       }
-    };
-    const markRecordType = (index: number, type: DslValueType | null | undefined): void => {
-      if (type?.kind === "record") markRecordName(index, type.name);
-      else if (type?.kind === "array") markRecordType(index, type.elementType);
-      else if (type?.kind === "optional") markRecordType(index, type.valueType);
-    };
-    for (const [index, statement] of node.artifact.parsed.statements.entries()) {
-      if (statement.kind === "typedDeclaration") markRecordType(index, statement.valueType);
-      else if (statement.kind === "recordDefinition") for (const field of statement.fields) markRecordType(index, field.type);
-      else if (statement.kind === "moduleDefinition") for (const parameter of statement.parameters) markRecordType(index, parameter.valueType);
-      else if (statement.kind === "element") for (const carry of statement.forCarries ?? []) markRecordType(index, carry.valueType);
-    }
-    const markRecordExpression = (index: number, expression: ModuleRecordValueExpressionSemantic | null | undefined): void => {
-      if (expression?.kind === "constructor") {
-        markRecordName(index, expression.constructor.name);
-        for (const field of expression.constructor.fields) if (field.valueExpression?.kind === "record") markRecordExpression(index, field.valueExpression.expression);
-      } else if (expression?.kind === "if") {
-        markRecordExpression(index, expression.thenBranch); markRecordExpression(index, expression.elseBranch);
-      } else if (expression?.kind === "match") for (const arm of expression.arms) markRecordExpression(index, arm.expression);
-      else if (expression?.kind === "coalesce") { markRecordExpression(index, expression.left); markRecordExpression(index, expression.right); }
-    };
-    const semantic = analysis.analysesByDocument.get(documentId);
-    for (const value of semantic?.rootRecordValuesByStatementId.values() ?? []) markRecordExpression(value.value.statementIndex, value.valueExpression);
-    for (const definition of semantic?.definitions ?? []) for (const value of definition.recordValues) markRecordExpression(value.value.statementIndex, value.valueExpression);
-    for (const instance of semantic?.instances ?? []) for (const binding of instance.parameterBindings) {
-      if (binding.value?.kind === "record" && binding.value.reference.constructor) markRecordExpression(instance.statementIndex, {
-        kind: "constructor", span: binding.value.reference.span, constructor: binding.value.reference.constructor
-      });
+      if (!prove(row.role, row.statementIndex, row.statementId, row.ownerIndex, row.span, row.name,
+        row.memberName, row.importStatementIndex, row.importStatementId, row.nominalIdentity)) return null;
     }
   }
+  return used;
+};
+
+// The available view is owned by the exact graph/analysis pair and node.
+const memoizedAuthoredUses = new WeakMap<AuthoredView, ReadonlySet<string> | null>();
+const authoredUsesForNode = (
+  graph: MultiDocumentImportGraph, analysis: MultiDocumentModuleSemanticAnalysis, node: MultiDocumentGraphNode
+): ReadonlySet<string> | null => {
+  const view = analyzeAuthoredModuleSemanticsForLint(graph, analysis, node.documentId);
+  if (view.status !== "available") return null;
+  const cached = memoizedAuthoredUses.get(view);
+  if (cached !== undefined) return cached;
+  const result = collectAuthoredUses(graph, node, view);
+  memoizedAuthoredUses.set(view, result);
+  return result;
 };
 
 /**
@@ -250,22 +315,25 @@ export const analyzeMultiDocumentLintDiagnostics = (
         addReExportUses(input.graph, reExportReferenceOccurrencesForNode(input.graph, node), used);
       }
     }
-    addDirectModuleUses(input.graph, moduleAnalysis, used);
-    addRecordUses(input.graph, moduleAnalysis, used);
-
-    return [...input.graph.nodes.values()].flatMap((node) => node.artifact.imports.flatMap((directive) => {
-      if (used.has(identityKey(directive.identity))) return [];
-      return [{
-        severity: "warning" as const,
-        code: MULTI_DOCUMENT_LINT_DIAGNOSTIC_CODES.unusedImport,
-        message: `Import alias '${directive.alias}' is not used anywhere.`,
-        presentation: {
-          key: "diagnostic.unused-import",
-          parameters: { name: directive.alias }
-        },
-        location: directive.aliasLocation
-      }];
-    }));
+    return [...input.graph.nodes.values()].flatMap((node) => {
+      if (!node.artifact.imports.length) return [];
+      const localUses = authoredUsesForNode(input.graph, moduleAnalysis, node);
+      if (localUses === null) return [];
+      return node.artifact.imports.flatMap((directive) => {
+        const key = identityKey(directive.identity);
+        if (localUses.has(key) || used.has(key)) return [];
+        return [{
+          severity: "warning" as const,
+          code: MULTI_DOCUMENT_LINT_DIAGNOSTIC_CODES.unusedImport,
+          message: `Import alias '${directive.alias}' is not used anywhere.`,
+          presentation: {
+            key: "diagnostic.unused-import",
+            parameters: { name: directive.alias }
+          },
+          location: directive.aliasLocation
+        }];
+      });
+    });
   } catch {
     return [];
   }

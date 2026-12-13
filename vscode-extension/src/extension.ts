@@ -874,6 +874,16 @@ export const activate = (
   let latestUnusedItemsRequest: object | undefined;
   let unusedItemsDisposed = false;
   const multiDocumentDiagnosticsByRoot = new Map<string, Map<string, vscode.Diagnostic[]>>();
+  type AutomaticUnusedBucket = {
+    document: vscode.TextDocument;
+    snapshot: VscodeMultiDocumentDiagnosticSnapshot;
+    rows: readonly VscodeMultiDocumentDiagnostic[];
+    targetKeys: ReadonlySet<string>;
+  };
+  const automaticUnusedByRoot = new Map<string, AutomaticUnusedBucket>();
+  const retainedNonAutomaticDiagnostics = new Map<string, readonly vscode.Diagnostic[]>();
+  const publishedUnusedKeysByTarget = new Map<string, string>();
+  const installedDiagnosticIdentity = new WeakMap<vscode.TextDocument, string>();
   const compilerFailuresByDocument = new WeakMap<vscode.TextDocument, {
     documentVersion: number; message: string; graphOnly: boolean
   }>();
@@ -2073,21 +2083,100 @@ export const activate = (
     return { key: document?.uri.toString() ?? String(source.documentId), diagnostic: result };
   };
 
-  const diagnosticUriForKey = (key: string): vscode.Uri =>
-    targetDocumentFor(key)?.uri ?? vscode.Uri.parse(key);
-
-  const refreshDiagnosticCollectionFor = (keys: ReadonlySet<string>): void => {
-    for (const key of keys) {
-      const multiDocumentDiagnostics = [...multiDocumentDiagnosticsByRoot.values()]
-        .flatMap((byUri) => byUri.get(key) ?? []);
-      const surfaceDiagnostics = surfaceDiagnosticsByUri.get(key) ?? [];
-      const unusedItems = explicitUnusedItemsByUri.get(key);
-      const hasCurrentUnusedItems = unusedItems?.isCurrent() ?? false;
-      if (unusedItems && !hasCurrentUnusedItems) explicitUnusedItemsByUri.delete(key);
-      compilerDiagnosticCollection.set(diagnosticUriForKey(key), [
-        ...surfaceDiagnostics,
-        ...multiDocumentDiagnostics,
-        ...(hasCurrentUnusedItems ? unusedItems?.diagnostics ?? [] : [])
+  const refreshDiagnosticCollectionFor = (keys: ReadonlySet<string>, automaticOnly = false, additionalAutomaticKeys: ReadonlySet<string> = new Set()): void => {
+    const host = activeVscodeMultiDocumentHost();
+    const buckets = [...automaticUnusedByRoot.values()];
+    const automatic = new Map<string, vscode.Diagnostic[]>();
+    const outputKeys = new Set(keys);
+    if (keys.size === 0 && additionalAutomaticKeys.size === 0) return;
+    const targets = new Set<string>();
+    for (const key of [...keys, ...additionalAutomaticKeys]) {
+      targets.add(key);
+      for (const [id, lastKey] of publishedUnusedKeysByTarget) if (lastKey === key) targets.add(id);
+    }
+    for (const bucket of buckets) for (const id of bucket.targetKeys) if (keys.has(id)) targets.add(id);
+    const openByTarget = new Map<string, vscode.TextDocument | null>();
+    const registerOpenTarget = (key: string, document: vscode.TextDocument) => {
+      const previous = openByTarget.get(key);
+      openByTarget.set(key, previous !== undefined && previous !== document ? null : document);
+    };
+    if (buckets.some(bucket => [...bucket.targetKeys].some(key => targets.has(key))) ||
+        [...targets].some(key => publishedUnusedKeysByTarget.has(key))) {
+      for (const document of vscode.workspace.textDocuments) {
+        if (!isSupportedNuiDocument(document) || !openDocumentAnalysis.isOpen(document)) continue;
+        const uri = documentKey(document);
+        const id = host?.installedDiagnosticTargetId?.(document) ?? installedDiagnosticIdentity.get(document);
+        if (id !== undefined && targets.has(String(id))) registerOpenTarget(String(id), document);
+        if (targets.has(uri)) registerOpenTarget(uri, document);
+      }
+    }
+    for (const id of targets) {
+      const previous = publishedUnusedKeysByTarget.get(id);
+      if (previous !== undefined) outputKeys.add(previous);
+      const open = openByTarget.get(id);
+      const key = open ? documentKey(open) : id;
+      if (previous !== undefined || buckets.some(bucket => bucket.targetKeys.has(id))) {
+        outputKeys.add(key);
+        publishedUnusedKeysByTarget.delete(id);
+      }
+    }
+    const seen = new Set<string>();
+    for (const bucket of buckets) {
+      if (!host || ![...bucket.targetKeys].some(id => targets.has(id)) ||
+          !host.isCurrentUnusedImportDiagnosticSnapshot?.(bucket.document, bucket.snapshot) ||
+          compilerFailuresByDocument.get(bucket.document)?.documentVersion === bucket.document.version) continue;
+      let pending: boolean | undefined;
+      for (const row of bucket.rows) {
+        const { location } = row;
+        const id = String(location.source.documentId);
+        if (!targets.has(id)) continue;
+        const source = sourceSnapshotFor(bucket.snapshot, location);
+        if (!source || location.range.from < 0 || location.range.to <= location.range.from ||
+            location.range.to > source.normalizedSource.length) continue;
+        const open = openByTarget.get(id);
+        if (open === null) continue;
+        if (open ? source.kind !== "root-current" || open !== bucket.document :
+          source.kind !== "dependency-saved" ||
+          bucket.snapshot.graph.dependencyFingerprints.get(source.documentId) !== source.savedSourceFingerprint ||
+          (pending ??= host.hasPendingSavedPickGraphObservation(bucket.snapshot))) continue;
+        const identity = JSON.stringify([sourceIdentityKeyFor(source), location.range.from, location.range.to, row.code, row.severity]);
+        if (seen.has(identity)) continue;
+        seen.add(identity);
+        const key = open ? documentKey(open) : id;
+        const diagnostic = new vscode.Diagnostic(
+          normalizedRangeFor(source.normalizedSource, location.range),
+          diagnosticMessageFor(row, extensionDisplayLanguage()),
+          row.severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning
+        );
+        diagnostic.code = row.code;
+        diagnostic.source = "nuinuiCAD";
+        const current = automatic.get(key);
+        if (current) current.push(diagnostic);
+        else automatic.set(key, [diagnostic]);
+        publishedUnusedKeysByTarget.set(id, key);
+      }
+    }
+    for (const key of outputKeys) {
+      if (!automaticOnly && keys.has(key)) {
+        const multiDocumentDiagnostics = [...multiDocumentDiagnosticsByRoot.values()]
+          .flatMap(byUri => byUri.get(key) ?? []);
+        const unusedItems = explicitUnusedItemsByUri.get(key);
+        const hasCurrentUnusedItems = unusedItems?.isCurrent() ?? false;
+        if (unusedItems && !hasCurrentUnusedItems) explicitUnusedItemsByUri.delete(key);
+        const nonAutomatic = [
+          ...(surfaceDiagnosticsByUri.get(key) ?? []),
+          ...multiDocumentDiagnostics,
+          ...(hasCurrentUnusedItems ? unusedItems?.diagnostics ?? [] : [])
+        ];
+        if (nonAutomatic.length) retainedNonAutomaticDiagnostics.set(key, nonAutomatic);
+        else retainedNonAutomaticDiagnostics.delete(key);
+      }
+      const uri = !automaticOnly && keys.has(key)
+        ? targetDocumentFor(key)?.uri ?? vscode.Uri.parse(key)
+        : vscode.Uri.parse(key);
+      compilerDiagnosticCollection.set(uri, [
+        ...(retainedNonAutomaticDiagnostics.get(key) ?? []),
+        ...(automatic.get(key) ?? [])
       ]);
     }
   };
@@ -2305,11 +2394,20 @@ export const activate = (
       ...(previousMultiDocumentDiagnostics?.keys() ?? [])
     ]);
     let nextMultiDocumentDiagnostics: Map<string, vscode.Diagnostic[]> | undefined;
+    const automaticKeys = new Set(automaticUnusedByRoot.get(key)?.targetKeys ?? []);
+    const knownTarget = multiDocumentHost?.installedDiagnosticTargetId?.(document);
+    if (knownTarget !== undefined) automaticKeys.add(String(knownTarget));
+    let nextAutomatic: AutomaticUnusedBucket | undefined;
 
     if (capturedState?.status === "current" && capturedState.owner === "multi-document") {
       const projectedByUri = new Map<string, vscode.Diagnostic[]>();
       const root = { document, normalizedSource: normalizedSourceFor(sourceText) };
+      const rows = capturedState.snapshot.diagnostics.filter(row => row.code === "unused-import");
+      const targetKeys = new Set(rows.map(row => String(row.location.source.documentId)));
+      for (const id of targetKeys) automaticKeys.add(id);
+      if (rows.length) nextAutomatic = { document, snapshot: capturedState.snapshot, rows, targetKeys };
       for (const diagnostic of capturedState.snapshot.diagnostics) {
+        if (diagnostic.code === "unused-import") continue;
         const projected = toVscodeMultiDocumentDiagnostic(root, capturedState.snapshot, diagnostic);
         if (!projected) continue;
         const bucket = projectedByUri.get(projected.key) ?? [];
@@ -2329,10 +2427,13 @@ export const activate = (
       session.getSource() !== sourceText ||
       !sameDiagnosticsState(capturedState, multiDocumentHost?.diagnosticsStateFor(document) ?? null)
     ) return;
+    if (knownTarget !== undefined) installedDiagnosticIdentity.set(document, String(knownTarget));
+    if (nextAutomatic) automaticUnusedByRoot.set(key, nextAutomatic);
+    else automaticUnusedByRoot.delete(key);
     multiDocumentDiagnosticsByRoot.delete(key);
     if (nextMultiDocumentDiagnostics) multiDocumentDiagnosticsByRoot.set(key, nextMultiDocumentDiagnostics);
     surfaceDiagnosticsByUri.set(key, surfaceDiagnostics);
-    refreshDiagnosticCollectionFor(affectedUris);
+    refreshDiagnosticCollectionFor(affectedUris, false, automaticKeys);
     surfaceFeedbackDiagnostics.refreshSourceLocations();
   };
 
@@ -2457,6 +2558,9 @@ export const activate = (
       unusedItemsDisposed = true;
       latestUnusedItemsRequest = undefined;
       explicitUnusedItemsByUri.clear();
+      automaticUnusedByRoot.clear();
+      retainedNonAutomaticDiagnostics.clear();
+      publishedUnusedKeysByTarget.clear();
     }
   };
 
@@ -2518,6 +2622,16 @@ export const activate = (
   const multiDocumentDiagnosticsListener = multiDocumentDiagnosticsHost?.onDiagnosticsChanged((documentUri) => {
     const document = vscode.workspace.textDocuments.find((candidate) => documentKey(candidate) === documentUri);
     if (document) publishCompilerDiagnostics(document);
+  });
+
+  const savedDiagnosticObservationListener = multiDocumentDiagnosticsHost?.onSavedDiagnosticObservationChanged?.(event => {
+    const keys = new Set<string>();
+    for (const bucket of automaticUnusedByRoot.values()) {
+      if (multiDocumentDiagnosticsHost.isSavedDiagnosticObservationRelevant(bucket.snapshot, event)) {
+        for (const key of bucket.targetKeys) keys.add(key);
+      }
+    }
+    if (keys.size > 0) refreshDiagnosticCollectionFor(keys, true);
   });
 
   const canvasThemeWarningFeature = createCanvasThemeWarningFeature({
@@ -2833,6 +2947,9 @@ export const activate = (
       documentUri,
       ...(previousRootDiagnostics?.keys() ?? [])
     ]);
+    const failedAutomatic = automaticUnusedByRoot.get(documentUri);
+    const automaticKeys = failedAutomatic?.document === document ? failedAutomatic.targetKeys : undefined;
+    if (failedAutomatic?.document === document) automaticUnusedByRoot.delete(documentUri);
     multiDocumentDiagnosticsByRoot.delete(documentUri);
     let endPosition = new vscode.Position(0, 0);
     try {
@@ -2848,7 +2965,7 @@ export const activate = (
     diagnostic.code = "nui-internal-compiler-failure";
     diagnostic.source = "nuinuiCAD";
     surfaceDiagnosticsByUri.set(documentUri, [diagnostic]);
-    refreshDiagnosticCollectionFor(affectedUris);
+    refreshDiagnosticCollectionFor(affectedUris, false, automaticKeys);
     surfaceFeedbackDiagnostics.refreshSourceLocations();
     observationFeature.invalidateDocumentRuntime(documentUri);
 
@@ -3094,15 +3211,22 @@ export const activate = (
       key,
       ...(previousMultiDocumentDiagnostics?.keys() ?? [])
     ]);
+    const closedAutomatic = automaticUnusedByRoot.get(key);
+    const automaticKeys = new Set(closedAutomatic?.document === document ? closedAutomatic.targetKeys : []);
+    if (closedAutomatic?.document === document) automaticUnusedByRoot.delete(key);
+    const canonical = installedDiagnosticIdentity.get(document) ?? activeVscodeMultiDocumentHost()?.installedDiagnosticTargetId?.(document);
+    if (canonical !== undefined) automaticKeys.add(String(canonical));
+    automaticKeys.add(key);
     multiDocumentDiagnosticsByRoot.delete(key);
     surfaceDiagnosticsByUri.delete(key);
+    retainedNonAutomaticDiagnostics.delete(key);
     compilerFailuresByDocument.delete(document);
     compilerDiagnosticCollection.delete(document.uri);
     affectedUris.delete(key);
     if ([...multiDocumentDiagnosticsByRoot.values()].some((byUri) => byUri.has(key))) {
       affectedUris.add(key);
     }
-    refreshDiagnosticCollectionFor(affectedUris);
+    refreshDiagnosticCollectionFor(affectedUris, false, automaticKeys);
     surfaceFeedbackDiagnostics.refreshSourceLocations();
     observationFeature.removeDocument(key);
     handleCoordinatePointConversionDocumentClose(document);
@@ -3177,6 +3301,7 @@ export const activate = (
     compilerDiagnosticChangeListener,
     compilerDiagnosticCloseListener,
     ...(multiDocumentDiagnosticsListener ? [multiDocumentDiagnosticsListener] : []),
+    ...(savedDiagnosticObservationListener ? [savedDiagnosticObservationListener] : []),
     hoverFeature,
     completionProvider,
     colorProviderLifecycle,

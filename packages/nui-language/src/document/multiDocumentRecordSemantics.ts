@@ -28,7 +28,8 @@ export const recordDeclarationContributor: MultiDocumentDeclarationContributor<n
 export const bindDocumentRecordSemantics = (
   artifact: MultiDocumentSourceArtifact,
   dependencies: readonly MultiDocumentSourceArtifact[],
-  externalNamespaceResolver: SourceLexicalExternalNamespaceResolver
+  externalNamespaceResolver: SourceLexicalExternalNamespaceResolver,
+  options: Pick<NonNullable<Parameters<typeof buildSourceLexicalNamespaceIndex>[2]>, "resolveGeometryStageSelection"> = {}
 ) => {
   const externalDefinitions = new Map<string, RecordDefinitionSemantic>();
   for (const dependency of dependencies) {
@@ -39,7 +40,8 @@ export const bindDocumentRecordSemantics = (
   return buildSourceLexicalNamespaceIndex(artifact.parsed.statements, artifact.statementIdByStatementIndex, {
     externalNamespaceResolver,
     stagedAuthoredEndpoint: artifact.sourceLexicalNamespace.geometryArraySemanticAnalysis?.stagedAuthoredEndpoint,
-    resolveGeometryStageSelection: artifact.sourceLexicalNamespace.geometryArraySemanticAnalysis?.resolveGeometryStageSelection,
+    resolveGeometryStageSelection: options.resolveGeometryStageSelection ??
+      artifact.sourceLexicalNamespace.geometryArraySemanticAnalysis?.resolveGeometryStageSelection,
     recordTypes: {
       identityForDefinition: id => documentRecordTypeIdentity(artifact.source.documentId, id),
       externalDefinitions,
