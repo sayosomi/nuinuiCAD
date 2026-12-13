@@ -16,6 +16,43 @@ const compiled = (text: string, authored?: true) => {
   return result.compiled;
 };
 
+it("#2197 keeps authored immutable point names separate from drawable and scalar query owners", () => {
+  const lines = ["nui 1", "// 🧵", "const Saved: point = coordinate(x: 3, y: 4) // Saved",
+    "const Twin: point = coordinate(x: 3, y: 4)", "const Other: point = coordinate(x: 12)",
+    "point Drawn = coordinate(x: 3, y: 4)", "const n: number = 2"];
+  const doc = compiled(lines.join("\r\n"), true);
+  const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+  const seen = new Set<string>();
+  for (const [row, name] of [[2, "Saved"], [3, "Twin"], [4, "Other"]] as const) {
+    const statement = doc.statements.findIndex(s => s.name === name);
+    const id = doc.statementMap?.statementIdByStatementIndex?.get(statement);
+    const owner = semantic.geometryValuesByStatementIndex.get(statement);
+    const nameSpan = doc.statements[statement]?.nameSpan;
+    const start = lines[row]!.indexOf(name);
+    expect(id).toBeTruthy();
+    expect(owner).toBe(semantic.geometryValuesByStatementId.get(id!));
+    expect(owner).toMatchObject({ statementId: id, statementIndex: statement, name });
+    expect(seen.has(id!)).toBe(false);
+    seen.add(id!);
+    expect(doc.statementMap?.elementIdByStatementIndex.get(statement)).toBeUndefined();
+    expect(nameSpan).toEqual({ start, end: start + name.length });
+    const logical = doc.spans.sourceMap.statements.find(site => site.range.startLine === row + 1)!;
+    const physical = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, nameSpan!);
+    const from = lines.slice(0, row).join("\n").length + 1 + start;
+    expect(physical?.segments).toEqual([{ from, to: from + name.length }]);
+    expect(logical.range.sourceRevision).toBe(doc.spans.sourceMap.sourceRevision);
+    for (const character of [start, start + 2, start + name.length, start + name.length + 1]) {
+      expect(queryDslPointEvaluationResult(doc, { line: row, character })).toBeNull();
+      expect(queryDslEvaluationResult(doc, { line: row, character })).toBeNull();
+    }
+  }
+  expect(queryDslPointEvaluationResult(doc, { line: 2, character: lines[2]!.lastIndexOf("Saved") })).toBeNull();
+  expect(queryDslPointEvaluationResult(doc, { line: 5, character: lines[5]!.indexOf("Drawn") })).toMatchObject({
+    elementId: doc.statementMap!.elementIdByStatementIndex.get(doc.statements.findIndex(s => s.name === "Drawn"))
+  });
+  expect(queryDslEvaluationResult(doc, { line: 6, character: "const ".length })?.owner.type).toBe("number");
+});
+
 describe("#2155 exact authored array selection", () => {
   it("selects the receiver and each belonging bracket, with exact nested child ownership", () => {
     const lines = [
