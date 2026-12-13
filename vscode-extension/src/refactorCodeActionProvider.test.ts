@@ -235,7 +235,8 @@ describe("VS Code Refactor Code Action provider", () => {
     ], 2, 8],
     ["Module", [
       "module M(Base: point) {",
-      "  export point Target = coordinate(x: Base#x + 3, y: Base#y + 4)",
+      "  point Target = coordinate(x: Base#x + 3, y: Base#y + 4)",
+      "  export { Target: Target }",
       "}", "instance One = M(Base: (10, 20))"
     ], 2, 17]
   ] as const)("offers XY without angle-distance for a relative %s coordinate on explicit native Refactor",

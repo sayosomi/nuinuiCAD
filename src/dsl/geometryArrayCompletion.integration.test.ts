@@ -123,7 +123,8 @@ describe("geometry array expected-type completion", () => {
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 10, y: 0)",
       "  line L = segment(start: A, end: B)",
-      "  export const edges: line[] = [L]",
+      "  const edges: line[] = [L]",
+      "  export { edges: edges }",
       "}",
       "instance made = Maker()",
       "const copy: path[] = made."
@@ -143,9 +144,10 @@ describe("geometry array expected-type completion", () => {
     const base = [
       "nui 1",
       "module Make() {",
-      "  export line Edge = segment(start: (0, 0), end: (6, 0))",
-      "  export point Pin = coordinate(x: 2, y: 0)",
-      "  export const pins: point[] = [Pin]",
+      "  line Edge = segment(start: (0, 0), end: (6, 0))",
+      "  point Pin = coordinate(x: 2, y: 0)",
+      "  const pins: point[] = [Pin]",
+      "  export { Edge: Edge, Pin: Pin, pins: pins }",
       "}",
       "module Take(points: point[]) {",
       "}",

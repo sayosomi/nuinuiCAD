@@ -230,26 +230,29 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
       "module M() {",
       "  point P = coordinate(x: 0, y: 0)",
       "  point Q = coordinate(x: 20, y: 0)",
-      "  export line A = segment(start: P, end: Q)",
-      "  export line B = segment(start: Q, end: P)",
+      "  line A = segment(start: P, end: Q)",
+      "  line B = segment(start: Q, end: P)",
+      "  line LocalCopy = from(source: A)",
+      "  export { LeftEdge: A, RightEdge: B }",
       "}",
       "instance I = M()",
       "instance J = M()",
-      "line Use = offset(sources: [I.A], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
-      "point End = offset(from: J.A#end, dx: 1, dy: 0)"
+      "line Use = offset(sources: [I.LeftEdge], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
+      "point End = offset(from: J.LeftEdge#end, dx: 1, dy: 0)"
     ].join("\n");
     const staged = snapshotFor(source, REVISION, compileWithIds(source, REVISION, true));
-    expect(canRetargetGeometryReferenceAtSource(staged, source.indexOf("I.A") + 2)).toBe(true);
-    expect(canRetargetGeometryReferenceAtSource(staged, source.indexOf("I.A"))).toBe(false);
-    const target = targetAt(source, "I.A", 0, staged);
+    expect(canRetargetGeometryReferenceAtSource(staged, source.indexOf("I.LeftEdge") + 2)).toBe(true);
+    expect(canRetargetGeometryReferenceAtSource(staged, source.indexOf("I.LeftEdge"))).toBe(false);
+    const target = targetAt(source, "I.LeftEdge", 0, staged);
     expect(target).not.toBeNull();
-    const candidate = candidateNamed(target!, "B");
-    expect(candidate.referencePaths).toEqual(["I.B", "J.B"]);
-    const result = planDslGeometryReferenceRetargetEditsResult(staged, source.indexOf("I.A") + "I.A".length, candidate.identity);
+    expect(target?.identity).toMatchObject({ kind: "module", target: { kind: "moduleExportSlot", entryIndex: 0 } });
+    const candidate = candidateNamed(target!, "RightEdge");
+    expect(candidate.referencePaths).toEqual(["I.RightEdge", "J.RightEdge"]);
+    const result = planDslGeometryReferenceRetargetEditsResult(staged, source.indexOf("I.LeftEdge") + "I.LeftEdge".length, candidate.identity);
     expect(result.status).toBe("ok");
     if (result.status === "ok") {
-      expect(result.plan.proposedSource).toBe(source.replace("sources: [I.A]", "sources: [I.B]").replace("from: J.A#end", "from: J.B#end"));
-      expect(result.plan.edits.map(edit => [edit.expectedText, edit.newText])).toEqual([["I.A", "I.B"], ["J.A", "J.B"]]);
+      expect(result.plan.proposedSource).toBe(source.replace("sources: [I.LeftEdge]", "sources: [I.RightEdge]").replace("from: J.LeftEdge#end", "from: J.RightEdge#end"));
+      expect(result.plan.edits.map(edit => [edit.expectedText, edit.newText])).toEqual([["I.LeftEdge", "I.RightEdge"], ["J.LeftEdge", "J.RightEdge"]]);
     }
   });
 

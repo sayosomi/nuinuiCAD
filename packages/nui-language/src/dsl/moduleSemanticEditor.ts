@@ -106,7 +106,7 @@ export const moduleSemanticTargetKey = (target: ModuleSemanticTarget): string =>
   return `${target.kind}:${target.statementId}`;
 };
 
-const publicSlotTarget = (source: ModuleSourceExportEntry, moduleStatementId: StatementIdentity, documentId?: DocumentId):
+export const publicSlotTarget = (source: ModuleSourceExportEntry, moduleStatementId: StatementIdentity, documentId?: DocumentId):
   Extract<ModuleSemanticTarget, { kind: "moduleExportSlot" }> => ({
   kind: "moduleExportSlot", statementId: source.blockStatementId, moduleStatementId, entryIndex: source.entryIndex,
   ...(documentId !== undefined ? { documentId } : {})

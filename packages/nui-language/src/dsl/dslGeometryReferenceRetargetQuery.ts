@@ -45,7 +45,8 @@ import {
 } from "./moduleGeometryInterfaces";
 import { isGeometryDeclarationCategory, type DslGeometryDeclarationCategory } from "./dslConstructions";
 import type { DslStatement } from "./dslTypes";
-import type { ModuleDefinitionSemantic } from "./moduleSemanticTypes";
+import type { ModuleDefinitionSemantic, ResolvedModuleExport } from "./moduleSemanticTypes";
+import { publicSlotTarget } from "./moduleSemanticEditor";
 import type { SourceRevision, SourceSnapshot } from "./logicalStatementSourceMap";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import { queryDslReferencePickTarget, queryDslReferencePickTargetAtOccurrence, type DslReferencePickTarget } from "./dslReferencePickQuery";
@@ -246,6 +247,14 @@ const namespacePathForDeclaration = (
   return names;
 };
 
+const exportGeometryIdentity = (
+  compiled: CompiledDslDocument,
+  definition: ModuleDefinitionSemantic,
+  exported: Extract<ResolvedModuleExport, { kind: "geometry" }>
+): DslSemanticIdentity | null => semanticIdentityForModuleTarget(compiled, exported.sourceSlot
+  ? publicSlotTarget(exported.sourceSlot, definition.statementId)
+  : { kind: "moduleSource", statementId: exported.exportedStatementId });
+
 const geometryCandidatesFor = (compiled: CompiledDslDocument): GeometryCandidate[] => {
   const namespace = compiled.sourceLexicalNamespace;
   const candidates = new Map<string, GeometryCandidate>();
@@ -316,12 +325,23 @@ const geometryCandidatesFor = (compiled: CompiledDslDocument): GeometryCandidate
       if (!definition) continue;
       for (const exported of definition.exports) {
         if (exported.kind !== "geometry") continue;
-        const identity = semanticIdentityForModuleTarget(compiled, {
+        const underlying = semanticIdentityForModuleTarget(compiled, {
           kind: "moduleSource",
           statementId: exported.exportedStatementId
         });
+        const drawable = underlying && candidates.get(dslSemanticIdentityKey(underlying));
+        if (!drawable || !("declaration" in drawable)) continue;
+        const identity = exportGeometryIdentity(compiled, definition, exported);
         if (!identity) continue;
-        const candidate = candidates.get(dslSemanticIdentityKey(identity));
+        const identityKey = dslSemanticIdentityKey(identity);
+        let candidate = candidates.get(identityKey);
+        if (!candidate && exported.sourceSlot) {
+          // Candidates that denote slots are reachable only through an
+          // instance alias. Do not duplicate their backing declaration's
+          // ordinary internal references or publish a private name.
+          candidate = { ...drawable, identity, identityKey, name: exported.name, moduleExportAliases: [] };
+          candidates.set(identityKey, candidate);
+        }
         if (!candidate || !("declaration" in candidate)) continue;
         candidate.moduleExportAliases.push({
           instanceStatementId: instance.statementId,
@@ -402,16 +422,9 @@ const moduleExportAliasResolvesToCandidate = (
       );
   if (lookup.kind !== "resolved" || lookup.declaration.kind !== "moduleInstance" || lookup.declaration.statementId !== alias.instanceStatementId) return false;
   const instance = analysis.instancesByStatementId.get(alias.instanceStatementId);
-  const exported = instance?.callee
-    ? analysis.definitionsByStatementId.get(instance.callee.definitionStatementId)?.exports.find((entry) =>
-        entry.kind === "geometry" && entry.name === alias.exportName
-      )
-    : undefined;
-  if (!exported || exported.kind !== "geometry") return false;
-  const identity = semanticIdentityForModuleTarget(compiled, {
-    kind: "moduleSource",
-    statementId: exported.exportedStatementId
-  });
+  const definition = instance?.callee ? analysis.definitionsByStatementId.get(instance.callee.definitionStatementId) : undefined;
+  const exported = definition?.exports.find(entry => entry.kind === "geometry" && entry.name === alias.exportName);
+  const identity = definition && exported?.kind === "geometry" && exportGeometryIdentity(compiled, definition, exported);
   return identity ? dslSemanticIdentityKey(identity) === candidate.identityKey : false;
 };
 
@@ -455,7 +468,8 @@ const resolveCandidatePath = (
       alias.instanceStatementId === existingReceiver.instanceStatementId && alias.ownerModuleDefinitionIndex === occurrenceOwner);
     if (sameInstance) return { path: `${existingReceiver.source}.${sameInstance.exportName}` };
   }
-  if (candidate.ownerModuleDefinitionIndex === occurrenceOwner) {
+  const isPublicSlot = candidate.identity.kind === "module" && candidate.identity.target.kind === "moduleExportSlot";
+  if (!isPublicSlot && candidate.ownerModuleDefinitionIndex === occurrenceOwner) {
     for (const path of candidatePathOptionsFor(compiled, candidate)) {
       const lookup = occurrenceOwner === null
         ? resolveSourceLexicalPath(sourceNamespace, occurrence.statementIndex, path)
@@ -583,14 +597,9 @@ const parseOccurrence = (
         }, statementIndex, parsed.reference.path);
     if (lookup.kind !== "resolved" || lookup.declaration.kind !== "moduleInstance") return null;
     const instance = analysis.instancesByStatementId.get(lookup.declaration.statementId);
-    const exported = instance?.callee
-      ? analysis.definitionsByStatementId.get(instance.callee.definitionStatementId)?.exports.find(entry =>
-          entry.kind === "geometry" && entry.name === member.name
-        )
-      : undefined;
-    const identity = exported && semanticIdentityForModuleTarget(compiled, {
-      kind: "moduleSource", statementId: exported.exportedStatementId
-    });
+    const definition = instance?.callee ? analysis.definitionsByStatementId.get(instance.callee.definitionStatementId) : undefined;
+    const exported = definition?.exports.find(entry => entry.kind === "geometry" && entry.name === member.name);
+    const identity = definition && exported?.kind === "geometry" && exportGeometryIdentity(compiled, definition, exported);
     if (!instance || !identity || dslSemanticIdentityKey(identity) !== dslSemanticIdentityKey(occurrence.identity)) return null;
     authoredModuleReceiver = { instanceStatementId: instance.statementId, source: parsed.reference.pathText };
   }
@@ -802,6 +811,12 @@ export const canRetargetGeometryReferenceAtSource = (
     statementIndex = compiled.statementMap?.byElementId.get(identity.elementId)?.statementIndex;
   } else if (identity.kind === "module" && identity.target.kind === "moduleSource" && !identity.target.documentId) {
     statementIndex = compiled.statementMap?.statementIndexByStatementId?.get(identity.target.statementId);
+  } else if (identity.kind === "module" && identity.target.kind === "moduleExportSlot" && !identity.target.documentId) {
+    const slot = identity.target;
+    const definition = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.definitionsByStatementId.get(slot.moduleStatementId);
+    const entry = definition?.exports.find(candidate => candidate.kind === "geometry" &&
+      candidate.sourceSlot?.blockStatementId === slot.statementId && candidate.sourceSlot.entryIndex === slot.entryIndex);
+    if (entry?.kind === "geometry") statementIndex = entry.exportedStatementIndex;
   } else if (identity.kind === "module" && identity.target.kind === "moduleParameter") {
     const { definitionStatementId, parameterIndex } = identity.target.slot;
     const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;

@@ -33,7 +33,8 @@ const source = [
   "const lines: line[] = [L, L]",
   "const paths: path[] = lines",
   "module M(items: path[]) {",
-  "  export const local: path[] = items",
+  "  const local: path[] = items",
+  "  export { local: local }",
   "}"
 ].join("\n");
 
