@@ -242,8 +242,9 @@ describe("module semantic analysis", () => {
       "  for i in range(min: 0, max: 0, step: 1) carry items: number[] = [1] {",
       "    next items = items",
       "  }",
-      "  export const selected: number = items[0]",
-      "  export const itemCount: number = items.length",
+      "  const selected: number = items[0]",
+      "  const itemCount: number = items.length",
+      "  export { selected: selected, itemCount: itemCount }",
       "}",
       "instance Use = M()"
     ].join("\n"));
@@ -467,12 +468,14 @@ describe("module semantic analysis", () => {
       "module Inner(settings: Pair) {",
       "  const copy: Pair = settings",
       "  const x: number = settings.x",
-      "  export const output: Pair = copy",
+      "  const output: Pair = copy",
+      "  export { output: output }",
       "}",
       "module Outer(settings: Pair) {",
       "  const local: Pair = Pair(x: 4, label: \"local\")",
       "  instance child = Inner(settings: local)",
-      "  export const output: Pair = child.output",
+      "  const output: Pair = child.output",
+      "  export { output: output }",
       "}",
       "module WrongOuter(settings: Other) {",
       "  instance bad = Inner(settings)",
@@ -533,7 +536,8 @@ describe("module semantic analysis", () => {
       "nui 1",
       "record Bundle(xs: number[])",
       "module M() {",
-      "  export const output: Bundle = Bundle(xs: [5, 11])",
+      "  const output: Bundle = Bundle(xs: [5, 11])",
+      "  export { output: output }",
       "}",
       "instance Use = M()",
       "const first: number = Use.output.xs[0]",
@@ -545,9 +549,9 @@ describe("module semantic analysis", () => {
     )).toEqual([]);
 
     const analysis = compiled.moduleSemanticAnalysis!;
-    const first = analysis.rootScalarExpressionsByStatementId.get("statement:test:6")!.expression.geometryProperties.find((property) => property.property === "xs[0]");
-    const second = analysis.rootScalarExpressionsByStatementId.get("statement:test:7")!.expression.geometryProperties.find((property) => property.property === "xs[1]");
-    const length = analysis.rootScalarExpressionsByStatementId.get("statement:test:8")!.expression.geometryProperties.find((property) =>
+    const first = analysis.rootScalarExpressionsByStatementId.get("statement:test:7")!.expression.geometryProperties.find((property) => property.property === "xs[0]");
+    const second = analysis.rootScalarExpressionsByStatementId.get("statement:test:8")!.expression.geometryProperties.find((property) => property.property === "xs[1]");
+    const length = analysis.rootScalarExpressionsByStatementId.get("statement:test:9")!.expression.geometryProperties.find((property) =>
       property.target?.kind === "recordField" && property.target.record.kind === "deferredModuleRecordExport" && property.target.property === "length"
     );
     for (const [property, collectionIndex] of [[first, 0], [second, 1]] as const) {
@@ -749,7 +753,8 @@ describe("module semantic analysis", () => {
       "point InputPoint = coordinate(x: 0, y: 0)",
       "module M(width: number, anchor: point, label: string = \"ok\") {",
       "  const doubled: number = width + width",
-      "  export point Output = coordinate(x: doubled, y: 0)",
+      "  point Output = coordinate(x: doubled, y: 0)",
+      "  export { Output: Output }",
       "}",
       "instance Instance = M(anchor: InputPoint, width: 10)"
     ].join("\n"));
@@ -791,8 +796,9 @@ describe("module semantic analysis", () => {
       "nui 1",
       "module M() {",
       "  const privateValue: number = 1",
-      "  export const result: number = privateValue + 1",
-      "  export const state: number = result + 1",
+      "  const result: number = privateValue + 1",
+      "  const state: number = result + 1",
+      "  export { result: result, state: state }",
       "}"
     ].join("\n"));
     const definition = compiled.moduleSemanticAnalysis!.definitions[0];
@@ -810,8 +816,9 @@ describe("module semantic analysis", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module M() {",
-      "  export const Output: number = 1",
-      "  export point Output = coordinate(x: 0, y: 0)",
+      "  const Output: number = 1",
+      "  point Output = coordinate(x: 0, y: 0)",
+      "  export { Output: Output }",
       "}"
     ].join("\n"));
 
@@ -906,7 +913,8 @@ describe("module semantic analysis", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module M(anchor: point) {",
-      "  export point Output = offset(from: anchor, dx: 1, dy: 0)",
+      "  point Output = offset(from: anchor, dx: 1, dy: 0)",
+      "  export { Output: Output }",
       "}",
       "instance Use = M(anchor: (0, 0))"
     ].join("\n"));
@@ -1175,7 +1183,8 @@ describe("module semantic analysis", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module Child() {",
-      "  export arc Output = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
+      "  arc Output = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
+      "  export { Output: Output }",
       "}",
       "module M(base: path) {",
       "  instance ChildInstance = Child()",
@@ -1657,8 +1666,9 @@ instance I = M()
     const source = [
       "nui 1",
       "module Child() {",
-      "  export point Output = coordinate(x: 3, y: 4)",
-      "  export line Edge = segment(start: (0, 0), end: (6, 8))",
+      "  point Output = coordinate(x: 3, y: 4)",
+      "  line Edge = segment(start: (0, 0), end: (6, 8))",
+      "  export { Output: Output, Edge: Edge }",
       "}",
       "module M() {",
       "  instance SomeInstance = Child()",
@@ -1668,25 +1678,25 @@ instance I = M()
     ].join("\n");
     const compiled = compileWithIds(source, true);
     const module = compiled.moduleSemanticAnalysis!.definitions.find((definition) => definition.name === "M")!;
-    const body = module.bodyStatements.find((statement) => statement.statementIndex === 7)!;
+    const body = module.bodyStatements.find((statement) => statement.statementIndex === 8)!;
     const geometry = body.geometryReferences[0].reference;
     expect(geometry).toMatchObject({ expectedGeometryKind: "point", resolution: "deferred" });
     expect(geometry.target).toMatchObject({
       kind: "deferredModuleExport",
-      instanceStatementId: "statement:test:6",
-      instanceStatementIndex: 6,
+      instanceStatementId: "statement:test:7",
+      instanceStatementIndex: 7,
       instanceName: "SomeInstance",
       exportName: "Output",
       expectedGeometryKind: "point"
     });
-    expect(geometry.target?.kind === "deferredModuleExport" && source.split("\n")[7].trimStart().slice(geometry.target.memberSpan.start, geometry.target.memberSpan.end)).toBe("Output");
+    expect(geometry.target?.kind === "deferredModuleExport" && source.split("\n")[8].trimStart().slice(geometry.target.memberSpan.start, geometry.target.memberSpan.end)).toBe("Output");
     const expression = module.localScalars[0].initializer!;
     expect(expression.geometryProperties[0]).toMatchObject({
       property: "length",
       resolution: "deferred",
       target: {
         kind: "deferredModuleExportProperty",
-        instanceStatementId: "statement:test:6",
+        instanceStatementId: "statement:test:7",
         exportName: "Edge",
         property: "length"
       }
@@ -1698,7 +1708,8 @@ instance I = M()
     const compiled = compileWithIds([
       "nui 1",
       "module Child() {",
-      "  export arc Output = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
+      "  arc Output = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
+      "  export { Output: Output }",
       "}",
       "module M() {",
       "  instance SomeInstance = Child()",
@@ -1721,7 +1732,8 @@ instance I = M()
     const source = [
       "nui 1",
       "module Child() {",
-      "  export line Output = segment(start: (0, 0), end: (6, 8))",
+      "  line Output = segment(start: (0, 0), end: (6, 8))",
+      "  export { Output: Output }",
       "}",
       "module M() {",
       "  instance SomeInstance = Child()",
@@ -1729,10 +1741,10 @@ instance I = M()
       "}"
     ].join("\n");
     const compiled = compileWithIds(source, true);
-    const reference = compiled.moduleSemanticAnalysis!.definitions.find((definition) => definition.name === "M")!.bodyStatements.find((statement) => statement.statementIndex === 6)!.geometryReferences[0].reference;
+    const reference = compiled.moduleSemanticAnalysis!.definitions.find((definition) => definition.name === "M")!.bodyStatements.find((statement) => statement.statementIndex === 7)!.geometryReferences[0].reference;
     expect(reference).toMatchObject({ role: "derivedPoint", resolution: "deferred", target: {
       kind: "deferredModuleExport",
-      instanceStatementId: "statement:test:5",
+      instanceStatementId: "statement:test:6",
       exportName: "Output",
       expectedGeometryKind: "point",
       pointKey: "start"
@@ -1748,8 +1760,9 @@ instance I = M()
       "line B = segment(start: (0, 0), end: (5, 12))",
       "module Pick(items: path[]) {",
       "  const InnerValue: Inner = Inner(paths: items)",
-      "  export const Result: Outer = Outer(inner: InnerValue)",
-      "  export const LocalPath: path = InnerValue.paths[1]",
+      "  const Result: Outer = Outer(inner: InnerValue)",
+      "  const LocalPath: path = InnerValue.paths[1]",
+      "  export { Result: Result, LocalPath: LocalPath }",
       "}", "instance One = Pick(items: [A, B])",
       "const Selected: path = One.Result.inner.paths[1]"
     ].join("\n");
@@ -1761,7 +1774,7 @@ instance I = M()
       fieldName: "paths", collectionIndex: 1 });
     const selected = analysis.geometryValues.find(value => value.name === "Selected")?.initializer;
     expect(selected?.target).toMatchObject({ kind: "recordFieldValue", record: {
-      kind: "deferredModuleRecordExport", instanceStatementId: "statement:test:10", exportName: "Result"
+      kind: "deferredModuleRecordExport", instanceStatementId: "statement:test:11", exportName: "Result"
     }, fieldName: "paths", collectionIndex: 1 });
     for (const spelling of ["One::Result.inner.paths[1]", "One.Result.inner#paths[1]", "One.Result.inner.paths[false]"]) {
       const invalid = compileWithIds(source.replace("One.Result.inner.paths[1]", spelling), true);
@@ -1772,10 +1785,11 @@ instance I = M()
   it("retains caller-qualified captured geometry and ordinary derived accessors", () => {
     const compiled = compileWithIds(`nui 1
 module Child() {
-  export line L = segment(start: (0, 0), end: (9, 12))
-  export const Original: line = L
+  line L = segment(start: (0, 0), end: (9, 12))
+  const Original: line = L
   move L(from: (0, 0), to: (5, 7))
-  export const Selected: line = L
+  const Selected: line = L
+  export { L: L, Original: Original, Selected: Selected }
 }
 instance I = Child()
 const Plain: line = I.L
@@ -1807,14 +1821,15 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
       const compiled = compileWithIds([
         "nui 1",
         "module Child() {",
-        "  export line L = segment(start: (0, 0), end: (9, 12))",
-        "  export point P = coordinate(x: 3, y: 4)",
+        "  line L = segment(start: (0, 0), end: (9, 12))",
+        "  point P = coordinate(x: 3, y: 4)",
+        "  export { L: L, P: P }",
         "}",
         "instance I = Child()",
         `point Invalid = offset(from: ${reference}, dx: 1, dy: 0)`
       ].join("\n"), true);
       const diagnostics = compiled.diagnostics.filter(d => d.severity === "error");
-      expect(diagnostics).toContainEqual(expect.objectContaining({ code, line: 7, exactSpanOnly: true }));
+      expect(diagnostics).toContainEqual(expect.objectContaining({ code, line: 8, exactSpanOnly: true }));
     }
   );
 
@@ -1862,7 +1877,8 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
     const compiled = compileWithIds([
       "nui 1",
       "module Base() {",
-      "  export line L = segment(start: (0, 0), end: (10, 0))",
+      "  line L = segment(start: (0, 0), end: (10, 0))",
+      "  export { L: L }",
       "}",
       "instance Outside = Base()",
       "module M() {",
@@ -1873,9 +1889,9 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
       "}"
     ].join("\n"), true);
     const definition = compiled.moduleSemanticAnalysis!.definitions.find((candidate) => candidate.name === "M")!;
-    expect(definition.bodyStatements.find((statement) => statement.statementIndex === 6)?.geometryReferences[0].reference.resolution).toBe("outerCapture");
+    expect(definition.bodyStatements.find((statement) => statement.statementIndex === 7)?.geometryReferences[0].reference.resolution).toBe("outerCapture");
     expect(definition.localScalars[0].initializer?.geometryProperties[0].resolution).toBe("outerCapture");
-    expect(definition.bodyStatements.find((statement) => statement.statementIndex === 9)?.geometryReferences[0].reference).toMatchObject({ resolution: "deferred", target: { instanceName: "A" } });
+    expect(definition.bodyStatements.find((statement) => statement.statementIndex === 10)?.geometryReferences[0].reference).toMatchObject({ resolution: "deferred", target: { instanceName: "A" } });
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: "module-outer-capture" })
     ]));
@@ -1886,7 +1902,8 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
       "nui 1",
       "module Maker() {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
-      "  export const paths: path[] = [L]",
+      "  const paths: path[] = [L]",
+      "  export { paths: paths }",
       "}",
       "instance Outside = Maker()",
       "module Consumer() {",
@@ -1899,9 +1916,9 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
     const consumer = compiled.moduleSemanticAnalysis!.definitions.find(definition => definition.name === "Consumer")!;
     const site = (statementIndex: number) => consumer.bodyStatements.find(body => body.statementIndex === statementIndex)!
       .geometryReferences[0]!.reference;
-    expect(site(8)).toMatchObject({ resolution: "resolved", target: { kind: "collectionIndex", pointKey: "end" } });
-    expect(site(9)).toMatchObject({ resolution: "outerCapture", target: null });
-    const diagnostic = compiled.diagnostics.find(d => d.code === "module-outer-capture" && d.line === 10);
+    expect(site(9)).toMatchObject({ resolution: "resolved", target: { kind: "collectionIndex", pointKey: "end" } });
+    expect(site(10)).toMatchObject({ resolution: "outerCapture", target: null });
+    const diagnostic = compiled.diagnostics.find(d => d.code === "module-outer-capture" && d.line === 11);
     const segment = diagnostic?.physicalSpan?.segments[0];
     expect(segment && text.slice(segment.from, segment.to)).toBe("paths");
   });
@@ -2122,7 +2139,8 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
       "const count: number = paths.length",
       "const rootLength: number = paths[1]#length",
       "module Read(paths: path[], index: number) {",
-      "  export const selectedLength: number = paths[index]#length",
+      "  const selectedLength: number = paths[index]#length",
+      "  export { selectedLength: selectedLength }",
       "}",
       "instance Use = Read(paths: [A, B], index: 1)"
     ].join("\n"), true);

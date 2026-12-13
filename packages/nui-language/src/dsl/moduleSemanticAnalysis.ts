@@ -9496,9 +9496,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const explicit = sourceExportEntriesByDefinition.get(definition.statementIndex);
     if (explicit) {
       const explicitExports: ResolvedModuleExport[] = [];
-      const geometryByIndex = new Map(body.localGeometryValues.map(value => [value.statementIndex, value]));
-      const recordByIndex = new Map(definitionRecordValues.map(value => [value.value.statementIndex, value]));
-      const collectionByIndex = new Map(definitionCollections.map(value => [value.statementIndex, value]));
+      const geometryById = new Map(body.localGeometryValues.map(value => [value.statementId, value]));
+      // A record collection and its synthetic literal member records share
+      // the declaration's statement index. Only the exact authored target ID
+      // can choose the exported carrier.
+      const recordById = new Map(definitionRecordValues.map(value => [value.value.statementId, value]));
+      const collectionById = new Map(definitionCollections.map(value => [value.statementId, value]));
       for (const slot of explicit) {
         const index = slot.targetStatementIndex;
         const statement = statements[index];
@@ -9510,7 +9513,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           continue;
         }
         if (statement?.kind !== "typedDeclaration") continue;
-        const geometry = geometryByIndex.get(index);
+        const geometry = geometryById.get(slot.targetStatementId);
         if (geometry && (geometry.initializer || geometry.construction || geometry.valueExpression)) {
           explicitExports.push({ ...carrier, kind: "geometry", category: null, interfaceType: geometry.declaredInterfaceType,
             backingTarget: { kind: "geometryValue", statementId: geometry.statementId, statementIndex: index,
@@ -9518,14 +9521,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               ownerModuleDefinitionStatementId: definition.statementId, ownerModuleDefinitionStatementIndex: definition.statementIndex } });
           continue;
         }
-        const record = recordByIndex.get(index);
+        const record = recordById.get(slot.targetStatementId);
         const recordDefinition = record?.value.typeIdentity && recordDefinitionFor(record.value.typeIdentity);
         if (record?.value.typeIdentity && record.target && recordDefinition) {
           explicitExports.push({ ...carrier, kind: "record", valueType: record.value.declaredValueType,
             typeIdentity: record.value.typeIdentity, definition: recordDefinition, backingTarget: record.target });
           continue;
         }
-        const collection = collectionByIndex.get(index);
+        const collection = collectionById.get(slot.targetStatementId);
         if (collection) {
           explicitExports.push({ ...carrier, kind: "collection", valueType: collection.valueType,
             ...(isDslOptionalValueType(statement.valueType) ? { declaredValueType: statement.valueType } : {}) });
