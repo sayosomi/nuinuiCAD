@@ -1252,8 +1252,12 @@ describe("#2197 standalone immutable point declarations", () => {
     for (const extra of [2, 5]) expect(queryDslLocalImmutablePointEvaluationResult(doc, { line: 5, character: character + extra })?.occurrence)
       .toEqual(saved!.occurrence);
     expect(queryDslLocalImmutablePointEvaluationResult(doc, { line: 5, character: character + 6 })).toBeNull();
-    expect(queryDslLocalImmutablePointEvaluationResult(doc, caret(6, "Twin"))?.occurrence.sourceStatementId)
-      .not.toBe(saved!.occurrence.sourceStatementId);
+    const twin = queryDslLocalImmutablePointEvaluationResult(doc, caret(6, "Twin"));
+    const twinIndex = doc.statements.findIndex(s => s.kind === "typedDeclaration" && s.name === "Twin");
+    const twinId = doc.statementMap!.statementIdByStatementIndex!.get(twinIndex);
+    expect(twinId).toBeTruthy();
+    expect(twin).toMatchObject({ statementIndex: twinIndex, occurrence: { sourceStatementId: twinId, instancePath: [] } });
+    expect(twin!.occurrence.sourceStatementId).not.toBe(saved!.occurrence.sourceStatementId);
     for (const [row, token] of [[2, "Saved"], [5, "point"], [5, "coordinate"], [7, "Alias"], [7, "Saved"],
       [8, "Optional"], [9, "Conditional"], [11, "InGroup"], [14, "InModule"], [16, "Drawn"], [16, "Saved"], [17, "n:"]] as const) {
       expect(queryDslLocalImmutablePointEvaluationResult(doc, caret(row, token)), token).toBeNull();
@@ -1272,6 +1276,61 @@ describe("#2197 standalone immutable point declarations", () => {
       expect(queryDslLocalImmutablePointEvaluationResult(doc, { line, character: source[line]!.indexOf(name) })).toBeNull();
     }
     expect(queryDslLocalImmutablePointEvaluationResult(doc, { line: 3, character: 6 })).not.toBeNull();
+  });
+
+  it("refuses valid point coalesce and generated point consts at their authored names", () => {
+    const source = ["nui 1", "const Origin: point = coordinate(x: 7, y: 4)", "const Maybe: point? = none",
+      "const Coalesced: point = Maybe ?? Origin", "module Stamp(x: number) {",
+      "  const Inside: point = coordinate(x: x, y: 9)", "  point Guide = offset(from: Inside, dx: 0, dy: 0)", "}",
+      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "  const Generated: point = Origin", "  point FromConst = offset(from: Generated, dx: 0, dy: 0)",
+      "  instance Repeated = Stamp(x: i)", "}"];
+    const doc = compiled(source.join("\r\n"), true);
+    const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+    const namespace = doc.sourceLexicalNamespace!;
+    const id = (name: string) => {
+      const index = doc.statements.findIndex(statement => statement.name === name);
+      expect(index, name).toBeGreaterThan(0);
+      const statementId = doc.statementMap!.statementIdByStatementIndex!.get(index)!;
+      expect(statementId, name).toBeTruthy();
+      return { index, statementId };
+    };
+    const coalesced = id("Coalesced");
+    expect(semantic.geometryValuesByStatementId.get(coalesced.statementId)?.valueExpression?.kind).toBe("coalesce");
+    expect(doc.geometryValueProgram).toContainEqual(expect.objectContaining({
+      occurrence: { sourceStatementId: coalesced.statementId, instancePath: [] },
+      construction: expect.objectContaining({ kind: "coalesce" })
+    }));
+
+    const generated = id("Generated");
+    const forScope = namespace.scopeIndex.scopeOfStatement.get(generated.index)!;
+    expect(namespace.scopeIndex.scopes.get(forScope)?.kind).toBe("forGroup");
+    expect(semantic.geometryValuesByStatementId.get(generated.statementId)?.initializer?.resolution).toBe("resolved");
+    expect(doc.geometryValueProgram).toContainEqual(expect.objectContaining({
+      occurrence: { sourceStatementId: generated.statementId, instancePath: [] },
+      construction: expect.objectContaining({ kind: "reference" })
+    }));
+
+    // A real direct construction is also lowered through a Module instance
+    // owned by this for, not merely an uninstantiated definition/array.
+    const inside = id("Inside");
+    const repeated = id("Repeated");
+    expect(namespace.scopeIndex.scopeOfStatement.get(repeated.index)).toBe(forScope);
+    expect(semantic.geometryValuesByStatementId.get(inside.statementId)).toMatchObject({
+      exported: false, construction: { kind: "coordinate" }
+    });
+    expect(doc.geometryValueProgram).toContainEqual(expect.objectContaining({
+      occurrence: { sourceStatementId: inside.statementId, instancePath: [repeated.statementId] },
+      construction: expect.objectContaining({ kind: "coordinate" })
+    }));
+    for (const [line, name] of [[3, "Coalesced"], [5, "Inside"], [9, "Generated"]] as const) {
+      const start = source[line]!.indexOf(name);
+      for (const character of [start, start + 1, start + name.length]) {
+        expect(queryDslLocalImmutablePointEvaluationResult(doc, { line, character }), name).toBeNull();
+      }
+    }
+    expect(queryDslLocalImmutablePointEvaluationResult(doc, { line: 1, character: 6 })?.occurrence)
+      .toEqual({ sourceStatementId: id("Origin").statementId, instancePath: [] });
   });
 
   it("fails closed for stale or contradictory ownership and never enumerates the program", () => {
