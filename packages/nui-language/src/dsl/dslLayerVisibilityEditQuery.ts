@@ -2,11 +2,12 @@ import { parseDslSourceReference } from "./dslReferenceTokens";
 import type { BindingId } from "../scalars/bindingCatalog";
 import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
 import { parseDslSnapshot } from "./dslParser";
+import { enclosingExampleIndex, provenRootExampleBoundary } from "./exampleSourceProjection";
 import { reconcileStatements } from "../document/statementReconciler";
 import { buildMultiDocumentImportGraph } from "../document/multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import { createModuleRuntimeContext } from "./moduleRuntimeContext";
-import { compileDslLayerVisibilityValues, findDslLayerBooleanControl, moduleLayerVisibilityControl, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
+import { compileDslLayerVisibilityValues, findDslLayerBooleanControl, moduleLayerVisibilityControl, readDslPublicLayerVisibilityTarget, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
 import { physicalSpanForLogicalRange, type DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { scanDslNesting } from "./dslArgScanner";
 
@@ -59,6 +60,28 @@ export const planDslLayerVisibilityEdit = ({
     const end = map.source.length;
     return makeEdit(end, end, `${separator}layer ${name}(visible: ${visible})${eol}`);
   };
+  const appendPublicSetting = (slot: DslPublicLayerVisibilitySlot) => {
+    const reference = readDslPublicLayerVisibilityTarget(slot.reference);
+    if (!reference) return null;
+    if (reference.authored.path.absolute) return appendSetting(slot.reference);
+    const context = compiled.moduleRuntimeContext;
+    const instances = compiled.moduleSemanticAnalysis?.instances.filter(instance => {
+      const path = context ? context.runtimePathForInstance([], instance) : [instance.statementId];
+      return path.length === slot.instancePath.length && path.every((part, index) => part === slot.instancePath[index]);
+    });
+    if (instances?.length !== 1) return null;
+    const owner = enclosingExampleIndex(compiled.statements, instances[0]!.statementIndex);
+    if (owner === undefined) return null;
+    const boundary = provenRootExampleBoundary(parseDslSnapshot({ normalizedSource: map.source, sourceRevision }, true));
+    if (!boundary || boundary.openerIndex !== owner ||
+        boundary.opener.documentRange.from !== compiled.statements[owner]?.documentRange.from) return null;
+    const close = boundary.closer.documentRange.from;
+    const lineStart = map.source.lastIndexOf("\n", close - 1) + 1;
+    const indent = map.source.slice(lineStart, close);
+    if (!/^[ \t]*$/.test(indent)) return null;
+    const eol = sourceText.includes("\r\n") ? "\r\n" : "\n";
+    return makeEdit(lineStart, lineStart, `${indent}  layer ${slot.reference}(visible: ${visible})${eol}`);
+  };
   const bindingEdit = (id: BindingId) => {
     const terminal = findDslLayerBooleanControl(compiled.statements, compiled.bindingAnalysis, id);
     const span = singleSegment(terminal?.statement.payloadPhysicalSpans?.initializer, sourceRevision);
@@ -93,7 +116,7 @@ export const planDslLayerVisibilityEdit = ({
       const definitionValue = authoredValue && moduleLayerVisibilityControl(authoredValue,
         foreign?.moduleSemanticAnalysis ?? compiled.moduleSemanticAnalysis);
       if (authoredValue?.kind === "moduleLocal" && !definitionValue) return null;
-      if (definitionValue?.kind !== "moduleParameter") return appendSetting(slot.reference);
+      if (definitionValue?.kind !== "moduleParameter") return appendPublicSetting(slot);
       const instance = compiled.moduleSemanticAnalysis?.instances.find(candidate => {
         const path = context ? context.runtimePathForInstance([], candidate) : [candidate.statementId];
         return candidate.callerModuleDefinitionStatementId === null && path.length === slot.instancePath.length &&
