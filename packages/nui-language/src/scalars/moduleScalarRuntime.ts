@@ -973,6 +973,21 @@ const moduleScopeIdFor = (path: readonly string[], sourceScopeId: string) =>
 const moduleIterationIdFor = (path: readonly string[], sourceOwnerId: string) =>
   `module-iteration:${encodeIdentityTuple([...path, sourceOwnerId])}`;
 
+type AuthoredGeometryBinder = {
+  binderId: BindingId;
+  statementId: string;
+  statementIndex: number;
+};
+
+const isAuthoredStatementForGeometryBinder = (target: AuthoredGeometryBinder) =>
+  target.binderId === `binding:iteration:${target.statementId}`;
+
+const geometryBinderIdForContext = (target: AuthoredGeometryBinder, context?: InstanceContext): BindingId | undefined => {
+  if (!context || !isAuthoredStatementForGeometryBinder(target)) return target.binderId;
+  const iteration = context.iterations.get(target.statementId);
+  return iteration?.statementIndex === target.statementIndex ? iteration.id : undefined;
+};
+
 const remapDocumentReference = (reference: InitializerReference, bindingsById: ReadonlyMap<BindingId, Binding>): InitializerReference => {
   if (reference.resolution.kind !== "resolved") return reference;
   const binding = bindingsById.get(reference.resolution.binding.id);
@@ -1760,6 +1775,13 @@ export const lowerExpression = (
       continue;
     }
     if (property.target.kind === "geometryValueForBinder") {
+      if (isAuthoredStatementForGeometryBinder(property.target) && geometryPropertyForTarget) {
+        const runtime = geometryPropertyForTarget(property.target);
+        geometryPropertyReferences.set(property.span.start, runtime?.kind === "binder"
+          ? geometryPropertyReferenceForRuntimeTarget(property.target, runtime, property.type)
+          : null);
+        continue;
+      }
       geometryPropertyReferences.set(property.span.start, {
         kind: "geometryValueForBinder",
         binderId: property.target.binderId,
@@ -6376,6 +6398,17 @@ export const compileModuleScalarRuntime = ({
     context: InstanceContext,
     useStatementIndex?: number
   ): ModuleGeometryPropertyRuntimeTarget | undefined => {
+    if (target.kind === "geometryValueForBinder" && isAuthoredStatementForGeometryBinder(target)) {
+      // Join the exact authored loop owner to its per-instance scheduler key.
+      const binderId = geometryBinderIdForContext(target, context);
+      if (!binderId) return undefined;
+      return {
+        kind: "binder", binderId, property: target.property,
+        ...(target.pointKey ? { pointKey: target.pointKey } : {}),
+        ...(target.stagePath ? { stagePath: target.stagePath } : {}),
+        targetSourceOrder: -1
+      };
+    }
     if (moduleGeometryRuntime) {
       const lowered = moduleGeometryRuntime.resolvePropertyTarget(target, context.path, new Map(elements.map((element) => [element.id, element])));
       if (!lowered) return undefined;
@@ -7983,11 +8016,13 @@ export const compileModuleScalarRuntime = ({
       };
     }
     if (reference.target?.kind === "geometryValueForBinder") {
+      const binderId = geometryBinderIdForContext(reference.target, context);
+      if (!binderId) return undefined;
       return {
         kind: "target",
         target: {
           kind: "geometryValueForBinder",
-          binderId: reference.target.binderId,
+          binderId,
           statementId: reference.target.statementId,
           statementIndex: executionPosition,
           geometryType: reference.target.sourceElementType,
@@ -8086,11 +8121,13 @@ export const compileModuleScalarRuntime = ({
     const target = reference.target;
     const declaredInterfaceType = geometryInterfaceTypeForReference(reference, context) ?? reference.expectedGeometryKind;
     if (reference.target?.kind === "geometryValueForBinder") {
+      const binderId = geometryBinderIdForContext(reference.target, context);
+      if (!binderId) return undefined;
       return {
         kind: "target",
         target: {
           kind: "geometryValueForBinder",
-          binderId: reference.target.binderId,
+          binderId,
           statementId: reference.target.statementId,
           statementIndex: executionPosition,
           geometryType: reference.target.sourceElementType,

@@ -33,6 +33,11 @@ export type TypedGeometryPropertyResolutionContext = {
     receiver: Extract<ScalarExpressionAst, { kind: "reference" }>,
     member?: { name: string; nameRange: GeometryPropertyResolutionIssue["span"] }
   ) => ElementId | null;
+  /** undefined: not a lexical statement-for binder; null: owned but not a point. */
+  resolveAuthoredPointIterationProperty?: (
+    receiver: Extract<ScalarExpressionAst, { kind: "reference" }>,
+    property: "x" | "y"
+  ) => Extract<ScalarExpressionResolvedGeometryProperty, { kind: "geometryValueForBinder" }> | null | undefined;
   pendingAuthoredModuleProperties?: ReadonlyMap<number, Extract<ScalarExpressionResolvedGeometryProperty, { kind: "pendingAuthoredModuleProperty" }>>;
   nameContext?: ElementNameContext;
   /** Closed frontend hook for geometry values not represented in the current
@@ -154,6 +159,18 @@ export const resolveGeometryPropertyMetadata = (
         else if (part.kind === "index" && part.index.kind === "numberLiteral") selectors.push(part.index.value);
         else {
           reject(part.kind === "index" ? part.range : part.markerRange);
+          return;
+        }
+      }
+      const axis = selectors.length === 1 ? selectors[0] : undefined;
+      if (!member && !localBinders.has(receiver.name) && (axis === "x" || axis === "y")) {
+        const iteration = context?.resolveAuthoredPointIterationProperty?.(receiver, axis);
+        if (iteration === null) {
+          reject(receiver.nameSpan);
+          return;
+        }
+        if (iteration) {
+          geometryPropertyReferences.set(input.span.start, iteration);
           return;
         }
       }

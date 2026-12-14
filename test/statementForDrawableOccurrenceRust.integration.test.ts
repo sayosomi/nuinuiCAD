@@ -138,6 +138,470 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
 
   afterAll(() => rustStdio?.dispose());
 
+  type ExpectedOccurrence = [indices: number[], xy: number[]];
+  type ExpectedOccurrenceGroup = [instance: string | null, template: string, entries: ExpectedOccurrence[]];
+
+  const expectOccurrenceProvenance = (
+    fixture: EvaluationFixture,
+    result: ReturnType<typeof evaluationPayloadToResult>,
+    groups: ExpectedOccurrenceGroup[],
+    kind: "point" | "line" = "point"
+  ) => {
+    const elements = new Map(fixture.elements.map(element => [element.id, element]));
+    const ancestryFor = (template: EvaluationFixture["elements"][number]) => {
+      const loops: string[] = [];
+      let instance: string | null = null;
+      let owner = template.parentGroupId ? elements.get(template.parentGroupId) : undefined;
+      while (owner) {
+        if (owner.type === "forGroup") loops.unshift(owner.id);
+        if (owner.type === "moduleInstance") { instance = owner.name; break; }
+        owner = owner.parentGroupId ? elements.get(owner.parentGroupId) : undefined;
+      }
+      return { loops, instance };
+    };
+    const emitted = new Set<string>();
+    for (const [instance, name, expected] of groups) {
+      const matches = [...elements.values()].filter(element =>
+        element.name === name && ancestryFor(element).instance === instance
+      );
+      expect(matches, `${instance ?? "root"}.${name} template`).toHaveLength(1);
+      const template = matches[0]!;
+      const loops = ancestryFor(template).loops;
+      expect(loops.length).toBeGreaterThan(0);
+      const actual = result.forGroupGeneratedRows.filter(row => row.templateElementId === template.id);
+      expect(actual, `${instance ?? "root"}.${name} count and order`).toHaveLength(expected.length);
+      for (const [index, [indices, xy]] of expected.entries()) {
+        expect(loops).toHaveLength(indices.length);
+        const occurrencePath = loops.map((templateForGroupId, depth) => ({
+          templateForGroupId, iterationIndex: indices[depth]!
+        }));
+        const forGroupId = occurrencePath.slice(1).reduce((parent, step, depth) =>
+          `${step.templateForGroupId}@${parent}:${indices[depth]!}`, loops[0]!);
+        const iterationIndex = indices.at(-1)!;
+        const generatedElementId = `${template.id}@${forGroupId}:${iterationIndex}`;
+        expect(actual[index]).toMatchObject({
+          templateElementId: template.id, generatedElementId, forGroupId, iterationIndex, occurrencePath
+        });
+        expect(emitted.has(generatedElementId)).toBe(false);
+        emitted.add(generatedElementId);
+        const geometry = result.computedGeometry.get(generatedElementId);
+        expect(geometry).toMatchObject(kind === "point"
+          ? { kind: "point", x: xy[0], y: xy[1] }
+          : { kind: "line", start: { x: xy[0], y: xy[1] }, end: { x: xy[2] ?? 50, y: xy[3] ?? 50 } });
+      }
+    }
+    const actualRowsOfKind = result.forGroupGeneratedRows.filter(row =>
+      result.computedGeometry.get(row.generatedElementId)?.kind === kind
+    );
+    expect(new Set(actualRowsOfKind.map(row => row.generatedElementId))).toEqual(emitted);
+    expect(actualRowsOfKind).toHaveLength(emitted.size);
+  };
+
+  const loop = (instance: string | null, template: string, points: number[][]): ExpectedOccurrenceGroup =>
+    [instance, template, points.map((xy, index) => [[index], xy])];
+  const nested = (instance: string | null, template: string, points: number[][]): ExpectedOccurrenceGroup =>
+    [instance, template, points.map((xy, index) => [[0, index], xy])];
+
+  const pointArrayForCases = [
+    {
+      name: "root properties",
+      lines: [
+        "const Inputs: point[] = [(1, 2), (3, 4)]",
+        "for item in Inputs {",
+        "  point Mark = coordinate(x: item#x, y: item#y)",
+        "}"
+      ],
+      expected: [[1, 2], [3, 4]],
+      groups: [loop(null, "Mark", [[1, 2], [3, 4]])]
+    },
+    {
+      name: "root literal collection without an index consumer",
+      lines: [
+        "const Inputs: point[] = [(1, 2), (3, 4)]",
+        "for item in Inputs {",
+        "  point Mark = coordinate(x: 10, y: 20)",
+        "}"
+      ],
+      expected: [[10, 20], [10, 20]],
+      groups: [loop(null, "Mark", [[10, 20], [10, 20]])]
+    },
+    {
+      name: "root direct index and fixed-coordinate loop control",
+      lines: [
+        "const Inputs: point[] = [(1, 2), (3, 4)]",
+        "point Control = from(source: Inputs[0])",
+        "for item in Inputs {",
+        "  point Mark = coordinate(x: 10, y: 20)",
+        "}"
+      ],
+      expected: [[1, 2], [10, 20], [10, 20]],
+      groups: [loop(null, "Mark", [[10, 20], [10, 20]])]
+    },
+    {
+      name: "Module instances and same-spelling outer drawable",
+      lines: [
+        "point item = coordinate(x: 100, y: 200)",
+        "module Scan(items: point[]) {",
+        "  for item in items {",
+        "    point Mark = coordinate(x: item#x, y: item#y)",
+        "  }",
+        "}",
+        "instance A = Scan(items: [(1, 2), (3, 4)])",
+        "instance B = Scan(items: [(9, 8)])"
+      ],
+      expected: [[100, 200], [1, 2], [3, 4], [9, 8]],
+      groups: [loop("A", "Mark", [[1, 2], [3, 4]]), loop("B", "Mark", [[9, 8]])]
+    },
+    {
+      name: "Module empty, repeated, negative and zero members do not leak between instances",
+      lines: [
+        "module Scan(items: point[]) {",
+        "  for item in items {",
+        "    point Mark = coordinate(x: item#x, y: item#y)",
+        "  }",
+        "}",
+        "instance EmptyBefore = Scan(items: [])",
+        "instance Mixed = Scan(items: [(0, -2), (0, -2), (-3, 0)])",
+        "instance EmptyAfter = Scan(items: [])",
+        "instance Single = Scan(items: [(7, 0)])"
+      ],
+      expected: [[0, -2], [0, -2], [-3, 0], [7, 0]],
+      groups: [loop("EmptyBefore", "Mark", []), loop("Mixed", "Mark", [[0, -2], [0, -2], [-3, 0]]),
+        loop("EmptyAfter", "Mark", []), loop("Single", "Mark", [[7, 0]])]
+    },
+    {
+      name: "root same-name drawable remains separate from the lexical binder",
+      lines: [
+        "point item = coordinate(x: 100, y: 200)",
+        "const Inputs: point[] = [(1, 2), (3, 4)]",
+        "for item in Inputs {",
+        "  point Mark = coordinate(x: item#x, y: item#y)",
+        "}"
+      ],
+      expected: [[100, 200], [1, 2], [3, 4]],
+      groups: [loop(null, "Mark", [[1, 2], [3, 4]])]
+    },
+    {
+      name: "root same-name drawable cannot supply coordinates even with collection registered",
+      lines: [
+        "point item = coordinate(x: 100, y: 200)",
+        "const Inputs: point[] = [(1, 2), (3, 4)]",
+        "point Control = from(source: Inputs[0])",
+        "for item in Inputs {",
+        "  point Mark = coordinate(x: item#x, y: item#y)",
+        "}"
+      ],
+      expected: [[100, 200], [1, 2], [1, 2], [3, 4]],
+      groups: [loop(null, "Mark", [[1, 2], [3, 4]])]
+    },
+    {
+      name: "Module sibling loops reuse the spelling but not the binding",
+      lines: [
+        "module Scan(first: point[], second: point[]) {",
+        "  for item in first {",
+        "    point Left = coordinate(x: item#x, y: item#y)",
+        "  }",
+        "  for item in second {",
+        "    point Right = coordinate(x: item#x, y: item#y)",
+        "  }",
+        "}",
+        "instance A = Scan(first: [(1, 2), (3, 4)], second: [(9, 8)])"
+      ],
+      expected: [[1, 2], [3, 4], [9, 8]],
+      groups: [loop("A", "Left", [[1, 2], [3, 4]]), loop("A", "Right", [[9, 8]])]
+    },
+    {
+      name: "root nested binders keep outer x and inner y",
+      lines: [
+        "const Outer: point[] = [(1, 2)]",
+        "const Inner: point[] = [(3, 4), (9, 8)]",
+        "for outer in Outer {",
+        "  for inner in Inner {",
+        "    point Mark = coordinate(x: outer#x, y: inner#y)",
+        "  }",
+        "}"
+      ],
+      expected: [[1, 4], [1, 8]],
+      groups: [nested(null, "Mark", [[1, 4], [1, 8]])]
+    },
+    {
+      name: "root siblings and nested same-name binders restore the outer member",
+      lines: [
+        "const Outer: point[] = [(1, 2)]",
+        "const Inner: point[] = [(3, 4), (9, 8)]",
+        "for item in Outer {",
+        "  point Before = coordinate(x: item#x, y: item#y)",
+        "  for item in Inner {",
+        "    point Inside = coordinate(x: item#x, y: item#y)",
+        "  }",
+        "  point After = coordinate(x: item#x, y: item#y)",
+        "}",
+        "for item in Inner {",
+        "  point Sibling = coordinate(x: item#x, y: item#y)",
+        "}"
+      ],
+      expected: [[1, 2], [3, 4], [9, 8], [1, 2], [3, 4], [9, 8]],
+      groups: [loop(null, "Before", [[1, 2]]), nested(null, "Inside", [[3, 4], [9, 8]]),
+        loop(null, "After", [[1, 2]]), loop(null, "Sibling", [[3, 4], [9, 8]])]
+    },
+    {
+      name: "nested Module binders keep outer x and inner y",
+      lines: [
+        "module Scan(outerItems: point[], innerItems: point[]) {",
+        "  for outer in outerItems {",
+        "    for inner in innerItems {",
+        "      point Mark = coordinate(x: outer#x, y: inner#y)",
+        "    }",
+        "  }",
+        "}",
+        "instance A = Scan(outerItems: [(1, 2)], innerItems: [(3, 4), (9, 8)])"
+      ],
+      expected: [[1, 4], [1, 8]],
+      groups: [nested("A", "Mark", [[1, 4], [1, 8]])]
+    }
+  ];
+  const pointArrayEngines = ["TypeScript", "Rust"] as const;
+  it.each(pointArrayForCases.flatMap((testCase) => pointArrayEngines.map((engine) => ({ ...testCase, engine }))))(
+    "#2335 $engine: $name",
+    async ({ engine, lines, expected, groups }) => {
+      const fixture = fixtureFromSource(["nui 1", ...lines].join("\n"), true);
+      expectCompiledWithoutErrors(fixture);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const options = optionsFor(fixture);
+      const payload = engine === "TypeScript"
+        ? evaluateElementsReferencePayload(fixture.elements, options)
+        : await rustStdio.evaluate(fixture.elements, options);
+      const result = evaluationPayloadToResult(payload);
+      const points = [...result.computedGeometry.values()].flatMap((geometry) =>
+        geometry.kind === "point" ? [[geometry.x, geometry.y]] : []
+      );
+      expect(points).toEqual(expected);
+      expect(result.errors).toEqual([]);
+      expect(result.geometryValueErrors ?? []).toEqual([]);
+      expectOccurrenceProvenance(fixture, result, groups);
+      expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+    }
+  );
+
+  it.each([
+    {
+      name: "outside the declaring loop",
+      source: ["const Inputs: point[] = [(1, 2)]", "for item in Inputs {",
+        "  point Mark = from(source: item)", "}", "point Invalid = coordinate(x: item#x, y: item#y)"],
+      receiver: "item"
+    },
+    {
+      name: "inside a different sibling loop",
+      source: ["const Inputs: point[] = [(1, 2)]", "for left in Inputs {", "  point Mark = from(source: left)",
+        "}", "for right in Inputs {", "  point Invalid = coordinate(x: left#x, y: left#y)", "}"],
+      receiver: "left"
+    },
+    {
+      name: "on a nonpoint lexical binder",
+      source: ["line Sample = segment(start: (0, 0), end: (3, 4))", "const Inputs: line[] = [Sample]",
+        "for item in Inputs {", "  point Invalid = coordinate(x: item#x, y: item#y)", "}"],
+      receiver: "item"
+    }
+  ])("#2335 rejects point attributes $name", ({ source, receiver }) => {
+    const text = ["nui 1", ...source].join("\n");
+    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), text);
+    expect(result.status).toBe("fatal");
+    const expected = ["x", "y"].map(axis => {
+      const from = text.indexOf(`${receiver}#${axis}`);
+      return { from, to: from + receiver.length };
+    });
+    const errors = result.diagnostics.filter(diagnostic => diagnostic.severity === "error");
+    expect(errors.map(diagnostic => ({
+      code: diagnostic.code, span: diagnostic.physicalSpan?.segments
+    }))).toEqual(expected.map(segment => ({ code: "numeric-binding-unresolved", span: [segment] })));
+  });
+
+  it("#2335 preserves ordinary drawable and public immutable point reads by identity", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "point Draw = coordinate(x: 17, y: -8)",
+      "point Copy = coordinate(x: Draw#x, y: Draw#y)",
+      "module Shape() {",
+      "  export { const Anchor: point = coordinate(x: 3, y: 11) }",
+      "}",
+      "instance Use = Shape()",
+      "point Out = coordinate(x: Use.Anchor#x, y: Use.Anchor#y)"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const both = await evaluateBoth(fixture);
+    for (const result of [both.reference, both.rust]) {
+      expect(result.errors).toEqual([]);
+      expect(result.geometryValueErrors ?? []).toEqual([]);
+      expect(geometryFor(fixture, result, "Draw")).toMatchObject({ kind: "point", x: 17, y: -8 });
+      expect(geometryFor(fixture, result, "Copy")).toMatchObject({ kind: "point", x: 17, y: -8 });
+      expect(geometryFor(fixture, result, "Out")).toMatchObject({ kind: "point", x: 3, y: 11 });
+    }
+  });
+
+  it.each([
+    {
+      type: "point",
+      roots: [],
+      seed: "point Seed = coordinate(x: 0, y: 0)",
+      construction: "segment(start: last, end: (50, 50))",
+      args: ["[(1, 2), (3, 4)]", "[(9, 8)]"],
+      observe: [[[0, 0], [1, 2]], [[0, 0]]],
+      final: [[3, 4, 50, 50], [9, 8, 50, 50]]
+    },
+    {
+      type: "line",
+      roots: [
+        "line L1 = segment(start: (1, 2), end: (5, 6))",
+        "line L2 = segment(start: (3, 4), end: (9, 10))",
+        "line L3 = segment(start: (9, 8), end: (2, 1))"
+      ],
+      seed: "line Seed = segment(start: (0, 0), end: (50, 50))",
+      construction: "from(source: last)",
+      args: ["[L1, L2]", "[L3]"],
+      observe: [[[0, 0, 50, 50], [1, 2, 5, 6]], [[0, 0, 50, 50]]],
+      final: [[3, 4, 9, 10], [9, 8, 2, 1]]
+    }
+  ])("#2335 qualifies Module operand aliases before resolving a held $type", async ({ type, roots, seed, construction, args, observe, final }) => {
+    const fixture = fixtureFromSource([
+      "nui 1", ...roots,
+      `module Scan(items: ${type}[]) {`,
+      `  ${seed}`,
+      `  for item in items carry last: ${type} = Seed {`,
+      `    const Snapshot: ${type} = item`,
+      `    line Observe = ${construction}`,
+      "    next last = Snapshot",
+      "  }",
+      `  line Final = ${construction}`,
+      "}",
+      `instance A = Scan(items: ${args[0]})`,
+      `instance B = Scan(items: ${args[1]})`
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const wire = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+    const byId = new Map(wire.elements.map(element => [element.id, element]));
+    const program = wire.geometryValueProgram ?? [];
+    expect(program).toHaveLength(2);
+    const owners = wire.bindingVersions?.forGroupOwners?.filter(owner => {
+      const loop = byId.get(owner.elementId);
+      return loop?.parentGroupId && byId.get(loop.parentGroupId)?.type === "moduleInstance";
+    }) ?? [];
+    expect(owners).toHaveLength(2);
+    expect(new Set(owners.map(owner => owner.iterationBindingId)).size).toBe(2);
+    for (const owner of owners) {
+      const entry = program.find(candidate => candidate.frameOwnerIds?.includes(owner.ownerStatementId));
+      expect(entry?.construction).toMatchObject({
+        kind: "reference", target: { kind: "geometryValueForBinder", binderId: owner.iterationBindingId, geometryType: type }
+      });
+    }
+    const payloads = [
+      evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture)),
+      await rustStdio.evaluateInput(wire)
+    ];
+    for (const payload of payloads) {
+      const result = evaluationPayloadToResult(payload);
+      expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+      expect(result.errors).toEqual([]);
+      expect(result.geometryValueErrors ?? []).toEqual([]);
+      expectOccurrenceProvenance(fixture, result, [
+        loop("A", "Observe", observe[0]!), loop("B", "Observe", observe[1]!)
+      ], "line");
+      for (const [index, instanceName] of ["A", "B"].entries()) {
+        const instance = elementNamed(fixture, instanceName);
+        const finalTemplate = wire.elements.find(element => element.name === "Final" && element.parentGroupId === instance.id);
+        if (!finalTemplate) throw new Error("missing instance Final template");
+        const [startX, startY, endX, endY] = final[index]!;
+        expect(result.computedGeometry.get(finalTemplate.id)).toMatchObject({
+          kind: "line", start: { x: startX, y: startY }, end: { x: endX, y: endY }
+        });
+      }
+    }
+  });
+
+  it("#2335 publishes exact loop-and-instance IDs and rejects foreign point binders at Rust admission", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "point item = coordinate(x: 100, y: 200)",
+      "point Outside = coordinate(x: item#x, y: item#y)",
+      "module Scan(first: point[], second: point[]) {",
+      "  for item in first {",
+      "    point Left = coordinate(x: item#x, y: item#y)",
+      "  }",
+      "  for item in second {",
+      "    point Right = coordinate(x: item#x, y: item#y)",
+      "  }",
+      "}",
+      "instance A = Scan(first: [(1, 2)], second: [(3, 4)])",
+      "instance B = Scan(first: [(9, 8)], second: [(7, 6)])",
+      "for i in range(min: 1, max: 1, step: 1) {",
+      "  point Range = coordinate(x: i, y: 10)",
+      "}"
+    ].join("\n"), true);
+    const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const numeric = input.scalarExpressionPayload?.numericBindings;
+    if (!numeric) throw new Error("missing compiler-generated numeric payload");
+    const elements = new Map(input.elements.map(element => [element.id, element]));
+    const qualified = input.bindingVersions?.forGroupOwners;
+    if (!qualified) throw new Error("missing concrete Module loop owners");
+    const owned = (instance: string, name: string) => {
+      const matches = input.elements.filter(element => {
+        const loop = element.parentGroupId && elements.get(element.parentGroupId);
+        const parent = loop && loop.parentGroupId && elements.get(loop.parentGroupId);
+        return element.name === name && parent && parent.name === instance;
+      });
+      expect(matches).toHaveLength(1);
+      const target = matches[0]!;
+      const loop = qualified.find(owner => owner.elementId === target.parentGroupId);
+      if (!loop) throw new Error("missing exact owning loop");
+      const entries = numeric.filter(entry => entry.elementId === target.id);
+      expect(entries).toHaveLength(2);
+      expect(entries.map(entry => entry.typedExpression)).toEqual(["x", "y"].map(property => expect.objectContaining({
+        kind: "geometryProperty", elementId: null, property, geometryValueBinderId: loop.iterationBindingId
+      })));
+      return { id: loop.iterationBindingId, entry: entries[0]! };
+    };
+    const aLeft = owned("A", "Left");
+    const aRight = owned("A", "Right");
+    const bLeft = owned("B", "Left");
+    const bRight = owned("B", "Right");
+    expect(new Set([aLeft.id, aRight.id, bLeft.id, bRight.id]).size).toBe(4);
+    const { reference, rust } = await evaluateBoth(fixture);
+    for (const passing of [reference, rust]) {
+      expect(passing.errors).toEqual([]);
+      expect(passing.geometryValueErrors ?? []).toEqual([]);
+      expectOccurrenceProvenance(fixture, passing, [
+        loop("A", "Left", [[1, 2]]), loop("A", "Right", [[3, 4]]),
+        loop("B", "Left", [[9, 8]]), loop("B", "Right", [[7, 6]]), loop(null, "Range", [[1, 10]])
+      ]);
+    }
+    const typed = aLeft.entry.typedExpression;
+    if (typed?.kind !== "geometryProperty") throw new Error("missing direct point property");
+    const range = input.elements.find(element => element.name === "Range");
+    const outside = numeric.find(entry => entry.elementId === elementNamed(fixture, "Outside").id &&
+      entry.parameterKey === aLeft.entry.parameterKey);
+    const rangeEntry = numeric.find(entry => entry.elementId === range?.id && entry.parameterKey === aLeft.entry.parameterKey);
+    if (!range?.parentGroupId || !rangeEntry || !outside) throw new Error("missing independent mutation controls");
+    const withTyped = (victim: typeof aLeft.entry, expression: typeof typed) => ({
+      ...input,
+      scalarExpressionPayload: {
+        ...input.scalarExpressionPayload,
+        numericBindings: numeric.map(entry => entry === victim ? { ...entry, typedExpression: expression } : entry)
+      }
+    });
+    for (const foreign of ["unknown-point-iteration", aRight.id, bLeft.id, `binding:iteration:${range.parentGroupId}`]) {
+      await expect(rustStdio.evaluateInput(withTyped(aLeft.entry, {
+        ...typed, geometryValueBinderId: foreign
+      }))).rejects.toThrow("numeric-binding-payload-invalid: numeric binding typedExpression point binder is not owned");
+    }
+    await expect(rustStdio.evaluateInput(withTyped(rangeEntry, {
+      ...typed, geometryValueBinderId: `binding:iteration:${range.parentGroupId}`
+    }))).rejects.toThrow("numeric-binding-payload-invalid: numeric binding typedExpression point binder is not owned");
+    await expect(rustStdio.evaluateInput(withTyped(outside, typed)))
+      .rejects.toThrow("numeric-binding-payload-invalid: numeric binding typedExpression point binder is not owned");
+  });
+
   it.each([
     { source: "[3, 7]", expected: 7 },
     { source: "[7, 3]", expected: 3 },

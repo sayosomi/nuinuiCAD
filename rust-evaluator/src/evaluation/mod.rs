@@ -179,7 +179,8 @@ use line_intersections::is_self_intersecting_closed_path;
 use line_tangent_offset_point_evaluator::evaluate_line_tangent_offset_point;
 use numeric_binding_runtime::{
     apply_numeric_bindings, apply_numeric_bindings_for_drawable_inspection,
-    apply_numeric_bindings_in_frame, validate_numeric_bindings_payload, ValidatedNumericBinding,
+    apply_numeric_bindings_in_frame, validate_scoped_numeric_bindings_payload,
+    ValidatedNumericBinding,
 };
 use numeric_expression::{evaluate_numeric_or_push, numeric_value};
 use offset_line_evaluator::evaluate_offset_line;
@@ -919,6 +920,7 @@ fn decode_numeric_bindings(
     input: &EvaluationInput,
     scalar_program: Option<&ValidatedScalarProgram>,
     binding_versions: Option<&ValidatedBindingVersions>,
+    geometry_collection_nodes: &HashMap<String, types::GeometryInputCollectionNode>,
 ) -> Result<Option<Vec<ValidatedNumericBinding>>, EvaluationCommandError> {
     let regular_payload = input
         .scalar_expression_payload
@@ -1118,10 +1120,49 @@ fn decode_numeric_bindings(
         .map(|owner_id| format!("binding:iteration:{owner_id}"))
         .collect::<Vec<_>>();
     valid_binding_ids.extend(canonical_document_iteration_ids.iter().map(String::as_str));
-    validate_numeric_bindings_payload(
+    // This proof is offered per consumer, not to the global scalar binding
+    // set. Bind the existing execution ID to its concrete authored loop and
+    // its decoded point collection, then check ancestry at each use.
+    let mut duplicate_ids = HashSet::new();
+    let mut seen_ids = HashSet::new();
+    for id in input
+        .elements
+        .iter()
+        .filter_map(|element| element.get("id")?.as_str())
+    {
+        if !seen_ids.insert(id) {
+            duplicate_ids.insert(id);
+        }
+    }
+    let point_iteration_ids_by_owner: HashMap<_, _> = input
+        .elements
+        .iter()
+        .filter_map(|owner| {
+            let owner_id = owner.get("id")?.as_str()?;
+            if !duplicate_ids.is_empty()
+                || element_type(owner) != Some("forGroup")
+                || owner
+                    .get("iterationElementValueType")?
+                    .get("kind")?
+                    .as_str()?
+                    != "point"
+                || !geometry_collection_nodes
+                    .contains_key(owner.get("iterationSourceValueId")?.as_str()?)
+            {
+                return None;
+            }
+            let binding_id = binding_versions
+                .and_then(|versions| versions.for_group_owners_by_element_id.get(owner_id))
+                .map(|owner| owner.iteration_binding_id.clone())
+                .unwrap_or_else(|| format!("binding:iteration:{owner_id}"));
+            Some((owner_id, binding_id))
+        })
+        .collect();
+    validate_scoped_numeric_bindings_payload(
         &Value::Array(combined_payload),
         &elements_by_id,
         &valid_binding_ids,
+        &point_iteration_ids_by_owner,
     )
     .map(Some)
     .map_err(|message| EvaluationCommandError {
@@ -1297,8 +1338,14 @@ pub fn evaluate_document(
     }
     let property_bindings =
         decode_property_bindings(&input, scalar_program.as_ref(), binding_versions.as_ref())?;
-    let numeric_bindings =
-        decode_numeric_bindings(&input, scalar_program.as_ref(), binding_versions.as_ref())?;
+    let geometry_collection_nodes =
+        decode_geometry_collection_nodes(input.geometry_collection_nodes.as_ref())?;
+    let numeric_bindings = decode_numeric_bindings(
+        &input,
+        scalar_program.as_ref(),
+        binding_versions.as_ref(),
+        &geometry_collection_nodes,
+    )?;
     let control_boolean_bindings = decode_control_boolean_bindings(
         &input,
         scalar_program.as_ref(),
@@ -1315,8 +1362,6 @@ pub fn evaluate_document(
     let geometry_input_targets =
         decode_geometry_input_targets(input.geometry_input_targets.as_ref())?;
     let module_parameter_occurrence_targets = decode_module_parameter_occurrence_targets(&input)?;
-    let geometry_collection_nodes =
-        decode_geometry_collection_nodes(input.geometry_collection_nodes.as_ref())?;
     let conditional_dependency_graph = decode_conditional_dependency_graph(
         input
             .scalar_expression_payload
@@ -3085,9 +3130,16 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
     let property_bindings =
         decode_property_bindings(&input, scalar_program.as_ref(), binding_versions.as_ref())
             .expect("evaluation test input property_bindings must be valid");
-    let numeric_bindings =
-        decode_numeric_bindings(&input, scalar_program.as_ref(), binding_versions.as_ref())
-            .expect("evaluation test input numeric_bindings must be valid");
+    let geometry_collection_nodes =
+        decode_geometry_collection_nodes(input.geometry_collection_nodes.as_ref())
+            .expect("evaluation test input geometry_collection_nodes must be valid");
+    let numeric_bindings = decode_numeric_bindings(
+        &input,
+        scalar_program.as_ref(),
+        binding_versions.as_ref(),
+        &geometry_collection_nodes,
+    )
+    .expect("evaluation test input numeric_bindings must be valid");
     let control_boolean_bindings =
         decode_control_boolean_bindings(&input, scalar_program.as_ref(), binding_versions.as_ref())
             .expect("evaluation test input control_boolean_bindings must be valid");
@@ -3106,9 +3158,6 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
     let geometry_input_targets =
         decode_geometry_input_targets(input.geometry_input_targets.as_ref())
             .expect("evaluation test input geometry_input_targets must be valid");
-    let geometry_collection_nodes =
-        decode_geometry_collection_nodes(input.geometry_collection_nodes.as_ref())
-            .expect("evaluation test input geometry_collection_nodes must be valid");
     let conditional_dependency_graph = decode_conditional_dependency_graph(
         input
             .scalar_expression_payload
