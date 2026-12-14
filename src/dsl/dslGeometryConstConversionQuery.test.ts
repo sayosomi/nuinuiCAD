@@ -13,28 +13,51 @@ const proposal = (text: string, direction: GeometryConstConversionDirection, rev
     assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `conversion:${index}`]))
   });
   const result = verifyGeometryConstConversionSemantics(
-    { ...source, sourceRevision: revision }, compiled, text.indexOf("A =") >= 0 ? text.indexOf("A =") : text.indexOf("A:"), direction
+    { ...source, sourceRevision: revision }, compiled, text.search(/\bA(?=\s*(?:=|:|in\b))/), direction
   );
   return result.status === "candidate" ? result.change.header : null;
 };
 
+const compile = (normalizedSource: string, sourceRevision: number) => {
+  const source = { normalizedSource, sourceRevision };
+  const preparsed = parseDslSnapshot(source);
+  const compiled = compileDslDocument(normalizedSource, {
+    preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `proof:${index}`]))
+  });
+  return { source, compiled };
+};
+
 describe("geometry const conversion header proposal", () => {
-  it("#2165 preserves the conversion refusal for valid explicit named and default Layers", () => {
+  it.each([
+    ["Ink", "to-const"], ["Ink", "to-drawable"], ["default", "to-const"], ["default", "to-drawable"]
+  ] as const)("#2166 preserves the exact named/default Layer clause: %s %s", (layer, direction) => {
     const prefix = "nui 1\nlayer Ink\n";
-    for (const layer of ["Ink", "default"]) {
-      const constant = prefix + `const A: point in ${layer} = coordinate(x: 3, y: 4)`;
-      const drawable = prefix + `point A in ${layer} = coordinate(x: 3, y: 4)`;
-      for (const source of [constant, drawable]) {
-        expect(compileDslDocument(source).diagnostics).toEqual([]);
-      }
-      expect(proposal(constant, "to-drawable")).toBeNull();
-      const source = { normalizedSource: drawable, sourceRevision: 1 };
-      const preparsed = parseDslSnapshot(source);
-      const compiled = compileDslDocument(drawable, {
-        preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `test:${index}`]))
-      });
-      expect(verifyGeometryConstConversionSemantics(source, compiled, drawable.indexOf("A in"), "to-const").status).toBe("rejected");
-    }
+    const suffix = "  in " + layer + "  = coordinate(x: 3, y: 4) // keep";
+    const before = direction === "to-const" ? "point A" : "const A: point";
+    const next = direction === "to-const" ? "const A: point" : "point A";
+    const text = prefix + before + suffix;
+    const expected = prefix + next + suffix;
+    const input = compile(text, 1);
+    expect(input.compiled.diagnostics).toEqual([]);
+    const change = verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("A"), direction);
+    expect(change.status).toBe("candidate");
+    if (change.status !== "candidate") throw new Error("missing exact conversion");
+    expect(change.change.header).toMatchObject({
+      from: prefix.length, to: prefix.length + before.length, expectedText: before, newText: next
+    });
+    expect(change.change.proposedSource).toBe(expected);
+    const target = change.change.header.statementIndex;
+    const sourceRow = change.change.before.sourceLexicalNamespace!.layerMembershipsByStatementIndex.get(target)!;
+    const targetRow = change.change.candidate.sourceLexicalNamespace!.layerMembershipsByStatementIndex.get(target)!;
+    expect(sourceRow).toMatchObject({ explicit: true, layerName: layer, sourceStatementId: change.change.header.statementId });
+    expect(targetRow).toMatchObject({ explicit: true, layerName: layer,
+      layerIdentity: sourceRow.layerIdentity, sourceStatementId: sourceRow.sourceStatementId });
+    const segment = targetRow.referencePhysicalSpan!.segments[0]!;
+    expect(expected.slice(segment.from, segment.to)).toBe(layer);
+  });
+
+  it("keeps the unannotated conversion routes", () => {
+    const prefix = "nui 1\nlayer Ink\n";
     expect(proposal(prefix + "const A: point = coordinate(x: 3, y: 4)", "to-drawable")).not.toBeNull();
     expect(proposal(prefix + "point A = coordinate(x: 3, y: 4)", "to-const")).not.toBeNull();
   });
@@ -75,14 +98,6 @@ describe("geometry const conversion header proposal", () => {
 });
 
 describe("geometry const conversion compiler proof", () => {
-  const compile = (normalizedSource: string, sourceRevision: number) => {
-    const source = { normalizedSource, sourceRevision };
-    const preparsed = parseDslSnapshot(source);
-    const compiled = compileDslDocument(normalizedSource, {
-      preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `proof:${index}`]))
-    });
-    return { source, compiled };
-  };
   const source = [
     "nui 1", "const broken: number = missing", "point A = coordinate(x: 3, y: 4)",
     "line Edge = segment(start: (0, 0), end: A)"
@@ -149,17 +164,13 @@ describe("geometry const conversion compiler proof", () => {
     if (back.status === "candidate") expect(back.change.proposedSource).toBe(source);
   });
 
-  it("does not discard explicit layer assignment or drawable-only transformations", () => {
-    const fixtures = [
-      ["nui 1", "layer Visible", "point A in Visible = coordinate(x: 3, y: 4)"],
-      ["nui 1", "point A = coordinate(x: 3, y: 4)", "move A (from: (0, 0), to: (1, 0))"]
-    ];
-    for (const lines of fixtures) {
-      const text = lines.join("\n");
-      const input = compile(text, 1);
-      const plan = verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("point A") + 6, "to-const");
-      expect(plan.status).toBe("rejected");
-    }
+  it("retains the drawable-only transformation refusal on a valid explicit Layer target", () => {
+    const text = ["nui 1", "layer Ink", "line A in Ink = segment(start: (0, 0), end: (3, 4))",
+      "move A (from: (0, 0), to: (1, 0))"].join("\n");
+    const input = compile(text, 1);
+    expect(input.compiled.diagnostics).toEqual([]);
+    expect(verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("A in"), "to-const"))
+      .toEqual({ status: "rejected", reason: "candidate-unavailable" });
   });
 
   it("rejects an ambiguous authored use instead of routing it to a different owner (N3)", () => {
@@ -300,4 +311,48 @@ describe("geometry conversion preserves output layer references through source o
     expect(verifyGeometryConstConversionSemantics(source, compiled, text.indexOf("A ="), "to-const"))
       .toEqual({ status: "rejected", reason: "semantic-proof-failed" });
   });
+});
+
+it.each([
+  ["line A", "const A: line", "segment(start: (0, 0), end: (3, 4))"],
+  ["arc A", "const A: path", "arc(center: (0, 0), radius: 5, start: 0, end: 90, direction: @counterclockwise)"],
+  ["curve A", "const A: path", "bezier(start: (0, 0), end: (3, 4), startAngle: 0, startLength: 1, endAngle: 180, endLength: 1)"]
+])("#2166 preserves scoped explicit Layer with %s", (header, constant, initializer) => {
+  const text = ["nui 1", "layer Outer", "layer Ink", "group G in Outer {",
+    "  " + header + "\t in Ink = " + initializer, "}"].join("\n");
+  const input = compile(text, 1);
+  expect(input.compiled.diagnostics).toEqual([]);
+  const there = verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("A\t"), "to-const");
+  expect(there.status).toBe("candidate");
+  if (there.status !== "candidate") throw new Error("missing scoped conversion");
+  expect(there.change.proposedSource).toBe(text.replace(header, constant));
+  const back = verifyGeometryConstConversionSemantics({ normalizedSource: there.change.proposedSource, sourceRevision: 2 },
+    there.change.candidate, there.change.proposedSource.indexOf("A:"), "to-drawable");
+  expect(back.status).toBe("candidate");
+  if (back.status === "candidate") expect(back.change.proposedSource).toBe(text);
+});
+
+it.each(["Ink", "default"])("#2166 refuses missing, stale or conflicting membership proofs for %s", layer => {
+  const text = ["nui 1", "layer Ink", "layer Other", "point A in " + layer + " = coordinate(x: 3, y: 4)"].join("\n");
+  const { source, compiled } = compile(text, 1);
+  expect(compiled.diagnostics).toEqual([]);
+  const caret = text.indexOf("A in");
+  const index = compiled.statements.findIndex(statement => statement.name === "A");
+  const namespace = compiled.sourceLexicalNamespace!;
+  const row = namespace.layerMembershipsByStatementIndex.get(index)!;
+  const range = row.referencePhysicalSpan!.segments[0]!;
+  expect(verifyGeometryConstConversionSemantics(source, compiled, caret, "to-const").status).toBe("candidate");
+  for (const next of [
+    null,
+    { ...row, sourceStatementId: "different-owner" },
+    { ...row, layerIdentity: "different-layer" },
+    { ...row, referencePhysicalSpan: { sourceRevision: 0, segments: [range] } },
+    { ...row, referencePhysicalSpan: { sourceRevision: 1, segments: [{ from: range.from - 1, to: range.to }] } }
+  ]) {
+    const memberships = new Map(namespace.layerMembershipsByStatementIndex);
+    if (next) memberships.set(index, next); else memberships.delete(index);
+    expect(verifyGeometryConstConversionSemantics(source, {
+      ...compiled, sourceLexicalNamespace: { ...namespace, layerMembershipsByStatementIndex: memberships }
+    }, caret, "to-const").status).toBe("rejected");
+  }
 });

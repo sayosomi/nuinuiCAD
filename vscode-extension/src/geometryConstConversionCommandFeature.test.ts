@@ -202,3 +202,19 @@ describe("geometry const conversion Source transaction", () => {
     }
   });
 });
+
+it.each([
+  ["to-const", "point Subject", "const Subject: point", "Ink"],
+  ["to-drawable", "const Subject: point", "point Subject", "default"]
+] as const)("#2166 preserves CRLF, Layer bytes and comments with one native edit (%s)", async (direction, header, replacement, layer) => {
+  const raw = ["nui 1", "// 🧵", "layer Ink", header + " \t in " + layer + "  = coordinate(x: 3, y: 4) // keep",
+    "line Edge = segment(start: (0, 0), end: Subject)"].join("\r\n");
+  const state = setup(raw, { direction });
+  try {
+    await state.execute();
+    expect(state.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    expect(state.document.getText()).toBe(raw.replace(header, replacement));
+    expect(mocks.proof).toHaveBeenCalledOnce();
+    expect(mocks.information).not.toHaveBeenCalled();
+  } finally { state.feature.dispose(); }
+});
