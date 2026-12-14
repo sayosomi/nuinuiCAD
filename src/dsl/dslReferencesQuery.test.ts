@@ -867,7 +867,8 @@ it("#2257 keeps the authored output slot, backing Layer, Group and receiver as s
     "group Placed {", "  instance A = Piece()", "  instance B = Piece()", "}",
     "layout L {", "  place Placed(at: (0, 0))", "}",
     "print P(layout: L, layers: [Placed::A.publicSeam], paper: a4, overlap: 0)",
-    "svg S(layout: L, layers: [Placed::B.publicSeam], margin: 0)"
+    "svg S(layout: L, layers: [Placed::B.publicSeam], margin: 0)",
+    "layer ::Placed::A.publicSeam(visible: false)"
   ].join("\n");
   const doc = compile(source);
   expect(doc.diagnostics).toEqual([]);
@@ -877,7 +878,10 @@ it("#2257 keeps the authored output slot, backing Layer, Group and receiver as s
   };
   const a = "Placed::A.publicSeam", b = "Placed::B.publicSeam";
   const publicName = range("publicSeam:", 0, 10);
-  const references = [range(a, "Placed::A.".length, 10), range(b, "Placed::B.".length, 10)];
+  const references = [
+    range(a, "Placed::A.".length, 10), range(b, "Placed::B.".length, 10),
+    range("layer ::Placed::A.publicSeam", "layer ::Placed::A.".length, 10)
+  ];
   const query = (position: number) => ({
     source: { normalizedSource: source, sourceRevision: 7 }, position, semantic: snapshot(source, 7, doc)
   });
@@ -898,5 +902,46 @@ it("#2257 keeps the authored output slot, backing Layer, Group and receiver as s
   const instance = range("instance A =", "instance ".length, 1);
   expect(queryDslDefinition(query(source.indexOf(a) + "Placed::".length))).toEqual({
     referenceRange: range(a, "Placed::".length, 1), declarationRange: instance
+  });
+});
+
+it("#2310 binds visibility references to the exact boolean rather than the Layer name or a same-name Group local", () => {
+  const source = [
+    "nui 1",
+    "const Gate: boolean = false",
+    "layer Gate(visible: Gate)",
+    "group G {",
+    "  const Gate: boolean = true",
+    "  layer Mark(visible: Gate)",
+    "  layer Outer(visible: ::Gate)",
+    "}",
+    "layer default(visible: Gate)"
+  ].join("\n");
+  const doc = compile(source);
+  expect(doc.diagnostics).toEqual([]);
+  const range = (text: string, offset: number) => {
+    const from = source.indexOf(text) + offset;
+    return { from, to: from + 4 };
+  };
+  const root = range("const Gate", "const ".length);
+  const local = range("  const Gate", "  const ".length);
+  const rootReferences = [
+    range("layer Gate(visible: Gate", "layer Gate(visible: ".length),
+    range("visible: ::Gate", "visible: ::".length),
+    range("layer default(visible: Gate", "layer default(visible: ".length)
+  ];
+  const localReference = range("layer Mark(visible: Gate", "layer Mark(visible: ".length);
+  const query = (position: number) => ({
+    source: { normalizedSource: source, sourceRevision: 7 }, position, semantic: snapshot(source, 7, doc)
+  });
+  for (const referenceRange of rootReferences) {
+    expect(queryDslDefinition(query(referenceRange.from + 1))).toEqual({ referenceRange, declarationRange: root });
+    expect(queryDslReferences(query(referenceRange.from + 1))).toMatchObject({
+      declarationRange: root, referenceRanges: rootReferences
+    });
+  }
+  expect(queryDslDefinition(query(localReference.from + 1))).toEqual({ referenceRange: localReference, declarationRange: local });
+  expect(queryDslReferences(query(localReference.from + 1))).toMatchObject({
+    declarationRange: local, referenceRanges: [localReference]
   });
 });

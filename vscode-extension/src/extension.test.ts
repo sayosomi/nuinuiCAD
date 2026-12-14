@@ -766,8 +766,8 @@ const documentFor = (
     const boundedLine = Math.min(Math.max(line, 0), starts.length - 1);
     const start = starts[boundedLine]!;
     let end = boundedLine + 1 < starts.length ? starts[boundedLine + 1]! : sourceText.length;
-    if (sourceText[end - 1] === "\n") end -= 1;
-    if (sourceText[end - 1] === "\r") end -= 1;
+    if (end > start && sourceText[end - 1] === "\n") end -= 1;
+    if (end > start && sourceText[end - 1] === "\r") end -= 1;
     return { line: boundedLine, start, end };
   };
   const document: TestDocument = {
@@ -3253,7 +3253,32 @@ describe("VS Code production document lifecycle", () => {
           activate(context, focus, registry);
         });
       panel = openPanelFor(editor);
+      if (emptyCopyProbe) {
+        const rawText = document.getText;
+        document.getText = (range?: vscode.Range) => range
+          ? rawText().slice(document.offsetAt(range.start), document.offsetAt(range.end)) : rawText();
+        editor.edit.mockImplementation(async callback => {
+          const first = editor.editBuilder.replace.mock.calls.length;
+          callback(editor.editBuilder);
+          const changes = editor.editBuilder.replace.mock.calls.slice(first).map(([range, text]) => ({
+            range, from: document.offsetAt(range.start), to: document.offsetAt(range.end), text
+          })).sort((a, b) => b.from - a.from);
+          let edited = rawText();
+          for (const change of changes) edited = edited.slice(0, change.from) + change.text + edited.slice(change.to);
+          document.setSourceText(edited);
+          document.version += 1;
+          document.isDirty = true;
+          const contentChanges = changes.map(change => ({
+            range: change.range,
+            rangeOffset: change.from, rangeLength: change.to - change.from, text: change.text
+          }));
+          queueMicrotask(() => emitDocumentChange(document, undefined, contentChanges));
+          return true;
+        });
+      }
       const handle = messageHandlerFor(panel);
+      const layerHandlers = panel.webview.onDidReceiveMessage.mock.calls.map(([listener]) =>
+        listener as (message: unknown) => Promise<void> | void);
       const toHost: VscodeToExtensionMessage[] = [];
       const toView: ExtensionToVscodeMessage[] = [];
       const heldSnapshots: Extract<ExtensionToVscodeMessage, { type: "canvasCommand"; commandId: "duplicateAsSnapshot" }>[] = [];
@@ -3360,8 +3385,11 @@ describe("VS Code production document lifecycle", () => {
               id: message.identity?.runtimeElementId ?? "unavailable", ...authority(useCadUiStore.getState())
             });
           }
-          const wire = alterLocalProof?.(message) ?? message;
-          const request = handle(JSON.parse(JSON.stringify(wire))).catch(error => { errors.push(error); });
+          const wire = JSON.parse(JSON.stringify(alterLocalProof?.(message) ?? message));
+          const delivery = emptyCopyProbe && wire.type === "canvasLayerVisibilityEdit"
+            ? (async () => { for (const listener of layerHandlers) await listener(wire); })()
+            : handle(wire);
+          const request = delivery.catch(error => { errors.push(error); });
           pending.add(request);
           void request.then(() => pending.delete(request));
         }
@@ -4330,14 +4358,28 @@ describe("VS Code production document lifecycle", () => {
         await select(subjects[0]!.id);
         expect(useCadUiStore.getState().selectedElementId).toBe(subjects[0]!.id);
         const beforeLayer = mocks.showErrorMessage.mock.calls.length;
-        await act(async () => { useCadUiStore.getState().toggleCanvasLayerVisibility("source-layer:builtin:default"); });
+        const defaultCheckbox = () => viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]')!;
+        const toggleSourceDefault = async (checked: boolean) => {
+          await vi.waitFor(() => expect(defaultCheckbox().disabled).toBe(false));
+          const beforeEdits = editor.edit.mock.calls.length;
+          await act(async () => { fireEvent.click(defaultCheckbox()); await Promise.all([...pending]); });
+          await vi.waitFor(() => {
+            expect(document.getText()).toContain(`layer default(visible: ${checked})`);
+            expect([...toView].reverse().find(message => message.type === "canvasLayerVisibilityEditResult")).toMatchObject({ status: "applied" });
+            expect(useCadDocumentStore.getState().sourceText).toBe(document.getText());
+            expect(defaultCheckbox().checked).toBe(checked);
+            expect(defaultCheckbox().disabled).toBe(false);
+          });
+          expect(editor.edit.mock.calls.length - beforeEdits).toBe(1);
+        };
+        await toggleSourceDefault(false);
         await vi.waitFor(empty);
         await settle();
         expect(mocks.showErrorMessage).toHaveBeenCalledTimes(beforeLayer);
         mocks.displayLanguage = "ja";
         await showEmptyNotice("layer OFF", ja);
         await showEmptyDefinitionNotice("nuinuiCAD: 定義に移動する図形を選択してください。");
-        await act(async () => { useCadUiStore.getState().toggleCanvasLayerVisibility("source-layer:builtin:default"); });
+        await toggleSourceDefault(true);
         empty();
         expect(emptyGate()).toBe(true);
         // #2138: real layer activation, the shipping editable-focus bridge,
@@ -4417,7 +4459,10 @@ describe("VS Code production document lifecycle", () => {
                 fireEvent.click(checkbox, { detail: 0 });
                 await Promise.all([...pending]);
               });
-              expect(checkbox.checked).toBe(checked);
+              await vi.waitFor(() => {
+                expect(checkbox.checked).toBe(checked);
+                expect(checkbox.disabled).toBe(false);
+              });
               expect(owner.activeElement).toBe(checkbox);
               expect(latestContextValueFor("nuinuiCAD.webviewEditableFocus")).toBe(true);
               empty();
@@ -5927,16 +5972,21 @@ describe("VS Code production document lifecycle", () => {
       expect(evidence()).toEqual(settledEvidence);
       const offered = incoming.findLast(message => message.type === "canvasMissingDefinitionDisplay" && message.display !== null);
       if (offered?.type !== "canvasMissingDefinitionDisplay") throw new Error("Missing the real renderer offer");
-      // Real pinned drawing: hiding the selected layer withdraws only the refusal
-      // gate, and replaying the previous offer cannot bring it back.
-      await act(async () => { useCadUiStore.getState().toggleCanvasLayerVisibility('source-layer:builtin:default'); });
-      await vi.waitFor(() => expect(gates()).toMatchObject({ feedback: false, key: false, palette: false }));
-      expect(renderedPoint(selectedRing)).toBe(false);
-      await inbound(offered);
-      expect(gates().feedback).toBe(false);
-      await act(async () => { useCadUiStore.getState().toggleCanvasLayerVisibility('source-layer:builtin:default'); });
-      await vi.waitFor(() => expect(gates().feedback).toBe(true));
+      // A pinned drawing is retained evidence, not edit authority. A Canvas
+      // checkbox cannot change the retained Layer or retire the valid refusal.
+      const defaultLayer = viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]');
+      expect(defaultLayer).not.toBeNull();
+      expect(defaultLayer?.disabled).toBe(true);
+      const sourceBefore = doc.getText();
+      const editRequests = () => incoming.filter(message => message.type === "canvasLayerVisibilityEdit").length;
+      const beforeLayer = editRequests();
+      await act(async () => { fireEvent.click(defaultLayer!); });
+      expect(editRequests()).toBe(beforeLayer);
+      expect(doc.getText()).toBe(sourceBefore);
+      expect(gates()).toMatchObject({ feedback: true, key: true, palette: true });
       expect(renderedPoint(selectedRing)).toBe(true);
+      await inbound(offered);
+      expect(gates().feedback).toBe(true);
       expect(savedReads).toHaveBeenCalledTimes(beforeExplicitReads + 2);
       expect(outgoing.filter(message => message.type === "rustEvaluationResponse")).toHaveLength(beforeExplicitRust);
 
@@ -5984,11 +6034,11 @@ describe("VS Code production document lifecycle", () => {
         expect(gates().feedback).toBe(true);
       });
       await duringSavedRead(async () => {
-        await act(async () => { useCadUiStore.getState().toggleCanvasLayerVisibility('source-layer:builtin:default'); });
-        await vi.waitFor(() => expect(gates().feedback).toBe(false));
-        await act(async () => { useCadUiStore.getState().toggleCanvasLayerVisibility('source-layer:builtin:default'); });
-        await vi.waitFor(() => expect(gates().feedback).toBe(true));
-      });
+        await act(async () => { fireEvent.click(defaultLayer!); });
+        expect(editRequests()).toBe(beforeLayer);
+        expect(doc.getText()).toBe(sourceBefore);
+        expect(gates().feedback).toBe(true);
+      }, async () => { throw Object.assign(new Error("still unreadable"), { code: "EACCES" }); });
 
       // The Host still sees the original offer: delay the actual renderer's
       // withdrawal and make the final response inspect the changed selection.
@@ -6091,6 +6141,8 @@ describe("VS Code production document lifecycle", () => {
       mocks.executeCommand.mockImplementation((...args: unknown[]) =>
         args[0] === "setContext" && args[1] === "nuinuiCAD.canvasCanExplainMissingDefinition" && args[2] === false
           ? nativeContextBarrier : execute?.(...args));
+      const restoredFrameStart = incoming.length;
+      const restoredPublicationStart = outgoing.length;
       const heldObservations: VscodeToExtensionMessage[] = [];
       holdRendererMessage = message => {
         if (message.type !== "canvasObservationPublication") return false;
@@ -6118,6 +6170,18 @@ describe("VS Code production document lifecycle", () => {
           expect(evidence()).toEqual(settledEvidence);
         });
         await graphFor(true);
+        // Settled graph diagnostics precede a fresh, graph-qualified Canvas draw.
+        // Until that draw the renderer can still be showing the retained frame.
+        await vi.waitFor(() => {
+          const publication = outgoing.slice(restoredPublicationStart).reverse().find(message =>
+            message.type === "multiDocumentGraphPublication" && message.status === "current" && message.graph?.valid);
+          expect(publication).toBeDefined();
+          expect(incoming.slice(restoredFrameStart)).toContainEqual(expect.objectContaining({
+            type: "canvasFrameDrawn", documentVersion: doc.version,
+            graphIdentity: expect.objectContaining({ graphRevision:
+              publication?.type === "multiDocumentGraphPublication" ? publication.graph?.revision : undefined })
+          }));
+        });
         await dispatch(oldAdmission);
         expect(evidence()).toEqual(settledEvidence);
         expect(editor.selection).toBe(caret);
@@ -6815,46 +6879,28 @@ describe("VS Code production document lifecycle", () => {
       await chooseReference("N.Tip", "Body");
       await vi.waitFor(() => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["Visible#start"], ["Visible#start"], ["N.Tip"]]));
 
-      // This layer is declared and used only by the saved imported Module.
-      // Hiding it retires a live native invocation, not the entire stale frame.
-      const importedLayer = await screen.findByRole("checkbox", { name: "Show layer imported_markers" }) as HTMLInputElement;
-      expect(importedLayer.checked).toBe(true);
-      const importedPoint = screenPoint(10, 20);
-      fireEvent.contextMenu(viewport, { button: 2, clientX: importedPoint.x, clientY: importedPoint.y });
-      const importedContext = JSON.parse(viewport.dataset.vscodeContext!);
-      await open(importedContext);
-      await screen.findByRole("tree", { name: "Copy Reference" });
-      await act(async () => { fireEvent.click(importedLayer); });
-      expect(importedLayer.checked).toBe(false);
-      await vi.waitFor(() => expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull());
-      expect(cue()).toBeNull();
+      // The saved private Layer has no caller override, and a pinned
+      // presentation is not mutable. Stale Copy retains its own exact proof.
+      const layerControls = [...viewport.querySelectorAll<HTMLInputElement>('input[aria-label^="Show layer"]')];
+      const importedLayer = layerControls.find(input => input.getAttribute("aria-label")?.endsWith("imported_markers"));
+      if (importedLayer) {
+        expect(importedLayer.disabled).toBe(true);
+        await act(async () => { fireEvent.click(importedLayer); });
+      }
+      expect(layerControls.some(input => !input.disabled)).toBe(false);
+      expect(requests.filter(message => message.type === "canvasLayerVisibilityEdit")).toEqual([]);
       const tipProofs = () => requests.filter(message =>
         message.type === "canvasReferenceCopyProof" && message.identity?.runtimeElementId === tip).length;
-      const beforeHiddenClick = tipProofs();
-      await click(10, 20);
-      expect(tipProofs()).toBe(beforeHiddenClick);
-      fireEvent.contextMenu(viewport, { button: 2, clientX: importedPoint.x, clientY: importedPoint.y });
-      expect(JSON.parse(viewport.dataset.vscodeContext!)).not.toHaveProperty("nuinuiCAD.canvasCanCopyReference");
-      await open(importedContext);
-      await open();
-      expect(cue()).toBeNull();
-      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(3);
-
-      // A root drawable is still provable: this was a dependency-layer filter,
-      // not a fallback that disabled all stale interaction.
+      const beforeFreshClick = tipProofs();
       await click(40, 0);
-      await assertSelection(visible, "while the imported layer is hidden");
+      await assertSelection(visible, "root geometry remains independently provable");
       await click(-60, 50);
       expect(cue()).toBeNull();
-      await act(async () => { fireEvent.click(importedLayer); });
-      expect(importedLayer.checked).toBe(true);
-      expect(tipProofs()).toBe(beforeHiddenClick);
-      expect(cue()).toBeNull();
       await open();
       expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(3);
       await click(10, 20);
-      await assertSelection(tip, "only after a new imported-point click after layer restoration");
-      expect(tipProofs()).toBe(beforeHiddenClick + 1);
+      await assertSelection(tip, "a fresh imported-point click supplies fresh Copy proof");
+      expect(tipProofs()).toBe(beforeFreshClick + 1);
 
       await click(90, 30);
       await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
@@ -13069,7 +13115,7 @@ describe("VS Code production document lifecycle", () => {
     const rootPath = join(folder, "root.nui");
     const libraryPath = join(folder, "piece.nui");
     const model = [
-      "layer seam", "layer ink", "group Pattern {",
+      "layer default(visible: false)", "layer seam(visible: false)", "layer ink", "group Pattern {",
       "  point Ref in seam = coordinate(x: 20, y: 20)",
       "  point VisiblePoint in ink = coordinate(x: 50, y: 35)",
       "  line HiddenDefault = segment(start: (0, 0), end: (10, 0))",
@@ -13206,7 +13252,7 @@ describe("VS Code production document lifecycle", () => {
         await awaitFrame(index + 2, since);
         expect(useCadDocumentStore.getState().sourceText).toBe(bytes);
         expect(useCadUiStore.getState()).toMatchObject({
-          hiddenCanvasLayerIds: new Set(hidden), canvasViewport: viewportStart, ...display
+          hiddenCanvasLayerIds: new Set(), canvasViewport: viewportStart, ...display
         });
         assertContext(false);
         expect(setState).not.toHaveBeenCalled();
@@ -13232,7 +13278,7 @@ describe("VS Code production document lifecycle", () => {
       expect(useCadUiStore.getState().canvasViewport).not.toEqual(viewportStart);
       expect(setState).toHaveBeenCalledTimes(3);
       const nextViewport = useCadUiStore.getState().canvasViewport;
-      expect(nativeState).toEqual({ version: 1, hiddenCanvasLayerIds: hidden,
+      expect(nativeState).toEqual({ version: 1,
         canvasViewport: nextViewport, ...display, showCanvasPointNames: true, showCanvasPoints: true });
       const since = incoming.length;
       mounted!.unmount();
@@ -23152,6 +23198,145 @@ it("#2350 Problems authority preserves ordinary and explicit rows during automat
     release?.();
     await observation;
     for (const subscription of context?.subscriptions.splice(0) ?? []) subscription.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+it("#2310 applies one native Canvas Layer edit to the current Source and rejects stale follow-ups", async () => {
+  const source = "nui 1\nconst Show: boolean = true\nlayer Guide(visible: Show)\nlayer default(visible: false) // keep\npoint P = coordinate(x: 0, y: 0)\n";
+  const document = documentFor("/tmp/layer-native.nui", "file:///tmp/layer-native.nui", source);
+  document.languageId = "nui";
+  const getText = document.getText;
+  document.getText = (range?: vscode.Range) => range
+    ? getText().slice(document.offsetAt(range.start), document.offsetAt(range.end))
+    : getText();
+  const editor = editorFor(document);
+  const context = setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+  editor.edit.mockImplementationOnce(async callback => {
+    callback(editor.editBuilder);
+    const [range, replacement] = editor.editBuilder.replace.mock.calls[0]!;
+    const current = getText();
+    document.setSourceText(current.slice(0, document.offsetAt(range.start)) + replacement + current.slice(document.offsetAt(range.end)));
+    document.version += 1;
+    return true;
+  });
+  const panel = openPanelFor(editor);
+  // The lightweight panel fixture retains only the last listener by default.
+  // Production registers the Canvas handler and the editable-focus observer.
+  const handlers = panel.webview.onDidReceiveMessage.mock.calls.map(([listener]) =>
+    listener as (message: unknown) => Promise<void> | void);
+  (panel as TestPanel & { messageHandler: (message: unknown) => Promise<void> }).messageHandler = async message => {
+    for (const listener of handlers) await listener(message);
+  };
+  const handler = messageHandlerFor(panel);
+  await handler({ type: "webviewReady" });
+  const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+  await vi.waitFor(() => expect(host.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({
+    status: "current", owner: "local", documentVersion: document.version
+  }));
+  const liveSession = observationInstrumentation.languageSessions.find(session =>
+    (session as { getSource(): string }).getSource() === source) as { getSourceRevision(): number } | undefined;
+  expect(liveSession).toBeDefined();
+  const snapshot = currentCompiledSemanticSnapshotFor(liveSession as Parameters<typeof currentCompiledSemanticSnapshotFor>[0]);
+  const authoredControl = snapshot?.compiled.document?.sourceLayerBindingControls?.find(control => control.name === "Show");
+  expect(authoredControl?.sourceOffset).toBe(source.indexOf("Show:"));
+  await handler({ type: "canvasLayerBindingDefinition",
+    documentUri: String(canonicalVscodeDocumentId(document.uri as unknown as vscode.Uri)),
+    documentVersion: document.version, sourceRevision: liveSession!.getSourceRevision(), bindingId: authoredControl!.bindingId
+  });
+  const expectedCaret = new vscode.Position(1, "const ".length);
+  expect(mocks.showTextDocument).toHaveBeenCalledWith(document, { selection: new vscode.Range(expectedCaret, expectedCaret) });
+  const request = { type: "canvasLayerVisibilityEdit" as const,
+    documentUri: String(canonicalVscodeDocumentId(document.uri as unknown as vscode.Uri)), documentVersion: document.version,
+    sourceRevision: liveSession!.getSourceRevision(), operation: { targets: [{ kind: "default" as const }], visible: true } };
+  await handler(request);
+  expect(panel.webview.postMessage.mock.calls.map(([row]) => (row as { type?: string }).type)).toContain("canvasLayerVisibilityEditResult");
+  expect(editor.edit).toHaveBeenCalledTimes(1);
+  expect(editor.edit.mock.calls[0]?.[1]).toEqual({ undoStopBefore: true, undoStopAfter: true });
+  expect(document.getText()).toBe(source.replace("false", "true"));
+  await handler(request);
+  expect(editor.edit).toHaveBeenCalledTimes(1);
+  expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+    type: "canvasLayerVisibilityEditResult", status: "rejected"
+  }));
+  for (const subscription of context.subscriptions) subscription.dispose();
+});
+
+it("#2310 rejects an old graph Layer F12 after saved dependency replacement and opens only the current owner", async () => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2310-layer-definition-"));
+  const rootPath = join(folder, "root.nui");
+  const libraryPath = join(folder, "piece.nui");
+  const source = 'nui 1\nimport "./piece.nui" as lib\ninstance A = lib::Piece()\n';
+  const library = "nui 1\nexport module Piece() {\n  const Show: boolean = true\n  layer Ink(visible: Show)\n  export { layer Ink: layer Ink }\n}\n";
+  const changed = library.replace("  const Show:", "  // shifted declaration\n  const Show:");
+  const document = documentFor(rootPath, `file://${rootPath}`, source);
+  const dependency = documentFor(libraryPath, `file://${libraryPath}`, library);
+  document.languageId = dependency.languageId = "nui";
+  const editor = editorFor(document);
+  const host = createVscodeModuleMultiDocumentHost();
+  let context: ReturnType<typeof setup> | undefined;
+  let panel: TestPanel | undefined;
+  try {
+    await Promise.all([writeFile(rootPath, source), writeFile(libraryPath, library)]);
+    context = setup(false, editor, [document], undefined, () => host.start());
+    mocks.openTextDocument.mockImplementation(async uri => {
+      expect(uri.fsPath).toBe(libraryPath);
+      return dependency;
+    });
+    panel = openPanelFor(editor);
+    const handlers = panel.webview.onDidReceiveMessage.mock.calls.map(([listener]) =>
+      listener as (message: unknown) => Promise<void> | void);
+    (panel as TestPanel & { messageHandler: (message: unknown) => Promise<void> }).messageHandler = async message => {
+      for (const listener of handlers) await listener(message);
+    };
+    const handler = messageHandlerFor(panel);
+    await handler({ type: "webviewReady" });
+    const current = () => host.diagnosticsStateFor(document as unknown as vscode.TextDocument);
+    await vi.waitFor(() => expect(current()).toMatchObject({ status: "current", owner: "multi-document" }));
+    const original = current();
+    if (original.status !== "current" || original.owner !== "multi-document") throw new Error("Expected the original graph");
+    const binding = original.snapshot.compiled?.document?.sourcePublicLayerVisibilitySlots?.[0]?.definitionControl;
+    expect(binding?.name).toBe("Show");
+    const oldRequest = {
+      type: "canvasLayerBindingDefinition",
+      documentUri: String(canonicalVscodeDocumentId(document.uri as unknown as vscode.Uri)),
+      documentVersion: document.version, sourceRevision: original.snapshot.graph.rootSource.sourceRevision,
+      graphRevision: original.snapshot.graphRevision, bindingId: binding!.key
+    };
+    await writeFile(libraryPath, changed);
+    dependency.setSourceText(changed);
+    await (host as unknown as { savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void> })
+      .savedFileChanged(vscode.Uri.file(libraryPath), "change");
+    await vi.waitFor(() => {
+      const state = current();
+      expect(state).toMatchObject({ status: "current", owner: "multi-document" });
+      if (state.status === "current" && state.owner === "multi-document") {
+        expect(state.snapshot.graphRevision).toBeGreaterThan(original.snapshot.graphRevision);
+      }
+    });
+    const refreshed = current();
+    if (refreshed.status !== "current" || refreshed.owner !== "multi-document") throw new Error("Expected the replacement graph");
+    expect(refreshed.snapshot.graph.rootSource.sourceRevision).toBe(oldRequest.sourceRevision);
+    const newBinding = refreshed.snapshot.compiled?.document?.sourcePublicLayerVisibilitySlots?.[0]?.definitionControl;
+    expect(newBinding?.name).toBe("Show");
+    expect(newBinding?.sourceOffset).toBe(changed.indexOf("Show:"));
+    mocks.openTextDocument.mockClear();
+    mocks.showTextDocument.mockClear();
+    await handler(oldRequest);
+    // Even when the opaque key happens to be usable in the replacement graph,
+    // the original revision is not authority to use the replacement offset.
+    await handler({ ...oldRequest, bindingId: newBinding!.key });
+    expect(mocks.openTextDocument).not.toHaveBeenCalled();
+    expect(mocks.showTextDocument).not.toHaveBeenCalled();
+    await handler({ ...oldRequest, bindingId: newBinding!.key, graphRevision: refreshed.snapshot.graphRevision });
+    const caret = new vscode.Position(3, "  const ".length);
+    expect(mocks.openTextDocument).toHaveBeenCalledTimes(1);
+    expect(mocks.showTextDocument).toHaveBeenCalledWith(dependency, { selection: new vscode.Range(caret, caret) });
+    expect(editor.edit).not.toHaveBeenCalled();
+  } finally {
+    (panel as unknown as vscode.WebviewPanel | undefined)?.dispose();
+    for (const sub of context?.subscriptions.splice(0) ?? []) sub.dispose();
+    host.dispose();
     await rm(folder, { recursive: true, force: true });
   }
 });

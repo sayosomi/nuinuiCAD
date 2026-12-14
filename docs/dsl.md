@@ -115,8 +115,9 @@ instance ancestry, then Group ancestry. An unannotated Group or Module instance
 forwards the nearest applicable assignment. Existing Group and instance gates
 and Styles continue to work with the `in` clause.
 
-Style and layer membership are independent. `in default` is valid, while
-`layer default` is reserved and invalid. Layer names resolve to declaration
+Style and layer membership are independent. `in default` is valid; the built-in
+Layer cannot be declared as bare `layer default`. At document root,
+`layer default(visible: false)` is a visibility setting, not a declaration. Layer names resolve to declaration
 identities in their Layer namespace, including forward declarations. Module
 bodies do not capture outer layer declarations. An instance's `in NAME` is
 resolved in the caller's Layer namespace and changes descendant
@@ -128,10 +129,14 @@ may carry a Source-only `in NAME` clause after its type. This does not make the
 const drawable or assign it runtime Layer membership. A drawable using
 the value has its own membership. An exported drawable remains a drawable
 and can be referenced through the instance.
-Layer annotations preserve source and do not change geometry evaluation,
-Module argument binding, or computation visibility. Canvas toggles aggregate
-exact Layer names, while print and SVG filters use the resolved lexical Layer
-identity independently of Canvas visibility. A qualified output selector such
+Layer membership does not change geometry evaluation or Module argument binding.
+`layer NAME(visible: false)` or a resolved Boolean reference controls only its
+Canvas visibility. Canvas controls write back to Source and distinguish exact
+declarations and instances; Layers sharing the same editable terminal Boolean
+are grouped, not Layers that merely share a name. Print and SVG use resolved
+Layer identities independently of a Layer-only Canvas visibility setting. If
+a Canvas edit changes a Boolean also used by other Source expressions, those
+expressions are evaluated normally and may change geometry or output. A qualified output selector such
 as `Detail::Outline` traverses an ordinary Group and selects its Layer.
 
 The parser spelling is generated from the parser keyword table:

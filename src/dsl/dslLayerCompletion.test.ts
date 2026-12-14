@@ -336,6 +336,19 @@ describe("#2257 role-specific Layer completion", () => {
     expect(ordinary.result?.candidates.map(row => row.label)).not.toContain("publicSeam");
   });
 
+  it("completes the same public slot in a visibility setter, not an ordinary export", () => {
+    const full = query(prefix + "\nlayer Placed::A.pub|licSeam(visible: true)");
+    expect(full.result?.category).toBe("publicLayerMember");
+    expect(full.result?.candidates.map(row => row.label)).toEqual(["publicSeam"]);
+    expect(full.source.slice(full.result!.replacementRange.from, full.result!.replacementRange.to)).toBe("publicSeam");
+    const editing = query(prefix + "\nlayer Placed::A.|(visible: true)");
+    expect(editing.compiled.document).toBeNull();
+    expect(editing.compiled.diagnostics.map(item => item.code)).toContain("layer-visibility-public-target-incomplete");
+    expect(editing.result?.candidates.map(row => row.label)).toEqual(["publicSeam"]);
+    expect(query(prefix + "\nlayer Placed::Missing.|(visible: true)").result?.candidates).toEqual([]);
+    expect(query(prefix + "\nlayer Placed::A.Child.|(visible: true)").result?.category).not.toBe("publicLayerMember");
+  });
+
   it("refuses ambiguous typed Layer terminals in the exact Module or qualified Group", () => {
     const moduleSite = prefix.replace("layer Seam, publicLine:", "layer S|eam, publicLine:");
     expect(query(moduleSite.replace("  layer Seam", "  layer Seam\n  layer Seam")).result?.candidates).toEqual([]);
@@ -398,4 +411,39 @@ it.each([false, true])("#2257 completes the same public spelling independently (
       null, definition.statementId, layerSlot.blockStatementId, layerSlot.entryIndex, "layer"
     ])
   })]);
+});
+
+it("#2310 offers only Boolean literals and the canonical visible binding in all Layer visibility forms", () => {
+  const root = "nui 1\nconst Show: boolean = false\nconst Size: number = 20\n";
+  for (const setting of ["layer Guide", "layer default", "layer A.Guide"]) {
+    const lead = setting === "layer A.Guide" ? root + [
+      "module M() {", "  layer Inside", "  export { layer Guide: layer Inside }", "}", "instance A = M()", ""
+    ].join("\n") : root;
+    const marked = lead + setting + "(visible: |)";
+    const { result } = query(marked);
+    expect(result?.replacementRange).toEqual({ from: marked.indexOf("|"), to: marked.indexOf("|") });
+    expect(result?.candidates.map(c => c.label).sort()).toEqual(["Show", "false", "true"]);
+  }
+  const shadowed = root + "group G {\n  const Show: number = 0\n  const Local: boolean = true\n  layer Inner(visible: |)\n}";
+  expect(names(shadowed)?.sort()).toEqual(["Local", "false", "true"]);
+  const partial = root + "layer Guide(visible: Sh|ow)";
+  expect(query(partial).result?.replacementRange).toEqual({ from: partial.lastIndexOf("Sh"), to: partial.indexOf("|") + 2 });
+  expect(names(partial)).toEqual(["Show"]);
+  expect(query(root + "layer Guide(visible: !|Show)").result?.category).not.toBe("layerVisibilityOperand");
+});
+
+it("#2310 offers Module Boolean parameters and body bindings without a root capture", () => {
+  const source = [
+    "nui 1", "const Global: boolean = true", "module M(gate: boolean, maybe: boolean?, size: number) {",
+    "  const Local: boolean = false", "  layer Ink(visible: |)", "}"
+  ].join("\n");
+  const { result, source: blank } = query(source);
+  expect(result?.candidates.map(candidate => candidate.label).sort()).toEqual(["Local", "false", "gate", "true"]);
+  for (const candidate of result!.candidates) {
+    const range = result!.replacementRange;
+    const edited = blank.slice(0, range.from) + candidate.label + blank.slice(range.to);
+    expect(compile(edited).diagnostics).toEqual([]);
+  }
+  expect(compile(source.replace("|", "maybe")).diagnostics.map(diagnostic => diagnostic.code))
+    .toContain("layer-visibility-value-not-boolean");
 });

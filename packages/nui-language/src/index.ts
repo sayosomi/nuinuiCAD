@@ -214,3 +214,8 @@ export {
   type CoordinateOffsetConversionPlan,
   type CoordinateOffsetDirection
 } from "./dsl/dslCoordinateOffsetConversionQuery";
+
+export { moduleScalarBindingIdFor, moduleParameterScalarBindingIdFor } from "./scalars/moduleScalarRuntime";
+export { compileDslLayerVisibilityValues } from "./dsl/dslLayerVisibility";
+export { compileDslLayerVisibilityCandidate, planDslLayerVisibilityEdit, planDslLayerVisibilityOperation } from "./dsl/dslLayerVisibilityEditQuery";
+export type { DslLayerVisibilityEditTarget, DslLayerVisibilityOperation, DslLayerVisibilitySourceEdit } from "./dsl/dslLayerVisibilityEditQuery";

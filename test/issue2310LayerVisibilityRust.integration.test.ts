@@ -1,0 +1,125 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import { expect, inject, it } from "vitest";
+import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
+import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
+import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
+import { canvasLayerVisibleElementIds, projectCanvasLayerPresentation } from "../src/model/canvasLayerPresentation";
+import { buildOutputPlan } from "../src/output/outputCore";
+import { fixtureFromSource, isRustEligibleFixture, optionsFor } from "./evaluationParitySupport";
+import { parsePdf } from "./pdfArtifactInspector";
+
+it("#2310 applies Layer-only Source settings to Canvas not actual Rust evaluation, SVG or PDF", () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) {
+    throw new Error("#2310 requires its selection-aware immutable prebuilt evaluation_stdio");
+  }
+  const temp = mkdtempSync(join(tmpdir(), "nui-2310-export-"));
+  const exchange = (frame: Record<string, unknown>) => {
+    const result = JSON.parse(execFileSync(binary, [], {
+      input: JSON.stringify({ id: 1, ...frame }) + "\n", encoding: "utf8", timeout: 10_000,
+      maxBuffer: 8 * 1024 * 1024
+    })) as { id: number; error?: string; payload?: unknown };
+    expect(result).toMatchObject({ id: 1 });
+    expect(result.error).toBeUndefined();
+    return result.payload;
+  };
+  const sourceFor = (show: boolean) => [
+    "nui 1", `const Show: boolean = ${show}`, "layer Ink", "layer Guide(visible: Show)", "group Pattern {",
+    "  line Main in Ink = segment(start: (10, 10), end: (40, 10))",
+    "  line HiddenOnCanvas in Guide = segment(start: (10, 20), end: (30, 20))", "}",
+    "layout Sheet {", "  place Pattern(at: (0, 0))", "}",
+    "svg Outline(layout: Sheet, layers: [Guide], margin: 0)",
+    "print Page(layout: Sheet, layers: [Guide], paper: a4, overlap: 10)"
+  ].join("\n");
+  try {
+    const artifacts = [false, true].map(show => {
+      const fixture = fixtureFromSource(sourceFor(show), true);
+      const doc = fixture.compiled!.doc;
+      expect(doc.diagnostics).toEqual([]);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const { elements } = fixture;
+      const ids = ["Main", "HiddenOnCanvas"].map(name => elements.find(element => element.name?.split("::").at(-1) === name)!.id);
+      const options = optionsFor(fixture);
+      const wire = buildRustEvaluationInput(elements, options);
+      const authoredBinding = doc.bindingAnalysis!.catalog.bindings.find(binding => binding.name === "Show")!;
+      const payloads = [evaluateElementsReferencePayload(elements, options), exchange({ input: wire }) as EvaluationPayload];
+      const evaluations = payloads.map(payload => evaluationPayloadToResult(payload));
+      for (const evaluated of evaluations) {
+        expect(evaluated.errors).toEqual([]);
+        expect(evaluated.computedScalarBindings?.get(authoredBinding.id)).toMatchObject({
+          status: "ok", value: { kind: "boolean", value: show }
+        });
+        expect(ids.map(id => evaluated.computedGeometry.get(id))).toMatchObject([
+          { kind: "line", start: { x: 10, y: 10 }, end: { x: 40, y: 10 } },
+          { kind: "line", start: { x: 10, y: 20 }, end: { x: 30, y: 20 } }
+        ]);
+        expect(ids.every(id => evaluated.effectiveVisibleElementIds?.has(id))).toBe(true);
+        const presentation = projectCanvasLayerPresentation({
+          compiledDocument: doc, elements, evaluation: evaluated, sourceVisibility: true
+        });
+        expect([...canvasLayerVisibleElementIds(new Set(ids), presentation)]).toEqual(show ? ids : ids.slice(0, 1));
+      }
+      const [ts, rust] = evaluations;
+      const output = (index: number, evaluation: typeof rust) =>
+        buildOutputPlan({ compiledDocument: doc, output: [doc.document!.svgOutputs[0]!, doc.document!.printOutputs[0]!][index]!, evaluation: evaluation! });
+      const [svg, print] = [output(0, rust), output(1, rust)];
+      expect(svg.drawables).toEqual(output(0, ts).drawables);
+      expect(print.drawables).toEqual(output(1, ts).drawables);
+      expect(svg.drawables).toMatchObject([{ name: "HiddenOnCanvas", start: { x: 10, y: 20 }, end: { x: 30, y: 20 } }]);
+      expect(print.drawables).toMatchObject([{ name: "HiddenOnCanvas", start: { x: 10, y: 20 }, end: { x: 30, y: 20 } }]);
+      const svgPath = join(temp, `${Number(show)}.svg`);
+      const pdfPath = join(temp, `${Number(show)}.pdf`);
+      expect(exchange({ exportOutput: { path: svgPath, payload: svg.rustPayload } })).toEqual({ exported: true });
+      expect(exchange({ exportOutput: { path: pdfPath, payload: print.rustPayload } })).toEqual({ exported: true });
+      const svgText = readFileSync(svgPath, "utf8");
+      const pdf = parsePdf(readFileSync(pdfPath));
+      expect(pdf.pages).toHaveLength(1);
+      const page = pdf.pages[0]!;
+      expect(page.box).toEqual([0, 0, 595.276, 841.89]);
+      const clip = page.ops.findIndex(op => op.op === "W");
+      const restore = page.ops.findIndex((op, i) => i > clip && op.op === "Q");
+      expect(clip).toBeGreaterThan(0);
+      expect(restore).toBeGreaterThan(clip);
+      const painted = page.ops.slice(clip + 1, restore).filter(op => ["m", "l", "S"].includes(op.op));
+      expect(painted.map(op => op.op)).toEqual(["m", "l", "S"]);
+      // A4 with overlap 10 starts at (-10,-10) mm. Only the selected
+      // Guide line, not the always-visible Ink decoy or page guides, is clipped.
+      const pt = 72 / 25.4;
+      for (const [actual, world] of [[painted[0]!.args, [10, 20]], [painted[1]!.args, [30, 20]]] as const) {
+        expect(Number(actual[0])).toBeCloseTo((world[0]! + 10) * pt, 3);
+        expect(Number(actual[1])).toBeCloseTo((world[1]! + 10) * pt, 3);
+      }
+      const svgDom = new DOMParser().parseFromString(svgText, "image/svg+xml");
+      expect(svgDom.querySelector("parsererror")).toBeNull();
+      expect(svgDom.documentElement.getAttribute("viewBox")).toBe("0 0 20.265 0.265");
+      expect(svgDom.documentElement.getAttribute("width")).toBe("20.265mm");
+      expect(svgDom.documentElement.getAttribute("height")).toBe("0.265mm");
+      expect([...svgDom.querySelectorAll("path")].map(path => path.getAttribute("d"))).toEqual([
+        "M 0.132 0.132 L 20.132 0.132"
+      ]);
+      const halfStroke = 25.4 / 192;
+      for (const bounds of [svg.renderedBounds, print.renderedBounds]) {
+        expect(bounds.minX).toBeCloseTo(10 - halfStroke, 8);
+        expect(bounds.minY).toBeCloseTo(20 - halfStroke, 8);
+        expect(bounds.maxX).toBeCloseTo(30 + halfStroke, 8);
+        expect(bounds.maxY).toBeCloseTo(20 + halfStroke, 8);
+      }
+      return { svgText, svgBounds: svg.renderedBounds, printBounds: print.renderedBounds, pdfPages: pdf.pages };
+    });
+    expect(artifacts[1]).toEqual(artifacts[0]);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}, 140_000);
+
+it("#2310 official Layer-visibility example compiles with the documented public override", () => {
+  const example = fixtureFromSource(readFileSync("examples/layer-visibility.nui", "utf8"), true);
+  expect(example.compiled?.doc.diagnostics).toEqual([]);
+  expect(example.compiled?.doc.document?.sourcePublicLayerVisibilityConfigurations).toEqual([
+    expect.objectContaining({ reference: "A.VisibleInk" })
+  ]);
+  expect(example.compiled?.doc.document?.sourceLayerBindingControls?.map(control => control.name)).toEqual(["showGuide"]);
+});

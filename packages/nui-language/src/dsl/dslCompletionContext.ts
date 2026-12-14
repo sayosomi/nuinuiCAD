@@ -54,6 +54,7 @@ import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 
 export type DslCompletionContext =
   | { kind: "layerReference"; from: number; to: number; prefix: string | null }
+  | { kind: "layerVisibilityOperand"; from: number; to: number; prefix: string }
   | { kind: "publicLayerMember"; from: number; to: number; prefix: string; receiver: string }
   | { kind: "exportLayerTarget"; from: number; to: number; prefix: string; groupPath?: string }
   | { kind: "knotArgument"; from: number; to: number; used: ReadonlySet<string> }
@@ -680,6 +681,37 @@ const publicLayerContextAt = (code: string, pos: number): DslCompletionContext =
     if (pos < nameStart || (name !== "" && !isAuthoredDslName(name))) return null;
     return { kind: "exportLayerTarget", from: nameStart, to, prefix: code.slice(nameStart, pos), groupPath };
   }
+  const publicMemberAt = (from: number, to: number): DslCompletionContext => {
+    const read = parseDslSourceReferenceAt(code, from, to, { rolePostfix: true, allowIncompleteProperty: true });
+    if (read.kind !== "valid" || read.end !== to) return null;
+    const member = read.reference.postfix?.length === 1 ? read.reference.postfix[0] : null;
+    if (!member || member.kind !== "member" || member.optional || pos < member.nameRange.start || pos > member.nameRange.end) return null;
+    return { kind: "publicLayerMember", from: member.nameRange.start, to: member.nameRange.end,
+      prefix: code.slice(member.nameRange.start, pos), receiver: read.reference.pathText };
+  };
+  const setting = /^\s*layer\s+/.exec(code);
+  if (setting) {
+    const start = setting[0].length;
+    const token = /^[^\s(]+/.exec(code.slice(start))?.[0];
+    if (token && pos >= start && pos <= start + token.length) return publicMemberAt(start, start + token.length);
+    if (!token) return null;
+    const opener = /^\s*\(/.exec(code.slice(start + token.length));
+    if (!opener) return null;
+    const open = start + token.length + opener[0].length - 1;
+    const end = scanDslNesting(code).matchedDelimiters.find(pair => pair.open.index === open)?.close.index ?? code.length;
+    if (pos <= open || pos > end) return null;
+    const argument = /^\s*visible\s*:/.exec(code.slice(open + 1, end));
+    if (!argument) return null;
+    const valueStart = open + 1 + argument[0].length;
+    if (pos < valueStart) return null;
+    const whole = code.slice(valueStart, end);
+    const value = whole.trim();
+    if (!value) return { kind: "layerVisibilityOperand", from: pos, to: pos, prefix: "" };
+    const from = valueStart + whole.length - whole.trimStart().length;
+    const to = from + value.length;
+    if (pos < from || pos > to || !/^(?:::)?[\p{L}\p{N}_]+(?:::[\p{L}\p{N}_]*)*$/u.test(value)) return null;
+    return { kind: "layerVisibilityOperand", from, to, prefix: code.slice(from, pos) };
+  }
   const output = /^\s*(?:svg|print)\s+[^\s(]+\s*\(/.exec(code);
   if (!output) return null;
   const open = output[0].length - 1;
@@ -693,12 +725,7 @@ const publicLayerContextAt = (code: string, pos: number): DslCompletionContext =
   const item = splitDslTopLevelSpans(code, { start: arg.valueSpan.start + 1, end: listEnd }, ",")
     .find(span => pos >= span.start && pos <= span.end);
   if (!item) return null;
-  const read = parseDslSourceReferenceAt(code, item.start, item.end, { rolePostfix: true, allowIncompleteProperty: true });
-  if (read.kind !== "valid" || read.end !== item.end) return null;
-  const member = read.reference.postfix?.length === 1 ? read.reference.postfix[0] : null;
-  if (!member || member.kind !== "member" || member.optional || pos < member.nameRange.start || pos > member.nameRange.end) return null;
-  return { kind: "publicLayerMember", from: member.nameRange.start, to: member.nameRange.end,
-    prefix: code.slice(member.nameRange.start, pos), receiver: read.reference.pathText };
+  return publicMemberAt(item.start, item.end);
 };
 
 /** Classifies one logical statement (or physical line when projection is unavailable). */

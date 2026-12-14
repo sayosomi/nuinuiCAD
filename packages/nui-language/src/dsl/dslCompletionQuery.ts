@@ -1,3 +1,4 @@
+import { geometryArrayModuleOwnerIndexOf } from "./geometryArraySemanticAnalysis";
 import { isNumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 import { queryDslLocalArgumentCompletion } from "./dslLocalArgumentQueries";
@@ -1617,12 +1618,60 @@ const queryCandidates = (
   if (context.kind === "keyword" && context.candidateKind === "literal") {
     return context.options.map((label) => ({ kind: "literal" as const, label }));
   }
+  if (context.kind === "layerVisibilityOperand") {
+    const literals = ["false", "true"].map(label => ({ kind: "literal" as const, label }));
+    if (!compiled || !exact || statementIndex < 0 ||
+        compiled.statements[statementIndex]?.kind !== "layerDeclaration") return literals.filter(candidate => candidate.label.startsWith(context.prefix));
+    const namespace = compiled.sourceLexicalNamespace;
+    if (!namespace) return literals.filter(candidate => candidate.label.startsWith(context.prefix));
+    const ownerIndex = geometryArrayModuleOwnerIndexOf(compiled.statements, statementIndex);
+    const owner = ownerIndex === null ? undefined : compiled.statements[ownerIndex];
+    const ownerDeclaration = ownerIndex === null ? undefined
+      : namespace.allDeclarations.find(declaration => declaration.statementIndex === ownerIndex);
+    const bodyScopeId = ownerDeclaration ? `module:${ownerDeclaration.statementId}` : undefined;
+    if (ownerIndex !== null && (owner?.kind !== "moduleDefinition" ||
+        !bodyScopeId || !namespace.scopeIndex.scopes.has(bodyScopeId) ||
+        new Set(owner.parameters.map(parameter => parameter.name)).size !== owner.parameters.length)) return [];
+    const names = new Set([
+      ...namespace.allDeclarations.filter(declaration => declaration.kind === "typedDeclaration").map(declaration => declaration.name),
+      ...(owner?.kind === "moduleDefinition" ? owner.parameters.map(parameter => parameter.name) : [])
+    ]);
+    const pathPrefix = context.prefix.includes("::") ? context.prefix.slice(0, context.prefix.lastIndexOf("::") + 2) : "";
+    const ids = new Map(namespace.allDeclarations.map(declaration => [declaration.statementIndex, declaration.statementId]));
+    const candidates = [...names].flatMap((name): DslCompletionCandidate[] => {
+      const label = pathPrefix + name;
+      if (!label.startsWith(context.prefix)) return [];
+      const token = parseDslSourceReferenceAt(label, 0, label.length);
+      if (token.kind !== "valid" || token.end !== label.length) return [];
+      const lookup = owner?.kind === "moduleDefinition" && bodyScopeId
+        ? (() => {
+          const resolved = resolveModuleLexicalPath({
+            sourceNamespace: namespace, stableStatementIdByIndex: ids,
+            parameterOverlays: [{
+              bodyScopeId, value: owner, parameters: owner.parameters.map((value, index) => ({ name: value.name, index, value }))
+            }]
+          }, statementIndex, token.reference.path);
+          return (resolved.kind === "parameter" || resolved.kind === "resolved") &&
+            isModuleLookupVisibleWithinBody(namespace, resolved, bodyScopeId) ? resolved : null;
+        })()
+        : resolveSourceLexicalPath(namespace, statementIndex, token.reference.path);
+      if (!lookup) return [];
+      if (lookup.kind === "parameter") return lookup.parameter.value.valueType?.kind === "boolean"
+        ? [{ kind: "binding", label, identity: `module-parameter:${ownerDeclaration!.statementId}:${lookup.parameter.index}` }] : [];
+      if (lookup.kind !== "resolved" || lookup.declaration.kind !== "typedDeclaration" ||
+          lookup.declaration.statement.kind !== "typedDeclaration" || lookup.declaration.statement.valueType?.kind !== "boolean") return [];
+      const identity = bindingIdForStableStatementId(lookup.declaration.statementId);
+      const entry = compiled.bindingAnalysis?.entriesById.get(identity);
+      return entry?.status.kind === "invalid" ? [] : [{ kind: "binding", label, identity }];
+    });
+    return [...literals, ...candidates].filter(candidate => candidate.label.startsWith(context.prefix));
+  }
   if (context.kind === "publicLayerMember" || context.kind === "exportLayerTarget") {
     const namespace = compiled?.sourceLexicalNamespace;
     if (!compiled || !exact || !namespace || statementIndex < 0) return [];
     if (context.kind === "publicLayerMember") {
       const statement = compiled.statements[statementIndex];
-      if (statement?.kind !== "svg" && statement?.kind !== "print") return [];
+      if (statement?.kind !== "svg" && statement?.kind !== "print" && statement?.kind !== "layerDeclaration") return [];
       return moduleAuthoredPublicLayerCandidates(compiled, statementIndex, context.receiver)
         .filter(candidate => candidate.label.startsWith(context.prefix));
     }

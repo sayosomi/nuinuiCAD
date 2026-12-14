@@ -8,6 +8,7 @@ import {
   type DslMajorVersion,
   type StatementMap
 } from "../dsl/dslDocument";
+import { assertDslLayerVisibilityRegenerable } from "../dsl/dslLayerVisibility";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "../dsl/dslArgScanner";
 import { parseDslSnapshot } from "../dsl/dslParser";
 import type { DslDiagnostic } from "../dsl/dslTypes";
@@ -421,6 +422,7 @@ export const regenerateCanonicalFromModel = (
   _stagedRootScalarReferenceRoles?: true
 ): CanonicalDocumentValue => {
   void _stagedRootScalarReferenceRoles;
+  assertDslLayerVisibilityRegenerable(document);
   const sourceText = serializeDocumentToDsl(document, majorVersion, { stagedAuthoredEndpoints: true });
   const compiled = compileZippedModelText(sourceText, document, 0, undefined, true);
   if (!compiled.ok) throw new Error(compiled.reason);

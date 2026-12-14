@@ -768,3 +768,32 @@ it("#1967 formats and reloads a public table without changing its comments, slot
   expect(value.computedGeometry.get(point!.id)).toMatchObject({ kind: "point", x: 4, y: 6 });
   expect(format(formatted)).toEqual([]);
 });
+
+it("#2310 keeps named, public and default visibility values after formatting", () => {
+  const source = [
+    "nui 1",
+    "const On: boolean = true",
+    "layer default( visible:false ) // keep",
+    "module Piece() {",
+    "  layer Mark(visible:false)",
+    "  line Edge in Mark = segment(start: (0,0), end: (20,0))",
+    "  export { layer Public: layer Mark }",
+    "}",
+    "instance Part = Piece()",
+    "layer Part.Public( visible: On )"
+  ].join("\n");
+  const formatted = formatText(source);
+  expect(formatted).toContain("// keep");
+  const doc = compileDslDocument(formatted);
+  expect(doc.diagnostics).toEqual([]);
+  const values = doc.document?.sourceLayerVisibilityValues;
+  const actual = doc.statements.flatMap((statement, index) => statement.kind === "layerDeclaration" ? [[
+    statement.name, statement.configuration?.kind ?? "declaration", statement.attrs.map(attr => [attr.key, attr.value]),
+    values?.get(index)?.kind
+  ]] : []);
+  expect(actual).toEqual([
+    ["default", "default", [["visible", "false"]], "literal"],
+    ["Mark", "declaration", [["visible", "false"]], "literal"],
+    ["Part.Public", "public", [["visible", "On"]], "binding"]
+  ]);
+});

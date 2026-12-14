@@ -159,3 +159,7 @@ layout Name(scale: number) {
   place Group(origin: Group::Origin, at: (x, y), angle: 0, mirror: false)
 }
 ```
+
+
+A Layer's Source `visible:` setting only changes the Canvas. Output Preview,
+SVG, and PDF still follow the output declaration's Layer selection.

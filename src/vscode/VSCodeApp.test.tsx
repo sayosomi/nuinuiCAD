@@ -71,6 +71,7 @@ import { issue1664CoordinatePointCreationCases } from "./testSupport/issue1664Co
 
 const drawingCanvasProps = vi.hoisted(() => ({
   imageResources: {} as VscodeCanvasImageResources,
+  postLayerVisibilityEdit: null as ((operation: import("@nuinuicad/nui-language").DslLayerVisibilityOperation, sourceRevision: number) => void) | null,
   postCanvasCommit: null as ((operationId?: number, coordinatePointConversionRequestId?: number, sourceText?: string, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void) | null,
   postCanonicalSourceText: null as ((sourceText: string, operationId?: number, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void) | null,
   postTrackedGeometryRelease: null as ((sourceText: string, operationId: number, graphAuthority?: undefined, target?: CanvasDragReleaseTarget) => boolean) | null,
@@ -194,6 +195,7 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
     evaluation: EvaluationResult;
     imageResources?: VscodeCanvasImageResources;
     canvasFocusRef: RefObject<HTMLDivElement | null>;
+    postLayerVisibilityEdit: NonNullable<typeof drawingCanvasProps.postLayerVisibilityEdit>;
     postCanvasCommit: (operationId?: number, coordinatePointConversionRequestId?: number, sourceText?: string, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void;
     postCanonicalSourceText: (sourceText: string, operationId?: number, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void;
     postTrackedGeometryRelease: NonNullable<typeof drawingCanvasProps.postTrackedGeometryRelease>;
@@ -220,6 +222,7 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
   const MockCanvas = React.forwardRef<TestCanvasHandle, TestCanvasProps>(({
     imageResources,
     canvasFocusRef,
+    postLayerVisibilityEdit,
     postCanvasCommit,
     postCanonicalSourceText,
     postTrackedGeometryRelease,
@@ -253,6 +256,7 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
       receiveCanvasReferenceCopy: drawingCanvasProps.receiveCanvasReferenceCopy
     }), []);
     drawingCanvasProps.imageResources = imageResources ?? {};
+    drawingCanvasProps.postLayerVisibilityEdit = postLayerVisibilityEdit;
     drawingCanvasProps.postCanvasCommit = postCanvasCommit;
     drawingCanvasProps.postCanonicalSourceText = postCanonicalSourceText;
     drawingCanvasProps.postTrackedGeometryRelease = postTrackedGeometryRelease;
@@ -1160,7 +1164,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(useCadDocumentStore.getState().sourceText).toBe(sourceBefore);
   });
 
-  it("keeps exact-name layer visibility through same-panel source replacement, edits, Undo and Redo", async () => {
+  it("takes Layer visibility from Source through edit, Undo, Redo and panel recreation", async () => {
     let saved: unknown;
     const api = { postMessage: vi.fn(), getState: () => saved,
       setState: vi.fn((value: unknown) => { saved = JSON.parse(JSON.stringify(value)); }) };
@@ -1168,11 +1172,12 @@ describe("VSCodeApp Canvas history coordinator", () => {
     let mounted = render(<VSCodeAppForTest api={api} />);
     try {
       const source = "nui 1\nlayer seam\npoint P in seam = coordinate(x: 0, y: 0)";
-      const editedSource = `${source}\n// harmless edit`;
+      const editedSource = source.replace("layer seam", "layer seam(visible: false)");
+      const hostDocumentUri = "file:///layer-e2e.nui";
 
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", {
-          data: { type: "replaceTextDocument", sourceText: source, documentVersion: 1 }
+          data: { type: "replaceTextDocument", sourceText: source, documentVersion: 1, hostDocumentUri }
         }));
       });
       expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set());
@@ -1184,7 +1189,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
           moduleMaterialization: documentState.doc.moduleMaterialization,
           elements: documentState.elements,
           evaluation: { computedGeometry: new Map(), errors: [], warnings: [] },
-          hiddenLayerIds: useCadUiStore.getState().hiddenCanvasLayerIds
+          sourceVisibility: true
         });
         const layer = presentation.layers.find((candidate) => candidate.name === "seam");
         const drawable = documentState.elements.find((element) => element.name === "P");
@@ -1197,15 +1202,22 @@ describe("VSCodeApp Canvas history coordinator", () => {
       };
       const initialProjection = projectedDraft();
       expect(initialProjection.visibleElementIds).toEqual(new Set([useCadDocumentStore.getState().elements.find((element) => element.name === "P")!.id]));
-      useCadUiStore.getState().toggleCanvasLayerVisibility(initialProjection.layerId);
-      expect(projectedDraft().visibleElementIds).toEqual(new Set());
+      const state = useCadDocumentStore.getState();
+      drawingCanvasProps.postLayerVisibilityEdit?.({
+        targets: [{ kind: "declaration", statementId: initialProjection.sourceIdentity! }], visible: false
+      }, state.doc.spans.sourceMap.sourceRevision);
+      expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "canvasLayerVisibilityEdit", documentUri: hostDocumentUri, documentVersion: 1,
+        operation: { targets: [{ kind: "declaration", statementId: initialProjection.sourceIdentity }], visible: false }
+      }));
+      expect(projectedDraft().visibleElementIds.size).toBe(1);
 
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", {
           data: { type: "commitText", sourceText: editedSource, documentVersion: 2, reason: "edit" }
         }));
       });
-      expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set([initialProjection.layerId]));
+      expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set());
       expect(projectedDraft().layerId).toBe(initialProjection.layerId);
       expect(projectedDraft().visibleElementIds).toEqual(new Set());
 
@@ -1216,10 +1228,10 @@ describe("VSCodeApp Canvas history coordinator", () => {
       });
       const undoProjection = projectedDraft();
       expect(useCadDocumentStore.getState().sourceText).toBe(source);
-      expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set([initialProjection.layerId]));
+      expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set());
       expect(undoProjection.sourceIdentity).toBe(initialProjection.sourceIdentity);
       expect(undoProjection.layerId).toBe(initialProjection.layerId);
-      expect(undoProjection.visibleElementIds).toEqual(new Set());
+      expect(undoProjection.visibleElementIds.size).toBe(1);
 
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", {
@@ -1228,16 +1240,16 @@ describe("VSCodeApp Canvas history coordinator", () => {
       });
       const redoProjection = projectedDraft();
       expect(useCadDocumentStore.getState().sourceText).toBe(editedSource);
-      expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set([initialProjection.layerId]));
+      expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set());
       expect(redoProjection.layerId).toBe(initialProjection.layerId);
       expect(redoProjection.visibleElementIds).toEqual(new Set());
 
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", {
-          data: { type: "replaceTextDocument", sourceText: source, documentVersion: 5 }
+          data: { type: "replaceTextDocument", sourceText: editedSource, documentVersion: 5 }
         }));
       });
-      expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set([initialProjection.layerId]));
+      expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set());
       expect(projectedDraft().visibleElementIds).toEqual(new Set());
 
       await act(async () => {
@@ -1252,7 +1264,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
       useCadDocumentStore.setState(initialCadDocumentState());
       stop = bindCanvasPanelUiState(api);
       expect(useCadUiStore.getState()).toMatchObject({
-        hiddenCanvasLayerIds: new Set([initialProjection.layerId]),
+        hiddenCanvasLayerIds: new Set(),
         canvasViewport: { panX: 137, panY: -53, zoom: 2 },
         showCanvasPoints: false, showCanvasPointNames: false,
         showCanvasGeometryNames: true, showCanvasDirectionArrows: true,
@@ -1260,10 +1272,10 @@ describe("VSCodeApp Canvas history coordinator", () => {
       mounted = render(<VSCodeAppForTest api={api} />);
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", {
-          data: { type: "replaceTextDocument", sourceText: source, documentVersion: 5 }
+          data: { type: "replaceTextDocument", sourceText: editedSource, documentVersion: 5 }
         }));
       });
-      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      expect(useCadDocumentStore.getState().sourceText).toBe(editedSource);
       expect(projectedDraft().visibleElementIds).toEqual(new Set());
       expect(api.setState).toHaveBeenCalledTimes(writesBefore);
     } finally {

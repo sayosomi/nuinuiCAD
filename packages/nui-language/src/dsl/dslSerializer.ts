@@ -61,7 +61,7 @@ export type DslSerializerRefs = {
   layerReference?: (name: string) => string;
   /** Source-owned layer data used only when canonicalizing an existing source-backed model. */
   layerMembership?: (element: CadElement) => DslLayerMembershipForSerialization | undefined;
-  layerDeclarationsForGroup?: (element: CadElement) => readonly string[];
+  layerDeclarationLinesForGroup?: (element: CadElement) => readonly string[];
   includeRecordIds: boolean;
   stagedAuthoredEndpoints?: true;
 };
@@ -127,7 +127,7 @@ export const documentDslRefs = (
   elements: CadElement[],
   geometryInputTargetsByElementId?: GeometryInputTargetsByElementId,
   layerMembershipsByElementId?: ReadonlyMap<ElementId, DslLayerMembershipForSerialization>,
-  layerDeclarationsByGroupId?: ReadonlyMap<ElementId, readonly string[]>,
+  layerDeclarationLinesByGroupId?: ReadonlyMap<ElementId, readonly string[]>,
   stagedAuthoredEndpoints?: true
 ): DslSerializerRefs => {
   const nameContext = createElementNameContext(elements);
@@ -166,7 +166,7 @@ export const documentDslRefs = (
     layerReference: formatDslName,
     geometryInputSource: (element, parameterKey) => geometryInputSourceText(geometryInputTargetsByElementId, element, parameterKey),
     layerMembership: (element) => layerMembershipsByElementId?.get(element.id),
-    layerDeclarationsForGroup: (element) => layerDeclarationsByGroupId?.get(element.id) ?? [],
+    layerDeclarationLinesForGroup: (element) => layerDeclarationLinesByGroupId?.get(element.id) ?? [],
     // 無名要素は名前トークンを一切出力しない(空文字列)。ID
     // フォールバックは「参照される側」(token関数)のみの役割で、
     // 「文自身の名前」には適用しない — さもないと無名要素が

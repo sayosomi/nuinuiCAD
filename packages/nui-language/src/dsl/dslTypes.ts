@@ -299,10 +299,16 @@ export type DslModuleExportEntry = {
   targetSegmentPhysicalSpans?: readonly (DslPhysicalSpan | null)[];
 };
 
+/** Authored settings do not introduce a declaration in the Layer namespace. */
+export type DslLayerConfiguration =
+  | { kind: "default" }
+  | { kind: "public"; reference: string }
+  | { kind: "invalid" };
+
 export type DslStatement =
   | (DslStatementBase & { kind: "moduleExportBlock"; entries: readonly DslModuleExportEntry[] })
   | (DslStatementBase & { kind: "example" })
-  | (DslStatementBase & { kind: "layerDeclaration" })
+  | (DslStatementBase & { kind: "layerDeclaration"; configuration?: DslLayerConfiguration })
   | (DslStatementBase & { kind: "layout" })
   | (DslStatementBase & { kind: "print" })
   | (DslStatementBase & { kind: "svg" })

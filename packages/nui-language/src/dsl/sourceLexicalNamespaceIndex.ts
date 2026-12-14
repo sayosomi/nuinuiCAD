@@ -286,7 +286,7 @@ export type ResolveSourceLexicalPathOptions = {
 
 const declarationKindOf = (statement: DslStatement): SourceLexicalDeclarationKind | null => {
   if (statement.kind === "import") return "import";
-  if (statement.kind === "layerDeclaration") return "layer";
+  if (statement.kind === "layerDeclaration") return statement.configuration ? null : "layer";
   if (statement.kind === "modifierDefinition") return "style";
   if (statement.kind === "moduleDefinition") return "moduleDefinition";
   if (statement.kind === "moduleInstance") return "moduleInstance";
@@ -581,6 +581,22 @@ export const buildSourceLexicalNamespaceIndex = (
       );
     }
   }
+
+  let hasDefaultConfiguration = false;
+  statements.forEach((statement, statementIndex) => {
+    if (!includeStatement(statement, statementIndex) || statement.kind !== "layerDeclaration" ||
+        statement.configuration?.kind !== "default" || !statement.attrs.length) return;
+    if (scopeIndex.scopeOfStatement.get(statementIndex) !== scopeIndex.rootScopeId) {
+      addLayerDiagnostic(statement, statementIndex, "default の表示設定は文書ルートにだけ置けます。",
+        "layer-default-visibility-invalid-scope", statement.nameSpan, statement.namePhysicalSpan ?? null);
+      return;
+    }
+    if (hasDefaultConfiguration) {
+      addLayerDiagnostic(statement, statementIndex, "default の表示設定が重複しています。",
+        "layer-visibility-duplicate", statement.nameSpan, statement.namePhysicalSpan ?? null);
+    }
+    hasDefaultConfiguration = true;
+  });
 
   statements.forEach((statement, statementIndex) => {
     if (!includeStatement(statement, statementIndex)) return;

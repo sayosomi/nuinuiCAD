@@ -1,0 +1,205 @@
+import { describe, expect, it } from "vitest";
+import { compileDslDocument, parseDslSnapshot, planDslLayerVisibilityEdit } from "@nuinuicad/nui-language";
+
+const fixture = (sourceText: string) => {
+  const sourceRevision = 2310;
+  const preparsed = parseDslSnapshot({ normalizedSource: sourceText.replace(/\r\n/g, "\n"), sourceRevision }, true);
+  const assignedStatementIds = new Map(preparsed.statements.map((_, index) => [index, `layer-edit:${index}`]));
+  const compiled = compileDslDocument(sourceText, { preparsed, assignedStatementIds, stagedRootScalarReferenceRoles: true, sourceRevision });
+  expect(compiled.diagnostics).toEqual([]);
+  return { sourceText, sourceRevision, compiled };
+};
+
+describe("#2310 canonical Layer visibility editing", () => {
+  it("inserts a setting on the exact same-named Group declaration before its comment", () => {
+    const input = fixture("nui 1\r\nlayer Ink\r\ngroup G {\r\n  layer Ink // keep\r\n}\r\n");
+    const to = input.sourceText.indexOf(" // keep");
+    expect(planDslLayerVisibilityEdit({ ...input, target: { kind: "declaration", statementId: "layer-edit:3" }, visible: false }))
+      .toEqual({ from: to, to, expectedText: "", newText: "(visible: false)" });
+  });
+
+  it("retains explicit true and rejects a stale snapshot rather than silently changing another declaration", () => {
+    const input = fixture("nui 1\r\nlayer default(visible: false) // note\r\n");
+    const from = input.sourceText.indexOf("false");
+    const operation = { ...input, target: { kind: "default" as const }, visible: true };
+    expect(planDslLayerVisibilityEdit(operation)).toEqual({ from, to: from + 5, expectedText: "false", newText: "true" });
+    expect(planDslLayerVisibilityEdit({ ...operation, sourceRevision: 2311 })).toBeNull();
+    expect(planDslLayerVisibilityEdit({ ...operation, sourceText: input.sourceText.replace("note", "edit") })).toBeNull();
+  });
+});
+
+it("#2310 changes one terminal alias literal, not either reference; computed controls are read-only", () => {
+  const input = fixture([
+    "nui 1", "const Flag: boolean = false // retain", "const Alias: boolean = Flag",
+    "const OtherAlias: boolean = Flag", "const Derived: boolean = !Flag",
+    "layer Guide(visible: Alias)", "layer Spare(visible: OtherAlias)", "layer ReadOnly(visible: Derived)"
+  ].join("\r\n"));
+  const from = input.sourceText.indexOf("false");
+  for (const id of ["layer-edit:5", "layer-edit:6"]) {
+    expect(planDslLayerVisibilityEdit({ ...input, target: { kind: "declaration", statementId: id }, visible: true }))
+      .toEqual({ from, to: from + 5, expectedText: "false", newText: "true" });
+  }
+  expect(planDslLayerVisibilityEdit({ ...input,
+    target: { kind: "declaration", statementId: "layer-edit:7" }, visible: true
+  })).toBeNull();
+});
+
+it("#2310 sets and resets a proven public override without touching the definition, peer instance, or trailing comment", () => {
+  const header = [
+    "nui 1", "module Piece() {", "  layer Ink(visible: true)",
+    "  export { layer Public: layer Ink }", "}",
+    "instance A = Piece()", "instance B = Piece()"
+  ];
+  const input = fixture(header.join("\r\n") + "\r\n");
+  const slot = input.compiled.document!.sourcePublicLayerVisibilitySlots![0]!;
+  const target = { ...slot, kind: "public" as const };
+  expect(planDslLayerVisibilityEdit({ ...input, target, visible: false })).toEqual({
+    from: input.sourceText.length, to: input.sourceText.length, expectedText: "", newText: "layer ::A.Public(visible: false)\r\n"
+  });
+  const existing = fixture([...header, "layer A.Public(visible: false) // keep"].join("\r\n") + "\r\n");
+  const edit = planDslLayerVisibilityEdit({ ...existing, target, visible: true, resetToDefault: true });
+  expect(edit).not.toBeNull();
+  const next = existing.sourceText.slice(0, edit!.from) + edit!.newText + existing.sourceText.slice(edit!.to);
+  expect(next).toBe(header.join("\r\n") + "\r\n // keep\r\n");
+  expect(planDslLayerVisibilityEdit({ ...existing, target: { ...target, layerStatementId: "bogus" }, visible: true })).toBeNull();
+});
+
+it.each([
+  ["gate: true", "gate: false"], ["gate: Flag", "gate: Flag"], ["", "gate: false"]
+])("#2310 edits an explicit/default caller parameter without rewriting the Module: %s", (args, expected) => {
+  const input = fixture([
+    "nui 1", "const Flag: boolean = true", "module Piece(gate: boolean = true) {",
+    "  layer Ink(visible: gate)", "  export { layer Public: layer Ink }", "}",
+    `instance A = Piece(${args})`, "instance B = Piece()"
+  ].join("\r\n"));
+  const target = { ...input.compiled.document!.sourcePublicLayerVisibilitySlots![0]!, kind: "public" as const };
+  const edit = planDslLayerVisibilityEdit({ ...input, target, visible: false });
+  expect(edit).not.toBeNull();
+  const next = input.sourceText.slice(0, edit!.from) + edit!.newText + input.sourceText.slice(edit!.to);
+  expect(next).toContain(`instance A = Piece(${expected})\r\ninstance B = Piece()`);
+  expect(next).toContain("module Piece(gate: boolean = true)");
+  expect(next).toContain(args === "gate: Flag" ? "const Flag: boolean = false" : "const Flag: boolean = true");
+});
+
+it("#2310 recompiles an added caller override against the exact in-memory saved graph", async () => {
+  const { buildMultiDocumentImportGraph, analyzeMultiDocumentModuleSemantics, documentIdFromHost,
+    moduleDeclarationContributor, savedSourceFingerprintFromHost } = await import("@nuinuicad/nui-language/workspace");
+  const { createModuleRuntimeContext, compileDslLayerVisibilityCandidate } = await import("@nuinuicad/nui-language");
+  const rootId = documentIdFromHost("planner-root");
+  const libraryId = documentIdFromHost("planner-library");
+  const root = ["nui 1", 'import "./piece.nui" as lib', "instance A = lib::Piece()", "instance B = lib::Piece()"].join("\n");
+  const saved = ["nui 1", "export module Piece(gate: boolean = true) {", "  const Show: boolean = true",
+    "  layer Ink(visible: Show)", "  layer Spare(visible: Show)", "  layer Private(visible: Show)",
+    "  const Alias: boolean = gate", "  layer ViaAlias(visible: Alias)", "  layer Direct(visible: gate)",
+    "  export { layer Public: layer Ink, layer Other: layer Spare, layer ViaAlias: layer ViaAlias, layer Direct: layer Direct }", "}"].join("\n");
+  const savedFingerprint = savedSourceFingerprintFromHost("sha256:planner-library");
+  const graph = await buildMultiDocumentImportGraph({
+    root: { kind: "root-current", documentId: rootId, normalizedSource: root, sourceRevision: 8 },
+    declarationContributors: [moduleDeclarationContributor],
+    loader: { async loadSavedDependency(importer, path) {
+      return importer === rootId && path === "./piece.nui" ? { status: "loaded", snapshot: {
+        kind: "dependency-saved", documentId: libraryId, normalizedSource: saved, savedSourceFingerprint: savedFingerprint
+      } } : { status: "failed", reason: "missing" };
+    } }
+  });
+  expect(graph.valid).toBe(true);
+  const artifact = graph.nodes.get(rootId)!.artifact;
+  const compiled = compileDslDocument(root, { preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+    moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph)), sourceRevision: 8 });
+  const slots = compiled.document!.sourcePublicLayerVisibilitySlots!;
+  const { projectCanvasLayerPresentation } = await import("../model/canvasLayerPresentation");
+  const { planDslLayerVisibilityOperation } = await import("@nuinuicad/nui-language");
+  const { moduleScalarBindingIdFor } = await import("@nuinuicad/nui-language");
+  const definition = compiled.moduleRuntimeContext!.documentsById.get(libraryId)!;
+  const definitionId = definition.statementIdByStatementIndex.get(1)!;
+  const controlId = definition.statementIdByStatementIndex.get(2)!;
+  const expectedControlOffset = saved.indexOf("Show:");
+  const targetsByName = new Map(slots.map(slot => [slot.reference, slot]));
+  const a = [targetsByName.get("::A.Public")!, targetsByName.get("::A.Other")!];
+  const b = [targetsByName.get("::B.Public")!, targetsByName.get("::B.Other")!];
+  const [alias, direct] = ["::A.ViaAlias", "::A.Direct"].map(name => targetsByName.get(name)!);
+  expect(alias!.callerParameter?.name).toBe("gate");
+  expect(alias!.callerParameter).toEqual(direct!.callerParameter);
+  const changeCallerDefault = { targets: [alias!, direct!].map(slot => ({ ...slot, kind: "public" as const })), visible: false };
+  const callerPlan = planDslLayerVisibilityOperation({ sourceText: root, sourceRevision: 8,
+    compiled, operation: changeCallerDefault });
+  expect(callerPlan?.edits).toHaveLength(1);
+  expect(callerPlan?.sourceText).toBe(root.replace("A = lib::Piece()", "A = lib::Piece(gate: false)"));
+  const callerEdit = await compileDslLayerVisibilityCandidate(callerPlan!.sourceText, compiled, {
+    priorSourceText: root, operation: changeCallerDefault
+  });
+  expect(callerEdit?.document?.sourcePublicLayerVisibilityConfigurations).toBeUndefined();
+  const { layers } = projectCanvasLayerPresentation({
+    compiledDocument: compiled, elements: compiled.document!.elements, sourceVisibility: true,
+    evaluation: { computedGeometry: new Map(), errors: [], warnings: [],
+      computedScalarBindings: new Map([a[0]!, b[0]!].map(slot => [
+      moduleScalarBindingIdFor(slot.instancePath, definitionId, controlId), { status: "ok", type: { kind: "boolean" }, value: { kind: "boolean", value: true } }
+    ])) }
+  });
+  const group = (label: string) => layers.find(row => row.label === label)?.sourceGroup;
+  expect(group("::A.Public")).toMatchObject({ name: "Show", sourceOffset: expectedControlOffset });
+  expect(group("::A.Public")?.bindingId).toBe(group("::A.Other")?.bindingId);
+  expect(group("::B.Public")?.bindingId).toBe(group("::B.Other")?.bindingId);
+  expect(group("::B.Public")?.bindingId).not.toBe(group("::A.Public")?.bindingId);
+  const operation = planDslLayerVisibilityOperation({
+    sourceText: root, sourceRevision: 8, compiled,
+    operation: { targets: a.map(slot => ({ ...slot, kind: "public" })), visible: false }
+  });
+  expect(operation?.edits).toHaveLength(1);
+  expect(operation?.sourceText).toBe(root + "\nlayer ::A.Public(visible: false)\nlayer ::A.Other(visible: false)\n");
+  const requested = { targets: a.map(slot => ({ ...slot, kind: "public" as const })), visible: false };
+  const candidate = await compileDslLayerVisibilityCandidate(operation!.sourceText, compiled, {
+    priorSourceText: root, operation: requested
+  });
+  for (const wrong of [
+    operation!.sourceText.replace("::A.Other", "::B.Other"),
+    operation!.sourceText.replace("::A.Other(visible: false)", "::A.Other(visible: true)")
+  ]) {
+    expect(await compileDslLayerVisibilityCandidate(wrong, compiled, { priorSourceText: root, operation: requested })).toBeNull();
+  }
+  expect(candidate?.diagnostics).toEqual([]);
+  expect(candidate?.moduleRuntimeContext?.graph.dependencyFingerprints.get(libraryId)).toBe(savedFingerprint);
+  expect(candidate?.document?.sourcePublicLayerVisibilityConfigurations).toMatchObject(a.map(slot => ({
+    instancePath: slot.instancePath, definitionDocumentId: libraryId, layerStatementId: slot.layerStatementId
+  })));
+  expect(candidate?.document?.sourcePublicLayerVisibilitySlots).toEqual(slots);
+});
+
+it.each(["\n", "\r\n"])("#2310 removes multiline override tokens but preserves comments and exact line endings", eol => {
+  const header = [
+    "nui 1", "module Piece() {", "  layer Ink(visible: true)",
+    "  export { layer Public: layer Ink }", "}",
+    "instance A = Piece()", "instance B = Piece()"
+  ];
+  const sourceText = [...header, "layer A.Public( // comment A", "  visible: false // comment B", ") // comment C",
+    "layer B.Public(visible: false)", ""].join(eol);
+  const input = fixture(sourceText);
+  const target = input.compiled.document!.sourcePublicLayerVisibilitySlots!.find(row => row.reference === "::A.Public")!;
+  const edit = planDslLayerVisibilityEdit({ ...input, target: { ...target, kind: "public" },
+    visible: true, resetToDefault: true });
+  expect(edit).not.toBeNull();
+  const actual = sourceText.slice(0, edit!.from) + edit!.newText + sourceText.slice(edit!.to);
+  expect(actual).toBe([...header, " // comment A", "   // comment B", " // comment C",
+    "layer B.Public(visible: false)", ""].join(eol));
+  expect(fixture(actual).compiled.document!.sourcePublicLayerVisibilityConfigurations?.map(c => c.reference))
+    .toEqual(["B.Public"]);
+});
+
+it("#2310 a checked Module-local alias shares the caller argument instead of creating an override", async () => {
+  const { planDslLayerVisibilityOperation } = await import("@nuinuicad/nui-language");
+  const input = fixture([
+    "nui 1", "module Piece(gate: boolean) {", "  const First: boolean = gate",
+    "  const Second: boolean = First", "  layer ViaAlias(visible: Second)", "  layer Direct(visible: gate)",
+    "  export { layer ViaAlias: layer ViaAlias, layer Direct: layer Direct }", "}",
+    "instance A = Piece(gate: true)", "instance B = Piece(gate: true)"
+  ].join("\n"));
+  const slots = input.compiled.document!.sourcePublicLayerVisibilitySlots!;
+  const caller = slots.filter(slot => slot.reference.startsWith("::A."));
+  expect(caller).toHaveLength(2);
+  expect(caller[0]!.callerParameter?.name).toBe("gate");
+  expect(caller[0]!.callerParameter).toEqual(caller[1]!.callerParameter);
+  const operation = planDslLayerVisibilityOperation({ ...input, operation: { targets: caller.map(slot => ({ ...slot, kind: "public" })),
+    visible: false } });
+  expect(operation?.edits).toHaveLength(1);
+  expect(operation?.sourceText).toBe(input.sourceText.replace("A = Piece(gate: true)", "A = Piece(gate: false)"));
+});
