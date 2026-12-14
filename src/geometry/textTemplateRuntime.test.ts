@@ -191,6 +191,47 @@ describe("evaluateElementTextTemplate", () => {
     expect(result).toEqual({ text: "前中心 30.414" });
   });
 
+  it("#2240 routes typed index and error-capable length holes to the existing collection environment", () => {
+    const number = { kind: "number" } as const;
+    const site = span(0, 1);
+    const hole = (expression: TypedScalarExpression): TextTemplateSegment => ({
+      kind: "hole", holeKind: "number", span: site, contentSpan: site, cookedInsertOffset: 0, expression
+    });
+    const index = hole({
+      kind: "collectionIndex", span: site, nameSpan: site, name: "numbers",
+      collectionValueId: "canonical-array", collectionLength: null, targetSourceOrder: 2,
+      index: { kind: "numberLiteral", span: site, value: 1, type: number }, type: number
+    });
+    const length = hole({
+      kind: "geometryProperty", span: site, elementNameSpan: site, propertySpan: site, elementName: "numbers",
+      elementId: null, collectionValueId: "canonical-array", collectionLength: null, property: "length",
+      targetSourceOrder: 2, type: number
+    });
+    const ast = templateOf([index, literalSegment(" "), length]);
+    const context = { computedGeometry: new Map(), elementsById: new Map(), currentElement };
+    const calls: string[] = [];
+    const evaluate = (poisoned: boolean) => evaluateElementTextTemplate(ast, {
+      ...context,
+      collectionLookups: {
+        lookupCollectionIndex: (id, offset, type, cardinality, order) => {
+          expect([id, offset, type, cardinality, order]).toEqual(["canonical-array", 1, number, null, 2]);
+          calls.push("index");
+          return { status: "ok", type: number, value: { kind: "number", value: 20 } };
+        },
+        lookupCollectionLengthEvaluation: id => {
+          expect(id).toBe("canonical-array");
+          calls.push("length");
+          return poisoned ? { status: "error", type: number, issueCode: "poisoned-binding" } : 3;
+        },
+        lookupCollectionLength: () => { throw new Error("must not fall back after error-capable lookup"); }
+      }
+    }, resolveBinding({}));
+    expect(evaluate(false)).toEqual({ text: "20 3" });
+    expect(calls.splice(0)).toEqual(["index", "length"]);
+    expect(evaluate(true)).toMatchObject({ error: { dependencyId: currentElement.id } });
+    expect(calls).toEqual(["index", "length"]);
+  });
+
   it("fails closed for a missing numeric-expression dependency", () => {
     const ast = templateOf([numericHoleSegment("@missing.length")]);
     const result = evaluateElementTextTemplate(

@@ -57,7 +57,7 @@ export const evaluateTextElement = (
           currentElement: element,
           resolveGeometryProperty: context.resolveScalarGeometryProperty,
           resolveGeometryTarget: context.resolveScalarGeometryTarget,
-          resolveGeometryCollectionEndpoint: context.resolveScalarGeometryCollectionEndpoint,
+          collectionLookups: context.textTemplateCollectionLookups,
           elements: context.elements
         },
         context.resolveScalarBinding!

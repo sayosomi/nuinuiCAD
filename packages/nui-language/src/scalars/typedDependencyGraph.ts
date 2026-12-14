@@ -254,7 +254,8 @@ const scopeActivationToSource = (
 
 export const referencesIn = (
   expression: TypedScalarExpression,
-  collections: ReadonlyMap<string, ScalarProgramCollection> = new Map()
+  collections: ReadonlyMap<string, ScalarProgramCollection> = new Map(),
+  canonicalRootText = false
 ): readonly TypedDependencyReferenceNode[] => {
   const result: TypedDependencyReferenceNode[] = [];
   const visit = (
@@ -312,8 +313,9 @@ export const referencesIn = (
       visitCollection(node.target.collectionValueId, undefined, lazy, activation, localBindingIds, new Set());
     } else if (node.kind === "optionalMember" && node.target?.kind === "recordField") {
       const field = collections.get(node.target.collectionValueId);
-      if (field?.kind === "recordField" && isDirectIndexedRecordReadId(field.sourceValueId)) {
-        // The field projects ordinal zero of the selected singleton, not
+      if (field?.kind === "recordField" && (canonicalRootText || isDirectIndexedRecordReadId(field.sourceValueId))) {
+        // A root record value or a direct indexed record read projects ordinal
+        // zero of its singleton, not
         // ordinal zero of the authored array. Its descriptor owns the index.
         const zero: TypedScalarExpression = { kind: "numberLiteral", span: node.receiverSpan,
           type: { kind: "number" }, value: 0 };
@@ -321,6 +323,9 @@ export const referencesIn = (
       }
     }
     else if (node.kind === "geometryProperty") {
+      if (canonicalRootText && node.collectionValueId) {
+        visitCollection(node.collectionValueId, undefined, lazy, activation, localBindingIds, new Set());
+      }
       if (node.forGroupOccurrenceIndex) visit(node.forGroupOccurrenceIndex, lazy, activation, localBindingIds);
       const target = node.geometryCollectionPropertyArgument?.target;
       if (target?.kind === "geometryCollectionIndex" && target.index) visit(target.index, lazy, activation, localBindingIds);
@@ -1714,7 +1719,10 @@ export const buildTypedDependencyGraph = ({
     const elementId = elementIdByStatementIndex.get(statementIndex);
     if (!elementId) continue;
     const from = elementEndpoint(elementsById, elementId, statementIndex);
+    const canonicalHoleStarts = new Set(template.segments.flatMap(segment =>
+      segment.kind === "hole" && segment.holeKind !== "numeric" && segment.canonicalRootValue ? [segment.span.start] : []));
     if (bindingAnalysis) for (const dependency of template.dependencies) {
+      if (canonicalHoleStarts.has(dependency.holeSpan.start)) continue;
       add({
         kind: "template-hole",
         from,
@@ -1725,7 +1733,19 @@ export const buildTypedDependencyGraph = ({
     }
     for (const segment of template.segments) {
       if (segment.kind !== "hole" || segment.holeKind === "numeric") continue;
-      for (const reference of geometryPropertiesIn(segment.expression)) {
+      if (bindingAnalysis && segment.canonicalRootValue) {
+        for (const reference of referencesIn(segment.expression, scalarCollectionsById, true)) {
+          if (!reference.bindingId || !bindingAnalysis.catalog.bindingsById.has(reference.bindingId)) continue;
+          add({
+            kind: "template-hole", from, to: bindingEndpoint(bindingAnalysis, reference.bindingId),
+            span: reference.span, reason: reasonFor(reference.bindingId),
+            requiredness: reference.lazy ? "conditional" : "required",
+            ...(reference.activation ? { activation: reference.activation } : {})
+          }, key);
+        }
+      }
+      for (const reference of geometryPropertiesIn(segment.expression,
+        segment.canonicalRootValue ? { collections: scalarCollectionsById } : undefined)) {
         if (reference.elementId) {
           deferredStageEdges.push({
             kind: "geometry-property",

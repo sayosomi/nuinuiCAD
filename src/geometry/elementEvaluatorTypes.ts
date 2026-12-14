@@ -18,6 +18,11 @@ export type LocalVariableEvaluation = {
   localVariableNames: Map<string, string>;
 };
 
+export type TextTemplateCollectionLookups = Pick<ScalarEvaluationEnvironment,
+  "lookupGeometryCollectionEndpoint" | "lookupCollectionIndex" | "lookupCollectionLength" |
+  "lookupCollectionLengthEvaluation" | "lookupOptionalMember"
+>;
+
 export type ElementEvaluationContext = {
   computedGeometry: Map<ElementId, ComputedGeometry>;
   observeLiteralNumericParameter?: { key: DrawableNumericInspectionKey; applied: (value: number) => void };
@@ -47,5 +52,5 @@ export type ElementEvaluationContext = {
   resolveScalarBinding?: (bindingId: BindingId) => ScalarEvaluation;
   resolveScalarGeometryProperty?: ScalarEvaluationEnvironment["lookupGeometryProperty"];
   resolveScalarGeometryTarget?: ScalarEvaluationEnvironment["lookupGeometryTarget"];
-  resolveScalarGeometryCollectionEndpoint?: ScalarEvaluationEnvironment["lookupGeometryCollectionEndpoint"];
+  textTemplateCollectionLookups?: TextTemplateCollectionLookups;
 };

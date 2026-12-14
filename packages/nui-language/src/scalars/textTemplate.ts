@@ -26,7 +26,7 @@ import type { CadElement, ElementId } from "../types/geometry";
 import type { DslDiagnostic, DslSpan, DslStatement } from "../dsl/dslTypes";
 import type { DslStatementInclusion } from "../dsl/dslCompilationGuard";
 import { exactPhysicalSpan, type DiagnosticSpanContext } from "../dsl/dslDiagnosticSpan";
-import type { BindingAnalysis } from "./bindingAnalysis";
+import type { BindingAnalysis, InitializerReference } from "./bindingAnalysis";
 import type { BindingId } from "./bindingCatalog";
 import { resolveReferencesAtSites, type BindingResolution, type SiteReferenceRequest } from "./bindingResolution";
 import { describeScalarType } from "./expressionTypecheck";
@@ -36,6 +36,9 @@ import { typecheckScalarExpression } from "./expressionTypecheck";
 import { propertyBindingOccurrenceKey } from "./propertyBindingCompiler";
 import {
   collectReferences,
+  collectionIndexResolutionsFor,
+  projectAuthoredInitializerAccesses,
+  referenceResolutionsForAst,
   containsNonNumericScalarSyntax,
   unresolvedReferenceMessage
 } from "./typedDeclarationAnalysis";
@@ -61,14 +64,20 @@ type TextTemplateHoleSegmentBase = {
 export type TextTemplateStringHoleSegment = TextTemplateHoleSegmentBase & {
   readonly holeKind: "string";
   readonly expression: TypedScalarExpression;
+  /** Compile-only: schedule dependencies from the canonical typed tree. */
+  readonly canonicalRootValue?: true;
 };
 export type TextTemplateNumberHoleSegment = TextTemplateHoleSegmentBase & {
   readonly holeKind: "number";
   readonly expression: TypedScalarExpression;
+  /** Compile-only: schedule dependencies from the canonical typed tree. */
+  readonly canonicalRootValue?: true;
 };
 export type TextTemplateBooleanHoleSegment = TextTemplateHoleSegmentBase & {
   readonly holeKind: "boolean";
   readonly expression: TypedScalarExpression;
+  /** Compile-only: schedule dependencies from the canonical typed tree. */
+  readonly canonicalRootValue?: true;
 };
 /** A raw numeric expression evaluated in the text element's geometry/local
  * numeric context, independently of the typed binding catalog. */
@@ -123,6 +132,7 @@ type ParsedHole = {
   readonly parseDiagnostic?: ReturnType<typeof parseScalarExpression>["diagnostics"][number];
   readonly references: ReturnType<typeof collectReferences>;
   readonly authoredGeometryBuiltin?: boolean;
+  readonly collectionIndexResolutions?: ReturnType<typeof collectionIndexResolutionsFor>;
 };
 
 /** A quote-aware inspection of one hole. Unlike the strict scalar tokenizer,
@@ -203,6 +213,14 @@ const recordPropertiesFor = (
  * element list and source order before deciding whether a hole is numeric.
  */
 type AuthoredTextTemplateGeometry = {
+  rootTypedValue?: {
+    index: Parameters<typeof collectionIndexResolutionsFor>[2];
+    property: NonNullable<TypedGeometryPropertyResolutionContext["additionalGeometryPropertyResolver"]>;
+    optionalHoles?: readonly {
+      span: DslSpan; contentSpan: DslSpan; expression: TypedScalarExpression;
+      references: readonly InitializerReference[];
+    }[];
+  };
   resolveReceiver: TypedGeometryPropertyResolutionContext["resolveAuthoredGeometryReceiver"];
   builtinContext?: Pick<ResolveBuiltinGeometryArgumentsInput,
     "sourceDeclarationsByStatementId" | "resolveSourceGeometryPath" | "resolveGeometryStageSelection" | "additionalGeometryResolver">;
@@ -234,11 +252,18 @@ export const analyzeTextTemplate = (
       const parsed = parseScalarExpression(source, raw.contentSpan, { rolePostfix: authoredGeometry ? true : undefined });
       const authoredGeometryBuiltin = !!authoredGeometry?.builtinContext &&
         hasGeometryBuiltinCall(source.slice(raw.contentSpan.start, raw.contentSpan.end), true);
-      const ast = parsed.ast;
-      const references = ast ? authoredGeometry
+      const rootTypedValue = !authoredGeometryBuiltin ? authoredGeometry?.rootTypedValue : undefined;
+      const ast = parsed.ast && rootTypedValue
+        ? projectAuthoredInitializerAccesses(parsed.ast, undefined, undefined, undefined,
+          node => rootTypedValue.property({ node })?.kind === "collection", true)
+        : parsed.ast;
+      const collectionIndexResolutions = ast && rootTypedValue
+        ? collectionIndexResolutionsFor(ast, statementIndex, rootTypedValue.index, undefined, new Map())
+        : undefined;
+      const references = (ast ? authoredGeometry
         ? collectScalarExpressionReferences(ast, { authoredReceiversAreBoundSeparately: true })
-        : collectReferences(ast) : [];
-      return { raw, ast, parseDiagnostic: parsed.diagnostics[0], references, authoredGeometryBuiltin };
+        : collectReferences(ast) : []).filter(reference => !collectionIndexResolutions?.has(reference.span.start));
+      return { raw, ast, parseDiagnostic: parsed.diagnostics[0], references, authoredGeometryBuiltin, collectionIndexResolutions };
     });
 
   const requestKey = (holeIndex: number, referenceIndex: number) => `${holeIndex}:${referenceIndex}`;
@@ -316,6 +341,22 @@ export const analyzeTextTemplate = (
     }
     holeIndex += 1;
     const hole = parsedHoles[holeIndex];
+    const lowered = authoredGeometry?.rootTypedValue?.optionalHoles?.find(site =>
+      site.span.start === segment.span.start && site.span.end === segment.span.end &&
+      site.contentSpan.start === segment.contentSpan.start && site.contentSpan.end === segment.contentSpan.end);
+    if (lowered) {
+      const kind = lowered.expression.type?.kind;
+      if ((kind === "number" || kind === "boolean" || kind === "string") && (!segment.stringOperand || kind === "string")) {
+        for (const reference of lowered.references) {
+          if (reference.resolution.kind !== "resolved" || !reference.span) continue;
+          dependencies.push({ holeSpan: segment.span, bindingId: reference.resolution.binding.id,
+            name: reference.name, span: reference.span, ...(elementId !== undefined ? { elementId } : {}) });
+        }
+        segments.push({ kind: "hole", holeKind: kind, span: segment.span, contentSpan: segment.contentSpan,
+          cookedInsertOffset: segment.cookedInsertOffset, expression: lowered.expression, canonicalRootValue: true });
+        continue;
+      }
+    }
 
     if (!hole.ast) {
       const diagnostic = hole.parseDiagnostic;
@@ -385,6 +426,7 @@ export const analyzeTextTemplate = (
       // template reference; dependency ordering schedules that exact target.
       allowLaterAuthoredGeometryReceiver: authoredGeometry ? true : undefined,
       resolveAuthoredGeometryReceiver: authoredGeometry?.resolveReceiver,
+      additionalGeometryPropertyResolver: hole.authoredGeometryBuiltin ? undefined : authoredGeometry?.rootTypedValue?.property,
       resolveStageSelection: resolveGeometryStageSelection
     });
     if (geometryResolution.issues.length > 0) {
@@ -406,6 +448,9 @@ export const analyzeTextTemplate = (
     const isNumericEligible =
       !hole.raw.stringOperand &&
       !builtinResolution &&
+      // Canonical collection reads need their typed lookup even when the
+      // index is reference-free and the ordinary reference list is empty.
+      !hole.collectionIndexResolutions?.size &&
       !hasNumericGeometryProperty &&
       recordPropertySpanStarts.size === 0 &&
       !hasChoiceGeometryProperty &&
@@ -480,6 +525,9 @@ export const analyzeTextTemplate = (
     });
     if (hasReferenceDiagnostic) continue;
 
+    const resolvedReferences = hole.collectionIndexResolutions?.size
+      ? referenceResolutionsForAst(ast, hole.collectionIndexResolutions, referenceResolutions, new Map())
+      : referenceResolutions;
     const prepared = bindingAnalysis
       ? prepareRecordScalarExpressionFromCatalog({
           ast,
@@ -487,7 +535,7 @@ export const analyzeTextTemplate = (
           catalog: bindingAnalysis.catalog,
           authoredRecordMembers,
           skipPropertySpanStarts: builtinOperandStarts,
-          referenceResolutions
+          referenceResolutions: resolvedReferences
         })
       : null;
     if (prepared?.issues.length) {
@@ -513,7 +561,7 @@ export const analyzeTextTemplate = (
 
     const checked = typecheckScalarExpression(prepared?.ast ?? ast, {
       expectedType: hole.raw.stringOperand ? { kind: "string" } : null,
-      references: prepared?.references ?? referenceResolutions,
+      references: prepared?.references ?? resolvedReferences,
       geometryPropertyReferences: geometryResolution.geometryPropertyReferences,
       geometryBuiltinArguments: builtinResolution && new Map([...builtinResolution.geometryPropertyTargets].map(([start, target]) =>
         [start, runtimeGeometry(target)])),
@@ -529,7 +577,11 @@ export const analyzeTextTemplate = (
       })));
       continue;
     }
-    const holeSegmentBase = { span: hole.raw.span, contentSpan: hole.raw.contentSpan, cookedInsertOffset: hole.raw.cookedInsertOffset } as const;
+    const canonicalRootValue = authoredGeometry?.rootTypedValue && (hole.collectionIndexResolutions?.size ||
+      [...geometryResolution.geometryPropertyReferences.values()].some(reference =>
+        reference?.kind === "geometryValue" || reference?.kind === "collection"));
+    const holeSegmentBase = { span: hole.raw.span, contentSpan: hole.raw.contentSpan,
+      cookedInsertOffset: hole.raw.cookedInsertOffset, ...(canonicalRootValue ? { canonicalRootValue: true as const } : {}) } as const;
     if (checked.type?.kind === "string") {
       segments.push({ kind: "hole", holeKind: "string", ...holeSegmentBase, expression: checked.typed });
     } else if (checked.type?.kind === "number") {
