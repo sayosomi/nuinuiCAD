@@ -4997,6 +4997,7 @@ export const activate = (
                 witness.to > source.length) return;
           } else return;
           const scopes = compiled.sourceLexicalNamespace?.scopeIndex;
+          if (!scopes) return;
           const indexes = compiled.statements.flatMap((statement, index) => {
             if (statement.kind !== "layerDeclaration") return [];
             const span = statement.namePhysicalSpan;
@@ -5005,11 +5006,19 @@ export const activate = (
             if (!name) return [];
             const scopeId = scopes?.scopeOfStatement.get(index);
             const scopeKind = scopeId === undefined ? undefined : scopes?.scopes.get(scopeId)?.kind;
-            const matches = witness.kind === "default"
-              ? statement.configuration?.kind === "default" && scopeKind === "root"
-              : !statement.configuration && (scopeKind === "root" || scopeKind === "group") &&
-                name.from === witness.from && name.to === witness.to;
-            return matches ? [index] : [];
+            if (witness.kind === "default") {
+              return statement.configuration?.kind === "default" && scopeId === scopes?.rootScopeId ? [index] : [];
+            }
+            if (statement.configuration || (scopeKind !== "root" && scopeKind !== "group" && scopeKind !== "example") ||
+                name.from !== witness.from || name.to !== witness.to) return [];
+            // A Group nested in a Module is still definition-owned. Only
+            // ordinary local Layer declarations can prove this route.
+            for (let owner = scopeId; owner != null;) {
+              const scope = scopes?.scopes.get(owner);
+              if (!scope || scope.kind === "module") return [];
+              owner = scope.parentId ?? undefined;
+            }
+            return [index];
           });
           if (indexes.length !== 1) return;
           const value = data?.sourceLayerVisibilityValues?.get(indexes[0]!);
