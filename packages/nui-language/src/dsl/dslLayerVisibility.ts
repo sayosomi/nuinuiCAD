@@ -40,7 +40,12 @@ export type DslPublicLayerVisibilityConfiguration = {
   reference: string;
 };
 
-export type DslPublicLayerVisibilitySlot = Omit<DslPublicLayerVisibilityConfiguration, "statementIndex">;
+export type DslPublicLayerVisibilitySlot = Omit<DslPublicLayerVisibilityConfiguration, "statementIndex"> & {
+  callerBindingId?: BindingId;
+  callerParameter?: { key: string; name: string; sourceOffset?: number };
+  callerParameterReadOnly?: true;
+  definitionControl?: { key: string; name: string; sourceOffset: number };
+};
 
 export const listDslPublicLayerVisibilitySlots = (
   statements: readonly DslStatement[],
@@ -233,4 +238,30 @@ export const compileDslLayerVisibilityValues = (
     }
   }
   return { values, diagnostics };
+};
+
+export const findDslLayerBooleanControl = (
+  statements: readonly DslStatement[], analysis: BindingAnalysis | undefined, initialId: BindingId
+) => {
+  if (!analysis) return null;
+  const visited = new Set<BindingId>();
+  let id = initialId;
+  while (!visited.has(id)) {
+    visited.add(id);
+    const binding = analysis.catalog.bindingsById.get(id);
+    const statement = binding && statements[binding.statementIndex];
+    if (!binding || binding.resolutionMode === "preResolvedOnly" || binding.declaredType?.kind !== "boolean" ||
+        statement?.kind !== "typedDeclaration" || statement.valueType?.kind !== "boolean" ||
+        analysis.entriesById.get(id)?.status.kind !== "valid") return null;
+    if (statement.initializer === "true" || statement.initializer === "false") return { binding, statement };
+    const reference = parseDslSourceReference(statement.initializer);
+    if (reference.kind !== "valid" || reference.reference.property || reference.reference.occurrenceIndex !== null) return null;
+    const initializerSpan = statement.payloadSpans.initializer;
+    const edges = analysis.graph.edgesByFromBindingId.get(id) ?? [];
+    if (!initializerSpan || edges.length !== 1 || edges[0]?.reference.resolution.kind !== "resolved" ||
+        edges[0].reference.span?.start !== initializerSpan.start ||
+        edges[0].reference.span?.end !== initializerSpan.end) return null;
+    id = edges[0].toBindingId;
+  }
+  return null;
 };

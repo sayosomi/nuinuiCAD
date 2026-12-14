@@ -565,3 +565,28 @@ describe("Canvas layer panel", () => {
     expect(positionOf(panel)).toEqual({ left: 76, top: 66 });
   });
 });
+
+it("#2310 exposes one keyboard-operated Layer group for a shared binding and keeps its children non-interactive", () => {
+  const sourceGroup = { bindingId: "binding:flag", name: "ShowGuide", impact: "nonLayer" as const };
+  const rows: CanvasLayerRow[] = [
+    { id: "layer-guide", name: "Guide", label: "Guide", isDefault: false, sourceVisible: false,
+      sourceTarget: { kind: "declaration", statementId: "guide" }, sourceGroup },
+    { id: "layer-notch", name: "Notch", label: "Notch", isDefault: false, sourceVisible: false,
+      sourceTarget: { kind: "declaration", statementId: "notch" }, sourceGroup },
+    { id: "readonly", name: "ReadOnly", label: "ReadOnly", isDefault: false, sourceVisible: true,
+      sourceTarget: { kind: "declaration", statementId: "read-only" }, sourceReadOnly: true }
+  ];
+  const onToggle = vi.fn(), onGroupToggle = vi.fn(), onGroupDefinition = vi.fn();
+  render(<div className="canvas-viewport"><CanvasLayerPanel layers={rows} sourceEdits
+    hiddenLayerIds={new Set(["layer-guide", "layer-notch"])} onToggle={onToggle}
+    onGroupToggle={onGroupToggle} onGroupDefinition={onGroupDefinition}/></div>);
+  const checkbox = screen.getByRole("checkbox", { name: "Show layer group ShowGuide" });
+  expect(screen.queryByRole("checkbox", { name: "Show layer Guide" })).toBeNull();
+  expect(screen.getByText("Also affects non-Layer Source")).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Show layer ReadOnly" }).disabled).toBe(true);
+  fireEvent.keyDown(checkbox, { key: "F12" });
+  expect(onGroupDefinition).toHaveBeenCalledExactlyOnceWith("binding:flag");
+  fireEvent.click(checkbox);
+  expect(onGroupToggle).toHaveBeenCalledExactlyOnceWith(rows.slice(0, 2));
+  expect(onToggle).not.toHaveBeenCalled();
+});

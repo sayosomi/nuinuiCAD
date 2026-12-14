@@ -206,12 +206,22 @@ export const CanvasLayerPanel = ({
   layers,
   hiddenLayerIds,
   onToggle,
+  onResetToModuleDefault,
+  onGroupToggle,
+  onGroupDefinition,
+  sourceEdits = false,
+  sourceEditsDisabled = false,
   onMouseToggleComplete,
   topInset = 0
 }: {
   layers: readonly CanvasLayerRow[];
   hiddenLayerIds: ReadonlySet<string>;
   onToggle: (layerId: string) => void;
+  onResetToModuleDefault?: (layerId: string) => void;
+  onGroupToggle?: (layers: readonly CanvasLayerRow[]) => void;
+  onGroupDefinition?: (bindingId: string) => void;
+  sourceEdits?: boolean;
+  sourceEditsDisabled?: boolean;
   onMouseToggleComplete?: (control: HTMLInputElement) => void;
   topInset?: number;
 }) => {
@@ -463,6 +473,41 @@ export const CanvasLayerPanel = ({
     }
   };
 
+  const groups = new Map<string, CanvasLayerRow[]>();
+  for (const row of layers) {
+    if (!sourceEdits || !row.sourceGroup || !row.sourceTarget || row.sourceReadOnly) continue;
+    const id = row.sourceGroup.bindingId;
+    groups.set(id, [...(groups.get(id) ?? []), row]);
+  }
+  const ja = typeof document !== "undefined" && document.documentElement.lang.startsWith("ja");
+  const completedToggle = (event: React.ChangeEvent<HTMLInputElement>, toggle: () => void) => {
+    if (event.defaultPrevented || event.nativeEvent.defaultPrevented) return;
+    const control = event.currentTarget;
+    const completedWithMouse = mouseToggle.current?.control === control && mouseToggle.current.click === event.nativeEvent;
+    mouseToggle.current = null;
+    toggle();
+    if (completedWithMouse) onMouseToggleComplete?.(control);
+  };
+  const renderRow = (layer: CanvasLayerRow) => (
+    <div key={layer.id}>
+      <label className="canvas-layer-row" title={sourceEdits && layer.sourceVisible === null
+        ? (ja ? "現在のSourceでは表示を確認できません" : "Visibility unavailable in the current Source") : layer.label}>
+        <input type="checkbox" aria-label={`Show layer ${layer.label}`}
+          checked={!hiddenLayerIds.has(layer.id)}
+          disabled={sourceEdits && (sourceEditsDisabled || !layer.sourceTarget || layer.sourceReadOnly || layer.sourceVisible === null ||
+            (layer.sourceControl?.kind === "binding" && !layer.sourceGroup))}
+          onChange={(event) => completedToggle(event, () => onToggle(layer.id))}
+        />
+        <span>{layer.label}</span>
+      </label>
+      {sourceEdits && layer.hasPublicOverride && onResetToModuleDefault && (
+        <button type="button" disabled={sourceEditsDisabled}
+          aria-label={`Use Module default for ${layer.label}`}
+          onClick={() => onResetToModuleDefault(layer.id)}>{ja ? "Moduleの既定に戻す" : "Use Module default"}</button>
+      )}
+    </div>
+  );
+
   return (
     <fieldset
       ref={panelRef}
@@ -504,25 +549,35 @@ export const CanvasLayerPanel = ({
         <span className="command-ribbon-grip" aria-hidden="true">⋮⋮</span>
       </button>
       <div className="canvas-layer-list" role="group" aria-label="Layer visibility list">
-        {layers.map((layer) => (
-          <label className="canvas-layer-row" key={layer.id} title={layer.label}>
-            <input
-              type="checkbox"
-              aria-label={`Show layer ${layer.label}`}
-              checked={!hiddenLayerIds.has(layer.id)}
-              onChange={(event) => {
-                if (event.defaultPrevented || event.nativeEvent.defaultPrevented) return;
-                const control = event.currentTarget;
-                const completedWithMouse = mouseToggle.current?.control === control &&
-                  mouseToggle.current.click === event.nativeEvent;
-                mouseToggle.current = null;
-                onToggle(layer.id);
-                if (completedWithMouse) onMouseToggleComplete?.(control);
-              }}
-            />
-            <span>{layer.label}</span>
-          </label>
-        ))}
+        {layers.map(layer => {
+          const group = layer.sourceGroup;
+          const children = group ? groups.get(group.bindingId) : undefined;
+          if (!group || !children?.length) return renderRow(layer);
+          if (children[0] !== layer) return null;
+          const impact = group.impact === "nonLayer"
+            ? (ja ? "Layer以外にも影響" : "Also affects non-Layer Source")
+            : (ja ? "他の用途への影響は未確認" : "Other Source effects unknown");
+          return <div key={group.bindingId} className="canvas-layer-binding-group">
+            <label className="canvas-layer-row" title={impact}>
+              <input type="checkbox" aria-label={`Show layer group ${group.name}`}
+                checked={children.every(child => child.sourceVisible === true)}
+                disabled={sourceEditsDisabled || children.some(child => child.sourceVisible === null)}
+                onKeyDown={event => {
+                  if (event.key !== "F12" || sourceEditsDisabled) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onGroupDefinition?.(group.bindingId);
+                }}
+                onChange={event => completedToggle(event, () => onGroupToggle?.(children))}
+              />
+              <span>{group.name}</span><small>{impact}</small>
+            </label>
+            <details>
+              <summary>{ja ? "対象Layer" : "Controlled Layers"}</summary>
+              {children.map(child => <div key={child.id}>{child.label}</div>)}
+            </details>
+          </div>;
+        })}
       </div>
     </fieldset>
   );

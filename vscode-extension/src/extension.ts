@@ -1,3 +1,4 @@
+import { applyCanvasLayerVisibilityEdit } from "./canvasLayerVisibilityFeature";
 import {
   canvasDisplayDefaultsDataAttribute, encodeCanvasDisplayDefaults, resolveCanvasDisplayDefaults,
   type CanvasDisplayDefaults
@@ -4965,6 +4966,85 @@ export const activate = (
         handleCanvasNavigationResult(session, message);
         return;
       }
+      if (message.type === "canvasLayerBindingDefinition") {
+        const document = session.document;
+        const authority = readSourceConversionAuthority(document);
+        if (!authority || message.documentUri !== session.hostDocumentUri || message.documentVersion !== document.version ||
+            message.sourceRevision !== authority.sourceRevision || typeof message.bindingId !== "string") return;
+        const data = authority.compiled.document;
+        const publicSlot = data?.sourcePublicLayerVisibilitySlots?.find(slot => slot.definitionControl?.key === message.bindingId);
+        const offset = data?.sourceLayerBindingControls?.find(control =>
+          control.bindingId === message.bindingId)?.sourceOffset ??
+          data?.sourcePublicLayerVisibilitySlots?.find(slot => slot.callerParameter?.key === message.bindingId)?.callerParameter?.sourceOffset ??
+          publicSlot?.definitionControl?.sourceOffset;
+        const stillCurrent = () => authority.isCurrent() && session.document === document &&
+          sessions.get(session.documentUri, "canvas") === session && isOpenDocument(document);
+        if (offset === undefined || !stillCurrent() || !await authority.savedDependenciesAreCurrent() || !stillCurrent()) return;
+        const context = authority.compiled.moduleRuntimeContext;
+        const definition = publicSlot && [...context?.documentsById.values() ?? []].find(source =>
+          source.documentId === publicSlot.definitionDocumentId);
+        if (publicSlot?.definitionDocumentId && !definition) return;
+        let targetDocument = document;
+        if (definition?.source.kind === "dependency-saved") {
+          try {
+            targetDocument = await vscode.workspace.openTextDocument(vscode.Uri.parse(String(definition.documentId)));
+          } catch {
+            return;
+          }
+          if (!stillCurrent() || targetDocument.isDirty ||
+              normalizedSourceFor(targetDocument.getText()) !== definition.source.normalizedSource ||
+              !await authority.savedDependenciesAreCurrent() || !stillCurrent() ||
+              targetDocument.isDirty || normalizedSourceFor(targetDocument.getText()) !== definition.source.normalizedSource) return;
+        }
+        const normalized = normalizedSourceFor(targetDocument.getText());
+        if (offset < 0 || offset >= normalized.length) return;
+        const line = normalized.slice(0, offset).split("\n").length - 1;
+        const lastNewline = normalized.lastIndexOf("\n", offset - 1);
+        const caret = new vscode.Position(line, offset - lastNewline - 1);
+        await vscode.window.showTextDocument(targetDocument, { selection: new vscode.Range(caret, caret) });
+        return;
+      }
+
+      if (message.type === "canvasLayerVisibilityEdit") {
+        const document = session.document;
+        const version = document.version;
+        const sourceText = document.getText();
+        const rawDocumentUri = document.uri.toString();
+        const documentUri = session.hostDocumentUri;
+        const isCurrent = () => sessions.get(session.documentUri, "canvas") === session &&
+          session.document === document && session.hostDocumentUri === documentUri &&
+          isOpenDocument(document) && document.uri.toString() === rawDocumentUri &&
+          document.version === version && document.getText() === sourceText;
+        const authority = readSourceConversionAuthority(document);
+        const applied = authority && await applyCanvasLayerVisibilityEdit(message, {
+          documentUri, documentVersion: version, sourceText, authority, isCurrent,
+          apply: async (edits, expectedSource) => {
+            if (!isCurrent() || !authority.isCurrent()) return false;
+            const ranges = edits.map(edit => new vscode.Range(document.positionAt(edit.from), document.positionAt(edit.to)));
+            if (ranges.some((range, index) => document.offsetAt(range.start) !== edits[index]?.from ||
+                document.offsetAt(range.end) !== edits[index]?.to || document.getText(range) !== edits[index]?.expectedText)) return false;
+            const editor = visibleEditorFor(document);
+            if (editor) {
+              const accepted = await editor.edit(builder => {
+                edits.forEach((edit, index) => builder.replace(ranges[index]!, edit.newText));
+              }, { undoStopBefore: true, undoStopAfter: true });
+              return accepted && document.getText() === expectedSource;
+            }
+            const workspaceEdit = new vscode.WorkspaceEdit();
+            edits.forEach((edit, index) => workspaceEdit.replace(document.uri, ranges[index]!, edit.newText));
+            const accepted = await vscode.workspace.applyEdit(workspaceEdit);
+            return accepted && document.getText() === expectedSource;
+          }
+        });
+        if (sessions.get(session.documentUri, "canvas") === session) {
+          if (!applied) resync(session);
+          void session.panel.webview.postMessage({
+            type: "canvasLayerVisibilityEditResult", documentVersion: version, status: applied ? "applied" : "rejected"
+          } satisfies ExtensionToVscodeMessage);
+        }
+        return;
+      }
+
       if (message.type === "canvasCommit") {
         if (message.nativeReleaseCapture && !benchmarkConfig?.nativeRelease) return;
         if (benchmarkConfig && (!isNativeReleaseBenchmarkSession(session) ||
@@ -5598,6 +5678,7 @@ export const activate = (
     };
     return {
       compiled, sourceRevision, isCurrent,
+      ...(graph ? { graphRevision: graph.graphRevision } : {}),
       savedDependenciesAreCurrent: async () => graph ? host.isSavedGraphSnapshotCurrent(document, graph) : true
     };
   };

@@ -56,7 +56,7 @@ import { immutableCarryCollectionValueId } from "../scalars/immutableCarryIdenti
 import type { ScalarExpressionResolvedGeometryProperty, ScalarExpressionResolvedGeometryTarget, TypedScalarExpression } from "../scalars/typedExpressionAst";
 import { formatNumericValueForDsl } from "./dslExpressionFormat";
 import { isCompilableDslStatement, isCanonicalValueBindingDeclaration, isInUnloweredModuleSubtree, type DslStatementInclusion } from "./dslCompilationGuard";
-import { compileDslLayerVisibilityValues, compileDslPublicLayerVisibility, listDslPublicLayerVisibilitySlots, type DslLayerVisibilityValue, type DslPublicLayerVisibilityConfiguration, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
+import { compileDslLayerVisibilityValues, compileDslPublicLayerVisibility, findDslLayerBooleanControl, listDslPublicLayerVisibilitySlots, type DslLayerVisibilityValue, type DslPublicLayerVisibilityConfiguration, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
 import { compilePropertyReferenceSyntax } from "./dslPropertyReferenceSyntax";
 import { buildPlacementRefsByStatementIndex } from "./dslPrintLayoutPlacementIndex";
 import { constructionInputMetadata, projectNumericConstructionInputReferences, type NumericConstructionInputSourceReference } from "./dslConstructionInputMetadata";
@@ -152,6 +152,13 @@ export type DslDocumentData = {
   sourceLayerVisibilityValues?: ReadonlyMap<number, DslLayerVisibilityValue>;
   sourcePublicLayerVisibilityConfigurations?: readonly DslPublicLayerVisibilityConfiguration[];
   sourcePublicLayerVisibilitySlots?: readonly DslPublicLayerVisibilitySlot[];
+  sourceLayerBindingControls?: readonly {
+    sourceBindingId: BindingId;
+    bindingId: BindingId;
+    name: string;
+    sourceOffset?: number;
+    impact: "nonLayer" | "unknown";
+  }[];
   sourceDefaultLayerVisibilityLiteral?: boolean;
   sourceLayerDeclarations?: readonly {
     identity: string;
@@ -6724,12 +6731,99 @@ export const compileDslDocument = (
   const defaultVisibility = layerVisibility.values.get(parsed.statements.findIndex(statement =>
     statement.kind === "layerDeclaration" && statement.configuration?.kind === "default"
   ));
-  const publicLayerSlots = listDslPublicLayerVisibilitySlots(parsed.statements, sourceLexicalNamespace, moduleSemanticCompilation, moduleRuntimeContext);
+  const savedLayerValues = new Map<string, ReturnType<typeof compileDslLayerVisibilityValues>["values"]>();
+  const layerSlots = listDslPublicLayerVisibilitySlots(parsed.statements, sourceLexicalNamespace, moduleSemanticCompilation, moduleRuntimeContext);
+  const publicLayerSlots = layerSlots.map(slot => {
+    const owner = [...moduleRuntimeContext?.documentsById.values() ?? []].find(document =>
+      document.documentId === slot.definitionDocumentId && document.documentId !== moduleRuntimeContext?.rootDocumentId);
+    const layerIndex = owner
+      ? owner.statementMap.statementIndexByStatementId?.get(slot.layerStatementId)
+      : [...stableStatementIdByIndex ?? []].find(([, id]) => id === slot.layerStatementId)?.[0];
+    if (layerIndex === undefined) return slot;
+    if (owner && !savedLayerValues.has(owner.documentId)) {
+      savedLayerValues.set(owner.documentId, compileDslLayerVisibilityValues(
+        owner.statements, owner.sourceLexicalNamespace, owner.statementIdByStatementIndex, owner.moduleSemanticAnalysis, undefined
+      ).values);
+    }
+    const value = (owner ? savedLayerValues.get(owner.documentId) : layerVisibility.values)?.get(layerIndex);
+    if (value?.kind === "moduleLocal") {
+      const controlIndex = owner
+        ? owner.statementMap.statementIndexByStatementId?.get(value.statementId)
+        : [...stableStatementIdByIndex ?? []].find(([, id]) => id === value.statementId)?.[0];
+      const control = controlIndex === undefined ? undefined : (owner?.statements ?? parsed.statements)[controlIndex];
+      const span = control?.namePhysicalSpan;
+      if (control?.kind === "typedDeclaration" && control.name && span?.segments.length === 1) {
+        return { ...slot, definitionControl: {
+          key: `layer-definition:${JSON.stringify([slot.definitionDocumentId ?? null, slot.instancePath, value.definitionStatementId, value.statementId])}`,
+          name: control.name, sourceOffset: span.segments[0]!.from
+        } };
+      }
+    }
+    if (value?.kind !== "moduleParameter") return slot;
+    const instance = moduleSemanticCompilation?.instances.find(candidate => {
+      const path = moduleRuntimeContext ? moduleRuntimeContext.runtimePathForInstance([], candidate) : [candidate.statementId];
+      return candidate.callee?.definitionStatementId === value.slot.definitionStatementId &&
+        path.length === slot.instancePath.length && path.every((part, index) => part === slot.instancePath[index]);
+    });
+    const parameter = instance?.parameterBindings[value.slot.parameterIndex];
+    const invocation = instance && parsed.statements[instance.statementIndex];
+    if (!parameter || invocation?.kind !== "moduleInstance") return { ...slot, callerParameterReadOnly: true as const };
+    const parameterValue = parameter.value;
+    const argument = parameter.argumentIndex !== null ? invocation.arguments[parameter.argumentIndex] : undefined;
+    const paramInfo = {
+      key: `layer-param:${JSON.stringify([slot.instancePath, value.slot.definitionStatementId, value.slot.parameterIndex])}`,
+      name: parameter.parameterName,
+      ...(argument?.valuePhysicalSpan?.segments.length === 1 ? { sourceOffset: argument.valuePhysicalSpan.segments[0]!.from } : {})
+    };
+    if (parameter.state === "defaulted" || parameterValue?.kind === "scalar" &&
+        parameterValue.expression.ast.kind === "booleanLiteral") return { ...slot, callerParameter: paramInfo };
+    if (parameterValue?.kind === "scalar" && parameterValue.expression.ast.kind === "reference") {
+      const references = parameterValue.expression.references;
+      if (references.length === 1 && references[0]?.target?.kind === "documentBinding") {
+        return { ...slot, callerBindingId: references[0].target.bindingId };
+      }
+    }
+    return { ...slot, callerParameterReadOnly: true as const };
+  });
+  const controlIds = new Set([...layerVisibility.values.values()].flatMap(value => value.kind === "binding" ? [value.bindingId] : []));
+  for (const instance of moduleSemanticCompilation?.instances ?? []) {
+    for (const parameter of instance.parameterBindings) {
+      if (parameter.parameterValueType?.kind !== "boolean" || parameter.value?.kind !== "scalar") continue;
+      for (const ref of parameter.value.expression.references) {
+        if (ref.target?.kind === "documentBinding") controlIds.add(ref.target.bindingId);
+      }
+    }
+  }
+  const sourceLayerBindingControls: NonNullable<DslDocumentData["sourceLayerBindingControls"]>[number][] = [];
+  for (const sourceBindingId of controlIds) {
+    const terminal = findDslLayerBooleanControl(parsed.statements, scalarAnalysis?.bindingAnalysis, sourceBindingId);
+    if (!terminal) continue;
+    const { id: bindingId, name } = terminal.binding;
+    const visited = new Set<string>();
+    const pending: string[] = [`binding:${bindingId}`];
+    let nonLayer = false;
+    while (pending.length && !nonLayer) {
+      const id = pending.pop()!;
+      if (visited.has(id)) continue;
+      visited.add(id);
+      for (const edge of typedDependencyGraph?.reverseByEndpointId.get(id) ?? []) {
+        if (edge.from.kind === "binding" || edge.from.kind === "version") pending.push(`${edge.from.kind}:${edge.from.id}`);
+        else { nonLayer = true; break; }
+      }
+    }
+    const nameSpan = terminal.statement.namePhysicalSpan;
+    sourceLayerBindingControls.push({
+      sourceBindingId, bindingId, name,
+      ...(nameSpan?.segments.length === 1 ? { sourceOffset: nameSpan.segments[0]!.from } : {}),
+      impact: nonLayer ? "nonLayer" : "unknown"
+    });
+  }
   const document: DslDocumentData = {
     elements: compiled.elements,
     ...(layerVisibility.values.size ? { sourceLayerVisibilityValues: layerVisibility.values } : {}),
     ...(publicLayerVisibility.configurations.length ? { sourcePublicLayerVisibilityConfigurations: publicLayerVisibility.configurations } : {}),
     ...(publicLayerSlots.length ? { sourcePublicLayerVisibilitySlots: publicLayerSlots } : {}),
+    ...(sourceLayerBindingControls.length ? { sourceLayerBindingControls } : {}),
     ...(defaultVisibility?.kind === "literal" ? { sourceDefaultLayerVisibilityLiteral: defaultVisibility.value } : {}),
     ...(sourceLayerDeclarations.length ? { sourceLayerDeclarations } : {}),
     ...(sourceLayerMembershipsBySourceStatementId.size ? { sourceLayerMembershipsBySourceStatementId } : {}),

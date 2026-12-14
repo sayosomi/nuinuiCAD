@@ -21,11 +21,12 @@ export type CanvasLayerDeclaration = {
   ownerPath: readonly string[];
   instanceOwned?: true;
   visibility?: CanvasLayerVisibilityValue;
+  sourceNameRange?: { from: number; to: number };
 };
 
 export type CanvasSourceLayerTarget =
   | { kind: "default" }
-  | { kind: "declaration"; statementId: string }
+  | { kind: "declaration"; statementId: string; sourceNameRange?: { from: number; to: number } }
   | { kind: "public"; reference: string; layerStatementId: string; definitionDocumentId?: string; instancePath: readonly string[] };
 
 export type CanvasLayerRow = {
@@ -38,6 +39,9 @@ export type CanvasLayerRow = {
   sourceVisible?: boolean | null;
   sourceTarget?: CanvasSourceLayerTarget;
   sourceControl?: CanvasLayerVisibilityValue;
+  hasPublicOverride?: true;
+  sourceReadOnly?: true;
+  sourceGroup?: { bindingId: string; name: string; sourceOffset?: number; impact: "nonLayer" | "unknown" };
 };
 
 export type CanvasLayerMembership = {
@@ -52,6 +56,7 @@ export type CanvasLayerSourceDocument = {
   documentId: string;
   declarations: readonly CanvasLayerDeclaration[];
   defaultVisibility?: CanvasLayerVisibilityValue;
+  bindingControls?: DslDocumentData["sourceLayerBindingControls"];
   publicSlots?: DslDocumentData["sourcePublicLayerVisibilitySlots"];
   publicVisibility?: readonly {
     layerStatementId: string;
@@ -163,9 +168,12 @@ export const canvasLayerSourceDocumentFor = ({
     const visibility = lexicalDeclaration
       ? visibilityValues?.get(lexicalDeclaration.statementIndex)
       : undefined;
+    const name = lexicalDeclaration?.statement.namePhysicalSpan;
+    const sourceNameRange = name?.segments.length === 1 ? name.segments[0] : undefined;
     return {
       identity: declaration.identity,
       name: declaration.name,
+      ...(sourceNameRange ? { sourceNameRange } : {}),
       ownerPath: ownership.segments,
       ...(ownership.instanceOwned ? { instanceOwned: true as const } : {}),
       ...(visibility ? { visibility } : {})
@@ -203,6 +211,7 @@ export const canvasLayerSourceDocumentFor = ({
   });
   return { documentId, declarations, membershipsBySourceStatementId, membershipsByElementId,
     ...(defaultVisibility ? { defaultVisibility } : {}),
+    ...(document?.sourceLayerBindingControls?.length ? { bindingControls: document.sourceLayerBindingControls } : {}),
     ...(publicVisibility?.length ? { publicVisibility } : {}),
     ...(document?.sourcePublicLayerVisibilitySlots?.length ? { publicSlots: document.sourcePublicLayerVisibilitySlots } : {})
   };
@@ -273,7 +282,7 @@ export const projectCanvasLayerPresentation = ({
     documents.set(sourceDocument.documentId, sourceDocument);
   }
   if (rootSourceDocument) documents.set(rootSourceDocument.documentId, rootSourceDocument);
-  if (sourceVisibility) {
+  if (sourceVisibility || [...hiddenLayerIds].some(id => id.startsWith("canvas-source-layer:"))) {
     for (const source of compiledDocument?.moduleRuntimeContext?.documentsById.values() ?? []) {
       const docId = String(source.documentId);
       if (docId !== rootDocumentId && !documents.has(docId)) documents.set(docId, canvasSavedLayerSourceDocumentFor(source));
@@ -354,11 +363,15 @@ const projectSourceCanvasLayers = (
   materialization?: CanvasLayerMaterialization
 ): CanvasLayerPresentation => {
   const root = documents.get(rootDocumentId);
+  const controls = new Map((root?.bindingControls ?? []).map(control => [control.sourceBindingId, control] as const));
+  const groupFor = (control: CanvasLayerVisibilityValue | undefined) => control?.kind === "binding" ? controls.get(control.bindingId) : undefined;
+  const defaultGroup = groupFor(root?.defaultVisibility);
   const rows = new Map<string, CanvasLayerRow>([[DEFAULT_SOURCE_LAYER_ID, {
     id: DEFAULT_SOURCE_LAYER_ID, name: "default", label: "default", isDefault: true,
     sourceVisible: sourceVisibleFor(root?.defaultVisibility, [], evaluation),
     sourceTarget: { kind: "default" },
-    ...(root?.defaultVisibility ? { sourceControl: root.defaultVisibility } : {})
+    ...(root?.defaultVisibility ? { sourceControl: root.defaultVisibility } : {}),
+    ...(defaultGroup ? { sourceGroup: defaultGroup } : {})
   }]]);
   const overrides = new Map<string, NonNullable<CanvasLayerSourceDocument["publicVisibility"]>[number]>();
   for (const configuration of root?.publicVisibility ?? []) {
@@ -383,13 +396,23 @@ const projectSourceCanvasLayers = (
       kind: "public", reference: publicTarget.reference, layerStatementId: publicTarget.layerStatementId,
       definitionDocumentId: publicTarget.definitionDocumentId, instancePath: publicTarget.instancePath
     } : documentId === rootDocumentId && !declaration.instanceOwned ? {
-      kind: "declaration", statementId: declaration.identity
+      kind: "declaration", statementId: declaration.identity, sourceNameRange: declaration.sourceNameRange
     } : undefined;
     const sourceControl = override?.visibility ?? declaration.visibility;
+    const sourceGroup = override || (documentId === rootDocumentId && !declaration.instanceOwned) ? groupFor(sourceControl)
+      : slot?.callerBindingId ? controls.get(slot.callerBindingId)
+      : slot?.callerParameter ? { bindingId: slot.callerParameter.key, name: slot.callerParameter.name,
+        sourceOffset: slot.callerParameter.sourceOffset, impact: "unknown" as const }
+      : slot?.definitionControl ? { bindingId: slot.definitionControl.key, name: slot.definitionControl.name,
+        sourceOffset: slot.definitionControl.sourceOffset, impact: "unknown" as const } : undefined;
+    const sourceReadOnly = !override && (slot?.callerParameterReadOnly || (slot?.callerBindingId && !sourceGroup));
     rows.set(id, { id, name: declaration.name, label, isDefault: false,
       sourceVisible: sourceVisibleFor(sourceControl, override ? [] : path, evaluation),
       ...(sourceTarget ? { sourceTarget } : {}),
-      ...(sourceControl ? { sourceControl } : {})
+      ...(sourceControl ? { sourceControl } : {}),
+      ...(sourceGroup ? { sourceGroup } : {}),
+      ...(sourceReadOnly ? { sourceReadOnly: true as const } : {}),
+      ...(override ? { hasPublicOverride: true as const } : {})
     });
     return id;
   };
