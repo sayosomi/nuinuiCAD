@@ -85,8 +85,13 @@ type CargoBuildError = Error & {
 const isStdioTargetSpecification = (specification: TestSpecification) =>
   stdioTargetTestFiles.has(resolve(specification.moduleId));
 
-const isFixtureTargetSpecification = (specification: TestSpecification) =>
-  fixtureTargetTestFiles.has(resolve(specification.moduleId));
+const extractDeclarationRuntimeFile = resolve(repositoryRoot, "test/extractDeclarationRuntime.test.ts");
+const isFixtureTargetSpecification = (specification: TestSpecification) => {
+  const file = resolve(specification.moduleId);
+  // Keep this conditional suite aligned with the worker's explicit parity flag.
+  return fixtureTargetTestFiles.has(file) ||
+    (file === extractDeclarationRuntimeFile && process.env.VITE_RUN_RUST_PARITY === "1");
+};
 
 const isWithinDirectory = (directory: string, candidate: string) => {
   const pathFromDirectory = relative(directory, candidate);
