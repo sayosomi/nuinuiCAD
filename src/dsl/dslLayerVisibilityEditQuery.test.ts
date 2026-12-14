@@ -245,3 +245,55 @@ it("#2310 edits, resets, and restores only a public Layer in its authored exampl
   expect(await compileDslLayerVisibilityCandidate(reapplyPlan!.sourceText, resetCompiled, { priorSourceText: resetText, operation: reapply }))
     .not.toBeNull();
 });
+
+it("#2310 atomically adds and restores both public settings of an example-local shared control", async () => {
+  const sourceText = [
+    "nui 1", "module Piece() {", "  const Show: boolean = true",
+    "  layer Ink(visible: Show)", "  layer Spare(visible: Show)", "  layer Private(visible: Show)",
+    "  export { layer Public: layer Ink, layer Other: layer Spare }", "}",
+    "instance A = Piece()", "layer A.Public(visible: true) // root control",
+    "example {", "  instance A = Piece()", "  instance Peer = Piece()", "} // keep close",
+    "layer Tail(visible: true)", ""
+  ].join("\r\n");
+  const input = fixture(sourceText);
+  const slots = input.compiled.document!.sourcePublicLayerVisibilitySlots!;
+  const targets = ["A.Public", "A.Other"].map(reference => {
+    const slot = slots.find(row => row.reference === reference);
+    if (!slot) throw new Error("Missing exact example slot: " + reference);
+    return { ...slot, kind: "public" as const };
+  });
+  expect(targets[0]!.instancePath).toEqual(targets[1]!.instancePath);
+  expect(targets[0]!.instancePath).not.toEqual(slots.find(row => row.reference === "::A.Public")?.instancePath);
+  expect(slots.some(slot => slot.reference.endsWith(".Private"))).toBe(false);
+  const operation = { targets, visible: false };
+  const from = sourceText.indexOf("} // keep close");
+  const newText = "  layer A.Public(visible: false)\r\n  layer A.Other(visible: false)\r\n";
+  const next = sourceText.slice(0, from) + newText + sourceText.slice(from);
+  expect(planDslLayerVisibilityOperation({ ...input, operation })).toEqual({
+    edits: [{ from, to: from, expectedText: "", newText }], sourceText: next
+  });
+  const candidate = await compileDslLayerVisibilityCandidate(next, input.compiled, { priorSourceText: sourceText, operation });
+  if (!candidate) throw new Error("Expected verified grouped candidate");
+  const configured = candidate.document!.sourcePublicLayerVisibilityConfigurations!;
+  expect(configured.map(row => row.reference)).toEqual(["A.Public", "A.Public", "A.Other"]);
+  for (const [index, row] of configured.slice(1).entries()) {
+    expect(row).toMatchObject({ instancePath: targets[index]!.instancePath, layerStatementId: targets[index]!.layerStatementId });
+  }
+  expect(await compileDslLayerVisibilityCandidate(next.replace("layer A.Other(visible: false)", "layer Peer.Other(visible: false)"),
+    input.compiled, { priorSourceText: sourceText, operation })).toBeNull();
+  expect(planDslLayerVisibilityOperation({ ...input, operation: { ...operation,
+    targets: [targets[0]!, { ...targets[1]!, instancePath: [] }]
+  } })).toBeNull();
+  const reset = { ...operation, visible: true, resetToDefault: true };
+  const resetText = next.replace("layer A.Public(visible: false)", "").replace("layer A.Other(visible: false)", "");
+  const resetPlan = planDslLayerVisibilityOperation({ sourceText: next, sourceRevision: input.sourceRevision + 1,
+    compiled: candidate, operation: reset });
+  expect(resetPlan?.sourceText).toBe(resetText);
+  const resetCandidate = await compileDslLayerVisibilityCandidate(resetText, candidate, { priorSourceText: next, operation: reset });
+  if (!resetCandidate) throw new Error("Expected verified grouped reset");
+  expect(resetCandidate.document!.sourcePublicLayerVisibilityConfigurations).toEqual([configured[0]]);
+  const reapply = planDslLayerVisibilityOperation({ sourceText: resetText, sourceRevision: input.sourceRevision + 2,
+    compiled: resetCandidate, operation });
+  expect(reapply?.edits).toEqual([{ from: resetText.indexOf("} // keep close"), to: resetText.indexOf("} // keep close"), expectedText: "", newText }]);
+  expect(await compileDslLayerVisibilityCandidate(reapply!.sourceText, resetCandidate, { priorSourceText: resetText, operation })).not.toBeNull();
+});
