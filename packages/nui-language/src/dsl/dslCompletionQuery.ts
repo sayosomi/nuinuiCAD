@@ -1,3 +1,4 @@
+import { resolveStyleModuleParameter } from "./dslModuleStyleParameterResolution";
 import { moduleSemanticTargetKey, publicSlotTarget } from "./moduleSemanticEditor";
 import { geometryArrayModuleOwnerIndexOf } from "./geometryArraySemanticAnalysis";
 import { isNumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
@@ -1793,16 +1794,36 @@ const queryCandidates = (
           identity: moduleSemanticTargetKey(publicSlotTarget(slot, palette.definition.statementId, palette.documentId)) }];
       });
     }
+    const analysis = compiled.moduleSemanticAnalysis;
+    const ids = compiled.statementMap?.statementIdByStatementIndex;
+    const parameterProof = (name: string) => expected === "string" && analysis && ids
+      ? resolveStyleModuleParameter(namespace, ids, analysis, ownerIndex, name) : undefined;
+    const parameters: DslCompletionCandidate[] = expected === "string" && analysis && ids
+      ? [...new Set(analysis.definitions.flatMap(definition => definition.parameters.map(parameter => parameter.name)))]
+        .flatMap(name => {
+          if (!modifierConstReference(context.property, name)) return [];
+          const proof = parameterProof(name);
+          if (proof?.kind !== "parameter") return [];
+          return [{ kind: "binding", label: name, identity: moduleSemanticTargetKey({
+            kind: "moduleParameter", slot: {
+              definitionStatementId: proof.slot.parameter.definitionStatementId,
+              parameterIndex: proof.slot.parameter.parameterIndex
+            }
+          }) }];
+        })
+      : [];
     const constants: DslCompletionCandidate[] = namespace.allDeclarations.flatMap(declaration => {
       const statement = declaration.statement;
       if (statement.kind !== "typedDeclaration" || statement.valueType?.kind !== expected ||
         !modifierConstReference(context.property, declaration.name) ||
         parseModifierConstLiteral(context.property, statement.initializer).kind === "error") return [];
+      const proof = parameterProof(declaration.name);
+      if (proof && proof.kind !== "other") return [];
       const resolution = resolveSourceLexicalDeclaration(namespace, ownerIndex, declaration.name);
       if (resolution.kind !== "resolved" || resolution.declaration.statementId !== declaration.statementId) return [];
       return [{ kind: "binding", label: declaration.name, identity: declaration.statementId }];
     });
-    return [...literals, ...constants];
+    return [...literals, ...constants, ...parameters];
   }
   if (context.kind === "modifierReference") {
     const namespace = exact ? compiled?.sourceLexicalNamespace : undefined;

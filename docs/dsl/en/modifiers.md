@@ -103,6 +103,32 @@ The palette entry must still back a direct fixed-color string const;
 private entries and computed values cannot supply a Style color. A
 public palette entry is not allowed for `width` or `fillOpacity`.
 
+## Colors supplied by a Module caller
+
+A Style inside a Module can use that Module's non-optional `string`
+parameter for `color` or `fill`. Each instance can use a different fixed
+six-digit hex color. A caller may pass a quoted hex literal, a direct
+fixed-color const, or a valid public palette const. Forwarding is allowed
+when the original value is provably one of those fixed colors. An invalid
+explicit argument is rejected; it does not select the default.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+module Patch(tint: string = "#6F2F00") {
+  style Cloth {
+    fill: tint,
+    width: 0px,
+  }
+  line Edge[Cloth] = polyline(points: [(0, 0), (20, 0), (20, 20)], closed: true)
+}
+instance Lime = Patch(tint: "#D0FBB2")
+instance Brown = Patch()
+```
+
+This does not accept computed strings, theme-role strings, or optional
+parameters as colors, and does not parameterize width or fill opacity.
+
 ## Inheritance and activity
 
 Multiple Style owners cascade from outer group to inner group to element in

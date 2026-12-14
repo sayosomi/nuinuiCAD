@@ -6,6 +6,9 @@ The initial `width` expression is resolved in the caller's normal scope and
 its dependencies are preserved. A shorthand argument or omitted default
 does not supply a call-local name.
 
+A non-optional string parameter can supply a fixed `color` or `fill` in
+a Style inside the Module. See [Colors supplied by a Module caller](modifiers.md#colors-supplied-by-a-module-caller).
+
 ## Example instances
 
 Open a Module definition file in the normal Canvas to work on trial instances.

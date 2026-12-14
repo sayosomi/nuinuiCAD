@@ -88,13 +88,15 @@ export const compileMaterializedExecution = ({
   buildSourceOutputModel,
   materialization,
   moduleGeometryRuntime,
-  applyStatement
+  applyStatement,
+  resolveStyleIdsForEntry
 }: {
   statements: DslStatement[];
   context: CompileDslContext;
   diagnostics: DslDiagnostic[];
   materialization: ModuleMaterialization;
   moduleGeometryRuntime?: ModuleGeometryRuntimeCompilation;
+  resolveStyleIdsForEntry?: (ids: string[], entry: MaterializedExecutionStatement) => string[];
   applyStatement: ApplyStatement;
   buildSourceOutputModel: BuildSourceOutputModel;
 }): CompileDslResult => {
@@ -114,7 +116,8 @@ export const compileMaterializedExecution = ({
     const namespace = entry.origin?.sourceDocumentId
       ? runtime?.documentFor(documentId)?.sourceLexicalNamespace
       : context.sourceLexicalResolution?.sourceNamespace;
-    const styleIds = sourceStyleIdsForStatement(namespace, entry.statement, entry.sourceStatementIndex, documentId);
+    const authoredStyleIds = sourceStyleIdsForStatement(namespace, entry.statement, entry.sourceStatementIndex, documentId);
+    const styleIds = authoredStyleIds && (resolveStyleIdsForEntry?.(authoredStyleIds, entry) ?? authoredStyleIds);
     const exampleDrawingStyle = !entry.origin && !isContainerElementType(entry.type) &&
       !elementTypesWithoutOwnDrawableGeometry.has(entry.type) ? exampleStyleFor(entry.sourceStatementIndex) : undefined;
     return {
