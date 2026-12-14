@@ -11,11 +11,12 @@ import {
   readDslEvaluationResult,
   readDslDrawableNumericLiteralInspectionRows,
   readDslScalarInspectionRows,
+  geometryValueOccurrenceKey,
   type ScalarInspectionSelector,
   type NuiEvaluableDocumentSnapshot,
   type NuiLanguageSession
 } from "@nuinuicad/nui-language";
-import { drawableEvaluationResultRows, immutablePointEvaluationResultRows, type DrawableResultRow } from "../../src/geometry/geometryEvaluationResultPresentation";
+import { drawableEvaluationResultRows, geometryLengthKindFor, immutablePointEvaluationResultRows, type DrawableResultRow, type GeometryLengthKind } from "../../src/geometry/geometryEvaluationResultPresentation";
 import { sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import { nativeCreateQuickPick } from "./nativeQuickInput";
 import { createNuiRuntimeEvaluationService, sameSelectedModuleInstances, type NuiRuntimeEvaluationServiceDependencies,
@@ -88,19 +89,55 @@ const successRowFor = (
 };
 
 const drawableFields = {
-  en: { coordinates: "Coordinates", x: "x", y: "y", length: "Length", radius: "Radius", start: "Start point",
+  en: { coordinates: "Coordinates", x: "x", y: "y", radius: "Radius", start: "Start point",
     end: "End point", center: "Center point", anchor: "Anchor", origin: "Origin", startAngleDeg: "Start angle",
     endAngleDeg: "End angle", sweepAngleDeg: "Sweep angle", startRadiusAngleDeg: "Start radius angle",
     endRadiusAngleDeg: "End radius angle", closed: "Closed", text: "Text", fontSize: "Font size",
     angleDeg: "Angle", widthMm: "Width", heightMm: "Height" },
-  ja: { coordinates: "座標", x: "x", y: "y", length: "長さ", radius: "半径", start: "始点", end: "終点",
+  ja: { coordinates: "座標", x: "x", y: "y", radius: "半径", start: "始点", end: "終点",
     center: "中心点", anchor: "基準座標", origin: "基準座標", startAngleDeg: "始点角度", endAngleDeg: "終点角度",
     sweepAngleDeg: "回転角", startRadiusAngleDeg: "始点半径角度", endRadiusAngleDeg: "終点半径角度", closed: "閉じているか",
     text: "文字列", fontSize: "文字サイズ", angleDeg: "角度", widthMm: "幅", heightMm: "高さ" }
-} satisfies Record<"en" | "ja", Record<DrawableResultRow["field"], string>>;
+} satisfies Record<"en" | "ja", Record<Exclude<DrawableResultRow["field"], "length">, string>>;
 
-const successRowForDrawable = (row: DrawableResultRow, fields: Record<DrawableResultRow["field"], string>): SuccessRow => {
-  const description = fields[row.field];
+const lengthLabels = {
+  en: { array: "Array length", line: "Line length", arc: "Arc length", curve: "Curve length",
+    path: "Path length", geometry: "Geometry length" },
+  ja: { array: "配列の長さ", line: "直線の長さ", arc: "円弧の長さ", curve: "曲線の長さ",
+    path: "パスの長さ", geometry: "図形の長さ" }
+} satisfies Record<keyof typeof drawableFields, Record<GeometryLengthKind | "array" | "geometry", string>>;
+
+type ResultLocale = keyof typeof lengthLabels;
+
+const successRowForLength = (value: number, kind: GeometryLengthKind | "array" | "geometry",
+  locale: ResultLocale, expression?: string): SuccessRow => {
+  const rawCopy = numberText(value);
+  const label = lengthLabels[locale][kind];
+  return { rawCopy, valueLabel: kind === "array" ? rawCopy : rawCopy + " mm",
+    explanation: expression === undefined ? label : `${label} (${expression})` };
+};
+
+type SelectedInspectionRow = NonNullable<ReturnType<typeof readDslScalarInspectionRows>>[number];
+const successRowForSelectedInspection = (row: SelectedInspectionRow,
+  evaluation: NuiRuntimeEvaluationSnapshot["evaluation"], locale: ResultLocale): SuccessRow => {
+  const length = row.lengthPresentation;
+  if (!length || row.value.kind !== "number") return successRowFor(row.value, { expression: row.expression });
+  if (length.kind === "array") return successRowForLength(row.value.value, "array", locale, row.expression);
+  let concrete: string | undefined;
+  if (length.kind === "drawable") {
+    const geometry = evaluation.computedGeometry.get(length.elementId);
+    if (geometry?.elementId === length.elementId) concrete = geometry.kind;
+  } else {
+    const key = geometryValueOccurrenceKey(length.occurrence);
+    const entry = evaluation.computedGeometryValues?.get(key);
+    if (entry && geometryValueOccurrenceKey(entry.occurrence) === key) concrete = entry.value.kind;
+  }
+  return successRowForLength(row.value.value, geometryLengthKindFor(concrete) ?? "geometry", locale, row.expression);
+};
+
+const successRowForDrawable = (row: DrawableResultRow, locale: ResultLocale): SuccessRow => {
+  if (row.field === "length") return successRowForLength(row.value, row.lengthKind, locale);
+  const description = drawableFields[locale][row.field];
   const value = row.value;
   if (typeof value === "number") return successRowFor({ kind: "number", value }, { field: description });
   if (typeof value === "boolean") return successRowFor({ kind: "boolean", value }, { field: description });
@@ -377,7 +414,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       const rows = target.kind === "namedDrawable"
         ? drawableEvaluationResultRows(evaluated.evaluation, target.value.elementId, target.value.allowedKinds)
         : immutablePointEvaluationResultRows(evaluated.evaluation, target.value.occurrence);
-      return rows ? setResults(rows.map(row => successRowForDrawable(row, drawableFields[locale]))) : setReason(text.noValue);
+      return rows ? setResults(rows.map(row => successRowForDrawable(row, locale))) : setReason(text.noValue);
     }
     if (target.kind === "condition") {
       const value = readDslConditionEvaluationResult(target.value, evaluated.evaluation.conditionEvaluationTraces);
@@ -389,16 +426,16 @@ export const registerVscodeShowEvaluationResultFeature = ({
       return selected ? setResults([successRowFor(selected.value, { expression: selected.expression })]) : setReason(text.noValue);
     }
     if (target.kind === "drawableNumeric") {
-      const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult);
+      const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult, undefined, { includeLength: true });
       const selected = rows?.[0];
-      return selected ? setResults([successRowFor(selected.value, { expression: selected.expression })]) : setReason(text.noValue);
+      return selected ? setResults([successRowForSelectedInspection(selected, evaluated.evaluation, locale)]) : setReason(text.noValue);
     }
     const value = readDslEvaluationResult(target.value, evaluated.evaluation);
     if (!value) return setReason(text.noValue);
     if (selector) {
-      const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult, value);
+      const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult, value, { includeLength: true });
       const selected = rows?.[0];
-      return selected ? setResults([successRowFor(selected.value, { expression: selected.expression })]) : setReason(text.noValue);
+      return selected ? setResults([successRowForSelectedInspection(selected, evaluated.evaluation, locale)]) : setReason(text.noValue);
     }
     return setResults([successRowFor(value, { expression: target.value.expression })]);
   });

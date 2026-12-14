@@ -12,18 +12,31 @@ const pointRows = (x: number, y: number): readonly PointResultRow[] => [
   { field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }
 ];
 
-type NumericField = "x" | "y" | "length" | "radius" | "startAngleDeg" | "endAngleDeg" | "sweepAngleDeg" |
+type NumericField = "x" | "y" | "radius" | "startAngleDeg" | "endAngleDeg" | "sweepAngleDeg" |
   "startRadiusAngleDeg" | "endRadiusAngleDeg" | "fontSize" | "angleDeg" | "widthMm" | "heightMm";
 type CoordinateField = "coordinates" | "start" | "end" | "center" | "anchor" | "origin";
 type XY = { x: number; y: number };
 type NumericCellValue = number | null | undefined | (() => number | undefined);
+export type GeometryLengthKind = "line" | "arc" | "curve" | "path";
+export const geometryLengthKindFor = (kind: string | undefined): GeometryLengthKind | undefined => {
+  switch (kind) {
+    case "line": return "line";
+    case "arcLine": return "arc";
+    case "bezierCurve": return "curve";
+    case "offsetLine": case "joinedPath": case "polyline": return "path";
+    default: return undefined;
+  }
+};
+
 type ProjectionCell =
+  | { field: "length"; value: number; lengthKind: GeometryLengthKind; optional?: never }
   | { field: NumericField; value: NumericCellValue; optional?: true }
   | { field: CoordinateField; value: XY | null | undefined; optional?: true }
   | { field: "closed"; value: boolean; optional?: never }
   | { field: "text"; value: string; optional?: never };
 
 export type DrawableResultRow =
+  | { field: "length"; value: number; lengthKind: GeometryLengthKind }
   | { field: CoordinateField; value: readonly [number, number] }
   | { field: NumericField; value: number }
   | { field: "closed"; value: boolean }
@@ -37,6 +50,9 @@ const pointField = (field: CoordinateField, value: XY | null | undefined, option
 const numberField = (field: NumericField, value: NumericCellValue, optional?: true): ProjectionCell =>
   ({ field, value, optional });
 
+const lengthField = (lengthKind: GeometryLengthKind, value: number): ProjectionCell =>
+  ({ field: "length", value, lengthKind });
+
 const pathDirections = (geometry: ComputedGeometry): ProjectionCell[] => [
   numberField("startAngleDeg", () => computedReferencePathValue(geometry, "startAngleDeg"), true),
   numberField("endAngleDeg", () => computedReferencePathValue(geometry, "endAngleDeg"), true)
@@ -45,10 +61,10 @@ const pathDirections = (geometry: ComputedGeometry): ProjectionCell[] => [
 const projectionFor = (geometry: Exclude<ComputedGeometry, { kind: "point" }>): ProjectionCell[] | null => {
   switch (geometry.kind) {
     case "line":
-      return [numberField("length", geometry.length), pointField("start", geometry.start),
+      return [lengthField("line", geometry.length), pointField("start", geometry.start),
         pointField("end", geometry.end), ...pathDirections(geometry)];
     case "arcLine":
-      return [numberField("length", geometry.length), numberField("radius", geometry.radius),
+      return [lengthField("arc", geometry.length), numberField("radius", geometry.radius),
         pointField("center", geometry.center), pointField("start", geometry.start), pointField("end", geometry.end),
         ...pathDirections(geometry), numberField("sweepAngleDeg", geometry.sweepAngleDeg),
         numberField("startRadiusAngleDeg", () => computedReferencePathValue(geometry, "startRadiusAngleDeg"), true),
@@ -57,13 +73,13 @@ const projectionFor = (geometry: Exclude<ComputedGeometry, { kind: "point" }>): 
       const segments = geometry.segments;
       if (segments.length > maximumSegments) return null;
       const mayBeAbsent = segments.length === 0 ? true : undefined;
-      return [numberField("length", geometry.length), pointField("start", segments[0]?.start, mayBeAbsent),
+      return [lengthField("curve", geometry.length), pointField("start", segments[0]?.start, mayBeAbsent),
         pointField("end", segments.at(-1)?.end, mayBeAbsent), ...pathDirections(geometry)];
     }
     case "offsetLine": case "joinedPath": case "polyline": {
       if (geometry.kind !== "joinedPath" && geometry.segments.length > maximumSegments) return null;
       const mayBeAbsent = geometry.kind === "polyline" ? undefined : true;
-      return [numberField("length", geometry.length), pointField("start", geometry.start, mayBeAbsent),
+      return [lengthField("path", geometry.length), pointField("start", geometry.start, mayBeAbsent),
         pointField("end", geometry.end, mayBeAbsent), { field: "closed", value: geometry.closed },
         ...pathDirections(geometry)];
     }
@@ -78,12 +94,17 @@ const projectionFor = (geometry: Exclude<ComputedGeometry, { kind: "point" }>): 
 
 const validatedRows = (cells: readonly ProjectionCell[]): DrawableResultRow[] | null => {
   const rows: DrawableResultRow[] = [];
-  for (const { field, value, optional } of cells) {
+  for (const cell of cells) {
+    const { field, value, optional } = cell;
     if (value == null && optional) continue;
     switch (field) {
       case "coordinates": case "start": case "end": case "center": case "anchor": case "origin":
         if (!value || !Number.isFinite(value.x) || !Number.isFinite(value.y)) return null;
         rows.push({ field, value: [value.x, value.y] });
+        break;
+      case "length":
+        if (!Number.isFinite(cell.value)) return null;
+        rows.push({ field, value: cell.value, lengthKind: cell.lengthKind });
         break;
       case "text":
         if (typeof value !== "string" || value.length > maximumTextUnits) return null;

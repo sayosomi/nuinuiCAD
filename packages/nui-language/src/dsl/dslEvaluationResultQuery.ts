@@ -2018,12 +2018,24 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
 const sameInspectionRole = (left: ScalarInspectionRole, right: ScalarInspectionRole): boolean =>
   left.role === right.role && (!("index" in left) || "index" in right && left.index === right.index);
 
+type ScalarInspectionLengthPresentation =
+  | { kind: "array" }
+  | { kind: "drawable"; elementId: string }
+  | { kind: "geometryValue"; occurrence: NonNullable<TypedScalarGeometryPropertyReferenceNode["geometryValueOccurrence"]> };
+
+type ScalarInspectionPresentationRow = {
+  expression: string;
+  value: EvaluationValue;
+  lengthPresentation?: ScalarInspectionLengthPresentation;
+};
+
 export const readDslScalarInspectionRows = (
   compiled: CompiledDslDocument,
   target: DslEvaluationResultTarget | DslDrawableNumericEvaluationResultTarget,
   result: ScalarInspectionResult | undefined,
-  declarationProof?: EvaluationValue
-): readonly { expression: string; value: EvaluationValue }[] | null => {
+  declarationProof?: EvaluationValue,
+  presentation?: { includeLength: true }
+): readonly ScalarInspectionPresentationRow[] | null => {
   const { selector, authored } = target;
   if (!selector || !authored || result?.status !== "ok") return null;
   const echo = result.selector;
@@ -2141,7 +2153,7 @@ export const readDslScalarInspectionRows = (
       }
     }
   }
-  const rows: { expression: string; value: EvaluationValue }[] = [];
+  const rows: ScalarInspectionPresentationRow[] = [];
   let bytes = 0;
   while (visits.length) {
     const visit = visits.pop()!;
@@ -2157,13 +2169,28 @@ export const readDslScalarInspectionRows = (
     bytes += 160 + (captured.span.end - captured.span.start) * 6 +
       (captured.value.kind === "string" ? captured.value.value.length * 6 : 32);
     if (bytes > maxInspectionBytes) return null;
+    const node = visit.node;
+    if (drawable && !isStaticDrawableNumericInspectionNode(node)) return null;
+    const children = inspectionChildren(node, proveDrawable, proveCollection, proveOptional);
+    if (!children) return null;
+    let lengthPresentation: ScalarInspectionLengthPresentation | undefined;
+    if (presentation?.includeLength && rows.length === 0 && captured.value.kind === "number" &&
+        node.kind === "geometryProperty" && node.property === "length") {
+      if (isInspectionCollectionLength(node) && proveCollection?.(node)) {
+        lengthPresentation = { kind: "array" };
+      } else if (canInspectOrdinaryGeometryProperty(node)) {
+        if (node.elementId && proveDrawable?.(node.elementId)) {
+          lengthPresentation = { kind: "drawable", elementId: node.elementId };
+        } else if (node.elementId === null && node.geometryValueOccurrence) {
+          lengthPresentation = { kind: "geometryValue", occurrence: node.geometryValueOccurrence };
+        }
+      }
+    }
     rows.push({
       expression: logical.logicalText.slice(argumentOffset + captured.span.start, argumentOffset + captured.span.end),
-      value: captured.value
+      value: captured.value,
+      ...(lengthPresentation ? { lengthPresentation } : {})
     });
-    if (drawable && !isStaticDrawableNumericInspectionNode(visit.node)) return null;
-    const children = inspectionChildren(visit.node, proveDrawable, proveCollection, proveOptional);
-    if (!children) return null;
     if (visit.node.kind === "binary" && visit.node.operator === "??") {
       // A single optional carrier is an internal witness, not a visible row.
       // The collector emits a right row only if the optional was absent.

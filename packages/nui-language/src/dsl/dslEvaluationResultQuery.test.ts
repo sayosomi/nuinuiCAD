@@ -1716,3 +1716,29 @@ it.each([
   expect(createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true }).runtimeEvaluationSnapshot()).toBeNull();
   expect(queryDslDrawableEvaluationResult(result.currentCompiled, { line: 2, character: lines[2]!.indexOf("Destination") })).toBeNull();
 });
+
+
+it("#2368 derives opted-in length presentation from the validated selected typed node only", () => {
+  const lines = ["nui 1", "const items: number[] = [2,7]", "const Count: number = items.length",
+    "line AB = segment(start: (0,0), end: (3,4))", "const Width: number = AB#length",
+    "const Plain: number = 2"];
+  const doc = compiled(lines.join("\r\n"), true);
+  const id = doc.statementMap!.elementIdByStatementIndex.get(doc.statements.findIndex(row => row.name === "AB"));
+  expect(id).toEqual(expect.any(String));
+  for (const [line, token, value, expression, metadata] of [
+    [2, "items", 2, "items.length", { kind: "array" }],
+    [2, "length", 2, "items.length", { kind: "array" }],
+    [4, "length", 5, "AB#length", { kind: "drawable", elementId: id }]
+  ] as const) {
+    const target = queryDslEvaluationResult(doc, { line, character: lines[line]!.indexOf(token) })!;
+    const proof = { kind: "number", value } as const;
+    const selector = target.selector!;
+    const result: ScalarInspectionResult = { selector, status: "ok", ownerRoot: proof,
+      nodes: [{ path: [], span: selector.targetSpan, value: proof }] };
+    expect(readDslScalarInspectionRows(doc, target, result, proof)).toEqual([{ expression, value: proof }]);
+    expect(readDslScalarInspectionRows(doc, target, result, proof, { includeLength: true }))
+      .toEqual([{ expression, value: proof, lengthPresentation: metadata }]);
+    expect(readDslScalarInspectionRows(doc, target, { ...result, nodes: [{ ...result.nodes[0]!,
+      span: { ...selector.targetSpan, end: selector.targetSpan.end - 1 } }] }, proof, { includeLength: true })).toBeNull();
+  }
+});
