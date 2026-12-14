@@ -105,13 +105,16 @@ Module body declarations are private unless listed in its single optional
 `export { PublicName: internal::Name }` block. Entries can publish a named drawable
 or an eligible named const, including geometry, scalar, Record, and collection values.
 An internal reference may traverse ordinary Groups in the same Module with `::`.
-Each entry requires both names separated by a colon; `export { Edge }` is
-not shorthand for `export { Edge: Edge }`. Public names are unique in their own namespace; a declaration may appear only once.
+For a simple unqualified name, `export { Edge }` is shorthand for
+`export { Edge: Edge }`. Explicit and shorthand entries can be mixed;
+qualified targets still need the explicit mapping. Public names are unique in
+their own namespace; a declaration may appear only once.
 An absent or empty block publishes nothing. The old `export` declaration prefix
 is not used for Module members.
 
 Publish a named Layer with `layer` on both sides of the colon, for example
-`export { layer seam: layer Seam }`. The right side resolves only in the Layer
+`export { layer seam: layer Seam }`. Use `export { layer Seam }` when the
+internal and public names match. The target resolves only in the Layer
 namespace, even if a drawable has the same name; `default` cannot be published.
 The public Layer and ordinary namespaces can share a name, such as
 `export { Outline: Outline, layer Outline: layer Outline }`. A Layer selector
@@ -119,6 +122,9 @@ uses the Layer slot, and a value or drawable reference uses the ordinary slot.
 A public Layer slot is not a value or drawable. It is available as an instance
 selector in `print` and `svg` layer lists. The left side has its own public
 identity; the right side still refers to the original Layer declaration.
+Tools at the shared shorthand identifier select the internal declaration.
+Renaming a public use or the backing name independently expands that entry
+to an explicit mapping and preserves the other identity.
 
 <!-- dsl-example: compile-success -->
 ```nui

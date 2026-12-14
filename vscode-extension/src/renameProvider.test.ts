@@ -916,3 +916,25 @@ describe("VS Code native nui rename provider", () => {
     }));
   });
 });
+
+it.each([false, true])("#2393 expands only the selected export identity at exact native CRLF ranges (public=%s)", renamePublic => {
+  const source = [
+    "nui 1", "module Piece() {", "  // 😀 keep",
+    "  point 前身頃 = coordinate(x: 2, y: 3)", "  export { 前身頃 }", "}",
+    "instance Front = Piece()", "point Probe = from(source: Front.前身頃)"
+  ].join("\r\n");
+  const document = documentFor(source);
+  const { provider } = providerFor(source, document, true);
+  const slot = source.indexOf("export { 前身頃") + "export { ".length;
+  const use = source.indexOf("Front.前身頃") + "Front.".length;
+  const at = document.positionAt((renamePublic ? use : slot) + 1);
+  expect(prepareAt(provider, document, at)).toMatchObject({ placeholder: "前身頃" });
+  const edits = editsAt(provider, document, at, "後身頃");
+  expect(edits?.edits.map(row => source.slice(document.offsetAt(row.range.start), document.offsetAt(row.range.end))))
+    .toEqual(["前身頃", "前身頃"]);
+  const expected = renamePublic
+    ? source.replace("export { 前身頃 }", "export { 後身頃: 前身頃 }").replace("Front.前身頃", "Front.後身頃")
+    : source.replace("point 前身頃", "point 後身頃").replace("export { 前身頃 }", "export { 前身頃: 後身頃 }");
+  expect(applyWorkspaceEdits(source, document, edits!.edits)).toBe(expected);
+  expect(compileDslDocument(expected, { stagedRootScalarReferenceRoles: true }).diagnostics).toEqual([]);
+});

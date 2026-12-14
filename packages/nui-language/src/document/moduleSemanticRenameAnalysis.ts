@@ -10,6 +10,7 @@ import {
   createModuleSemanticRangeIndex,
   moduleSemanticDeclarationRange,
   moduleShorthandParameterTargetAt,
+  moduleExportShorthandSlotAt,
   moduleSemanticTargetKey,
   type ModuleSemanticTarget
 } from "../dsl/moduleSemanticEditor";
@@ -395,7 +396,8 @@ export const shorthandRenameReplacement = (
   newName: string
 ): RenameReplacement | null => {
   if (sourceText.slice(token.from, token.to) !== oldName) return null;
-  const labelTarget = moduleShorthandParameterTargetAt(compiled, token.from, token.to);
+  const exportSlot = moduleExportShorthandSlotAt(compiled, token.from, token.to);
+  const labelTarget = exportSlot ?? moduleShorthandParameterTargetAt(compiled, token.from, token.to);
   if (!labelTarget) return null;
   const labelTargetKey = moduleSemanticTargetKey(labelTarget);
   const overlappingKeys = new Set(
@@ -405,9 +407,10 @@ export const shorthandRenameReplacement = (
   );
   const targetKey = moduleSemanticTargetKey(target);
   if (!overlappingKeys.has(labelTargetKey) || !overlappingKeys.has(targetKey) || overlappingKeys.size < 2) return null;
+  const targetPrefix = exportSlot?.namespace === "layer" ? "layer " : "";
   return targetKey === labelTargetKey
-    ? { from: token.from, to: token.to, oldName, newName: `${newName}: ${oldName}` }
-    : { from: token.from, to: token.to, oldName, newName: `${oldName}: ${newName}` };
+    ? { from: token.from, to: token.to, oldName, newName: `${newName}: ${targetPrefix}${oldName}` }
+    : { from: token.from, to: token.to, oldName, newName: `${oldName}: ${targetPrefix}${newName}` };
 };
 
 export const analyzeModuleSemanticRename = (

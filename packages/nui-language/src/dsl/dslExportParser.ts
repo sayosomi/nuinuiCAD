@@ -284,13 +284,16 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
     const nameToken = name && logicalText.slice(name.start, name.end);
     if (!name || !name.name || !nameToken ||
         IDENTIFIER_PATTERN.exec(nameToken)?.[0] !== nameToken ||
-        delimiter === undefined || logicalText[delimiter] !== ":") {
+        delimiter === undefined || (delimiter !== span.end && logicalText[delimiter] !== ":")) {
       diagnostics.push({ code: "module-export-entry-invalid", message: "公開名: 内部参照 の形式が必要です。", span });
       continue;
     }
     const nameSpan = { start: name.start, end: name.end };
-    const targetSpan = trimDslSpan(logicalText, { start: delimiter + 1, end: span.end });
-    const layerKeywordSpan = layerKeywordAt(logicalText, targetSpan.start, targetSpan.end);
+    const shorthand = delimiter === span.end;
+    const targetSpan = shorthand
+      ? { start: publicLayerKeywordSpan?.start ?? name.start, end: name.end }
+      : trimDslSpan(logicalText, { start: delimiter + 1, end: span.end });
+    const layerKeywordSpan = shorthand ? publicLayerKeywordSpan : layerKeywordAt(logicalText, targetSpan.start, targetSpan.end);
     if (Boolean(publicLayerKeywordSpan) !== Boolean(layerKeywordSpan)) {
       diagnostics.push({
         code: "module-export-entry-invalid",
@@ -317,6 +320,7 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
     names.set(nameKey, nameSpan);
     entries.push({
       name: name.name, nameSpan, targetSpan, targetSegments: segments.segments,
+      ...(shorthand ? { shorthand: true as const } : {}),
       ...(layerKeywordSpan && publicLayerKeywordSpan ? { layerKeywordSpan, publicLayerKeywordSpan } : {})
     });
   }

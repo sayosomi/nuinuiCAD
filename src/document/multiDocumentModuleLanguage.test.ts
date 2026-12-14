@@ -1135,3 +1135,64 @@ it.each([false, true])("#2257 completes equal saved public names in their roles 
     ])
   })]);
 });
+
+it.each([false, true])("#2393 keeps the saved shorthand slot separate from its backing; typed Layer=%s", async layer => {
+  const member = "Outline";
+  const memberText = [
+    "nui 1", "export module Piece() {",
+    ...(layer ? [
+      "  layer Outline",
+      "  line Stitch in Outline = segment(start: (0, 5), end: (20, 5))"
+    ] : [
+      "  const Outline: number = 20",
+      "  point Probe = coordinate(x: Outline, y: 0)"
+    ]),
+    `  export { ${layer ? "layer " : ""}Outline } // keep`,
+    "}"
+  ].join("\n");
+  const ownerId = documentIdFromHost("2393-shorthand-owner");
+  const saved = savedSource(ownerId, "2393-saved-v1", memberText);
+  const source = rootSource("2393-shorthand-caller", [
+    "nui 1", 'import "./piece.nui" as p', "group Placed {", "  instance A = p::Piece()", "}",
+    ...(layer ? ["layout L {", "  place Placed(at: (0, 0))", "}",
+      "svg SA(layout: L, layers: [Placed::A.Outline], margin: 0)"] :
+      ["point Result = coordinate(x: Placed::A.Outline, y: 0)"])
+  ].join("\n"));
+  const caller = await buildRoot(source, new Map([[source.documentId + "|./piece.nui", saved]]), undefined, undefined, true);
+  expect(caller.compiled.diagnostics).toEqual([]);
+  const ownerSource = rootSource(ownerId, memberText);
+  const defining = await buildRoot(ownerSource, new Map(), authoredIdsFor(caller.graph, ownerId), undefined, true);
+  expect(defining.compiled.diagnostics).toEqual([]);
+  const buildIndex = (root: typeof source, bundle: typeof caller) => buildMultiDocumentSemanticOccurrenceIndex({
+    graph: bundle.graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled: bundle.compiled })]
+  });
+  const index = buildIndex(source, caller);
+  const ownerIndex = buildIndex(ownerSource, defining);
+  const prefix = layer ? "layer " : "";
+  const range = (from: number) => ({ from, to: from + member.length });
+  const slot = memberText.indexOf("export { " + prefix) + "export { ".length + prefix.length;
+  const declarationMarker = layer ? "layer " : "const ";
+  const backing = memberText.indexOf(declarationMarker + member) + declarationMarker.length;
+  const use = source.normalizedSource.indexOf("A." + member) + 2;
+  const fromSlot = queryMultiDocumentDefinition({ index: ownerIndex, documentId: ownerId, position: slot + 1 });
+  expect(fromSlot).toMatchObject({
+    reference: { range: range(slot) }, target: { source: { documentId: ownerId }, range: range(backing) }
+  });
+  expect(queryMultiDocumentDefinition({ index, documentId: source.documentId, position: use + 1 })).toMatchObject({
+    target: { source: { documentId: ownerId }, range: range(slot) }
+  });
+  const newName = "Shown";
+  const result = planMultiDocumentRename({
+    index, documentId: source.documentId, position: use + 1, newName,
+    reverseImporters: { status: "complete", indexes: [ownerIndex] },
+    proveDocument: createMultiDocumentModuleRenameDocumentProof({
+      graph: caller.graph, analysis: caller.analysis, graphs: [defining.graph],
+      compiledByDocument: new Map([[source.documentId, caller.compiled], [ownerId, defining.compiled]])
+    })
+  });
+  if (result.status !== "ok") throw new Error(JSON.stringify(result));
+  expect(new Map(result.plan.documents.map(item => [item.source.documentId, item.edits]))).toEqual(new Map([
+    [source.documentId, [{ ...range(use), expectedText: member, newText: newName }]],
+    [ownerId, [{ ...range(slot), expectedText: member, newText: `Shown: ${prefix}Outline` }]]
+  ]));
+});

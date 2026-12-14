@@ -1,0 +1,251 @@
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import { parsePdf } from "../../test/pdfArtifactInspector";
+import { RustEvaluationProcess } from "../node/rustEvaluationProcess";
+import { prepareRustEvaluation, evaluatePreparedRust, type RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
+import { evaluateElementsReference } from "../geometry/evaluationEngine";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { buildOutputPlan, PX_TO_MM } from "../output/outputCore";
+import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import {
+  analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+  moduleDeclarationContributor, savedSourceFingerprintFromHost
+} from "@nuinuicad/nui-language/workspace";
+import { describe, expect, inject, it } from "vitest";
+import { compileFormalOutputFor, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { planDslRenameEditsResult, queryDslDefinition, queryDslReferences } from "@nuinuicad/nui-language";
+
+const contextFor = (source: string) => {
+  const compiled = compileFreshCanonicalText(source, true).currentCompiled;
+  expect(compiled.diagnostics).toEqual([]);
+  const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+  return { source: { normalizedSource: source, sourceRevision }, semantic: { compiled, sourceRevision } };
+};
+
+const source = [
+  "nui 1",
+  "module Palette() {",
+  "  const Bright: number = 20",
+  "  point Local = coordinate(x: Bright, y: 0)",
+  "  export { Bright, Local: Local } // keep",
+  "}",
+  "instance Use = Palette()",
+  "point Read = coordinate(x: Use.Bright, y: 0)"
+].join("\n");
+
+describe("#2393 ordinary local shorthand roles", () => {
+  const backing = source.indexOf("Bright: number");
+  const slot = source.indexOf("Bright, Local");
+  const localReference = source.indexOf("x: Bright") + "x: ".length;
+  const use = source.indexOf("Use.Bright") + "Use.".length;
+  const range = (from: number) => ({ from, to: from + "Bright".length });
+  it("selects the backing from the shared token and the slot from an external member", () => {
+    const context = contextFor(source);
+    for (const position of [slot, slot + 1, slot + "Bright".length]) {
+      expect(queryDslDefinition({ ...context, position })).toMatchObject({
+        referenceRange: range(slot), declarationRange: range(backing)
+      });
+    }
+    expect(queryDslDefinition({ ...context, position: use + 1 })).toMatchObject({
+      referenceRange: range(use), declarationRange: range(slot)
+    });
+    expect(queryDslReferences({ ...context, position: backing + 1 })?.referenceRanges)
+      .toEqual([range(localReference), range(slot)]);
+    expect(queryDslReferences({ ...context, position: use + 1 })?.referenceRanges)
+      .toEqual([range(use)]);
+  });
+
+  it.each([
+    ["public", use + 1, "Light", [[slot, "Light: Bright"], [use, "Light"]] as const],
+    ["backing", slot + 1, "Value", [[backing, "Value"], [localReference, "Value"], [slot, "Bright: Value"]] as const]
+  ] as const)("renames only the selected %s identity", (_role, position, name, expected) => {
+    const context = contextFor(source);
+    const result = planDslRenameEditsResult(context, position, name);
+    if (result.status !== "ok") throw new Error(JSON.stringify(result));
+    expect(result.plan.edits).toEqual(expected.map(([from, newText]) => ({ ...range(from), expectedText: "Bright", newText })));
+    const edited = [...result.plan.edits].reverse().reduce((text, edit) =>
+      text.slice(0, edit.from) + edit.newText + text.slice(edit.to), source);
+    const updated = contextFor(edited);
+    const member = name === "Light" ? "Light" : "Bright";
+    const internal = name === "Value" ? "Value" : "Bright";
+    const useStart = edited.indexOf("Use." + member) + "Use.".length;
+    const slotStart = edited.indexOf("export { ") + "export { ".length;
+    const backingStart = edited.indexOf("const " + internal) + "const ".length;
+    const rhs = slotStart + member.length + ": ".length;
+    expect(queryDslDefinition({ ...updated, position: useStart + 1 })?.declarationRange)
+      .toEqual({ from: slotStart, to: slotStart + member.length });
+    expect(queryDslDefinition({ ...updated, position: rhs + 1 })?.declarationRange)
+      .toEqual({ from: backingStart, to: backingStart + internal.length });
+    expect(edited).toContain("// keep");
+  });
+});
+
+it("#2393 renames a Layer's backing through shorthand, preserving an equal ordinary name and the exported Layer", () => {
+  const text = [
+    "nui 1", "module Piece() {", "  layer Outline",
+    "  line Outline = segment(start: (0,0), end: (20,0))",
+    "  line Stitch in Outline = segment(start: (0,5), end: (20,5))",
+    "  export { Outline, layer Outline } // keep", "}",
+    "group Placed {", "  instance A = Piece()", "}",
+    "const Ordinary: number = Placed::A.Outline#length",
+    "layout L {", "  place Placed(at:(0,0))", "}",
+    "svg SA(layout:L,layers:[Placed::A.Outline],margin:0)"
+  ].join("\n");
+  const context = contextFor(text);
+  const origin = text.indexOf("layer Outline") + "layer ".length;
+  const use = text.indexOf("in Outline") + "in ".length;
+  const shared = text.lastIndexOf("layer Outline") + "layer ".length;
+  const range = (from: number) => ({ from, to: from + "Outline".length });
+  expect(queryDslDefinition({ ...context, position: shared + 1 })).toMatchObject({
+    referenceRange: range(shared), declarationRange: range(origin)
+  });
+  const result = planDslRenameEditsResult(context, shared + 1, "Ink");
+  if (result.status !== "ok") throw new Error(JSON.stringify(result));
+  expect(result.plan.edits).toEqual([
+    { ...range(origin), expectedText: "Outline", newText: "Ink" },
+    { ...range(use), expectedText: "Outline", newText: "Ink" },
+    { ...range(shared), expectedText: "Outline", newText: "Outline: layer Ink" }
+  ]);
+});
+
+it.each([false, true])("#2393 selects same-name Layer instances in real SVG and PDF, imported=%s", async imported => {
+  const table = imported ? "layer Outline, Outline" : "Outline, layer Outline";
+  const definition = [
+    "module Piece() {", "  layer Outline", "  layer Draft",
+    "  style Thread {", "    color: #0f4f81,", "  }",
+    "  line Outline = segment(start:(0,0), end:(20,0))",
+    "  line Stitch[Thread] in Outline = segment(start:(0,5), end:(20,5))",
+    "  line Helper in Draft = segment(start:(0,400), end:(20,400))",
+    `  export { ${table} }`, "}"
+  ].join("\n");
+  const callee = imported ? "p::Piece()" : "Piece()";
+  const selectors = ["Left::A.Outline", "Right::B.Outline", "Left::A.Outline, Right::B.Outline"];
+  const text = [
+    "nui 1", imported ? 'import "./piece.nui" as p' : definition,
+    "group Left {", "  instance A = " + callee, "}",
+    "group Right {", "  instance B = " + callee, "}",
+    "point Probe = coordinate(x: Left::A.Outline#length, y: 0)",
+    "layout L {", "  place Left(at:(10,10))", "  place Right(at:(260,40))", "}",
+    ...selectors.map((s, i) => `svg SVG${i}(layout:L,layers:[${s}],margin:0)`),
+    ...selectors.map((s, i) => `print PDF${i}(layout:L,layers:[${s}],paper:a4,orientation:portrait,overlap:10)`)
+  ].join("\n");
+  const libraryId = documentIdFromHost("file:///2393/piece.nui");
+  const compile = async () => {
+    if (!imported) return compileFreshCanonicalText(text, true).currentCompiled;
+    const documentId = documentIdFromHost("file:///2393/main.nui");
+    const graph = await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId, normalizedSource: text, sourceRevision: 1 },
+      stagedAuthoredEndpoint: true, declarationContributors: [moduleDeclarationContributor],
+      loader: { async loadSavedDependency() { return { status: "loaded", snapshot: {
+        kind: "dependency-saved", documentId: libraryId, normalizedSource: "nui 1\nexport " + definition,
+        savedSourceFingerprint: savedSourceFingerprintFromHost("2393-piece-v1")
+      } }; } }
+    });
+    const artifact = graph.nodes.get(documentId)!.artifact;
+    const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }));
+    return compileDslDocument(text, {
+      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+      sourceRevision: 1, moduleRuntimeContext: context, stagedRootScalarReferenceRoles: true
+    });
+  };
+  const compiled = await compile();
+  expect(compiled.diagnostics).toEqual([]);
+  const doc = compileFormalOutputFor(compiled);
+  if (!isLastGoodDslDocument(doc)) throw new Error("Expected formal output");
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary) || (statSync(binary).mode & 0o111) === 0) {
+    throw new Error("Expected the provisioned persistent Rust evaluator");
+  }
+  const path = mkdtempSync(join(tmpdir(), "nui-2393-output-"));
+  const rust = new RustEvaluationProcess(binary);
+  const points = [[10, 15, 30, 15], [260, 45, 280, 45]];
+  const compare = (actual: number[], expected: number[]) => {
+    expect(actual).toHaveLength(expected.length);
+    for (const [i, value] of actual.entries()) expect(Math.abs(value - expected[i]!)).toBeLessThan(0.001);
+  };
+  try {
+    const { elements, svgOutputs, printOutputs, evaluationLimitIndex } = doc.document;
+    const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex });
+    const prepared = prepareRustEvaluation(elements, options);
+    expect(prepared.rustEligible).toBe(true);
+    const send = rust.request.bind(rust) as RustEvaluationTransport;
+    const reference = evaluateElementsReference(elements, options);
+    const native = await evaluatePreparedRust(prepared, send);
+    const probe = elements.find(element => element.name === "Probe")!;
+    for (const evaluation of [reference, native]) {
+      expect(evaluation.errors).toEqual([]);
+      expect(evaluation.computedGeometry.get(probe.id)).toMatchObject({ kind: "point", x: 20, y: 0 });
+      for (const [i, selection] of [[0], [1], [0, 1]].entries()) {
+        for (const output of [svgOutputs[i]!, printOutputs[i]!]) {
+          const plan = buildOutputPlan({ compiledDocument: doc, output, evaluation });
+          expect(plan.drawables).toMatchObject(selection.map(index => {
+            const [a, b, c, d] = points[index]!;
+            return { kind: "line", name: "Stitch", start: { x: a, y: b }, end: { x: c, y: d } };
+          }));
+        }
+      }
+    }
+    for (const [i, selection] of [[0], [1], [0, 1]].entries()) {
+      const svg = buildOutputPlan({ compiledDocument: doc, output: svgOutputs[i]!, evaluation: native });
+      const pdf = buildOutputPlan({ compiledDocument: doc, output: printOutputs[i]!, evaluation: native });
+      const svgPath = join(path, `${i}.svg`);
+      const pdfPath = join(path, `${i}.pdf`);
+      expect(await rust.exportOutput({ path: svgPath, payload: svg.rustPayload })).toEqual({ exported: true });
+      expect(await rust.exportOutput({ path: pdfPath, payload: pdf.rustPayload })).toEqual({ exported: true });
+      const root = new DOMParser().parseFromString(readFileSync(svgPath, "utf8"), "image/svg+xml").documentElement;
+      expect([...root.children]).toHaveLength(selection.length);
+      const half = PX_TO_MM / 2;
+      const minX = i === 1 ? 260 : 10;
+      const maxY = i === 0 ? 15 : 45;
+      for (const [j, child] of [...root.children].entries()) {
+        const [a, b, c, d] = points[selection[j]!]!;
+        expect(child.getAttribute("stroke")).toBe("#0f4f81");
+        compare((child.getAttribute("d")!.match(/-?(?:\d*\.)?\d+/g) ?? []).map(Number),
+          [a! - minX + half, maxY - b! + half, c! - minX + half, maxY - d! + half]);
+      }
+      const actual = parsePdf(readFileSync(pdfPath));
+      expect(actual.pages).toHaveLength(i === 0 ? 1 : 2);
+      const drawn = new Set<number>();
+      for (const [page, content] of actual.pages.entries()) {
+        let move: number[] | undefined;
+        let line: number[] | undefined;
+        let stitch = false;
+        for (const {op, args} of content.ops) {
+          if (op === "Q" || op === "G") stitch = false;
+          if (op === "RG") stitch = (args as number[]).every((v,k) => Math.abs(v - [15,79,129][k]! / 255) < 0.001);
+          if (op === "m") { move = args as number[]; line = undefined; }
+          if (op === "l") line = args as number[];
+          if (op !== "S" || !stitch || !move || !line) continue;
+          const x = page * 190 - 10;
+          const mm = 25.4 / 72;
+          const actualPoints = [move[0]! * mm + x, move[1]! * mm - 10, line[0]! * mm + x, line[1]! * mm - 10];
+          const edge = points.findIndex(p => Math.abs(p[0]! - actualPoints[0]!) < 0.001);
+          expect(selection).toContain(edge);
+          compare(actualPoints, points[edge]!);
+          if (edge === page) drawn.add(edge);
+        }
+      }
+      expect([...drawn]).toEqual(selection);
+    }
+  } finally {
+    rust.dispose();
+    rmSync(path, { recursive: true, force: true });
+  }
+}, 30000);
+
+it.each([
+  ["A, A: A", "module-export-name-duplicate"],
+  ["A, Other: A", "module-export-target-duplicate"],
+  ["layer Ink, layer Ink: layer Ink", "module-export-name-duplicate"],
+  ["layer Ink, layer Other: layer Ink", "module-export-target-duplicate"],
+  ["Missing", "module-export-reference-unresolved"],
+  ["layer default", "module-export-reference-unresolved"]
+] as const)("#2393 rejects malformed or invalid shorthand table %s without partial publication", (table, code) => {
+  const text = ["nui 1", "module M() {", "  layer Ink", "  point A = coordinate(x:1,y:2)",
+    `  export { ${table} }`, "}", "instance Use = M()"].join("\n");
+  const compiled = compileFreshCanonicalText(text, true).currentCompiled;
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.map(diagnostic => diagnostic.code)).toContain(code);
+  expect(compiled.moduleSemanticAnalysis?.definitions[0]?.sourceExportEntries ?? []).toEqual([]);
+});

@@ -19,6 +19,7 @@ import {
   publicSlotTarget,
   moduleSourceTargetForDeferredGeometry,
   moduleShorthandParameterTargetAt,
+  moduleExportShorthandSlotAt,
   type ModuleSemanticTarget
 } from "./moduleSemanticEditor";
 import {
@@ -2574,6 +2575,15 @@ export const dslSemanticReferenceOccurrenceAt = (
   caretSourceLength?: number
 ): DslSemanticOccurrence | null => {
   const matches = shortestOccurrencesAt(index, position, caretSourceLength);
+  for (const occurrence of matches) {
+    if (occurrence.kind !== "declaration" || occurrence.identity.kind !== "module" ||
+        occurrence.identity.target.kind !== "moduleExportSlot") continue;
+    const slot = moduleExportShorthandSlotAt(compiled, occurrence.from, occurrence.to);
+    if (!slot || moduleSemanticTargetKey(slot) !== moduleSemanticTargetKey(occurrence.identity.target)) continue;
+    return uniqueOccurrence(matches.filter(candidate => candidate.kind === "reference" &&
+      candidate.from === occurrence.from && candidate.to === occurrence.to &&
+      dslSemanticIdentityKey(candidate.identity) !== dslSemanticIdentityKey(occurrence.identity)));
+  }
   for (const occurrence of matches) {
     if (occurrence.kind !== "reference" || occurrence.identity.kind !== "module" ||
       occurrence.identity.target.kind !== "moduleParameter") continue;

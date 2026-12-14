@@ -139,6 +139,9 @@ const closedModuleExportRecoveryEnd = (lines: readonly DslLexedLine[], start: nu
     const structural = fragment.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "#");
     if (/[{}]/.test(structural) || (!isRegularModuleExportContinuation(fragment) &&
         !/^\s*[\p{L}_][\p{L}\p{N}_]*\s*,?\s*$/u.test(fragment) &&
+        // A bare Layer entry can look like a Layer declaration. Accept a
+        // candidate only in this scan for an actual table closing delimiter.
+        !/^\s*layer\s+[\p{L}_][\p{L}\p{N}_]*\s*(?:,|$)/u.test(fragment) &&
         isUnsafeDslContinuationFragment(structural))) return -1;
     if (closes) return index;
   }

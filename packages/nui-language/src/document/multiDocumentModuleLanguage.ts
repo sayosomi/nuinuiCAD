@@ -1,4 +1,4 @@
-import { publicSlotTarget } from "../dsl/moduleSemanticEditor";
+import { moduleExportShorthandSlotAt, publicSlotTarget } from "../dsl/moduleSemanticEditor";
 import { documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
 import { parseDslReferenceToken, readDslReferencePathSegments } from "../dsl/dslReferenceTokens";
 import { resolveSourceLexicalPath } from "../dsl/sourceLexicalNamespaceIndex";
@@ -1007,7 +1007,9 @@ const translatedRenameRange = (
 const semanticViewsSurviveMemberRename = (
   before: MultiDocumentSemanticDocumentView,
   after: MultiDocumentSemanticDocumentView,
-  edits: readonly MultiDocumentRenameEdit[]
+  edits: readonly MultiDocumentRenameEdit[],
+  expanded?: { identity: DocumentQualifiedSemanticIdentity<string>; range: { from: number; to: number };
+    publicName: string; internalName: string; layer: boolean }
 ) => {
   if (!before.valid || !after.valid) return false;
   const key = (candidate: MultiDocumentSemanticDocumentView["occurrences"][number]) => JSON.stringify([
@@ -1015,8 +1017,20 @@ const semanticViewsSurviveMemberRename = (
   ]);
   const expected = new Set<string>();
   for (const occurrence of before.occurrences) {
-    const range = translatedRenameRange(occurrence.range, edits);
+    let range = translatedRenameRange(occurrence.range, edits);
     if (!range) return false;
+    if (expanded && occurrence.range.from === expanded.range.from && occurrence.range.to === expanded.range.to) {
+      const targetPrefix = expanded.layer ? "layer " : "";
+      const text = `${expanded.publicName}: ${targetPrefix}${expanded.internalName}`;
+      if (range.to - range.from !== text.length ||
+          after.source.normalizedSource.slice(range.from, range.to) !== text) return false;
+      if (occurrence.kind === "declaration" && sameIdentity(occurrence.identity, expanded.identity)) {
+        range = { from: range.from, to: range.from + expanded.publicName.length };
+      } else if (occurrence.kind === "reference" && occurrence.backingOfExportShorthand &&
+          sameIdentity(occurrence.backingOfExportShorthand, expanded.identity)) {
+        range = { from: range.to - expanded.internalName.length, to: range.to };
+      } else return false;
+    }
     expected.add(key({ ...occurrence, range }));
   }
   const actual = new Set(after.occurrences.map(key));
@@ -1049,11 +1063,21 @@ const provePublicMemberRename = (
   if (universe.occurrences.filter(o => o.kind === "declaration").length !== 1 ||
       !bySource.has(identity.documentId)) return null;
 
+  const shorthand = moduleExportShorthandSlotAt(defining, member.range.from, member.range.to);
+  const expanded = shorthand ? {
+    identity, range: member.range, publicName: newName, internalName: oldName, layer: shorthand.namespace === "layer"
+  } : undefined;
   const candidates = new Map<DocumentId, MemberCandidateSource>();
   for (const [documentId, occurrences] of bySource) {
     const source = universe.sourceByDocument.get(documentId);
     if (!source) return null;
-    const edits = occurrences.map(({ location }) => ({ ...location.range, expectedText: oldName, newText: newName }))
+    const edits = occurrences.map(({ location, kind }) => ({
+      ...location.range,
+      expectedText: oldName,
+      newText: expanded && kind === "declaration" && documentId === identity.documentId &&
+        location.range.from === expanded.range.from && location.range.to === expanded.range.to
+        ? `${newName}: ${expanded.layer ? "layer " : ""}${oldName}` : newName
+    }))
       .sort((a, b) => a.from - b.from);
     if (!editsExactlyCover(source, edits, occurrences, identity) ||
         edits.some((edit, index) => index > 0 && edit.from < edits[index - 1]!.to)) return null;
@@ -1081,7 +1105,8 @@ const provePublicMemberRename = (
     const after = candidateGraph && compilePublicMemberCandidate(candidateGraph);
     if (!after || !candidateGraph || moduleSemanticStableFingerprint(before) !== moduleSemanticStableFingerprint(after)) return null;
     const afterView = projectMultiDocumentModuleSemanticDocumentView({ source: candidateGraph.rootSource, compiled: after });
-    if (!semanticViewsSurviveMemberRename(oldView, afterView, candidates.get(documentId)?.edits ?? [])) return null;
+    if (!semanticViewsSurviveMemberRename(oldView, afterView, candidates.get(documentId)?.edits ?? [],
+      documentId === identity.documentId ? expanded : undefined)) return null;
     const oldDiagnostics = before.diagnostics.map(d => JSON.stringify([d.severity, d.code ?? null, d.message])).sort();
     const nextDiagnostics = after.diagnostics.map(d => JSON.stringify([d.severity, d.code ?? null, d.message])).sort();
     if (oldDiagnostics.join("\n") !== nextDiagnostics.join("\n")) return null;

@@ -289,6 +289,8 @@ export type DslExtractPart = {
 });
 
 export type DslModuleExportEntry = {
+  /** The authored identifier is shared by the public slot and backing target. */
+  shorthand?: true;
   name: string;
   nameSpan: DslSpan;
   targetSpan: DslSpan;
