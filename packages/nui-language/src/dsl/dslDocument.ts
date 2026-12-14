@@ -56,7 +56,7 @@ import { immutableCarryCollectionValueId } from "../scalars/immutableCarryIdenti
 import type { ScalarExpressionResolvedGeometryProperty, ScalarExpressionResolvedGeometryTarget, TypedScalarExpression } from "../scalars/typedExpressionAst";
 import { formatNumericValueForDsl } from "./dslExpressionFormat";
 import { isCompilableDslStatement, isCanonicalValueBindingDeclaration, isInUnloweredModuleSubtree, type DslStatementInclusion } from "./dslCompilationGuard";
-import { compileDslLayerVisibilityValues, diagnoseDslPublicLayerVisibility, type DslLayerVisibilityValue } from "./dslLayerVisibility";
+import { compileDslLayerVisibilityValues, compileDslPublicLayerVisibility, listDslPublicLayerVisibilitySlots, type DslLayerVisibilityValue, type DslPublicLayerVisibilityConfiguration, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
 import { compilePropertyReferenceSyntax } from "./dslPropertyReferenceSyntax";
 import { buildPlacementRefsByStatementIndex } from "./dslPrintLayoutPlacementIndex";
 import { constructionInputMetadata, projectNumericConstructionInputReferences, type NumericConstructionInputSourceReference } from "./dslConstructionInputMetadata";
@@ -150,11 +150,15 @@ export type DslDocumentData = {
   elements: CadElement[];
   /** Source-owned layer declarations and resolved memberships retained for canonical model serialization. */
   sourceLayerVisibilityValues?: ReadonlyMap<number, DslLayerVisibilityValue>;
+  sourcePublicLayerVisibilityConfigurations?: readonly DslPublicLayerVisibilityConfiguration[];
+  sourcePublicLayerVisibilitySlots?: readonly DslPublicLayerVisibilitySlot[];
+  sourceDefaultLayerVisibilityLiteral?: boolean;
   sourceLayerDeclarations?: readonly {
     identity: string;
     name: string;
     scopeKind: string;
     groupElementId?: ElementId;
+    visibilityLiteral?: boolean;
   }[];
   /** Resolved explicit Group/drawable assignments and omitted drawable defaults, including Module bodies. */
   sourceLayerMembershipsBySourceStatementId?: ReadonlyMap<string, DslLayerMembershipForSerialization>;
@@ -740,8 +744,8 @@ const serializeElementTree = (
   return layoutElementTree(elements, refs, evaluationLimitIndex).flatMap((row) => {
     const element = row.elementId ? elementsById.get(row.elementId) : undefined;
     const layerLines = row.role === "statement" && !row.fallback && element
-      ? (refs.layerDeclarationsForGroup?.(element) ?? []).map((name) =>
-          `${DSL_INDENT.repeat(row.depth + 1)}layer ${formatDslName(name)}`
+      ? (refs.layerDeclarationLinesForGroup?.(element) ?? []).map((line) =>
+          `${DSL_INDENT.repeat(row.depth + 1)}${line}`
         )
       : [];
     const styleLines = row.role === "statement" && !row.fallback && element
@@ -774,6 +778,9 @@ const serializeFlatElementTree = (
   return lines;
 };
 
+const serializeLayerDeclarationLine = (name: string, visibility?: boolean) =>
+  `layer ${formatDslName(name)}${visibility === undefined ? "" : `(visible: ${visibility})`}`;
+
 export const serializeDocumentToDsl = (
   data: DslDocumentData,
   majorVersion: DslMajorVersion,
@@ -787,12 +794,12 @@ export const serializeDocumentToDsl = (
   const preserveElementOrder = options.preserveElementOrder &&
     !sourceLayerDeclarations.some((layer) => layer.scopeKind === "group") &&
     !data.sourceStylePlacements?.some(style => style.groupElementId);
-  const layerDeclarationsByGroupId = new Map<ElementId, string[]>();
+  const layerDeclarationLinesByGroupId = new Map<ElementId, string[]>();
   for (const layer of sourceLayerDeclarations) {
     if (layer.scopeKind !== "group" || !layer.groupElementId) continue;
-    layerDeclarationsByGroupId.set(layer.groupElementId, [
-      ...(layerDeclarationsByGroupId.get(layer.groupElementId) ?? []),
-      layer.name
+    layerDeclarationLinesByGroupId.set(layer.groupElementId, [
+      ...(layerDeclarationLinesByGroupId.get(layer.groupElementId) ?? []),
+      serializeLayerDeclarationLine(layer.name, layer.visibilityLiteral)
     ]);
   }
   const refs = preserveElementOrder
@@ -801,7 +808,7 @@ export const serializeDocumentToDsl = (
         data.elements,
         data.geometryInputTargetsByElementId,
         data.sourceLayerMembershipsByElementId,
-        layerDeclarationsByGroupId,
+        layerDeclarationLinesByGroupId,
         options.stagedAuthoredEndpoints
       );
   const styleById = new Map(data.modifiers?.map(style => [style.sourceIdentity, style]));
@@ -820,9 +827,13 @@ export const serializeDocumentToDsl = (
   const sections: string[][] = [
     [`nui ${majorVersion}`, ...(options.headerComment ? [`// ${options.headerComment}`] : [])],
     serializeDrawingModifierLines(rootStyles),
-    sourceLayerDeclarations
-      .filter((layer) => layer.scopeKind === "root")
-      .map((layer) => `layer ${formatDslName(layer.name)}`),
+    [
+      ...(data.sourceDefaultLayerVisibilityLiteral === undefined ? [] : [
+        serializeLayerDeclarationLine("default", data.sourceDefaultLayerVisibilityLiteral)
+      ]),
+      ...sourceLayerDeclarations.filter((layer) => layer.scopeKind === "root")
+        .map((layer) => serializeLayerDeclarationLine(layer.name, layer.visibilityLiteral))
+    ],
     preserveElementOrder
       ? serializeFlatElementTree(data.elements, refs, data.evaluationLimitIndex)
       : serializeElementTree(data.elements, refs, data.evaluationLimitIndex, stylesByGroupId),
@@ -5308,11 +5319,14 @@ export const compileDslDocument = (
   const layerVisibility = compileDslLayerVisibilityValues(
     parsed.statements, sourceLexicalNamespace, stableStatementIdByIndex, moduleSemanticCompilation, scalarAnalysis?.bindingAnalysis
   );
+  const publicLayerVisibility = compileDslPublicLayerVisibility(
+    parsed.statements, sourceLexicalNamespace, moduleSemanticCompilation, moduleRuntimeContext
+  );
   const allDiagnostics = [
     ...versionValidation.diagnostics,
     ...layerVisibility.diagnostics,
     ...sourceOutputPlacementDiagnostics,
-    ...diagnoseDslPublicLayerVisibility(parsed.statements, sourceLexicalNamespace, moduleSemanticCompilation, moduleRuntimeContext),
+    ...publicLayerVisibility.diagnostics,
     ...(sourceLexicalNamespace?.diagnostics ?? []).filter(isSourceStyleSelectorDiagnostic),
     ...compiled.diagnostics.map((diagnostic) =>
       (diagnostic.code === "undefined-geometry-reference" || diagnostic.code === "unused-drawing-style" ||
@@ -6673,11 +6687,13 @@ export const compileDslDocument = (
     const groupElementId = scope?.kind === "group" && scope.openingStatementIndex !== null
       ? compiled.elementIdsByStatementIndex?.get(scope.openingStatementIndex)
       : undefined;
+    const visibility = layerVisibility.values.get(declaration.statementIndex);
     return {
       identity: declaration.statementId,
       name: declaration.name,
       scopeKind: scope?.kind ?? "unknown",
-      ...(groupElementId ? { groupElementId } : {})
+      ...(groupElementId ? { groupElementId } : {}),
+      ...(visibility?.kind === "literal" ? { visibilityLiteral: visibility.value } : {})
     };
   }) ?? [];
   const sourceLayerMembershipsByElementId = new Map<ElementId, DslLayerMembershipForSerialization>();
@@ -6705,9 +6721,16 @@ export const compileDslDocument = (
       scopeKind: scope?.kind ?? "unknown", ...(groupElementId ? { groupElementId } : {}) };
   }) ?? [];
 
+  const defaultVisibility = layerVisibility.values.get(parsed.statements.findIndex(statement =>
+    statement.kind === "layerDeclaration" && statement.configuration?.kind === "default"
+  ));
+  const publicLayerSlots = listDslPublicLayerVisibilitySlots(parsed.statements, sourceLexicalNamespace, moduleSemanticCompilation, moduleRuntimeContext);
   const document: DslDocumentData = {
     elements: compiled.elements,
     ...(layerVisibility.values.size ? { sourceLayerVisibilityValues: layerVisibility.values } : {}),
+    ...(publicLayerVisibility.configurations.length ? { sourcePublicLayerVisibilityConfigurations: publicLayerVisibility.configurations } : {}),
+    ...(publicLayerSlots.length ? { sourcePublicLayerVisibilitySlots: publicLayerSlots } : {}),
+    ...(defaultVisibility?.kind === "literal" ? { sourceDefaultLayerVisibilityLiteral: defaultVisibility.value } : {}),
     ...(sourceLayerDeclarations.length ? { sourceLayerDeclarations } : {}),
     ...(sourceLayerMembershipsBySourceStatementId.size ? { sourceLayerMembershipsBySourceStatementId } : {}),
     ...(sourceLayerMembershipsByElementId.size ? { sourceLayerMembershipsByElementId } : {}),

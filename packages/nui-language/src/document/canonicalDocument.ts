@@ -421,6 +421,14 @@ export const regenerateCanonicalFromModel = (
   _stagedRootScalarReferenceRoles?: true
 ): CanonicalDocumentValue => {
   void _stagedRootScalarReferenceRoles;
+  const representableLayerVisibility = (document.sourceDefaultLayerVisibilityLiteral === undefined ? 0 : 1) +
+    (document.sourceLayerDeclarations ?? []).filter(layer => layer.visibilityLiteral !== undefined &&
+      (layer.scopeKind === "root" || (layer.scopeKind === "group" && layer.groupElementId !== undefined))).length;
+  // The model serializer intentionally has no general Source binding/Module
+  // reconstruction. Do not use it as a fallback that drops authored settings.
+  if ((document.sourceLayerVisibilityValues?.size ?? 0) > representableLayerVisibility) {
+    throw new Error("SourceのLayer表示設定をモデルから安全に再生成できません。");
+  }
   const sourceText = serializeDocumentToDsl(document, majorVersion, { stagedAuthoredEndpoints: true });
   const compiled = compileZippedModelText(sourceText, document, 0, undefined, true);
   if (!compiled.ok) throw new Error(compiled.reason);

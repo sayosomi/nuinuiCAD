@@ -1,4 +1,4 @@
-import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
+import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import {
   resolveSourcePublicLayer,
   sourcePublicLayerSelectionIdentity,
@@ -7,7 +7,7 @@ import {
 import type { DslDiagnostic, DslStatement } from "./dslTypes";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import { geometryArrayModuleOwnerIndexOf } from "./geometryArraySemanticAnalysis";
-import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
+import { isModuleLookupVisibleWithinBody, resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { bindingIdForStableStatementId, type BindingId } from "../scalars/bindingCatalog";
 import { resolveReferencesAtSites, type SiteReferenceRequest } from "../scalars/bindingResolution";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
@@ -32,13 +32,75 @@ export const resolveDslPublicLayerVisibilityTarget = (
   return proof ? { ...target, proof } : null;
 };
 
-export const diagnoseDslPublicLayerVisibility = (
+export type DslPublicLayerVisibilityConfiguration = {
+  statementIndex: number;
+  layerStatementId: string;
+  definitionDocumentId?: string;
+  instancePath: readonly string[];
+  reference: string;
+};
+
+export type DslPublicLayerVisibilitySlot = Omit<DslPublicLayerVisibilityConfiguration, "statementIndex">;
+
+export const listDslPublicLayerVisibilitySlots = (
   statements: readonly DslStatement[],
   namespace: SourceLexicalNamespaceIndex | undefined,
   analysis: ModuleSemanticAnalysis | undefined,
   runtime?: ModuleRuntimeContext
-): DslDiagnostic[] => {
+): DslPublicLayerVisibilitySlot[] => {
+  if (!namespace || !analysis || (runtime && !runtime.valid)) return [];
+  const visibleSlots = new Map<string, DslPublicLayerVisibilitySlot>();
+  for (const instance of analysis.instances) {
+    if (!instance.callee || instance.callerModuleDefinitionStatementId !== null) continue;
+    const groups: string[] = [];
+    let scopeId = namespace.scopeIndex.scopeOfStatement.get(instance.statementIndex);
+    let addressable = true;
+    while (scopeId && scopeId !== namespace.scopeIndex.rootScopeId) {
+      const scope = namespace.scopeIndex.scopes.get(scopeId);
+      if (!scope || scope.kind !== "group" || scope.openingStatementIndex === null) {
+        addressable = false;
+        break;
+      }
+      const owner = statements[scope.openingStatementIndex];
+      if (owner?.kind !== "group" || !owner.name) {
+        addressable = false;
+        break;
+      }
+      groups.unshift(owner.name);
+      scopeId = scope.parentId ?? undefined;
+    }
+    if (!addressable || !scopeId) continue;
+    const segments = [...groups, instance.name];
+    const receiverPath = { absolute: true, segments };
+    const definition = runtime ? runtime.definitionFor(instance.callee.definitionIdentity)
+      : analysis.definitionsByStatementId.get(instance.callee.definitionStatementId);
+    for (const slot of definition?.sourceExportEntries ?? []) {
+      if (!slot.layerKeywordSpan) continue;
+      const proof = resolveSourcePublicLayer(namespace, instance.statementIndex, receiverPath, slot.name, analysis, runtime);
+      if (!proof || proof.instance !== instance || proof.slot !== slot) continue;
+      const identity = sourcePublicLayerSelectionIdentity(proof.instancePath, proof.documentId, proof.declaration.statementId);
+      // Several aliases can select the same underlying Layer. Use the first
+      // published slot as a stable editable route, not a second Canvas row.
+      if (visibleSlots.has(identity)) continue;
+      visibleSlots.set(identity, {
+        layerStatementId: proof.declaration.statementId,
+        ...(proof.documentId ? { definitionDocumentId: proof.documentId } : {}),
+        instancePath: proof.instancePath,
+        reference: `${formatDslReferencePath(receiverPath)}.${slot.name}`
+      });
+    }
+  }
+  return [...visibleSlots.values()];
+};
+
+export const compileDslPublicLayerVisibility = (
+  statements: readonly DslStatement[],
+  namespace: SourceLexicalNamespaceIndex | undefined,
+  analysis: ModuleSemanticAnalysis | undefined,
+  runtime?: ModuleRuntimeContext
+) => {
   const diagnostics: DslDiagnostic[] = [];
+  const configurations: DslPublicLayerVisibilityConfiguration[] = [];
   const seen = new Set<string>();
   statements.forEach((statement, statementIndex) => {
     if (statement.kind !== "layerDeclaration" || statement.configuration?.kind !== "public" ||
@@ -62,10 +124,16 @@ export const diagnoseDslPublicLayerVisibility = (
     }
     const { instancePath, documentId, declaration } = target.proof;
     const identity = sourcePublicLayerSelectionIdentity(instancePath, documentId, declaration.statementId);
-    if (seen.has(identity)) report("layer-visibility-duplicate", "同じ公開レイヤーの表示設定が重複しています。");
+    if (seen.has(identity)) {
+      report("layer-visibility-duplicate", "同じ公開レイヤーの表示設定が重複しています。");
+      return;
+    }
     seen.add(identity);
+    configurations.push({ statementIndex, layerStatementId: declaration.statementId,
+      ...(documentId ? { definitionDocumentId: documentId } : {}), instancePath,
+      reference: statement.configuration.reference });
   });
-  return diagnostics;
+  return { diagnostics, configurations };
 };
 
 
@@ -136,7 +204,8 @@ export const compileDslLayerVisibilityValues = (
           slot: { definitionStatementId, parameterIndex, ...(definitionIdentity ? { definitionIdentity } : {}) } });
       } else if (lookup.kind === "resolved" && lookup.declaration.kind === "typedDeclaration" &&
           lookup.declaration.statement.kind === "typedDeclaration" &&
-          lookup.declaration.statement.valueType?.kind === "boolean") {
+          lookup.declaration.statement.valueType?.kind === "boolean" &&
+          isModuleLookupVisibleWithinBody(namespace, lookup, owner.bodyScopeId)) {
         const statementId = lookup.declaration.statementId;
         values.set(statementIndex, { kind: "moduleLocal", definitionStatementId: owner.statementId,
           statementId, bindingId: bindingIdForStableStatementId(statementId) });

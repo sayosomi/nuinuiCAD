@@ -1286,3 +1286,31 @@ describe("Task 36 typed dependency graph wiring", () => {
     expect(laterEdges[0]?.activation?.guards[0]?.controllerId).toContain(numericKey ?? "");
   });
 });
+
+it("#2310 regenerates root and Group literal visibility without changing Layer membership", () => {
+  const source = [
+    "nui 1",
+    "layer default(visible: false)",
+    "layer Mark(visible: true)",
+    "line RootLine in Mark = segment(start: (0, 0), end: (10, 0))",
+    "group Front {",
+    "  layer Mark(visible: false)",
+    "  line GroupLine in Mark = segment(start: (0, 5), end: (10, 5))",
+    "}"
+  ].join("\n");
+  const compiled = compileDslDocument(source);
+  expect(compiled.diagnostics).toEqual([]);
+  const regenerated = serializeDocumentToDsl(compiled.document!, 1);
+  expect(regenerated).toContain("\nlayer default(visible: false)\n");
+  expect(regenerated).toContain("\nlayer Mark(visible: true)\n");
+  expect(regenerated).toContain("\n  layer Mark(visible: false)\n");
+  const reopened = compileDslDocument(regenerated);
+  expect(reopened.diagnostics).toEqual([]);
+  const marks = reopened.sourceLexicalNamespace?.layerDeclarations.filter(layer => layer.name === "Mark");
+  expect(marks).toHaveLength(2);
+  const index = reopened.sourceLexicalNamespace!;
+  const rootLine = reopened.statements.findIndex(statement => statement.name === "RootLine");
+  const groupLine = reopened.statements.findIndex(statement => statement.name === "GroupLine");
+  expect(index.layerMembershipsByStatementIndex.get(rootLine)?.layerIdentity).toBe(marks?.[0]?.statementId);
+  expect(index.layerMembershipsByStatementIndex.get(groupLine)?.layerIdentity).toBe(marks?.[1]?.statementId);
+});

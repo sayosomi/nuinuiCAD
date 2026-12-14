@@ -26,7 +26,7 @@ import type {
 import type { ProvenMissingSegmentEndpoints } from "../geometry/rustEvaluationEligibility";
 import type { CadElement, ElementId } from "../types/geometry";
 import type { CanvasModuleMaterialization } from "@nuinuicad/nui-language";
-import { canvasLayerSourceDocumentFor } from "../model/canvasLayerPresentation";
+import { canvasLayerSourceDocumentFor, canvasSavedLayerSourceDocumentFor } from "../model/canvasLayerPresentation";
 import type { CanvasLayerSourceDocument } from "../model/canvasLayerPresentation";
 import type { DslReferencePickTarget, LogicalStatement, LogicalStatementSourceMap } from "@nuinuicad/nui-language";
 import {
@@ -54,6 +54,9 @@ type SerializedStatementMap = Omit<
   byKey: readonly (readonly [string, StatementMap["byKey"] extends Map<string, infer V> ? V : never])[];
 };
 
+type SourceLayerVisibilityValue = NonNullable<DslDocumentData["sourceLayerVisibilityValues"]> extends ReadonlyMap<number, infer Value>
+  ? Value
+  : never;
 type SourceLayerMembershipByStatementId = NonNullable<DslDocumentData["sourceLayerMembershipsBySourceStatementId"]> extends ReadonlyMap<string, infer Value>
   ? Value
   : never;
@@ -66,10 +69,12 @@ type GeometryInputTargets = NonNullable<DslDocumentData["geometryInputTargetsByE
 
 type SerializedDslDocumentData = Omit<
   DslDocumentData,
+  | "sourceLayerVisibilityValues"
   | "sourceLayerMembershipsBySourceStatementId"
   | "sourceLayerMembershipsByElementId"
   | "geometryInputTargetsByElementId"
 > & {
+  sourceLayerVisibilityValues?: readonly (readonly [number, SourceLayerVisibilityValue])[];
   sourceLayerMembershipsBySourceStatementId?: readonly (readonly [string, SourceLayerMembershipByStatementId])[];
   sourceLayerMembershipsByElementId?: readonly (readonly [ElementId, SourceLayerMembershipByElementId])[];
   geometryInputTargetsByElementId?: readonly (readonly [ElementId, readonly (readonly [string, GeometryInputTargets])[]])[];
@@ -204,6 +209,9 @@ const deserializeStatementMap = (statementMap: SerializedStatementMap): Statemen
 
 const serializeDslDocumentData = (document: DslDocumentData): SerializedDslDocumentData => ({
   ...document,
+  ...(document.sourceLayerVisibilityValues
+    ? { sourceLayerVisibilityValues: [...document.sourceLayerVisibilityValues] }
+    : {}),
   ...(document.sourceLayerMembershipsBySourceStatementId
     ? { sourceLayerMembershipsBySourceStatementId: [...document.sourceLayerMembershipsBySourceStatementId.entries()] }
     : {}),
@@ -220,6 +228,7 @@ const serializeDslDocumentData = (document: DslDocumentData): SerializedDslDocum
 
 const deserializeDslDocumentData = (serialized: SerializedDslDocumentData): DslDocumentData => {
   const {
+    sourceLayerVisibilityValues,
     sourceLayerMembershipsBySourceStatementId,
     sourceLayerMembershipsByElementId,
     geometryInputTargetsByElementId,
@@ -227,6 +236,7 @@ const deserializeDslDocumentData = (serialized: SerializedDslDocumentData): DslD
   } = serialized;
   return {
   ...document,
+  ...(sourceLayerVisibilityValues ? { sourceLayerVisibilityValues: new Map(sourceLayerVisibilityValues) } : {}),
   ...(sourceLayerMembershipsBySourceStatementId
     ? { sourceLayerMembershipsBySourceStatementId: new Map(sourceLayerMembershipsBySourceStatementId) }
     : {}),
@@ -635,11 +645,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
         rootLayerSourceDocument,
         ...[...context.documentsById.values()]
           .filter((sourceDocument) => sourceDocument.documentId !== context.rootDocumentId)
-          .map((sourceDocument) => canvasLayerSourceDocumentFor({
-            documentId: String(sourceDocument.documentId),
-            sourceLexicalNamespace: sourceDocument.sourceLexicalNamespace,
-            statements: sourceDocument.statements
-          }))
+          .map(canvasSavedLayerSourceDocumentFor)
       ],
       origins: [...materialization.originByRuntimeElementId.entries()].map(([runtimeElementId, origin]) => ({
         runtimeElementId,

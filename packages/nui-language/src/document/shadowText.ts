@@ -42,6 +42,7 @@ export type ShadowState = {
 // 影機構自体の純粋性維持)。読むフィールドだけを構造的に受け取る。
 export type ModelSnapshotForShadow = {
   elements: CadElement[];
+  sourceDefaultLayerVisibilityLiteral?: DslDocumentData["sourceDefaultLayerVisibilityLiteral"];
   sourceLayerDeclarations?: DslDocumentData["sourceLayerDeclarations"];
   sourceLayerMembershipsBySourceStatementId?: DslDocumentData["sourceLayerMembershipsBySourceStatementId"];
   sourceLayerMembershipsByElementId?: DslDocumentData["sourceLayerMembershipsByElementId"];
@@ -56,6 +57,9 @@ export type ModelSnapshotForShadow = {
 
 export const snapshotToDslData = (snapshot: ModelSnapshotForShadow): DslDocumentData => ({
   elements: snapshot.elements,
+  ...(snapshot.sourceDefaultLayerVisibilityLiteral === undefined ? {} : {
+    sourceDefaultLayerVisibilityLiteral: snapshot.sourceDefaultLayerVisibilityLiteral
+  }),
   ...(snapshot.sourceLayerDeclarations !== undefined ? { sourceLayerDeclarations: snapshot.sourceLayerDeclarations } : {}),
   ...(snapshot.sourceLayerMembershipsBySourceStatementId !== undefined
     ? { sourceLayerMembershipsBySourceStatementId: snapshot.sourceLayerMembershipsBySourceStatementId }

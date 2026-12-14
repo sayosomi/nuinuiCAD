@@ -185,6 +185,8 @@ const documentOf = (state: DocumentCompatibilityView): DslDocumentData => ({
   transformationRecipes: state.transformationRecipes,
   modifiers: state.modifiers ?? [],
   sourceLayerDeclarations: state.doc.document.sourceLayerDeclarations,
+  sourceLayerVisibilityValues: state.doc.document.sourceLayerVisibilityValues,
+  sourceDefaultLayerVisibilityLiteral: state.doc.document.sourceDefaultLayerVisibilityLiteral,
   sourceLayerMembershipsBySourceStatementId: state.doc.document.sourceLayerMembershipsBySourceStatementId,
   sourceLayerMembershipsByElementId: state.doc.document.sourceLayerMembershipsByElementId,
   ...(state.doc.document.sourceStylePlacements ? { sourceStylePlacements: state.doc.document.sourceStylePlacements } : {}),
@@ -345,6 +347,8 @@ const documentFromChange = (
     modifiers: change.modifiers ?? before.modifiers ?? [],
     sourceStylePlacements: change.sourceStylePlacements ?? before.sourceStylePlacements,
     sourceLayerDeclarations: before.sourceLayerDeclarations,
+    sourceLayerVisibilityValues: before.sourceLayerVisibilityValues,
+    sourceDefaultLayerVisibilityLiteral: before.sourceDefaultLayerVisibilityLiteral,
     sourceLayerMembershipsBySourceStatementId: before.sourceLayerMembershipsBySourceStatementId,
     sourceLayerMembershipsByElementId: before.sourceLayerMembershipsByElementId,
     layouts: change.layouts ?? before.layouts,
@@ -375,8 +379,15 @@ const modelCommit = (
     }
     // Legacy tests && transitional facade callers may seed the derived view directly.
     // Rebase that setup into canonical text before creating the real history entry.
-    const regenerated = regenerateCanonicalFromModel(documentOf(state), state.doc.majorVersion);
-    current = { ...state, ...canonicalFields(regenerated) };
+    try {
+      const regenerated = regenerateCanonicalFromModel(documentOf(state), state.doc.majorVersion);
+      current = { ...state, ...canonicalFields(regenerated) };
+    } catch (error) {
+      console.error(`[canonicalDocument] Sourceを保持できないため操作を適用しません: ${String(error)}`);
+      useCadUiStore.getState().clearPickMode();
+      useCadUiStore.getState().setCommandErrorMessage("現在のSourceを保持できないため操作を適用できません。");
+      return { state: clearedPreviewState(), result: { status: "rejected", reason: "invalid-change" } };
+    }
     rebased = true;
   }
   const afterDocument = documentFromChange(current, change);
