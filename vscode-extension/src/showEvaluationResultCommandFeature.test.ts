@@ -2050,24 +2050,27 @@ it.each([
   expect(request).not.toHaveBeenCalled();
   let count = 0;
   for (const [line, lexeme, x, y] of [[5, token, 3, 4], [6, "Q", 8, 9]] as const) {
-    fixture.editor.selection.active = { line, character: rows[line]!.indexOf(lexeme) };
-    await run();
-    expect(request).toHaveBeenCalledTimes(++count);
-    expect(request.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
-    const picker = pickers.at(-1)!;
-    expect(picker.items.map(row => [row.label, row.description])).toEqual([
-      ["(" + x + ", " + y + ")", tuples], [String(x), "= x"], [String(y), "= y"]
-    ]);
-    picker.select(2);
-    picker.accept();
-    expect(mocks.clipboard).toHaveBeenLastCalledWith(String(y));
+    const raw = ["(" + x + ", " + y + ")", String(x), String(y)];
+    for (const [row, delta] of [0, Math.min(1, lexeme.length), lexeme.length].entries()) {
+      fixture.editor.selection.active = { line, character: rows[line]!.indexOf(lexeme) + delta };
+      await run();
+      expect(request).toHaveBeenCalledTimes(++count);
+      expect(request.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
+      const picker = pickers.at(-1)!;
+      expect(picker.items.map(item => [item.label, item.description])).toEqual([
+        [raw[0], tuples], [raw[1], "= x"], [raw[2], "= y"]
+      ]);
+      picker.select(row);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenCalledTimes(count);
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(raw[row]);
+    }
   }
-  expect(mocks.clipboard).toHaveBeenCalledTimes(2);
   fixture.editor.selection.active = { line: 7, character: rows[7]!.indexOf("source") };
   await run();
   expect(request).toHaveBeenCalledTimes(count + 1);
   expect(pickers.at(-1)?.items).toHaveLength(1);
-  expect(mocks.clipboard).toHaveBeenCalledTimes(2);
+  expect(mocks.clipboard).toHaveBeenCalledTimes(count);
 
   fixture.editor.selection.active = { line: 5, character: rows[5]!.indexOf(token) };
   await run();
@@ -2076,7 +2079,7 @@ it.each([
   stale.select(0);
   fixture.generation++;
   stale.accept();
-  expect(mocks.clipboard).toHaveBeenCalledTimes(2);
+  expect(mocks.clipboard).toHaveBeenCalledTimes(count);
 });
 
 it.each(["en", "ja"] as const)("#2367 S2 reads construction and source geometry at its authored stage, %s", async language => {
@@ -2210,4 +2213,36 @@ it.each(["en", "ja"] as const)("#2367 S3 displays each supported same-Group dire
   expect(request).toHaveBeenCalledTimes(count);
   expect(pickers.at(-1)?.items.map(item => item.label)).toEqual([ja ? "閉じる" : "Close"]);
   expect(mocks.clipboard).toHaveBeenCalledTimes(count);
+});
+
+it.each([
+  [false, "DrawArc"], [true, "DrawArc"],
+  [false, "DrawPoly"], [true, "DrawPoly"],
+  [false, "BaseOnly"], [true, "BaseOnly"]
+] as const)("#2367 native direct drawable and base-stage coverage: grouped=%s input=%s", async (grouped, name) => {
+  const declarations = [
+    "arc DrawArc = arc(center: (20,30), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+    "line DrawPoly = polyline(points: [(10,10),(14,10),(14,13)], closed: false)",
+    "line BaseOnly = segment(start: (6,2), end: (12,2))",
+    `path Read = from(source: ${name})`,
+    "move BaseOnly(from: (0,0), to: (50,60))"
+  ];
+  const lines = ["nui 1", ...(grouped ? ["group G {", ...declarations.map(row => "  " + row), "}"] : declarations)];
+  const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true);
+  const line = lines.findIndex(row => row.includes("path Read ="));
+  const values = {
+    DrawArc: [`${Math.PI * 5} mm`, "10", "(20, 30)", "(30, 30)", "(20, 40)", "90", "0", "90", "0", "90"],
+    DrawPoly: ["7 mm", "(10, 10)", "(14, 13)", "false", "0", "270"],
+    BaseOnly: ["6 mm", "(6, 2)", "(12, 2)", "0", "180"]
+  };
+  const actual = [];
+  for (const token of ["from", "source", name]) {
+    fixture.editor.selection.active = { line, character: lines[line]!.lastIndexOf(token) };
+    await run();
+    actual.push(pickers.at(-1)?.items.map(item => item.label));
+  }
+  expect(actual).toEqual([values[name], values[name], values[name]]);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(request.mock.calls.every(([input]) => input.inspectionSelector === undefined)).toBe(true);
+  expect(mocks.clipboard).not.toHaveBeenCalled();
 });

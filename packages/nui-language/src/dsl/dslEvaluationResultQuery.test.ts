@@ -1898,6 +1898,16 @@ it("#2367 fails closed on stale revision, wrong lowered occurrence, and conflict
   const semantic = doc.moduleSemanticAnalysis!;
   const sites = new Map(semantic.rootGeometryReferencesByStatementId);
   const original = sites.get(current.destinationStatementId)![0]!;
+  expect(original.runtimeOnly).not.toBe(true);
+  sites.set(current.destinationStatementId, [{ ...original, runtimeOnly: true }]);
+  const runtimeOnly = { ...doc, moduleSemanticAnalysis: {
+    ...semantic, rootGeometryReferencesByStatementId: sites
+  } };
+  for (const text of ["from", "source", "P"]) {
+    const siteCaret = { line: 3, character: lines[3]!.lastIndexOf(text) };
+    expect(queryDslMaterializedPointOperandEvaluationResult(doc, siteCaret)).not.toBeNull();
+    expect(queryDslMaterializedPointOperandEvaluationResult(runtimeOnly, siteCaret)).toBeNull();
+  }
   const originalSpan = original.reference.nameSpan!;
   sites.set(current.destinationStatementId, [{ ...original, reference: { ...original.reference,
     nameSpan: { start: originalSpan.start - 1, end: originalSpan.end }
@@ -1945,11 +1955,15 @@ it("#2367 S2 selects only the exact authored materialized line stage and immutab
   const wrongTarget = (override: {elementId?: string; stagePath?: string[]}) => {
     const map = new Map(doc.geometryInputTargetsByElementId);
     const parameters = new Map(map.get(id("Read")));
-    parameters.set("source", {kind: "drawable", geometryType: "line", elementId: id("Edge"), stagePath, ...override});
+    const lowered = parameters.get("source");
+    if (!lowered || !("kind" in lowered) || lowered.kind !== "drawable") throw new Error("Missing drawable lowering");
+    expect(lowered).toMatchObject({ elementId: id("Edge"), sourceText: "Edge", stagePath });
+    parameters.set("source", {...lowered, ...override});
     map.set(id("Read"), parameters);
     return {...doc, geometryInputTargetsByElementId: map};
   };
   const source = rows[5]!.indexOf("source");
+  expect(read(5, source, wrongTarget({}))).toMatchObject({source: {kind: "drawable", elementId: id("Edge"), stagePath}});
   expect(read(5, source, wrongTarget({elementId: id("Peer")}))).toBeNull();
   expect(read(5, source, wrongTarget({stagePath: ["final"]}))).toBeNull();
   const semantic = doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis;
@@ -1990,6 +2004,15 @@ it("#2367 S3 accepts same-scope authored ordinary Group operands without admitti
     destinationStatementId: sid(name), elementId: id(name), role, source
   });
   expect(read(8, "Outer")).toBeNull();
+  const map = new Map(doc.geometryInputTargetsByElementId);
+  const parameters = new Map(map.get(id("B")));
+  const lowered = parameters.get("source");
+  if (!lowered || !("kind" in lowered) || lowered.kind !== "geometryValue") throw new Error("Missing immutable lowering");
+  expect(lowered.occurrence).toEqual({sourceStatementId: sid("Round"), instancePath: []});
+  parameters.set("source", {...lowered, occurrence: {...lowered.occurrence, runtimeGeneration: 1}});
+  map.set(id("B"), parameters);
+  expect(queryDslMaterializedGeometryOperandEvaluationResult({...doc, geometryInputTargetsByElementId: map},
+    {line: 7, character: rows[7]!.lastIndexOf("Round")})).toBeNull();
 });
 
 it("#2367 S3 admits a same-Group direct arc construction without opening cross-scope uses", () => {

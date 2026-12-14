@@ -3045,9 +3045,35 @@ describe("#2367 S2 compiler and producer pre-edit proof", () => {
 
 describe("#2367 S3 ordinary scope and concrete publication matrix in actual TS/Rust", () => {
   it.each([false, true])("proves stage or occurrence through every admitted shape (grouped=%s)", async grouped => {
+    const ends = (start: readonly [number, number], end: readonly [number, number]) => [
+      { field: "start", value: start }, { field: "end", value: end }
+    ];
+    const directions = (start: number, end: number) => [
+      { field: "startAngleDeg", value: start }, { field: "endAngleDeg", value: end }
+    ];
+    const length = (lengthKind: string, value: number) => ({ field: "length", value, lengthKind });
+    const straight = (kind: "line" | "curve" | "path", mm: number,
+      start: readonly [number, number], end: readonly [number, number], endAngle: number) => [
+      length(kind, mm), ...ends(start, end),
+      ...(kind === "path" ? [{ field: "closed", value: false }] : []), ...directions(0, endAngle)
+    ];
+    // Radius 10, quarter turn CCW: tangents face away from each endpoint.
+    const quarterArc = (x: number, y: number) => [
+      length("arc", Math.PI * 5), { field: "radius", value: 10 }, { field: "center", value: [x,y] },
+      { field: "start", value: [x + 10,y] }, { field: "end", value: [expect.closeTo(x, 12), y + 10] },
+      ...directions(90, 0), { field: "sweepAngleDeg", value: 90 },
+      { field: "startRadiusAngleDeg", value: 0 }, { field: "endRadiusAngleDeg", value: 90 }
+    ];
     const shapes = [
-      ["Edge", "line", 10], ["Round", "arcLine", Math.PI * 5], ["Curve", "bezierCurve", 10],
-      ["Inset", "offsetLine", 10], ["Joined", "joinedPath", 20], ["Poly", "polyline", 7]
+      ["Edge", "line", straight("line", 10, [4,5], [14,5], 180)],
+      ["Round", "arcLine", quarterArc(0,0)],
+      ["Curve", "bezierCurve", straight("curve", 10, [0,0], [10,0], 180)],
+      ["Inset", "offsetLine", straight("path", 10, [4,3], [14,3], 180)],
+      ["Joined", "joinedPath", straight("path", 20, [4,5], [14,15], 270)],
+      ["Poly", "polyline", straight("path", 7, [0,0], [4,3], 270)],
+      ["DrawArc", "arcLine", quarterArc(20,30)],
+      ["DrawPoly", "polyline", straight("path", 7, [10,10], [14,13], 270)],
+      ["BaseOnly", "line", straight("line", 6, [6,2], [12,2], 180)]
     ] as const;
     const contents = [
       "line Edge = segment(start: (0,0), end: (10,0))",
@@ -3058,7 +3084,11 @@ describe("#2367 S3 ordinary scope and concrete publication matrix in actual TS/R
       "line Next = segment(start: (14,5), end: (14,15))",
       "line Joined = join(paths: [Edge, Next], closed: false)",
       "const Poly: path = polyline(points: [(0,0),(4,0),(4,3)], closed: false)",
+      "arc DrawArc = arc(center: (20,30), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+      "line DrawPoly = polyline(points: [(10,10),(14,10),(14,13)], closed: false)",
+      "line BaseOnly = segment(start: (6,2), end: (12,2))",
       ...shapes.map(([name]) => `path Result${name} = from(source: ${name})`),
+      "move BaseOnly(from: (0,0), to: (50,60))",
       "move ResultEdge(from: (0,0), to: (20,30))"
     ];
     const lines = ["nui 1", ...(grouped ? ["group G {", ...contents.map(text => "  " + text), "}"] : contents)];
@@ -3077,12 +3107,12 @@ describe("#2367 S3 ordinary scope and concrete publication matrix in actual TS/R
     try {
       const evaluations = [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(wire)]
         .map(payload => evaluationPayloadToResult(payload));
-      for (const [name, kind, length] of shapes) {
+      for (const [name, kind, expectedRows] of shapes) {
         const destination = "Result" + name, idDestination = id(destination);
         const lineIndex = lines.findIndex(row => row.includes(`path ${destination} =`));
         const exactInput = name === "Round" || name === "Poly"
           ? { kind: "geometryValue", occurrence: { sourceStatementId: sid(name), instancePath: [] } }
-          : { kind: "drawable", elementId: id(name), stagePath: [name === "Edge" ? (grouped ? "$prefix:3" : "$prefix:2") : "final"] };
+          : { kind: "drawable", elementId: id(name), stagePath: [name === "Edge" ? (grouped ? "$prefix:3" : "$prefix:2") : name === "BaseOnly" ? "base" : "final"] };
         expect(wire.geometryInputTargets?.find(row => row.elementId === idDestination)?.parameters)
           .toContainEqual(expect.objectContaining({ parameterKey: "source", target: expect.objectContaining(exactInput) }));
         for (const token of ["from", "source", name]) {
@@ -3091,13 +3121,33 @@ describe("#2367 S3 ordinary scope and concrete publication matrix in actual TS/R
           expect(target).toMatchObject({destinationStatementId: sid(destination), elementId: idDestination, source: exactInput});
           for (const evaluation of evaluations) {
             expect(evaluation.errors).toEqual([]);
-            expect(evaluation.preMutationGeometry?.get(idDestination)).toMatchObject({elementId: idDestination, kind});
             const rows = materializedLinearOperandEvaluationResultRows(evaluation, target);
-            const lengthRow = rows?.find(row => row.field === "length");
-            expect(lengthRow?.value).toBeCloseTo(length, 9);
-            if (name === "Edge") {
-              expect(rows?.find(row => row.field === "start")?.value).toEqual([4, 5]);
-              expect(evaluation.computedGeometry.get(idDestination)).toMatchObject({start: {x:24,y:35}});
+            expect(rows).toEqual(expectedRows);
+            const construction = evaluation.preMutationGeometry?.get(idDestination);
+            expect(construction).toMatchObject({elementId: idDestination, kind});
+            if (target.source.kind === "geometryValue") {
+              const occurrence = target.source.occurrence;
+              const key = geometryValueOccurrenceKey(occurrence);
+              const publication = evaluation.computedGeometryValues?.get(key);
+              expect(publication).toMatchObject({occurrence: {sourceStatementId: sid(name), instancePath: []}, value: {kind}});
+              const wrong = new Map(evaluation.computedGeometryValues);
+              wrong.delete(key);
+              expect(materializedLinearOperandEvaluationResultRows({...evaluation, computedGeometryValues: wrong}, target)).toBeNull();
+            } else {
+              const source = target.source;
+              const published = name === "Edge"
+                ? evaluation.transformationStageGeometry?.get(transformationStageKey(source.elementId, undefined, source.stagePath))
+                : evaluation.computedGeometry.get(source.elementId);
+              expect(published).toMatchObject({elementId: id(name), kind});
+              if (name === "Edge") {
+                expect(published).toMatchObject({start: {x:4,y:5}, end: {x:14,y:5}});
+                expect(construction).toMatchObject({start: {x:4,y:5}, end: {x:14,y:5}});
+                expect(evaluation.computedGeometry.get(idDestination)).toMatchObject({start: {x:24,y:35}, end: {x:34,y:35}});
+              }
+              if (name === "BaseOnly") {
+                expect(construction).toMatchObject({start: {x:6,y:2}, end: {x:12,y:2}});
+                expect(published).toMatchObject({start: {x:56,y:62}, end: {x:62,y:62}});
+              }
             }
           }
         }

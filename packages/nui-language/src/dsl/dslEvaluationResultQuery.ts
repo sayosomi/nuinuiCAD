@@ -1132,7 +1132,7 @@ const queryMaterializedOperand = (
         physical?.sourceRevision !== revision || physical.segments.length !== 1 ||
         physical.segments[0]!.from !== expectedValue.from || physical.segments[0]!.to !== expectedValue.to)) return null;
   const sites = analysis.rootGeometryReferencesByStatementId.get(owner.statementId)?.filter(value =>
-    value.parameterKey === "source" && (category === "point" || !value.runtimeOnly));
+    value.parameterKey === "source" && !value.runtimeOnly);
   const sourceSite = sites?.[0];
   const reference = sourceSite?.reference;
   const target = reference?.target;
@@ -1160,7 +1160,7 @@ const queryMaterializedOperand = (
     const occurrence = proveImmutableOccurrence(compiled, target.statementIndex, kind,
       category === "point" ? undefined : owner.scope);
     if (!occurrence || occurrence.sourceStatementId !== target.statementId ||
-        geometryValueOccurrenceKey(lowered.occurrence) !== geometryValueOccurrenceKey(occurrence)) return null;
+        !ordinaryValueOccurrence(lowered.occurrence) || lowered.occurrence.sourceStatementId !== occurrence.sourceStatementId) return null;
     if (category === "point") return role === "construction" ? { ...proof, role } : { ...proof, role, occurrence };
     return { ...proof, role, source: { kind: "geometryValue", occurrence } };
   }
