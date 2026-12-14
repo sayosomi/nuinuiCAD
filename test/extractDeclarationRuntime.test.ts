@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import { fixtureFromSource, optionsFor, evaluateWithRustOptions, normalizeParityPayload } from "./evaluationParitySupport";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -10,7 +10,14 @@ const run = (source: string, diagnosticCount = 0) => {
   const fixture = fixtureFromSource(source, true), options = optionsFor(fixture);
   expect(fixture.compiled!.diagnostics).toHaveLength(diagnosticCount);
   const ts = evaluateElementsReferencePayload(fixture.elements, options);
-  if (import.meta.env.VITE_RUN_RUST_PARITY === "1") expect(normalizeParityPayload(evaluateWithRustOptions(root, fixture.elements, options))).toEqual(normalizeParityPayload(ts));
+  if (process.env.VITE_RUN_RUST_PARITY === "1") {
+    const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath");
+    if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim() === "") {
+      throw new Error("extractDeclarationRuntime parity requires the provided rustFixtureParityBinaryPath");
+    }
+    const rust = evaluateWithRustOptions(root, fixture.elements, options, { prebuiltBinaryPath });
+    expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));
+  }
   return { fixture, result: evaluationPayloadToResult(ts) };
 };
 

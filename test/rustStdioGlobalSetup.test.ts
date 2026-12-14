@@ -212,6 +212,72 @@ describe("Rust stdio global prebuild selection", () => {
     cleanup?.();
   });
 
+  const extractRuntimeFile = targetFile("test/extractDeclarationRuntime.test.ts");
+
+  it.each([undefined, "0"])("does no Rust setup for the exact extract suite with parity=%j", async flag => {
+    vi.stubEnv("VITE_RUN_RUST_PARITY", flag);
+    try {
+      const dependencies = createDependencies();
+      const harness = createProject([extractRuntimeFile], true);
+      const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
+      expect(dependencies.runCargoBuild).not.toHaveBeenCalled();
+      expect(dependencies.createSnapshot).not.toHaveBeenCalled();
+      expect(harness.provided).toEqual([]);
+      expect(harness.rerunHandler).toBeUndefined();
+      expect(harness.config.watchTriggerPatterns).toEqual([]);
+      expect(cleanup).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("prepares only one immutable extract fixture per selected parity watch generation", async () => {
+    vi.stubEnv("VITE_RUN_RUST_PARITY", "1");
+    try {
+      const dependencies = createDependencies(2);
+      const harness = createProject([extractRuntimeFile], true);
+      const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
+      expect(dependencies.runCargoBuild.mock.calls).toEqual([["fixture"]]);
+      expect(harness.provided).toEqual([[fixtureBinaryKey, ""], [fixtureBinaryKey, fixtureSnapshot(1).binary]]);
+      expect(harness.config.watchTriggerPatterns.flatMap(trigger => trigger.testsToRun()))
+        .toContain("test/extractDeclarationRuntime.test.ts");
+
+      await harness.rerunHandler!(specificationsFor([extractRuntimeFile + ".backup"]));
+      expect(dependencies.runCargoBuild.mock.calls).toEqual([["fixture"]]);
+      await harness.rerunHandler!(specificationsFor([extractRuntimeFile]));
+      expect(dependencies.runCargoBuild.mock.calls).toEqual([["fixture"], ["fixture"]]);
+      expect(dependencies.createSnapshot.mock.calls).toEqual([["fixture"], ["fixture"]]);
+      expect(harness.provided.slice(-2)).toEqual([[fixtureBinaryKey, ""], [fixtureBinaryKey, fixtureSnapshot(2).binary]]);
+      expect(dependencies.removeSnapshot).not.toHaveBeenCalled();
+      cleanup?.();
+      expect(dependencies.liveSnapshots.size).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([undefined, "1"])("keeps mixed fixture and stdio preparation shared with extract parity=%j", async flag => {
+    vi.stubEnv("VITE_RUN_RUST_PARITY", flag);
+    try {
+      const dependencies = createDependencies(2);
+      const both = [extractRuntimeFile, fixtureTargetFiles[0]!, existingTargetFiles[0]!];
+      const harness = createProject(both, true);
+      const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
+      expect(dependencies.runCargoBuild.mock.calls).toEqual([["stdio"], ["fixture"]]);
+      expect(harness.provided).toEqual([
+        [binaryKey, ""], [fixtureBinaryKey, ""],
+        [binaryKey, stdioSnapshot(1).binary], [fixtureBinaryKey, fixtureSnapshot(1).binary]
+      ]);
+      await harness.rerunHandler!(specificationsFor(both));
+      expect(dependencies.runCargoBuild.mock.calls).toEqual([["stdio"], ["fixture"], ["stdio"], ["fixture"]]);
+      expect(dependencies.maximumConcurrentBuilds).toBe(1);
+      cleanup?.();
+      expect(dependencies.liveSnapshots.size).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each(fixtureTargetFiles)("selects the single-shot fixture suite by exact file identity: %s", async file => {
     const dependencies = createDependencies();
     const { project, provided } = createProject([file]);
