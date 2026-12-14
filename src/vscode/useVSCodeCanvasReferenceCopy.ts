@@ -1,3 +1,4 @@
+import { shallow } from "zustand/shallow";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CANVAS_POPUP_MARGIN_PX } from "../components/canvasPopupPlacement";
 import type { ViewportSize } from "../components/canvasViewport";
@@ -16,6 +17,30 @@ export type CanvasReferenceCopyPreparation = {
   generatedVisibilityToken?: object;
   localPrivateModule?: true;
   graphPrivateTemplateId?: string;
+};
+
+// Object churn during a render is not a new verified generated occurrence.
+// Keep this proof comparison narrow: only ordinary current graph-generated
+// single-copy preparations, never batch, local, stale, or unverified proofs.
+export const sameLiveGeneratedCopyAuthority = (
+  left: CanvasReferenceCopyPreparation, right: CanvasReferenceCopyPreparation
+): boolean => {
+  const { graph: leftGraph, generated: leftGenerated, ...leftIdentity } = left.identity;
+  const { graph: rightGraph, generated: rightGenerated, ...rightIdentity } = right.identity;
+  if (!leftGraph || !rightGraph || !leftGenerated || !rightGenerated ||
+    left.batch || right.batch || left.identity.staleGraph || right.identity.staleGraph ||
+    left.identity.localGraph || right.identity.localGraph || left.localLeaves || right.localLeaves ||
+    !left.generatedVisibilityToken || left.generatedVisibilityToken !== right.generatedVisibilityToken ||
+    left.localPrivateModule !== right.localPrivateModule || left.localUnsupported !== right.localUnsupported ||
+    left.graphPrivateTemplateId !== right.graphPrivateTemplateId || left.displayName !== right.displayName ||
+    !shallow(left.hiddenLayerIds, right.hiddenLayerIds) || !shallow(leftIdentity, rightIdentity)) return false;
+  const { instancePath: leftInstancePath, ...leftGraphKey } = leftGraph;
+  const { instancePath: rightInstancePath, ...rightGraphKey } = rightGraph;
+  const { occurrencePath: leftOccurrencePath, ...leftGeneratedKey } = leftGenerated;
+  const { occurrencePath: rightOccurrencePath, ...rightGeneratedKey } = rightGenerated;
+  return shallow(leftGraphKey, rightGraphKey) && shallow(leftInstancePath, rightInstancePath) &&
+    shallow(leftGeneratedKey, rightGeneratedKey) && leftOccurrencePath.length === rightOccurrencePath.length &&
+    leftOccurrencePath.every((step, i) => shallow(step, rightOccurrencePath[i]));
 };
 
 export const canvasReferenceCopyPopupFits = (viewport: ViewportSize, top: number): boolean =>
@@ -105,7 +130,13 @@ export const useVSCodeCanvasReferenceCopy = ({
     if (!previous.batch) post?.({ type: "canvasReferenceCopyProof", generation: ++generation.current, incarnationId: previous.identity.incarnationId, identity: null });
   }, [cancel, post]);
 
-  useLayoutEffect(() => retire, [isCurrent, post, preparation, retire]);
+  // Unmount or a changed transport always retires. In-place render updates
+  // retain only a still-current, equivalent verified graph-generated proof.
+  useLayoutEffect(() => retire, [retire]);
+  useLayoutEffect(() => {
+    const previous = proofRef.current;
+    if (previous && (!preparation || !sameLiveGeneratedCopyAuthority(previous, preparation) || !isCurrent(previous))) retire();
+  }, [isCurrent, preparation, retire]);
   useEffect(() => {
     if (!post || !preparation) return;
     let disposed = false;
@@ -113,6 +144,8 @@ export const useVSCodeCanvasReferenceCopy = ({
     // effects. Do not ask for proof until that same commit has settled.
     queueMicrotask(() => {
       if (disposed || !isCurrent(preparation)) return;
+      const previous = proofRef.current;
+      if (previous && sameLiveGeneratedCopyAuthority(previous, preparation) && isCurrent(previous)) return;
       const next = ++generation.current;
       proofRef.current = { ...preparation, generation: next, leaves: [] };
       post({

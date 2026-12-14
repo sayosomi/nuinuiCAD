@@ -1849,17 +1849,21 @@ const 輪郭: path[] = [サイド, 裾]
 
 export {
   角: 頂点,
-  実高さ: 実高さ,
-  輪郭: 輪郭,
+  実高さ,
+  輪郭,
 }
 ```
 
-Each ordinary entry uses `PublicName: InternalTarget`. The colon and both sides are
-required; shorthand such as `export { Corner }` is invalid.
+An ordinary entry may use `PublicName: InternalTarget`, or a simple unqualified
+identifier as same-name shorthand. `export { Corner }` means
+`export { Corner: Corner }`. The two forms can share a block. Qualified
+references, properties, indexes, and expressions are not bare entries.
 
 The typed form `layer PublicName: layer InternalLayer` publishes a named Layer
-declaration owned by the Module. Both `layer` keywords are required; a keyword
-on just one side is invalid. Public Layer and ordinary names are unique
+declaration owned by the Module. For the same name, `layer Outline` means
+`layer Outline: layer Outline`. In an explicit mapping both `layer` keywords
+remain required; a keyword on just one side is invalid. A qualified Layer
+target requires an explicit mapping. Public Layer and ordinary names are unique
 within their own namespaces, and may have the same spelling across them.
 The right side selects the Layer namespace; an ordinary entry cannot publish
 a Layer. The builtin `default` is not
@@ -1885,7 +1889,12 @@ References and Rename on a public name use the public slot and its external
 uses, including external mutation selectors, not the backing name. Find
 References and Rename on an internal declaration use its internal references,
 including the relevant right-side export path segment, and never change the
-public slot or its external uses.
+public slot or its external uses. A shorthand identifier has both identities.
+At that token, Go to Definition, Find References, Rename, and Hover select the
+internal declaration. External references select the public slot. Renaming
+only the public name expands `Old` to `New: Old`; renaming only the backing
+name expands it to `Old: New`. Layer equivalents preserve both `layer`
+keywords in the expanded mapping. Formatting preserves the authored form.
 An export entry is not an executable declaration and does not create a new
 value, drawable, or runtime identity.
 

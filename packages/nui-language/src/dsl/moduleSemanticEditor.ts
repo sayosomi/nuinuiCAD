@@ -169,6 +169,28 @@ export const moduleShorthandParameterTargetAt = (
   };
 };
 
+/** The exact authored identifier serves both export slot and backing reference. */
+export const moduleExportShorthandSlotAt = (
+  compiled: CompiledDslDocument,
+  from: number,
+  to: number
+): Extract<ModuleSemanticTarget, { kind: "moduleExportSlot" }> | null => {
+  const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+  for (const definition of compiled.moduleSemanticAnalysis?.definitions ?? []) {
+    for (const slot of definition.sourceExportEntries ?? []) {
+      const name = slot.namePhysicalSpan;
+      const backing = slot.targetSegmentPhysicalSpans?.[0];
+      if (!slot.shorthand || slot.declarationStatementIds.length !== 1 ||
+          name?.sourceRevision !== sourceRevision || backing?.sourceRevision !== sourceRevision ||
+          name.segments.length !== 1 || backing.segments.length !== 1 ||
+          name.segments[0]?.from !== from || name.segments[0].to !== to ||
+          backing.segments[0]?.from !== from || backing.segments[0].to !== to) continue;
+      return publicSlotTarget(slot, definition.statementId);
+    }
+  }
+  return null;
+};
+
 const sourceTarget = (target: ModuleSourceTarget | ModuleRecordSourceTarget | null): ModuleSemanticTarget | null => {
   if (!target) return null;
   if (target.kind === "parameter" || target.kind === "parameterProperty") {

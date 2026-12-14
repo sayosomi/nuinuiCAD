@@ -69,6 +69,9 @@ See the normative [nui1 text label layout contract](nui1/spec.md#text-label-layo
 ## Layer declarations
 
 A Module can expose a named Layer with `export { layer seam: layer Seam }`.
+For the same name, `export { layer Seam }` is equivalent to
+`export { layer Seam: layer Seam }`. Ordinary exports can use the same
+shorthand: `export { side }` means `export { side: side }`.
 Use `Pieces::A.seam` in a `print` or `svg` `layers` list to select
 that Layer on instance `A` only. It does not select another instance or
 an outer Layer with the same name. The slot is not an ordinary value or
@@ -99,7 +102,7 @@ group Notch in seam_layer {
 module Sleeve() {
   line center = segment(start: (0, 0), end: (0, 8))
   line side = segment(start: (0, 8), end: (5, 0))
-  export { center: center, side: side }
+  export { center, side }
 }
 instance SleevePiece(enabled: true, visible: true) in outline_layer = Sleeve()
 ```

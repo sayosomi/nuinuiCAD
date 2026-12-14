@@ -52,7 +52,8 @@ millimetres. For paper width `W` and height `H`, the usable dimensions are
 uses those usable dimensions, so overlap reduces the stride and adjacent
 sheets physically overlap.
 
-A Module can publish a Layer with `export { layer seam: layer Seam }`. Use the
+A Module can publish a Layer with `export { layer seam: layer Seam }` or use
+`export { layer Seam }` to publish it under its original name. Use the
 public name on a specific instance in `layers`, for example
 `Pieces::A.seam`. This selects the published Layer for that instance only:
 it does not select the same Layer on another instance, or a caller Layer

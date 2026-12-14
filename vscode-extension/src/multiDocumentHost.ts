@@ -43,6 +43,7 @@ import {
   proveScopedImportAliasCandidate,
   queryMultiDocumentCopyOperandDefinition,
   queryMultiDocumentReferences,
+  selectProvenExportShorthandBacking,
   type MultiDocumentRenameDocumentProof,
   type MultiDocumentReverseImporterDiscovery,
   type MultiDocumentSemanticDocumentView,
@@ -2239,8 +2240,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const identities = new Map(
       shortestMatches.map((occurrence) => [identityKey(occurrence.identity), occurrence])
     );
-    if (identities.size !== 1) return null;
-    const occurrence = shortestMatches[0]!;
+    const occurrence = identities.size === 1
+      ? shortestMatches[0]!
+      : selectProvenExportShorthandBacking(shortestMatches);
+    if (!occurrence) return null;
     return {
       occurrence,
       publicIdentity: isMultiDocumentPublicIdentity(index, occurrence.identity),

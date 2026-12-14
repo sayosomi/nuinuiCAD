@@ -1,5 +1,5 @@
 import { sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
-import { moduleShorthandParameterTargetAt } from "./moduleSemanticEditor";
+import { moduleExportShorthandSlotAt, moduleSemanticTargetKey, moduleShorthandParameterTargetAt } from "./moduleSemanticEditor";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
 import {
@@ -205,6 +205,18 @@ const semanticOccurrencesRemainStable = (
     if (matchingEdit) {
       from = mapOffset(matchingEdit.from);
       to = from === null ? null : from + matchingEdit.newText.length;
+      const slot = moduleExportShorthandSlotAt(before, occurrence.from, occurrence.to);
+      if (slot && from !== null && to !== null) {
+        const prefix = `${matchingEdit.expectedText}: ${slot.namespace === "layer" ? "layer " : ""}`;
+        if (!matchingEdit.newText.startsWith(prefix) || matchingEdit.newText.length <= prefix.length) return false;
+        if (occurrence.kind === "declaration" && occurrence.identity.kind === "module" &&
+            moduleSemanticTargetKey(occurrence.identity.target) === moduleSemanticTargetKey(slot)) {
+          to = from + matchingEdit.expectedText.length;
+        } else if (occurrence.kind === "reference" && beforeOccurrences.filter(item =>
+          item.kind === "reference" && item.from === occurrence.from && item.to === occurrence.to).length === 1) {
+          from += prefix.length;
+        } else return false;
+      }
     } else {
       if (orderedEdits.some((edit) => occurrence.from < edit.to && edit.from < occurrence.to)) return false;
       from = mapOffset(occurrence.from);
@@ -358,8 +370,9 @@ const elementRenameEdit = (
     expectedText: sourceText.slice(candidate.from, candidate.to),
     newText: replacementIdentifier
   };
-  if (!moduleShorthandParameterTargetAt(compiled, candidate.from, candidate.to)) return regular;
-  return { ...regular, newText: `${regular.expectedText}: ${replacementIdentifier}` };
+  const exportSlot = moduleExportShorthandSlotAt(compiled, candidate.from, candidate.to);
+  if (!exportSlot && !moduleShorthandParameterTargetAt(compiled, candidate.from, candidate.to)) return regular;
+  return { ...regular, newText: `${regular.expectedText}: ${exportSlot?.namespace === "layer" ? "layer " : ""}${replacementIdentifier}` };
 };
 
 const projectModuleElementRenameEdits = (
@@ -583,12 +596,14 @@ const projectSourceRenameEdits = (
   )) return { ok: false, rejection: unavailableRenameRejection() };
 
   const replacementIdentifier = formatDslName(newName);
-  const edits = occurrences.map((occurrence) => ({
-    from: occurrence.from,
-    to: occurrence.to,
-    expectedText: sourceText.slice(occurrence.from, occurrence.to),
-    newText: replacementIdentifier
-  }));
+  const edits = occurrences.map((occurrence) => {
+    const expectedText = sourceText.slice(occurrence.from, occurrence.to);
+    const slot = declaration.kind === "layer" && moduleExportShorthandSlotAt(compiled, occurrence.from, occurrence.to);
+    return {
+      from: occurrence.from, to: occurrence.to, expectedText,
+      newText: slot && slot.namespace === "layer" ? `${expectedText}: layer ${replacementIdentifier}` : replacementIdentifier
+    };
+  });
   if (!editsAreSafe(edits)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = [...edits]
     .sort((left, right) => right.from - left.from || right.to - left.to)
