@@ -362,7 +362,9 @@ export const CanvasLayerPanel = ({
   const manuallyPositionedRef = useRef(false);
   const [position, setPosition] = useState(INITIAL_POSITION);
   const [resetMenu, setResetMenu] = useState<LayerResetMenu | null>(null);
-  const [namePreview, setNamePreview] = useState<LayerNamePreview | null>(null);
+  const [focusedName, setFocusedName] = useState<LayerNamePreview | null>(null);
+  const [hoveredName, setHoveredName] = useState<LayerNamePreview | null>(null);
+  const namePreview = hoveredName ?? focusedName;
   const namePreviewRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const actionRef = useRef<HTMLButtonElement>(null);
@@ -405,8 +407,10 @@ export const CanvasLayerPanel = ({
     const win = owner.defaultView;
     if (!win) return;
     const place = () => {
-      if (anchor.scrollWidth <= anchor.clientWidth || anchor.textContent !== namePreview.label ||
-          !placeLayerOverlay(anchor, popover, win)) setNamePreview(null);
+      // Keep observing the active name even while it fits, so a narrower
+      // split can reveal it without another focus or pointer event.
+      popover.hidden = anchor.scrollWidth <= anchor.clientWidth || anchor.textContent !== namePreview.label;
+      if (!popover.hidden && !placeLayerOverlay(anchor, popover, win)) popover.hidden = true;
     };
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
     observer?.observe(anchor);
@@ -683,7 +687,7 @@ export const CanvasLayerPanel = ({
       event.preventDefault();
       event.stopPropagation();
       const anchor = event.currentTarget;
-      setNamePreview(null);
+      setHoveredName(null);
       setResetMenu({ layer, anchor, restoreFocus: anchor.querySelector("input") ?? anchor });
     },
     onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
@@ -692,33 +696,34 @@ export const CanvasLayerPanel = ({
       event.preventDefault();
       event.stopPropagation();
       const anchor = event.currentTarget;
-      setNamePreview(null);
+      setHoveredName(null);
       setResetMenu({ layer, anchor, restoreFocus: event.target instanceof HTMLElement ? event.target : anchor });
     }
   });
   const previewAnchor = (target: HTMLElement) =>
     target.classList.contains("canvas-layer-name") ? target : target.querySelector<HTMLElement>(".canvas-layer-name");
   const nameHandlers = (label: string) => {
-    const show = (row: HTMLElement) => {
+    const track = (row: HTMLElement, set: React.Dispatch<React.SetStateAction<LayerNamePreview | null>>) => {
       const anchor = previewAnchor(row);
-      if (anchor && anchor.scrollWidth > anchor.clientWidth) {
-        setNamePreview(current => current?.anchor === anchor && current.label === label ? current : { label, anchor });
-      }
+      if (anchor) set(current => current?.anchor === anchor && current.label === label ? current : { label, anchor });
     };
-    const hide = (row: HTMLElement) =>
-      setNamePreview(current => current?.anchor === previewAnchor(row) ? null : current);
+    const forget = (row: HTMLElement, set: React.Dispatch<React.SetStateAction<LayerNamePreview | null>>) => {
+      const anchor = previewAnchor(row);
+      set(current => current?.anchor === anchor ? null : current);
+    };
     return {
-      onFocus: (event: React.FocusEvent<HTMLElement>) => show(event.currentTarget),
+      onFocus: (event: React.FocusEvent<HTMLElement>) => {
+        setHoveredName(null);
+        track(event.currentTarget, setFocusedName);
+      },
       // A layout/scroll-driven pointer-enter must not replace the newly
       // keyboard-focused label with whatever moved under a stationary mouse.
       onPointerMove: (event: ReactPointerEvent<HTMLElement>) => {
-        if (event.pointerType === "mouse" || event.pointerType === "pen") show(event.currentTarget);
+        if (event.pointerType === "mouse" || event.pointerType === "pen") track(event.currentTarget, setHoveredName);
       },
-      onPointerLeave: (event: ReactPointerEvent<HTMLElement>) => {
-        if (!event.currentTarget.contains(event.currentTarget.ownerDocument.activeElement)) hide(event.currentTarget);
-      },
+      onPointerLeave: (event: ReactPointerEvent<HTMLElement>) => forget(event.currentTarget, setHoveredName),
       onBlur: (event: React.FocusEvent<HTMLElement>) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) hide(event.currentTarget);
+        if (!event.currentTarget.contains(event.relatedTarget)) forget(event.currentTarget, setFocusedName);
       }
     };
   };
@@ -765,7 +770,10 @@ export const CanvasLayerPanel = ({
       onKeyDown={(event) => {
         layerMouse.current = null;
         cancelLayerMouse();
-        if (event.key === "Escape") setNamePreview(null);
+        if (event.key === "Escape") {
+          setHoveredName(null);
+          setFocusedName(null);
+        }
         event.stopPropagation();
       }}
       onBlur={(event) => {
@@ -826,7 +834,7 @@ export const CanvasLayerPanel = ({
           </div>;
         })}
       </div>
-      {namePreview && !currentReset && createPortal(<div ref={namePreviewRef} role="tooltip"
+      {namePreview && !currentReset && createPortal(<div ref={namePreviewRef} role="tooltip" hidden
         className="canvas-layer-name-popover">{namePreview.label}</div>, namePreview.anchor.ownerDocument.body)}
       {currentReset && createPortal(<>
         <div className="canvas-layer-context-shield" aria-hidden="true"

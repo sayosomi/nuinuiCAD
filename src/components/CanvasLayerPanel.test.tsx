@@ -855,25 +855,26 @@ it("#2310 keeps compact Layers and ribbon positions stable in Chromium with cont
         { id: "local", name: "Guide", label: "Guide", isDefault: false, sourceVisible: true,
           sourceGroup: group, sourceTarget: { kind: "declaration", statementId: "local" } },
         { ...publicRow("group-public", grouped, true), sourceGroup: group },
-        ...Array.from({length: 8}, (_, i) => ({ ...publicRow("peer"+i, "Peer.Layer"+i, false), sourceGroup: group }))
+        ...Array.from({length: 8}, (_, i) => ({ ...publicRow("peer"+i, "Peer.Layer"+i, false), sourceGroup: group })),
+        publicRow("fit", "C.FitAtWide", false)
       ];
       const toggle = () => root.dataset.toggles = String(Number(root.dataset.toggles) + 1);
       createRoot(root).render(<div className="canvas-viewport"><div className="command-ribbon-layer">
         <div style={{position:"absolute", top:8, left:8}}><div data-ribbon-id="tools" className="command-ribbon">
           <button>Ribbon action</button></div></div>
       </div><CanvasLayerPanel layers={rows} sourceEdits hiddenLayerIds={new Set()} onToggle={toggle}
-        onGroupToggle={toggle} onResetToModuleDefault={id => root.dataset.resets += id + ","} /></div>);
+        onGroupToggle={toggle} onGroupDefinition={id => root.dataset.definitions += id + ","}
+        onResetToModuleDefault={id => root.dataset.resets += id + ","} /></div>);
     `
   });
   const chromiumBrowser = await chromium.launch({ executablePath, headless: true });
   try {
-    const page = await chromiumBrowser.newPage({ viewport: { width: 280, height: 280 } });
     for (const ja of [false, true]) {
-      await page.setViewportSize({ width: 280, height: 280 });
+      const page = await chromiumBrowser.newPage({ viewport: { width: 280, height: 280 } });
       await page.setContent(`<!doctype html><html lang="${ja ? "ja" : "en"}"><style>${stylesheet}
         body { margin: 0; } .canvas-viewport { position: relative; width: 100vw; height: 100vh; }
         #outside { position: fixed; left: 1px; bottom: 1px; }
-      </style><div id="root" data-toggles="0" data-resets=""></div><button id="outside">Outside</button></html>`);
+      </style><div id="root" data-toggles="0" data-resets="" data-definitions=""></div><button id="outside">Outside</button></html>`);
       await page.addScriptTag({ content: bundle });
       const panel = page.locator(".canvas-layer-panel");
       const ribbon = page.locator("[data-ribbon-id=tools]");
@@ -978,6 +979,47 @@ it("#2310 keeps compact Layers and ribbon positions stable in Chromium with cont
       expect(await ribbon.boundingBox()).toEqual(resizedRibbon);
       await groupControl.click();
       expect(await root.getAttribute("data-toggles")).toBe("1");
+
+      // An already-hovered actionable body portal must be behind the
+      // keyboard-open reset menu's outside shield.
+      await page.setViewportSize({width: 280, height: 280});
+      await ordinary.focus();
+      const impactTrigger = panel.locator(".canvas-layer-impact-trigger");
+      const definition = page.locator(".canvas-layer-impact-popover button");
+      await impactTrigger.hover();
+      await definition.hover();
+      const defBox = (await definition.boundingBox())!;
+      await page.keyboard.press("Shift+F10");
+      await menu.waitFor();
+      const defPoint = { x: defBox.x + defBox.width / 2, y: defBox.y + defBox.height / 2 };
+      expect(await page.evaluate(({x, y}) =>
+        document.elementFromPoint(x, y)?.classList.contains("canvas-layer-context-shield"), defPoint)).toBe(true);
+      await page.mouse.click(defPoint.x, defPoint.y);
+      expect(await menu.count()).toBe(0);
+      expect(await root.getAttribute("data-definitions")).toBe("");
+      expect(await root.getAttribute("data-resets")).toBe("group-public,ordinary-public,");
+      expect(await root.getAttribute("data-toggles")).toBe("1");
+      await impactTrigger.hover();
+      await definition.click();
+      expect(await root.getAttribute("data-definitions")).toBe("grouped,");
+
+      // Keep the same focused name while its available width changes twice.
+      const fit = page.getByRole("checkbox", {name: "Show layer C.FitAtWide"});
+      await fit.scrollIntoViewIfNeeded();
+      await fit.focus();
+      await page.mouse.move(2, 275);
+      const fitLabel = panel.getByText("C.FitAtWide", {exact: true});
+      expect(await fitLabel.evaluate(node => node.scrollWidth === node.clientWidth)).toBe(true);
+      expect(await fullName.isVisible()).toBe(false);
+      for (let repeat = 0; repeat < 2; repeat += 1) {
+        await page.setViewportSize({width: 105, height: 280});
+        await showFullName("C.FitAtWide");
+        expect(await fit.evaluate(node => document.activeElement === node)).toBe(true);
+        await page.setViewportSize({width: 280, height: 280});
+        await fullName.waitFor({state: "hidden"});
+        expect(await fit.evaluate(node => document.activeElement === node)).toBe(true);
+      }
+      await page.close();
     }
   } finally {
     await chromiumBrowser.close();

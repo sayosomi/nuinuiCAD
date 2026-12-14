@@ -1467,7 +1467,8 @@ textarea {
 .canvas-layer-context-shield {
   position: fixed;
   inset: 0;
-  z-index: 999;
+  /* Own the dismissal gesture even above the actionable Layer impact portal. */
+  z-index: 1001;
   touch-action: none;
 }
 
@@ -1493,6 +1494,7 @@ textarea {
 }
 
 .canvas-layer-context-menu {
+  z-index: 1002;
   padding: 3px;
   border: 1px solid var(--vscode-menu-border, #727272);
   border-radius: 4px;
