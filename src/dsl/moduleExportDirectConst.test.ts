@@ -57,6 +57,53 @@ describe("#2398 physical direct const declarations", () => {
     expect(compileDslDocument(source).diagnostics).toEqual([]);
   });
 
+  it.each([
+    ["ordinary first", "    Existing,", "\n"],
+    ["Layer first", "    layer Seam,", "\r\n"],
+    ["ordinary then Layer", "    Existing,\n    layer Seam,", "\r\n"]
+  ])("compiles mixed exports before the first direct const: %s", (_mode, prefix, eol) => {
+    const source = [
+      "nui 1", "module Palette() {",
+      "  const Existing: number = 5", "  layer Seam",
+      "  export {", ...prefix.split("\n"), "    const A: number = 12", "  }",
+      "  point Local = coordinate(x: A, y: Existing)",
+      "}", "instance P = Palette()", "point Probe = coordinate(x: P.A, y: 6)"
+    ].join(eol);
+    const parsed = parseDsl(source);
+    expect(parsed.diagnostics).toEqual([]);
+    const table = parsed.statements.find(s => s.kind === "moduleExportBlock");
+    expect(table?.entries.map(e => [e.name, !!e.directConstSpan, !!e.layerKeywordSpan])).toEqual([
+      ...(prefix.includes("Existing") ? [["Existing", false, false]] : []),
+      ...(prefix.includes("layer Seam") ? [["Seam", false, true]] : []),
+      ["A", true, false]
+    ]);
+    const compiled = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
+    expect(compiled.diagnostics).toEqual([]);
+    if (!compiled.document) throw new Error("Expected an evaluable document");
+    const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled as Parameters<typeof buildEvaluationOptions>[0]["compiledDocument"],
+      evaluationLimitIndex: compiled.document.evaluationLimitIndex
+    }));
+    expect(result.errors).toEqual([]);
+    for (const [name, y] of [["Local", 5], ["Probe", 6]] as const) {
+      const element = compiled.document.elements.find(candidate => candidate.name === name);
+      expect(element).toBeDefined();
+      expect(result.computedGeometry.get(element!.id)).toMatchObject({ kind: "point", x: 12, y });
+    }
+  });
+
+  it.each(["Existing,", "layer Seam,"])("preserves the ordinary const and Module close after an unclosed mixed table: %s", prefix => {
+    const source = [
+      "nui 1", "module Palette() {", "  export {", "    " + prefix,
+      "  const A: number = 12", "}", "module Sibling() {", "  const B: number = 8", "}"
+    ].join("\n");
+    const parsed = parseDsl(source);
+    expect(parsed.diagnostics.map(d => d.code)).toContain("module-export-block-unclosed");
+    expect(parsed.statements.find(s => s.kind === "moduleExportBlock")?.entries).toEqual([]);
+    expect(parsed.statements.filter(s => s.kind === "typedDeclaration").map(s => [s.name, s.line])).toEqual([["A", 5], ["B", 8]]);
+    expect(parsed.statements.filter(s => s.kind === "blockEnd")).toHaveLength(2);
+  });
+
   it("formats the authored table without emitting a second declaration", () => {
     const normalizedSource = palette(' export {\n const A: number = 12 // mm\n const Ink: string = "#D0FBB2"\n }');
     const edits = queryDslFormatting({ normalizedSource, options: { tabSize: 2, insertSpaces: true } });
