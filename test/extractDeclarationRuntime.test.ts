@@ -129,6 +129,60 @@ describe("authored extract declarations", () => {
     }
   );
 
+  it.each(["Guide", "none"])("#2389 refuses an unguarded optional path endpoint (%s)", initializer => {
+    const { fixture, result, rustResult } = run([
+      "nui 1", "line L = segment(start: (0,0), end: (100,0))",
+      "line Guide = segment(start: (20,0), end: (70,0))",
+      "const Maybe: path? = " + initializer,
+      "extract E(source: L, parts: [bad: Maybe#start..end, good: start..Guide#end])"
+    ].join("\n"), 1);
+    expect(fixture.compiled!.diagnostics).toMatchObject([
+      { code: "module-optional-value-required", isolatedExtractPart: { boundary: "left" } }
+    ]);
+    for (const evaluation of rustResult ? [result, rustResult] : [result]) {
+      expect([...evaluation.computedGeometry.values()].filter(row => row.kind === "joinedPath")).toMatchObject([
+        { name: "good", start: { x: 0, y: 0 }, end: { x: 70, y: 0 }, length: 70 }
+      ]);
+      expect(evaluation.errors.some(error => error.elementName === "bad")).toBe(true);
+    }
+  });
+
+  it.each(["Guide", "none"])("#2389 refuses an unguarded optional Module parameter endpoint (%s)", initializer => {
+    const { fixture, result, rustResult } = run([
+      "nui 1", "module Piece(guide: path?, valid: path) {",
+      "  line L = segment(start: (0,0), end: (100,0))",
+      "  extract E(source: L, parts: [bad: guide#start..end, good: start..valid#end])",
+      "}", "line Guide = segment(start: (20,0), end: (70,0))",
+      "instance A = Piece(guide: " + initializer + ", valid: Guide)"
+    ].join("\n"), 1);
+    expect(fixture.compiled!.diagnostics).toMatchObject([
+      { code: "module-optional-value-required", isolatedExtractPart: { boundary: "left" } }
+    ]);
+    for (const evaluation of rustResult ? [result, rustResult] : [result]) {
+      const rows = [...evaluation.computedGeometry.values()].filter(row => row.kind === "joinedPath");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ start: { x: 0, y: 0 }, end: { x: 70, y: 0 }, length: 70 });
+      expect(rows[0]?.name?.split("::").at(-1)).toBe("good");
+    }
+  });
+
+  it.each([["A.Hidden", "module-private-member"], ["count", "module-geometry-type-mismatch"]])(
+    "#2389 refuses the nonpublic or nongeometry receiver %s", (receiver, code) => {
+      const { fixture, result, rustResult } = run([
+        "nui 1", "line L = segment(start: (0,0), end: (100,0))",
+        "line Guide = segment(start: (20,0), end: (70,0))",
+        "module Piece() {", "line Hidden = segment(start: (20,0), end: (70,0))", "}", "instance A = Piece()",
+        "const count: number = 20",
+        `extract E(source: L, parts: [bad: ${receiver}#start..end, good: start..Guide#end])`
+      ].join("\n"), 1);
+      expect(fixture.compiled!.diagnostics).toMatchObject([{ code, isolatedExtractPart: { boundary: "left" } }]);
+      for (const evaluation of rustResult ? [result, rustResult] : [result]) {
+        const rows = [...evaluation.computedGeometry.values()].filter(row => row.kind === "joinedPath");
+        expect(rows).toMatchObject([{ name: "good", start: { x: 0, y: 0 }, end: { x: 70, y: 0 }, length: 70 }]);
+        expect(evaluation.errors.some(error => error.elementName === "bad")).toBe(true);
+      }
+    });
+
   it("resolves a record-prefixed extract member for Canvas geometry and SVG/print plans", () => {
     const source = `nui 1
 record Settings(width: number)

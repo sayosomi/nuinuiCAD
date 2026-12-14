@@ -988,8 +988,7 @@ const sourceGeometryEndpointCandidates = (
   const generated = member ? resolveAuthoredSourceGeometryDeclaration(namespace, statementIndex, path, member) : null;
   const lookup = member ? (generated ? { kind: "resolved" as const, declaration: generated } : null) : lexical;
   if (lookup?.kind !== "resolved") return [];
-  if (extractBoundary && (lookup.declaration.statementIndex >= statementIndex ||
-      moduleOwnerIndexOf(compiled.statements, lookup.declaration.statementIndex) !== moduleOwnerIndexOf(compiled.statements, statementIndex) ||
+  if (extractBoundary && (moduleOwnerIndexOf(compiled.statements, lookup.declaration.statementIndex) !== moduleOwnerIndexOf(compiled.statements, statementIndex) ||
       (member && occurrenceIndex !== undefined))) return [];
   if (lookup.declaration.kind === "geometry" && lookup.declaration.statement.kind === "element") {
     if (lookup.declaration.statement.construction === "mirrorCopy") return [];

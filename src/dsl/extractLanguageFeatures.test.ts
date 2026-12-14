@@ -79,26 +79,59 @@ describe("extract source language features", () => {
     const source = marked.slice(0, position) + marked.slice(position + 1);
     const compiled = compileFreshCanonicalText(source, true).currentCompiled;
     const sourceRevision = compiled.spans.sourceMap.sourceRevision;
-    return { source, position, result: queryDslCompletion({
+    return { source, position, compiled, result: queryDslCompletion({
       source: { normalizedSource: source, sourceRevision }, semantic: { compiled, sourceRevision }, position
     }) };
   };
   it.each([
     { name: "left", lines: [mainLine, line("Guide"), "extract E(source: L, parts: [edge: Guide#|..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
     { name: "right, partial with tail", lines: [mainLine, line("Guide"), "extract E(source: L, parts: [edge: start..Guide#st|art])"], fromDelta: -2, toDelta: 3, labels: ["start", "end"] },
-    { name: "Group", lines: [mainLine, "group G {", line("Guide"), "}", "extract E(source: L, parts: [edge: G::Guide#|..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
-    { name: "Module argument", lines: ["module Piece(guide: path) {", mainLine, "extract E(source: L, parts: [edge: guide#|..end])", "}", line("Guide"), "instance A = Piece(guide: Guide)"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
-    { name: "public export", lines: [mainLine, "module Piece() {", line("Backing"), "export { Guide: Backing }", "}", "instance A = Piece()", "extract E(source: L, parts: [edge: A.Guide#|..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
+    { name: "later drawable", lines: [mainLine, "extract E(source: L, parts: [edge: Guide#|..end])", line("Guide")], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
+    { name: "later generated part", lines: [mainLine, line("Guide"), "extract E(source: L, parts: [edge: Seed.inner#|..end])", "extract Seed(source: Guide, parts: [inner: start..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
+    { name: "Group", lines: [mainLine, line("Guide"), "group G {", line("Guide"), "}", "extract E(source: L, parts: [edge: G::Guide#|..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
+    { name: "Module argument", lines: ["module Piece(decoy: path, guide: path) {", mainLine, "extract E(source: L, parts: [edge: guide#|..end])", "}", line("Guide"), "instance A = Piece(decoy: Guide, guide: Guide)"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
+    { name: "public export", lines: [mainLine, "module Piece() {", line("Other"), line("Backing"), "export { Decoy: Other, Guide: Backing }", "}", "instance A = Piece()", "extract E(source: L, parts: [edge: A.Guide#|..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
     { name: "generated part", lines: [mainLine, line("Guide"), "extract Seed(source: Guide, parts: [inner: start..end])", "extract E(source: L, parts: [edge: Seed.inner#|..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] }
-  ])("#2389 completes only a $name endpoint selector", ({ lines, fromDelta, toDelta, labels }) => {
-    const { source, position, result } = completeAtMarker(lines);
+  ])("#2389 completes only a $name endpoint selector", ({ name, lines, fromDelta, toDelta, labels }) => {
+    const { source, position, compiled, result } = completeAtMarker(lines);
     const from = position + fromDelta, to = position + toDelta;
     expect(result?.replacementRange).toEqual({ from, to });
     expect(result?.candidates.map(candidate => candidate.label).sort()).toEqual([...labels].sort());
     const receiverEnd = source.lastIndexOf("#", position) + 1;
     expect(from).toBe(receiverEnd);
+    const declarationId = (index: number) => {
+      const id = compiled.statementMap?.statementIdByStatementIndex.get(index);
+      expect(id).toBeDefined();
+      return id!;
+    };
+    let expectedIdentity: string;
+    if (name === "Module argument" || name === "public export") {
+      const owner = compiled.statements.findIndex(statement => statement.kind === "moduleDefinition" && statement.name === "Piece");
+      const header = compiled.statements[owner];
+      const ownerId = declarationId(owner);
+      if (header?.kind !== "moduleDefinition") throw new Error("Expected authored Module header");
+      if (name === "Module argument") {
+        expect(compiled.moduleSemanticAnalysis).toBeUndefined();
+        expect(header.parameters.map(parameter => parameter.name)).toEqual(["decoy", "guide"]);
+        expect(header.parameters[1]?.valueType).toEqual({ kind: "path" });
+        expectedIdentity = `module-parameter:${ownerId}:1`;
+      } else {
+        const table = compiled.statements.find(statement => statement.kind === "moduleExportBlock");
+        expect(table?.entries.map(entry => entry.name)).toEqual(["Decoy", "Guide"]);
+        expectedIdentity = `module-export-slot:${JSON.stringify([null, ownerId, 1])}`;
+      }
+    } else if (name.endsWith("generated part")) {
+      const seed = compiled.statements.findIndex(statement => statement.kind === "extract" && statement.name === "Seed");
+      expect(seed).toBeGreaterThanOrEqual(0);
+      expectedIdentity = declarationId(compiled.statements.findIndex(statement =>
+        statement.kind === "element" && statement.name === "inner" && statement.extractPart?.declarationIndex === seed));
+    } else {
+      const group = compiled.statements.findIndex(statement => statement.kind === "group" && statement.name === "G");
+      expectedIdentity = declarationId(compiled.statements.findIndex(statement => statement.kind === "element" &&
+        statement.name === "Guide" && (name === "Group" ? statement.enclosing?.statementIndex === group : !statement.enclosing)));
+    }
     for (const candidate of result!.candidates) {
-      expect(candidate).toMatchObject({ kind: "property", identity: expect.stringMatching(new RegExp(`:${candidate.label}$`)) });
+      expect(candidate).toMatchObject({ kind: "property", identity: `${expectedIdentity}:${candidate.label}` });
       const applied = source.slice(0, from) + (candidate.sourceText ?? candidate.label) + source.slice(to);
       const independent = ["nui 1", ...lines].join("\n").replace(/#(?:st)?\|(?:art)?/, `#${candidate.label}`);
       expect(applied).toBe(independent);
@@ -112,6 +145,20 @@ describe("extract source language features", () => {
       "const n: number = 3", "module Piece() {", line("Backing"), "}", "instance A = Piece()",
       `extract E(source: L, parts: [edge: ${receiver.includes("|") ? receiver : receiver + "|"}..end])`]);
     expect(result?.candidates.some(candidate => candidate.label === "start" || candidate.label === "end") ?? false).toBe(false);
+  });
+
+  it("#2389 refuses an actual optional live Module parameter without a semantic catalog", () => {
+    const { compiled, result, position } = completeAtMarker([
+      "module Piece(guide: path?, control: path) {", mainLine,
+      "extract E(source: L, parts: [edge: guide#|..control#end])", "}"
+    ]);
+    expect(compiled.moduleSemanticAnalysis).toBeUndefined();
+    const header = compiled.statements.find(statement => statement.kind === "moduleDefinition");
+    expect(header?.parameters.map(parameter => [parameter.name, parameter.valueType])).toEqual([
+      ["guide", { kind: "optional", valueType: { kind: "path" } }], ["control", { kind: "path" }]
+    ]);
+    expect(result?.replacementRange).toEqual({ from: position, to: position });
+    expect(result?.candidates).toEqual([]);
   });
 
   it("#2389 keeps bare sentinels and a named point without a geometry selector", () => {
