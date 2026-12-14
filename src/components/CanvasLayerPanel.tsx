@@ -1,7 +1,9 @@
 import type { CanvasLayerRow } from "../model/canvasLayerPresentation";
-import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+
+type LayerResetMenu = { layer: CanvasLayerRow; anchor: HTMLElement; restoreFocus: HTMLElement };
 
 type CanvasLayerPanelPosition = { left: number; top: number };
 type CanvasLayerPanelSize = { width: number; height: number };
@@ -346,6 +348,59 @@ export const CanvasLayerPanel = ({
   const labelActivation = useRef<LayerLabelActivation | null>(null);
   const manuallyPositionedRef = useRef(false);
   const [position, setPosition] = useState(INITIAL_POSITION);
+  const [resetMenu, setResetMenu] = useState<LayerResetMenu | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const actionRef = useRef<HTMLButtonElement>(null);
+  const canReset = (layer: CanvasLayerRow) => Boolean(sourceEdits && !sourceEditsDisabled && onResetToModuleDefault &&
+    !layer.sourceReadOnly && layer.sourceVisible !== null && layer.hasPublicOverride && layer.sourceTarget?.kind === "public");
+  const currentReset = resetMenu && layers.includes(resetMenu.layer) && canReset(resetMenu.layer) ? resetMenu : null;
+  const closeReset = (menu: LayerResetMenu, restore: boolean) => {
+    setResetMenu(null);
+    if (restore && menu.restoreFocus.isConnected) menu.restoreFocus.focus({ preventScroll: true });
+  };
+  // Retire the opened row on projection replacement or lost edit authority.
+  // Merely hiding the menu would let it reappear when authority returns.
+  if (resetMenu && !currentReset) setResetMenu(null);
+  useLayoutEffect(() => {
+    const card = menuRef.current;
+    if (!currentReset || !card) return;
+    const { anchor } = currentReset;
+    const owner = anchor.ownerDocument;
+    const win = owner.defaultView;
+    if (!win) return;
+    const place = () => {
+      const details = anchor.closest("details");
+      if (!anchor.isConnected || (details && !details.open)) {
+        setResetMenu(null);
+        return;
+      }
+      const rect = anchor.getBoundingClientRect();
+      const clip = anchor.closest(".canvas-layer-list")?.getBoundingClientRect();
+      if (clip && clip.height > 0 && (rect.bottom <= clip.top || rect.top >= clip.bottom)) {
+        setResetMenu(null);
+        return;
+      }
+      const { width, height } = card.getBoundingClientRect();
+      card.style.left = `${Math.max(4, Math.min(rect.left, win.innerWidth - width - 4))}px`;
+      card.style.top = `${Math.max(4, rect.bottom + height <= win.innerHeight - 4
+        ? rect.bottom : Math.min(rect.top - height, win.innerHeight - height - 4))}px`;
+    };
+    const outside = (event: PointerEvent) => {
+      if (!(event.target instanceof Node) || !card.contains(event.target)) setResetMenu(null);
+    };
+    place();
+    actionRef.current?.focus({ preventScroll: true });
+    owner.addEventListener("pointerdown", outside, true);
+    owner.addEventListener("toggle", place, true);
+    win.addEventListener("resize", place);
+    win.addEventListener("scroll", place, true);
+    return () => {
+      owner.removeEventListener("pointerdown", outside, true);
+      owner.removeEventListener("toggle", place, true);
+      win.removeEventListener("resize", place);
+      win.removeEventListener("scroll", place, true);
+    };
+  }, [currentReset]);
   const safeTopInset = Number.isFinite(topInset) ? Math.max(0, topInset) : 0;
 
   useLayoutEffect(() => {
@@ -602,12 +657,25 @@ export const CanvasLayerPanel = ({
     toggle();
     if (completedWithMouse) onMouseToggleComplete?.(control);
   };
-  const resetToModuleDefault = (layer: CanvasLayerRow) => sourceEdits && layer.hasPublicOverride && onResetToModuleDefault
-    ? (
-      <button type="button" disabled={sourceEditsDisabled}
-        aria-label={ja ? `${layer.label}をModuleの既定に戻す` : `Use Module default for ${layer.label}`}
-        onClick={() => onResetToModuleDefault(layer.id)}>{ja ? "Moduleの既定に戻す" : "Use Module default"}</button>
-    ) : null;
+  const resetRowHandlers = (layer: CanvasLayerRow) => ({
+    onContextMenu: (event: ReactMouseEvent<HTMLElement>) => {
+      if (!canReset(layer)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const anchor = event.currentTarget;
+      setResetMenu({ layer, anchor, restoreFocus: anchor.querySelector("input") ?? anchor });
+    },
+    onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
+      if (!canReset(layer)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const anchor = event.currentTarget;
+      setResetMenu({ layer, anchor, restoreFocus: event.target instanceof HTMLElement ? event.target : anchor });
+    }
+  });
+  const resetLabel = currentReset && (ja ? `${currentReset.layer.label}をModuleの既定に戻す`
+    : `Use Module default for ${currentReset.layer.label}`);
   const renderRow = (layer: CanvasLayerRow) => {
     const reason = !sourceEdits ? undefined : layer.sourceVisible === null
       ? (ja ? "現在のSourceでは表示を確認できません。" : "Visibility unavailable in the current Source.")
@@ -616,16 +684,15 @@ export const CanvasLayerPanel = ({
       : !layer.sourceTarget
       ? (ja ? "この文書からはこのLayerを変更できません。" : "This Layer cannot be changed from this document.")
       : undefined;
-    return <div key={layer.id}>
+    return <div key={layer.id} className="canvas-layer-entry" {...resetRowHandlers(layer)}>
       <label className="canvas-layer-row" title={reason ?? layer.label}>
         <input type="checkbox" aria-label={`Show layer ${layer.label}`} aria-description={reason}
           checked={!hiddenLayerIds.has(layer.id)}
           disabled={sourceEdits && (sourceEditsDisabled || !!reason)}
           onChange={(event) => completedToggle(event, () => onToggle(layer.id))}
         />
-        <span>{layer.label}</span>{reason && <small>{reason}</small>}
+        <span title={layer.label}>{layer.label}</span>{reason && <small>{reason}</small>}
       </label>
-      {resetToModuleDefault(layer)}
     </div>;
   };
 
@@ -692,7 +759,7 @@ export const CanvasLayerPanel = ({
                   }}
                   onChange={event => completedToggle(event, () => onGroupToggle?.(children))}
                 />
-                <span>{group.name}</span>
+                <span title={group.name}>{group.name}</span>
                 {!knownImpact && <small>{unknownImpact}</small>}
               </label>
               {knownImpact && <LayerImpactInfo name={group.name} ja={ja}
@@ -700,14 +767,33 @@ export const CanvasLayerPanel = ({
             </div>
             <details>
               <summary>{ja ? "対象Layer" : "Controlled Layers"}</summary>
-              {children.map(child => <div key={child.id}>
-                <span>{child.label}</span>
-                {resetToModuleDefault(child)}
-              </div>)}
+              {children.map(child => <span key={child.id} className="canvas-layer-child" tabIndex={0}
+                title={child.label} {...resetRowHandlers(child)}>{child.label}</span>)}
             </details>
           </div>;
         })}
       </div>
+      {currentReset && createPortal(<div ref={menuRef} className="canvas-layer-context-menu" role="menu"
+        aria-label={currentReset.layer.label}
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setResetMenu(null); }}
+        onPointerDown={event => event.stopPropagation()}
+        onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
+        onKeyDown={event => {
+          event.stopPropagation();
+          if (event.key === "Escape" || event.key === "Tab") {
+            event.preventDefault();
+            closeReset(currentReset, true);
+          }
+        }}>
+        <button ref={actionRef} type="button" role="menuitem" aria-label={resetLabel || undefined}
+          onClick={event => {
+            event.stopPropagation();
+            if (!currentReset.anchor.isConnected || currentReset.anchor.closest("details")?.open === false ||
+                !canReset(currentReset.layer)) return;
+            closeReset(currentReset, true);
+            onResetToModuleDefault?.(currentReset.layer.id);
+          }}>{ja ? "Moduleの既定に戻す" : "Use Module default"}</button>
+      </div>, currentReset.anchor.ownerDocument.body)}
     </fieldset>
   );
 };

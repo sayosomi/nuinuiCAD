@@ -1379,7 +1379,7 @@ textarea {
   gap: 5px;
   box-sizing: border-box;
   min-width: 0;
-  max-width: min(260px, calc(100% - 24px));
+  width: min(160px, calc(100% - 24px));
   max-height: min(38vh, calc(100% - 8px));
   margin: 0;
   border: 1px solid #bfc5bb;
@@ -1420,6 +1420,7 @@ textarea {
   min-width: 0;
   max-height: min(30vh, 220px);
   overflow: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
   touch-action: pan-y;
 }
@@ -1433,10 +1434,61 @@ textarea {
   cursor: pointer;
 }
 
-.canvas-layer-row span {
+.canvas-layer-entry,
+.canvas-layer-binding-group {
+  min-width: 0;
+}
+
+.canvas-layer-row span,
+.canvas-layer-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.canvas-layer-child {
+  display: block;
+  min-width: 0;
+  padding-inline-start: 12px;
+}
+
+.canvas-layer-child:focus-visible,
+.canvas-layer-context-menu button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, currentColor);
+  outline-offset: -1px;
+}
+
+.canvas-layer-context-menu {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+  max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px);
+  overflow: auto;
+  padding: 3px;
+  border: 1px solid var(--vscode-menu-border, #727272);
+  border-radius: 4px;
+  background: var(--vscode-menu-background, Canvas);
+  color: var(--vscode-menu-foreground, CanvasText);
+  font-size: 12px;
+}
+
+.canvas-layer-context-menu button {
+  display: block;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.canvas-layer-context-menu button:hover,
+.canvas-layer-context-menu button:focus-visible {
+  background: var(--vscode-menu-selectionBackground, Highlight);
+  color: var(--vscode-menu-selectionForeground, HighlightText);
 }
 
 .canvas-layer-row input {
