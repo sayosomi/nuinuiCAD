@@ -6667,7 +6667,7 @@ export const compileDslDocument = (
         (item.physicalSpan && item.code === "style-const-unresolved" && item.exactSpanOnly &&
           parsed.statements.some(statement => statement.kind === "modifierProperty" &&
             statement.payloadPhysicalSpans?.value === item.physicalSpan &&
-            modifierPublicColorReference(statement.property.key, statement.property.value)))) ? { moduleRuntimeContext } : {}),
+            modifierPublicColorReference(statement.property.key, statement.property.value, true)))) ? { moduleRuntimeContext } : {}),
       ...(compiled.moduleMaterialization ? { moduleMaterialization: compiled.moduleMaterialization } : {}),
       ...(compiled.moduleGeometryRuntime ? { moduleGeometryRuntime: compiled.moduleGeometryRuntime } : {}),
       ...(geometryValueProgram?.length ? { geometryValueProgram } : {}),

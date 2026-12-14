@@ -1041,6 +1041,10 @@ export const resolveSourceStylePaletteReceiver = (
   if (useModule !== moduleScope(receiverDecl.scopeId)) return null;
   const instance = analysis.instancesByStatementId.get(receiverDecl.statementId);
   if (!instance?.callee || instance.statementIndex !== receiverDecl.statementIndex || instance.calleeResolution !== "resolved") return null;
+  const definingDocumentId = instance.callee.definitionIdentity?.documentId ?? instance.callee.definitionDocumentId;
+  // A saved callee's local identity is not authority in this document.
+  if (!runtime && (instance.authoredCalleeImport ||
+      (definingDocumentId !== undefined && definingDocumentId !== instance.documentId))) return null;
   const definition = runtime
     ? runtime.definitionFor(instance.callee.definitionIdentity)
     : analysis.definitionsByStatementId.get(instance.callee.definitionStatementId);

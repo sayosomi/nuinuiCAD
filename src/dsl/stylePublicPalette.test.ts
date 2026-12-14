@@ -188,7 +188,7 @@ describe("#2391 public fixed palette colors", () => {
     expect(stale?.candidates).toEqual([]);
   });
 
-  it("offers only exact saved fixed-color slots and replaces only the authored member", async () => {
+  it.each(["", "DMC"])("offers only exact saved colors for member %j and replaces only that member", async member => {
     const mixed = palette.replace("  export {", [
       '  const Private: string = "#ff8070"',
       "  const Indirect: string = Bright",
@@ -201,23 +201,41 @@ describe("#2391 public fixed palette colors", () => {
         "module Decoy() {", '  const Hue: string = "#149887"',
         "  export { Different: Hue }", "}", "module FaceColor() {", "  instance Other = Decoy()"
       ].join("\n"))
-      .replace("fill: Palette.DMC14,", "fill: Palette.DMC, // keep this comment");
+      .replace("fill: Palette.DMC14,", `fill: Palette.${member}, // keep this comment`);
     const compiled = await compileSavedPalette(mixed, "mixed-v1", mixedSource);
-    const runtime = compiled.moduleRuntimeContext;
-    if (!runtime) throw new Error("Expected the saved graph on the incomplete source: " + JSON.stringify(compiled.diagnostics) + "");
-    const source = runtime.graph.rootSource.normalizedSource;
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics).toEqual([expect.objectContaining({
+      severity: "error", code: "style-const-unresolved", exactSpanOnly: true
+    })]);
+    const source = compiled.spans.sourceMap.source;
     const sourceRevision = compiled.spans.sourceMap.sourceRevision;
-    const from = source.indexOf("Palette.DMC,") + "Palette.".length;
-    const result = queryDslCompletion({
-      source: { normalizedSource: source, sourceRevision }, semantic: { compiled, sourceRevision }, position: from + 3
-    });
-    expect(result?.replacementRange).toEqual({ from, to: from + 3 });
+    const from = source.indexOf(`Palette.${member},`) + "Palette.".length;
+    const position = from + member.length;
+    const query = {
+      source: { normalizedSource: source, sourceRevision }, semantic: { compiled, sourceRevision }, position
+    };
+    const result = queryDslCompletion(query);
+    expect(result?.replacementRange).toEqual({ from, to: position });
     expect(result?.candidates.map(item => item.label)).toEqual(["DMC14", "DMC300"]);
+    expect(queryDslCompletion({ ...query, source: { ...query.source, sourceRevision: sourceRevision + 1 } })?.candidates).toEqual([]);
+    const runtime = compiled.moduleRuntimeContext;
+    const analysis = compiled.moduleSemanticAnalysis;
+    if (!runtime || !analysis) throw new Error("Expected exact saved graph and Module analysis");
+    const callee = analysis.instances.find(item => item.name === "Palette")?.callee;
+    const unrelatedDefinition = analysis.definitions.find(item => item.name === "Decoy");
+    if (!callee || !unrelatedDefinition) throw new Error("Expected the two independent palette owners");
+    // Simulate reused local IDs without a qualified graph: a saved callee
+    // must never pick up a different local palette, even with a map hit.
+    const unproved = { ...compiled, moduleSemanticAnalysis: { ...analysis, definitionsByStatementId: new Map([
+      ...analysis.definitionsByStatementId, [callee.definitionStatementId, unrelatedDefinition]
+    ]) } };
+    delete unproved.moduleRuntimeContext;
+    expect(queryDslCompletion({ ...query, semantic: { compiled: unproved, sourceRevision } })?.candidates).toEqual([]);
     const choice = result?.candidates.find(item => item.label === "DMC14");
     if (!result || !choice) throw new Error("Expected the saved public slot");
     const edited = source.slice(0, result.replacementRange.from) + (choice.sourceText ?? choice.label) +
       source.slice(result.replacementRange.to);
-    expect(edited).toBe(source.replace("fill: Palette.DMC,", "fill: Palette.DMC14,"));
+    expect(edited).toBe(source.replace(`fill: Palette.${member},`, "fill: Palette.DMC14,"));
     assertFixedStyle(await compileSavedPalette(mixed, "mixed-v1", () => edited), "#D0FBB2", "#6F2F00");
 
     for (const [token, expected] of [["DMC14", ["DMC14"]], ["0px", []]] as const) {
