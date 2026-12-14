@@ -19,6 +19,8 @@ vi.mock("vscode", () => {
 }, { virtual: true });
 
 import * as vscode from "vscode";
+import { evaluateElements } from "../../src/geometry/evaluate";
+import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { compileDslDocument, createDslSemanticOccurrenceIndex, parseDslSnapshot } from "@nuinuicad/nui-language";
 import { createLanguageAnalysisSession, currentCompiledSemanticSnapshotFor } from "./languageAnalysisSession";
 import {
@@ -983,4 +985,70 @@ it.each(["backing", "public"] as const)("#2398 applies exact native CRLF edits a
   session.replaceSource(applied);
   expect(session.diagnostics().filter(d => d.severity === "error")).toEqual([]);
   expect(ids(backing)).toEqual(before);
+});
+
+it.each([false, true])("#2398 refreshes a dependent direct backing rename (unrelated edit: %s)", async unrelated => {
+  const source = [
+    "nui 1", "module Values() {", "  export {",
+    "    const Flag: boolean = true,", "    const Cap: number = 7,",
+    "    const OtherPoints: number[] = [1,4],",
+    "    const Points: number[] = [3,7],",
+    "    const Count: number = Points.length", "  }", "}",
+    "instance Use = Values()", "point Read = coordinate(x: Use.Points.length, y: Use.Count)"
+  ].join("\r\n");
+  const { document, provider, session } = providerFor(source, documentFor(source), true);
+  const current = () => currentCompiledSemanticSnapshotFor(session, {
+      normalizedSource: session.getSource().replace(/\r\n/g, "\n"),
+      sourceRevision: session.getSourceRevision()
+    })?.compiled;
+  const ids = (backing: string) => {
+    const compiled = current();
+    if (!compiled) throw new Error("Expected current canonical compilation");
+    const map = compiled.statementMap?.statementIdByStatementIndex;
+    const id = (name: string) =>
+      map?.get(compiled.statements.findIndex(s => s.kind === "typedDeclaration" && s.name === name));
+    return {
+      backing: id(backing),
+      table: map?.get(compiled.statements.findIndex(s => s.kind === "moduleExportBlock")),
+      siblings: ["Flag", "Cap", "OtherPoints", "Count"].map(id),
+      slots: compiled.moduleSemanticAnalysis?.definitions[0]?.sourceExportEntries?.map(entry =>
+        [entry.name, entry.targetStatementId])
+    };
+  };
+  const assertValues = () => {
+    const compiled = current();
+    if (!compiled?.document) throw new Error("Expected canonical geometry");
+    const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled as Parameters<typeof buildEvaluationOptions>[0]["compiledDocument"],
+      evaluationLimitIndex: compiled.document.evaluationLimitIndex
+    }));
+    expect(result.errors).toEqual([]);
+    const point = compiled.document.elements.find(element => element.name === "Read");
+    expect(point).toBeDefined();
+    expect(result.computedGeometry.get(point!.id)).toMatchObject({ kind: "point", x: 2, y: 2 });
+  };
+  assertValues();
+  const before = ids("Points");
+  expect(before.backing).toBeDefined();
+  expect(before.table).toBeDefined();
+  expect(before.siblings).not.toContain(undefined);
+  expect(before.slots).toHaveLength(5);
+  expect(before.slots?.[3]).toEqual(["Points", before.backing]);
+  const position = positionAtText(document, source, "Points: number[] = [3,7]");
+  const edit = await editsAt(provider, document, position, "NewPoints");
+  expect(edit?.edits).toHaveLength(3);
+  const applied = applyWorkspaceEdits(source, document, edit!.edits.map(item => ({
+    ...item, newText: item.newText.replace(/\r?\n/g, "\r\n")
+  })));
+  expect(applied).toBe(source
+    .replace("  export {", "  const NewPoints: number[] = [3,7]\r\n  export {")
+    .replace("const Points: number[] = [3,7]", "Points: NewPoints")
+    .replace("= Points.length", "= NewPoints.length"));
+  const refreshed = unrelated ? applied.replace("Cap: number = 7", "Cap: number = 8") : applied;
+  document.setSourceText(refreshed);
+  session.replaceSource(refreshed);
+  expect(session.diagnostics().filter(d => d.severity === "error")).toEqual([]);
+  assertValues();
+  if (unrelated) expect(ids("NewPoints").backing).not.toBe(before.backing);
+  else expect(ids("NewPoints")).toEqual(before);
 });

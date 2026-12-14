@@ -1,5 +1,7 @@
 import { encodeIdentityTuple } from "./identityTuple";
 import { statementTypeOf } from "../dsl/dslCompiler";
+import { compileDslDocument } from "../dsl/dslDocument";
+import { planDslRenameEditsResult } from "../dsl/dslRenameQuery";
 import { isElementDslStatement } from "../dsl/dslParser";
 import type { DslStatement } from "../dsl/dslTypes";
 import { createCadElementId } from "../model/cadIds";
@@ -272,10 +274,30 @@ export const reconcileStatements = (
   // the exact in-place public mapping. Preserve identity for this specific
   // relocation, not for a generic moved-and-renamed declaration. Anchor both
   // tables in already matched Module definitions and compare the authored
-  // declaration and complete table bytes (including sibling/entry order).
+  // declaration and complete table bytes (including sibling/entry order),
+  // or the exact existing semantic backing-rename plan for dependent edits.
   if (oldStatements.some(statement => statement.kind === "typedDeclaration" && statement.directModuleExportConst)) {
     const oldSource = oldLines.join("\n");
     const newSource = newLines.join("\n");
+    let beforeRename: ReturnType<typeof compileDslDocument> | undefined;
+    const exactBackingRename = (nameFrom: number, newName: string): boolean => {
+      // Only the existing semantic planner may identify additional edits.
+      // Compare actual post-edit bytes, not identifier-shaped differences
+      // (which could change another slot, shadowed name, comment or string).
+      const compiled = beforeRename ??= compileDslDocument(oldSource, {
+        assignedStatementIds: oldStatementIds,
+        stagedRootScalarReferenceRoles: true
+      });
+      if (compiled.diagnostics.some(item => item.severity === "error")) return false;
+      const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+      const rename = planDslRenameEditsResult({
+        source: { normalizedSource: oldSource, sourceRevision },
+        semantic: { compiled, sourceRevision }
+      }, nameFrom, newName);
+      if (rename.status !== "ok") return false;
+      return [...rename.plan.edits].sort((a, b) => b.from - a.from).reduce((source, edit) =>
+        source.slice(0, edit.from) + edit.newText + source.slice(edit.to), oldSource) === newSource;
+    };
     const proposals: Array<{ oldConst: number; newConst: number; oldTable: number; newTable: number }> = [];
     for (const [newTableIndex, table] of newStatements.entries()) {
       if (table.kind !== "moduleExportBlock" || table.enclosing?.statementIndex === undefined) continue;
@@ -317,7 +339,9 @@ export const reconcileStatements = (
         if (afterText !== renamed) continue;
         const mappingText = `${mapping.name}: ${candidate.name}`;
         const retained = (extra: string) => beforeTableText.slice(0, begin) + mappingText + extra + beforeTableText.slice(end);
-        if (afterTableText !== retained("") && (entryIndex + 1 >= table.entries.length || afterTableText !== retained(","))) continue;
+        if (afterTableText !== retained("") &&
+            (entryIndex + 1 >= table.entries.length || afterTableText !== retained(",")) &&
+            (mapping.name !== entry.name || !exactBackingRename(name.from, candidate.name))) continue;
         const oldConst = oldStatements.findIndex(statement => statement.kind === "typedDeclaration" &&
           statement.directModuleExportConst === true && statement.enclosing?.statementIndex === beforeOwner &&
           statement.documentRange.from === first.from && statement.documentRange.to === last.to &&

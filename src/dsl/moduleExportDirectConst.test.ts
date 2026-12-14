@@ -59,15 +59,17 @@ describe("#2398 physical direct const declarations", () => {
 
   it.each([
     ["ordinary first", "    Existing,", "\n"],
+    ["same-row ordinary LF", "    Existing, const A: number = 12", "\n"],
+    ["same-row Layer CRLF", "    layer Seam, const A: number = 12", "\r\n"],
     ["Layer first", "    layer Seam,", "\r\n"],
     ["ordinary then Layer", "    Existing,\n    layer Seam,", "\r\n"]
   ])("compiles mixed exports before the first direct const: %s", (_mode, prefix, eol) => {
     const source = [
       "nui 1", "module Palette() {",
       "  const Existing: number = 5", "  layer Seam",
-      "  export {", ...prefix.split("\n"), "    const A: number = 12", "  }",
+      "  export {", ...prefix.split("\n"), ...(prefix.includes("const A") ? [] : ["    const A: number = 12"]), "  }",
       "  point Local = coordinate(x: A, y: Existing)",
-      "}", "instance P = Palette()", "point Probe = coordinate(x: P.A, y: 6)"
+      "}", "instance P = Palette()", `point Probe = coordinate(x: P.A, y: ${prefix.includes("Existing") ? "P.Existing" : "6"})`
     ].join(eol);
     const parsed = parseDsl(source);
     expect(parsed.diagnostics).toEqual([]);
@@ -85,7 +87,7 @@ describe("#2398 physical direct const declarations", () => {
       evaluationLimitIndex: compiled.document.evaluationLimitIndex
     }));
     expect(result.errors).toEqual([]);
-    for (const [name, y] of [["Local", 5], ["Probe", 6]] as const) {
+    for (const [name, y] of [["Local", 5], ["Probe", prefix.includes("Existing") ? 5 : 6]] as const) {
       const element = compiled.document.elements.find(candidate => candidate.name === name);
       expect(element).toBeDefined();
       expect(result.computedGeometry.get(element!.id)).toMatchObject({ kind: "point", x: 12, y });
@@ -101,6 +103,18 @@ describe("#2398 physical direct const declarations", () => {
     expect(parsed.diagnostics.map(d => d.code)).toContain("module-export-block-unclosed");
     expect(parsed.statements.find(s => s.kind === "moduleExportBlock")?.entries).toEqual([]);
     expect(parsed.statements.filter(s => s.kind === "typedDeclaration").map(s => [s.name, s.line])).toEqual([["A", 5], ["B", 8]]);
+    expect(parsed.statements.filter(s => s.kind === "blockEnd")).toHaveLength(2);
+  });
+
+  it("keeps declarations inside a closed invalid mixed export", () => {
+    const parsed = parseDsl([
+      "nui 1", "module Palette() {", "  const Existing: number = 5",
+      "  export {", "    Existing,", "    Existing,", "    const A: number = 12",
+      "  }", "}", "module Sibling() {", "  const B: number = 8", "}"
+    ].join("\n"));
+    expect(parsed.diagnostics.map(d => d.code)).toContain("module-export-name-duplicate");
+    expect(parsed.statements.find(s => s.kind === "moduleExportBlock")?.entries).toEqual([]);
+    expect(parsed.statements.filter(s => s.kind === "typedDeclaration").map(s => s.name)).toEqual(["Existing", "B"]);
     expect(parsed.statements.filter(s => s.kind === "blockEnd")).toHaveLength(2);
   });
 

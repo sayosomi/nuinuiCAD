@@ -7,6 +7,7 @@ import {
 import { scanDslSource, type DslLexedLine } from "./dslTokens";
 import { parseDslTypedDeclarationStatement } from "./dslDeclarationParser";
 import { parseDslModuleExportBlock } from "./dslExportParser";
+import { splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import { parseDslNextStatement } from "./dslNextParser";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import { tokenizeScalarExpression, type ScalarExpressionToken } from "../scalars/expressionTokenizer";
@@ -186,22 +187,25 @@ const closedDirectConstExportEnd = (lines: readonly DslLexedLine[], start: numbe
 };
 
 const closedModuleExportRecoveryEnd = (
-  lines: readonly DslLexedLine[], header: number, start: number
+  lines: readonly DslLexedLine[], start: number
 ): number => {
   let containsAmbiguousLayer = false;
   for (let index = start; index < lines.length; index += 1) {
     const line = lines[index]!;
     const code = line.codeText.trimEnd();
     if (line.unterminatedQuote) return -1;
-    if (/^\s*const\s/.test(code)) {
-      // A valid shorthand prefix can precede the first direct const. It
-      // still needs both braces and the canonical grammar must prove the
-      // entire mixed table before we absorb a possible body statement.
-      const end = closedDirectConstExportEnd(lines, index, 1);
-      if (end < index) return -1;
-      const candidate = lines.slice(header, end + 1).map(part => part.codeText).join("\n").trim();
-      const parsed = parseDslModuleExportBlock(candidate);
-      return parsed && !parsed.diagnostics.length && parsed.entries.some(entry => entry.directConstSpan) ? end : -1;
+    const spans = splitDslTopLevelSpans(code, { start: 0, end: code.length }, ",");
+    const direct = spans.findIndex(span => /^const\s/.test(code.slice(span.start, span.end)));
+    if (direct >= 0) {
+      // This is a physical ownership decision, not a validity decision.
+      // Prove each same-line prefix is an export entry and require a
+      // distinct enclosing close. Let the canonical parser diagnose the
+      // entire closed table, including duplicates, without leaking a const.
+      if (!spans.slice(0, direct).every(span => {
+        const prefix = parseDslModuleExportBlock(`export { ${code.slice(span.start, span.end)} }`);
+        return prefix?.entries.length === 1 && prefix.diagnostics.length === 0;
+      })) return -1;
+      return closedDirectConstExportEnd(lines, index, 1);
     }
     const closes = code.endsWith("}") && valueControlFlowBraceDelta(code) === -1;
     const fragment = closes ? code.slice(0, -1) : code;
@@ -484,7 +488,7 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot, author
           if (moduleExportDepth !== 1 && !directConstAhead) break;
           moduleExportRecoveryEnd = directConstAhead
             ? closedDirectConstExportEnd(lexicalLines, next, moduleExportDepth)
-            : closedModuleExportRecoveryEnd(lexicalLines, firstLine, next);
+            : closedModuleExportRecoveryEnd(lexicalLines, next);
           if (moduleExportRecoveryEnd < next) break;
         }
         continuationLines.push(cursor + 1);
