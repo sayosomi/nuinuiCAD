@@ -1,3 +1,4 @@
+import type { VscodeCanvasLocalLayerBindingWitness } from "./canvasLayerVisibilityProtocol";
 import type { EvaluationResult } from "../types/geometry";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
@@ -3794,12 +3795,18 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       graphRevision: multiDocumentRuntimePresentationRef.current?.graphRevision, operation });
   }, [api]);
 
-  const postLayerBindingDefinition = useCallback((bindingId: string, sourceRevision: number, graphRevision?: number) => {
+  const postLayerBindingDefinition = useCallback((
+    bindingId: string, sourceRevision: number, graphRevision?: number,
+    localWitness?: VscodeCanvasLocalLayerBindingWitness
+  ) => {
     const source = lastAuthoritativeHostSourceSnapshotRef.current;
+    const state = useCadDocumentStore.getState();
     if (!source?.hostDocumentUri || latestHostDocumentVersionRef.current !== source.documentVersion ||
-        graphRevision !== multiDocumentRuntimePresentationRef.current?.graphRevision) return;
+        graphRevision !== multiDocumentRuntimePresentationRef.current?.graphRevision ||
+        state.sourceText !== state.docText || normalizedSourceFor(state.sourceText) !== source.normalizedSource) return;
     api.postMessage({ type: "canvasLayerBindingDefinition", documentUri: source.hostDocumentUri,
-      documentVersion: source.documentVersion, sourceRevision, graphRevision, bindingId });
+      documentVersion: source.documentVersion, sourceRevision, graphRevision, bindingId,
+      ...(localWitness ? { localWitness, normalizedSource: source.normalizedSource } : {}) });
   }, [api]);
 
   const surfaceStyle = benchmarkConfig?.expectedRenderSurface

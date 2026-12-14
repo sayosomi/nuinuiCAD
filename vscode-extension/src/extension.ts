@@ -4972,12 +4972,56 @@ export const activate = (
         if (!authority || message.documentUri !== session.hostDocumentUri || message.documentVersion !== document.version ||
             message.sourceRevision !== authority.sourceRevision || message.graphRevision !== authority.graphRevision ||
             typeof message.bindingId !== "string") return;
-        const data = authority.compiled.document;
-        const publicSlot = data?.sourcePublicLayerVisibilitySlots?.find(slot => slot.definitionControl?.key === message.bindingId);
-        const offset = data?.sourceLayerBindingControls?.find(control =>
-          control.bindingId === message.bindingId)?.sourceOffset ??
-          data?.sourcePublicLayerVisibilitySlots?.find(slot => slot.callerParameter?.key === message.bindingId)?.callerParameter?.sourceOffset ??
+        const compiled = authority.compiled;
+        const data = compiled.document;
+        const slots = data?.sourcePublicLayerVisibilitySlots ?? [];
+        const controls = data?.sourceLayerBindingControls ?? [];
+        const publicSlot = slots.find(slot => slot.definitionControl?.key === message.bindingId);
+        const callerSlot = slots.find(slot => slot.callerParameter?.key === message.bindingId);
+        const exactControls = controls.filter(control => control.bindingId === message.bindingId);
+        let offset = exactControls[0]?.sourceOffset ?? callerSlot?.callerParameter?.sourceOffset ??
           publicSlot?.definitionControl?.sourceOffset;
+        if (message.localWitness !== undefined || message.normalizedSource !== undefined) {
+          const witness = message.localWitness;
+          const source = compiled.spans.sourceMap.source;
+          if (!witness || typeof witness !== "object" || Array.isArray(witness) ||
+              authority.graphRevision !== undefined || publicSlot || callerSlot ||
+              message.normalizedSource !== source || !Number.isSafeInteger(witness.terminalOffset) ||
+              witness.terminalOffset < 0 || witness.terminalOffset >= source.length) return;
+          const keys = Object.keys(witness).sort().join(",");
+          if (witness.kind === "default") {
+            if (keys !== "kind,terminalOffset") return;
+          } else if (witness.kind === "declaration") {
+            if (keys !== "from,kind,terminalOffset,to" || !Number.isSafeInteger(witness.from) ||
+                !Number.isSafeInteger(witness.to) || witness.from < 0 || witness.from >= witness.to ||
+                witness.to > source.length) return;
+          } else return;
+          const scopes = compiled.sourceLexicalNamespace?.scopeIndex;
+          const indexes = compiled.statements.flatMap((statement, index) => {
+            if (statement.kind !== "layerDeclaration") return [];
+            const span = statement.namePhysicalSpan;
+            const name = span?.sourceRevision === authority.sourceRevision && span.segments.length === 1
+              ? span.segments[0] : undefined;
+            if (!name) return [];
+            const scopeId = scopes?.scopeOfStatement.get(index);
+            const scopeKind = scopeId === undefined ? undefined : scopes?.scopes.get(scopeId)?.kind;
+            const matches = witness.kind === "default"
+              ? statement.configuration?.kind === "default" && scopeKind === "root"
+              : !statement.configuration && (scopeKind === "root" || scopeKind === "group") &&
+                name.from === witness.from && name.to === witness.to;
+            return matches ? [index] : [];
+          });
+          if (indexes.length !== 1) return;
+          const value = data?.sourceLayerVisibilityValues?.get(indexes[0]!);
+          if (value?.kind !== "binding") return;
+          const bySource = controls.filter(control => control.sourceBindingId === value.bindingId);
+          if (bySource.length !== 1) return;
+          const terminal = bySource[0]!;
+          if (terminal.sourceOffset !== witness.terminalOffset ||
+              exactControls.some(control => control.bindingId !== terminal.bindingId ||
+                control.sourceOffset !== terminal.sourceOffset)) return;
+          offset = terminal.sourceOffset;
+        }
         const stillCurrent = () => authority.isCurrent() && session.document === document &&
           sessions.get(session.documentUri, "canvas") === session && isOpenDocument(document);
         if (offset === undefined || !stillCurrent() || !await authority.savedDependenciesAreCurrent() || !stillCurrent()) return;

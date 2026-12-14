@@ -23202,8 +23202,63 @@ it("#2350 Problems authority preserves ordinary and explicit rows during automat
   }
 });
 
+it("#2310 proves the explicit default independently of a same-spelling scoped control", async () => {
+  const source = [
+    "nui 1", "const Show: boolean = true", "layer default(visible: Show)", "group Inner {",
+    "  const Show: boolean = false", "  layer Guide(visible: Show)",
+    "  line Edge in Guide = segment(start: (0, 0), end: (10, 0))", "}"
+  ].join("\n") + "\n";
+  const document = documentFor("/tmp/local-layer-default.nui", "file:///tmp/local-layer-default.nui", source);
+  document.languageId = "nui";
+  const editor = editorFor(document);
+  setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+  const panel = openPanelFor(editor);
+  const handlers = panel.webview.onDidReceiveMessage.mock.calls.map(([listener]) =>
+    listener as (message: unknown) => Promise<void> | void);
+  const handle = async (message: unknown) => { for (const handler of handlers) await handler(message); };
+  await handle({ type: "webviewReady" });
+  const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+  await vi.waitFor(() => expect(host.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({
+    status: "current", owner: "local", documentVersion: document.version
+  }));
+  const liveSession = observationInstrumentation.languageSessions.find(item =>
+    (item as { getSource(): string }).getSource() === source) as Parameters<typeof currentCompiledSemanticSnapshotFor>[0];
+  const native = currentCompiledSemanticSnapshotFor(liveSession)!.compiled;
+  const web = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
+  const outer = source.indexOf("Show:");
+  const inner = source.lastIndexOf("Show:");
+  expect(native.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  expect(web.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  const outerNative = native.document!.sourceLayerBindingControls!.find(control => control.sourceOffset === outer)!;
+  const innerNative = native.document!.sourceLayerBindingControls!.find(control => control.sourceOffset === inner)!;
+  const outerWeb = web.document!.sourceLayerBindingControls!.find(control => control.sourceOffset === outer)!;
+  const innerWeb = web.document!.sourceLayerBindingControls!.find(control => control.sourceOffset === inner)!;
+  expect(outerNative.bindingId).not.toBe(outerWeb.bindingId);
+  expect(innerNative.bindingId).not.toBe(innerWeb.bindingId);
+  const request = { type: "canvasLayerBindingDefinition",
+    documentUri: String(canonicalVscodeDocumentId(document.uri as unknown as vscode.Uri)),
+    documentVersion: document.version, sourceRevision: native.spans.sourceMap.sourceRevision,
+    normalizedSource: source };
+  const from = source.indexOf("Guide");
+  for (const { bindingId, localWitness, caret } of [
+    { bindingId: outerWeb.bindingId, localWitness: { kind: "default", terminalOffset: outer }, caret: new vscode.Position(1, 6) },
+    { bindingId: innerWeb.bindingId, localWitness: { kind: "declaration", from, to: from + 5, terminalOffset: inner },
+      caret: new vscode.Position(4, 8) }
+  ]) {
+    mocks.showTextDocument.mockClear();
+    await handle({ ...request, bindingId, localWitness });
+    expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, { selection: new vscode.Range(caret, caret) });
+    expect(document.getText()).toBe(source);
+  }
+  mocks.showTextDocument.mockClear();
+  await handle({ ...request, bindingId: innerNative.bindingId, localWitness: { kind: "default", terminalOffset: outer } });
+  expect(mocks.showTextDocument).not.toHaveBeenCalled();
+  expect(editor.edit).not.toHaveBeenCalled();
+});
+
 it("#2310 applies one native Canvas Layer edit to the current Source and rejects stale follow-ups", async () => {
-  const source = "nui 1\nconst Show: boolean = true\nlayer Guide(visible: Show)\nlayer default(visible: false) // keep\npoint P = coordinate(x: 0, y: 0)\n";
+  const normalizedSource = "nui 1\nconst Show: boolean = true\nconst Alias: boolean = Show\nlayer Guide(visible: Alias)\nlayer default(visible: false) // keep\nconst Other: boolean = true\nlayer OtherLayer(visible: Other)\npoint P = coordinate(x: 0, y: 0)\n";
+  const source = normalizedSource.replace(/\n/g, "\r\n");
   const document = documentFor("/tmp/layer-native.nui", "file:///tmp/layer-native.nui", source);
   document.languageId = "nui";
   const getText = document.getText;
@@ -23239,13 +23294,51 @@ it("#2310 applies one native Canvas Layer edit to the current Source and rejects
   expect(liveSession).toBeDefined();
   const snapshot = currentCompiledSemanticSnapshotFor(liveSession as Parameters<typeof currentCompiledSemanticSnapshotFor>[0]);
   const authoredControl = snapshot?.compiled.document?.sourceLayerBindingControls?.find(control => control.name === "Show");
-  expect(authoredControl?.sourceOffset).toBe(source.indexOf("Show:"));
+  expect(authoredControl?.sourceOffset).toBe(normalizedSource.indexOf("Show:"));
   await handler({ type: "canvasLayerBindingDefinition",
     documentUri: String(canonicalVscodeDocumentId(document.uri as unknown as vscode.Uri)),
     documentVersion: document.version, sourceRevision: liveSession!.getSourceRevision(), bindingId: authoredControl!.bindingId
   });
   const expectedCaret = new vscode.Position(1, "const ".length);
   expect(mocks.showTextDocument).toHaveBeenCalledWith(document, { selection: new vscode.Range(expectedCaret, expectedCaret) });
+  const webview = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
+  const webControl = webview.document?.sourceLayerBindingControls?.find(control => control.name === "Show");
+  expect(webview.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  expect(webControl?.sourceOffset).toBe(normalizedSource.indexOf("Show:"));
+  expect(webControl?.bindingId).not.toBe(authoredControl!.bindingId);
+  const from = normalizedSource.indexOf("Guide");
+  const localRequest = { type: "canvasLayerBindingDefinition", bindingId: webControl!.bindingId,
+    documentUri: String(canonicalVscodeDocumentId(document.uri as unknown as vscode.Uri)),
+    documentVersion: document.version, sourceRevision: liveSession!.getSourceRevision(),
+    normalizedSource, localWitness: { kind: "declaration", from, to: from + "Guide".length,
+      terminalOffset: normalizedSource.indexOf("Show:") }
+  };
+  mocks.showTextDocument.mockClear();
+  await handler(localRequest);
+  expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, { selection: new vscode.Range(expectedCaret, expectedCaret) });
+  expect(editor.edit).not.toHaveBeenCalled();
+  expect(document.getText()).toBe(source);
+  for (const invalid of [
+    { ...localRequest, localWitness: undefined },
+    { ...localRequest, normalizedSource: normalizedSource + " " },
+    { ...localRequest, documentVersion: document.version + 1 },
+    { ...localRequest, documentUri: "file:///tmp/other.nui" },
+    { ...localRequest, sourceRevision: liveSession!.getSourceRevision() + 1 },
+    { ...localRequest, graphRevision: 1 },
+    { ...localRequest, localWitness: { ...localRequest.localWitness, from: from + 1 } },
+    { ...localRequest, localWitness: { ...localRequest.localWitness, from: normalizedSource.indexOf("OtherLayer"),
+      to: normalizedSource.indexOf("OtherLayer") + "OtherLayer".length } },
+    { ...localRequest, bindingId: snapshot!.compiled.document!.sourceLayerBindingControls!.find(control => control.name === "Other")!.bindingId },
+    { ...localRequest, localWitness: { kind: "default", terminalOffset: normalizedSource.indexOf("Show:") } },
+    { ...localRequest, localWitness: { ...localRequest.localWitness, kind: "default" } },
+    { ...localRequest, bindingId: authoredControl!.bindingId,
+      localWitness: { ...localRequest.localWitness, terminalOffset: normalizedSource.indexOf("Guide") } }
+  ]) {
+    mocks.showTextDocument.mockClear();
+    await handler(invalid);
+    expect(mocks.showTextDocument).not.toHaveBeenCalled();
+    expect(editor.edit).not.toHaveBeenCalled();
+  }
   const request = { type: "canvasLayerVisibilityEdit" as const,
     documentUri: String(canonicalVscodeDocumentId(document.uri as unknown as vscode.Uri)), documentVersion: document.version,
     sourceRevision: liveSession!.getSourceRevision(), operation: { targets: [{ kind: "default" as const }], visible: true } };
