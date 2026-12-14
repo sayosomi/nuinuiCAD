@@ -619,7 +619,7 @@ it("#2310 resets just a grouped public override and waits for the Source echo to
   expect(document.activeElement).toBe(child);
   expect(onResetToModuleDefault).not.toHaveBeenCalled();
   fireEvent.keyDown(child, { key: "F10", shiftKey: true });
-  fireEvent.pointerDown(screen.getByRole("button", { name: "Outside Layer panel" }));
+  fireEvent.click(document.querySelector(".canvas-layer-context-shield")!);
   expect(screen.queryByRole("menu")).toBeNull();
   fireEvent.keyDown(child, { key: "ContextMenu" });
   const stale = screen.getByRole("menuitem", action);
@@ -845,17 +845,17 @@ it("#2310 keeps compact Layers and ribbon positions stable in Chromium with cont
       import { createRoot } from "react-dom/client";
       import { CanvasLayerPanel } from "./src/components/CanvasLayerPanel";
       const root = document.getElementById("root");
-      const group = {name: "Show", bindingId: "grouped", impact: "nonLayer"};
+      const group = {name: "ShowExtraordinarilyLongGroupNameForLayerVisibility", bindingId: "grouped", impact: "nonLayer"};
       const publicRow = (id, label, override) => ({ id, name: label, label, isDefault: false, sourceVisible: true,
         sourceTarget: { kind: "public", reference: label, layerStatementId: "layer:" + id, instancePath: [id] },
         ...(override && {hasPublicOverride: true}) });
       const grouped = "A.ExtremelyLongQualifiedLayerNameThatCannotFitInThePanel";
       const rows = [
+        publicRow("ordinary-public", "B.OrdinaryExtremelyLongQualifiedLayerName", true),
         { id: "local", name: "Guide", label: "Guide", isDefault: false, sourceVisible: true,
           sourceGroup: group, sourceTarget: { kind: "declaration", statementId: "local" } },
         { ...publicRow("group-public", grouped, true), sourceGroup: group },
-        ...Array.from({length: 8}, (_, i) => ({ ...publicRow("peer"+i, "Peer.Layer"+i, false), sourceGroup: group })),
-        publicRow("ordinary-public", "B.Ordinary", true)
+        ...Array.from({length: 8}, (_, i) => ({ ...publicRow("peer"+i, "Peer.Layer"+i, false), sourceGroup: group }))
       ];
       const toggle = () => root.dataset.toggles = String(Number(root.dataset.toggles) + 1);
       createRoot(root).render(<div className="canvas-viewport"><div className="command-ribbon-layer">
@@ -882,7 +882,9 @@ it("#2310 keeps compact Layers and ribbon positions stable in Chromium with cont
       const child = panel.getByText("A.ExtremelyLongQualifiedLayerNameThatCannotFitInThePanel");
       const menu = page.getByRole("menu");
       const root = page.locator("#root");
-      const ordinary = page.getByRole("checkbox", { name: "Show layer B.Ordinary" });
+      const ordinary = page.getByRole("checkbox", { name: "Show layer B.OrdinaryExtremelyLongQualifiedLayerName" });
+      const groupControl = page.getByRole("checkbox", { name: /^Show layer group ShowExtraordinarilyLong/ });
+      const fullName = page.locator(".canvas-layer-name-popover");
       const panelBefore = (await panel.boundingBox())!;
       const ribbonBefore = await ribbon.boundingBox();
       expect(await panel.getByRole("button", {name: /Use Module default|Moduleの既定に戻す/}).count()).toBe(0);
@@ -892,7 +894,40 @@ it("#2310 keeps compact Layers and ribbon positions stable in Chromium with cont
       expect(expanded.x).toBe(panelBefore.x);
       expect(await ribbon.boundingBox()).toEqual(ribbonBefore);
       expect(await list.evaluate(el => el.scrollHeight > el.clientHeight && el.scrollWidth === el.clientWidth)).toBe(true);
-      expect(await child.evaluate(el => el.scrollWidth > el.clientWidth && el.getAttribute("title") === el.textContent)).toBe(true);
+      expect(await child.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+      // A complete click on an actionable underlying checkbox only dismisses.
+      for (const control of [groupControl, ordinary]) {
+        await child.click({ button: "right" });
+        const controlBox = (await control.boundingBox())!;
+        await page.mouse.click(controlBox.x + controlBox.width / 2, controlBox.y + controlBox.height / 2);
+        expect(await menu.count()).toBe(0);
+        expect(await root.getAttribute("data-toggles")).toBe("0");
+        expect(await root.getAttribute("data-resets")).toBe("");
+      }
+      const outside = page.getByRole("button", {name: "Outside"});
+      const showFullName = (name: string) => fullName.filter({hasText: name}).waitFor({state: "visible", timeout: 1_000});
+      await outside.focus();
+      await child.focus();
+      await showFullName((await child.textContent())!);
+      await outside.focus();
+      await child.hover();
+      await showFullName((await child.textContent())!);
+      expect((await panel.boundingBox())!.width).toBe(panelBefore.width);
+      await groupControl.focus();
+      await showFullName("ShowExtraordinarilyLongGroupNameForLayerVisibility");
+      await ordinary.focus();
+      await showFullName("B.OrdinaryExtremelyLongQualifiedLayerName");
+      const outsideGrip = (await panel.getByRole("button", {name: "Move Layers panel"}).boundingBox())!;
+      const beforeDismissalDrag = await panel.boundingBox();
+      await child.click({button: "right"});
+      await page.mouse.move(outsideGrip.x + 8, outsideGrip.y + 8);
+      await page.mouse.down();
+      await page.mouse.move(outsideGrip.x + 28, outsideGrip.y + 30, {steps: 4});
+      await page.mouse.up();
+      expect(await menu.count()).toBe(0);
+      expect(await panel.boundingBox()).toEqual(beforeDismissalDrag);
+      expect(await root.getAttribute("data-resets")).toBe("");
+      expect(await root.getAttribute("data-toggles")).toBe("0");
       await panel.getByText("Guide", { exact: true }).click({ button: "right" });
       expect(await menu.count()).toBe(0);
       await child.click({ button: "right" });
@@ -941,6 +976,8 @@ it("#2310 keeps compact Layers and ribbon positions stable in Chromium with cont
       const resizedExpanded = (await panel.boundingBox())!;
       expect([resizedExpanded.x, resizedExpanded.width]).toEqual([resized.x, resized.width]);
       expect(await ribbon.boundingBox()).toEqual(resizedRibbon);
+      await groupControl.click();
+      expect(await root.getAttribute("data-toggles")).toBe("1");
     }
   } finally {
     await chromiumBrowser.close();

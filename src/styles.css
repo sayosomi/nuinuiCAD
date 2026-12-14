@@ -1379,7 +1379,7 @@ textarea {
   gap: 5px;
   box-sizing: border-box;
   min-width: 0;
-  width: min(160px, calc(100% - 24px));
+  max-width: min(260px, calc(100% - 24px));
   max-height: min(38vh, calc(100% - 8px));
   margin: 0;
   border: 1px solid #bfc5bb;
@@ -1390,6 +1390,12 @@ textarea {
   box-shadow: 0 2px 8px rgb(24 30 22 / 14%);
   font: inherit;
   font-size: 11px;
+}
+
+/* Only panels with expandable groups need a width independent of contents.
+   Keep the ordinary ungrouped footprint and Canvas hit surface unchanged. */
+.canvas-layer-panel:has(.canvas-layer-binding-group) {
+  width: min(160px, calc(100% - 24px));
 }
 
 .canvas-layer-panel legend {
@@ -1458,13 +1464,35 @@ textarea {
   outline-offset: -1px;
 }
 
-.canvas-layer-context-menu {
+.canvas-layer-context-shield {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  touch-action: none;
+}
+
+.canvas-layer-context-menu,
+.canvas-layer-name-popover {
   position: fixed;
   z-index: 1000;
   box-sizing: border-box;
-  max-width: calc(100vw - 8px);
+  max-width: min(300px, calc(100vw - 8px));
   max-height: calc(100vh - 8px);
   overflow: auto;
+}
+
+.canvas-layer-name-popover {
+  pointer-events: none;
+  padding: 4px 7px;
+  border: 1px solid var(--vscode-editorHoverWidget-border, #727272);
+  border-radius: 4px;
+  background: var(--vscode-editorHoverWidget-background, Canvas);
+  color: var(--vscode-editorHoverWidget-foreground, CanvasText);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.canvas-layer-context-menu {
   padding: 3px;
   border: 1px solid var(--vscode-menu-border, #727272);
   border-radius: 4px;
