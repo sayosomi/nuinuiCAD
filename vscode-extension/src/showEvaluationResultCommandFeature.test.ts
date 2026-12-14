@@ -161,13 +161,13 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
   };
 }
 
-it("#2155 displays and copies just the selected index or length value from the native command", async () => {
+it.each(["en", "ja"] as const)("#2155 displays and copies just the selected index or length value from the native command (%s)", async language => {
   const lines = [
     "nui 1", "const items: number[] = [2, 7]", "const result: number = items[0 + 1]",
     "const count: number = items.length", "const invalid: number = items[8]",
     "const empty: number[] = []", "const zero: number = empty.length"
   ];
-  const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", true);
+  const { fixture, run, pickers, request } = setup(lines.join("\n"), language, true);
   const inspected = [
     [2, "items", "7", "items[0 + 1]"], [2, "[", "7", "items[0 + 1]"], [2, "]", "7", "items[0 + 1]"],
     [2, "+", "1", "0 + 1"], [2, "0", "0", "0"],
@@ -179,7 +179,8 @@ it("#2155 displays and copies just the selected index or length value from the n
     await run();
     const picker = pickers.at(-1)!;
     expect(picker.items).toHaveLength(1);
-    expect(picker.items[0]).toMatchObject({ label: value, description: `= ${expression}` });
+    expect(picker.items[0]).toMatchObject({ label: value, description:
+      line === 3 || line === 6 ? `= ${language === "en" ? "Array length" : "配列の長さ"} (${expression})` : `= ${expression}` });
     picker.select(0);
     picker.accept();
     expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
@@ -191,7 +192,7 @@ it("#2155 displays and copies just the selected index or length value from the n
   expect(mocks.clipboard).toHaveBeenCalledTimes(inspected.length);
   fixture.editor.selection.active = { line: 4, character: lines[4]!.indexOf("items") };
   await run();
-  expect(pickers.at(-1)!.items[0]?.label).toBe("Close");
+  expect(pickers.at(-1)!.items[0]?.label).toBe(language === "en" ? "Close" : "閉じる");
   expect(mocks.clipboard).toHaveBeenCalledTimes(inspected.length);
 });
 
@@ -912,6 +913,71 @@ it("#2148 displays and copies the applied label size rather than label text", as
   expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("6");
 });
 
+it.each(["en", "ja"] as const)("#2368 formats only semantic length reads, preserving raw copy (%s)", async language => {
+  const lines = ["nui 1", "record R(length: number)", "const r: R = R(length: 2)",
+    "const items: number[] = [6, 8]", "const Count: number = items.length",
+    "line Two = segment(start: (0, 0), end: (2, 0))",
+    "line AB = segment(start: (0, 0), end: (3, 4))",
+    "const Direct: number = AB#length", "const Total: number = AB#length + 1",
+    "const length: number = 2", 'const Caption: string = "items.length"',
+    "const Saved: path = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+    "const ArcSize: number = Saved#length",
+    "const Optional: R? = r", "const Field: number = Optional?.length ?? 0"];
+  const { fixture, run, pickers, request } = setup(lines.join("\r\n"), language, true);
+  const en = language === "en";
+  const arc = String(Math.PI * 5);
+  const cases = [
+    [2, "length:", "2", "2", "= 2"],
+    [4, "items", "2", "2", en ? "= Array length (items.length)" : "= 配列の長さ (items.length)"],
+    [5, "Two", "2 mm", "2", en ? "= Line length" : "= 直線の長さ"],
+    [7, "length", "5 mm", "5", en ? "= Line length (AB#length)" : "= 直線の長さ (AB#length)"],
+    [8, "+", "6", "6", "= AB#length + 1"],
+    [9, "length", "2", "2", "= 2"],
+    [10, "Caption", '"items.length"', "items.length", '= "items.length"'],
+    [12, "length", arc + " mm", arc, en ? "= Arc length (Saved#length)" : "= 円弧の長さ (Saved#length)"],
+    [14, "??", "2", "2", "= Optional?.length ?? 0"]
+  ] as const;
+  for (const [index, [line, token, label, copy, description]] of cases.entries()) {
+    fixture.editor.selection.active = { line, character: lines[line]!.indexOf(token) };
+    await run();
+    const picker = pickers.at(-1)!;
+    expect(picker.items[0], lines[line]).toMatchObject({ label, description });
+    if (line !== 5) expect(picker.items).toHaveLength(1);
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledTimes(index + 1);
+    expect(mocks.clipboard).toHaveBeenLastCalledWith(copy);
+  }
+  expect(request).toHaveBeenCalledTimes(cases.length);
+});
+
+it.each(["en", "ja"] as const)("#2368 uses the generic label without a matching concrete publication (%s)", async language => {
+  const line = "const Measure: number = AB#length";
+  const { fixture, run, request, payload, pickers } = setup([
+    "nui 1", "line AB = segment(start: (0, 0), end: (3, 4))",
+    "arc Other = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)", line
+  ].join("\n"), language, true);
+  request.mockImplementationOnce(async input => {
+    const result = payload(input);
+    const id = input.elements.find(element => element.name === "AB")?.id;
+    if (!id) throw new Error("expected canonical line identity");
+    const withoutConcrete = result.computedGeometry.filter(geometry => geometry.elementId !== id);
+    expect(withoutConcrete.length).toBe(result.computedGeometry.length - 1);
+    expect(withoutConcrete.some((geometry) => geometry.kind === "arcLine")).toBe(true);
+    return { ...result, computedGeometry: withoutConcrete };
+  });
+  fixture.editor.selection.active = { line: 3, character: line.indexOf("length") };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  const picker = pickers[0]!;
+  expect(picker.items.map(({ label, description }) => [label, description])).toEqual([
+    ["5 mm", language === "en" ? "= Geometry length (AB#length)" : "= 図形の長さ (AB#length)"]
+  ]);
+  picker.select(0);
+  picker.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("5");
+});
+
 it("#2148 shows the static property leaf rather than the receiving drawable or the outer sum", async () => {
   const point = "point C = coordinate(x: offset + AB#length, y: 0)";
   const { fixture, run, pickers, request } = setup(["nui 1", "const offset: number = 2",
@@ -923,7 +989,7 @@ it("#2148 shows the static property leaf rather than the receiving drawable or t
   expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
     ownerKind: "drawableNumeric", parameterKey: "x", targetPath: [{ role: "right" }]
   });
-  expect(pickers[0]?.items.map(row => [row.label, row.description])).toEqual([["5", "= AB#length"]]);
+  expect(pickers[0]?.items.map(row => [row.label, row.description])).toEqual([["5 mm", "= Line length (AB#length)"]]);
   pickers[0]!.select(0);
   pickers[0]!.accept();
   expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("5");
@@ -1415,7 +1481,7 @@ it("#2188 shows and copies the canonical ordinary line length through the regist
   expect(request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
   const picker = pickers[0]!;
   expect(picker.items.map(item => [item.label, item.description])).toEqual([
-    ["10", "= Length"], ["(0, 0)", "= Start point"], ["(10, 0)", "= End point"],
+    ["10 mm", "= Line length"], ["(0, 0)", "= Start point"], ["(10, 0)", "= End point"],
     ["0", "= Start angle"], ["180", "= End angle"]
   ]);
   picker.select(0);
@@ -1444,6 +1510,9 @@ it.each(["en", "ja"] as const)("#2188 shows every concrete kind and copies only 
     ja: ["長さ", "半径", "中心点", "始点", "終点", "始点角度", "終点角度", "回転角", "始点半径角度", "終点半径角度",
       "閉じているか", "文字列", "基準座標", "文字サイズ", "角度", "基準座標", "幅", "高さ"]
   } as const;
+  const lengthDescriptions = language === "en"
+    ? ["Line length", "Arc length", "Curve length", "Path length", "Path length", "Path length"]
+    : ["直線の長さ", "円弧の長さ", "曲線の長さ", "パスの長さ", "パスの長さ", "パスの長さ"];
   const cases = [
     [2, "Edge", [0, 3, 4, 5, 6], ["10", "(0, 0)", "(10, 0)", "0", "180"]],
     [3, "Round", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
@@ -1456,7 +1525,7 @@ it.each(["en", "ja"] as const)("#2188 shows every concrete kind and copies only 
     [10, "Image", [15, 16, 17, 14], ["(2, 3)", "50.8", "25.4", "-30"]]
   ] as const;
   let invocations = 0;
-  for (const [line, name, descriptions, copies] of cases) {
+  for (const [caseIndex, [line, name, descriptions, copies]] of cases.entries()) {
     const start = source[line]!.indexOf(name);
     for (const [index, copy] of copies.entries()) {
       fixture.editor.selection.anchor = { line: 0, character: 0 };
@@ -1465,9 +1534,9 @@ it.each(["en", "ja"] as const)("#2188 shows every concrete kind and copies only 
       expect(request).toHaveBeenCalledTimes(++invocations);
       expect(request.mock.calls.at(-1)?.[0]).not.toHaveProperty("inspectionSelector");
       const picker = pickers.at(-1)!;
-      expect(picker.items.map(row => row.description)).toEqual(descriptions.map(i => `= ${rowLabels[language][i]}`));
+      expect(picker.items.map(row => row.description)).toEqual(descriptions.map(i => `= ${i === 0 ? lengthDescriptions[caseIndex] : rowLabels[language][i]}`));
       expect(picker.activeItems).toEqual([picker.items[0]]);
-      expect(picker.items[index]?.label).toBe(line === 9 && index === 0 ? '"🧵\\u0024(mark)"' : copy);
+      expect(picker.items[index]?.label).toBe(line === 9 && index === 0 ? '"🧵\\u0024(mark)"' : descriptions[index] === 0 ? copy + " mm" : copy);
       picker.select(index);
       picker.accept();
       expect(mocks.clipboard).toHaveBeenCalledTimes(invocations);
@@ -1627,6 +1696,9 @@ it.each(["en", "ja"] as const)("#2199 shows materialized line/path result rows a
   ] as const;
   const lines = [...prefix, ...cases.map(([category, name, operand]) => `  ${category} ${name} = from(source: ${operand})`), "}"];
   const { fixture, run, request, pickers, rust } = setup(lines.join("\r\n"), language, true);
+  const lengthDescriptions = language === "en"
+    ? ["Line length", "Line length", "Arc length", "Curve length", "Path length", "Path length", "Path length"]
+    : ["直線の長さ", "直線の長さ", "円弧の長さ", "曲線の長さ", "パスの長さ", "パスの長さ", "パスの長さ"];
   const descriptions = language === "en"
     ? ["Length", "Radius", "Center point", "Start point", "End point", "Start angle", "End angle", "Sweep angle",
       "Start radius angle", "End radius angle", "Closed"]
@@ -1650,8 +1722,8 @@ it.each(["en", "ja"] as const)("#2199 shows materialized line/path result rows a
       destinations.add(id!);
       const picker = pickers.at(-1)!;
       expect(picker.activeItems).toEqual([picker.items[0]]);
-      expect(picker.items.map(item => item.description)).toEqual(fields.map(field => `= ${descriptions[field]}`));
-      expect(picker.items[row]?.label).toBe(value);
+      expect(picker.items.map(item => item.description)).toEqual(fields.map(field => `= ${field === 0 ? lengthDescriptions[offset] : descriptions[field]}`));
+      expect(picker.items[row]?.label).toBe(fields[row] === 0 ? value + " mm" : value);
       picker.select(row);
       picker.accept();
       expect(mocks.clipboard).toHaveBeenCalledTimes(count);
@@ -1700,7 +1772,7 @@ it.each(["line", "path"] as const)("#2199 %s admission preserves invalid, failed
     expect(request).toHaveBeenCalledTimes(++invocations);
     expect(request.mock.calls.at(-1)?.[0]).not.toHaveProperty("inspectionSelector");
     const picker = pickers.at(-1)!;
-    expect(picker.items.map(row => row.label)).toEqual(["10", "(0, 0)", "(10, 0)", "0", "180"]);
+    expect(picker.items.map(row => row.label)).toEqual(["10 mm", "(0, 0)", "(10, 0)", "0", "180"]);
     picker.select(1);
     invalidate();
     picker.accept();
@@ -1732,7 +1804,7 @@ it.each(["line", "path"] as const)("#2199 %s command selects the final destinati
   );
   expect(new Set([destination, source, sibling]).size).toBe(3);
   const picker = pickers.at(-1)!;
-  expect(picker.items.map(row => row.label)).toEqual(["10", "(20, 0)", "(30, 0)", "0", "180"]);
+  expect(picker.items.map(row => row.label)).toEqual(["10 mm", "(20, 0)", "(30, 0)", "0", "180"]);
   picker.select(1);
   picker.accept();
   expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("(20, 0)");
@@ -1740,7 +1812,7 @@ it.each(["line", "path"] as const)("#2199 %s command selects the final destinati
 
   await run();
   const snapshotPicker = pickers.at(-1)!;
-  expect(snapshotPicker.items.map(row => row.label)).toEqual(["10", "(20, 0)", "(30, 0)", "0", "180"]);
+  expect(snapshotPicker.items.map(row => row.label)).toEqual(["10 mm", "(20, 0)", "(30, 0)", "0", "180"]);
   const captured = authority()!.session.runtimeEvaluationSnapshot()!.compiled;
   const version = fixture.doc.version, generation = fixture.generation, selection = { ...fixture.editor.selection.active };
   const replacement = createNuiLanguageSession(fixture.doc.getText(), { stagedRootScalarReferenceRoles: true });

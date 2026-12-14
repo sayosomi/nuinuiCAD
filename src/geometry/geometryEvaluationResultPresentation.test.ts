@@ -103,7 +103,7 @@ describe("#2188 bounded final drawable projection", () => {
     const value = result(finalLine);
     const get = vi.spyOn(value.computedGeometry, "get");
     expect(drawableEvaluationResultRows(value, "id", ["line"])).toEqual([
-      { field: "length", value: 4 }, { field: "start", value: [0, 0] }, { field: "end", value: [4, 0] },
+      { field: "length", value: 4, lengthKind: "line" }, { field: "start", value: [0, 0] }, { field: "end", value: [4, 0] },
       { field: "startAngleDeg", value: 0 }, { field: "endAngleDeg", value: 180 }
     ]);
     expect(get).toHaveBeenCalledExactlyOnceWith("id");
@@ -189,7 +189,7 @@ describe("#2188 bounded final drawable projection", () => {
     } });
     expect(read({ ...identity, kind: "joinedPath", pathIds: [], start: null, end: null, segments,
       length: 0, closed: true, startTangentAngleDeg: null, endTangentAngleDeg: null })).toEqual([
-      { field: "length", value: 0 }, { field: "closed", value: true }
+      { field: "length", value: 0, lengthKind: "path" }, { field: "closed", value: true }
     ]);
   });
 });
