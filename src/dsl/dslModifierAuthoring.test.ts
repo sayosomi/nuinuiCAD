@@ -249,6 +249,76 @@ describe("#2386 source-only Style selectors on geometry const", () => {
     ]));
   });
 
+  const directExportFixture = (entry: string) => [
+    ...declarations,
+    "module Shape() {",
+    "  style Guide {", "    width: 4px,", "  }",
+    "  style Inside {", "    width: 6px,", "  }",
+    "  const Alias: number = 2",
+    entry,
+    "}"
+  ].join("\n");
+
+  it.each([
+    ["  export { const Anchor: point[In|side] = coordinate(x: 3, y: 4) }", "Inside"],
+    ["  export { Alias, const Anchor: point[Guide, In|side] = coordinate(x: 3, y: 4) }", "Inside"],
+    ["  export {\n    const First: number = 1\n    const Anchor: point[Guide,\n      In|side\n    ] = coordinate(x: 3, y: 4)\n  }", "Inside"],
+    ["  export {\n    const Anchor: point[Guide,\n      In|\n    ] = coordinate(x: 3, y: 4)\n  }", "In"],
+    ["  export { const Anchor: point[Gu| }", "Gu"],
+    ["  export { const Anchor: point[Guide, | ] = coordinate(x: 3, y: 4) }", ""],
+    ["  export {\n    const Anchor: point[Guide,\n      |\n      Inside\n    ] = coordinate(x: 3, y: 4)\n  }", ""]
+  ])("projects direct export Style completion for %s", (entry, replaced) => {
+    const marked = directExportFixture(entry);
+    const position = marked.indexOf("|");
+    const text = marked.replace("|", "");
+    const current = compiled(text);
+    const result = queryDslCompletion({
+      source: { normalizedSource: text, sourceRevision: 1 }, position,
+      semantic: { sourceRevision: 1, compiled: current }
+    });
+    const expectedStyles = current.sourceLexicalNamespace!.styleDeclarations
+      .filter(style => style.name === "Inside" || style.name === "Guide" && style.statementIndex > current.statements.findIndex(statement => statement.kind === "moduleDefinition"))
+      .map(style => ({ kind: "style", label: style.name, identity: style.statementId, sourceText: style.name }));
+    expect(expectedStyles).toHaveLength(2);
+    expect(result?.category).toBe("modifierReference");
+    expect(result?.candidates).toEqual(expect.arrayContaining(expectedStyles));
+    expect(result?.candidates).toHaveLength(2);
+    const before = entry.slice(0, entry.indexOf("|")).match(/[a-zA-Z]+$/)?.[0]?.length ?? 0;
+    expect(result?.replacementRange).toEqual({ from: position - before, to: position - before + replaced.length });
+    expect(text.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe(replaced);
+    if (replaced && entry.includes("] =")) {
+      const range = result!.replacementRange;
+      const candidate = result!.candidates.find(style => style.label === "Inside")!;
+      const inserted = text.slice(0, range.from) + candidate.sourceText + text.slice(range.to);
+      const applied = compiled(inserted);
+      expect(applied.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      const index = applied.statements.findIndex(statement => statement.kind === "typedDeclaration" && statement.name === "Anchor");
+      expect(applied.sourceLexicalNamespace?.styleSelectorsByStatementIndex.get(index)?.at(-1)).toMatchObject({
+        name: "Inside", resolution: "resolved", declaration: { statementId: candidate.identity }
+      });
+    }
+    const stale = queryDslCompletion({
+      source: { normalizedSource: text, sourceRevision: 2 }, position,
+      semantic: { sourceRevision: 1, compiled: current }
+    });
+    expect(stale?.candidates ?? []).not.toEqual(expect.arrayContaining(expectedStyles));
+    expect(stale?.candidates.some(candidate => candidate.kind === "style") ?? false).toBe(false);
+  });
+
+  it.each([
+    "  export { const Anchor: point[|] = [] }",
+    "  export { const Anchor: point?[In|side] = none }",
+    "  export { const Count: number[In|side] = 1 }",
+    "  export { const Anchor: point = Value[In|side] }",
+    "  export { Alias: Some[In|side] }",
+    "  export { const Anchor: point[Inside] in In|k = coordinate(x: 3, y: 4) }",
+    "  export { const Anchor: point[Inside] = coordinate(x: 3, y: 4) // [In|side]\n  }"
+  ])("does not claim a direct-export selector at %s", entry => {
+    const marked = directExportFixture(entry);
+    const result = completionAt(marked.replace("|", ""), marked.indexOf("|"));
+    expect(result?.category).not.toBe("modifierReference");
+  });
+
   it("rejects ambiguous Style selection at the exact const token", () => {
     const text = withHeader("style Guide {\n  width: 6px,\n}\nconst Anchor: point[Guide] = coordinate(x: 3, y: 4)");
     const result = compiled(text);

@@ -254,24 +254,11 @@ const layerKeywordAt = (text: string, start: number, end: number): DslSpan | und
     ? { start, end: keywordEnd } : undefined;
 };
 
-/** Parse the closed slot mapping. The caller retains ordinary declaration
- * identity and Module scope authority; an entry itself is never executable. */
-export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportBlockParseResult | null => {
-  const header = /^export\s*\{/.exec(logicalText);
-  if (!header) return null;
-  const open = header[0].length - 1;
-  const end = logicalText.trimEnd().length;
-  if (logicalText[end - 1] !== "}") {
-    return { entries: [], diagnostics: [{
-      code: "module-export-block-unclosed", message: "export ブロックを閉じる「}」が必要です。",
-      span: { start: open, end: open + 1 }
-    }] };
-  }
-  const entries: DslModuleExportEntry[] = [];
-  const diagnostics: DslModuleExportBlockParseResult["diagnostics"][number][] = [];
-  const names = new Map<string, DslSpan>();
-  const commaSpans = splitDslTopLevelSpans(logicalText, { start: open + 1, end: end - 1 }, ",");
-  const spans = commaSpans.flatMap(span => {
+/** Physical entry boundaries shared by the closed parser and live authoring.
+ * These spans alone do not authorize publishing an export or its declaration. */
+const moduleExportEntrySpans = (logicalText: string, content: DslSpan): DslSpan[] => {
+  const commaSpans = splitDslTopLevelSpans(logicalText, content, ",");
+  return commaSpans.flatMap(span => {
     if (!/^const\s/.test(logicalText.slice(span.start, span.end))) return [span];
     const lines = splitDslTopLevelSpans(logicalText, span, "\n").filter(piece => piece.start < piece.end);
     const result: DslSpan[] = [];
@@ -291,6 +278,37 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
     result.push({ start, end: span.end });
     return result;
   });
+};
+
+/** Tolerant, non-semantic slice for the active direct const in a proven export
+ * envelope, even when an incomplete selector prevents canonical projection. */
+export const directModuleExportConstAuthoringSpanAt = (logicalText: string, cursor: number): DslSpan | undefined => {
+  const header = /^export\s*\{/.exec(logicalText);
+  if (!header) return undefined;
+  const end = logicalText.trimEnd().length;
+  const contentEnd = logicalText[end - 1] === "}" ? end - 1 : end;
+  return moduleExportEntrySpans(logicalText, { start: header[0].length, end: contentEnd }).find(span =>
+    span.start <= cursor && cursor <= span.end && /^const\s/.test(logicalText.slice(span.start, span.end))
+  );
+};
+
+/** Parse the closed slot mapping. The caller retains ordinary declaration
+ * identity and Module scope authority; an entry itself is never executable. */
+export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportBlockParseResult | null => {
+  const header = /^export\s*\{/.exec(logicalText);
+  if (!header) return null;
+  const open = header[0].length - 1;
+  const end = logicalText.trimEnd().length;
+  if (logicalText[end - 1] !== "}") {
+    return { entries: [], diagnostics: [{
+      code: "module-export-block-unclosed", message: "export ブロックを閉じる「}」が必要です。",
+      span: { start: open, end: open + 1 }
+    }] };
+  }
+  const entries: DslModuleExportEntry[] = [];
+  const diagnostics: DslModuleExportBlockParseResult["diagnostics"][number][] = [];
+  const names = new Map<string, DslSpan>();
+  const spans = moduleExportEntrySpans(logicalText, { start: open + 1, end: end - 1 });
   for (const [index, span] of spans.entries()) {
     if (span.start === span.end && index === spans.length - 1) continue;
     if (/^const\s/.test(logicalText.slice(span.start, span.end))) {
