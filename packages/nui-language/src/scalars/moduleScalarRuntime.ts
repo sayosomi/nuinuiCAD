@@ -92,7 +92,7 @@ import { isScalarTypeAssignable } from "./scalarAssignability";
 import type { ReconciledCadContainerInput } from "./containerIndex";
 import type { SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceIndex";
 import type { ModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
-import type { TransformationRecipe } from "../dsl/transformationRecipes";
+import { resolveTransformationStageSelection, type TransformationRecipe } from "../dsl/transformationRecipes";
 import { effectiveElementActivityById } from "../model/elementActivity";
 import { readableRecordFields, type RecordFieldIdentity, type RecordSemanticAnalysis, type RecordDefinitionSemantic } from "../dsl/recordSemanticAnalysis";
 import {
@@ -6373,7 +6373,8 @@ export const compileModuleScalarRuntime = ({
   };
   const resolvedGeometryPropertyForContext = (
     target: ModuleGeometryPropertySourceTarget,
-    context: InstanceContext
+    context: InstanceContext,
+    useStatementIndex?: number
   ): ModuleGeometryPropertyRuntimeTarget | undefined => {
     if (moduleGeometryRuntime) {
       const lowered = moduleGeometryRuntime.resolvePropertyTarget(target, context.path, new Map(elements.map((element) => [element.id, element])));
@@ -6414,7 +6415,26 @@ export const compileModuleScalarRuntime = ({
         };
       }
       const sourceOrder = elementOrderById.get(lowered.elementId);
-      return sourceOrder === undefined ? undefined : { ...lowered, targetSourceOrder: sourceOrder };
+      if (sourceOrder === undefined) return undefined;
+      if (useStatementIndex !== undefined && target.kind === "deferredModuleExportProperty" && !target.stagePath) {
+        // This owner has already been resolved to a concrete public child
+        // drawable. Only the current caller occurrence's edge can supply
+        // its source-position prefix: child/peer recipes are not comparable
+        // by statement index across definitions.
+        const recipes = (transformationRecipes ?? []).filter(recipe =>
+          recipe.construction === "edge" &&
+          recipe.runtimeInstancePath?.length === context.path.length &&
+          recipe.runtimeInstancePath.every((part, index) => part === context.path[index]) &&
+          recipe.targets.some(selector => selector.ownerId === lowered.elementId && selector.stagePath.length === 0)
+        );
+        if (recipes.length > 0) {
+          const stage = resolveTransformationStageSelection({
+            ownerId: lowered.elementId, members: [], recipes, useStatementIndex
+          });
+          return { ...lowered, targetSourceOrder: sourceOrder, stagePath: stage.stagePath };
+        }
+      }
+      return { ...lowered, targetSourceOrder: sourceOrder };
     }
     if (target.kind !== "sourceGeometryProperty") return undefined;
     let cursor: InstanceContext | undefined = context;
@@ -6823,14 +6843,14 @@ export const compileModuleScalarRuntime = ({
   };
   const lowerForContext = (
     semantic: ModuleScalarExpressionSemantic, context: InstanceContext, ownerBindingId: BindingId,
-    ownerStatementIndex = context.instance.statementIndex
+    ownerStatementIndex = context.instance.statementIndex, useStatementIndex?: number
   ) => {
     if (contextIsDisabled(context)) return;
     const lowered = lowerExpression(
       semantic,
       (target) => resolvedBindingForContext(target, context),
       bindingsById,
-      (target) => resolvedGeometryPropertyForContext(target, context),
+      (target) => resolvedGeometryPropertyForContext(target, context, useStatementIndex),
       (target) => collectionLengthForTargetContext(target, context),
       (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
       (valueId) => collectionValueIdFor(valueId, context),
@@ -6939,7 +6959,7 @@ export const compileModuleScalarRuntime = ({
       const info = context.locals.get(local.statementId);
       const body = context.definition.bodyStatements.find((candidate) => candidate.statementId === local.statementId);
       if (info && local.initializer && body && moduleBodyStatementIsReachable(context, body)) {
-        lowerForContext(local.initializer, context, info.id);
+        lowerForContext(local.initializer, context, info.id, context.instance.statementIndex, body.statementIndex);
       }
     }
     for (const slot of context.definition.numericConstructionInputs ?? []) {

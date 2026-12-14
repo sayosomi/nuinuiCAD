@@ -521,7 +521,12 @@ const resolveTransformationOwner = ({
   return null;
 };
 
-type ResolvedModuleTransformationOwner = { id: ElementId; instanceStatementIndex: number };
+type ResolvedModuleTransformationOwner = {
+  id: ElementId;
+  instanceStatementIndex: number;
+  /** Exact nested drawable proof; never enter it in the caller's name index. */
+  element?: CadElement;
+};
 
 const parseTransformationTargetSelector = (
   source: string,
@@ -614,7 +619,7 @@ const parseTransformationTargetSelector = (
       return null;
     }
   }
-  const owner = index.elementsById.get(ownerId);
+  const owner = moduleOwner?.element ?? index.elementsById.get(ownerId);
   if (!owner || !isLineLikeElement(owner)) {
     diagnostics.push(transformationDiagnostic(statement, `transformation target「${source}」は線 / path geometry ではありません。`, "transformation-target-kind-incompatible", span, statementIndex, { operation, target: source }));
   }
@@ -1248,6 +1253,64 @@ const compileModuleTransformationRecipes = ({
     ? [...moduleRuntimeContext.documentsById.values()].flatMap(document => document.moduleSemanticAnalysis.definitions)
     : moduleSemanticAnalysis.definitions;
   const definitionKey = (definition: typeof definitions[number]) => `${definition.documentId ?? ""}\u0000${definition.statementId}`;
+  const nestedEdgeOwner = (
+    caller: typeof definitions[number], target: DslSourceReference, statementIndex: number,
+    parent?: ModuleMaterialization["executionStatements"][number]
+  ): ResolvedModuleTransformationOwner | undefined => {
+    const callerDocument = moduleRuntimeContext?.documentFor(caller.documentId);
+    const statements = callerDocument?.statements ?? rootStatements;
+    const namespace = callerDocument?.sourceLexicalNamespace ?? rootNamespace;
+    const member = target.postfix?.[0];
+    const statement = statements[statementIndex];
+    if (!stagedAuthoredEndpoint || !namespace || member?.kind !== "member" || target.occurrenceIndex !== null ||
+        statement?.kind !== "transformation" || statement.construction !== "edge" || moduleDefinitionIndexFor(statements, statementIndex) !== caller.statementIndex) return undefined;
+    const selected = resolveSourceLexicalPath(namespace, statementIndex, target.path, { authoredRolePath: true });
+    if (selected.kind !== "resolved" || selected.declaration.kind !== "moduleInstance") return undefined;
+    const callerAnalysis = callerDocument?.moduleSemanticAnalysis ?? moduleSemanticAnalysis;
+    const child = callerAnalysis.instancesByStatementId.get(selected.declaration.statementId);
+    if (!child?.callee || child.callerModuleDefinitionStatementId !== caller.statementId ||
+        child.statementIndex !== selected.declaration.statementIndex ||
+        (callerDocument && child.documentId !== callerDocument.documentId)) return undefined;
+    // A saved callee's identity is authoritative; never substitute a
+    // same-index definition from the caller when that identity is absent.
+    const callee = moduleRuntimeContext
+      ? moduleRuntimeContext.definitionFor(child.callee.definitionIdentity)
+      : moduleSemanticAnalysis.definitionsByStatementId.get(child.callee.definitionStatementId);
+    if (!callee) return undefined;
+    const exported = callee.exports.find(entry => entry.kind === "geometry" && entry.name === member.name);
+    if (!exported || exported.kind !== "geometry") return undefined;
+    const calleeDocument = moduleRuntimeContext?.documentFor(callee.documentId);
+    if (moduleRuntimeContext && (!calleeDocument || exported.exportedIdentity?.documentId !== calleeDocument.documentId)) return undefined;
+    const calleeStatements = calleeDocument?.statements ?? rootStatements;
+    const calleeIds = calleeDocument?.statementIdByStatementIndex ?? rootStatementIds;
+    const body = calleeStatements[exported.exportedStatementIndex];
+    if (body?.kind !== "element" || !body.type ||
+        moduleDefinitionIndexFor(calleeStatements, exported.exportedStatementIndex) !== callee.statementIndex ||
+        calleeIds.get(exported.exportedStatementIndex) !== exported.exportedStatementId) return undefined;
+    if (parent) {
+      const parentPath = parent.runtimeInstancePath ?? parent.instancePath;
+      const childPath = moduleRuntimeContext
+        ? moduleRuntimeContext.runtimePathForInstance(parentPath, child) : [...parentPath, child.statementId];
+      const exact = materialization.executionStatements.filter(entry =>
+        entry.origin?.kind === "moduleBody" &&
+        entry.sourceStatementId === exported.exportedStatementId &&
+        entry.sourceStatementIndex === exported.exportedStatementIndex &&
+        entry.origin.moduleDefinitionStatementId === callee.statementId &&
+        (!calleeDocument || entry.origin.sourceDocumentId === calleeDocument.documentId) &&
+        sameStatementPath(entry.runtimeInstancePath ?? entry.instancePath, childPath)
+      );
+      const element = exact.length === 1 ? elements.find(candidate => candidate.id === exact[0]!.runtimeElementId) : undefined;
+      if (!element || !isLineLikeElement(element)) return undefined;
+      return { id: element.id, instanceStatementIndex: child.statementIndex, element };
+    }
+    // Definition checking may run with no instance. Give the checked
+    // declaration a source-only identity scoped to this child call site.
+    const id = encodeIdentityTuple(["module-edge-source", caller.documentId ?? "", caller.statementId,
+      child.statementId, callee.documentId ?? "", exported.exportedStatementId]);
+    const element = { ...createCadElement(body.type, [], { createId: () => id }), name: body.name ?? "" };
+    if (!isLineLikeElement(element)) return undefined;
+    return { id, instanceStatementIndex: child.statementIndex, element };
+  };
   for (const definition of definitions) {
     const document = moduleRuntimeContext?.documentFor(definition.documentId);
     const statements = document?.statements ?? rootStatements;
@@ -1288,6 +1351,7 @@ const compileModuleTransformationRecipes = ({
       statements,
       elements: scope.elements,
       index: createNameIndex(scope.elements),
+      resolveModuleOwner: (target, statementIndex) => nestedEdgeOwner(definition, target, statementIndex),
       sourceNamespace,
       sourceElementIds: scope.sourceElementIds,
       stableStatementIdByIndex,
@@ -1332,6 +1396,7 @@ const compileModuleTransformationRecipes = ({
       statements,
       elements: runtimeElements,
       index: createNameIndex(runtimeElements),
+      resolveModuleOwner: (target, statementIndex) => nestedEdgeOwner(definition, target, statementIndex, instanceEntry),
       sourceNamespace,
       sourceElementIds: runtimeSourceElementIds,
       resolveArgumentAnchor: transformationArgumentAnchorResolver(moduleGeometryRuntime,
