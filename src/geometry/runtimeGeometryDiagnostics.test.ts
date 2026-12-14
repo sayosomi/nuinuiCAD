@@ -36,6 +36,47 @@ const typedCompiledFixture = (sourceLines: readonly string[]) => {
 };
 
 describe("runtimeGeometryDiagnostics", () => {
+  it("#2109 projects both generated failures to one exact authored statement without accepting ambiguous or stale rows", () => {
+    const authored = "point P = coordinate(x: v, y: 0)";
+    const text = [
+      "nui 1", "for i in range(min: 0, max: 1, step: 1) {",
+      "  const v: number = 1 / (i - i)", "  " + authored, "}",
+      "point Elsewhere = coordinate(x: 1, y: 0)"
+    ].join("\n");
+    const compiledDocument = compileFreshCanonicalText(text, true).doc;
+    const evaluation = evaluateElementsReference(compiledDocument.document.elements,
+      buildEvaluationOptions({ compiledDocument, evaluationLimitIndex: undefined }));
+    const errors = evaluation.errors;
+    const rows = evaluation.forGroupGeneratedRows ?? [];
+    const [first, second] = rows;
+    if (!first || !second) throw new Error("expected two generated occurrences");
+    expect(errors.map(error => error.elementId)).toEqual([first.generatedElementId, second.generatedElementId]);
+    const template = compiledDocument.statements[3]!;
+    const diagnostics = runtimeGeometryDiagnostics({ errors, forGroupGeneratedRows: rows, compiledDocument });
+    expect(diagnostics).toEqual(errors.map(error => expect.objectContaining({
+      elementId: error.elementId, statementIndex: 3, line: 4, exactSpanOnly: true,
+      message: error.message, sourceRevision: template.sourceRevision,
+      navigationTarget: { kind: "element", elementId: first.templateElementId }
+    })));
+    for (const diagnostic of diagnostics) {
+      expect(diagnostic.physicalSpan?.segments.map(segment => text.slice(segment.from, segment.to)).join("")).toBe(authored);
+    }
+    const elsewhereId = compiledDocument.statementMap.elementIdByStatementIndex.get(5)!;
+    const currentInfo = compiledDocument.statementMap.byElementId.get(first.templateElementId)!;
+    const staleDocument = { ...compiledDocument, statementMap: {
+      ...compiledDocument.statementMap,
+      byElementId: new Map(compiledDocument.statementMap.byElementId).set(first.templateElementId, { ...currentInfo, statementIndex: 5 })
+    } };
+    for (const [candidate, forGroupGeneratedRows] of [
+      [compiledDocument, []],
+      [compiledDocument, [first, first]],
+      [compiledDocument, [{ ...first, templateElementId: elsewhereId }]],
+      [staleDocument, [first]]
+    ] as const) {
+      expect(runtimeGeometryDiagnostics({ errors: errors.slice(0, 1), forGroupGeneratedRows, compiledDocument: candidate })).toEqual([]);
+    }
+  });
+
   it("projects extract failures onto the exact authored boundary, including multiline calls", () => {
     const text = `nui 1\nline L = segment(start: (0,0), end: (100,0))\npoint Off = coordinate(x: 30, y: 7)\nextract E(\n  source: L,\n  parts: [\n    bad: start..Off,\n    good: start..end,\n  ],\n)`;
     const compiled = compileFreshCanonicalText(text, true).doc;

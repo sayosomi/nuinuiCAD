@@ -812,6 +812,9 @@ impl<'a> ScalarBindingResolver<'a> {
     pub(crate) fn finalize(&self, state: &mut EvaluationState) -> Vec<Value> {
         let mut output = Vec::new();
         for statement in &self.program.statements {
+            if self.iteration_scopes.contains(statement.scope_id.as_str()) {
+                continue;
+            }
             let evaluation =
                 crate::evaluation::scalar_expression_runtime::drive_expression_geometry_demands(
                     self,

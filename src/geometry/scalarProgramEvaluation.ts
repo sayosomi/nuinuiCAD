@@ -724,7 +724,7 @@ export const createDocumentScalarBindingResolver = (
         collectionResolver.environmentFor(sourceOrder).lookupOptionalMember!(target, type)
     } : {}),
     ...(resolveGeometryCollectionLength ? { resolveGeometryCollectionLength } : {}),
-    finalize: () => finalizeScalarProgramEvaluation(program, evaluator)
+    finalize: () => finalizeScalarProgramEvaluation(program, evaluator, forScopes)
   };
 };
 

@@ -751,10 +751,12 @@ export const createLazyScalarProgramEvaluator = (
  */
 export const finalizeScalarProgramEvaluation = (
   program: ScalarProgram,
-  evaluator: LazyScalarProgramEvaluator
+  evaluator: LazyScalarProgramEvaluator,
+  excludedScopes?: ReadonlySet<ScalarProgramStatement["scopeId"]>
 ): ScalarProgramEvaluation => {
   const resultsByBindingId = new Map<BindingId, ScalarEvaluation>();
   for (const statement of program.statements) {
+    if (excludedScopes?.has(statement.scopeId)) continue;
     resultsByBindingId.set(statement.bindingId, evaluator.resolve(statement.bindingId));
   }
   return { resultsByBindingId };

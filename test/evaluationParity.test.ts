@@ -20,6 +20,8 @@ import {
 import { buildOutputPlan } from "../src/output/outputCore";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
+import { runtimeGeometryDiagnostics } from "../src/geometry/runtimeGeometryDiagnostics";
+import { runtimeScalarDiagnostics } from "../src/scalars/runtimeScalarDiagnostics";
 import { effectiveDrawingModifierResolutionsFromResult } from "../src/model/drawingModifierInspection";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import type { ComputedJoinedPath, GeometryInputTarget } from "../src/types/geometry";
@@ -266,6 +268,120 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       { name: "failure in first iteration does not poison the second", body: loop("const v: number = 12 / i\npoint P = coordinate(x: v, y: 0)"), points: [[12, 0]], dividesByZero: true, errorCount: 1, frames: [[null, [12, 0]]] },
       { name: "existing binding-unavailable fixture", body: readFileSync(join(repoRoot, "test/fixtures/evaluation/nui1-binding-unavailable-parity.nui"), "utf8"), points: [[0, 0], [2, 0], [4, 0]], frames: [[[0, 0], [2, 0], [4, 0]]] }
     ];
+    const publishFor = (fixture: ReturnType<typeof fixtureFromSource>, payload: ReturnType<typeof evaluateElementsReferencePayload>) => {
+      const doc = fixture.compiled!.doc;
+      const result = evaluationPayloadToResult(payload);
+      return {
+        scalar: runtimeScalarDiagnostics({
+          computedScalarBindings: result.computedScalarBindings,
+          bindingAnalysis: doc.bindingAnalysis!,
+          bindingIssueDiagnostics: doc.bindingIssueDiagnostics,
+          statements: doc.statements, spans: doc.spans,
+          elementIdByStatementIndex: doc.statementMap.elementIdByStatementIndex,
+          propertySourcesByOccurrenceKey: doc.propertyBindings ?? new Map(),
+          occurrenceKeysByBindingId: doc.occurrenceKeysByBindingId ?? new Map(),
+          numericConsumerReferencesByBindingId: doc.numericConsumerReferencesByBindingId ?? new Map(),
+          elements: fixture.elements, freshness: { isSourceDirty: false, isEvaluationStale: false }
+        }),
+        geometry: runtimeGeometryDiagnostics({
+          errors: result.errors, geometryValueErrors: result.geometryValueErrors,
+          compiledDocument: doc, forGroupGeneratedRows: result.forGroupGeneratedRows
+        })
+      };
+    };
+    it.each([
+      { name: "visible two", expression: "i + 12", visible: true, max: 1, xs: [12, 13], failed: [] },
+      { name: "hidden two", expression: "i + 12", visible: false, max: 1, xs: [12, 13], failed: [] },
+      { name: "visible one", expression: "i + 12", visible: true, max: 0, xs: [12], failed: [] },
+      { name: "visible partial failure", expression: "1 / i", visible: true, max: 1, xs: [1], failed: [0] },
+      { name: "hidden total failure", expression: "1 / (i - i)", visible: false, max: 1, xs: [], failed: [0, 1] }
+    ])("publishes exact authored diagnostics: $name", async ({ expression, visible, max, xs, failed }) => {
+      const point = "point P = coordinate(x: v, y: 0)";
+      const source = ["nui 1", `for i in range(min: 0, max: ${max}, step: 1, showGenerated: ${visible}) {`,
+        "  const v: number = " + expression, "  " + point, "}"].join("\n");
+      const fixture = fixtureFromSource(source);
+      const doc = fixture.compiled!.doc;
+      expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      expect(input.bindingVersions).toBeUndefined();
+      const local = doc.bindingAnalysis!.catalog.bindings.find(b => b.name === "v")!;
+      expect(input.scalarProgram?.statements.find(entry => entry.bindingId === local.id)?.scopeId).toMatch(/^for:/);
+      const templateId = doc.statementMap.elementIdByStatementIndex.get(3)!;
+      const groupId = doc.statementMap.elementIdByStatementIndex.get(1)!;
+      const from = source.indexOf(point);
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rustStdio!.evaluateInput(input)]) {
+        const rows = payload.forGroupGeneratedRows ?? [];
+        expect(rows.map(row => [row.templateElementId, row.occurrencePath])).toEqual(Array.from({ length: max + 1 }, (_, iterationIndex) =>
+          [templateId, [{ templateForGroupId: groupId, iterationIndex }]]));
+        const points = payload.computedGeometry.filter(geo => geo.kind === "point");
+        expect(points.map(geo => [geo.x, geo.y])).toEqual(xs.map(x => [x, 0]));
+        expect(points.map(geo => payload.effectiveVisibleElementIds?.includes(geo.elementId) ?? false))
+          .toEqual(xs.map(() => visible));
+        const failedIds = failed.map(iteration => rows[iteration]!.generatedElementId);
+        expect(payload.errors?.map(error => error.elementId) ?? []).toEqual(failedIds);
+        const diagnostics = publishFor(fixture, payload);
+        expect.soft(payload.computedScalarBindings?.some(entry => entry.bindingId === local.id) ?? false).toBe(false);
+        expect.soft(diagnostics.scalar).toEqual([]);
+        expect.soft(diagnostics.geometry).toEqual(failedIds.map(elementId => expect.objectContaining({
+          elementId, statementIndex: 3, origin: "runtime", sourceRevision: doc.statements[3]!.sourceRevision,
+          message: expect.stringContaining("0での除算"),
+          navigationTarget: { kind: "element", elementId: templateId },
+          physicalSpan: { sourceRevision: doc.statements[3]!.sourceRevision, segments: [{ from, to: from + point.length }] }
+        })));
+      }
+    });
+    it("retains true non-local failures and successful document bindings", async () => {
+      const fixture = fixtureFromSource([
+        "nui 1", "const Good: number = 21", "const Bad: number = 1 / (Good - Good)",
+        "point Failed = coordinate(x: Bad, y: 0)", "point Healthy = coordinate(x: Good, y: 0)"
+      ].join("\n"));
+      const doc = fixture.compiled!.doc;
+      expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      const good = doc.bindingAnalysis!.catalog.bindings.find(binding => binding.name === "Good")!.id;
+      const bad = doc.bindingAnalysis!.catalog.bindings.find(binding => binding.name === "Bad")!.id;
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rustStdio!.evaluateInput(input)]) {
+        const result = evaluationPayloadToResult(payload);
+        expect(result.computedScalarBindings?.get(good)).toMatchObject({ status: "ok", value: { value: 21 } });
+        expect(result.computedScalarBindings?.get(bad)).toMatchObject({ status: "error", issueCode: "evaluation-divide-by-zero" });
+        expect(publishFor(fixture, payload).scalar).toEqual(expect.arrayContaining([
+          expect.objectContaining({ bindingId: bad, code: "evaluation-divide-by-zero" })
+        ]));
+      }
+    });
+    it.each(["value", '"${value}"'])("keeps the ordinary string alias in the frame: %s", async (text) => {
+      const fixture = fixtureFromSource([
+        "nui 1", 'const item: string = "outer"', 'const Items: string[] = ["alpha", "omega"]',
+        'for item in Items {', '  const value: string = item',
+        `  text ItemLabel = label(text: ${text}, anchor: none, size: 3)`, '}',
+        'text OuterLabel = label(text: item, anchor: none, size: 3)'
+      ].join("\n"), true);
+      expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      expect(input.bindingVersions).toBeUndefined();
+      const bindings = fixture.compiled!.doc.bindingAnalysis!.catalog.bindings;
+      const alias = bindings.find(b => b.name === "value")!;
+      const binder = bindings.find(b => b.name === "item" && b.kind === "iteration")!;
+      const statement = input.scalarProgram?.statements.find(entry => entry.bindingId === alias.id);
+      expect(statement?.scopeId).toMatch(/^for:/);
+      expect(statement?.declaration.initializer).toMatchObject({ kind: "reference", bindingId: binder.id });
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rustStdio!.evaluateInput(input)]) {
+        const output = evaluationPayloadToResult(payload);
+        const rows = output.forGroupGeneratedRows ?? [];
+        expect(rows.map(row => row.iterationIndex)).toEqual([0, 1]);
+        expect(rows.map(row => output.computedGeometry.get(row.generatedElementId))).toEqual([
+          expect.objectContaining({ text: "alpha" }), expect.objectContaining({ text: "omega" })
+        ]);
+        const outer = fixture.elements.find(element => element.name === "OuterLabel")!;
+        expect(output.computedGeometry.get(outer.id)).toMatchObject({ text: "outer" });
+        expect(output.computedScalarBindings?.has(alias.id) ?? false).toBe(false);
+        expect(output.errors).toEqual([]);
+        expect(publishFor(fixture, payload)).toEqual({ scalar: [], geometry: [] });
+      }
+    });
     it.each(cases)("$name", async ({ name, body, points, frames, ordered = false, dividesByZero = false, errorCount = 2 }) => {
       const fixture = fixtureFromSource(body.startsWith("nui 1") ? body : "nui 1\n" + body,
         name === "local declaration keeps document geometry lookup" ? true : undefined);
@@ -340,8 +456,19 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
           }
         }
         for (const id of resolvedLocalIds) {
-          expect(result.computedScalarBindings?.find(binding => binding.bindingId === id)?.evaluation.status, engine)
-            .not.toBe("ok");
+          expect(result.computedScalarBindings?.some(binding => binding.bindingId === id) ?? false, engine)
+            .toBe(false);
+        }
+        if (name === "direct binder control" || name === "ordered route control" ||
+            name === "unreferenced failing declaration") {
+          expect(publishFor(fixture, result), engine).toEqual({ scalar: [], geometry: [] });
+        }
+        if (name === "direct arithmetic failure control") {
+          expect(publishFor(fixture, result).geometry.map(diagnostic => diagnostic.elementId), engine)
+            .toEqual(expectedByFrame.map(entry => entry.row.generatedElementId));
+        }
+        if (name === "ordered route failure control") {
+          expect(publishFor(fixture, result).geometry, engine).toEqual([]);
         }
       }
     });

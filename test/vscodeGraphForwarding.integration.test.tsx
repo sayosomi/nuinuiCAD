@@ -5293,6 +5293,79 @@ line Joined = join(paths: ${paths}, closed: false)`;
     }
   });
 
+  it("#2109 publishes only the current standalone Rust for-frame diagnostics", async () => {
+    vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    const restore = await installActualCanvasPipeline(() => {});
+    const requests: Array<{ id: number; input: EvaluateDocumentInput }> = [];
+    const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
+      if (message.type === "rustEvaluationRequest") requests.push({ id: message.id, input: message.input });
+    }) };
+    setVscodeWebviewApi(api);
+    const send = async (data: unknown) => {
+      await act(async () => window.dispatchEvent(new MessageEvent("message", { data })));
+    };
+    const rootUri = "file:///tmp/issue-2109/root.nui";
+    const point = "point P = coordinate(x: v, y: 0)";
+    const cases = [
+      { expression: "i + 12", xs: [12, 13], failed: [] },
+      { expression: "1 / i", xs: [1], failed: [0] },
+      { expression: "1 / (i - i)", xs: [], failed: [0, 1] },
+      { expression: "i + 20", xs: [20, 21], failed: [] }
+    ];
+    const view = render(<VSCodeApp api={api} />);
+    try {
+      for (const [index, cell] of cases.entries()) {
+        const documentVersion = index + 1;
+        const sourceText = ["nui 1",
+          "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+          "  const v: number = " + cell.expression, "  " + point, "}"].join("\n");
+        const requestStart = requests.length;
+        await send({ type: index === 0 ? "replaceTextDocument" : "commitText", sourceText,
+          reason: "edit", documentVersion, hostDocumentUri: rootUri });
+        await waitFor(() => expect(requests.slice(requestStart).some(request =>
+          request.input.scalarProgram?.statements.some(statement => statement.scopeId.startsWith("for:"))
+        )).toBe(true));
+        const request = requests.slice(requestStart).find(request => request.input.scalarProgram?.statements.some(
+          statement => statement.scopeId.startsWith("for:")))!;
+        expect(request.input.bindingVersions).toBeUndefined();
+        const payload = await rust.evaluateInput(request.input);
+        const rows = payload.forGroupGeneratedRows ?? [];
+        expect(rows.map(row => row.occurrencePath.map(step => step.iterationIndex))).toEqual([[0], [1]]);
+        const failedRows = cell.failed.map(iteration => rows[iteration]!);
+        expect(payload.errors?.map(error => error.elementId) ?? []).toEqual(failedRows.map(row => row.generatedElementId));
+        await send({ type: "rustEvaluationResponse", id: request.id, payload });
+        const from = sourceText.indexOf(point);
+        await waitFor(() => {
+          const evaluation = drawingSurface.props?.evaluation;
+          expect(evaluation).toBeDefined();
+          const visiblePoints = [...evaluation!.computedGeometry.values()].filter(
+            geometry => geometry.kind === "point" && evaluation!.effectiveVisibleElementIds?.has(geometry.elementId));
+          expect(visiblePoints.map(geometry => geometry.kind === "point" ? [geometry.x, geometry.y] : null))
+            .toEqual(cell.xs.map(x => [x, 0]));
+          const publication = api.postMessage.mock.calls.map(([message]) => message).findLast(message =>
+            message.type === "runtimeDiagnosticsPublication" && message.documentVersion === documentVersion);
+          if (publication?.type !== "runtimeDiagnosticsPublication" || !publication.diagnostics) {
+            throw new Error("Expected current standalone diagnostics");
+          }
+          expect(publication.diagnostics).toEqual(failedRows.map(row => expect.objectContaining({
+            origin: "runtime", elementId: row.generatedElementId, statementIndex: 3, exactSpanOnly: true,
+            message: expect.stringContaining("0での除算"),
+            navigationTarget: { kind: "element", elementId: row.templateElementId },
+            physicalSpan: expect.objectContaining({ segments: [{ from, to: from + point.length }] })
+          })));
+          for (const diagnostic of publication.diagnostics) {
+            expect(diagnostic.sourceRevision).toBe(diagnostic.physicalSpan?.sourceRevision);
+          }
+        });
+      }
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
+
   it("#1952 fits normal Rust-generated geometry without changing ordinary selection", async () => {
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
     useCadDocumentStore.setState(initialCadDocumentState());
