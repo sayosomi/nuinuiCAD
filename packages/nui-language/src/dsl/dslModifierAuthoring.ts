@@ -4,6 +4,7 @@ import type {
   DrawingModifierStrokeStyle
 } from "../types/geometry";
 import type { DslSpan } from "./dslTypes";
+import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { IDENTIFIER_PATTERN, scanScalarSourceLiteral } from "../scalars/literalScanner";
 import { choiceAfterStep, stepDslNumericLiteral, type DslValueStepDirection } from "./dslValueStep";
@@ -86,6 +87,20 @@ export const modifierConstReference = (key: string, value: string): string | nul
   return name;
 };
 
+/** Color properties may defer exactly one authored public instance member.
+ * Parsing preserves the receiver and public slot as separate tokens. */
+export const modifierPublicColorReference = (key: string, value: string, allowIncompleteProperty = false) => {
+  if (key !== "color" && key !== "fill") return null;
+  const start = value.length - value.trimStart().length;
+  const end = value.trimEnd().length;
+  const read = parseDslSourceReferenceAt(value, start, end, { rolePostfix: true, allowIncompleteProperty });
+  if (read.kind !== "valid" || read.end !== end) return null;
+  const [member] = read.reference.postfix ?? [];
+  return read.reference.postfix?.length === 1 && member?.kind === "member" && !member.optional
+    ? { receiver: read.reference, member }
+    : null;
+};
+
 export const parseModifierFillOpacityValue = (value: string): { value: number } | ModifierValueParseFailure => {
   const parts = authoredNumericLiteralParts(value.trim());
   const opacity = parts ? Number(parts.raw) : NaN;
@@ -136,7 +151,7 @@ export const modifierPropertyAuthoringTokens = (key: string, value: string, valu
   if (leading < 0) return [];
   const start = valueSpan.start + leading;
   const trimmed = value.trim();
-  if (modifierConstReference(key, trimmed)) return [];
+  if (modifierConstReference(key, trimmed) || modifierPublicColorReference(key, trimmed)) return [];
   if (key === "width") {
     const parts = authoredNumericLiteralParts(trimmed, widthLiteral);
     if (!parts) return [];

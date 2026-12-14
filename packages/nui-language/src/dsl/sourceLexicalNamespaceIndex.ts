@@ -1021,6 +1021,55 @@ export const resolveSourceOutputLayerPath = (
     : lookup.kind === "notKind" ? { ...resolution, layerFailure: "notLayer" } : resolution;
 };
 
+/** Resolve an authored Style color member to its exact public slot and
+ * original declaration, never to the caller's same-spelling binding. */
+export const resolveSourceStylePaletteReceiver = (
+  index: SourceLexicalNamespaceIndex,
+  statementIndex: number,
+  receiverPath: DslReferencePath,
+  analysis: ModuleSemanticAnalysis,
+  runtime?: ModuleRuntimeContext
+) => {
+  const receiver = resolveSourceLexicalPathSegments(index, statementIndex, receiverPath, { authoredRolePath: true });
+  if (receiver.lookup.kind !== "resolved" || receiver.lookup.declaration.kind !== "moduleInstance" ||
+      receiver.segments.length !== receiverPath.segments.length ||
+      receiver.segments.slice(0, -1).some(segment => segment.kind !== "group")) return null;
+  const receiverDecl = receiver.lookup.declaration;
+  const moduleScope = (scopeId: ScopeId | undefined) => scopeId &&
+    [...scopeChain(index.scopeIndex, scopeId)].find(scope => index.scopeIndex.scopes.get(scope)?.kind === "module");
+  const useModule = moduleScope(index.scopeIndex.scopeOfStatement.get(statementIndex));
+  if (useModule !== moduleScope(receiverDecl.scopeId)) return null;
+  const instance = analysis.instancesByStatementId.get(receiverDecl.statementId);
+  if (!instance?.callee || instance.statementIndex !== receiverDecl.statementIndex || instance.calleeResolution !== "resolved") return null;
+  const definition = runtime
+    ? runtime.definitionFor(instance.callee.definitionIdentity)
+    : analysis.definitionsByStatementId.get(instance.callee.definitionStatementId);
+  if (!definition || (runtime && !runtime.valid)) return null;
+  const documentId = runtime ? definition.identity?.documentId : undefined;
+  const owner = runtime && documentId ? runtime.documentFor(documentId) : undefined;
+  if (runtime && (!owner || !documentId)) return null;
+  return { receiver, instance, definition, owner, documentId };
+};
+
+export const resolveSourcePublicStyleColorConst = (
+  index: SourceLexicalNamespaceIndex,
+  scope: NonNullable<ReturnType<typeof resolveSourceStylePaletteReceiver>>,
+  memberName: string
+) => {
+  const { definition, owner } = scope;
+  const slots = definition.sourceExportEntries?.filter(slot => slot.name === memberName && !slot.layerKeywordSpan) ?? [];
+  if (slots.length !== 1) return null;
+  const slot = slots[0]!;
+  const exported = definition.exports.find(entry =>
+    entry.name === memberName && entry.sourceSlot?.entryIndex === slot.entryIndex && entry.exportedStatementId === slot.targetStatementId);
+  if (exported?.kind !== "scalar" || exported.declaredType.kind !== "string") return null;
+  const backing = (owner?.sourceLexicalNamespace ?? index).allDeclarations.find(declaration =>
+    declaration.statementId === slot.targetStatementId && declaration.statementIndex === slot.targetStatementIndex);
+  if (backing?.statement.kind !== "typedDeclaration" || backing.statement.bindingKind !== "const" ||
+      backing.statement.valueType?.kind !== "string") return null;
+  return { ...scope, slot, backing };
+};
+
 export const sourcePublicLayerSelectionIdentity = (
   instancePath: readonly string[], documentId: string | undefined, layerStatementId: string
 ): string => "public-layer:" + JSON.stringify([instancePath, documentId ?? null, layerStatementId]);

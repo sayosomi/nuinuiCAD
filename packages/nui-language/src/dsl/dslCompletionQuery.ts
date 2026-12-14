@@ -1,3 +1,4 @@
+import { moduleSemanticTargetKey, publicSlotTarget } from "./moduleSemanticEditor";
 import { geometryArrayModuleOwnerIndexOf } from "./geometryArraySemanticAnalysis";
 import { isNumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
@@ -38,6 +39,8 @@ import {
   resolveSourceLexicalPath,
   resolveAuthoredSourceGeometryDeclaration,
   resolveSourceGeneratedPart,
+  resolveSourcePublicStyleColorConst,
+  resolveSourceStylePaletteReceiver,
   resolveSourceLexicalDeclaration,
   sourceNamespaceScopeIdForDeclaration
 } from "./sourceLexicalNamespaceIndex";
@@ -1772,10 +1775,24 @@ const queryCandidates = (
     const literals = metadata?.options.map((label) => ({ kind: "literal" as const, label })) ?? [];
     const expected = modifierConstExpectedType(context.property);
     const namespace = exact ? compiled?.sourceLexicalNamespace : undefined;
-    if (!expected || !namespace || !compiled) return literals;
+    if (!expected || !namespace || !compiled) return context.publicColorReceiver ? [] : literals;
     const ownerIndex = compiled.statements.findIndex(statement =>
       statement.kind === "modifierDefinition" && statement.line === context.modifierLine);
-    if (ownerIndex < 0) return literals;
+    if (ownerIndex < 0) return context.publicColorReceiver ? [] : literals;
+    if (context.publicColorReceiver) {
+      const analysis = compiled.moduleSemanticAnalysis;
+      const palette = analysis && resolveSourceStylePaletteReceiver(namespace, ownerIndex,
+        context.publicColorReceiver, analysis, compiled.moduleRuntimeContext);
+      if (!palette) return [];
+      return (palette.definition.sourceExportEntries ?? []).flatMap(slot => {
+        const proof = resolveSourcePublicStyleColorConst(namespace, palette, slot.name);
+        if (!proof || proof.slot !== slot || proof.backing.statement.kind !== "typedDeclaration" ||
+            parseModifierConstLiteral(context.property, proof.backing.statement.initializer).kind !== "fixed") return [];
+        return [{ kind: "binding" as const, label: slot.name,
+          sourceText: formatDslReferencePath({ absolute: false, segments: [slot.name] }),
+          identity: moduleSemanticTargetKey(publicSlotTarget(slot, palette.definition.statementId, palette.documentId)) }];
+      });
+    }
     const constants: DslCompletionCandidate[] = namespace.allDeclarations.flatMap(declaration => {
       const statement = declaration.statement;
       if (statement.kind !== "typedDeclaration" || statement.valueType?.kind !== expected ||

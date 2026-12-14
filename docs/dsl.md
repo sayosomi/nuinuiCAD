@@ -217,8 +217,9 @@ clears an inherited/effective fill. `fillOpacity` accepts a finite number from
 `0` through `1` and is never clamped. Omitted properties contribute no value.
 
 Share a fixed color using a direct `string` const, or share width and opacity
-using direct `number` consts, with no suffix on the const reference. See
-[Style consts](dsl/en/modifiers.md#share-values-with-consts).
+using direct `number` consts, with no suffix on the const reference.
+For `color` and `fill`, an instance's public fixed-color const can also be
+used as `Palette.EarGreen`. See [Style consts](dsl/en/modifiers.md#share-values-with-consts).
 
 <!-- dsl-example: compile-success -->
 ```nui

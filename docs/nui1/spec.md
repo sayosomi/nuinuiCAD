@@ -1622,6 +1622,17 @@ An inline width still requires `px`. Direct theme roles and `fill: none`
 retain their meaning even if a const has the same name. Computed
 initializers, aliases, and non-const targets are not accepted.
 
+For `color` and `fill` only, a Style may also use an authored
+`Instance.PublicConst` reference. Resolve the instance in the Style's
+ordinary lexical scope (including ordinary Group qualification), then
+resolve exactly one public export slot of that instance's Module, including
+a Module from a saved import. The slot may rename its backing declaration;
+the backing declaration must still be a `string` const initialized directly
+to a fixed `"#RRGGBB"` literal. Private or unknown members, other kinds or
+types, optional/indexed/nested member access, and computed or invalid color
+values are errors rather than fallback to a default color. Width and
+opacity do not accept public const references.
+
 A Style may be declared at the document root, in a Group, or in a Module
 body. A selector is a single bare name. It resolves to the nearest Style
 of that name, including forward declarations. Same-scope Style duplicates

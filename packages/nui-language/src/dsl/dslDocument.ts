@@ -2052,7 +2052,8 @@ export const compileDslDocument = (
     // materialized pass can publish the selector; if it cannot run, its
     // predecessor's diagnostic remains in the final error set.
     !(hasModuleStatements && (item.code === "output-public-layer-reference-unavailable" ||
-      item.code === "layer-visibility-public-target-incomplete")) &&
+      item.code === "layer-visibility-public-target-incomplete" ||
+      item.code === "style-public-color-reference-unavailable")) &&
     !isTransformationAuthoringDiagnostic(item, parsed.statements) &&
     !(hasModuleStatements && item.code?.includes("transformation"));
   const earlyFatalDiagnostics = baseDiagnostics.filter(isEarlyFatalDiagnostic);
@@ -2082,7 +2083,8 @@ export const compileDslDocument = (
         ? currentSourceStatementMap() : null,
       sourceLines,
       diagnostics: hasModuleStatements && earlyFatalDiagnostics.length
-        ? baseDiagnostics.filter(item => item.code !== "output-public-layer-reference-unavailable")
+        ? baseDiagnostics.filter(item => item.code !== "output-public-layer-reference-unavailable" &&
+          item.code !== "style-public-color-reference-unavailable")
         : baseDiagnostics,
       spans,
       sourceElementsByStatementIndex: sourceElementsFor(compiled),

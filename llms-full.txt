@@ -3176,6 +3176,29 @@ pixels implied for a width const. Neither expressions nor aliases are
 accepted. Direct theme roles, `fill: none`, and inline pixel widths are
 unchanged.
 
+For `color` and `fill`, an instance can provide a palette through its
+Module's public export table. The public name can differ from the backing
+const. The same syntax works when the Module comes from a saved import.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+module ThreadPalette() {
+  const Green: string = "#238946"
+  export { EarGreen: Green }
+}
+instance Palette = ThreadPalette()
+style Ear {
+  fill: Palette.EarGreen,
+  width: 0px,
+}
+line Pattern [Ear] = polyline(points: [(0, 0), (10, 0), (8, 7)], closed: true)
+```
+
+The palette entry must still back a direct fixed-color string const;
+private entries and computed values cannot supply a Style color. A
+public palette entry is not allowed for `width` or `fillOpacity`.
+
 ## Inheritance and activity
 
 Multiple Style owners cascade from outer group to inner group to element in

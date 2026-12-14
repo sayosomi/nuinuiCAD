@@ -59,6 +59,7 @@ import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, pars
 import {
   modifierPropertyAuthoringTokens,
   modifierConstReference,
+  modifierPublicColorReference,
   parseModifierColorValue,
   parseModifierFillOpacityValue,
   parseModifierFillValue,
@@ -1354,9 +1355,11 @@ const finalizeModifierStatements = (statements: DslStatement[], diagnostics: Dsl
     definition.widthPx = widthProperties[0] && !modifierConstReference("width", widthProperties[0].value)
       ? parseModifierWidth(widthProperties[0].value, diagnostics, definition.line) : null;
     definition.lineType = lineTypeProperties[0] ? parseModifierLineType(lineTypeProperties[0].value, diagnostics, definition.line) : null;
-    definition.color = colorProperties[0] && !modifierConstReference("color", colorProperties[0].value)
+    definition.color = colorProperties[0] && !modifierConstReference("color", colorProperties[0].value) &&
+      !modifierPublicColorReference("color", colorProperties[0].value, true)
       ? parseModifierColor(colorProperties[0].value, diagnostics, definition.line) : null;
-    definition.fill = fillProperties[0] && !modifierConstReference("fill", fillProperties[0].value)
+    definition.fill = fillProperties[0] && !modifierConstReference("fill", fillProperties[0].value) &&
+      !modifierPublicColorReference("fill", fillProperties[0].value, true)
       ? parseModifierFill(fillProperties[0].value, diagnostics, definition.line) : null;
     definition.fillOpacity = fillOpacityProperties[0] && !modifierConstReference("fillOpacity", fillOpacityProperties[0].value)
       ? parseModifierFillOpacity(fillOpacityProperties[0].value, diagnostics, definition.line) : null;
