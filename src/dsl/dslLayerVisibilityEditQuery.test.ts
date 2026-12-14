@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, parseDslSnapshot, planDslLayerVisibilityEdit } from "@nuinuicad/nui-language";
+import { compileDslDocument, compileDslLayerVisibilityCandidate, parseDslSnapshot, planDslLayerVisibilityEdit, planDslLayerVisibilityOperation } from "@nuinuicad/nui-language";
 
 const fixture = (sourceText: string) => {
   const sourceRevision = 2310;
@@ -202,4 +202,98 @@ it("#2310 a checked Module-local alias shares the caller argument instead of cre
     visible: false } });
   expect(operation?.edits).toHaveLength(1);
   expect(operation?.sourceText).toBe(input.sourceText.replace("A = Piece(gate: true)", "A = Piece(gate: false)"));
+});
+
+it("#2310 edits, resets, and restores only a public Layer in its authored example", async () => {
+  const source = [
+    "nui 1", "module Piece() {", "  layer Ink(visible: true)",
+    "  export { layer Public: layer Ink }", "}",
+    "instance A = Piece()", "layer A.Public(visible: true) // root control",
+    "example {", "  instance A = Piece()", "  layer A.Public(visible: false) // example control", "}"
+  ].join("\r\n") + "\r\n";
+  const input = fixture(source);
+  const configured = input.compiled.document?.sourcePublicLayerVisibilityConfigurations;
+  expect(configured).toHaveLength(2);
+  const slot = input.compiled.document?.sourcePublicLayerVisibilitySlots?.find(entry => entry.reference === "A.Public");
+  const ordinary = input.compiled.document?.sourcePublicLayerVisibilitySlots?.find(entry => entry.reference === "::A.Public");
+  if (!slot || !ordinary) throw new Error("Expected independent root and example slots");
+  expect(slot.instancePath).not.toEqual(ordinary.instancePath);
+  const target = { kind: "public" as const, ...slot };
+  const toggle = { targets: [target], visible: true };
+  const expected = source.replace("visible: false) // example", "visible: true) // example");
+  const toggled = planDslLayerVisibilityOperation({ ...input, operation: toggle });
+  expect(toggled?.sourceText).toBe(expected);
+  expect(await compileDslLayerVisibilityCandidate(expected, input.compiled, { priorSourceText: source, operation: toggle }))
+    .not.toBeNull();
+  expect(planDslLayerVisibilityEdit({ ...input, target: { ...target, reference: "::A.Public" }, visible: true })).toBeNull();
+  expect(planDslLayerVisibilityEdit({ ...input, target: { ...target, instancePath: [] }, visible: true })).toBeNull();
+
+  const reset = { ...toggle, resetToDefault: true };
+  const resetPlan = planDslLayerVisibilityOperation({ ...input, operation: reset });
+  const resetText = source.replace("  layer A.Public(visible: false)", "  ");
+  expect(resetPlan?.sourceText).toBe(resetText);
+  const resetCompiled = await compileDslLayerVisibilityCandidate(resetText, input.compiled, {
+    priorSourceText: source, operation: reset
+  });
+  if (!resetCompiled) throw new Error("Expected verified example reset");
+  expect(resetCompiled.document?.sourcePublicLayerVisibilityConfigurations).toHaveLength(1);
+  const reapply = { targets: [target], visible: false };
+  const reapplyPlan = planDslLayerVisibilityOperation({ sourceText: resetText,
+    sourceRevision: input.sourceRevision + 1, compiled: resetCompiled, operation: reapply });
+  const end = resetText.lastIndexOf("}\r\n");
+  expect(reapplyPlan?.sourceText).toBe(resetText.slice(0, end) + "  layer A.Public(visible: false)\r\n" + resetText.slice(end));
+  expect(await compileDslLayerVisibilityCandidate(reapplyPlan!.sourceText, resetCompiled, { priorSourceText: resetText, operation: reapply }))
+    .not.toBeNull();
+});
+
+it("#2310 atomically adds and restores both public settings of an example-local shared control", async () => {
+  const sourceText = [
+    "nui 1", "module Piece() {", "  const Show: boolean = true",
+    "  layer Ink(visible: Show)", "  layer Spare(visible: Show)", "  layer Private(visible: Show)",
+    "  export { layer Public: layer Ink, layer Other: layer Spare }", "}",
+    "instance A = Piece()", "layer A.Public(visible: true) // root control",
+    "example {", "  instance A = Piece()", "  instance Peer = Piece()", "} // keep close",
+    "layer Tail(visible: true)", ""
+  ].join("\r\n");
+  const input = fixture(sourceText);
+  const slots = input.compiled.document!.sourcePublicLayerVisibilitySlots!;
+  const targets = ["A.Public", "A.Other"].map(reference => {
+    const slot = slots.find(row => row.reference === reference);
+    if (!slot) throw new Error("Missing exact example slot: " + reference);
+    return { ...slot, kind: "public" as const };
+  });
+  expect(targets[0]!.instancePath).toEqual(targets[1]!.instancePath);
+  expect(targets[0]!.instancePath).not.toEqual(slots.find(row => row.reference === "::A.Public")?.instancePath);
+  expect(slots.some(slot => slot.reference.endsWith(".Private"))).toBe(false);
+  const operation = { targets, visible: false };
+  const from = sourceText.indexOf("} // keep close");
+  const newText = "  layer A.Public(visible: false)\r\n  layer A.Other(visible: false)\r\n";
+  const next = sourceText.slice(0, from) + newText + sourceText.slice(from);
+  expect(planDslLayerVisibilityOperation({ ...input, operation })).toEqual({
+    edits: [{ from, to: from, expectedText: "", newText }], sourceText: next
+  });
+  const candidate = await compileDslLayerVisibilityCandidate(next, input.compiled, { priorSourceText: sourceText, operation });
+  if (!candidate) throw new Error("Expected verified grouped candidate");
+  const configured = candidate.document!.sourcePublicLayerVisibilityConfigurations!;
+  expect(configured.map(row => row.reference)).toEqual(["A.Public", "A.Public", "A.Other"]);
+  for (const [index, row] of configured.slice(1).entries()) {
+    expect(row).toMatchObject({ instancePath: targets[index]!.instancePath, layerStatementId: targets[index]!.layerStatementId });
+  }
+  expect(await compileDslLayerVisibilityCandidate(next.replace("layer A.Other(visible: false)", "layer Peer.Other(visible: false)"),
+    input.compiled, { priorSourceText: sourceText, operation })).toBeNull();
+  expect(planDslLayerVisibilityOperation({ ...input, operation: { ...operation,
+    targets: [targets[0]!, { ...targets[1]!, instancePath: [] }]
+  } })).toBeNull();
+  const reset = { ...operation, visible: true, resetToDefault: true };
+  const resetText = next.replace("layer A.Public(visible: false)", "").replace("layer A.Other(visible: false)", "");
+  const resetPlan = planDslLayerVisibilityOperation({ sourceText: next, sourceRevision: input.sourceRevision + 1,
+    compiled: candidate, operation: reset });
+  expect(resetPlan?.sourceText).toBe(resetText);
+  const resetCandidate = await compileDslLayerVisibilityCandidate(resetText, candidate, { priorSourceText: next, operation: reset });
+  if (!resetCandidate) throw new Error("Expected verified grouped reset");
+  expect(resetCandidate.document!.sourcePublicLayerVisibilityConfigurations).toEqual([configured[0]]);
+  const reapply = planDslLayerVisibilityOperation({ sourceText: resetText, sourceRevision: input.sourceRevision + 2,
+    compiled: resetCandidate, operation });
+  expect(reapply?.edits).toEqual([{ from: resetText.indexOf("} // keep close"), to: resetText.indexOf("} // keep close"), expectedText: "", newText }]);
+  expect(await compileDslLayerVisibilityCandidate(reapply!.sourceText, resetCandidate, { priorSourceText: resetText, operation })).not.toBeNull();
 });

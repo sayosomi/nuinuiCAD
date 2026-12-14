@@ -72,7 +72,7 @@ import { issue1664CoordinatePointCreationCases } from "./testSupport/issue1664Co
 const drawingCanvasProps = vi.hoisted(() => ({
   imageResources: {} as VscodeCanvasImageResources,
   postLayerBindingDefinition: null as ((bindingId: string, sourceRevision: number, graphRevision?: number, witness?: import("./canvasLayerVisibilityProtocol").VscodeCanvasLocalLayerBindingWitness) => void) | null,
-  postLayerVisibilityEdit: null as ((operation: import("@nuinuicad/nui-language").DslLayerVisibilityOperation, sourceRevision: number) => void) | null,
+  postLayerVisibilityEdit: null as ((operation: import("@nuinuicad/nui-language").DslLayerVisibilityOperation, sourceRevision: number, graphRevision?: number) => void) | null,
   postCanvasCommit: null as ((operationId?: number, coordinatePointConversionRequestId?: number, sourceText?: string, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void) | null,
   postCanonicalSourceText: null as ((sourceText: string, operationId?: number, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void) | null,
   postTrackedGeometryRelease: null as ((sourceText: string, operationId: number, graphAuthority?: undefined, target?: CanvasDragReleaseTarget) => boolean) | null,
@@ -1199,6 +1199,38 @@ describe("VSCodeApp Canvas history coordinator", () => {
       act(() => useCadDocumentStore.setState({ sourceText: state.sourceText }));
       mounted.unmount();
     }
+  });
+
+  it("#2310 posts an edit for the exact current imported graph, not an obsolete graph or source", async () => {
+    const fixture = await buildIssue1651ImportedModuleCanvasEditFixture(true);
+    const runtime = fixture.runtimePresentation;
+    const api = { postMessage: vi.fn() };
+    const mounted = render(<VSCodeAppForTest api={api} />);
+    const send = (data: unknown) => act(() => window.dispatchEvent(new MessageEvent("message", { data })));
+    send({ type: "replaceTextDocument", sourceText: fixture.source,
+      documentVersion: fixture.publication.documentVersion, hostDocumentUri: runtime.rootDocumentId });
+    send(fixture.publication);
+    expect(drawingCanvasProps.multiDocumentRuntimePresentation?.sourceEditing?.sourceText).toBe(fixture.source);
+    expect(useCadDocumentStore.getState().docText).not.toBe(fixture.source);
+    const post = drawingCanvasProps.postLayerVisibilityEdit!;
+    const operation = { targets: [{ kind: "default" as const }], visible: false };
+    const sourceRevision = runtime.rootSourceRevision, graphRevision = runtime.graphRevision;
+    const messages = () => api.postMessage.mock.calls.map(([message]) => message)
+      .filter(message => message.type === "canvasLayerVisibilityEdit");
+    post(operation, sourceRevision, graphRevision - 1);
+    post(operation, sourceRevision - 1, graphRevision);
+    expect(messages()).toEqual([]);
+    post(operation, sourceRevision, graphRevision);
+    expect(messages()).toEqual([{
+      type: "canvasLayerVisibilityEdit", documentUri: runtime.rootDocumentId,
+      documentVersion: fixture.publication.documentVersion, sourceRevision,
+      normalizedSource: fixture.source, graphRevision, operation
+    }]);
+    send({ type: "multiDocumentGraphPublication", status: "invalidated",
+      documentVersion: fixture.publication.documentVersion, hostDocumentUri: runtime.rootDocumentId, graph: null });
+    post(operation, sourceRevision, graphRevision);
+    expect(messages()).toHaveLength(1);
+    mounted.unmount();
   });
 
   it("takes Layer visibility from Source through edit, Undo, Redo and panel recreation", async () => {

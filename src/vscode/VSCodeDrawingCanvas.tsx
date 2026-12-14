@@ -172,7 +172,7 @@ type VSCodeDrawingCanvasProps = {
   canvasDragReleaseHostStatus?: CanvasDragReleaseHostStatus | null;
   onDiscardGeometryRelease?: (operationId: number) => void;
   postCanvasCommit?: (operationId?: number, coordinatePointConversionRequestId?: number) => void;
-  postLayerVisibilityEdit?: (operation: DslLayerVisibilityOperation, sourceRevision: number) => void;
+  postLayerVisibilityEdit?: (operation: DslLayerVisibilityOperation, sourceRevision: number, graphRevision?: number) => void;
   postLayerBindingDefinition?: (bindingId: string, sourceRevision: number, graphRevision?: number,
     localWitness?: VscodeCanvasLocalLayerBindingWitness) => void;
   postCanvasPointerPosition?: (pointer: VscodeCanvasPointer) => void;
@@ -1015,6 +1015,31 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       webviewPresentation
     ]);
     const graphFramePinned = canvasPresentation.isPinned && Boolean(canvasPresentation.graphRootDocumentId);
+    const usableLayerSourceRevision = (() => {
+      if (compilerEditingBlocked || canvasPresentation.isPinned) return undefined;
+      if (!runtimePresentation) {
+        return sourceMatchesLastGoodDocument
+          ? canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision : undefined;
+      }
+      // A current source-backed graph owns imported Source even when the
+      // independent local compiler could not replace its last good document.
+      if (!multiDocumentRuntimePresentation || !graphSourceEditingIsCurrent || !graphSourceEditing ||
+          runtimePresentation.rootDocumentId !== hostRootDocumentId ||
+          canvasPresentation.graphRootDocumentId !== hostRootDocumentId ||
+          !canvasPresentation.hasCoherentSnapshot || staleCanvasPresentation ||
+          !evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, runtimePresentation.graphRevision) ||
+          canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision !== graphSourceEditing.sourceRevision) return undefined;
+      return graphSourceEditing.sourceRevision;
+    })();
+    const usableLayerGraphRevision = runtimePresentation?.graphRevision;
+    const postCurrentLayerEdit = useCallback((operation: DslLayerVisibilityOperation) => {
+      if (usableLayerSourceRevision === undefined) return;
+      if (usableLayerGraphRevision !== undefined) {
+        postLayerVisibilityEdit?.(operation, usableLayerSourceRevision, usableLayerGraphRevision);
+      } else {
+        postLayerVisibilityEdit?.(operation, usableLayerSourceRevision);
+      }
+    }, [postLayerVisibilityEdit, usableLayerSourceRevision, usableLayerGraphRevision]);
     const commandEvaluation = graphFramePinned ? EMPTY_CANVAS_EVALUATION : canvasPresentation.renderEvaluation;
     const canvasLayerPresentation = useMemo(() => projectCanvasLayerPresentation({
       rootDocumentId: canvasPresentation.graphRootDocumentId,
@@ -2690,26 +2715,22 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             layers={canvasLayerPresentation.layers}
             hiddenLayerIds={postLayerVisibilityEdit ? canvasLayerPresentation.hiddenLayerIds : hiddenCanvasLayerIds}
             sourceEdits={Boolean(postLayerVisibilityEdit)}
-            sourceEditsDisabled={compilerEditingBlocked || canvasPresentation.isPinned || !sourceMatchesLastGoodDocument}
+            sourceEditsDisabled={usableLayerSourceRevision === undefined}
             onToggle={(id) => {
               if (!postLayerVisibilityEdit) {
                 useCadUiStore.getState().toggleCanvasLayerVisibility(id);
                 return;
               }
               const row = canvasLayerPresentation.layers.find(layer => layer.id === id);
-              const revision = canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision;
-              if (!row?.sourceTarget || typeof row.sourceVisible !== "boolean" || revision === undefined ||
-                  compilerEditingBlocked || canvasPresentation.isPinned || !sourceMatchesLastGoodDocument) return;
-              postLayerVisibilityEdit({ targets: [row.sourceTarget], visible: !row.sourceVisible }, revision);
+              if (!row?.sourceTarget || typeof row.sourceVisible !== "boolean") return;
+              postCurrentLayerEdit({ targets: [row.sourceTarget], visible: !row.sourceVisible });
             }}
             onGroupToggle={(rows) => {
-              const revision = canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision;
-              if (revision === undefined || compilerEditingBlocked || canvasPresentation.isPinned || !sourceMatchesLastGoodDocument ||
-                  !rows.every(row => row.sourceTarget && typeof row.sourceVisible === "boolean")) return;
-              postLayerVisibilityEdit?.({ targets: rows.flatMap(row => row.sourceTarget ? [row.sourceTarget] : []),
-                visible: !rows.every(row => row.sourceVisible) }, revision);
+              if (!rows.every(row => row.sourceTarget && typeof row.sourceVisible === "boolean")) return;
+              postCurrentLayerEdit({ targets: rows.flatMap(row => row.sourceTarget ? [row.sourceTarget] : []),
+                visible: !rows.every(row => row.sourceVisible) });
             }}
-            onGroupDefinition={(bindingId) => {
+            onGroupDefinition={sourceMatchesLastGoodDocument ? (bindingId) => {
               const revision = canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision;
               if (revision !== undefined && !compilerEditingBlocked && !canvasPresentation.isPinned && sourceMatchesLastGoodDocument) {
                 const graphRevision = multiDocumentRuntimePresentation?.graphRevision;
@@ -2726,13 +2747,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
                   : undefined;
                 postLayerBindingDefinition?.(bindingId, revision, graphRevision, localWitness);
               }
-            }}
+            } : undefined}
             onResetToModuleDefault={(id) => {
               const row = canvasLayerPresentation.layers.find(layer => layer.id === id);
-              const revision = canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision;
-              if (!row?.sourceTarget || row.sourceTarget.kind !== "public" || revision === undefined ||
-                  compilerEditingBlocked || canvasPresentation.isPinned || !sourceMatchesLastGoodDocument) return;
-              postLayerVisibilityEdit?.({ targets: [row.sourceTarget], visible: true, resetToDefault: true }, revision);
+              if (!row?.sourceTarget || row.sourceTarget.kind !== "public") return;
+              postCurrentLayerEdit({ targets: [row.sourceTarget], visible: true, resetToDefault: true });
             }}
             onMouseToggleComplete={(control) => {
               const viewport = canvasFocusRef.current;
@@ -2807,6 +2826,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       showCanvasDirectionArrows,
       hiddenCanvasLayerIds,
       postLayerVisibilityEdit,
+      postCurrentLayerEdit,
+      usableLayerSourceRevision,
       postLayerBindingDefinition,
       sourceMatchesLastGoodDocument,
       executeRibbonCommand,

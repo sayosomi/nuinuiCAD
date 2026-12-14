@@ -2,11 +2,12 @@ import { parseDslSourceReference } from "./dslReferenceTokens";
 import type { BindingId } from "../scalars/bindingCatalog";
 import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
 import { parseDslSnapshot } from "./dslParser";
+import { enclosingExampleIndex, provenRootExampleBoundary } from "./exampleSourceProjection";
 import { reconcileStatements } from "../document/statementReconciler";
 import { buildMultiDocumentImportGraph } from "../document/multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import { createModuleRuntimeContext } from "./moduleRuntimeContext";
-import { compileDslLayerVisibilityValues, findDslLayerBooleanControl, moduleLayerVisibilityControl, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
+import { compileDslLayerVisibilityValues, findDslLayerBooleanControl, moduleLayerVisibilityControl, readDslPublicLayerVisibilityTarget, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
 import { physicalSpanForLogicalRange, type DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { scanDslNesting } from "./dslArgScanner";
 
@@ -30,10 +31,9 @@ const rawOffsetFor = (source: string, offset: number): number => {
 const singleSegment = (span: DslPhysicalSpan | null | undefined, revision: number) =>
   span?.sourceRevision === revision && span.segments.length === 1 ? span.segments[0] : undefined;
 
-/** Derive minimal, expectation-bearing edits from the exact compiled Source.
- * The native transaction owns graph/URI/version validation and candidate
- * recompilation before applying the returned plan. */
-export const planDslLayerVisibilityEdit = ({
+type PlannedVisibilityEdit = DslLayerVisibilitySourceEdit & { exampleInsertionOwner?: number };
+
+const planVisibilityEdit = ({
   sourceText, sourceRevision, compiled, target, visible, resetToDefault = false
 }: {
   sourceText: string;
@@ -42,7 +42,7 @@ export const planDslLayerVisibilityEdit = ({
   target: DslLayerVisibilityEditTarget;
   visible: boolean;
   resetToDefault?: boolean;
-}): DslLayerVisibilitySourceEdit | null => {
+}): PlannedVisibilityEdit | null => {
   const map = compiled.spans.sourceMap;
   if (!compiled.document || !compiled.statementMap || map.sourceRevision !== sourceRevision ||
       compiled.statementMap.sourceRevision !== sourceRevision || map.source !== sourceText.replace(/\r\n/g, "\n")) return null;
@@ -58,6 +58,29 @@ export const planDslLayerVisibilityEdit = ({
     const separator = sourceText.endsWith("\n") ? "" : eol;
     const end = map.source.length;
     return makeEdit(end, end, `${separator}layer ${name}(visible: ${visible})${eol}`);
+  };
+  const appendPublicSetting = (slot: DslPublicLayerVisibilitySlot) => {
+    const reference = readDslPublicLayerVisibilityTarget(slot.reference);
+    if (!reference) return null;
+    if (reference.authored.path.absolute) return appendSetting(slot.reference);
+    const context = compiled.moduleRuntimeContext;
+    const instances = compiled.moduleSemanticAnalysis?.instances.filter(instance => {
+      const path = context ? context.runtimePathForInstance([], instance) : [instance.statementId];
+      return path.length === slot.instancePath.length && path.every((part, index) => part === slot.instancePath[index]);
+    });
+    if (instances?.length !== 1) return null;
+    const owner = enclosingExampleIndex(compiled.statements, instances[0]!.statementIndex);
+    if (owner === undefined) return null;
+    const boundary = provenRootExampleBoundary(parseDslSnapshot({ normalizedSource: map.source, sourceRevision }, true));
+    if (!boundary || boundary.openerIndex !== owner ||
+        boundary.opener.documentRange.from !== compiled.statements[owner]?.documentRange.from) return null;
+    const close = boundary.closer.documentRange.from;
+    const lineStart = map.source.lastIndexOf("\n", close - 1) + 1;
+    const indent = map.source.slice(lineStart, close);
+    if (!/^[ \t]*$/.test(indent)) return null;
+    const eol = sourceText.includes("\r\n") ? "\r\n" : "\n";
+    const edit = makeEdit(lineStart, lineStart, `${indent}  layer ${slot.reference}(visible: ${visible})${eol}`);
+    return edit && { ...edit, exampleInsertionOwner: owner };
   };
   const bindingEdit = (id: BindingId) => {
     const terminal = findDslLayerBooleanControl(compiled.statements, compiled.bindingAnalysis, id);
@@ -93,7 +116,7 @@ export const planDslLayerVisibilityEdit = ({
       const definitionValue = authoredValue && moduleLayerVisibilityControl(authoredValue,
         foreign?.moduleSemanticAnalysis ?? compiled.moduleSemanticAnalysis);
       if (authoredValue?.kind === "moduleLocal" && !definitionValue) return null;
-      if (definitionValue?.kind !== "moduleParameter") return appendSetting(slot.reference);
+      if (definitionValue?.kind !== "moduleParameter") return appendPublicSetting(slot);
       const instance = compiled.moduleSemanticAnalysis?.instances.find(candidate => {
         const path = context ? context.runtimePathForInstance([], candidate) : [candidate.statementId];
         return candidate.callerModuleDefinitionStatementId === null && path.length === slot.instancePath.length &&
@@ -179,6 +202,18 @@ export const planDslLayerVisibilityEdit = ({
   return span && map.source.slice(span.from, span.to) === String(value.value) ? makeEdit(span.from, span.to, String(visible)) : null;
 };
 
+const asSourceEdit = ({ from, to, expectedText, newText }: PlannedVisibilityEdit): DslLayerVisibilitySourceEdit =>
+  ({ from, to, expectedText, newText });
+
+/** Derive minimal, expectation-bearing edits from the exact compiled Source.
+ * The native transaction owns graph/URI/version validation and candidate
+ * recompilation before applying the returned plan. */
+export const planDslLayerVisibilityEdit = (
+  input: Parameters<typeof planVisibilityEdit>[0]
+): DslLayerVisibilitySourceEdit | null => {
+  const edit = planVisibilityEdit(input);
+  return edit && asSourceEdit(edit);
+};
 
 export type DslLayerVisibilityOperation = {
   targets: readonly DslLayerVisibilityEditTarget[];
@@ -194,19 +229,26 @@ export const planDslLayerVisibilityOperation = (input: {
 }): { edits: readonly DslLayerVisibilitySourceEdit[]; sourceText: string } | null => {
   const { targets, visible, resetToDefault } = input.operation;
   if (!targets.length) return null;
-  const byRange = new Map<string, DslLayerVisibilitySourceEdit>();
+  const byRange = new Map<string, PlannedVisibilityEdit>();
   for (const target of targets) {
-    const edit = planDslLayerVisibilityEdit({ ...input, target, visible, resetToDefault });
+    const edit = planVisibilityEdit({ ...input, target, visible, resetToDefault });
     if (!edit) return null;
     const key = `${edit.from}:${edit.to}`;
     const previous = byRange.get(key);
     if (previous?.newText === edit.newText) continue;
     if (previous) {
-      if (edit.from !== input.sourceText.length || edit.to !== edit.from) return null;
-      byRange.set(key, { ...previous, newText: previous.newText + edit.newText.replace(/^\r?\n/, "") });
+      if (edit.to !== edit.from) return null;
+      if (edit.from === input.sourceText.length) {
+        byRange.set(key, { ...previous, newText: previous.newText + edit.newText.replace(/^\r?\n/, "") });
+      } else {
+        // Only literal public settings proven by the same example boundary
+        // may share a non-EOF insertion point. Parameter and other edits may not.
+        if (edit.exampleInsertionOwner === undefined || edit.exampleInsertionOwner !== previous.exampleInsertionOwner) return null;
+        byRange.set(key, { ...previous, newText: previous.newText + edit.newText });
+      }
     } else byRange.set(key, edit);
   }
-  const edits = [...byRange.values()].sort((a, b) => a.from - b.from || a.to - b.to);
+  const edits = [...byRange.values()].map(asSourceEdit).sort((a, b) => a.from - b.from || a.to - b.to);
   let sourceText = "";
   let cursor = 0;
   for (const edit of edits) {
