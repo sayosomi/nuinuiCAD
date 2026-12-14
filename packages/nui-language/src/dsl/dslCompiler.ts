@@ -2234,17 +2234,41 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
       ...rootTransformationRecipes,
       ...moduleTransformationCompilation.sourceRecipes
     ];
+    const orderedRuntimeRecipes = [
+      ...runtimeRootTransformationRecipes,
+      ...moduleTransformationCompilation.runtimeRecipes
+    ].sort((left, right) =>
+      (left.runtimeSourceOrder ?? left.sourceStatementIndex) -
+      (right.runtimeSourceOrder ?? right.sourceStatementIndex)
+    );
+    // Fractions describe positions within a definition, not between a caller
+    // and its child. A coupled caller edge consumes the child's completed
+    // root branch. Pull only that exact descendant owner's chain before it,
+    // preserving the chain's order and leaving unrelated recipes alone.
+    const runtimeTransformationRecipes: TransformationRecipe[] = [];
+    const emitted = new Set<TransformationRecipe>();
+    const emitRuntimeRecipe = (recipe: TransformationRecipe) => {
+      if (emitted.has(recipe)) return;
+      const caller = recipe.runtimeInstancePath;
+      if (recipe.construction === "edge" && caller) {
+        const ownerIds = new Set(recipe.targets.filter(target => target.stagePath.length === 0).map(target => target.ownerId));
+        for (const child of orderedRuntimeRecipes) {
+          const path = child.runtimeInstancePath;
+          if (path?.length === caller.length + 1 && sameStatementPath(path.slice(0, -1), caller) &&
+              child.targets.some(target => target.stagePath.length === 0 && ownerIds.has(target.ownerId))) {
+            emitRuntimeRecipe(child);
+          }
+        }
+      }
+      emitted.add(recipe);
+      runtimeTransformationRecipes.push(recipe);
+    };
+    for (const recipe of orderedRuntimeRecipes) emitRuntimeRecipe(recipe);
     return {
       ...materialized,
       transformationRecipes,
       documentTransformationRecipes: rootTransformationRecipes,
-      runtimeTransformationRecipes: [
-        ...runtimeRootTransformationRecipes,
-        ...moduleTransformationCompilation.runtimeRecipes
-      ].sort((left, right) =>
-        (left.runtimeSourceOrder ?? left.sourceStatementIndex) -
-        (right.runtimeSourceOrder ?? right.sourceStatementIndex)
-      ),
+      runtimeTransformationRecipes,
       modifiers,
     };
   }

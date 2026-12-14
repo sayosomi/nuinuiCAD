@@ -2161,6 +2161,7 @@ fn materialize_transformation_value(value: &Value, state: &EvaluationState) -> V
 
 fn execute_transformation_invocation(
     recipe: &Value,
+    recipe_index: usize,
     targets: &[RuntimeTransformationTarget],
     numeric_entries_by_element_id: &HashMap<ElementId, Vec<ValidatedNumericBinding>>,
     scalar_binding_resolver: Option<&dyn ScalarDocumentBindingResolver>,
@@ -2298,6 +2299,10 @@ fn execute_transformation_invocation(
         return;
     }
     let stage_name = recipe.get("stageName").and_then(Value::as_str);
+    let alias = recipe
+        .get("id")
+        .and_then(Value::as_str)
+        .map(|id| format!("$recipe-prefix:{id}"));
     for target in targets {
         let Some(output) = state
             .computed_geometry
@@ -2307,6 +2312,35 @@ fn execute_transformation_invocation(
             continue;
         };
         if let Some(stage_name) = stage_name {
+            if let Some(alias) = alias.as_ref().filter(|alias| {
+                target.stage_path.is_empty()
+                    && state
+                        .transformation_dependency_plans
+                        .as_ref()
+                        .and_then(Value::as_array)
+                        .and_then(|plans| plans.get(recipe_index))
+                        .filter(|plan| plan.get("recipeId") == recipe.get("id"))
+                        .and_then(|plan| plan.get("outputStages"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|stages| {
+                            stages.iter().any(|stage| {
+                                stage.get("ownerId").and_then(Value::as_str)
+                                    == Some(target.owner_id.as_str())
+                                    && stage
+                                        .get("stagePath")
+                                        .and_then(Value::as_array)
+                                        .is_some_and(|path| {
+                                            path.len() == 1
+                                                && path[0].as_str() == Some(alias.as_str())
+                                        })
+                            })
+                        })
+            }) {
+                state.transformation_stage_geometry.insert(
+                    transformation_stage_key(&target.runtime_owner_id, std::slice::from_ref(alias)),
+                    output.clone(),
+                );
+            }
             let mut path = target.stage_path.clone();
             path.push(stage_name.to_owned());
             state.transformation_stage_geometry.insert(
@@ -2596,6 +2630,7 @@ fn execute_transformation_recipes_selected(
                     if let Some(pair) = pair {
                         execute_transformation_invocation(
                             recipe,
+                            recipe_index,
                             &pair,
                             numeric_entries_by_element_id,
                             scalar_binding_resolver,
@@ -2607,6 +2642,7 @@ fn execute_transformation_recipes_selected(
                 for target in targets.iter().flatten() {
                     execute_transformation_invocation(
                         recipe,
+                        recipe_index,
                         std::slice::from_ref(target),
                         numeric_entries_by_element_id,
                         scalar_binding_resolver,
@@ -2616,6 +2652,7 @@ fn execute_transformation_recipes_selected(
             } else {
                 execute_transformation_invocation(
                     recipe,
+                    recipe_index,
                     &targets.into_iter().flatten().collect::<Vec<_>>(),
                     numeric_entries_by_element_id,
                     scalar_binding_resolver,

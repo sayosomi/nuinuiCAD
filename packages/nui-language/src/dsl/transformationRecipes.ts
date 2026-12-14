@@ -108,6 +108,26 @@ export const resolveTransformationStageSelection = ({
   };
 };
 
+/** The anonymous authored stage name is local to a definition. A child
+ * snapshot needs a distinct runtime key only when its caller edge would
+ * publish the same stage name for the same materialized owner. */
+export const collidingChildRootStage = (
+  recipe: TransformationRecipe,
+  ownerId: ElementId,
+  recipes: readonly TransformationRecipe[]
+): string | undefined => {
+  const child = recipe.runtimeInstancePath;
+  if (!recipe.stageName || !child || child.length < 2 ||
+      !recipe.targets.some(target => target.ownerId === ownerId && target.stagePath.length === 0 && target.occurrenceIndex === undefined)) return;
+  const collision = recipes.some(caller => {
+    const path = caller.runtimeInstancePath;
+    return caller.construction === "edge" && caller.stageName === recipe.stageName &&
+      path?.length === child.length - 1 && path.every((part, index) => part === child[index]) &&
+      caller.targets.some(target => target.ownerId === ownerId && target.stagePath.length === 0 && target.occurrenceIndex === undefined);
+  });
+  return collision ? `$recipe-prefix:${recipe.id}` : undefined;
+};
+
 export const transformationStageKey = (
   runtimeOwnerId: ElementId,
   occurrenceIndex: string | undefined,

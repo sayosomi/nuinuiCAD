@@ -92,7 +92,7 @@ import { isScalarTypeAssignable } from "./scalarAssignability";
 import type { ReconciledCadContainerInput } from "./containerIndex";
 import type { SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceIndex";
 import type { ModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
-import { resolveTransformationStageSelection, type TransformationRecipe } from "../dsl/transformationRecipes";
+import { collidingChildRootStage, type TransformationRecipe } from "../dsl/transformationRecipes";
 import { effectiveElementActivityById } from "../model/elementActivity";
 import { readableRecordFields, type RecordFieldIdentity, type RecordSemanticAnalysis, type RecordDefinitionSemantic } from "../dsl/recordSemanticAnalysis";
 import {
@@ -6417,21 +6417,25 @@ export const compileModuleScalarRuntime = ({
       const sourceOrder = elementOrderById.get(lowered.elementId);
       if (sourceOrder === undefined) return undefined;
       if (useStatementIndex !== undefined && target.kind === "deferredModuleExportProperty" && !target.stagePath) {
-        // This owner has already been resolved to a concrete public child
-        // drawable. Only the current caller occurrence's edge can supply
-        // its source-position prefix: child/peer recipes are not comparable
-        // by statement index across definitions.
-        const recipes = (transformationRecipes ?? []).filter(recipe =>
-          recipe.construction === "edge" &&
-          recipe.runtimeInstancePath?.length === context.path.length &&
-          recipe.runtimeInstancePath.every((part, index) => part === context.path[index]) &&
+        // Compare authored positions only within the current caller. A
+        // proper child occurrence already completed its own base-branch
+        // recipes by the time this invocation reads the export.
+        const ownerRecipes = (transformationRecipes ?? []).filter(recipe =>
           recipe.targets.some(selector => selector.ownerId === lowered.elementId && selector.stagePath.length === 0)
         );
-        if (recipes.length > 0) {
-          const stage = resolveTransformationStageSelection({
-            ownerId: lowered.elementId, members: [], recipes, useStatementIndex
-          });
-          return { ...lowered, targetSourceOrder: sourceOrder, stagePath: stage.stagePath };
+        const callerEdges = ownerRecipes.filter(recipe =>
+          recipe.construction === "edge" &&
+          recipe.runtimeInstancePath?.length === context.path.length &&
+          recipe.runtimeInstancePath.every((part, index) => part === context.path[index])
+        );
+        if (callerEdges.length > 0) {
+          const preceding = callerEdges.filter(recipe => recipe.sourceStatementIndex < useStatementIndex).at(-1) ??
+            ownerRecipes.filter(recipe =>
+              recipe.runtimeInstancePath?.length === context.path.length + 1 &&
+              context.path.every((part, index) => part === recipe.runtimeInstancePath?.[index])
+            ).at(-1);
+          const stage = preceding && (collidingChildRootStage(preceding, lowered.elementId, ownerRecipes) ?? preceding.stageName);
+          return { ...lowered, targetSourceOrder: sourceOrder, stagePath: [stage ?? "base"] };
         }
       }
       return { ...lowered, targetSourceOrder: sourceOrder };
