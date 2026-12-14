@@ -239,6 +239,40 @@ it("preserves selected stages through immutable geometry aliases", async () => {
 }, runRustParity ? 30000 : undefined);
 
 describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", () => {
+  it("#2241 passes a shadowing collection binder directly to typed label text", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1", 'const item: string = "outside"', 'const Words: string[] = ["alpha", "omega"]',
+      "for item in Words {", "  text Label = label(text: item, anchor: none, size: 3)", "}",
+      "text Outer = label(text: item, anchor: none, size: 3)"
+    ].join("\n"), true);
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    expect(input.bindingVersions).toBeUndefined();
+    const loop = fixture.elements.find(element => element.type === "forGroup")!;
+    const label = fixture.elements.find(element => element.name === "Label")!;
+    const outer = fixture.elements.find(element => element.name === "Outer")!;
+    const binder = fixture.compiled!.doc.bindingAnalysis!.catalog.bindings.find(binding => binding.kind === "iteration")!;
+    expect(binder.id).toBe(`binding:iteration:${loop.id}`);
+    for (const entries of [input.propertyBindings, input.textPropertyBindings]) {
+      expect(entries).toEqual(expect.arrayContaining([expect.objectContaining({
+        elementId: label.id, parameterKey: "text", bindingId: binder.id, expectedType: { kind: "string" }
+      })]));
+    }
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rustStdio!.evaluateInput(input)]) {
+      const result = evaluationPayloadToResult(payload);
+      const generated = result.forGroupGeneratedRows.filter(row => row.templateElementId === label.id);
+      expect(generated.map(row => row.iterationIndex)).toEqual([0, 1]);
+      expect(generated.map(row => result.computedGeometry.get(row.generatedElementId))).toEqual([
+        expect.objectContaining({ text: "alpha" }), expect.objectContaining({ text: "omega" })
+      ]);
+      expect(result.computedGeometry.get(outer.id)).toMatchObject({ text: "outside" });
+      expect(result.computedScalarBindings?.has(binder.id) ?? false).toBe(false);
+      expect(result.errors).toEqual([]);
+      expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+    }
+  });
+
   describe("#2109 ordinary for local scalar declarations", () => {
     const loop = (body: string, max = 1) => [
       `for i in range(min: 0, max: ${max}, step: 1) {`,

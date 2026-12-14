@@ -505,6 +505,123 @@ fn issue1519_record_readiness(probe: Issue1519ReadinessProbeCall<'_>) {
     });
 }
 
+/// An ordinary string collection binder is not a document declaration.
+/// For a direct text binding, use the concrete element's authored ancestor
+/// chain and the decoded collection program as its only admission proof.
+/// A direct ID may be offered to the existing array decoder only if every
+/// use of that extra ID in this payload has the same proof.
+fn scoped_string_iteration_binding_ids<'a>(
+    input: &EvaluationInput,
+    payload: &'a Value,
+    scalar_program: Option<&ValidatedScalarProgram>,
+    binding_versions: Option<&ValidatedBindingVersions>,
+    declared_ids: &HashSet<&str>,
+) -> HashSet<&'a str> {
+    let (Some(program), None, Some(entries)) =
+        (scalar_program, binding_versions, payload.as_array())
+    else {
+        return HashSet::new();
+    };
+    if !entries.iter().any(|entry| {
+        entry
+            .get("bindingId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !declared_ids.contains(id))
+    }) {
+        return HashSet::new();
+    }
+    let mut elements = HashMap::new();
+    for element in &input.elements {
+        let Some(id) = element.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        elements
+            .entry(id)
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(element));
+    }
+    let collections = program
+        .collection_values
+        .iter()
+        .map(|collection| collection.value_id.as_str())
+        .collect::<HashSet<_>>();
+    let element_for = |id: &str| elements.get(id).and_then(|value| *value);
+    let has_owner = |entry: &Value, binding_id: &str| {
+        let Some(mut element) = entry
+            .get("elementId")
+            .and_then(Value::as_str)
+            .and_then(element_for)
+        else {
+            return false;
+        };
+        if element_type(element) != Some("text")
+            || entry.get("parameterKey").and_then(Value::as_str) != Some("text")
+            || !entry.get("expectedType").is_some_and(|value| {
+                matches!(
+                    scalars::decode_scalar_type(value),
+                    Ok(scalars::ScalarType::String)
+                )
+            })
+        {
+            return false;
+        }
+        let mut visited = HashSet::new();
+        let mut owns_id = false;
+        while let Some(owner_id) = element.get("parentGroupId").and_then(Value::as_str) {
+            if !visited.insert(owner_id) {
+                return false;
+            }
+            let Some(owner) = element_for(owner_id) else {
+                return false;
+            };
+            if !matches!(
+                element_type(owner),
+                Some("forGroup" | "group" | "conditionalGroup")
+            ) {
+                return false;
+            }
+            if element_type(owner) == Some("forGroup")
+                && binding_id == format!("binding:iteration:{owner_id}")
+            {
+                owns_id = owner
+                    .get("iterationSourceValueId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|collection| collections.contains(collection))
+                    && owner
+                        .get("iterationElementValueType")
+                        .and_then(|value| value.get("kind"))
+                        .and_then(Value::as_str)
+                        == Some("string")
+                    && owner.get("iterationElementType").is_some_and(|value| {
+                        matches!(
+                            scalars::decode_scalar_type(value),
+                            Ok(scalars::ScalarType::String)
+                        )
+                    });
+            }
+            element = owner;
+        }
+        owns_id
+    };
+    let mut admissions = HashMap::<&str, bool>::new();
+    for entry in entries {
+        let Some(id) = entry.get("bindingId").and_then(Value::as_str) else {
+            continue;
+        };
+        if !declared_ids.contains(id) {
+            let permitted = has_owner(entry, id);
+            admissions
+                .entry(id)
+                .and_modify(|all| *all &= permitted)
+                .or_insert(permitted);
+        }
+    }
+    admissions
+        .into_iter()
+        .filter_map(|(id, admitted)| admitted.then_some(id))
+        .collect()
+}
+
 /// Decodes+validates `input.property_bindings` against the already-decoded
 /// `scalar_program`'s own statement binding ids and `input.elements`' actual
 /// types. Validation order matters: `scalar_program` must be decoded first,
@@ -525,25 +642,107 @@ fn decode_property_bindings(
         .iter()
         .filter_map(|element| Some((element.get("id")?.as_str()?, element.get("type")?.as_str()?)))
         .collect();
-    let valid_binding_ids: HashSet<&str> = scalar_program
-        .map(|program| {
-            program
-                .statements
-                .iter()
-                .map(|statement| statement.binding_id.as_str())
-                .collect()
-        })
-        .unwrap_or_else(|| {
-            binding_versions
-                .map(|versions| versions.binding_ids.iter().map(String::as_str).collect())
-                .unwrap_or_default()
-        });
+    let mut valid_binding_ids = decoded_binding_ids(scalar_program, binding_versions);
+    let iteration_ids = scoped_string_iteration_binding_ids(
+        input,
+        payload,
+        scalar_program,
+        binding_versions,
+        &valid_binding_ids,
+    );
+    valid_binding_ids.extend(iteration_ids);
     validate_property_bindings_payload(payload, &element_type_by_id, &valid_binding_ids)
         .map(Some)
         .map_err(|error| EvaluationCommandError {
             code: error.code.as_str().to_owned(),
             message: error.message,
         })
+}
+
+#[cfg(test)]
+mod scoped_string_iteration_property_tests {
+    use super::*;
+
+    fn fixture() -> EvaluationInput {
+        serde_json::from_value(json!({
+            "elements": [
+                {"id":"loop", "type":"forGroup", "iterationSourceValueId":"words",
+                    "iterationElementValueType":{"kind":"string"}, "iterationElementType":{"kind":"string"}},
+                {"id":"peer", "type":"forGroup", "iterationSourceValueId":"words",
+                    "iterationElementValueType":{"kind":"string"}, "iterationElementType":{"kind":"string"}},
+                {"id":"range", "type":"forGroup", "min":0, "max":1, "step":1},
+                {"id":"group", "type":"group", "parentGroupId":"loop"},
+                {"id":"label", "type":"text", "parentGroupId":"group"},
+                {"id":"valid", "type":"text", "parentGroupId":"group"},
+                {"id":"sibling", "type":"text", "parentGroupId":"peer"},
+                {"id":"number", "type":"text", "parentGroupId":"range"},
+                {"id":"outside", "type":"text"}
+            ],
+            "scalarProgram":{"statements":[], "collectionValues":[
+                {"valueId":"words", "kind":"literal", "members":[
+                    {"kind":"literal","type":{"kind":"string"},"value":{"kind":"string","value":"alpha"}}
+                ]}
+            ]}
+        })).expect("production input shape")
+    }
+
+    fn binding(element: &str, owner: &str, expected: &str) -> Value {
+        json!({"elementId": element, "parameterKey":"text",
+            "bindingId": format!("binding:iteration:{owner}"), "expectedType":{"kind":expected}})
+    }
+
+    #[test]
+    fn genuine_lexical_string_iteration_is_admitted_by_either_property_decoder() {
+        let mut input = fixture();
+        let payload = json!([
+            binding("label", "loop", "string"),
+            binding("sibling", "peer", "string")
+        ]);
+        input.property_bindings = Some(payload.clone());
+        input.text_property_bindings = Some(payload);
+        let program =
+            validate_scalar_program_payload(input.scalar_program.as_ref().unwrap()).unwrap();
+        for result in [
+            decode_property_bindings(&input, Some(&program), None),
+            decode_text_property_bindings(&input, Some(&program), None),
+        ] {
+            let entries = result.unwrap().unwrap();
+            assert_eq!(
+                entries[0].binding_id.as_deref(),
+                Some("binding:iteration:loop")
+            );
+            assert_eq!(
+                entries[1].binding_id.as_deref(),
+                Some("binding:iteration:peer")
+            );
+        }
+    }
+
+    #[test]
+    fn foreign_wrong_type_and_non_collection_ids_do_not_gain_access_in_either_decoder() {
+        let mut input = fixture();
+        let program =
+            validate_scalar_program_payload(input.scalar_program.as_ref().unwrap()).unwrap();
+        for entry in [
+            binding("label", "absent", "string"),
+            binding("label", "peer", "string"),
+            binding("outside", "loop", "string"),
+            binding("label", "loop", "number"),
+            binding("number", "range", "string"),
+        ] {
+            // A valid occurrence of the same ID cannot lend it to a second
+            // context. The duplicate decoder sees its own input independently.
+            let payload = json!([binding("valid", "loop", "string"), entry]);
+            input.property_bindings = Some(payload.clone());
+            input.text_property_bindings = Some(payload);
+            for result in [
+                decode_property_bindings(&input, Some(&program), None),
+                decode_text_property_bindings(&input, Some(&program), None),
+            ] {
+                assert!(result.err().unwrap().code.ends_with("invalid-binding-id"));
+            }
+        }
+    }
 }
 
 fn decode_numeric_bindings(
@@ -879,7 +1078,15 @@ fn decode_text_property_bindings(
     let Some(payload) = input.text_property_bindings.as_ref() else {
         return Ok(None);
     };
-    let valid_binding_ids = decoded_binding_ids(scalar_program, binding_versions);
+    let mut valid_binding_ids = decoded_binding_ids(scalar_program, binding_versions);
+    let iteration_ids = scoped_string_iteration_binding_ids(
+        input,
+        payload,
+        scalar_program,
+        binding_versions,
+        &valid_binding_ids,
+    );
+    valid_binding_ids.extend(iteration_ids);
     validate_text_property_bindings_payload(payload, &text_element_types(input), &valid_binding_ids)
         .map(Some)
         .map_err(|error| EvaluationCommandError {
