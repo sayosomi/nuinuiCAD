@@ -129,6 +129,7 @@ const isRegularModuleExportContinuation = (code: string): boolean =>
 // brace before accepting malformed fragments, and never cross independent
 // statements or structural boundaries to find it.
 const closedModuleExportRecoveryEnd = (lines: readonly DslLexedLine[], start: number): number => {
+  let containsAmbiguousLayer = false;
   for (let index = start; index < lines.length; index += 1) {
     const line = lines[index]!;
     const code = line.codeText.trimEnd();
@@ -137,13 +138,26 @@ const closedModuleExportRecoveryEnd = (lines: readonly DslLexedLine[], start: nu
     const fragment = closes ? code.slice(0, -1) : code;
     // Braces and assignments within a quoted invalid name are not structural.
     const structural = fragment.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "#");
+    const layerShorthand = /^\s*layer\s+[\p{L}_][\p{L}\p{N}_]*\s*(?:,|$)/u.test(fragment);
+    // With no comma or inline closing brace this could instead be the next
+    // independently authored Layer declaration. Do not spend the Module's
+    // only closing brace to rescue that interpretation, even in flat source.
+    containsAmbiguousLayer ||= layerShorthand && !closes && !fragment.includes(",");
     if (/[{}]/.test(structural) || (!isRegularModuleExportContinuation(fragment) &&
         !/^\s*[\p{L}_][\p{L}\p{N}_]*\s*,?\s*$/u.test(fragment) &&
         // A bare Layer entry can look like a Layer declaration. Accept a
         // candidate only in this scan for an actual table closing delimiter.
-        !/^\s*layer\s+[\p{L}_][\p{L}\p{N}_]*\s*(?:,|$)/u.test(fragment) &&
+        !layerShorthand &&
         isUnsafeDslContinuationFragment(structural))) return -1;
-    if (closes) return index;
+    if (closes) {
+      if (!containsAmbiguousLayer) return index;
+      let remainingDepth = 0;
+      for (let later = index + 1; later < lines.length; later += 1) {
+        remainingDepth += valueControlFlowBraceDelta(lines[later]!.codeText);
+        if (remainingDepth < 0) return index;
+      }
+      return -1;
+    }
   }
   return -1;
 };

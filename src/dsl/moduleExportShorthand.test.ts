@@ -6,7 +6,7 @@ import { RustEvaluationProcess } from "../node/rustEvaluationProcess";
 import { prepareRustEvaluation, evaluatePreparedRust, type RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
-import { buildOutputPlan, PX_TO_MM } from "../output/outputCore";
+import { buildOutputPlan } from "../output/outputCore";
 import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
@@ -109,23 +109,38 @@ it("#2393 renames a Layer's backing through shorthand, preserving an equal ordin
   ]);
 });
 
-it.each([false, true])("#2393 selects same-name Layer instances in real SVG and PDF, imported=%s", async imported => {
-  const table = imported ? "layer Outline, Outline" : "Outline, layer Outline";
-  const definition = [
+it.each([false, true].flatMap(imported => (["shorthand", "explicit", "alias", "renamed"] as const)
+  .map(form => ({ imported, form }))))("#2393 exact actual outputs ($form, imported=$imported)", async ({ imported, form }) => {
+  const table = form === "explicit" ? "Outline: Outline, Bright: Bright, layer Outline: layer Outline"
+    : form === "alias" ? "Outline, Bright: Bright, layer Ink: layer Outline"
+    : imported ? "layer Outline, Outline, Bright" : "Outline, Bright, layer Outline";
+  const originalDefinition = [
     "module Piece() {", "  layer Outline", "  layer Draft",
     "  style Thread {", "    color: #0f4f81,", "  }",
+    "  const Bright: number = 7",
     "  line Outline = segment(start:(0,0), end:(20,0))",
     "  line Stitch[Thread] in Outline = segment(start:(0,5), end:(20,5))",
     "  line Helper in Draft = segment(start:(0,400), end:(20,400))",
     `  export { ${table} }`, "}"
   ].join("\n");
+  let definition = originalDefinition;
+  if (form === "renamed") {
+    const renameSource = "nui 1\n" + originalDefinition;
+    const caret = renameSource.lastIndexOf("layer Outline") + "layer ".length + 1;
+    const result = planDslRenameEditsResult(contextFor(renameSource), caret, "Sewn");
+    if (result.status !== "ok") throw new Error(JSON.stringify(result));
+    definition = [...result.plan.edits].reverse().reduce((value, edit) =>
+      value.slice(0, edit.from) + edit.newText + value.slice(edit.to), renameSource).slice("nui 1\n".length);
+    expect(definition).toContain("layer Outline: layer Sewn");
+  }
   const callee = imported ? "p::Piece()" : "Piece()";
-  const selectors = ["Left::A.Outline", "Right::B.Outline", "Left::A.Outline, Right::B.Outline"];
+  const publicLayer = form === "alias" ? "Ink" : "Outline";
+  const selectors = [`Left::A.${publicLayer}`, `Right::B.${publicLayer}`, `Left::A.${publicLayer}, Right::B.${publicLayer}`];
   const text = [
     "nui 1", imported ? 'import "./piece.nui" as p' : definition,
     "group Left {", "  instance A = " + callee, "}",
     "group Right {", "  instance B = " + callee, "}",
-    "point Probe = coordinate(x: Left::A.Outline#length, y: 0)",
+    "point Probe = coordinate(x: Left::A.Outline#length, y: Right::B.Bright)",
     "layout L {", "  place Left(at:(10,10))", "  place Right(at:(260,40))", "}",
     ...selectors.map((s, i) => `svg SVG${i}(layout:L,layers:[${s}],margin:0)`),
     ...selectors.map((s, i) => `print PDF${i}(layout:L,layers:[${s}],paper:a4,orientation:portrait,overlap:10)`)
@@ -175,7 +190,7 @@ it.each([false, true])("#2393 selects same-name Layer instances in real SVG and 
     const probe = elements.find(element => element.name === "Probe")!;
     for (const evaluation of [reference, native]) {
       expect(evaluation.errors).toEqual([]);
-      expect(evaluation.computedGeometry.get(probe.id)).toMatchObject({ kind: "point", x: 20, y: 0 });
+      expect(evaluation.computedGeometry.get(probe.id)).toMatchObject({ kind: "point", x: 20, y: 7 });
       for (const [i, selection] of [[0], [1], [0, 1]].entries()) {
         for (const output of [svgOutputs[i]!, printOutputs[i]!]) {
           const plan = buildOutputPlan({ compiledDocument: doc, output, evaluation });
@@ -195,7 +210,13 @@ it.each([false, true])("#2393 selects same-name Layer instances in real SVG and 
       expect(await rust.exportOutput({ path: pdfPath, payload: pdf.rustPayload })).toEqual({ exported: true });
       const root = new DOMParser().parseFromString(readFileSync(svgPath, "utf8"), "image/svg+xml").documentElement;
       expect([...root.children]).toHaveLength(selection.length);
-      const half = PX_TO_MM / 2;
+      const width = (i === 2 ? 270 : 20) + 25.4 / 96;
+      const height = (i === 2 ? 30 : 0) + 25.4 / 96;
+      expect(root.getAttribute("width")).toMatch(/mm$/);
+      expect(root.getAttribute("height")).toMatch(/mm$/);
+      compare([parseFloat(root.getAttribute("width")!), parseFloat(root.getAttribute("height")!)], [width, height]);
+      compare(root.getAttribute("viewBox")!.split(/\s+/).map(Number), [0, 0, width, height]);
+      const half = 25.4 / 96 / 2;
       const minX = i === 1 ? 260 : 10;
       const maxY = i === 0 ? 15 : 45;
       for (const [j, child] of [...root.children].entries()) {
@@ -206,27 +227,45 @@ it.each([false, true])("#2393 selects same-name Layer instances in real SVG and 
       }
       const actual = parsePdf(readFileSync(pdfPath));
       expect(actual.pages).toHaveLength(i === 0 ? 1 : 2);
-      const drawn = new Set<number>();
       for (const [page, content] of actual.pages.entries()) {
+        const box = [0, 0, 595.276, 841.89];
+        expect(content.box).toEqual(box);
+        expect(content.ops.slice(0, 4).map(row => row.op)).toEqual(["q", "re", "W", "n"]);
+        expect(content.ops[1]?.args).toEqual(box);
+        let depth = 1;
         let move: number[] | undefined;
         let line: number[] | undefined;
         let stitch = false;
-        for (const {op, args} of content.ops) {
-          if (op === "Q" || op === "G") stitch = false;
+        const drawn: number[] = [];
+        const visible: number[] = [];
+        const x = page * 190 - 10;
+        for (const { op, args } of content.ops.slice(4)) {
+          if (op === "q") depth += 1;
+          if (op === "Q") {
+            depth -= 1;
+            if (depth === 0) break; // print decorations are outside the drawable clip
+            stitch = false;
+          }
+          if (op === "G") stitch = false;
           if (op === "RG") stitch = (args as number[]).every((v,k) => Math.abs(v - [15,79,129][k]! / 255) < 0.001);
           if (op === "m") { move = args as number[]; line = undefined; }
           if (op === "l") line = args as number[];
-          if (op !== "S" || !stitch || !move || !line) continue;
-          const x = page * 190 - 10;
+          if (op !== "S") continue;
+          expect(stitch).toBe(true);
+          expect(move).toBeDefined();
+          expect(line).toBeDefined();
           const mm = 25.4 / 72;
-          const actualPoints = [move[0]! * mm + x, move[1]! * mm - 10, line[0]! * mm + x, line[1]! * mm - 10];
+          const actualPoints = [move![0]! * mm + x, move![1]! * mm - 10, line![0]! * mm + x, line![1]! * mm - 10];
           const edge = points.findIndex(p => Math.abs(p[0]! - actualPoints[0]!) < 0.001);
           expect(selection).toContain(edge);
           compare(actualPoints, points[edge]!);
-          if (edge === page) drawn.add(edge);
+          drawn.push(edge);
+          if (points[edge]![0]! >= x && points[edge]![2]! <= x + 210) visible.push(edge);
         }
+        expect(depth).toBe(0);
+        expect(drawn).toEqual(selection);
+        expect(visible).toEqual(selection.filter(edge => edge === page));
       }
-      expect([...drawn]).toEqual(selection);
     }
   } finally {
     rust.dispose();
@@ -248,4 +287,35 @@ it.each([
   expect(compiled.document).toBeNull();
   expect(compiled.diagnostics.map(diagnostic => diagnostic.code)).toContain(code);
   expect(compiled.moduleSemanticAnalysis?.definitions[0]?.sourceExportEntries ?? []).toEqual([]);
+});
+
+it.each([false, true])("#2393 backing F2 preserves the public collection member (explicit=%s)", explicit => {
+  const text = [
+    "nui 1", "module M() {", "  point A = coordinate(x: 2, y: 3)",
+    "  const Samples: point[] = [A]", explicit ? "  export { Samples: Samples }" : "  export { Samples }",
+    "}", "instance Use = M()", "const Count: number = Use.Samples.length"
+  ].join("\n");
+  const ctx = contextFor(text);
+  const declaration = text.indexOf("Samples: point");
+  const slot = text.indexOf("Samples", text.indexOf("export {"));
+  const target = explicit ? slot + "Samples: ".length : slot;
+  const use = text.indexOf("Use.Samples") + "Use.".length;
+  const range = (from: number, name = "Samples") => ({ from, to: from + name.length });
+  expect(queryDslDefinition({ ...ctx, position: target + 1 })?.declarationRange).toEqual(range(declaration));
+  expect(queryDslDefinition({ ...ctx, position: use + 1 })?.declarationRange).toEqual(range(slot));
+  const result = planDslRenameEditsResult(ctx, target + 1, "Moved");
+  if (result.status !== "ok") throw new Error(JSON.stringify(result));
+  expect(result.plan.edits).toEqual([
+    { ...range(declaration), expectedText: "Samples", newText: "Moved" },
+    { ...range(target), expectedText: "Samples", newText: explicit ? "Moved" : "Samples: Moved" }
+  ]);
+  const updated = [...result.plan.edits].reverse().reduce((value, edit) =>
+    value.slice(0, edit.from) + edit.newText + value.slice(edit.to), text);
+  const after = contextFor(updated);
+  const afterDecl = updated.indexOf("Moved: point");
+  const afterSlot = updated.indexOf("Samples: Moved");
+  const afterTarget = afterSlot + "Samples: ".length;
+  const afterUse = updated.indexOf("Use.Samples") + "Use.".length;
+  expect(queryDslDefinition({ ...after, position: afterTarget + 1 })?.declarationRange).toEqual(range(afterDecl, "Moved"));
+  expect(queryDslDefinition({ ...after, position: afterUse + 1 })?.declarationRange).toEqual(range(afterSlot));
 });

@@ -333,6 +333,21 @@ export const buildMultiDocumentSemanticOccurrenceIndex = (input: {
   };
 };
 
+/** The only permitted multi-identity hit is one exact authored slot/backing pair. */
+export const selectProvenExportShorthandBacking = (
+  shortestMatches: readonly MultiDocumentSemanticOccurrence[]
+): MultiDocumentSemanticOccurrence | null => {
+  const identities = new Set(shortestMatches.map(occurrence => identityKey(occurrence.identity)));
+  if (identities.size !== 2) return null;
+  const backings = shortestMatches.filter(occurrence => occurrence.kind === "reference" &&
+    occurrence.backingOfExportShorthand && shortestMatches.some(slot =>
+      slot.kind === "declaration" &&
+      sameIdentity(slot.identity, occurrence.backingOfExportShorthand!) &&
+      slot.location.range.from === occurrence.location.range.from &&
+      slot.location.range.to === occurrence.location.range.to));
+  return backings.length === 1 ? backings[0]! : null;
+};
+
 const occurrenceAt = (
   index: MultiDocumentSemanticOccurrenceIndex,
   documentId: DocumentId,
@@ -356,14 +371,7 @@ const occurrenceAt = (
   );
   const identities = new Set(shortestMatches.map((occurrence) => identityKey(occurrence.identity)));
   if (identities.size === 1) return shortestMatches[0]!;
-  if (identities.size !== 2) return null;
-  const backings = shortestMatches.filter(occurrence => occurrence.kind === "reference" &&
-    occurrence.backingOfExportShorthand && shortestMatches.some(slot =>
-      slot.kind === "declaration" &&
-      sameIdentity(slot.identity, occurrence.backingOfExportShorthand!) &&
-      slot.location.range.from === occurrence.location.range.from &&
-      slot.location.range.to === occurrence.location.range.to));
-  return backings.length === 1 ? backings[0]! : null;
+  return selectProvenExportShorthandBacking(shortestMatches);
 };
 
 export type MultiDocumentDefinitionResult = {

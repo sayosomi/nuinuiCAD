@@ -506,3 +506,38 @@ it("#2393 contains bare Layer entries only within a closed table", () => {
   ] });
   expect(parsed.statements.find(row => row.name === "Ink")).toMatchObject({ kind: "layerDeclaration", line: 6 });
 });
+it.each([["  ", "    "], ["", ""]])(
+  "#2393 keeps a terminal Layer declaration and Module close after an unclosed table (%j)",
+  (bodyIndent, entryIndent) => {
+    const normalizedSource = [
+      "nui 1", "module M() {", bodyIndent + "layer Backing", bodyIndent + "export {",
+      entryIndent + "layer Seam: layer Backing,", bodyIndent + "layer Separate",
+      "}", "point Outside = coordinate(x: 1, y: 2)"
+    ].join("\n");
+    const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: 43 });
+    expect(parsed.diagnostics.map(row => row.code)).toEqual(["module-export-block-unclosed"]);
+    expect(parsed.statements.find(row => row.kind === "moduleExportBlock")).toMatchObject({
+      line: 4, endLine: 5, entries: []
+    });
+    expect(parsed.statements.find(row => row.name === "Separate")).toMatchObject({
+      kind: "layerDeclaration", line: 6, enclosing: { statementIndex: 1, branch: "then" }
+    });
+    expect(parsed.statements.filter(row => row.kind === "blockEnd").map(row => row.line)).toEqual([7]);
+    expect(parsed.statements.find(row => row.name === "Outside")?.enclosing).toBeFalsy();
+  }
+);
+
+it.each(["", "  "])("#2393 accepts a comma-less Layer when the Module has its own close (%j)", indent => {
+  const normalizedSource = [
+    "nui 1", "module M() {", indent + "export {", indent + "layer Ink", indent + "}",
+    indent + "layer Ink", "}", "point Outside = coordinate(x: 1, y: 2)"
+  ].join("\n");
+  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: 44 });
+  expect(parsed.diagnostics).toEqual([]);
+  expect(parsed.statements.find(row => row.kind === "moduleExportBlock")).toMatchObject({
+    line: 3, endLine: 5, entries: [{ name: "Ink", shorthand: true }]
+  });
+  expect(parsed.statements.find(row => row.name === "Ink")).toMatchObject({ kind: "layerDeclaration", line: 6 });
+  expect(parsed.statements.filter(row => row.kind === "blockEnd").map(row => row.line)).toEqual([7]);
+  expect(parsed.statements.find(row => row.name === "Outside")?.enclosing).toBeFalsy();
+});

@@ -470,19 +470,12 @@ export const analyzeModuleSemanticRename = (
     if (statementIndex < 0 || token.to <= token.from || sourceText.slice(token.from, token.to) !== oldName) {
       return { verdict: "rejected", reason: "span-mismatch" };
     }
-    const replacement = geometryArrayOccurrences
-      ? {
-          from: token.from,
-          to: token.to,
-          oldName: sourceText.slice(token.from, token.to),
-          newName
-        }
-      : shorthandRenameReplacement(sourceText, compiled, index, token, target, oldName, newName) ?? {
-          from: token.from,
-          to: token.to,
-          oldName: sourceText.slice(token.from, token.to),
-          newName
-        };
+    const replacement = shorthandRenameReplacement(sourceText, compiled, index, token, target, oldName, newName) ?? {
+      from: token.from,
+      to: token.to,
+      oldName: sourceText.slice(token.from, token.to),
+      newName
+    };
     const key = `${replacement.from}:${replacement.to}`;
     if (seen.has(key)) continue;
     seen.add(key);

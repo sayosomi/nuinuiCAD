@@ -9302,3 +9302,60 @@ it("#2350 Problems authority notifies start and settlement and isolates disposed
   expect(seen).toHaveLength(3);
   expect(pending()).toBe(false);
 });
+
+it.each([false, true])("#2393 native saved-graph F2 expands only the shorthand backing (Layer=%s)", async layer => {
+  const rootPath = "/workspace/shorthand-root.nui";
+  const dependencyPath = "/workspace/shorthand-lib.nui";
+  const dependency = "nui 1\nexport module Other() {\n}\n";
+  const lines = [
+    "nui 1", 'import "./shorthand-lib.nui" as lib', "instance Foreign = lib::Other()",
+    "module Local() {",
+    layer ? "  layer Ink" : "  line Ink = segment(start: (0,0), end: (20,0))",
+    ...(layer ? ["  line Stitch in Ink = segment(start: (0,5), end: (20,5))"] : []),
+    layer ? "  export { layer Ink }" : "  export { Ink }", "}",
+    "group Result {", "  instance Use = Local()", "}",
+    ...(layer
+      ? ["layout L {", "  place Result(at: (0,0))", "}", "svg S(layout: L, layers: [Result::Use.Ink])"]
+      : ["const Length: number = Result::Use.Ink#length"])
+  ];
+  const source = lines.join("\n");
+  const exportLine = lines.findIndex(line => line.startsWith("  export"));
+  const column = lines[exportLine]!.lastIndexOf("Ink");
+  const position = new vscode.Position(exportLine, column + 1);
+  const root = documentFor(rootPath, source);
+  mocks.files.set(rootPath, encoder.encode(source));
+  mocks.files.set(dependencyPath, encoder.encode(dependency));
+  mocks.textDocuments = [root];
+  mocks.findFiles.mockResolvedValue([rootPath, dependencyPath].map(file => vscode.Uri.file(file) as unknown as TestUri));
+  const host = createVscodeModuleMultiDocumentHost(undefined, true);
+  host.start();
+  try {
+    await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.nodes).toHaveLength(2));
+    const prepared = await host.prepareRename(root, position);
+    expect(prepared).toMatchObject({ handled: true, value: {
+      placeholder: "Ink", range: { start: { line: exportLine, character: column },
+        end: { line: exportLine, character: column + 3 } }
+    } });
+    const result = await host.provideRenameEdits(root, position, "Moved");
+    expect(result.handled).toBe(true);
+    const edits = (result.value as { replacements: {
+      uri: TestUri; range: { start: { line: number; character: number }; end: { line: number; character: number } }; newText: string
+    }[] }).replacements;
+    const actual = edits.map(edit => [
+      edit.uri.fsPath, edit.range.start.line, edit.range.start.character, edit.range.end.character, edit.newText
+    ]).sort((a, b) => Number(a[1]) - Number(b[1]));
+    const editedRows = layer ? [4, 5, exportLine] : [4, exportLine];
+    expect(actual).toEqual(editedRows.map(line => {
+      const from = lines[line]!.indexOf("Ink");
+      return [rootPath, line, from, from + 3, line === exportLine ? (layer ? "Ink: layer Moved" : "Ink: Moved") : "Moved"];
+    }));
+    const changedDependency = documentFor(dependencyPath, dependency.replace("Other", "DirtyOther"), { dirty: true, version: 2 });
+    mocks.textDocuments = [root, changedDependency];
+    mocks.changeListeners[0]?.({ document: changedDependency });
+    await vi.waitFor(async () => {
+      expect(await host.provideRenameEdits(root, position, "Moved")).toMatchObject({ handled: true, value: undefined });
+    });
+  } finally {
+    host.dispose();
+  }
+});
