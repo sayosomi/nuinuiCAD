@@ -1,0 +1,87 @@
+name: Issue 2278 fixed-tree diagnostic
+on:
+  push:
+    branches: [dot/issue-2278-slice-1d-ci]
+    paths: ['.github/workflows/issue-2278-slice-1d-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  fixed-shard:
+    if: github.run_attempt == 1
+    name: Fixed shard 1/3 on ${{ matrix.arm }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: A
+            source: 37d277ab4c784b0e0202d5520c501c6e5844b8d1
+            tree: 152d5f8958517217f95f5eb9d7a509b51f3dee20
+          - arm: B
+            source: f6b0c72a9894750b45d8e95972fb243d9192aa9d
+            tree: ffab10d72228b82af52332c0bca3a7a87e2764f3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.22.3
+      - name: Verify fixed sources and export identical diagnostic overlay
+        shell: bash
+        env:
+          SOURCE: ${{ matrix.source }}
+          EXPECTED_TREE: ${{ matrix.tree }}
+          BASE: 37d277ab4c784b0e0202d5520c501c6e5844b8d1
+          CANDIDATE: f6b0c72a9894750b45d8e95972fb243d9192aa9d
+          TOPIC: 15f3dc1ec669ba3517049db2a74b551b0cf35ad1
+          OVERLAY: d1977230b4ecc170751f21bbc2903a216faa2b36
+          PATH_IN_SOURCE: vscode-extension/src/extension.test.ts
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=2 origin "$BASE" "$CANDIDATE" "$OVERLAY"
+          test "$(git rev-parse "$SOURCE^{tree}")" = "$EXPECTED_TREE"
+          test "$(git show -s --format=%P "$CANDIDATE")" = "$BASE $TOPIC"
+          for sha in "$BASE" "$CANDIDATE"; do
+            test "$(git rev-parse "$sha:$PATH_IN_SOURCE")" = b724951ab1658cbe296177212480c140b47738ce
+          done
+          test "$(git diff --name-only "$BASE" "$OVERLAY")" = "$PATH_IN_SOURCE"
+          patch="$RUNNER_TEMP/issue-2278.patch"
+          git diff --binary "$BASE" "$OVERLAY" -- "$PATH_IN_SOURCE" > "$patch"
+          test -s "$patch"
+          sha256sum "$patch"
+          echo "Harness=$GITHUB_SHA Source=$SOURCE Tree=$EXPECTED_TREE Overlay=$OVERLAY"
+          mkdir "$RUNNER_TEMP/issue-2278-export"
+          git archive "$SOURCE" | tar -xf - -C "$RUNNER_TEMP/issue-2278-export"
+          git -C "$RUNNER_TEMP/issue-2278-export" apply --check "$patch"
+          git -C "$RUNNER_TEMP/issue-2278-export" apply "$patch"
+          test "$(git hash-object "$RUNNER_TEMP/issue-2278-export/$PATH_IN_SOURCE")" = "$(git rev-parse "$OVERLAY:$PATH_IN_SOURCE")"
+      - name: Provision and run the original Full Node shard
+        shell: bash
+        env:
+          BUILD_PARITY: 'true'
+          VITEST_JUNIT_OUTPUT_FILE: ${{ runner.temp }}/full-node-shard-1.xml
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/issue-2278-export"
+          cat /etc/os-release
+          node --version
+          rustc --version
+          npm ci
+          cargo build --quiet --manifest-path rust-evaluator/Cargo.toml --example evaluate_fixture --bin evaluation_stdio
+          sha256sum rust-evaluator/target/debug/examples/evaluate_fixture rust-evaluator/target/debug/evaluation_stdio
+          npm run build:mcp
+          test -s mcp-server/dist/server.js
+          npm test -- --shard=1/3 2>&1 | tee "$RUNNER_TEMP/full-node-shard-1.log"
+      - name: Preserve structured evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: issue-2278-${{ matrix.arm }}-${{ github.run_id }}
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/full-node-shard-1.xml
+            ${{ runner.temp }}/full-node-shard-1.log
+            ${{ runner.temp }}/issue-2278.patch
