@@ -3012,7 +3012,10 @@ describe("#2367 S2 compiler and producer pre-edit proof", () => {
           expect(resultRows(result, targetFor(8, token))?.map(row => row.value))
             .toEqual([7, [0, 0], [4, 3], false, 0, 270]);
         }
-        expect(resultRows(result, targetFor(11, "SeedArc"))).toBeNull();
+        expect(resultRows(result, targetFor(11, "SeedArc"))?.map(row => row.field)).toEqual([
+          "length", "radius", "center", "start", "end", "startAngleDeg", "endAngleDeg",
+          "sweepAngleDeg", "startRadiusAngleDeg", "endRadiusAngleDeg"
+        ]);
         expect(resultRows(result, targetFor(12, "Edge"))).not.toBeNull();
         expect(resultRows(result, targetFor(13, "source"))).toBeNull();
         const wrongStage = new Map(result.transformationStageGeometry);
@@ -3035,6 +3038,69 @@ describe("#2367 S2 compiler and producer pre-edit proof", () => {
         expect(resultRows(result, observedUse)?.map(row => row.value)).toEqual([10, [4, 5], [14, 5], 0, 180]);
         expect(result.evaluatedElementIds.has(id("Route"))).toBe(false);
         expect(resultRows(result, pathUse)).toBeNull();
+      }
+    } finally { await rust.dispose(); }
+  }, 90_000);
+});
+
+describe("#2367 S3 ordinary scope and concrete publication matrix in actual TS/Rust", () => {
+  it.each([false, true])("proves stage or occurrence through every admitted shape (grouped=%s)", async grouped => {
+    const shapes = [
+      ["Edge", "line", 10], ["Round", "arcLine", Math.PI * 5], ["Curve", "bezierCurve", 10],
+      ["Inset", "offsetLine", 10], ["Joined", "joinedPath", 20], ["Poly", "polyline", 7]
+    ] as const;
+    const contents = [
+      "line Edge = segment(start: (0,0), end: (10,0))",
+      "move Edge(from: (0,0), to: (4,5))",
+      "const Round: path = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+      "curve Curve = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
+      "line Inset = offset(sources: [Edge], distance: 2, side: @right, closed: false)",
+      "line Next = segment(start: (14,5), end: (14,15))",
+      "line Joined = join(paths: [Edge, Next], closed: false)",
+      "const Poly: path = polyline(points: [(0,0),(4,0),(4,3)], closed: false)",
+      ...shapes.map(([name]) => `path Result${name} = from(source: ${name})`),
+      "move ResultEdge(from: (0,0), to: (20,30))"
+    ];
+    const lines = ["nui 1", ...(grouped ? ["group G {", ...contents.map(text => "  " + text), "}"] : contents)];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const statement = (name: string) => doc.statements.findIndex(s => s.name === name);
+    const id = (name: string) => doc.statementMap!.elementIdByStatementIndex.get(statement(name))!;
+    const sid = (name: string) => doc.statementMap!.statementIdByStatementIndex!.get(statement(name))!;
+    const options = optionsFor(fixture), wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(wire).not.toHaveProperty("inspectionSelector");
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+    try {
+      const evaluations = [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(wire)]
+        .map(payload => evaluationPayloadToResult(payload));
+      for (const [name, kind, length] of shapes) {
+        const destination = "Result" + name, idDestination = id(destination);
+        const lineIndex = lines.findIndex(row => row.includes(`path ${destination} =`));
+        const exactInput = name === "Round" || name === "Poly"
+          ? { kind: "geometryValue", occurrence: { sourceStatementId: sid(name), instancePath: [] } }
+          : { kind: "drawable", elementId: id(name), stagePath: [name === "Edge" ? (grouped ? "$prefix:3" : "$prefix:2") : "final"] };
+        expect(wire.geometryInputTargets?.find(row => row.elementId === idDestination)?.parameters)
+          .toContainEqual(expect.objectContaining({ parameterKey: "source", target: expect.objectContaining(exactInput) }));
+        for (const token of ["from", "source", name]) {
+          const target = queryDslMaterializedGeometryOperandEvaluationResult(doc, {line: lineIndex, character: lines[lineIndex]!.lastIndexOf(token)});
+          if (!target || !("source" in target)) throw new Error("missing exact construction/source target in " + destination);
+          expect(target).toMatchObject({destinationStatementId: sid(destination), elementId: idDestination, source: exactInput});
+          for (const evaluation of evaluations) {
+            expect(evaluation.errors).toEqual([]);
+            expect(evaluation.preMutationGeometry?.get(idDestination)).toMatchObject({elementId: idDestination, kind});
+            const rows = materializedLinearOperandEvaluationResultRows(evaluation, target);
+            const lengthRow = rows?.find(row => row.field === "length");
+            expect(lengthRow?.value).toBeCloseTo(length, 9);
+            if (name === "Edge") {
+              expect(rows?.find(row => row.field === "start")?.value).toEqual([4, 5]);
+              expect(evaluation.computedGeometry.get(idDestination)).toMatchObject({start: {x:24,y:35}});
+            }
+          }
+        }
       }
     } finally { await rust.dispose(); }
   }, 90_000);

@@ -1967,3 +1967,44 @@ it("#2367 S2 selects only the exact authored materialized line stage and immutab
     ...semantic, rootGeometryReferencesByStatementId: sites
   }})).toBeNull();
 });
+
+it("#2367 S3 accepts same-scope authored ordinary Group operands without admitting outer or qualified paths", () => {
+  const rows = ["nui 1", "line Outer = segment(start: (0,0), end: (10,0))", "group G {",
+    "  line Edge = segment(start: (0,0), end: (10,0))", "  move Edge(from: (0,0), to: (4,5))",
+    "  const Round: path = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+    "  path A = from(source: Edge)", "  path B = from(source: Round)",
+    "  path C = from(source: Outer)", "}"];
+  const doc = compiled(rows.join("\r\n"), true);
+  expect(doc.diagnostics).toEqual([]);
+  const idx = (name: string) => doc.statements.findIndex(s => s.name === name);
+  const read = (line: number, token: string) => queryDslMaterializedGeometryOperandEvaluationResult(doc, {
+    line, character: rows[line]!.lastIndexOf(token)
+  });
+  const sid = (name: string) => doc.statementMap!.statementIdByStatementIndex!.get(idx(name))!;
+  const id = (name: string) => doc.statementMap!.elementIdByStatementIndex.get(idx(name))!;
+  for (const [line, token, name, role, source] of [
+    [6, "from", "A", "construction", {kind:"drawable", elementId: id("Edge"), stagePath:["$prefix:4"]}],
+    [6, "source", "A", "argument", {kind:"drawable", elementId: id("Edge"), stagePath:["$prefix:4"]}],
+    [7, "Round", "B", "reference", {kind:"geometryValue", occurrence:{sourceStatementId:sid("Round"), instancePath:[]}}]
+  ] as const) expect(read(line, token)).toMatchObject({
+    destinationStatementId: sid(name), elementId: id(name), role, source
+  });
+  expect(read(8, "Outer")).toBeNull();
+});
+
+it("#2367 S3 admits a same-Group direct arc construction without opening cross-scope uses", () => {
+  const rows = ["nui 1", "line Outer = segment(start: (0,0), end: (5,0))", "group G {",
+    "  const Arc: path = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+    "  path Result = from(source: Arc)", "  path CrossScope = from(source: Outer)", "}"];
+  const doc = compiled(rows.join("\r\n"), true);
+  expect(doc.diagnostics).toEqual([]);
+  const id = doc.statementMap!.statementIdByStatementIndex!.get(doc.statements.findIndex(s => s.name === "Arc"))!;
+  for (const [token, role] of [["from", "construction"], ["source", "argument"], ["Arc", "reference"]] as const) {
+    const start = rows[4]!.lastIndexOf(token);
+    for (const delta of new Set([0, 1, token.length])) {
+      expect(queryDslMaterializedGeometryOperandEvaluationResult(doc, {line: 4, character: start + delta}))
+        .toMatchObject({ role, source: { kind: "geometryValue", occurrence: { sourceStatementId: id, instancePath: [] } } });
+    }
+  }
+  expect(queryDslMaterializedGeometryOperandEvaluationResult(doc, {line: 5, character: rows[5]!.indexOf("source")})).toBeNull();
+});

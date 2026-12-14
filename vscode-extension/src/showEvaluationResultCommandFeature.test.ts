@@ -1736,7 +1736,7 @@ it.each(["en", "ja"] as const)("#2199 shows materialized line/path result rows a
       expect(mocks.clipboard).toHaveBeenCalledTimes(count);
       expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
     }
-    fixture.editor.selection.active = { line, character: lines[line]!.lastIndexOf(operand) };
+    fixture.editor.selection.active = { line, character: lines[line]!.indexOf("=") };
     await run();
     expect(request).toHaveBeenCalledTimes(count);
     expect(pickers.at(-1)?.items.map(item => item.label)).toEqual([language === "en" ? "Close" : "閉じる"]);
@@ -2128,7 +2128,7 @@ it.each(["en", "ja"] as const)("#2367 S2 reads construction and source geometry 
       }
     }
   }
-  for (const [line, token] of [[11, "SeedArc"], [12, "source"]] as const) {
+  for (const [line, token] of [[12, "source"]] as const) {
     selectAt(line, token);
     await run();
     expect(request).toHaveBeenCalledTimes(++count);
@@ -2156,4 +2156,58 @@ it.each(["en", "ja"] as const)("#2367 S2 reads construction and source geometry 
   fixture.generation++;
   stale.accept();
   expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
+});
+
+it.each(["en", "ja"] as const)("#2367 S3 displays each supported same-Group direct source through the registered command (%s)", async language => {
+  const cases = [
+    ["Edge", "Line length", "直線の長さ", ["10", "(4, 5)", "(14, 5)", "0", "180"]],
+    ["Round", "Arc length", "円弧の長さ", [String(Math.PI * 5), "10", "(0, 0)", "(10, 0)",
+      `(${Math.cos(Math.PI / 2) * 10}, 10)`, "90", "0", "90", "0", "90"]],
+    ["Curve", "Curve length", "曲線の長さ", ["10", "(0, 0)", "(10, 0)", "0", "180"]],
+    ["Offset", "Path length", "パスの長さ", ["10", "(0, -2)", "(10, -2)", "false", "0", "180"]],
+    ["Joined", "Path length", "パスの長さ", ["20", "(0, 0)", "(10, 10)", "false", "0", "270"]],
+    ["Poly", "Path length", "パスの長さ", ["7", "(0, 0)", "(4, 3)", "false", "0", "270"]]
+  ] as const;
+  const prefix = ["nui 1", "line Outer = segment(start: (20,0), end: (30,0))", "group G {",
+    "  line Edge = segment(start: (0,0), end: (10,0))",
+    "  const Round: path = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+    "  curve Curve = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
+    "  line Offset = offset(sources: [Edge], distance: 2, side: @right, closed: false)",
+    "  line Next = segment(start: (10,0), end: (10,10))",
+    "  line Joined = join(paths: [Edge, Next], closed: false)",
+    "  const Poly: path = polyline(points: [(0,0),(4,0),(4,3)], closed: false)",
+    "  move Edge(from: (0,0), to: (4,5))"];
+  const suffix = prefix.length + cases.length;
+  const lines = [...prefix, ...cases.map(([source]) => `  path Read${source} = from(source: ${source})`),
+    "  move ReadEdge(from: (0,0), to: (20,30))", "  path Cross = from(source: Outer)", "}"];
+  const { fixture, run, request, pickers } = setup(lines.join("\r\n"), language, true);
+  const ja = language === "ja";
+  const fields = ja ? ["半径", "中心点", "始点", "終点", "始点角度", "終点角度", "回転角", "始点半径角度", "終点半径角度", "閉じているか"]
+    : ["Radius", "Center point", "Start point", "End point", "Start angle", "End angle", "Sweep angle", "Start radius angle", "End radius angle", "Closed"];
+  let count = 0;
+  for (const [i, [source, enLength, jaLength, values]] of cases.entries()) {
+    const line = prefix.length + i;
+    const descriptions = source === "Round" ? fields.slice(0, 9) : values.length === 5
+      ? fields.slice(2, 6) : [fields[2], fields[3], fields[9], fields[4], fields[5]];
+    for (const token of ["from", "source", source]) {
+      for (const [row, value] of values.entries()) {
+        fixture.editor.selection.active = { line, character: lines[line]!.lastIndexOf(token) + [0, 1, token.length][row % 3]! };
+        await run();
+        expect(request).toHaveBeenCalledTimes(++count);
+        expect(request.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
+        const picker = pickers.at(-1)!;
+        expect(picker.items.map(item => [item.label, item.description])).toEqual(values.map((text, index) =>
+          [index === 0 ? text + " mm" : text, "= " + (index === 0 ? (ja ? jaLength : enLength) : descriptions[index - 1])]));
+        picker.select(row);
+        picker.accept();
+        expect(mocks.clipboard).toHaveBeenCalledTimes(count);
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+      }
+    }
+  }
+  fixture.editor.selection.active = {line: suffix + 1, character: lines[suffix + 1]!.indexOf("source")};
+  await run();
+  expect(request).toHaveBeenCalledTimes(count);
+  expect(pickers.at(-1)?.items.map(item => item.label)).toEqual([ja ? "閉じる" : "Close"]);
+  expect(mocks.clipboard).toHaveBeenCalledTimes(count);
 });
