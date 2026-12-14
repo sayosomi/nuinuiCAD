@@ -466,6 +466,103 @@ beforeAll(() => {
 }, 125_000);
 
 describe("multi-document module runtime", () => {
+  it.each([
+    ["off-path", "evaluation-path-distance-off-source-point1"],
+    ["disabled", "evaluation-geometry-builtin-disabled"],
+    ["invalid", "evaluation-geometry-builtin-unavailable"],
+    ["captured", null]
+  ] as const)("#2392 saved supplied argument retains its receiver and caller prefix: %s", async (form, issueCode) => {
+    const library = savedSource("file:///prefix-2392/lib.nui", "prefix-2392-receiver", [
+      "nui 1", "export module Receiver(amount: number) {",
+      "  line Answer = segment(start: (0,0), end: (amount,0))", "}"
+    ].join("\n"));
+    const current = rootSource("file:///prefix-2392/main.nui", [
+      "nui 1", 'import "./lib.nui" as lib',
+      "line L = segment(start: (0,0), end: (100,0))",
+      `point P = coordinate(x: ${form === "invalid" ? "1 / 0" : "120"}, y: ${form === "off-path" ? "5" : "0"}, enabled: ${form !== "disabled"})`,
+      "point Q = coordinate(x: 170, y: 0)",
+      "move L(from: (0,0), to: (100,0))",
+      "instance Use = lib::Receiver(amount: pathDistance(path: L, point1: P, point2: Q))",
+      "move L(from: (0,0), to: (200,0))",
+      "instance Control = lib::Receiver(amount: pathDistance(path: L, point1: L#start, point2: L#end))"
+    ].join("\n"));
+    const { compiled, graph, context, semantics } = await compileImported(
+      current, new Map([[current.documentId + "|./lib.nui", library]]), undefined, undefined, true
+    );
+    expect(graph.valid).toBe(true);
+    expect(compiled.diagnostics).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("Missing saved prefix graph");
+    const elements = compiled.document.elements;
+    const definition = semantics.analysesByDocument.get(library.documentId)!.definitions.find(item => item.name === "Receiver")!;
+    const binding = (name: string) => moduleParameterScalarBindingIdFor(context.runtimePathForInstance([],
+      compiled.moduleSemanticAnalysis!.instances.find(instance => instance.name === name)!), definition.statementId, "0");
+    const answer = (name: string) => elements.find(item => item.name === "Answer" && item.parentGroupId === elements.find(e => e.name === name)!.id)!;
+    const id = (name: string) => elements.find(item => item.name === name)!.id;
+    const inputOptions = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+    const prepared = prepareRustEvaluation(elements, inputOptions);
+    expect(prepared.rustEligible).toBe(true);
+    const wire = prepared.input.bindingVersions!;
+    const versions = wire.versions.filter(version => version.bindingId === binding("Use") && version.initializer);
+    expect(versions).toHaveLength(1);
+    const resultOf = (name: string) => wire.versions.find(version => version.bindingId === binding(name) && version.initializer);
+    expect(binding("Use")).not.toBe(binding("Control"));
+    const lineTarget = (prefix: string) => ({
+      kind: "geometryReference", expectedGeometryType: "path",
+      target: { statementId: id("L"), statementIndex: 0, geometryType: "line", stagePath: [prefix] }
+    });
+    expect(versions[0]).toMatchObject({
+      bindingId: binding("Use"), sourceOrder: 4,
+      initializer: {
+        kind: "call", name: "pathDistance", args: [
+          lineTarget("$prefix:5"),
+          { kind: "geometryReference", expectedGeometryType: "point",
+            target: { statementId: id("P"), statementIndex: 1, geometryType: "point", stagePath: ["final"] } },
+          { kind: "geometryReference", expectedGeometryType: "point",
+            target: { statementId: id("Q"), statementIndex: 2, geometryType: "point", stagePath: ["final"] } }
+        ]
+      }
+    });
+    expect(resultOf("Control")).toMatchObject({
+      bindingId: binding("Control"), sourceOrder: 7,
+      initializer: { kind: "call", args: [
+        lineTarget("$prefix:7"),
+        ...(["start", "end"] as const).map(pointKey => ({
+          kind: "geometryReference", expectedGeometryType: "point",
+          target: { statementId: id("L"), statementIndex: 0, geometryType: "point", pointKey, stagePath: ["$prefix:7"] }
+        }))
+      ] }
+    });
+    const rust = exactRustProcessFor2392();
+    try {
+      const ts = evaluateCompiled(compiled);
+      const real = await evaluatePreparedRust(prepared, async wire => await rust.request(wire) as EvaluationPayload);
+      for (const result of [ts, real]) {
+        expect(result.computedGeometry.get(id("L"))).toMatchObject({
+          start: { x: 300, y: 0 }, end: { x: 400, y: 0 }
+        });
+        expect(result.computedScalarBindings?.get(binding("Control"))).toMatchObject({ status: "ok", value: { kind: "number", value: 100 } });
+        expect(result.computedGeometry.get(answer("Control").id)).toMatchObject({ kind: "line", length: 100 });
+        if (issueCode) {
+          expect(result.computedScalarBindings?.get(binding("Use"))).toMatchObject({ status: "error", issueCode });
+          expect(result.computedGeometry.has(answer("Use").id)).toBe(false);
+          // Off-path reports the named parameter; unavailable dependencies
+          // report the canonical receiver BindingId, in both engines.
+          expect(result.errors.filter(error => error.elementId === answer("Use").id))
+            .toEqual([expect.objectContaining({
+              elementName: "Answer", missingDependencyId: form === "off-path" ? "amount" : binding("Use")
+            })]);
+          expect(result.errors.some(error => error.elementId === answer("Control").id)).toBe(false);
+        } else {
+          expect(result.errors).toEqual([]);
+          expect(result.computedScalarBindings?.get(binding("Use"))).toMatchObject({ status: "ok", value: { kind: "number", value: 50 } });
+          expect(result.computedGeometry.get(answer("Use").id)).toMatchObject({ kind: "line", length: 50 });
+        }
+      }
+    } finally {
+      rust.dispose();
+    }
+  });
+
   it("#2392 distinguishes lexical defaults, caller shadowing and omitted or explicit none", async () => {
     const library = savedSource("file:///defaults-2392/library.nui", "scope-defaults-2392", [
       "nui 1", "const seed: number = 3",
@@ -595,7 +692,7 @@ describe("multi-document module runtime", () => {
     }
   });
 
-  it.each(["inline", "const", "literal"] as const)(
+  it.each(["inline", "const", "literal", "materialized from"] as const)(
     "#2392 copies the closed outline using the %s caller angle and exports it",
     async form => {
       const source = [
@@ -609,14 +706,19 @@ describe("multi-document module runtime", () => {
         "instance Turn = AxisOwner()",
         ...(form === "const" ? ["const Angle: number = Turn.axis#startAngleDeg - 90"] : []),
         "group Result {",
-        `  instance Use = lib::CopyEar(origin: Source::Origin, destination: Destination, turn: ${form === "inline" ? "Turn.axis#startAngleDeg - 90" : form === "const" ? "Angle" : "90"}, first: Source::A, second: Source::B, third: Source::C)`,
+        `  instance Use = lib::CopyEar(origin: Source::Origin, destination: Destination, turn: ${form === "const" ? "Angle" : form === "literal" ? "90" : "Turn.axis#startAngleDeg - 90"}, first: Source::A, second: Source::B, third: Source::C)`,
         "}", "layout L {", "  place Result(at: (0,0))", "}", "svg S(layout:L, layers:[default], margin:0)"
       ].join("\n");
       const main = rootSource("file:///copy-ear-2392/main.nui", source);
       const lib = savedSource("file:///copy-ear-2392/copy.nui", "copy-ear-2392-v1", [
         "nui 1", "export module CopyEar(origin: point, destination: point, turn: number, first: path, second: path, third: path) {",
         "  group Inside {",
-        "    transformCopy Copied(startPoint: origin, endPoint: destination, angleDeg: turn, visible: false, parts: [outer: first, inner: second, base: third])",
+        ...(form === "materialized from" ? [
+          "    path FirstPath = from(source: first, visible: false)",
+          "    path SecondPath = from(source: second, visible: false)",
+          "    path ThirdPath = from(source: third, visible: false)"
+        ] : []),
+        `    transformCopy Copied(startPoint: origin, endPoint: destination, angleDeg: turn, visible: false, parts: [${form === "materialized from" ? "outer: FirstPath, inner: SecondPath, base: ThirdPath" : "outer: first, inner: second, base: third"}])`,
         "    line Outline = join(paths: [Copied.outer, Copied.inner, Copied.base], closed: true)", "  }", "}"
       ].join("\n"));
       const { compiled, graph } = await compileImported(main, new Map([[`${main.documentId}|./copy.nui`, lib]]), undefined, undefined, true);
