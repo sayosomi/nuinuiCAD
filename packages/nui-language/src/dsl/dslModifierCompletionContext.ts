@@ -1,6 +1,9 @@
 import type { DslReferencePath } from "./dslReferenceTokens";
 import type { CompiledDslDocument } from "./dslDocument";
-import { parseNameWithModifiers, type DslCallDiagnostic } from "./dslCallParser";
+import { matchingSquareClose, parseNameWithModifiers, type DslCallDiagnostic } from "./dslCallParser";
+import { scanDslTypedDeclarationHeader } from "./dslDeclarationParser";
+import { parseDslDeclaredValueType } from "./dslTypeParser";
+import { isDslGeometryValueType } from "./dslValueTypes";
 import { modifierPublicColorReference, modifierPropertyMetadata, modifierPropertySchema } from "./dslModifierAuthoring";
 import { scanDslSource } from "./dslTokens";
 import { physicalSpanForLogicalRange, physicalToLogicalOffset } from "./logicalStatementSourceMap";
@@ -65,6 +68,16 @@ const authoredProperties = (compiled: CompiledDslDocument | undefined, modifierL
 };
 
 const selectorOpening = (code: string): number | null => {
+  const constPrefix = /^\s*(?:export\s+)?(?=const\b)/.exec(code);
+  if (constPrefix) {
+    const offset = constPrefix[0].length;
+    const source = code.slice(offset);
+    const { colon, styleAt } = scanDslTypedDeclarationHeader(source);
+    if (colon < 0 || styleAt < 0) return null;
+    const diagnostics: DslCallDiagnostic[] = [];
+    const type = parseDslDeclaredValueType(source, { start: colon + 1, end: styleAt }, diagnostics);
+    return diagnostics.length === 0 && isDslGeometryValueType(type.valueType) ? styleAt + offset : null;
+  }
   const example = /^\s*example\s*\[/.exec(code);
   if (example) return example[0].length - 1;
   const header = /^\s*(?:export\s+)?(point|line|arc|curve|path|group|text|instance|extract|transformCopy)\s+([^=()[\]]*?)\[/.exec(code);
@@ -75,7 +88,7 @@ const selectorOpening = (code: string): number | null => {
 const selectorRangeAt = (code: string, cursor: number) => {
   const open = selectorOpening(code);
   if (open === null) return null;
-  const close = code.indexOf("]", open + 1);
+  const close = matchingSquareClose(code, open);
   const end = close < 0 ? code.length : close;
   const prefix = code.slice(open + 1, cursor);
   if (cursor <= open || cursor > end || /["'=():]/.test(prefix)) return null;

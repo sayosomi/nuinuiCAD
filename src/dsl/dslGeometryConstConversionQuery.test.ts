@@ -57,6 +57,19 @@ describe("geometry const conversion header proposal", () => {
     expect(expected.slice(segment.from, segment.to)).toBe(layer);
   });
 
+  it.each([
+    ["const A: point", "to-drawable"], ["point A", "to-const"]
+  ] as const)("#2386 does not silently discard Style when converting %s", (header, direction) => {
+    const text = ["nui 1", "style Guide {", "  width: 2px,", "}", "layer Ink",
+      `${header}[Guide] in Ink = coordinate(x: 3, y: 4)`].join("\n");
+    const input = compile(text, 1);
+    expect(input.compiled.diagnostics).toEqual([]);
+    const target = input.compiled.statements.find(statement => statement.name === "A");
+    expect(target?.modifierNames).toEqual(["Guide"]);
+    const change = verifyGeometryConstConversionSemantics(input.source, input.compiled, text.lastIndexOf("A"), direction);
+    expect(change.status).toBe("rejected");
+  });
+
   it("keeps the unannotated conversion routes", () => {
     const prefix = "nui 1\nlayer Ink\n";
     expect(proposal(prefix + "const A: point = coordinate(x: 3, y: 4)", "to-drawable")).not.toBeNull();

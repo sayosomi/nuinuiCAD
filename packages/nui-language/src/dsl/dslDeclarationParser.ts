@@ -1,6 +1,6 @@
 import type { DslSpan } from "./dslTypes";
 import { isDslGeometryValueType, type DslValueType } from "./dslValueTypes";
-import { parseLayerMembership, topLevelWordIndex } from "./dslCallParser";
+import { matchingSquareClose, parseLayerMembership, parseModifierReferenceList, topLevelWordIndex } from "./dslCallParser";
 import { unquoteDslString } from "./dslTokens";
 import {
   parseDslDeclaredValueType,
@@ -38,6 +38,9 @@ export type DslTypedDeclarationStatement = {
   /** Optional source-owned step/bounds metadata for a `number(...)` type annotation. */
   /** Raw, unparsed initializer source text - never evaluated || re-quoted. */
   initializer: string;
+  /** Authored, Source-only Style selectors and their exact spans. */
+  modifierNames?: readonly string[];
+  modifierNameSpans?: readonly DslSpan[];
   /** Authored Source-only Layer; no runtime membership is created for a const. */
   layerReference?: string;
   layerReferenceSpan?: DslSpan;
@@ -120,7 +123,16 @@ export const scanDslTypedDeclarationHeader = (logicalText: string) => {
   const layerAt = firstIn === typeStart
     ? topLevelWordIndex(logicalText, "in", typeStart + "in".length, headerEnd)
     : firstIn;
-  return { rest, colon, equals, headerEnd, layerAt };
+  const typeEnd = layerAt < 0 ? headerEnd : layerAt;
+  let styleAt = colon < 0 ? -1 : topLevelIndex(logicalText, "[", typeStart, typeEnd);
+  // A closed empty bracket pair belongs to the type, even with spaces.
+  // Keep consuming type suffixes before looking for an authored selector.
+  while (styleAt >= 0) {
+    const close = matchingSquareClose(logicalText, styleAt);
+    if (close < 0 || close >= typeEnd || logicalText.slice(styleAt + 1, close).trim()) break;
+    styleAt = topLevelIndex(logicalText, "[", close + 1, typeEnd);
+  }
+  return { rest, colon, equals, headerEnd, layerAt, typeEnd, styleAt };
 };
 
 // Declarations never open a block (opensBlock is always false below), so
@@ -132,7 +144,7 @@ export const parseDslTypedDeclarationStatement = (logicalText: string): DslDecla
   if (keyword !== "const") return { statement: null, diagnostics };
 
   const keywordSpan: DslSpan = { start: 0, end: keyword.length };
-  const { rest, colon, equals, headerEnd, layerAt } = scanDslTypedDeclarationHeader(logicalText);
+  const { rest, colon, equals, headerEnd, layerAt, typeEnd, styleAt } = scanDslTypedDeclarationHeader(logicalText);
 
   const nameSpanRaw = trimSpan(logicalText, rest.start, colon >= 0 ? colon : equals >= 0 ? equals : rest.end);
   const name = parseName(logicalText, nameSpanRaw);
@@ -162,7 +174,7 @@ export const parseDslTypedDeclarationStatement = (logicalText: string): DslDecla
     });
   }
   const typeSpan: DslSpan =
-    colon >= 0 ? trimSpan(logicalText, colon + 1, layerAt >= 0 ? layerAt : headerEnd) : { start: rest.end, end: rest.end };
+    colon >= 0 ? trimSpan(logicalText, colon + 1, styleAt >= 0 ? styleAt : typeEnd) : { start: rest.end, end: rest.end };
   if (colon >= 0 && typeSpan.start === typeSpan.end) {
     diagnostics.push({
       message: `${keyword} には型注釈(: 型)が必要です。`,
@@ -198,6 +210,18 @@ export const parseDslTypedDeclarationStatement = (logicalText: string): DslDecla
   const layerClause = layerAt < 0 ? null : trimSpan(logicalText, layerAt, headerEnd);
   const layer = layerClause ? parseLayerMembership(logicalText, layerClause, diagnostics) : {};
   const layerEligible = isDslGeometryValueType(parsedType.valueType);
+  const selectorDiagnostics: DslDeclarationDiagnostic[] = [];
+  const selectors = styleAt < 0 ? undefined
+    : parseModifierReferenceList(logicalText, styleAt, typeEnd, selectorDiagnostics);
+  diagnostics.push(...selectorDiagnostics);
+  if (selectors && parsedType.valueType && !layerEligible) {
+    diagnostics.push({
+      code: "style-reference-const-type-ineligible",
+      message: "const のStyle指定は単一の point・line・path 型に限られます。",
+      presentation: { key: "diagnostic.style-reference-const-type-ineligible" },
+      span: trimSpan(logicalText, styleAt, typeEnd)
+    });
+  }
   if (layerClause && parsedType.valueType && !layerEligible && layer.layerReference !== undefined) {
     diagnostics.push({
       code: "layer-membership-const-type-ineligible",
@@ -219,6 +243,7 @@ export const parseDslTypedDeclarationStatement = (logicalText: string): DslDecla
       keywordSpan,
       valueType: parsedType.valueType,
       ...(layerEligible ? layer : {}),
+      ...(layerEligible && selectors && selectorDiagnostics.length === 0 ? selectors : {}),
       choiceOptionSpans: parsedType.choiceOptionSpans,
       initializer: logicalText.slice(initializerSpan.start, initializerSpan.end),
       payloadSpans,

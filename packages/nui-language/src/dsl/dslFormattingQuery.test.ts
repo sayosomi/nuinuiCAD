@@ -76,6 +76,19 @@ it("#2165 keeps the annotated const and exact Layer identity after formatting an
   expect(compiled.statementMap?.elementIdByStatementIndex.has(index)).toBe(false);
 });
 
+it("#2386 formats and reopens a const Style list before its Layer", () => {
+  const source = [
+    "nui 1", "style Guide {", "  width: 2px,", "}", "style Accent {", "  color: accent,", "}",
+    "layer Ink", "const Anchor: point [Guide,Accent] in Ink = coordinate(x:3,y:4)"
+  ].join("\n");
+  const formatted = applyEdits(source, format(source));
+  expect(format(formatted)).toEqual([]);
+  const reopened = compileDslDocument(formatted);
+  expect(reopened.diagnostics).toEqual([]);
+  const declaration = reopened.statements.find(statement => statement.kind === "typedDeclaration");
+  expect(declaration).toMatchObject({ modifierNames: ["Guide", "Accent"], layerReference: "Ink" });
+});
+
 const expectNonOverlappingEdits = (edits: ReturnType<typeof queryDslFormatting>) => {
   const ordered = [...edits].sort((left, right) => left.range.from - right.range.from);
   for (let index = 1; index < ordered.length; index += 1) {

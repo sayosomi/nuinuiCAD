@@ -8,6 +8,39 @@ const parse = (source: string) => parseDslTypedDeclarationStatement(source);
 const messages = (source: string) => parse(source).diagnostics.map((diagnostic) => diagnostic.message);
 
 describe("DSL typed declaration parser", () => {
+  it.each(["point", "line", "path"])("#2386 projects the ordered Style list after %s", type => {
+    const source = `const A: ${type} [Guide, Accent] in Ink = coordinate(x: 3, y: 4)`;
+    const result = parse(source);
+    expect(result.diagnostics).toEqual([]);
+    const statement = result.statement!;
+    const slice = (span: { start: number; end: number }) => source.slice(span.start, span.end);
+    expect(statement.valueType).toEqual({ kind: type });
+    expect(statement.modifierNames).toEqual(["Guide", "Accent"]);
+    expect(statement.modifierNameSpans?.map(slice)).toEqual(["Guide", "Accent"]);
+    expect(slice(statement.payloadSpans.type)).toBe(type);
+    expect(slice(statement.layerReferenceSpan!)).toBe("Ink");
+    expect(slice(statement.payloadSpans.initializer)).toBe("coordinate(x: 3, y: 4)");
+  });
+
+  it.each(["point[]", "point []", "point?", "number", "choice(left, right)", "RecordName"])(
+    "#2386 keeps the type but rejects selectors on %s", type => {
+      const result = parse(`const A: ${type}[Guide] = value`);
+      expect(result.diagnostics.map(item => item.code)).toEqual(["style-reference-const-type-ineligible"]);
+      expect(result.statement?.modifierNames).toBeUndefined();
+      expect(result.statement?.valueType).not.toBeNull();
+    }
+  );
+
+  it("#2386 preserves empty array brackets and does not retain a partially invalid selector", () => {
+    const array = parse("const A: point [] = []");
+    expect(array.diagnostics).toEqual([]);
+    expect(array.statement?.valueType).toMatchObject({ kind: "array", elementType: { kind: "point" } });
+    expect(array.statement?.modifierNames).toBeUndefined();
+    const malformed = parse('const A: point[Guide, "Accent"] = value');
+    expect(malformed.diagnostics.map(item => item.code)).toEqual(["quoted-identifier-not-allowed"]);
+    expect(malformed.statement?.modifierNames).toBeUndefined();
+  });
+
   it.each([["point", "Ink"], ["line", "default"], ["path", "Seam"]])(
     "#2165 parses a singular %s with an exact source-only Layer clause", (type, layer) => {
       const source = `const A: ${type}\tin ${layer} = coordinate(x: 3, y: 4)`;
