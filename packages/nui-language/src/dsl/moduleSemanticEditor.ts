@@ -235,7 +235,7 @@ const scalarReferenceSpan = (reference: { nameSpan: DslSpan }): DslSpan => refer
 const projectedSpan = (compiled: CompiledDslDocument, statementIndex: number, span: DslSpan): DslPhysicalSpan | null => {
   const statement = compiled.statements[statementIndex];
   if (!statement) return null;
-  const logical = compiled.spans.sourceMap.statements.find((candidate) => candidate.range.from === statement.documentRange.from);
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
   return logical ? physicalSpanForLogicalRange(compiled.spans.sourceMap, logical, span) : null;
 };
 
@@ -296,7 +296,7 @@ const moduleDefinitionParameterFoldRange = (
   const statement = compiled.statements[statementIndex];
   if (!statement || statement.kind !== "moduleDefinition" || statement.parameters.length === 0) return null;
   const parameters = statement.payloadSpans.parameters;
-  const logical = compiled.spans.sourceMap.statements.find((candidate) => candidate.range.from === statement.documentRange.from);
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
   if (
     !parameters || !logical || !Number.isInteger(parameters.start) || !Number.isInteger(parameters.end) ||
     parameters.start < 1 || parameters.end < parameters.start || parameters.end + 1 > logical.logicalText.length

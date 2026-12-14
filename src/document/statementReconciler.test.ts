@@ -78,6 +78,18 @@ const reconcileElements = (
 ) => reconcileSources(dslTextForElements(oldElements), dslTextForElements(newElements));
 
 describe("statementReconciler 仕様表", () => {
+  it("#2398 keeps the adjacent same-line const identity when the first initializer changes", () => {
+    const source = 'nui 1\nmodule M() {\n  export { const A: number = 12, const B: number = 19 }\n}';
+    const result = reconcileSources(source, source.replace("= 12", "= 13"));
+    const id = (compiled: CompiledDslDocument, name: string) => compiled.statementMap!.statementIdByStatementIndex!.get(
+      compiled.statements.findIndex(statement => statement.kind === "typedDeclaration" && statement.name === name)
+    );
+    expect(id(result.old, "A")).toBeDefined();
+    expect(id(result.old, "B")).toBeDefined();
+    expect(id(result.old, "A")).not.toBe(id(result.old, "B"));
+    expect(id(result.next, "B")).toBe(id(result.old, "B"));
+  });
+
   it("inherits opaque identities for renamed module definitions and instances across insertion", () => {
     const oldSource = [
       "nui 1",

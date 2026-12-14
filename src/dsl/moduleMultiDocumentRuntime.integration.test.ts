@@ -4111,7 +4111,7 @@ it("#2320 carries authored endpoint recipes through a saved Module graph without
   expect(legacyAgain.compiled.diagnostics).toEqual(previous.compiled.diagnostics);
 });
 
-it("#2391 shares a saved public palette across two consumer Modules, with Canvas and real SVG/PDF paint", async () => {
+it.each(["mapped", "direct"] as const)("#2391/#2398 shares a saved %s palette across consumers through Canvas, real SVG and PDF", async form => {
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Expected immutable Rust stdio fixture");
   const path = realpathSync(binary);
@@ -4144,17 +4144,32 @@ it("#2391 shares a saved public palette across two consumer Modules, with Canvas
     "instance Independent = IndependentPalette()",
     "style OtherPaint {", "  width: 0px,", "  fill: Independent.DMC14,", "}",
     "style DirectPaint {", "  width: 0px,", "  fill: #a81747,", "}",
+    "instance Thread = paletteLib::ThreadPalette()",
+    "style ThirdPaint {", "  width: 0px,", "  fill: Thread.DMC761,", "}",
     "group Printed {", "  instance Face = FaceColor()", "  instance Expression = savedFace::ExpressionColor()",
     "  line Other[OtherPaint] = polyline(points: [(42,0),(52,0),(52,10)], closed: true)",
-    "  line Direct[DirectPaint] = polyline(points: [(62,0),(72,0),(72,10)], closed: true)", "}",
+    "  line Direct[DirectPaint] = polyline(points: [(62,0),(72,0),(72,10)], closed: true)",
+    "  line Third[ThirdPaint] = polyline(points: [(82,0),(92,0),(92,10)], closed: true)", "}",
     "layout Sheet {", "  place Printed(at: (0, 0))", "}",
     "svg Vector(layout: Sheet, layers: [default], margin: 0)",
     "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)"
   ].join("\n");
-  const palette = (fill: string) => ["nui 1", "export module ThreadPalette() {",
-    `  const Bright: string = "${fill}"`, '  const Dark: string = "#6F2F00"',
-    "  export { DMC14: Bright, DMC300: Dark }", "}"
-  ].join("\n");
+  const paint = (fill: string, choice: "valid" | "missing" | "computed" | "optional" = "valid") => {
+    const colors = [
+      ...(choice === "missing" ? [] : [["DMC14", choice === "optional" ? "string?" : "string",
+        choice === "computed" ? '("#D0FBB2" + "")' : JSON.stringify(fill)]]),
+      ["DMC300", "string", '"#6F2F00"'],
+      ["DMC761", "string", '"#FFC9C9"'],
+      ...Array.from({ length: 63 }, (_, index) => [
+        `Tone${String(index).padStart(2, "0")}`, "string",
+        JSON.stringify(`#${(0x258036 + index * 0x503).toString(16).padStart(6, "0")}`)
+      ])
+    ];
+    return ["nui 1", "export module ThreadPalette() {", ...(form === "direct"
+      ? ["  export {", ...colors.map(([name, type, literal]) => `    const ${name}: ${type} = ${literal}`), "  }"]
+      : [...colors.map(([name, type, literal]) => `  const ${name}Value: ${type} = ${literal}`),
+        `  export { ${colors.map(([name]) => `${name}: ${name}Value`).join(", ")} }`]), "}"].join("\n");
+  };
   const cache = new SavedDocumentArtifactCache();
   const out = mkdtempSync(join(tmpdir(), "nui-2391-color-"));
   const dependencyMap = (savedPalette: DependencySavedSourceSnapshot) => new Map([
@@ -4162,19 +4177,30 @@ it("#2391 shares a saved public palette across two consumer Modules, with Canvas
     [consumerId + "|./palette.nui", savedPalette],
     [rootId + "|./consumer.nui", savedSource(consumerId, "consumer-v1", savedConsumer)]
   ]);
-  const original = savedSource(paletteId, "palette-1", palette("#d0fbb2"));
-  const changed = savedSource(paletteId, "palette-2", palette("#fe9821"));
+  const original = savedSource(paletteId, "palette-1", paint("#d0fbb2"));
+  const changed = savedSource(paletteId, "palette-2", paint("#fe9821"));
   try {
     for (const [savedPalette, fill, rgb, revision] of [
       [original, "#d0fbb2", [208, 251, 178], 1],
       [changed, "#fe9821", [254, 152, 33], 2]
     ] as const) {
-      const { graph, compiled } = await compileImported(
+      const { graph, semantics, compiled } = await compileImported(
         { ...rootSource(rootId, source), sourceRevision: revision },
         dependencyMap(savedPalette),
         cache, undefined, true
       );
       expect(graph.nodes.get(savedPalette.documentId)?.artifact.source).toEqual(savedPalette);
+      const catalog = semantics.analysesByDocument.get(savedPalette.documentId)?.definitions.find(item => item.name === "ThreadPalette");
+      expect(catalog?.exports.map(item => item.name)).toEqual(["DMC14", "DMC300", "DMC761",
+        ...Array.from({ length: 63 }, (_, index) => `Tone${String(index).padStart(2, "0")}`)]);
+      const savedStatements = graph.nodes.get(savedPalette.documentId)?.artifact.parsed.statements ?? [];
+      for (const [index, entry] of (catalog?.exports ?? []).entries()) {
+        const authored = savedStatements[entry.exportedStatementIndex];
+        expect(authored?.kind).toBe("typedDeclaration");
+        if (authored?.kind === "typedDeclaration" && index >= 3) {
+          expect(authored.initializer).toBe(JSON.stringify(`#${(0x258036 + (index - 3) * 0x503).toString(16).padStart(6, "0")}`));
+        }
+      }
       expect(graph.diagnostics).toEqual([]);
       expect(compiled.diagnostics).toEqual([]);
       if (!isLastGoodDslDocument(compiled)) throw new Error("Expected current saved palette graph");
@@ -4198,10 +4224,10 @@ it("#2391 shares a saved public palette across two consumer Modules, with Canvas
           stroke: () => canvasStrokes.push([canvas.strokeStyle, canvas.lineWidth])
         };
         const lines = strokes.map(stroke => evaluation.computedGeometry.get(stroke.id)).filter(shape => shape?.kind === "line");
-        const polylines = elements.filter(element => ["Closed", "Other", "Direct"].includes(element.name ?? ""))
+        const polylines = elements.filter(element => ["Closed", "Other", "Direct", "Third"].includes(element.name ?? ""))
           .map(element => evaluation.computedGeometry.get(element.id)).filter(shape => shape?.kind === "polyline");
         expect(lines).toHaveLength(2);
-        expect(polylines).toHaveLength(4);
+        expect(polylines).toHaveLength(5);
         const visibleElementIds = new Set(evaluation.effectiveVisibleElementIds);
         expect(polylines.every(item => item.closed && visibleElementIds.has(item.elementId))).toBe(true);
         const renderWith = (effectiveDrawingModifierStrokes: typeof evaluation.effectiveDrawingModifierStrokes) => renderCanvasGeometry({
@@ -4243,7 +4269,7 @@ it("#2391 shares a saved public palette across two consumer Modules, with Canvas
           expect(plan.drawables.filter(item => item.name === "Stroke")).toMatchObject([
             { stroke: { colorHex: "#6f2f00" } }, { stroke: { colorHex: "#6f2f00" } }
           ]);
-          for (const [name, colorHex] of [["Other", "#124578"], ["Direct", "#a81747"]]) {
+          for (const [name, colorHex] of [["Other", "#124578"], ["Direct", "#a81747"], ["Third", "#ffc9c9"]]) {
             expect(plan.drawables.filter(item => item.name === name)).toMatchObject([{ stroke: { widthMm: 0 }, fill: { colorHex } }]);
           }
           if (evaluation !== rust) continue;
@@ -4257,6 +4283,7 @@ it("#2391 shares a saved public palette across two consumer Modules, with Canvas
             expect(svg.querySelectorAll('path[stroke="#6f2f00"]')).toHaveLength(2);
             expect(svg.querySelectorAll('path[fill="#124578"][stroke="none"]')).toHaveLength(1);
             expect(svg.querySelectorAll('path[fill="#a81747"][stroke="none"]')).toHaveLength(1);
+            expect(svg.querySelectorAll('path[fill="#ffc9c9"][stroke="none"]')).toHaveLength(1);
           } else {
             const pdf = parsePdf(readFileSync(destination));
             expect(pdf.pages).toHaveLength(1);
@@ -4270,7 +4297,8 @@ it("#2391 shares a saved public palette across two consumer Modules, with Canvas
             assertPaint("RG", [111, 47, 0]);
             assertPaint("rg", [18, 69, 120], 1);
             assertPaint("rg", [168, 23, 71], 1);
-            expect(ops.filter(op => op.op === "f")).toHaveLength(4);
+            assertPaint("rg", [255, 201, 201], 1);
+            expect(ops.filter(op => op.op === "f")).toHaveLength(5);
           }
         }
       }
@@ -4313,8 +4341,10 @@ it("#2391 shares a saved public palette across two consumer Modules, with Canvas
       }
     }
     for (const [fingerprint, savedText, code] of [
-      ["palette-invalid", palette("#nothex"), "style-const-invalid-color"],
-      ["palette-deleted", palette("#fe9821").replace("DMC14: Bright, ", ""), "style-const-unresolved"]
+      ["palette-invalid", paint("#nothex"), "style-const-invalid-color"],
+      ["palette-deleted", paint("#fe9821", "missing"), "style-const-unresolved"],
+      ["palette-computed", paint("#d0fbb2", "computed"), "style-const-not-literal"],
+      ["palette-optional", paint("#d0fbb2", "optional"), "style-const-unresolved"]
     ] as const) {
       const failure = await compileImported(
         { ...rootSource(rootId, source), sourceRevision: 3 },

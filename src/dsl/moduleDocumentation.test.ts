@@ -209,3 +209,20 @@ it("#1967 attaches forward locale documentation to the authored public entry, no
   });
   expect(documentationForModuleExport(index, quiet!)).toBeNull();
 });
+
+it("#2398 attaches public docs to the direct const keyword without leaking to its same-line sibling", () => {
+  const source = [
+    "nui 1", "module Palette() {", "  export {",
+    "    /// @ja", "    /// 刺繍糸の色。",
+    '    const Ink: string = "#D0FBB2", const Shade: string = "#6F2F00"',
+    "  }", "}", "instance Root = Palette()"
+  ].join("\n");
+  const { compiled, semantic, index } = compileSource(source);
+  expect(errorsOf(compiled)).toEqual([]);
+  const [ink, shade] = semantic.definitions[0]!.exports;
+  expect([ink?.name, shade?.name]).toEqual(["Ink", "Shade"]);
+  expect(documentationForModuleExport(index, ink!)).toEqual({
+    variants: [{ locale: "ja", markdown: "刺繍糸の色。" }]
+  });
+  expect(documentationForModuleExport(index, shade!)).toBeNull();
+});

@@ -2580,6 +2580,25 @@ export const dslSemanticReferenceOccurrenceAt = (
         occurrence.identity.target.kind !== "moduleExportSlot") continue;
     const slot = moduleExportShorthandSlotAt(compiled, occurrence.from, occurrence.to);
     if (!slot || moduleSemanticTargetKey(slot) !== moduleSemanticTargetKey(occurrence.identity.target)) continue;
+    const tableIndex = statementIndexForId(compiled, slot.statementId);
+    const table = tableIndex === undefined ? undefined : compiled.statements[tableIndex];
+    const entry = table?.kind === "moduleExportBlock" ? table.entries[slot.entryIndex] : undefined;
+    if (entry?.directConstSpan) {
+      const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+      const sourceSlot = analysis?.definitions.find(definition => definition.statementId === slot.moduleStatementId)
+        ?.sourceExportEntries?.find(candidate => candidate.blockStatementId === slot.statementId && candidate.entryIndex === slot.entryIndex);
+      const backingIndex = sourceSlot && statementIndexForId(compiled, sourceSlot.targetStatementId);
+      const declaration = backingIndex === undefined ? undefined : compiled.statements[backingIndex];
+      const range = declaration?.namePhysicalSpan?.segments[0];
+      if (!sourceSlot || declaration?.kind !== "typedDeclaration" || !declaration.directModuleExportConst ||
+          range?.from !== occurrence.from || range.to !== occurrence.to || matches.length !== 2) return null;
+      return uniqueOccurrence(matches.filter(candidate => {
+        const identity = candidate.identity;
+        return candidate.kind === "declaration" && candidate.from === occurrence.from && candidate.to === occurrence.to &&
+          (identity.kind === "module" && identity.target.kind === "moduleSource" && identity.target.statementId === sourceSlot.targetStatementId ||
+           identity.kind === "recordValue" && identity.statementId === sourceSlot.targetStatementId);
+      }));
+    }
     return uniqueOccurrence(matches.filter(candidate => candidate.kind === "reference" &&
       candidate.from === occurrence.from && candidate.to === occurrence.to &&
       dslSemanticIdentityKey(candidate.identity) !== dslSemanticIdentityKey(occurrence.identity)));

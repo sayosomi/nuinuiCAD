@@ -19,8 +19,10 @@ vi.mock("vscode", () => {
 }, { virtual: true });
 
 import * as vscode from "vscode";
+import { evaluateElements } from "../../src/geometry/evaluate";
+import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { compileDslDocument, createDslSemanticOccurrenceIndex, parseDslSnapshot } from "@nuinuicad/nui-language";
-import { createLanguageAnalysisSession } from "./languageAnalysisSession";
+import { createLanguageAnalysisSession, currentCompiledSemanticSnapshotFor } from "./languageAnalysisSession";
 import {
   createNuiRenameProvider,
   nuiRenameSelector,
@@ -937,4 +939,116 @@ it.each([false, true])("#2393 expands only the selected export identity at exact
     : source.replace("point 前身頃", "point 後身頃").replace("export { 前身頃 }", "export { 前身頃: 後身頃 }");
   expect(applyWorkspaceEdits(source, document, edits!.edits)).toBe(expected);
   expect(compileDslDocument(expected, { stagedRootScalarReferenceRoles: true }).diagnostics).toEqual([]);
+});
+
+it.each(["backing", "public"] as const)("#2398 applies exact native CRLF edits and retains identities after a %s split", async role => {
+  const source = [
+    "nui 1", "module Palette() {", "  const 起点: number = 10", "  export {",
+    "    const Cap: number = 1,",
+    "    /// @ja", "    /// 縫い幅。🧵",
+    "    const 縫幅: number = (",
+    "      起点 + 2", "    ), const Shade: number = 7, // keep",
+    "  }", "  point Local = coordinate(x: 縫幅, y: 0)", "}",
+    "instance Use = Palette()", "point Read = coordinate(x: Use.縫幅, y: 0)"
+  ].join("\r\n");
+  const { document, provider, session } = providerFor(source, documentFor(source), true);
+  const position = role === "backing" ? positionAtText(document, source, "縫幅: number")
+    : positionAtText(document, source, "Use.縫幅", "Use.".length);
+  const snapshot = () => currentCompiledSemanticSnapshotFor(session, { normalizedSource: session.getSource().replace(/\r\n/g, "\n"), sourceRevision: session.getSourceRevision() })?.compiled;
+  const ids = (name: string) => {
+    const compiled = snapshot();
+    const declaration = compiled?.statements.findIndex(statement => statement.kind === "typedDeclaration" && statement.name === name) ?? -1;
+    const table = compiled?.statements.findIndex(statement => statement.kind === "moduleExportBlock") ?? -1;
+    const map = compiled?.statementMap?.statementIdByStatementIndex;
+    const definition = compiled?.moduleSemanticAnalysis?.definitions[0];
+    return { backing: map?.get(declaration), table: map?.get(table),
+      slot: definition?.sourceExportEntries?.[1]?.targetStatementId };
+  };
+  const before = ids("縫幅");
+  expect(before.backing).toBeDefined();
+  expect(before.table).toBeDefined();
+  expect(before.slot).toBe(before.backing);
+  expect((await prepareAt(provider, document, position) as { placeholder: string }).placeholder).toBe("縫幅");
+  const edit = await editsAt(provider, document, position, "新幅");
+  expect(edit?.edits).toHaveLength(3);
+  // VS Code's text model adopts the existing document EOL for inserted text.
+  const applied = applyWorkspaceEdits(source, document, edit!.edits.map(item => ({
+    ...item, newText: item.newText.replace(/\r?\n/g, "\r\n")
+  })));
+  const backing = role === "backing" ? "新幅" : "縫幅";
+  const after = source.replace("  export {", `  const ${backing}: number = (\r\n      起点 + 2\r\n    )\r\n  export {`)
+    .replace("const 縫幅: number = (\r\n      起点 + 2\r\n    ),",
+      role === "backing" ? "縫幅: 新幅," : "新幅: 縫幅,")
+    .replace(role === "backing" ? "x: 縫幅" : "Use.縫幅", role === "backing" ? "x: 新幅" : "Use.新幅");
+  expect(applied).toBe(after);
+  document.setSourceText(applied);
+  session.replaceSource(applied);
+  expect(session.diagnostics().filter(d => d.severity === "error")).toEqual([]);
+  expect(ids(backing)).toEqual(before);
+});
+
+it.each([false, true])("#2398 refreshes a dependent direct backing rename (unrelated edit: %s)", async unrelated => {
+  const source = [
+    "nui 1", "module Values() {", "  export {",
+    "    const Flag: boolean = true,", "    const Cap: number = 7,",
+    "    const OtherPoints: number[] = [1,4],",
+    "    const Points: number[] = [3,7],",
+    "    const Count: number = Points.length", "  }", "}",
+    "instance Use = Values()", "point Read = coordinate(x: Use.Points.length, y: Use.Count)"
+  ].join("\r\n");
+  const { document, provider, session } = providerFor(source, documentFor(source), true);
+  const current = () => currentCompiledSemanticSnapshotFor(session, {
+      normalizedSource: session.getSource().replace(/\r\n/g, "\n"),
+      sourceRevision: session.getSourceRevision()
+    })?.compiled;
+  const ids = (backing: string) => {
+    const compiled = current();
+    if (!compiled) throw new Error("Expected current canonical compilation");
+    const map = compiled.statementMap?.statementIdByStatementIndex;
+    const id = (name: string) =>
+      map?.get(compiled.statements.findIndex(s => s.kind === "typedDeclaration" && s.name === name));
+    return {
+      backing: id(backing),
+      table: map?.get(compiled.statements.findIndex(s => s.kind === "moduleExportBlock")),
+      siblings: ["Flag", "Cap", "OtherPoints", "Count"].map(id),
+      slots: compiled.moduleSemanticAnalysis?.definitions[0]?.sourceExportEntries?.map(entry =>
+        [entry.name, entry.targetStatementId])
+    };
+  };
+  const assertValues = () => {
+    const compiled = current();
+    if (!compiled?.document) throw new Error("Expected canonical geometry");
+    const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled as Parameters<typeof buildEvaluationOptions>[0]["compiledDocument"],
+      evaluationLimitIndex: compiled.document.evaluationLimitIndex
+    }));
+    expect(result.errors).toEqual([]);
+    const point = compiled.document.elements.find(element => element.name === "Read");
+    expect(point).toBeDefined();
+    expect(result.computedGeometry.get(point!.id)).toMatchObject({ kind: "point", x: 2, y: 2 });
+  };
+  assertValues();
+  const before = ids("Points");
+  expect(before.backing).toBeDefined();
+  expect(before.table).toBeDefined();
+  expect(before.siblings).not.toContain(undefined);
+  expect(before.slots).toHaveLength(5);
+  expect(before.slots?.[3]).toEqual(["Points", before.backing]);
+  const position = positionAtText(document, source, "Points: number[] = [3,7]");
+  const edit = await editsAt(provider, document, position, "NewPoints");
+  expect(edit?.edits).toHaveLength(3);
+  const applied = applyWorkspaceEdits(source, document, edit!.edits.map(item => ({
+    ...item, newText: item.newText.replace(/\r?\n/g, "\r\n")
+  })));
+  expect(applied).toBe(source
+    .replace("  export {", "  const NewPoints: number[] = [3,7]\r\n  export {")
+    .replace("const Points: number[] = [3,7]", "Points: NewPoints")
+    .replace("= Points.length", "= NewPoints.length"));
+  const refreshed = unrelated ? applied.replace("Cap: number = 7", "Cap: number = 8") : applied;
+  document.setSourceText(refreshed);
+  session.replaceSource(refreshed);
+  expect(session.diagnostics().filter(d => d.severity === "error")).toEqual([]);
+  assertValues();
+  if (unrelated) expect(ids("NewPoints").backing).not.toBe(before.backing);
+  else expect(ids("NewPoints")).toEqual(before);
 });

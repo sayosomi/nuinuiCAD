@@ -6,6 +6,7 @@ import {
 } from "./dslStatementKeywords";
 import { scanDslSource, type DslLexedLine } from "./dslTokens";
 import { parseDslTypedDeclarationStatement } from "./dslDeclarationParser";
+import { splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import { parseDslNextStatement } from "./dslNextParser";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import { tokenizeScalarExpression, type ScalarExpressionToken } from "../scalars/expressionTokenizer";
@@ -114,6 +115,39 @@ const lineIndexAt = (starts: readonly number[], position: number) => {
 const codeSourceFor = (lexicalLines: readonly DslLexedLine[]) =>
   lexicalLines.map((line) => line.code).join("\n");
 
+/** Restore only real physical newlines in a normalized statement. Each
+ * synthetic separator stays one UTF-16 code unit, so all parser spans remain
+ * in the same coordinate system. Comment-separated same-line fragments are
+ * not newlines. */
+export const logicalTextWithPhysicalNewlines = (source: string, logical: LogicalStatement): string =>
+  logical.segments.map((segment, index) => {
+    if (index === 0) return source.slice(segment.from, segment.to);
+    const prior = logical.segments[index - 1]!;
+    const separator = source.slice(prior.to, segment.from).includes("\n") ? "\n" : " ";
+    return separator + source.slice(segment.from, segment.to);
+  }).join("");
+
+/** Own a real substatement inside a logical statement without inventing
+ * bytes, offsets, or one-line identities for distinct declarations. */
+export const logicalSubstatement = (
+  map: LogicalStatementSourceMap, statement: LogicalStatement, span: { start: number; end: number }
+): LogicalStatement | null => {
+  const physical = physicalSpanForLogicalRange(map, statement, span);
+  const first = physical?.segments[0];
+  const last = physical?.segments.at(-1);
+  if (!physical || !first || !last) return null;
+  const prefixLine = (position: number) =>
+    statement.range.startLine + (map.source.slice(statement.range.from, position).match(/\n/g)?.length ?? 0);
+  const startLine = prefixLine(first.from), endLine = prefixLine(last.to);
+  return {
+    logicalText: statement.logicalText.slice(span.start, span.end),
+    range: { from: first.from, to: last.to, startLine, endLine, sourceRevision: map.sourceRevision },
+    segments: physical.segments,
+    continuationLines: statement.continuationLines.filter(line => line >= startLine && line < endLine),
+    structural: null
+  };
+};
+
 const structuralKind = (code: string): LogicalStatement["structural"] => {
   const trimmed = code.trim();
   if (trimmed === "{") return "open";
@@ -128,27 +162,69 @@ const isRegularModuleExportContinuation = (code: string): boolean =>
 // An invalid entry can still belong to a closed table. Prove the closing
 // brace before accepting malformed fragments, and never cross independent
 // statements or structural boundaries to find it.
-const closedModuleExportRecoveryEnd = (lines: readonly DslLexedLine[], start: number): number => {
+// A direct const can also be a normal Module-body statement after an
+// unclosed table. Only fold it into the table when both the table close
+// and a distinct enclosing close are still available.
+const closedDirectConstExportEnd = (lines: readonly DslLexedLine[], start: number, exportDepth: number): number => {
+  let depth = exportDepth;
+  for (let i = start; i < lines.length; i += 1) {
+    const code = lines[i]!.codeText;
+    if (/^\s*(?:export\s+)?module\s/.test(code)) return -1;
+    depth += valueControlFlowBraceDelta(code);
+    if (depth > 0) continue;
+    if (depth !== 0 || !code.trimEnd().endsWith("}")) return -1;
+    let outerDepth = 0;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const next = lines[j]!.codeText;
+      if (outerDepth === 0 && /^\s*(?:export\s+)?module\s/.test(next)) return -1;
+      outerDepth += valueControlFlowBraceDelta(next);
+      if (outerDepth < 0) return i;
+    }
+    return -1;
+  }
+  return -1;
+};
+
+const moduleExportLayerShorthand = /^\s*layer\s+[\p{L}_][\p{L}\p{N}_]*\s*(?:,|$)/u;
+
+// A malformed fragment can still belong to the table. Refuse independent
+// DSL statements and unquoted structure, but leave entry validity to the
+// canonical export parser once the physical delimiter has been proved.
+const mayOwnModuleExportFragment = (fragment: string): boolean => {
+  const structural = fragment.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "#");
+  return !/[{}]/.test(structural) && (
+    isRegularModuleExportContinuation(fragment) ||
+    /^\s*[\p{L}_][\p{L}\p{N}_]*\s*,?\s*$/u.test(fragment) ||
+    moduleExportLayerShorthand.test(fragment) ||
+    !isUnsafeDslContinuationFragment(structural)
+  );
+};
+
+const closedModuleExportRecoveryEnd = (
+  lines: readonly DslLexedLine[], start: number
+): number => {
   let containsAmbiguousLayer = false;
   for (let index = start; index < lines.length; index += 1) {
     const line = lines[index]!;
     const code = line.codeText.trimEnd();
     if (line.unterminatedQuote) return -1;
+    const spans = splitDslTopLevelSpans(code, { start: 0, end: code.length }, ",");
+    const direct = spans.findIndex(span => /^const\s/.test(code.slice(span.start, span.end)));
+    if (direct >= 0) {
+      // The prefix need not be grammatical (e.g. an empty comma span).
+      // It must not cross an independent statement, and a direct const
+      // still needs proof of a table close and distinct enclosing close.
+      if (!spans.slice(0, direct).every(span => mayOwnModuleExportFragment(code.slice(span.start, span.end)))) return -1;
+      return closedDirectConstExportEnd(lines, index, 1);
+    }
     const closes = code.endsWith("}") && valueControlFlowBraceDelta(code) === -1;
     const fragment = closes ? code.slice(0, -1) : code;
-    // Braces and assignments within a quoted invalid name are not structural.
-    const structural = fragment.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "#");
-    const layerShorthand = /^\s*layer\s+[\p{L}_][\p{L}\p{N}_]*\s*(?:,|$)/u.test(fragment);
+    const layerShorthand = moduleExportLayerShorthand.test(fragment);
     // With no comma or inline closing brace this could instead be the next
     // independently authored Layer declaration. Do not spend the Module's
     // only closing brace to rescue that interpretation, even in flat source.
     containsAmbiguousLayer ||= layerShorthand && !closes && !fragment.includes(",");
-    if (/[{}]/.test(structural) || (!isRegularModuleExportContinuation(fragment) &&
-        !/^\s*[\p{L}_][\p{L}\p{N}_]*\s*,?\s*$/u.test(fragment) &&
-        // A bare Layer entry can look like a Layer declaration. Accept a
-        // candidate only in this scan for an actual table closing delimiter.
-        !layerShorthand &&
-        isUnsafeDslContinuationFragment(structural))) return -1;
+    if (!mayOwnModuleExportFragment(fragment)) return -1;
     if (closes) {
       if (!containsAmbiguousLayer) return index;
       let remainingDepth = 0;
@@ -411,8 +487,11 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot, author
         // let an unclosed table absorb the next independent declaration.
         if (moduleExportDepth <= 0 || next >= lines.length) break;
         if (next > moduleExportRecoveryEnd && !isRegularModuleExportContinuation(nextCode)) {
-          if (moduleExportDepth !== 1) break;
-          moduleExportRecoveryEnd = closedModuleExportRecoveryEnd(lexicalLines, next);
+          const directConstAhead = /^\s*const\s/.test(nextCode) || /^\s*export\s*\{\s*const\s/.test(first.codeText);
+          if (moduleExportDepth !== 1 && !directConstAhead) break;
+          moduleExportRecoveryEnd = directConstAhead
+            ? closedDirectConstExportEnd(lexicalLines, next, moduleExportDepth)
+            : closedModuleExportRecoveryEnd(lexicalLines, next);
           if (moduleExportRecoveryEnd < next) break;
         }
         continuationLines.push(cursor + 1);
