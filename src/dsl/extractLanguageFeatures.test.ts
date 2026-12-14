@@ -99,10 +99,12 @@ describe("extract source language features", () => {
     expect(result?.candidates.map(candidate => candidate.label).sort()).toEqual([...labels].sort());
     const receiverEnd = source.lastIndexOf("#", position) + 1;
     expect(from).toBe(receiverEnd);
+    const statementIds = compiled.statementMap?.statementIdByStatementIndex;
+    if (!statementIds) throw new Error("Expected canonical statement identities");
     const declarationId = (index: number) => {
-      const id = compiled.statementMap?.statementIdByStatementIndex.get(index);
-      expect(id).toBeDefined();
-      return id!;
+      const id = statementIds.get(index);
+      if (!id) throw new Error(`Expected the identity of authored statement ${index}`);
+      return id;
     };
     let expectedIdentity: string;
     if (name === "Module argument" || name === "public export") {
