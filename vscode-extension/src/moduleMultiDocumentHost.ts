@@ -349,6 +349,21 @@ export const projectVscodeModuleDiagnostics = (
       diagnosticCompiled.bindingIssueDiagnostics ?? []
     );
     for (const diagnostic of base) add(projectCompilerDiagnostic(graph.rootSource.normalizedSource, sourceIdentity, diagnostic));
+    if (diagnosticCompiled.moduleRuntimeContext?.graph === graph) {
+      for (const diagnostic of diagnosticCompiled.diagnostics) {
+        const location = diagnostic.location;
+        if (location?.source.kind !== "dependency-saved") continue;
+        const saved = graph.nodes.get(location.source.documentId)?.artifact.source;
+        if (saved?.kind !== "dependency-saved" || saved.savedSourceFingerprint !== location.source.savedSourceFingerprint ||
+            location.range.from < 0 || location.range.to <= location.range.from ||
+            location.range.to > saved.normalizedSource.length) continue;
+        add({
+          severity: diagnostic.severity, message: diagnostic.message, location,
+          ...(diagnostic.code ? { code: diagnostic.code } : {}),
+          ...(diagnostic.presentation ? { presentation: diagnostic.presentation } : {})
+        });
+      }
+    }
   }
 
   const unique = new Map<string, VscodeMultiDocumentDiagnostic>();

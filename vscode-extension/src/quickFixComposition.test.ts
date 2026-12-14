@@ -291,6 +291,34 @@ it("#1843 Base oracle: production-configured graph diagnostics do not search", a
   } finally { spy.mockRestore(); }
 });
 
+it("#2391 publishes a saved Style value diagnostic only on the exact dependency snapshot", async () => {
+  const documentId = documentIdFromHost("file:///tmp/style-root.nui");
+  const consumerId = documentIdFromHost("file:///tmp/style-consumer.nui");
+  const source = 'nui 1\nimport "./consumer.nui" as lib\ninstance Use = lib::Consumer()';
+  const consumer = [
+    "nui 1", "module Catalog() {", 'const Light: string = "#aaccff"', "export { Shade: Light }", "}",
+    "export module Consumer() {", "instance Palette = Catalog()", "style Ink {", "  fill: Palette.Unknown,", "}",
+    "line Shape[Ink] = segment(start: (0, 0), end: (12, 0))", "}"
+  ].join("\n");
+  const fingerprint = savedSourceFingerprintFromHost("consumer-invalid-slot");
+  const graph = await buildMultiDocumentImportGraph({
+    root: { kind: "root-current", documentId, normalizedSource: source, sourceRevision: 4 },
+    loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+      kind: "dependency-saved", documentId: consumerId, normalizedSource: consumer, savedSourceFingerprint: fingerprint
+    } }) },
+    declarationContributors: [moduleDeclarationContributor]
+  });
+  expect(graph.valid).toBe(true);
+  const diagnostics = projectVscodeModuleDiagnostics({ graph, compiled: null }, true);
+  const from = consumer.indexOf("Palette.Unknown");
+  expect(diagnostics.filter(item => item.code === "style-const-unresolved")).toMatchObject([{
+    severity: "error", location: {
+      source: { kind: "dependency-saved", documentId: consumerId, savedSourceFingerprint: fingerprint },
+      range: { from, to: from + "Palette.Unknown".length }
+    }
+  }]);
+});
+
 it("#1843 searches only the selected diagnostic, caches exact requests, and refuses old searches", async () => {
   const source = issue1843Source;
   let raw = source;

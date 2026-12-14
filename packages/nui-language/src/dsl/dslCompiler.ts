@@ -1,3 +1,4 @@
+import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { isContainerElementType } from "../model/containers";
 import { elementTypesWithoutOwnDrawableGeometry } from "../model/elementActivity";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
@@ -129,7 +130,7 @@ const modifierDefinitionsFromStatements = (
   statements: readonly DslStatement[],
   sourceNamespace: SourceLexicalNamespaceIndex | undefined,
   diagnostics: DslDiagnostic[],
-  documentId?: string,
+  documentId?: DocumentId,
   moduleAnalysis?: CompileDslContext["moduleSemanticAnalysis"],
   runtime?: CompileDslContext["moduleRuntimeContext"]
 ): DrawingModifierDefinition[] => {
@@ -163,9 +164,16 @@ const modifierDefinitionsFromStatements = (
           diagnostics.push({ ...base, statementIndex: useIndex, logicalSpan: property.valueSpan });
           return;
         }
-        // Imported Style diagnostics must not acquire a root-editor span just
-        // because the source revision or statement index happens to match.
-        const span = !runtime || documentId === runtime.rootDocumentId ? use.payloadPhysicalSpans?.value : undefined;
+        const span = use.payloadPhysicalSpans?.value;
+        const owner = runtime?.documentFor(documentId);
+        if (owner?.sourceIdentity.kind === "dependency-saved") {
+          // Keep the saved owner and exact token without letting a root editor
+          // interpret offsets from a different source.
+          const range = span?.segments.length === 1 ? span.segments[0] : undefined;
+          diagnostics.push({ ...base, exactSpanOnly: true,
+            ...(range ? { location: { source: owner.sourceIdentity, range } } : {}) });
+          return;
+        }
         diagnostics.push({ ...base, exactSpanOnly: true,
           ...(span ? { physicalSpan: span, sourceRevision: span.sourceRevision } : {}) });
       };

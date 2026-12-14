@@ -98,7 +98,7 @@ import {
 } from "../scalars/recordScalarLowering";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
-import { modifierConstReference } from "./dslModifierAuthoring";
+import { modifierConstReference, modifierPublicColorReference } from "./dslModifierAuthoring";
 import { projectSourceWithoutExample, projectStatementIndexMap } from "./exampleSourceProjection";
 import type { SourceRevision } from "./logicalStatementSourceMap";
 import { createStatementIdentity, type StatementIdentity } from "../document/statementIdentity";
@@ -6660,6 +6660,14 @@ export const compileDslDocument = (
       ...(sourceLexicalNamespace ? { sourceLexicalNamespace } : {}),
       ...(sourceSemanticCompilation && !moduleSemanticCompilation ? { sourceSemanticAnalysis: sourceSemanticCompilation } : {}),
       ...(moduleSemanticCompilation ? { moduleSemanticAnalysis: moduleSemanticCompilation } : {}),
+      // Retain the exact graph for qualified saved diagnostics and for
+      // selector completion. This does not publish a compiled document.
+      ...(moduleRuntimeContext?.valid && finalDiagnostics.some(item =>
+        item.location?.source.kind === "dependency-saved" ||
+        (item.physicalSpan && item.code === "style-const-unresolved" && item.exactSpanOnly &&
+          parsed.statements.some(statement => statement.kind === "modifierProperty" &&
+            statement.payloadPhysicalSpans?.value === item.physicalSpan &&
+            modifierPublicColorReference(statement.property.key, statement.property.value)))) ? { moduleRuntimeContext } : {}),
       ...(compiled.moduleMaterialization ? { moduleMaterialization: compiled.moduleMaterialization } : {}),
       ...(compiled.moduleGeometryRuntime ? { moduleGeometryRuntime: compiled.moduleGeometryRuntime } : {}),
       ...(geometryValueProgram?.length ? { geometryValueProgram } : {}),

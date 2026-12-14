@@ -13,6 +13,7 @@ const paletteBody = [
   "  const Dark: string = \"#6F2F00\"",
   "  export { DMC14: Bright, DMC300: Dark }"
 ];
+const decoyId = documentIdFromHost("file:///style-public-palette/decoy.nui");
 const palette = ["nui 1", "export module ThreadPalette() {", ...paletteBody, "}"].join("\n");
 const face = (callee: string, fill: string, color: string) => [
   "module FaceColor() {",
@@ -33,22 +34,30 @@ const assertFixedStyle = (compiled: ReturnType<typeof compileDslDocument>, fillH
   ]));
 };
 
-const compileSavedPalette = async (saved: string, fingerprint: string) => {
-  const source = ["nui 1", 'import "./palette.nui" as paletteLib',
+const compileSavedPalette = async (
+  saved: string, fingerprint: string,
+  buildSource?: (defaultSource: string) => string
+) => {
+  const defaultSource = ["nui 1", 'import "./palette.nui" as paletteLib',
     ...face("paletteLib::ThreadPalette", "Palette.DMC14", "Palette.DMC300")].join("\n");
+  const source = buildSource?.(defaultSource) ?? defaultSource;
   const documentId = documentIdFromHost("file:///style-public-palette/color.nui");
   const paletteId = documentIdFromHost("file:///style-public-palette/palette.nui");
   const loader: MultiDocumentSavedSourceLoader = {
     async loadSavedDependency(importer, path) {
-      return importer === documentId && path === "./palette.nui" ? { status: "loaded", snapshot: {
-        kind: "dependency-saved", documentId: paletteId, normalizedSource: saved,
-        savedSourceFingerprint: savedSourceFingerprintFromHost(fingerprint)
+      return importer === documentId && ["./palette.nui", "./decoy.nui"].includes(path) ? { status: "loaded", snapshot: {
+        kind: "dependency-saved", documentId: path === "./palette.nui" ? paletteId : decoyId, normalizedSource: saved,
+        savedSourceFingerprint: savedSourceFingerprintFromHost(path === "./palette.nui" ? fingerprint : "decoy-v1")
       } } : { status: "failed", reason: "missing" };
     }
   };
   const graph = await buildMultiDocumentImportGraph({
     root: { kind: "root-current", documentId, normalizedSource: source, sourceRevision: 1 },
-    stagedAuthoredEndpoint: true, loader, declarationContributors: [moduleDeclarationContributor]
+    stagedAuthoredEndpoint: true, loader,
+    savedDependencyStatementIdsForDocument: () => new Map([
+      [1, "palette-module"], [2, "palette-light"], [3, "palette-dark"], [4, "palette-export"]
+    ]),
+    declarationContributors: [moduleDeclarationContributor]
   });
   const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
   const artifact = graph.nodes.get(documentId)!.artifact;
@@ -71,13 +80,22 @@ describe("#2391 public fixed palette colors", () => {
   });
 
   it("navigates and safely renames the saved public color slot, never the backing const", async () => {
-    const caller = await compileSavedPalette(palette, "palette-v1");
+    const caller = await compileSavedPalette(palette, "palette-v1", source => source
+      .replace('import "./palette.nui" as paletteLib', 'import "./palette.nui" as paletteLib\nimport "./decoy.nui" as decoyLib')
+      .replace("instance Palette = paletteLib::ThreadPalette()",
+        "instance Palette = paletteLib::ThreadPalette()\n  instance Decoy = decoyLib::ThreadPalette()")
+      .replace("  style Edge {", "  style Other {\n    fill: Decoy.DMC14,\n  }\n  style Edge {")
+      .replace("  line Stroke", "  line Control[Other] = segment(start: (0,2), end: (20,2))\n  line Stroke"));
     expect(caller.diagnostics).toEqual([]);
     const context = caller.moduleRuntimeContext;
     if (!context) throw new Error("Expected canonical saved graph");
     const source = context.graph.rootSource;
     const paletteId = documentIdFromHost("file:///style-public-palette/palette.nui");
     const saved = context.graph.nodes.get(paletteId)!.artifact;
+    const decoy = context.graph.nodes.get(decoyId)!.artifact;
+    expect(decoy.source.normalizedSource).toBe(saved.source.normalizedSource);
+    expect([...decoy.statementIdByStatementIndex]).toEqual([...saved.statementIdByStatementIndex]);
+    expect(context.qualifiesRuntimePaths).toBe(true);
     const definingSource = { kind: "root-current" as const, documentId: paletteId, normalizedSource: palette, sourceRevision: 1 };
     const definingGraph = await buildMultiDocumentImportGraph({
       root: definingSource, stagedAuthoredEndpoint: true, rootStatementIdByStatementIndex: saved.statementIdByStatementIndex,
@@ -102,6 +120,10 @@ describe("#2391 public fixed palette colors", () => {
     expect(queryMultiDocumentDefinition({ index, documentId: source.documentId, position: from + 1 })).toMatchObject({
       reference: { range: range(from) }, target: { source: { documentId: paletteId }, range: range(slot) }
     });
+    const decoyUse = source.normalizedSource.indexOf("Decoy.DMC14") + "Decoy.".length;
+    expect(queryMultiDocumentDefinition({ index, documentId: source.documentId, position: decoyUse + 1 })).toMatchObject({
+      reference: { range: range(decoyUse) }, target: { source: { documentId: decoyId }, range: range(slot) }
+    });
     const reverseImporters = { status: "complete" as const, indexes: [definingIndex] };
     expect(queryMultiDocumentReferences({ index, documentId: source.documentId, position: from + 1, reverseImporters })?.references)
       .toMatchObject([{ source: { documentId: source.documentId }, range: range(from) }]);
@@ -124,6 +146,28 @@ describe("#2391 public fixed palette colors", () => {
       })]
     });
     expect(queryMultiDocumentDefinition({ index: stale, documentId: source.documentId, position: from + 1 })).toBeNull();
+    const proofWith = (compiled: typeof defining) => createMultiDocumentModuleRenameDocumentProof({
+      graph: context.graph, analysis: context.analysis, graphs: [definingGraph],
+      compiledByDocument: new Map([[source.documentId, caller], [paletteId, compiled]])
+    });
+    const renameAt = (currentIndex: typeof index, proveDocument: ReturnType<typeof proofWith>) => planMultiDocumentRename({
+      index: currentIndex, documentId: source.documentId, position: from + 1, newName: "LightGreen", reverseImporters, proveDocument
+    });
+    expect(renameAt(stale, proofWith(defining))).toMatchObject({ status: "rejected" });
+    const dirty = compileDslDocument(palette.replace("#D0FBB2", "#AABBCC"), {
+      sourceRevision: 9, assignedStatementIds: saved.statementIdByStatementIndex, stagedRootScalarReferenceRoles: true
+    });
+    expect(dirty.diagnostics).toEqual([]);
+    expect(renameAt(index, proofWith(dirty))).toMatchObject({ status: "rejected", reason: "unsafe-edit-proof" });
+    const newSaved = await compileSavedPalette(palette.replace("#D0FBB2", "#BBAACC"), "palette-v2",
+      () => source.normalizedSource);
+    const newContext = newSaved.moduleRuntimeContext;
+    if (!newContext) throw new Error("Expected the updated saved authority");
+    expect(newContext.graph.nodes.get(paletteId)?.artifact.source).toMatchObject({ savedSourceFingerprint: "palette-v2" });
+    const newIndex = buildMultiDocumentSemanticOccurrenceIndex({
+      graph: newContext.graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source, compiled: newSaved })]
+    });
+    expect(renameAt(newIndex, proofWith(defining))).toMatchObject({ status: "rejected" });
   });
 
   it("completes only the public fixed-color slot without rewriting the receiver", () => {
@@ -142,6 +186,50 @@ describe("#2391 public fixed palette colors", () => {
       semantic: { compiled, sourceRevision }, position
     });
     expect(stale?.candidates).toEqual([]);
+  });
+
+  it("offers only exact saved fixed-color slots and replaces only the authored member", async () => {
+    const mixed = palette.replace("  export {", [
+      '  const Private: string = "#ff8070"',
+      "  const Indirect: string = Bright",
+      "  const NumberValue: number = 4",
+      '  const Broken: string = "#unusable"',
+      "  export { Indirect: Indirect, Numeric: NumberValue, Broken: Broken, "
+    ].join("\n")).replace("Broken: Broken,  DMC14", "Broken: Broken, DMC14");
+    const mixedSource = (source: string) => source
+      .replace("module FaceColor() {", [
+        "module Decoy() {", '  const Hue: string = "#149887"',
+        "  export { Different: Hue }", "}", "module FaceColor() {", "  instance Other = Decoy()"
+      ].join("\n"))
+      .replace("fill: Palette.DMC14,", "fill: Palette.DMC, // keep this comment");
+    const compiled = await compileSavedPalette(mixed, "mixed-v1", mixedSource);
+    const runtime = compiled.moduleRuntimeContext;
+    if (!runtime) throw new Error("Expected the saved graph on the incomplete source: " + JSON.stringify(compiled.diagnostics) + "");
+    const source = runtime.graph.rootSource.normalizedSource;
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const from = source.indexOf("Palette.DMC,") + "Palette.".length;
+    const result = queryDslCompletion({
+      source: { normalizedSource: source, sourceRevision }, semantic: { compiled, sourceRevision }, position: from + 3
+    });
+    expect(result?.replacementRange).toEqual({ from, to: from + 3 });
+    expect(result?.candidates.map(item => item.label)).toEqual(["DMC14", "DMC300"]);
+    const choice = result?.candidates.find(item => item.label === "DMC14");
+    if (!result || !choice) throw new Error("Expected the saved public slot");
+    const edited = source.slice(0, result.replacementRange.from) + (choice.sourceText ?? choice.label) +
+      source.slice(result.replacementRange.to);
+    expect(edited).toBe(source.replace("fill: Palette.DMC,", "fill: Palette.DMC14,"));
+    assertFixedStyle(await compileSavedPalette(mixed, "mixed-v1", () => edited), "#D0FBB2", "#6F2F00");
+
+    for (const [token, expected] of [["DMC14", ["DMC14"]], ["0px", []]] as const) {
+      const control = edited.replace("fill: Palette.DMC14,", "fill: DMC14,");
+      const ctrl = await compileSavedPalette(mixed, "mixed-v1", () => control);
+      const offset = control.indexOf(token === "DMC14" ? "fill: DMC14" : "width: 0px") +
+        (token === "DMC14" ? "fill: ".length : "width: ".length);
+      const result = queryDslCompletion({
+        source: { normalizedSource: control, sourceRevision }, semantic: { compiled: ctrl, sourceRevision }, position: offset + token.length
+      });
+      expect((result?.candidates ?? []).map(item => item.label).filter(label => /^DMC/.test(label))).toEqual(expected);
+    }
   });
 
   it("formats the authored palette token without replacing it with the resolved hex", () => {
@@ -184,12 +272,26 @@ describe("#2391 public fixed palette colors", () => {
     });
     expect(queryDslReferences({ ...context, position: slot + 1 })?.referenceRanges).toEqual([range(publicUse, 5)]);
     const rename = planDslRenameEditsResult(context, publicUse + 1, "LightGreen");
-    expect(rename.status).toBe("ok");
+    expect(rename, JSON.stringify(rename)).toMatchObject({ status: "ok" });
     if (rename.status !== "ok") throw new Error(JSON.stringify(rename));
     expect(rename.plan.edits).toEqual([slot, publicUse].map(from => ({
       ...range(from, 5), expectedText: "DMC14", newText: "LightGreen"
     })));
     expect(rename.plan.edits.some(edit => edit.from === backing || edit.from === receiver)).toBe(false);
+    const exportRhs = source.indexOf("DMC14: Bright") + "DMC14: ".length;
+    const otherReceiver = source.indexOf("Palette.DMC300");
+    expect(queryDslDefinition({ ...context, position: exportRhs + 1 })).toMatchObject({
+      referenceRange: range(exportRhs, 6), declarationRange: range(backing, 6)
+    });
+    for (const [position, offsets, expectedText, newText] of [
+      [exportRhs + 1, [backing, exportRhs], "Bright", "LimeValue"],
+      [receiver + 1, [receiverDeclaration, receiver, otherReceiver], "Palette", "Threads"]
+    ] as const) {
+      const rename = planDslRenameEditsResult(context, position, newText);
+      expect(rename, newText + ": " + JSON.stringify(rename)).toMatchObject({ status: "ok" });
+      if (rename.status !== "ok") throw new Error(JSON.stringify(rename));
+      expect(rename.plan.edits).toEqual(offsets.map(from => ({ ...range(from, expectedText.length), expectedText, newText })));
+    }
   });
 
   it.each([
@@ -226,7 +328,24 @@ describe("#2391 public fixed palette colors", () => {
       "line Closed[Hair] = polyline(points: [(0,0),(20,0),(20,20)], closed: true)",
       "line Stroke[Edge] = segment(start: (0,0), end: (20,0))"
     ].join("\n");
-    assertFixedStyle(compileDslDocument(source, { stagedRootScalarReferenceRoles: true }), "#D0FBB2", "#6F2F00");
+    const compiled = compileFreshCanonicalText(source, true).currentCompiled;
+    assertFixedStyle(compiled, "#D0FBB2", "#6F2F00");
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const context = { source: { normalizedSource: source, sourceRevision }, semantic: { compiled, sourceRevision } };
+    const declaration = source.indexOf("Grouped {");
+    const use = source.indexOf("Grouped::Palette.DMC14");
+    const second = source.indexOf("Grouped::Palette.DMC300");
+    const range = (from: number) => ({ from, to: from + "Grouped".length });
+    expect(queryDslDefinition({ ...context, position: use + 2 })).toMatchObject({
+      referenceRange: range(use), declarationRange: range(declaration)
+    });
+    expect(queryDslReferences({ ...context, position: declaration + 2 })?.referenceRanges).toEqual([range(use), range(second)]);
+    const renamed = planDslRenameEditsResult(context, use + 2, "Threads");
+    expect(renamed.status).toBe("ok");
+    if (renamed.status !== "ok") throw new Error(JSON.stringify(renamed));
+    expect(renamed.plan.edits).toEqual([declaration, use, second].map(from => ({
+      ...range(from), expectedText: "Grouped", newText: "Threads"
+    })));
   });
 
   it("retains existing bare const and direct fixed colors", () => {

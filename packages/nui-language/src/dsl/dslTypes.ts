@@ -1,3 +1,4 @@
+import type { DocumentQualifiedSourceLocation } from "../document/multiDocumentPrimitives";
 import type {
   CadElement,
   CadElementType,
@@ -68,6 +69,8 @@ export type DslDiagnostic = {
   presentation?: DslDiagnosticPresentation;
   sourceRevision?: SourceRevision;
   physicalSpan?: DslPhysicalSpan;
+  /** Exact document-qualified position, never a root editor span for a dependency. */
+  location?: DocumentQualifiedSourceLocation;
   /** Exact current source locations that explain the diagnostic's direct cause. */
   relatedInformation?: readonly DslDiagnosticRelatedInformation[];
   /** Stable machine-readable identifier (e.g. Quick Fix routing). Optional; most diagnostics don't set one yet. */
