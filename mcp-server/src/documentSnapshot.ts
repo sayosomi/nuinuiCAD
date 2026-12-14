@@ -13,7 +13,9 @@ import {
   buildMultiDocumentImportGraph,
   documentIdFromHost,
   moduleDeclarationContributor,
+  qualifySourceLocation,
   savedSourceFingerprintFromHost,
+  sourceIdentityOf,
   type DocumentQualifiedSourceLocation,
   type MultiDocumentSavedSourceLoader
 } from "@nuinuicad/nui-language/workspace";
@@ -460,8 +462,37 @@ export const inspectNuiDocument = async (
   const declarations = currentCompiled.statements
     .map(declarationSummary)
     .filter((item): item is DeclarationSummaryDto => item !== null);
+  const graphNodes = graphCompileUnavailable ? [...graph.nodes.values()] : [];
+  const currentRootBoundDiagnostics: DslDiagnostic[] = [];
+  const savedBoundDiagnostics = graphNodes.flatMap(node => {
+    const { source: owner, parsed } = node.artifact;
+    if (node.documentId !== owner.documentId) return [];
+    const revision = parsed.sourceMap.sourceRevision;
+    return node.artifact.sourceLexicalNamespace.diagnostics.flatMap(diagnostic => {
+      const span = diagnostic.physicalSpan;
+      if (diagnostic.severity !== "error" || !span || span.sourceRevision !== revision ||
+          (diagnostic.sourceRevision !== undefined && diagnostic.sourceRevision !== revision) ||
+          !span.segments.length || span.segments.some(({ from, to }) =>
+            from < 0 || to <= from || to > owner.normalizedSource.length)) return [];
+      if (owner.kind === "root-current") {
+        if (owner === graph.rootSource && owner.sourceRevision === revision) {
+          currentRootBoundDiagnostics.push({ ...diagnostic, sourceRevision: revision });
+        }
+        return [];
+      }
+      // The saved diagnostic response has one exact range. Do not widen it across trivia.
+      const [range] = span.segments;
+      if (span.segments.length !== 1 || !range || !diagnostic.code) return [];
+      return [{
+        code: diagnostic.code, message: diagnostic.message, presentation: diagnostic.presentation,
+        location: qualifySourceLocation(sourceIdentityOf(owner), range)
+      }];
+    });
+  });
   const unavailableGraphDiagnostics = graphCompileUnavailable
-    ? [...graph.diagnostics, ...(moduleAnalysis?.diagnostics ?? [])] : [];
+    ? [...graph.diagnostics, ...(moduleAnalysis?.diagnostics ?? []),
+      ...graphNodes.flatMap(node => node.publicApiDiagnostics), ...savedBoundDiagnostics]
+    : [];
   const isCurrentRootRange = ({ source: owner, range }: DocumentQualifiedSourceLocation): boolean =>
     owner.kind === "root-current" && owner.documentId === rootDocumentId &&
     owner.sourceRevision === source.sourceRevision && range.from >= 0 &&
@@ -485,7 +516,7 @@ export const inspectNuiDocument = async (
     return [{ severity: "error" as const, code, message, ...(presentation ? { presentation } : {}), location }];
   });
   const acceptedCompileDiagnostics = graphCompileUnavailable
-    ? root?.artifact.parsed.diagnostics ?? [] : currentCompiled.diagnostics;
+    ? [...(root?.artifact.parsed.diagnostics ?? []), ...currentRootBoundDiagnostics] : currentCompiled.diagnostics;
   const acceptedBindingDiagnostics = graphCompileUnavailable ? [] : currentCompiled.bindingIssueDiagnostics ?? [];
   const acceptedLintDiagnostics = graphCompileUnavailable ? [] : analyzeDslLintDiagnostics(currentCompiled);
   const rootLintDiagnostics = analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis })

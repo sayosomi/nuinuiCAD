@@ -374,6 +374,76 @@ describe("#2351 example-scoped imports in document_inspect", () => {
     expect(result.diagnostics.lint.filter(row => row.code === "unused-typed-declaration")).toEqual([]);
   });
 
+  it("reports the exact example-only re-export failure but accepts a root import re-export", async () => {
+    const source = ["nui 1", "example {", '  import "./lib.nui" as demo', "}", "export demo::Part"].join("\r\n");
+    const files = await makeTempWorkspace({
+      "main.nui": source, "lib.nui": ["nui 1", "export module Part() {", "}"].join("\n")
+    });
+    const main = files.get("main.nui")!;
+    const result = await inspectNuiDocument(main);
+    expect(result.compileStatus).toBe("fatal");
+    expect(result.currentSemantics.available).toBe(false);
+    expect(result.diagnostics.compile.map(row => [row.code, row.severity, row.sourceRevision,
+      row.range?.sourceRevision, rangeText(source, row.range!)]))
+      .toEqual([["invalid-reexport-target", "error", result.lifecycle.sourceRevision,
+        result.lifecycle.sourceRevision, "demo::Part"]]);
+    expect(result.diagnostics.dependencies).toBeUndefined();
+    const valid = source.replace("export demo::Part", 'import "./lib.nui" as publicLib\r\nexport publicLib::Part');
+    await writeFile(main, valid);
+    const repaired = await inspectNuiDocument(main);
+    expect(repaired.compileStatus).toBe("valid");
+    expect(repaired.currentSemantics.available).toBe(true);
+    expect(repaired.diagnostics.compile).toEqual([]);
+    expect(repaired.diagnostics.dependencies).toBeUndefined();
+  });
+
+  it("keeps root namespace and saved public API diagnostics on their exact documents", async () => {
+    const importLine = 'import "./lib.nui" as same';
+    const root = ["nui 1", "example {", "  " + importLine, "  " + importLine, "}"].join("\r\n");
+    const saved = ["nui 1", importLine, "export same::Missing"].join("\r\n");
+    const importer = ["nui 1", "example {", '  import "./saved.nui" as dep', "}"].join("\r\n");
+    const files = await makeTempWorkspace({ "root.nui": root, "saved.nui": saved, "main.nui": importer, "lib.nui": "nui 1" });
+
+    const atRoot = await inspectNuiDocument(files.get("root.nui")!);
+    expect(atRoot.compileStatus).toBe("fatal");
+    const rootRows = atRoot.diagnostics.compile.filter(row => row.code === "source-namespace-collision");
+    expect(rootRows.map(row => [row.severity, row.sourceRevision, row.range?.sourceRevision,
+      row.range?.segments[0]?.from.line, rangeText(root, row.range!)])).toEqual([
+      ["error", atRoot.lifecycle.sourceRevision, atRoot.lifecycle.sourceRevision, 4, "same"]
+    ]);
+    expect(atRoot.diagnostics.dependencies).toBeUndefined();
+
+    const from = saved.replaceAll("\r\n", "\n").lastIndexOf("same::Missing");
+    const atSaved = await inspectNuiDocument(files.get("main.nui")!);
+    expect(atSaved.compileStatus).toBe("fatal");
+    expect(atSaved.diagnostics.compile.map(row => row.code)).not.toContain("missing-reexport-target");
+    expect(atSaved.diagnostics.dependencies).toEqual([expect.objectContaining({
+      code: "missing-reexport-target", severity: "error",
+      location: {
+        source: { kind: "dependency-saved", documentId: expect.stringContaining("/saved.nui"),
+          savedSourceFingerprint: "sha256:" + createHash("sha256").update(saved).digest("hex") },
+        range: { from, to: from + "same::Missing".length }
+      }
+    })]);
+
+    // An imported saved node with an otherwise valid import reaches the bound
+    // namespace pass. Its exact diagnostic follows the new saved fingerprint.
+    const bound = ["nui 1", importLine, "point P in Missing = coordinate(x: 1, y: 2)"].join("\r\n");
+    await writeFile(files.get("saved.nui")!, bound);
+    const boundResult = await inspectNuiDocument(files.get("main.nui")!);
+    expect(boundResult.compileStatus).toBe("fatal");
+    expect(boundResult.diagnostics.compile.map(row => row.code)).not.toContain("layer-membership-undefined");
+    const boundFrom = bound.replaceAll("\r\n", "\n").indexOf("Missing");
+    expect(boundResult.diagnostics.dependencies).toEqual([expect.objectContaining({
+      code: "layer-membership-undefined", severity: "error",
+      location: {
+        source: { kind: "dependency-saved", documentId: expect.stringContaining("/saved.nui"),
+          savedSourceFingerprint: "sha256:" + createHash("sha256").update(bound).digest("hex") },
+        range: { from: boundFrom, to: boundFrom + "Missing".length }
+      }
+    })]);
+  });
+
   it("keeps a saved Module recursion diagnostic on its saved document rather than the root", async () => {
     const saved = ["nui 1", "export module Loop() {", "  instance Again = Loop()", "}"].join("\n");
     const source = ["nui 1", "example {", '  import "./saved.nui" as saved',
