@@ -287,6 +287,12 @@ export const analyzeTextTemplate = (
     ? resolveReferencesAtSites(bindingAnalysis!.catalog, requests)
     : new Map<string, BindingResolution>();
   const resolutionAt = (holeIndex: number, referenceIndex: number) => resolutions.get(requestKey(holeIndex, referenceIndex));
+  // A lexically resolved string collection member already has a typed
+  // occurrence value. Sending its name through the numeric fallback loses
+  // that binding identity and can read the iteration ordinal instead.
+  const isStringIteration = (resolution: BindingResolution | undefined) =>
+    resolution?.kind === "resolved" && resolution.binding.kind === "iteration" &&
+    scalarTypeOfDslValueType(resolution.binding.declaredType)?.kind === "string";
   const currentElement = elementId === undefined ? undefined : elements.find((element) => element.id === elementId);
 
   const diagnostics: OccurrenceDiagnostic[] = [];
@@ -461,7 +467,7 @@ export const analyzeTextTemplate = (
         !canResolve ||
         hole.references.every((_, referenceIndex) => {
           const resolution = resolutionAt(holeIndex, referenceIndex);
-          return resolution?.kind === "resolved" && resolution.binding.kind !== "typed";
+          return resolution?.kind === "resolved" && resolution.binding.kind !== "typed" && !isStringIteration(resolution);
         }));
 
     if (isNumericEligible) {
@@ -493,7 +499,7 @@ export const analyzeTextTemplate = (
         hasNumericGeometryProperty &&
         resolution.binding.kind === "iteration" &&
         scalarTypeOfDslValueType(resolution.binding.declaredType)?.kind === "number";
-      if (resolution.binding.kind !== "typed" && !isCanonicalNumericIteration) {
+      if (resolution.binding.kind !== "typed" && !isCanonicalNumericIteration && !isStringIteration(resolution)) {
         diagnostics.push({
           span: reference.span,
           code: TEXT_TEMPLATE_HOLE_UNRESOLVED_CODE,

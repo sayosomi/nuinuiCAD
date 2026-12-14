@@ -257,6 +257,23 @@ describe("compileTextTemplates: typed holes", () => {
     expect(compiled.diagnostics[0].code).toBe(TEXT_TEMPLATE_HOLE_UNRESOLVED_CODE);
   });
 
+  it.each([
+    ['"${missing}"', TEXT_TEMPLATE_HOLE_UNRESOLVED_CODE],
+    ['"${item}"', TEXT_TEMPLATE_HOLE_UNRESOLVED_CODE],
+    ['"${side}"', TEXT_TEMPLATE_HOLE_TYPE_MISMATCH_CODE]
+  ])("#2242 keeps invalid, undefined, and out-of-scope holes closed (%s)", (text, code) => {
+    const compiled = compileTemplatesFor([
+      'const Words: string[] = ["inside"]',
+      "const side: choice(left, right) = @left",
+      "for item in Words {",
+      '  text Inside = label(text: "literal", anchor: none, size: 3)',
+      "}",
+      `text Rejected = label(text: ${text}, anchor: none, size: 3)`
+    ].join("\n"));
+    expect(compiled.diagnostics).toMatchObject([{ code }]);
+    expect(compiled.templatesByOccurrenceKey.has(propertyBindingOccurrenceKey(4, "text"))).toBe(false);
+  });
+
   it("reference to an invalid declaration is text-template-hole-invalid", () => {
     const compiled = compileTemplatesFor([
       "const 壊れた: string = 何か",

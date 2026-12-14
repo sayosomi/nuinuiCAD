@@ -273,6 +273,112 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     }
   });
 
+  describe("#2242 ordinary string collection interpolation", () => {
+    const labels = (names: readonly string[], inputs: readonly string[]) =>
+      names.map((name, index) => `text ${name} = label(text: ${inputs[index]}, anchor: none, size: 3)`);
+    const loop = (name: string, body: readonly string[]) =>
+      [`for item in ${name} {`, ...body.map(statement => `  ${statement}`), "}"];
+    const cases = [
+      { values: ["alpha", "omega"], direct: ["alpha", "omega"], framed: ["xalphay", "xomegay"] },
+      { values: ["", "0", "false", "omega"], direct: ["", "0", "false", "omega"],
+        framed: ["xy", "x0y", "xfalsey", "xomegay"] },
+      { values: [], direct: [], framed: [] }
+    ];
+    it.each(cases)("uses the occurrence value, not its ordinal: $values", async ({ values, direct, framed }) => {
+      const fixture = fixtureFromSource([
+        "nui 1", 'const item: string = "outer"', `const Words: string[] = ${JSON.stringify(values)}`,
+        ...loop("Words", [
+          "const copied: string = item",
+          ...labels(["Direct", "Framed", "Alias", "Fixed"], ['"${item}"', '"x${item}y"', '"${copied}"', '"control"'])
+        ]),
+        'const Others: string[] = ["separate"]',
+        ...loop("Others", labels(["Sibling"], ['"${item}"'])),
+        ...labels(["Outer"], ['"${item}"'])
+      ].join("\n"), true);
+      const compiled = fixture.compiled!.doc;
+      expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      expect(input.bindingVersions).toBeUndefined();
+      const elementId = (name: string) => fixture.elements.find(element => element.name === name)!.id;
+      const [primary, sibling] = fixture.elements.filter(element => element.type === "forGroup");
+      const owners = [primary, sibling].map(group => `binding:iteration:${group.id}`);
+      expect(owners[0]).not.toBe(owners[1]);
+      const outside = compiled.bindingAnalysis!.catalog.bindings.find(binding => binding.kind === "typed" && binding.name === "item")!.id;
+      expect(owners).not.toContain(outside);
+      for (const [name, bindingId] of [
+        ["Direct", owners[0]], ["Framed", owners[0]], ["Sibling", owners[1]], ["Outer", outside]
+      ] as const) {
+        const id = elementId(name);
+        const wire = input.textTemplates?.find(template => template.elementId === id);
+        const signature = { kind: "hole", holeKind: "string", expression: {
+          kind: "reference", bindingId, type: { kind: "string" }
+        } };
+        const holes = wire?.segments.filter(segment => segment.kind === "hole");
+        expect.soft(holes).toMatchObject([signature]);
+        expect.soft(holes?.[0]).not.toHaveProperty("raw");
+        const source = [...compiled.textTemplates!.values()].find(template =>
+          template.dependencies.some(dependency => dependency.elementId === id));
+        expect.soft(source?.segments.filter(segment => segment.kind === "hole")).toMatchObject([signature]);
+        const edges = input.scalarExpressionPayload?.conditionalDependencyGraph?.edges.filter(edge =>
+          edge.from.id === id && edge.kind === "template-hole");
+        expect.soft(edges).toMatchObject([{ to: { id: bindingId } }]);
+      }
+      const expected = [
+        ["Direct", direct], ["Framed", framed], ["Alias", direct], ["Fixed", values.map(() => "control")],
+        ["Sibling", ["separate"]]
+      ] as const;
+      const payloads = [
+        ["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
+        ["Rust", await rustStdio!.evaluateInput(input)]
+      ] as const;
+      for (const [engine, payload] of payloads) {
+        const result = evaluationPayloadToResult(payload);
+        for (const [name, texts] of expected) {
+          const rows = result.forGroupGeneratedRows.filter(row => row.templateElementId === elementId(name));
+          expect.soft(rows.map(row => row.iterationIndex), `${engine}: ${name} occurrence order`).toEqual(texts.map((_, i) => i));
+          expect.soft(rows.map(row => {
+            const geometry = result.computedGeometry.get(row.generatedElementId);
+            return geometry?.kind === "text" ? geometry.text : null;
+          }), `${engine}: ${name} value`).toEqual(texts);
+        }
+        expect.soft(result.computedGeometry.get(elementId("Outer")), engine).toMatchObject({ text: "outer" });
+        expect.soft(owners.some(id => result.computedScalarBindings?.has(id)), engine).toBe(false);
+        expect.soft(result.errors, engine).toEqual([]);
+        expect.soft(runtimeDiagnosticsFor(fixture, payload), engine).toEqual([]);
+      }
+    });
+
+    it("keeps numeric ranges and ordinary typed/literal templates unchanged", async () => {
+      const fixture = fixtureFromSource([
+        "nui 1", 'const word: string = "seam"', "const width: number = 12", "const shown: boolean = false",
+        ...loop("range(min: 5, max: 7, step: 2)", labels(["Range"], ['"${item}"'])),
+        ...labels(["Typed", "Literal"], ['"${word}:${width}:${shown}"', '"plain"'])
+      ].join("\n"), true);
+      expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      expect(input.bindingVersions).toBeUndefined();
+      const elementId = (name: string) => fixture.elements.find(element => element.name === name)!.id;
+      const segments = (name: string) => input.textTemplates?.find(template => template.elementId === elementId(name))?.segments;
+      expect(segments("Range")).toEqual([{ kind: "hole", holeKind: "numeric", raw: "item" }]);
+      expect(segments("Typed")?.flatMap(segment => segment.kind === "hole" ? [segment.holeKind] : []))
+        .toEqual(["string", "number", "boolean"]);
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rustStdio!.evaluateInput(input)]) {
+        const result = evaluationPayloadToResult(payload);
+        expect(result.forGroupGeneratedRows.filter(row => row.templateElementId === elementId("Range")).map(row => {
+          const geometry = result.computedGeometry.get(row.generatedElementId);
+          return geometry?.kind === "text" ? geometry.text : null;
+        })).toEqual(["5", "7"]);
+        expect(result.computedGeometry.get(elementId("Typed"))).toMatchObject({ text: "seam:12:false" });
+        expect(result.computedGeometry.get(elementId("Literal"))).toMatchObject({ text: "plain" });
+        expect(result.errors).toEqual([]);
+        expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+      }
+    });
+  });
+
   describe("#2109 ordinary for local scalar declarations", () => {
     const loop = (body: string, max = 1) => [
       `for i in range(min: 0, max: ${max}, step: 1) {`,
