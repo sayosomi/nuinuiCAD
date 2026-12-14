@@ -3554,6 +3554,7 @@ export const evaluateElements = (
 
   const executeTransformationInvocation = (
     recipe: TransformationRecipe,
+    recipeIndex: number,
     targets: readonly RuntimeRecipeTarget[],
     bindingLookup = scalarBindingResolver?.resolveBinding ?? (() => unavailableScalarBinding())
   ) => {
@@ -3687,6 +3688,13 @@ export const evaluateElements = (
       const output = computedGeometry.get(target.runtimeOwnerId);
       if (!output) continue;
       if (recipe.stageName) {
+        const alias = `$recipe-prefix:${recipe.id}`;
+        const publishesAlias = target.stagePath.length === 0 && transformationPlanByRecipeIndex.get(recipeIndex)?.outputStages.some(
+          stage => stage.ownerId === target.ownerId && stage.stagePath.length === 1 && stage.stagePath[0] === alias
+        );
+        if (publishesAlias) {
+          transformationStageGeometry.set(transformationStageKey(target.runtimeOwnerId, undefined, [alias]), structuredClone(output));
+        }
         transformationStageGeometry.set(
           transformationStageKey(
             target.runtimeOwnerId,
@@ -3730,7 +3738,7 @@ export const evaluateElements = (
       .filter(target => !completed.has(target.runtimeOwnerId)));
     if (expandedTargets.some((targets) => targets.length === 0)) return;
     const invoke = (targets: readonly RuntimeRecipeTarget[]) => {
-      executeTransformationInvocation(recipe, targets, bindingLookup);
+      executeTransformationInvocation(recipe, recipeIndex, targets, bindingLookup);
       for (const target of targets) completed.add(target.runtimeOwnerId);
       completedTransformationTargets.set(recipeIndex, completed);
     };

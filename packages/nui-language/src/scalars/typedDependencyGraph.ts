@@ -28,7 +28,7 @@ import type {
 } from "./typedExpressionAst";
 import type { ScalarProgram, ScalarProgramCollection, ScalarProgramRecordField } from "./scalarProgram";
 import { isDirectIndexedRecordReadId } from "./recordScalarLowering";
-import type { TransformationOperation, TransformationRecipe, TransformationTargetSelector } from "../dsl/transformationRecipes";
+import { collidingChildRootStage, type TransformationOperation, type TransformationRecipe, type TransformationTargetSelector } from "../dsl/transformationRecipes";
 import { moduleOwnerIdFor } from "../dsl/moduleMaterialization";
 import type { ModuleMaterialization } from "../dsl/moduleMaterialization";
 import { encodeIdentityTuple } from "../document/identityTuple";
@@ -2550,6 +2550,9 @@ export const buildTypedDependencyGraph = ({
       return recipe.stageName
         ? [
             output,
+            ...((target.stagePath.length === 0 && target.occurrenceIndex === undefined)
+              ? [collidingChildRootStage(recipe, target.ownerId, recipes)].flatMap(alias => alias ? [{ ...output, stagePath: [alias] }] : [])
+              : []),
             ...(target.occurrenceIndex !== undefined ? [{ ...output, occurrenceIndex: undefined }] : []),
             { ...output, stagePath: [...stagePath, "final"] },
             ...(target.stagePath.length === 0 ? [{ ...output, stagePath: ["final"] }] : [])

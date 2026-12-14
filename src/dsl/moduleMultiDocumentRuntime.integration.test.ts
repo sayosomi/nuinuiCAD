@@ -465,6 +465,178 @@ beforeAll(() => {
   );
 }, 125_000);
 
+  it.each(["bare", "group", "saved", "scaled", "colliding", "uninstantiated"] as const)(
+    "#2396 resolves nested public edge owners and their prefixes: %s",
+    async mode => {
+      const scaled = mode === "scaled" || mode === "colliding";
+      const fromSaved = mode === "saved" || scaled;
+      const childLength = scaled ? 20 : 10;
+      const peerLength = fromSaved ? 13 : 10;
+      const child = [
+        "module Child() {", "  line Side = segment(start: (0,0), end: (10,0))",
+        ...(scaled ? ["  move Side(from: (0,0), to: (0,0), scale: 2)"] : []),
+        "  export { side: Side }", "}"
+      ].join("\n");
+      const call = fromSaved ? "parts::Child" : "Child";
+      const selected = mode === "group" ? "Deep::child" : "child";
+      const program = [
+        "nui 1", ...(fromSaved ? ['import "./child.nui" as parts', 'import "./decoy.nui" as other'] : [child]),
+        "module Outer(x: number) {",
+        ...(mode === "group" ? ["  group Deep {", `    instance child = ${call}()`, "  }"] : [`  instance child = ${call}()`]),
+        `  instance peer = ${fromSaved ? "other::Child" : call}()`,
+        "  line Boundary = segment(start: (x,-10), end: (x,10))",
+        `  const Before: number = ${selected}.side#length`,
+        `  edge [${selected}.side#end, Boundary#start](index: 0)`,
+        `  const After: number = ${selected}.side#length`,
+        "  const PeerLength: number = peer.side#length",
+        "  point PeerRead = coordinate(x: PeerLength, y: 0)",
+        "  point Mark = coordinate(x: Before, y: After)",
+        "  export { boundary: Boundary }", "}",
+        ...(mode === "uninstantiated" ? [] : [
+          "group Result {", "  instance one = Outer(x: 5)", "  instance two = Outer(x: 8)", "}",
+          "layout L {", "  place Result(at: (0,0))", "}", "svg S(layout:L,layers:[default],margin:0)"
+        ])
+      ].join("\n");
+      const main = rootSource("file:///edge-2396/main.nui", program);
+      const library = savedSource("file:///edge-2396/child.nui", "edge-child", "nui 1\n" + (mode === "colliding" ? [0,1,2,3,4].map(n => `const Pad${n}: number = ${n}\n`).join("") : "") + "export " + child);
+      const decoy = savedSource("file:///edge-2396/decoy.nui", "edge-decoy", [
+        "nui 1", "export module Child() {", "  line Side = segment(start: (0,0), end: (13,0))",
+        "  export { side: Side }", "}"
+      ].join("\n"));
+      const compiled = fromSaved
+        ? (await compileImported(main, new Map([[main.documentId + "|./child.nui", library], [main.documentId + "|./decoy.nui", decoy]]), undefined, undefined, true)).compiled
+        : compileDslDocument(program, { stagedRootScalarReferenceRoles: true });
+      expect(compiled.diagnostics).toEqual([]);
+      if (!isLastGoodDslDocument(compiled)) throw new Error("Missing exact nested edge document");
+      if (mode === "uninstantiated") {
+        expect(compiled.transformationRecipes?.map(recipe => recipe.construction)).toEqual(["edge"]);
+        expect(compiled.runtimeTransformationRecipes).toEqual([]);
+        return;
+      }
+      const elements = compiled.document.elements;
+      const under = (name: string, parentGroupId: string) =>
+        elements.find(element => element.name === name && element.parentGroupId === parentGroupId)!;
+      const group = elements.find(element => element.name === "Result")!;
+      const sides = [["one",5],["two",8]].map(([name, x]) => {
+        const outer = under(String(name), group.id);
+        const childParent = mode === "group" ? under("Deep", outer.id) : outer;
+        return {
+          outer, x: Number(x), side: under("Side", under("child", childParent.id).id),
+          peer: under("Side", under("peer", outer.id).id), boundary: under("Boundary", outer.id), mark: under("Mark", outer.id), peerRead: under("PeerRead", outer.id)
+        };
+      });
+      const recipes = compiled.runtimeTransformationRecipes!.filter(recipe => recipe.construction === "edge");
+      expect(recipes.map(recipe => recipe.targets.map(t => [t.ownerId, t.endpointKey]))).toEqual(
+        sides.map(({ side, boundary }) => [[side.id,"end"],[boundary.id,"start"]])
+      );
+      if (mode === "colliding") {
+        const stages = compiled.runtimeTransformationRecipes!.filter(recipe => recipe.targets.some(t => t.ownerId === sides[0]!.side.id));
+        expect(stages.map(recipe => [recipe.construction, recipe.stageName])).toEqual([
+          ["move", "$prefix:8"], ["edge", "$prefix:8"]
+        ]);
+        expect(stages[0]!.id).not.toBe(stages[1]!.id);
+      }
+      if (fromSaved) for (const { side, boundary, peer } of sides) {
+        expect(sourceOwnerForRuntimeElementId(compiled, side.id)?.sourceDocumentId).toBe(library.documentId);
+        expect(sourceOwnerForRuntimeElementId(compiled, peer.id)?.sourceDocumentId).toBe(decoy.documentId);
+        expect(sourceOwnerForRuntimeElementId(compiled, boundary.id)?.sourceDocumentId).toBe(main.documentId);
+      }
+      const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+      if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("#2396 requires the provisioned real Rust binary");
+      const rust = new RustEvaluationProcess(binary);
+      const out = mkdtempSync(join(tmpdir(), "nuinui-edge-2396-"));
+      try {
+        const evaluate = async (...[geometry, options]: Parameters<NonNullable<Parameters<typeof evaluateOutputPlan>[0]["evaluate"]>>) => {
+          const prepared = prepareRustEvaluation(geometry, options);
+          expect(prepared.rustEligible).toBe(true);
+          return evaluatePreparedRust(prepared, async input => await rust.request(input) as EvaluationPayload);
+        };
+        for (const evaluation of [evaluateCompiled(compiled), await evaluate(elements, buildEvaluationOptions({
+          compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+        }))]) {
+          expect(evaluation.errors).toEqual([]);
+          expect(evaluation.geometryValueErrors).toEqual([]);
+          for (const { x, side, boundary, peer, mark, peerRead } of sides) {
+            expect(evaluation.computedGeometry.get(side.id)).toMatchObject({ kind:"line", start:{x:0,y:0}, end:{x,y:0}, length:x });
+            expect(evaluation.computedGeometry.get(boundary.id)).toMatchObject({ kind:"line", start:{x,y:0}, end:{x,y:10}, length:10 });
+            expect(evaluation.computedGeometry.get(peer.id)).toMatchObject({ kind:"line", start:{x:0,y:0}, end:{x:peerLength,y:0}, length:peerLength });
+            expect(evaluation.computedGeometry.get(peerRead.id)).toMatchObject({ kind:"point", x:peerLength, y:0 });
+            expect(evaluation.computedGeometry.get(mark.id)).toMatchObject({ kind:"point", x:childLength, y:x });
+          }
+        }
+        const plan = await evaluateOutputPlan({ compiledDocument: compiled, output: compiled.document.svgOutputs[0]!, evaluate });
+        expect(plan.drawables.map(item => item.name)).toEqual(["Side","Side","Boundary","Side","Side","Boundary"]);
+        const file = join(out, "edge.svg");
+        expect(await rust.exportOutput({ path: file, payload: plan.rustPayload })).toEqual({ exported: true });
+        const svg = new DOMParser().parseFromString(readFileSync(file, "utf8"), "image/svg+xml");
+        expect(svg.querySelector("parsererror")).toBeNull();
+        const deltas = [...svg.querySelectorAll("path")].map(path => {
+          const p = path.getAttribute("d")!.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+          expect(p).toHaveLength(4);
+          return [Math.round((p[2]! - p[0]!) * 1000) / 1000, Math.round((p[3]! - p[1]!) * 1000) / 1000];
+        });
+        expect(deltas).toEqual([[5,0],[peerLength,0],[0,-10],[8,0],[peerLength,0],[0,-10]]);
+      } finally {
+        rust.dispose();
+        rmSync(out, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.each(["private", "missing", "immutable", "parameter", "non-line", "invalid-endpoint", "ambiguous-slot"] as const)(
+    "#2396 refuses a coupled edge when the child target is %s",
+    form => {
+      const selector = form === "parameter" ? "Alias#end" : form === "missing" ? "child.nope#end"
+        : form === "private" ? "child.Secret#end" : form === "immutable" ? "child.fixed#end"
+          : form === "invalid-endpoint" ? "child.side#length" : form === "ambiguous-slot" ? "child.side#end" : "child.point#end";
+      const lines = [
+        "nui 1", "module Child() {",
+        "  line Secret = segment(start: (0,0), end: (10,0))",
+        "  const Fixed: line = segment(start: (0,0), end: (10,0))",
+        "  point P = coordinate(x: 2, y: 0)",
+        ...(form === "ambiguous-slot" ? [
+          "  line Other = segment(start: (0,2), end: (16,2))",
+          "  export { side: Secret, side: Other, fixed: Fixed, point: P }"
+        ] : ["  export { side: Secret, fixed: Fixed, point: P }"]), "}",
+        "module Outer(Alias: line) {", "  instance child = Child()",
+        "  line Boundary = segment(start: (5,-10), end: (5,10))",
+        `  edge [${selector}, Boundary#start](index: 0)`, "}",
+        "line Actual = segment(start: (0,0), end: (10,0))",
+        "instance Use = Outer(Alias: Actual)"
+      ].join("\n");
+      const compiled = compileDslDocument(lines, { stagedRootScalarReferenceRoles: true });
+      const codes = compiled.diagnostics.map(diagnostic => diagnostic.code);
+      if (form === "ambiguous-slot") {
+        expect(codes).toEqual(["module-export-name-duplicate"]);
+        expect(compiled.document).toBeNull();
+        expect(compiled.runtimeTransformationRecipes ?? []).toEqual([]);
+        return;
+      }
+      expect(codes).toContain(form === "parameter"
+        ? "module-geometry-parameter-mutation" : "unresolved-transformation-target");
+      expect(codes).toContain("transformation-target-kind-incompatible");
+      expect(compiled.document).toBeNull();
+      expect(compiled.runtimeTransformationRecipes?.filter(recipe => recipe.construction === "edge") ?? []).toEqual([]);
+    }
+  );
+
+  it("#2396 does not make a proved child drawable a bare caller name", () => {
+    const source = [
+      "nui 1", "module Child() {",
+      "  line Side = segment(start: (0,0), end: (10,0))", "  export { side: Side }", "}",
+      "module Outer() {", "  instance child = Child()",
+      "  line Boundary = segment(start: (5,-10), end: (5,10))",
+      "  edge [child.side#end, Boundary#start](index: 0)",
+      "  edge [Side#end, Boundary#start](index: 0)", "}",
+      "instance Use = Outer()"
+    ].join("\n");
+    const result = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
+    expect(result.diagnostics.filter(d => d.severity === "error").map(d => [d.code, d.line])).toEqual([
+      ["unresolved-transformation-target", 10], ["transformation-target-kind-incompatible", 10]
+    ]);
+    expect(result.document).toBeNull();
+  });
+
 describe("multi-document module runtime", () => {
   it.each([
     ["off-path", "evaluation-path-distance-off-source-point1"],
