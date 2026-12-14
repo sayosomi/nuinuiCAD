@@ -1,0 +1,254 @@
+name: PR 2397 isolated failure tracing
+
+on:
+  push:
+    branches:
+      - dot/diag-2397-ci-failures
+    paths:
+      - .github/workflows/diag-2397-ci-failures.yml
+
+permissions:
+  contents: read
+
+jobs:
+  trace:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the exact failed test revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: 190aa27339fd4cab0167ee7a0a2d71fb368dc7f8
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Prove the revision and apply temporary diagnostic overlays
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 190aa27339fd4cab0167ee7a0a2d71fb368dc7f8
+          test "$(git show -s --format=%P HEAD)" = 'a71f4ec67632614d4191560b95819595cee010a5 ff3be93a87513822c726aec8b3189810e5da32ed'
+          test "$(git rev-parse 'HEAD^{tree}')" = b038056ca7faa62df614f6df848f9d089575b526
+          test "$(git hash-object vscode-extension/src/extension.test.ts)" = d339865fbfd4cdbd7587ddc1939d7041074843b6
+          test "$(git hash-object src/vscode/useVSCodeCanvasReferenceCopy.ts)" = f9fbc7b8e843950a1b0107206bd244e773a39a7b
+          cat > "$RUNNER_TEMP/d02.trace.patch" <<'D02_PATCH'
+          diff --git a/vscode-extension/src/extension.test.ts b/vscode-extension/src/extension.test.ts
+          --- a/vscode-extension/src/extension.test.ts
+          +++ b/vscode-extension/src/extension.test.ts
+          @@ -5753,6 +5753,34 @@ describe("VS Code production document lifecycle", () => {
+               let holdRendererMessage: ((message: VscodeToExtensionMessage) => boolean) | undefined;
+               let panel: TestPanel | undefined;
+               let mounted: ReturnType<typeof render> | undefined;
+          +    let sequence = 0;
+          +    let phase = 0;
+          +    const trace: Array<{ seq: number; phase: number; event: string; value: unknown }> = [];
+          +    const record = (event: string, value: unknown) => {
+          +      // Keep the initial transition and the latest end of the failing phase.
+          +      if (trace.length === 160) trace.splice(36, 1);
+          +      trace.push({ seq: ++sequence, phase, event, value });
+          +    };
+          +    const observation = (snapshot: Extract<VscodeToExtensionMessage,
+          +      { type: "canvasObservationPublication" }>["snapshot"]) => snapshot && ({
+          +      documentVersion: snapshot.documentVersion, compiled: snapshot.compiledDocumentRevision,
+          +      revision: snapshot.evaluationRevision, request: snapshot.evaluationRequestRevision,
+          +      state: snapshot.evaluationStatus, current: snapshot.isCurrent, stale: snapshot.isStale,
+          +      preview: snapshot.previewActive, ids: snapshot.selectedElementIds.slice(0, 4),
+          +      subject: snapshot.selectionSubject.kind, generation: snapshot.nativeSelection?.generation,
+          +      errors: snapshot.errorCount
+          +    });
+          +    const accept = vscodeObservationState.acceptCanvasPublication.bind(vscodeObservationState);
+          +    const acceptedPublications = vi.spyOn(vscodeObservationState, "acceptCanvasPublication").mockImplementation(input => {
+          +      const result = accept(input);
+          +      const cached = vscodeObservationState.cachedSnapshot();
+          +      const active = cached.documents.find(row => row.documentUri === cached.activeDocumentUri);
+          +      record("host.accept", { result, currentSession: input.sessionIsCurrent, version: input.currentDocumentVersion,
+          +        activeRoot: cached.activeDocumentUri === rootPath || cached.activeDocumentUri === native.uri.toString(),
+          +        surface: active?.activeSurface, publication: observation(input.snapshot),
+          +        activeCanvas: observation(active?.canvas ?? null) });
+          +      return result;
+          +    });
+               try {
+                 await writeFile(rootPath, source);
+                 await writeFile(libraryPath, library);
+          @@ -5762,18 +5790,37 @@ describe("VS Code production document lifecycle", () => {
+                 const inbound = messageHandlerFor(panel);
+                 panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+                   outgoing.push(message);
+          +        if (message.type === "rustEvaluationResponse") {
+          +          const payload = message.payload as EvaluationPayload;
+          +          record("evaluation.enqueue", { id: message.id,
+          +            points: payload.computedGeometry.filter(row => row.kind === "point").slice(0, 8)
+          +              .map(row => ({ id: row.elementId, x: row.x, y: row.y })),
+          +            errors: payload.errors.length });
+          +        }
+          +        if (message.type === "multiDocumentGraphPublication") record("graph.enqueue", { status: message.status });
+                   onHostMessage?.(message);
+                   const data = JSON.parse(JSON.stringify(message));
+                   queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+                   return Promise.resolve(true);
+                 });
+                 const api: VscodeWebviewApi = { postMessage: message => {
+                   incoming.push(message);
+          -        if (holdRendererMessage?.(message)) return;
+          -        const task = Promise.resolve().then(() => inbound(JSON.parse(JSON.stringify(message))))
+          -          .catch(error => { errors.push(error); });
+          +        if (message.type === "canvasFrameDrawn") record("frame", message);
+          +        const isPublication = message.type === "canvasObservationPublication";
+          +        if (isPublication) record("publication.enqueue", observation(message.snapshot));
+          +        if (holdRendererMessage?.(message)) {
+          +          if (isPublication) record("publication.held", null);
+          +          return;
+          +        }
+          +        const task = Promise.resolve().then(() => {
+          +          if (isPublication) record("publication.delivery", observation(message.snapshot));
+          +          return inbound(JSON.parse(JSON.stringify(message)));
+          +        }).catch(error => { errors.push(error); });
+                   pending.add(task);
+          -        void task.then(() => pending.delete(task));
+          +        void task.then(() => {
+          +          if (isPublication) record("publication.return", { pending: pending.size });
+          +          pending.delete(task);
+          +        });
+                 } };
+                 setVscodeWebviewApi(api);
+                 useCadDocumentStore.setState(initialCadDocumentState());
+          @@ -5839,6 +5886,25 @@ describe("VS Code production document lifecycle", () => {
+                 });
+                 const settleAsync = async () => act(async () => { await Promise.all([...pending]); });
+                 const chooseTarget = async (point = fixture.point) => {
+          +        phase += 1;
+          +        const stateAt = (event: string, position: { x: number; y: number }) => {
+          +          const ui = useCadUiStore.getState();
+          +          const matches = (selector: string) => pointNodes(selector).some(node =>
+          +            Math.abs(node.x - position.x) < 0.1 && Math.abs(node.y - position.y) < 0.1);
+          +          const calls = mocks.executeCommand.mock.calls;
+          +          const from = Math.max(0, calls.length - 48);
+          +          const contexts = calls.slice(from).flatMap(([command, key, value], offset) => {
+          +            const index = from + offset;
+          +            return command === "setContext" &&
+          +              (key === "nuinuiCAD.canvasHasSelection" || key === "nuinuiCAD.canvasCanDefineGeneratedSelection")
+          +              ? [{ key, value, index, settled: mocks.executeCommand.mock.settledResults[index]?.type ?? "unobserved" }] : [];
+          +          });
+          +          record(event, { expected: point, screen: position, fixtureScreen: targetScreen(),
+          +            visible: matches(drawPoint), ring: matches(selectedRing), selectedId: ui.selectedElementId,
+          +            ids: ui.selectedElementIds.slice(0, 4), subject: ui.selectionSubject.kind,
+          +            generatedEligible: ui.generatedCanvasSelectionEligibility?.size, active: panel?.active,
+          +            version: doc.version, pending: pending.size, errors: errors.length, contexts: contexts.slice(-6) });
+          +        };
+                   await vi.waitFor(() => {
+                     if (fixture.id !== "generated control") {
+                       expect(renderedPoint(drawPoint)).toBe(true);
+          @@ -5852,11 +5918,15 @@ describe("VS Code production document lifecycle", () => {
+                     expect(ready, "generated target is visibly evaluated and eligible").toBe(true);
+                   });
+                   const { x, y } = worldToScreen(point, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+          +        stateAt("readiness", { x, y });
+                   await act(async () => {
+          +          stateAt("pointer.before", { x, y });
+                     fireEvent.pointerDown(viewport, { clientX: x, clientY: y, pointerId: 2044, button: 0, buttons: 1 });
+                     fireEvent.pointerUp(viewport, { clientX: x, clientY: y, pointerId: 2044, button: 0, buttons: 0 });
+          +          stateAt("pointer.after", { x, y });
+                     await Promise.all([...pending]);
+                   });
+          +        stateAt("pointer.settled", { x, y });
+                   if (fixture.id === "generated control") {
+                     await vi.waitFor(() => expect(gates()).toMatchObject({ ordinary: false, generated: true, key: true, palette: true }));
+                     expect(useCadUiStore.getState().selectionSubject.kind).toBe("generated");
+          @@ -6319,7 +6389,13 @@ describe("VS Code production document lifecycle", () => {
+                   expect(evidence().notices).toBe(oldNotices);
+                   expect(errors).toEqual([]);
+                 }
+          +    } catch (error) {
+          +      record("failure", { name: error instanceof Error ? error.name : "unknown", version: doc.version,
+          +        pending: pending.size, errors: errors.length, selectedId: useCadUiStore.getState().selectedElementId });
+          +      console.error("#2278 D01/D02 trace", JSON.stringify({ fixture: fixture.id, trace }));
+          +      throw error;
+               } finally {
+          +      acceptedPublications.mockRestore();
+                 mounted?.unmount();
+                 await Promise.allSettled([...pending]);
+                 panel?.dispose();
+          D02_PATCH
+          git apply --check "$RUNNER_TEMP/d02.trace.patch"
+          git apply "$RUNNER_TEMP/d02.trace.patch"
+          python3 - <<'COPY_TRACE'
+          from pathlib import Path
+          hook = Path("src/vscode/useVSCodeCanvasReferenceCopy.ts")
+          p = hook.read_text()
+          old = "    if (!previous) return;\n    proofRef.current = null;"
+          assert p.count(old) == 1
+          p = p.replace(old, """    if (!previous) return;
+              const trace = (globalThis as typeof globalThis & { __nui2397CopyTrace?: unknown[] }).__nui2397CopyTrace;
+              if (trace && trace.length < 24 && previous.identity.generated) {
+                trace.push({
+                  generation: previous.generation,
+                  ordinal: previous.identity.generated.ordinal,
+                  documentVersion: previous.identity.documentVersion,
+                  evaluationRequestRevision: previous.identity.generated.evaluationRequestRevision,
+                  frame: previous.identity.graph?.evaluationRequestId,
+                  stack: new Error().stack?.split("\\n").slice(2, 8)
+                });
+              }
+              proofRef.current = null;""")
+          hook.write_text(p)
+          test = Path("vscode-extension/src/extension.test.ts")
+          p = test.read_text()
+          old = '      const isReplayFixture = (imported && !generated) || rootOnly;'
+          assert p.count(old) == 1
+          p = p.replace(old, old + """
+                const capture2397 = globalThis as typeof globalThis & { __nui2397CopyTrace?: unknown[] };
+                if (rootOnly && generated) capture2397.__nui2397CopyTrace = [];
+          """)
+          old = '          visibilityControl, observations,'
+          assert p.count(old) == 1
+          p = p.replace(old, old + '\n          ci2397Trace: capture2397.__nui2397CopyTrace,')
+          old = '      const stableQueries = selectedQuery.mock.calls.length;'
+          assert p.count(old) == 1
+          p = p.replace(old, '      delete capture2397.__nui2397CopyTrace;\n' + old)
+          old = '        throw error;\n      }\n      delete capture2397.__nui2397CopyTrace;'
+          assert p.count(old) == 1
+          p = p.replace(old, '        delete capture2397.__nui2397CopyTrace;\n' + old)
+          test.write_text(p)
+          COPY_TRACE
+          git diff --check
+          git diff --stat
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Prebuild Rust evaluation test binaries
+        env:
+          BUILD_PARITY: "true"
+        run: |
+          targets=(--example evaluate_fixture)
+          if [[ "$BUILD_PARITY" == "true" ]]; then
+            targets+=(--bin evaluation_stdio)
+          fi
+          cargo build --quiet --manifest-path rust-evaluator/Cargo.toml "${targets[@]}"
+
+      - name: Prebuild MCP bundle
+        run: |
+          npm run build:mcp
+          test -s mcp-server/dist/server.js
+      - name: Run the original full shard with trace only
+        env:
+          VITEST_JUNIT_OUTPUT_FILE: ${{ runner.temp }}/diag-2397.xml
+        run: npm test -- --shard=1/3
+      - name: Upload diagnostic test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr2397-diagnostic-test-results
+          path: ${{ runner.temp }}/diag-2397.xml
+          if-no-files-found: ignore
+          retention-days: 1
