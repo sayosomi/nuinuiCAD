@@ -2078,3 +2078,82 @@ it.each([
   stale.accept();
   expect(mocks.clipboard).toHaveBeenCalledTimes(2);
 });
+
+it.each(["en", "ja"] as const)("#2367 S2 reads construction and source geometry at its authored stage, %s", async language => {
+  const lines = [
+    "nui 1", "line Edge = segment(start: (0, 0), end: (10, 0))",
+    "move Edge(from: (0, 0), to: (4, 5))", "line Read = from(source: Edge)",
+    "path ReadAsPath = from(source: Edge)", "move Read(from: (0, 0), to: (20, 30))",
+    "move Edge(from: (0, 0), to: (100, 200))",
+    "const P: path = polyline(points: [(0, 0), (4, 0), (4, 3)], closed: false)",
+    "path Route = from(source: P)", "move Route(from: (0, 0), to: (40, 50))",
+    "arc SeedArc = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+    "path ArcPath = from(source: SeedArc)", "line Disabled = from(source: Edge, enabled: false)",
+    "group Other {", "  line Outside = from(source: Edge)", "}"
+  ];
+  const { fixture, request, run, pickers, rust } = setup(lines.join("\r\n"), language, true);
+  const ja = language === "ja";
+  const lineFields = ja ? ["直線の長さ", "始点", "終点", "始点角度", "終点角度"]
+    : ["Line length", "Start point", "End point", "Start angle", "End angle"];
+  const pathFields = ja ? ["パスの長さ", "始点", "終点", "閉じているか", "始点角度", "終点角度"]
+    : ["Path length", "Start point", "End point", "Closed", "Start angle", "End angle"];
+  const capturedLine = ["10", "(4, 5)", "(14, 5)", "0", "180"];
+  const capturedPath = ["7", "(0, 0)", "(4, 3)", "false", "0", "270"];
+  expect(rust.get).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+  let count = 0;
+  let copies = 0;
+  const selectAt = (line: number, token: string, delta = 0) => {
+    fixture.editor.selection.active = { line, character: lines[line]!.lastIndexOf(token) + delta };
+  };
+  for (const [line, name, operand, labels, captured, final] of [
+    [3, "Read", "Edge", lineFields, capturedLine, ["10", "(24, 35)", "(34, 35)", "0", "180"]],
+    [4, "ReadAsPath", "Edge", lineFields, capturedLine, capturedLine],
+    [8, "Route", "P", pathFields, capturedPath, ["7", "(40, 50)", "(44, 53)", "false", "0", "270"]]
+  ] as const) {
+    for (const [token, values] of [[name, final], ["from", captured], ["source", captured], [operand, captured]] as const) {
+      for (const [row, value] of values.entries()) {
+        selectAt(line, token, [0, 1, token.length][row % 3]!);
+        await run();
+        expect(request).toHaveBeenCalledTimes(++count);
+        expect(request.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
+        const picker = pickers.at(-1)!;
+        expect(picker.activeItems).toEqual([picker.items[0]]);
+        expect(picker.items.map(item => [item.label, item.description])).toEqual(values.map((entry, index) =>
+          [index === 0 ? entry + " mm" : entry, "= " + labels[index]]));
+        picker.select(row);
+        picker.accept();
+        expect(mocks.clipboard).toHaveBeenCalledTimes(++copies);
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+      }
+    }
+  }
+  for (const [line, token] of [[11, "SeedArc"], [12, "source"]] as const) {
+    selectAt(line, token);
+    await run();
+    expect(request).toHaveBeenCalledTimes(++count);
+    const picker = pickers.at(-1)!;
+    expect(picker.items).toEqual([{ label: ja ? "閉じる" : "Close", detail: expect.any(String) }]);
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
+  }
+  selectAt(14, "source");
+  await run();
+  expect(request).toHaveBeenCalledTimes(count);
+  expect(pickers.at(-1)?.items).toHaveLength(1);
+  selectAt(8, "P");
+  request.mockRejectedValueOnce(new Error("Rust offline for selected geometry"));
+  await run();
+  expect(request).toHaveBeenCalledTimes(++count);
+  expect(pickers.at(-1)?.items).toEqual([{ label: ja ? "閉じる" : "Close", detail: expect.any(String) }]);
+  expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
+  await run();
+  expect(request).toHaveBeenCalledTimes(count + 1);
+  const stale = pickers.at(-1)!;
+  expect(stale.items).toHaveLength(6);
+  stale.select(0);
+  fixture.generation++;
+  stale.accept();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
+});

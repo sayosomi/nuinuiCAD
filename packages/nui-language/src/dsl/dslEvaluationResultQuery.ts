@@ -10,6 +10,7 @@ import type { CadElement, GeometryValueOccurrence } from "../model/cadDocumentTy
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { resolveSourceLexicalDeclaration, sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
 import { parseDslCallStatement } from "./dslCallParser";
+import { resolveTransformationStageSelection } from "./transformationRecipes";
 import { isPointElement } from "../model/pointAnchors";
 import { argNameForParameter, isGeometryDeclarationCategory } from "./dslConstructions";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
@@ -964,13 +965,13 @@ export type DslImmutablePointEvaluationResultTarget = Omit<DslPointEvaluationRes
   occurrence: GeometryValueOccurrence;
 };
 
-const proveRootImmutablePointOccurrence = (compiled: CompiledDslDocument, index: number): GeometryValueOccurrence | null => {
+const proveRootImmutableOccurrence = (compiled: CompiledDslDocument, index: number, kind: "point" | "path"): GeometryValueOccurrence | null => {
   const statement = compiled.statements[index];
   const mapping = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   if (!mapping || !namespace || mapping.sourceRevision !== compiled.spans.sourceMap.sourceRevision) return null;
   if (statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" ||
-      statement.valueType?.kind !== "point" || statement.exported || statement.enclosing !== null || !statement.name) return null;
+      statement.valueType?.kind !== kind || statement.exported || statement.enclosing !== null || !statement.name) return null;
   const { scopeIndex } = namespace;
   const scopeId = scopeIndex.scopeOfStatement.get(index);
   const scope = scopeId && scopeIndex.scopes.get(scopeId);
@@ -987,8 +988,8 @@ const proveRootImmutablePointOccurrence = (compiled: CompiledDslDocument, index:
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const value = analysis?.geometryValuesByStatementId.get(statementId);
   if (!value || analysis?.geometryValuesByStatementIndex.get(index) !== value || value.statementId !== statementId ||
-      value.statementIndex !== index || value.name !== statement.name || value.declaredValueType?.kind !== "point" ||
-      value.declaredInterfaceType !== "point" || value.ownerModuleDefinitionStatementId !== null ||
+      value.statementIndex !== index || value.name !== statement.name || value.declaredValueType?.kind !== kind ||
+      value.declaredInterfaceType !== kind || value.ownerModuleDefinitionStatementId !== null ||
       value.ownerModuleDefinitionStatementIndex !== null || value.exported || value.inlinePointOffset ||
       !value.construction || value.initializer || (value.valueExpression && value.valueExpression.kind !== "construction")) return null;
   const initializer = statement.payloadSpans.initializer;
@@ -1035,7 +1036,7 @@ export const queryDslLocalImmutablePointEvaluationResult = (
   const physical = statement.namePhysicalSpan;
   if (!physical || physical.sourceRevision !== map.sourceRevision || physical.segments.length !== 1 ||
       physical.segments[0]!.from !== token.from || physical.segments[0]!.to !== token.to) return null;
-  const occurrence = proveRootImmutablePointOccurrence(compiled, index);
+  const occurrence = proveRootImmutableOccurrence(compiled, index, "point");
   if (!occurrence) return null;
   return { occurrence, statementIndex: index, sourceRevision: map.sourceRevision, token, offset };
 };
@@ -1047,9 +1048,18 @@ export type DslMaterializedPointOperandEvaluationResultTarget = DslPointEvaluati
   occurrence: GeometryValueOccurrence;
 });
 
-export const queryDslMaterializedPointOperandEvaluationResult = (
-  compiled: CompiledDslDocument, caret: { line: number; character: number }
-): DslMaterializedPointOperandEvaluationResultTarget | null => {
+export type DslMaterializedLinearOperandEvaluationResultTarget = DslPointEvaluationResultTarget & {
+  destinationStatementId: string;
+  role: "construction" | "argument" | "reference";
+  source: { kind: "drawable"; elementId: string; stagePath: readonly string[] } |
+    { kind: "geometryValue"; occurrence: GeometryValueOccurrence };
+};
+
+type MaterializedOperandTarget = DslMaterializedPointOperandEvaluationResultTarget | DslMaterializedLinearOperandEvaluationResultTarget;
+
+const queryMaterializedOperand = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }, allowLinear: boolean
+): MaterializedOperandTarget | null => {
   if (compiled.moduleRuntimeContext) return null;
   const site = locateCaret(compiled, caret);
   if (!site) return null;
@@ -1059,19 +1069,26 @@ export const queryDslMaterializedPointOperandEvaluationResult = (
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   if (!namespace || !analysis || logical.range.sourceRevision !== revision ||
       logical.logicalText.length > 1_048_576 || end - start > maxInspectionNodes) return null;
+  const linearEnabled = allowLinear && map.source.length <= 1_048_576 &&
+    compiled.statements.length <= maxInspectionNodes && !compiled.statements.some(statement => statement.kind === "import");
   const hits: Array<{ span: { from: number; to: number }; role: "construction" | "argument" | "reference";
-    index: number; keySpan: DslSpan; valueSpan: DslSpan; sourceName: string }> = [];
+    index: number; keySpan: DslSpan; valueSpan: DslSpan; sourceName: string; category: "point" | "line" | "path" }> = [];
   for (let index = start; index < end; index++) {
     const statement = compiled.statements[index];
-    if (statement?.kind !== "element" || statement.type !== "materializedPoint" ||
+    if (statement?.kind !== "element" ||
         statement.construction !== "from" || statement.exported || statement.extractPart ||
         statement.opensBlock || !statement.nameSpan || !statement.name || statement.name.includes("::") ||
         compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical) continue;
+    const category = statement.type === "materializedPoint" ? "point" :
+      linearEnabled && statement.enclosing === null
+        ? statement.type === "materializedLine" ? "line" : statement.type === "materializedPath" ? "path" : null
+        : null;
+    if (!category) continue;
     const begin = statement.keywordSpan.start;
     const parsed = parseDslCallStatement(logical.logicalText.slice(begin));
     const call = parsed.statement;
     if (!call || parsed.diagnostics.length || !call.constructionSpan || call.construction !== "from" ||
-        call.category !== "point" || call.elementType !== statement.type || call.name !== statement.name) continue;
+        call.category !== category || call.elementType !== statement.type || call.name !== statement.name) continue;
     const adjust = ({ start, end }: DslSpan) => ({ start: begin + start, end: begin + end });
     if (!call.nameSpan || !sameSpan(adjust(call.nameSpan), statement.nameSpan)) continue;
     const args = call.args.filter(arg => arg.key === "source");
@@ -1086,14 +1103,14 @@ export const queryDslMaterializedPointOperandEvaluationResult = (
       const physical = physicalSpanForLogicalRange(map, logical, logicalSpan);
       if (physical?.sourceRevision !== revision || physical.segments.length !== 1) continue;
       const span = physical.segments[0]!;
-      if (map.source.slice(span.from, span.to) === authoredText) hits.push({ span, role, index, keySpan, valueSpan, sourceName });
+      if (map.source.slice(span.from, span.to) === authoredText) hits.push({ span, role, index, keySpan, valueSpan, sourceName, category });
     }
   }
   const hit = selectDslCaretTarget(hits, offset, map.source.length);
   if (!hit) return null;
-  const { index, role, span: token, keySpan, valueSpan, sourceName } = hit;
-  const owner = proveMaterializedDrawableOwner(compiled, index, "point", revision);
-  if (!owner || owner.statement.type !== "materializedPoint") return null;
+  const { index, role, span: token, keySpan, valueSpan, sourceName, category } = hit;
+  const owner = proveMaterializedDrawableOwner(compiled, index, category, revision);
+  if (!owner) return null;
   const sourceAttributes = owner.statement.attrs.filter(attr => attr.key === "source");
   const attr = sourceAttributes[0];
   const recorded = owner.statement.payloadSpans.source;
@@ -1105,29 +1122,70 @@ export const queryDslMaterializedPointOperandEvaluationResult = (
       [attr.physicalSpan, owner.statement.payloadPhysicalSpans?.source].some(physical =>
         physical?.sourceRevision !== revision || physical.segments.length !== 1 ||
         physical.segments[0]!.from !== expectedValue.from || physical.segments[0]!.to !== expectedValue.to)) return null;
-  const sites = analysis.rootGeometryReferencesByStatementId.get(owner.statementId)?.filter(value => value.parameterKey === "source");
+  const sites = analysis.rootGeometryReferencesByStatementId.get(owner.statementId)?.filter(value =>
+    value.parameterKey === "source" && (category === "point" || !value.runtimeOnly));
   const sourceSite = sites?.[0];
   const reference = sourceSite?.reference;
   const target = reference?.target;
   if (sites?.length !== 1 || !sourceSite || !reference || reference.resolution !== "resolved" ||
-      reference.source !== sourceName || reference.expectedGeometryKind !== "point" ||
-      reference.valueType?.kind !== "point" || reference.coordinate !== null ||
-      !reference.nameSpan || !sameSpan(reference.nameSpan, valueSpan) ||
-      !sameSpan(reference.span, valueSpan) || !sameSpan(sourceSite.span, valueSpan) ||
-      target?.kind !== "geometryValue" || target.declaredInterfaceType !== "point" || target.backingTarget !== null ||
-      target.ownerModuleDefinitionStatementId !== null || target.ownerModuleDefinitionStatementIndex !== null) return null;
+      reference.source !== sourceName || reference.expectedGeometryKind !== (category === "point" ? "point" : "line") ||
+      reference.coordinate !== null || !reference.nameSpan || !sameSpan(reference.nameSpan, valueSpan) ||
+      !sameSpan(reference.span, valueSpan) || !sameSpan(sourceSite.span, valueSpan) || !target ||
+      (target.kind !== "sourceGeometry" && target.kind !== "geometryValue")) return null;
   const lookup = resolveSourceLexicalDeclaration(namespace, index, sourceName);
+  const sourceStatement = compiled.statements[target.statementIndex];
   if (lookup.kind !== "resolved" || lookup.declaration.statementId !== target.statementId ||
-      lookup.declaration.statementIndex !== target.statementIndex) return null;
-  const occurrence = proveRootImmutablePointOccurrence(compiled, target.statementIndex);
+      lookup.declaration.statementIndex !== target.statementIndex || lookup.declaration.statement !== sourceStatement) return null;
   const lowered = compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.get("source");
-  if (!occurrence || occurrence.sourceStatementId !== target.statementId || !lowered || !("kind" in lowered) || lowered.kind !== "geometryValue" ||
-      lowered.geometryType !== "point" || lowered.pointKey !== undefined || Boolean(lowered.stagePath?.length) ||
-      geometryValueOccurrenceKey(lowered.occurrence) !== geometryValueOccurrenceKey(occurrence)) return null;
+  if (!lowered || !("kind" in lowered) || ("pointKey" in lowered && lowered.pointKey !== undefined)) return null;
   const proof = { elementId: owner.elementId, destinationStatementId: owner.statementId, statementIndex: index,
     sourceRevision: revision, token, offset };
-  return role === "construction" ? { ...proof, role } : { ...proof, role, occurrence };
+
+  if (target.kind === "geometryValue") {
+    const kind = category === "point" ? "point" : "path";
+    if (category === "line" || reference.valueType?.kind !== kind || target.declaredInterfaceType !== kind ||
+        target.backingTarget !== null || target.ownerModuleDefinitionStatementId !== null ||
+        target.ownerModuleDefinitionStatementIndex !== null || target.pointKey !== undefined ||
+        Boolean(target.stagePath?.length) || lowered.kind !== "geometryValue" ||
+        lowered.geometryType !== kind || Boolean(lowered.stagePath?.length)) return null;
+    const occurrence = proveRootImmutableOccurrence(compiled, target.statementIndex, kind);
+    if (!occurrence || occurrence.sourceStatementId !== target.statementId ||
+        geometryValueOccurrenceKey(lowered.occurrence) !== geometryValueOccurrenceKey(occurrence)) return null;
+    if (category === "point") return role === "construction" ? { ...proof, role } : { ...proof, role, occurrence };
+    return { ...proof, role, source: { kind: "geometryValue", occurrence } };
+  }
+
+  if (category === "point" || reference.valueType || target.geometryKind !== "line" || target.pointKey !== undefined ||
+      lowered.kind !== "drawable" || (lowered.geometryType !== "line" && lowered.geometryType !== "path") ||
+      (target.interfaceType !== undefined && lowered.geometryType !== target.interfaceType) || lowered.sourceText !== sourceName ||
+      target.statementIndex >= index || sourceStatement?.kind !== "element" ||
+      sourceStatement.enclosing !== null || sourceStatement.exported || sourceStatement.extractPart || sourceStatement.opensBlock ||
+      sourceStatement.sourceRevision !== revision || sourceStatement.category !== target.category ||
+      lookup.declaration.kind !== "geometry" || lookup.declaration.scopeId !== namespace.scopeIndex.rootScopeId) return null;
+  const mapping = compiled.statementMap;
+  const source = compiled.sourceElementsByStatementIndex.get(target.statementIndex);
+  if (!mapping || !source || source.name !== sourceName || source.type !== sourceStatement.type ||
+      mapping.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
+      mapping.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex ||
+      mapping.byElementId.get(source.id)?.statementIndex !== target.statementIndex ||
+      source.id !== lowered.elementId || !sourceDrawableProof(compiled)(source.id)) return null;
+  const recipes = compiled.runtimeTransformationRecipes ?? compiled.transformationRecipes ?? [];
+  if (recipes.length > maxInspectionNodes || target.stagePath?.length !== 1 || lowered.stagePath?.length !== 1) return null;
+  const stagePath = resolveTransformationStageSelection({ ownerId: source.id, recipes, members: [], useStatementIndex: index }).stagePath;
+  if (stagePath.length !== 1 || stagePath[0] !== target.stagePath[0] || stagePath[0] !== lowered.stagePath[0]) return null;
+  return { ...proof, role, source: { kind: "drawable", elementId: source.id, stagePath } };
 };
+
+export const queryDslMaterializedPointOperandEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslMaterializedPointOperandEvaluationResultTarget | null => {
+  const result = queryMaterializedOperand(compiled, caret, false);
+  return result && !("source" in result) ? result : null;
+};
+
+export const queryDslMaterializedGeometryOperandEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): MaterializedOperandTarget | null => queryMaterializedOperand(compiled, caret, true);
 
 /** Apply authored precedence to every competing result, including exact ties. */
 export const selectDslEvaluationResultCandidate = <T extends { value: { token: { from: number; to: number } } }>(

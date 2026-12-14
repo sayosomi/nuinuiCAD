@@ -7,7 +7,7 @@ import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, doc
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot } from "./dslParser";
 import { parseDslCallStatement } from "./dslCallParser";
-import { queryDslMaterializedPointOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
+import { queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
@@ -1905,4 +1905,65 @@ it("#2367 fails closed on stale revision, wrong lowered occurrence, and conflict
   expect(queryDslMaterializedPointOperandEvaluationResult({ ...doc, moduleSemanticAnalysis: {
     ...semantic, rootGeometryReferencesByStatementId: sites
   } }, caret)).toBeNull();
+});
+
+it("#2367 S2 selects only the exact authored materialized line stage and immutable path operand", () => {
+  const rows = [
+    "nui 1", "// 🧵", "line Edge = segment(start: (0, 0), end: (10, 0))",
+    "line Peer = segment(start: (0, 0), end: (10, 0))",
+    "move Edge(from: (0, 0), to: (4, 5))", "line Read = from(source: Edge)",
+    "path ReadAsPath = from(source: Edge)", "move Edge(from: (0, 0), to: (100, 200))",
+    "const P: path = polyline(points: [(0, 0), (4, 0), (4, 3)], closed: false)", "path Route = from(source: P)",
+    "group G {", "  line OutsideScope = from(source: Edge)", "}"
+  ];
+  const doc = compiled(rows.join("\r\n"), true);
+  expect(doc.diagnostics).toEqual([]);
+  const ii = (name: string) => doc.statements.findIndex(s => s.name === name);
+  const statementId = (name: string) => doc.statementMap!.statementIdByStatementIndex!.get(ii(name))!;
+  const id = (name: string) => doc.statementMap!.elementIdByStatementIndex.get(ii(name))!;
+  const read = (line: number, character: number, current = doc) =>
+    queryDslMaterializedGeometryOperandEvaluationResult(current, {line, character});
+  const stagePath = ["$prefix:3"];
+  for (const [line, name, operand, source] of [
+    [5, "Read", "Edge", { kind: "drawable", elementId: id("Edge"), stagePath }],
+    [6, "ReadAsPath", "Edge", { kind: "drawable", elementId: id("Edge"), stagePath }],
+    [9, "Route", "P", { kind: "geometryValue", occurrence: {sourceStatementId: statementId("P"), instancePath: []} }]
+  ] as const) {
+    expect(queryDslDrawableEvaluationResult(doc, {line, character: rows[line]!.indexOf(name)}))
+      .toMatchObject({elementId: id(name)});
+    const physicalLineStart = rows.slice(0, line).join("\n").length + 1;
+    for (const [role, token] of [["construction", "from"], ["argument", "source"], ["reference", operand]] as const) {
+      const start = rows[line]!.lastIndexOf(token);
+      for (const delta of new Set([0, 1, token.length])) expect(read(line, start + delta)).toMatchObject({
+        destinationStatementId: statementId(name), elementId: id(name), role, source,
+        token: {from: physicalLineStart + start, to: physicalLineStart + start + token.length}
+      });
+    }
+    expect(read(line, rows[line]!.indexOf("="))).toBeNull();
+  }
+  expect(read(11, rows[11]!.indexOf("source"))).toBeNull();
+  const wrongTarget = (override: {elementId?: string; stagePath?: string[]}) => {
+    const map = new Map(doc.geometryInputTargetsByElementId);
+    const parameters = new Map(map.get(id("Read")));
+    parameters.set("source", {kind: "drawable", geometryType: "line", elementId: id("Edge"), stagePath, ...override});
+    map.set(id("Read"), parameters);
+    return {...doc, geometryInputTargetsByElementId: map};
+  };
+  const source = rows[5]!.indexOf("source");
+  expect(read(5, source, wrongTarget({elementId: id("Peer")}))).toBeNull();
+  expect(read(5, source, wrongTarget({stagePath: ["final"]}))).toBeNull();
+  const semantic = doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis;
+  if (!semantic) throw new Error("Missing authored source proof");
+  const sites = new Map(semantic.rootGeometryReferencesByStatementId);
+  const statement = statementId("Read");
+  const references = sites.get(statement)!;
+  expect(references).toHaveLength(1);
+  sites.set(statement, references.map(site => {
+    const resolved = site.reference.target;
+    if (resolved?.kind !== "sourceGeometry") throw new Error("Not the exact source geometry reference");
+    return {...site, reference: {...site.reference, target: {...resolved, stagePath: ["final"]}}};
+  }));
+  expect(read(5, source, {...wrongTarget({stagePath: ["final"]}), moduleSemanticAnalysis: {
+    ...semantic, rootGeometryReferencesByStatementId: sites
+  }})).toBeNull();
 });
