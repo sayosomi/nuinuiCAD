@@ -5,6 +5,7 @@ import type { TransformationRecipe } from "@nuinuicad/nui-language";
 import type {
   DependencyError,
   ElementId,
+  ForGroupGeneratedRow,
   GeometryValueEvaluationError
 } from "../types/geometry";
 
@@ -104,6 +105,7 @@ const transformationDiagnostic = (
 export const runtimeGeometryDiagnostics = (input: {
   errors?: readonly DependencyError[];
   geometryValueErrors?: readonly GeometryValueEvaluationError[];
+  forGroupGeneratedRows?: readonly ForGroupGeneratedRow[];
   compiledDocument: CompiledDslDocument;
   /** A graph diagnostic must be attributable to the current root file. */
   rootDocumentId?: string;
@@ -113,6 +115,53 @@ export const runtimeGeometryDiagnostics = (input: {
   if (!statementMap) return [];
   const sourceRevision = compiledDocument.spans.sourceMap.sourceRevision;
   const compilerDiagnostics = compiledDocument.diagnostics;
+  const generatedRowsById = new Map<ElementId, ForGroupGeneratedRow | null>();
+  // Ordered evaluation and extract parts retain their existing diagnostic routes.
+  const currentGeneratedRows = compiledDocument.bindingVersions?.requiresExecutionOrdering
+    ? [] : input.forGroupGeneratedRows ?? [];
+  for (const row of currentGeneratedRows) {
+    generatedRowsById.set(row.generatedElementId, generatedRowsById.has(row.generatedElementId) ? null : row);
+  }
+
+  const generatedOwnerElementId = (row: ForGroupGeneratedRow): ElementId | undefined => {
+    if (row.occurrencePath.length !== 1 ||
+        row.occurrencePath[0]?.templateForGroupId !== row.forGroupId ||
+        row.occurrencePath[0]?.iterationIndex !== row.iterationIndex ||
+        compiledDocument.moduleMaterialization?.originByRuntimeElementId.has(row.templateElementId) ||
+        compiledDocument.moduleMaterialization?.originByRuntimeElementId.has(row.forGroupId)) return undefined;
+    const groupInfo = statementMap.byElementId.get(row.forGroupId);
+    const templateInfo = statementMap.byElementId.get(row.templateElementId);
+    if (!groupInfo || !templateInfo || groupInfo.sourceRevision !== sourceRevision ||
+        templateInfo.sourceRevision !== sourceRevision || statementMap.sourceRevision !== sourceRevision ||
+        statementMap.statements[groupInfo.statementIndex] !== groupInfo ||
+        statementMap.statements[templateInfo.statementIndex] !== templateInfo ||
+        statementMap.elementIdByStatementIndex.get(groupInfo.statementIndex) !== row.forGroupId ||
+        statementMap.elementIdByStatementIndex.get(templateInfo.statementIndex) !== row.templateElementId) return undefined;
+    const group = compiledDocument.statements[groupInfo.statementIndex];
+    const template = compiledDocument.statements[templateInfo.statementIndex];
+    if (group?.kind !== "element" || group.type !== "forGroup" ||
+        template?.kind !== "element" || template.extractPart || template.sourceRevision !== sourceRevision ||
+        template.physicalSpan.sourceRevision !== sourceRevision || !template.physicalSpan.segments.length) return undefined;
+    // The nearest loop ancestor must own the authored template. Stop at a
+    // Module boundary and never interpret the generated identifier's text.
+    let index = templateInfo.enclosing?.statementIndex;
+    let before = templateInfo.statementIndex;
+    let reachedGroup = false;
+    while (index !== undefined) {
+      if (index < 0 || index >= before) return undefined;
+      const enclosing = compiledDocument.statements[index];
+      const enclosingInfo = statementMap.statements[index];
+      if (!enclosing || !enclosingInfo || enclosing.sourceRevision !== sourceRevision ||
+          enclosingInfo.sourceRevision !== sourceRevision || enclosing.kind === "moduleDefinition") return undefined;
+      if (enclosing.kind === "element" && enclosing.type === "forGroup") {
+        if (reachedGroup || index !== groupInfo.statementIndex) return undefined;
+        reachedGroup = true;
+      }
+      before = index;
+      index = enclosingInfo.enclosing?.statementIndex;
+    }
+    return reachedGroup ? row.templateElementId : undefined;
+  };
 
   const drawableDiagnostics = (input.errors ?? []).flatMap((error): (RuntimeDrawableDiagnostic | RuntimeTransformationDiagnostic)[] => {
     const matchingRecipes = transformationRecipesFor(input.compiledDocument)
@@ -122,13 +171,18 @@ export const runtimeGeometryDiagnostics = (input: {
       const diagnostic = transformationDiagnostic(matchingRecipes[0]!, error, input.compiledDocument);
       return diagnostic ? [diagnostic] : [];
     }
+    const generated = generatedRowsById.get(error.elementId);
+    if (generated === null || (generated && (statementMap.byElementId.has(error.elementId) ||
+        compiledDocument.moduleMaterialization?.originByRuntimeElementId.has(error.elementId)))) return [];
+    const authoredElementId = generated ? generatedOwnerElementId(generated) : error.elementId;
+    if (authoredElementId === undefined) return [];
     const owner = sourceOwnerForRuntimeElementId(
       {
         statementMap,
         moduleMaterialization: compiledDocument.moduleMaterialization,
         moduleRuntimeContext: compiledDocument.moduleRuntimeContext
       },
-      error.elementId
+      authoredElementId
     );
     if (!owner || (rootDocumentId && owner.sourceDocumentId && String(owner.sourceDocumentId) !== rootDocumentId)) return [];
     const statement = compiledDocument.statements[owner.sourceStatementIndex];
@@ -156,7 +210,7 @@ export const runtimeGeometryDiagnostics = (input: {
     );
     const physicalSpan = isolated?.physicalSpan ??
       (matchingWarnings.length === 1 ? matchingWarnings[0]?.physicalSpan : undefined) ??
-      (rootDocumentId ? statement.physicalSpan : undefined);
+      (rootDocumentId || generated ? statement.physicalSpan : undefined);
     if (rootDocumentId && !physicalSpan?.segments.length) return [];
 
     const sourceElementId = statementMap.elementIdByStatementIndex.get(owner.sourceStatementIndex);

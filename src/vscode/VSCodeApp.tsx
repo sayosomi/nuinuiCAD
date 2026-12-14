@@ -2031,6 +2031,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       ...runtimeGeometryDiagnostics({
         errors: evaluationRef.current.errors,
         geometryValueErrors: evaluationRef.current.geometryValueErrors,
+        forGroupGeneratedRows: evaluationRef.current.forGroupGeneratedRows,
         compiledDocument: current.compiled
       })
     ];
