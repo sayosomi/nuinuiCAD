@@ -244,6 +244,193 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     }
   }, 60_000);
 
+  it.each([
+    ["direct", ["alpha", "omega"], ["alpha", "omega"]],
+    ["alias", ["alpha", "omega"], ["alpha", "omega"]],
+    ["literal", ["alpha", "omega"], ["control", "control"]],
+    ["direct", ["", "0", "false", "omega"], ["", "0", "false", "omega"]],
+    ["direct", [], []],
+    ["direct", ["singleton"], ["singleton"]]
+  ] as const)("#2241 preserves exact collection label values (%s, %j)", async (mode, values, expected) => {
+    const fixture = fixtureFromSource([
+      "nui 1", 'const item: string = "outer"',
+      `const Items: string[] = ${JSON.stringify(values)}`,
+      'const Other: string[] = ["separate"]',
+      "for item in Items {",
+      ...(mode === "alias" ? ["  const value: string = item"] : []),
+      `  text Main = label(text: ${mode === "alias" ? "value" : mode === "literal" ? '"control"' : "item"}, anchor: none, size: 3)`,
+      "}", "for item in Other {",
+      ...(mode === "direct" ? [] : ["  const peerValue: string = item"]),
+      `  text Peer = label(text: ${mode === "direct" ? "item" : "peerValue"}, anchor: none, size: 3)`, "}",
+      "text Outside = label(text: item, anchor: none, size: 3)"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+    expect(input.bindingVersions).toBeUndefined();
+    const loops = input.elements.filter(element => element.type === "forGroup");
+    expect(loops).toHaveLength(2);
+    const main = elementNamed(fixture, "Main"), peer = elementNamed(fixture, "Peer");
+    const outside = elementNamed(fixture, "Outside");
+    const binding = fixture.compiled!.doc.bindingAnalysis!.catalog.bindings;
+    const mainId = binding.find(entry => entry.kind === "iteration" && entry.id === `binding:iteration:${loops[0]!.id}`)!.id;
+    const peerId = binding.find(entry => entry.kind === "iteration" && entry.id === `binding:iteration:${loops[1]!.id}`)!.id;
+    const outsideId = binding.find(entry => entry.kind === "typed" && entry.name === "item")!.id;
+    expect(new Set([mainId, peerId, outsideId]).size).toBe(3);
+    const aliasId = binding.find(entry => entry.kind === "typed" && entry.name === "value")?.id;
+    const peerAliasId = binding.find(entry => entry.kind === "typed" && entry.name === "peerValue")?.id;
+    if (mode !== "direct") {
+      expect(input.scalarProgram?.statements.find(statement => statement.bindingId === peerAliasId)?.declaration.initializer)
+        .toMatchObject({ kind: "reference", bindingId: peerId });
+    }
+    for (const entries of [input.propertyBindings, input.textPropertyBindings]) {
+      const lookup = (elementId: string) => entries?.find(entry => entry.elementId === elementId && entry.parameterKey === "text");
+      expect(lookup(peer.id)).toMatchObject({ bindingId: mode === "direct" ? peerId : peerAliasId, expectedType: { kind: "string" } });
+      expect(lookup(outside.id)).toMatchObject({ bindingId: outsideId, expectedType: { kind: "string" } });
+      if (mode === "literal") expect(lookup(main.id)).toBeUndefined();
+      else expect(lookup(main.id)).toMatchObject({
+        bindingId: mode === "alias" ? aliasId : mainId, expectedType: { kind: "string" }
+      });
+    }
+    const { reference, rust, referencePayload, rustPayload } = await evaluateBoth(fixture);
+    for (const [result, payload] of [[reference, referencePayload], [rust, rustPayload]] as const) {
+      expect(result.errors).toEqual([]);
+      expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+      const rows = result.forGroupGeneratedRows.filter(row => row.templateElementId === main.id);
+      expect(rows.map(row => row.occurrencePath)).toEqual(expected.map((_, iterationIndex) =>
+        [{ templateForGroupId: loops[0]!.id, iterationIndex }]));
+      expect(rows.map(row => result.computedGeometry.get(row.generatedElementId))).toEqual(
+        expected.map(text => expect.objectContaining({ text })));
+      const peers = result.forGroupGeneratedRows.filter(row => row.templateElementId === peer.id);
+      expect(peers.map(row => row.occurrencePath)).toEqual([[{ templateForGroupId: loops[1]!.id, iterationIndex: 0 }]]);
+      expect(result.computedGeometry.get(peers[0]!.generatedElementId)).toMatchObject({ text: "separate" });
+      expect(geometryFor(fixture, result, "Outside")).toMatchObject({ text: "outer" });
+      expect(result.computedScalarBindings?.has(mainId) ?? false).toBe(false);
+      expect(result.computedScalarBindings?.has(peerId) ?? false).toBe(false);
+    }
+  });
+
+  it("#2241 rejects unproven string iteration ownership through either decoder", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1", 'const Outer: string = "outside"',
+      'const Items: string[] = ["alpha"]', 'const Other: string[] = ["peer"]',
+      "for item in Items {", "  text Main = label(text: item, anchor: none, size: 3)", "}",
+      "for item in Other {", "  text Peer = label(text: item, anchor: none, size: 3)", "}",
+      "text Outside = label(text: Outer, anchor: none, size: 3)"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+    const main = elementNamed(fixture, "Main"), peer = elementNamed(fixture, "Peer");
+    const outside = elementNamed(fixture, "Outside");
+    const mainId = input.propertyBindings!.find(entry => entry.elementId === main.id && entry.parameterKey === "text")!.bindingId!;
+    const peerId = input.propertyBindings!.find(entry => entry.elementId === peer.id && entry.parameterKey === "text")!.bindingId!;
+    expect(mainId).not.toBe(peerId);
+    for (const decoder of ["propertyBindings", "textPropertyBindings"] as const) {
+      const negative = async (elementId: string, bindingId: string, wrongType = false, duplicateOwner = false) => {
+        const entries = input[decoder]!.map(entry => entry.elementId === elementId && entry.parameterKey === "text"
+          ? { ...entry, bindingId, ...(wrongType ? {expectedType: {kind:"number"} as const} : {}) }
+          : entry);
+        const owner = input.elements.find(element => mainId === `binding:iteration:${element.id}`)!;
+        await expect(rustStdio.evaluateInput({
+          ...input,
+          ...(decoder === "textPropertyBindings" ? {propertyBindings: undefined} : {}),
+          ...(duplicateOwner ? {elements: [...input.elements, owner]} : {}),
+          [decoder]: entries
+        })).rejects.toThrow(new RegExp(decoder === "propertyBindings"
+          ? "invalid-binding-id: property binding" : "invalid-binding-id: text property binding"));
+      };
+      await negative(main.id, "binding:iteration:unknown");
+      await negative(main.id, peerId);
+      await negative(outside.id, mainId);
+      await negative(main.id, mainId, true);
+      await negative(main.id, mainId, false, true);
+    }
+  });
+
+  it.each(["propertyBindings", "textPropertyBindings"] as const)(
+    "#2241 B1 rejects contradictory collection member types in %s before evaluation", async (decoder) => {
+      const fixture = fixtureFromSource([
+        "nui 1", 'const Items: string[] = ["alpha", "omega"]',
+        "for item in Items {", "  text Main = label(text: item, anchor: none, size: 3)", "}"
+      ].join("\n"), true);
+      expectCompiledWithoutErrors(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+      const source = input.scalarProgram?.collectionValues?.find(value => value.kind === "literal");
+      if (!source) throw new Error("expected authored string collection");
+      const member = {kind:"literal",type:{kind:"number"},value:{kind:"number",value:7}} as const;
+      for (const throughAlias of [false, true]) {
+        const contradictory = throughAlias ? [
+          {kind:"alias", valueId:source.valueId, targetValueId:"alternative-number-collection"} as const,
+          {kind:"literal", valueId:"alternative-number-collection", members:[member]} as const
+        ] : [{...source, members:[member]}];
+        await expect.soft(rustStdio.evaluateInput({
+          ...input, ...(decoder === "textPropertyBindings" ? {propertyBindings:undefined} : {}),
+          scalarProgram: {...input.scalarProgram!, collectionValues:contradictory}
+        })).rejects.toThrow(new RegExp(decoder === "propertyBindings"
+          ? "invalid-binding-id: property binding" : "invalid-binding-id: text property binding"));
+      }
+    }
+  );
+
+  it.each(["propertyBindings", "textPropertyBindings"] as const)(
+    "#2241 B1 rejects map producer dependencies in %s before evaluation", async (decoder) => {
+      const fixture = fixtureFromSource([
+        "nui 1", 'const Items: string[] = ["alpha"]',
+        "for item in Items {", "  text Main = label(text: item, anchor: none, size: 3)", "}"
+      ].join("\n"), true);
+      expectCompiledWithoutErrors(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+      const program = input.scalarProgram;
+      const source = program?.collectionValues?.find(value => value.kind === "literal");
+      if (!program || !source) throw new Error("expected authored string collection");
+      const body = {kind:"stringLiteral", type:{kind:"string"}, value:"mapped", span:{start:0,end:1}} as const;
+      const field = {recordStatementId:"Result", fieldIndex:0, type:{kind:"string"}} as const;
+      const record = {kind:"recordMap", valueId:"mapped", sourceValueId:"source",
+        sourceTypeIdentity:"Input", resultTypeIdentity:"Result",
+        binderId:"local", binderFields:[], fields:[{...field, body}], sourceOrder:0} as const;
+      const scalar = {kind:"map", valueId:"mapped", sourceValueId:"source", sourceElementType:{kind:"number"},
+        resultElementType:{kind:"string"}, binderId:"local", body, sourceOrder:0} as const;
+      const mismatch = {kind:"literal", valueId:"source", members:source.members} as const;
+      const cycle = {kind:"alias", valueId:"source", targetValueId:"mapped"} as const;
+      for (const producer of [scalar, record]) {
+        const root = producer.kind === "recordMap"
+          ? {kind:"recordField", valueId:source.valueId, sourceValueId:"mapped", field, sourceOrder:0} as const
+          : {kind:"alias", valueId:source.valueId, targetValueId:"mapped"} as const;
+        for (const dependency of [[], [cycle], [mismatch]]) {
+          await expect.soft(rustStdio.evaluateInput({
+            ...input, ...(decoder === "textPropertyBindings" ? {propertyBindings:undefined} : {}),
+            scalarProgram: {...program, collectionValues:[root, producer, ...dependency]}
+          })).rejects.toThrow(new RegExp(decoder === "propertyBindings"
+            ? "invalid-binding-id: property binding" : "invalid-binding-id: text property binding"));
+        }
+      }
+    }
+  );
+
+  it.each([
+    ["Alias", ["alpha", "omega"]], ["Nothing", []]
+  ] as const)("#2241 B1 retains ordinary typed aliases and empty sources (%s)", async (source, expected) => {
+    const fixture = fixtureFromSource([
+      "nui 1", 'const Words: string[] = ["alpha", "omega"]',
+      "const Alias: string[] = Words",
+      "const Nothing: string[] = []", `for item in ${source} {`,
+      "  text Main = label(text: item, anchor: none, size: 3)", "}"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+    expect(input.bindingVersions).toBeUndefined();
+    expect(input.scalarProgram?.collectionValues?.some(entry => entry.kind === "alias")).toBe(true);
+    const {reference, rust, referencePayload, rustPayload} = await evaluateBoth(fixture);
+    const template = elementNamed(fixture, "Main");
+    for (const [result, payload] of [[reference, referencePayload], [rust, rustPayload]] as const) {
+      const rows = result.forGroupGeneratedRows.filter(row => row.templateElementId === template.id);
+      expect(rows.map(row => result.computedGeometry.get(row.generatedElementId)))
+        .toEqual(expected.map(text => expect.objectContaining({text})));
+      expect(result.errors).toEqual([]);
+      expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+    }
+  });
+
   it("lowers the minimal indexed drawable reproducer and dispatches production Rust", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
