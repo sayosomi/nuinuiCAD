@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
-import { drawableEvaluationResultRows, immutablePointEvaluationResultRows, pointEvaluationResultRows } from "./geometryEvaluationResultPresentation";
-import type { ComputedGeometry, ComputedPoint, EvaluationResult } from "./evaluationTypes";
+import { geometryValueOccurrenceKey, transformationStageKey } from "@nuinuicad/nui-language";
+import { drawableEvaluationResultRows, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, pointEvaluationResultRows } from "./geometryEvaluationResultPresentation";
+import type { ComputedGeometry, ComputedGeometryValuePolyline, ComputedLine, ComputedPoint, ComputedPolyline, EvaluationResult } from "./evaluationTypes";
 
 const point: ComputedPoint = { kind: "point", elementId: "id", name: "Same", x: -0, y: -2.125 };
 const errorFor = (elementId: string) => ({ elementId, elementName: "Same", missingDependencyId: "dep", message: "missing" });
@@ -191,5 +191,100 @@ describe("#2188 bounded final drawable projection", () => {
       length: 0, closed: true, startTangentAngleDeg: null, endTangentAngleDeg: null })).toEqual([
       { field: "length", value: 0, lengthKind: "path" }, { field: "closed", value: true }
     ]);
+  });
+});
+
+it("#2367 separates the construction snapshot, operand occurrence and final point", () => {
+  const occurrence = { sourceStatementId: "P", instancePath: [] };
+  const request = { elementId: "id", destinationStatementId: "dest", statementIndex: 2, sourceRevision: 1,
+    token: { from: 60, to: 64 }, offset: 61 };
+  const call = { ...request, role: "construction" as const };
+  const operand = { ...request, role: "reference" as const, occurrence };
+  const original = published();
+  const evaluation = { ...original, computedGeometryValues: new Map([[geometryValueOccurrenceKey(occurrence),
+    { occurrence, value: { kind: "point" as const, x: 3, y: 4 } }]]) };
+  const rows = (x: number, y: number) => [{ field: "coordinates", value: [x, y] },
+    { field: "x", value: x }, { field: "y", value: y }];
+  expect(pointEvaluationResultRows(evaluation, "id")).toEqual(rows(-0, -2.125));
+  expect(materializedPointOperandEvaluationResultRows(evaluation, call)).toEqual(rows(100, 100));
+  expect(materializedPointOperandEvaluationResultRows(evaluation, operand)).toEqual(rows(3, 4));
+  expect(materializedPointOperandEvaluationResultRows({ ...evaluation, preMutationGeometry: new Map() }, call)).toBeNull();
+  expect(materializedPointOperandEvaluationResultRows({ ...evaluation,
+    preMutationGeometry: new Map([["id", { ...point, elementId: "other" }]]) }, call)).toBeNull();
+  expect(materializedPointOperandEvaluationResultRows({ ...evaluation,
+    preMutationGeometry: new Map([["id", { ...point, x: Infinity }]]) }, call)).toBeNull();
+  expect(materializedPointOperandEvaluationResultRows(evaluation, { ...operand,
+    occurrence: { sourceStatementId: "Different", instancePath: [] } })).toBeNull();
+  expect(materializedPointOperandEvaluationResultRows({ ...evaluation, evaluatedElementIds: new Set(["other"]) }, operand)).toBeNull();
+  expect(materializedPointOperandEvaluationResultRows({ ...evaluation, errors: [errorFor("id")] }, call)).toBeNull();
+});
+
+describe("#2367 S2 bounded exact linear construction projection", () => {
+  const target = { elementId: "id", destinationStatementId: "dest", sourceRevision: 1, statementIndex: 2,
+    token: {from: 4, to: 8}, offset: 4, role: "reference" as const };
+  const p = (x: number, y: number): ComputedPoint => ({ ...point, x, y });
+  const staged: ComputedLine = { kind: "line", elementId: "id", name: "Read", start: p(4, 5), end: p(14, 5),
+    startPointId: null, endPointId: null, length: 10, startAngleDeg: null, endAngleDeg: null,
+    startTangentAngleDeg: null, endTangentAngleDeg: null };
+  const source = { kind: "drawable" as const, elementId: "seed", stagePath: ["$prefix:1"] };
+  const key = transformationStageKey(source.elementId, undefined, source.stagePath);
+  const read = materializedLinearOperandEvaluationResultRows;
+
+  it("projects exact stage/consumer fields and refuses wrong, missing or nonfinite evidence", () => {
+    const final = { ...staged, start: p(24, 35), end: p(34, 35) };
+    const evaluation: EvaluationResult = { ...published(), computedGeometry: new Map([["id", final]]),
+      preMutationGeometry: new Map([["id", staged]]),
+      transformationStageGeometry: new Map([[key, { ...staged, elementId: source.elementId }]]) };
+    for (const role of ["construction", "argument", "reference"] as const) {
+      expect(read(evaluation, { ...target, role, source })).toEqual([
+        { field: "length", value: 10, lengthKind: "line" }, { field: "start", value: [4, 5] }, { field: "end", value: [14, 5] },
+        { field: "startAngleDeg", value: 0 }, { field: "endAngleDeg", value: 180 }
+      ]);
+    }
+    for (const state of [
+      { ...evaluation, preMutationGeometry: new Map() },
+      { ...evaluation, preMutationGeometry: new Map([["id", { ...staged, elementId: "same-shape-other" }]]) },
+      { ...evaluation, preMutationGeometry: new Map([["id", { ...staged, length: Infinity }]]) },
+      { ...evaluation, transformationStageGeometry: new Map([[key, { ...staged, elementId: "same-shape-other" }]]) },
+      { ...evaluation, transformationStageGeometry: new Map([[key, { ...final, elementId: source.elementId }]]) },
+      { ...evaluation, evaluatedElementIds: new Set<string>() },
+      { ...evaluation, effectiveEnabledElementIds: new Set<string>() },
+      { ...evaluation, conditionInactiveElementIds: new Set(["id"]) },
+      { ...evaluation, errors: [errorFor("id")] }
+    ]) expect(read(state, { ...target, source })).toBeNull();
+    expect(read(evaluation, { ...target, source: { ...source, stagePath: ["$prefix:2"] } })).toBeNull();
+  });
+
+  it("uses the identity-free polyline occurrence and retains field order, units, and exact ownership", () => {
+    const a = p(0, 0), b = p(4, 0), c = p(4, 3);
+    const segments = [
+      { kind: "line" as const, start: a, end: b, length: 4 },
+      { kind: "line" as const, start: b, end: c, length: 3 }
+    ];
+    const geometry: ComputedPolyline = { kind: "polyline", elementId: "id", name: "Route", start: a, end: c,
+      segments, closed: false, length: 7, startTangentAngleDeg: 0, endTangentAngleDeg: 270 };
+    const occurrence = { sourceStatementId: "root-value", instancePath: [] };
+    const other = { sourceStatementId: "same-value-distinct", instancePath: [] };
+    const key = geometryValueOccurrenceKey(occurrence);
+    const value: ComputedGeometryValuePolyline = { kind: "polyline", start: {x: 0, y: 0}, end: {x: 4, y: 3},
+      segments: [{start: {x:0,y:0}, end: {x:4,y:0}, length:4}, {start:{x:4,y:0},end:{x:4,y:3},length:3}],
+      closed: false, length: 7, startTangentAngleDeg: 0, endTangentAngleDeg: 270 };
+    const evaluation: EvaluationResult = { ...published(), computedGeometry: new Map([["id", geometry]]),
+      preMutationGeometry: new Map([["id", geometry]]),
+      computedGeometryValues: new Map([[key, {occurrence, value}], [geometryValueOccurrenceKey(other), {occurrence: other, value}]]) };
+    const subject = { ...target, source: { kind: "geometryValue" as const, occurrence } };
+    const rows = [
+      {field: "length", value: 7, lengthKind: "path"}, {field: "start", value: [0, 0]}, {field: "end", value: [4, 3]},
+      {field: "closed", value: false}, {field: "startAngleDeg", value: 0}, {field: "endAngleDeg", value: 270}
+    ];
+    expect(read(evaluation, subject)).toEqual(rows);
+    expect(read(evaluation, { ...subject, role: "construction" })).toEqual(rows);
+    for (const entry of [
+      { occurrence: other, value },
+      { occurrence, value: { ...value, length: 8 } },
+      { occurrence, value: { ...value, segments: Array(20_001).fill(value.segments[0]) } }
+    ]) expect(read({ ...evaluation, computedGeometryValues: new Map([[key, entry]]) }, subject)).toBeNull();
+    expect(read({ ...evaluation, geometryValueErrors: [{ occurrence: other, message: "unrelated occurrence" }] }, subject)).toEqual(rows);
+    expect(read({ ...evaluation, geometryValueErrors: [{ occurrence, message: "exact failure" }] }, subject)).toBeNull();
   });
 });

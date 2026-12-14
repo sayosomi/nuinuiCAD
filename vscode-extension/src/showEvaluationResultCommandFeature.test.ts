@@ -1617,14 +1617,14 @@ it.each([["en", "Coordinates"], ["ja", "座標"]] as const)(
   }
 );
 
-it("#2199 refuses non-name, imported, failed and stale point results without copying", async () => {
+it("#2199 refuses unsupported, imported, failed and stale point results without copying", async () => {
   const lines = ["nui 1", "const Zero: number = 0", "const P: point = coordinate(x: 3, y: 4)",
     "const Bad: point = coordinate(x: 3 / Zero, y: 4)", "point Observed = from(source: P)",
     "point Failed = from(source: Bad)", "const Edge: line = segment(start: (0, 0), end: (3, 4))",
     "line Supported = from(source: Edge)"];
   const local = setup(lines.join("\n"), "en", true);
   const { fixture, run, pickers, request, rust, replaceSession, authority } = local;
-  for (const caret of [{ line: 4, character: 0 }, { line: 4, character: lines[4]!.lastIndexOf("P") },
+  for (const caret of [{ line: 4, character: 0 },
     { line: 4, character: lines[4]!.indexOf(" =") + 1 }, { line: 7, character: lines[7]!.lastIndexOf("Edge") }]) {
     fixture.editor.selection.active = caret;
     await run();
@@ -1736,7 +1736,7 @@ it.each(["en", "ja"] as const)("#2199 shows materialized line/path result rows a
       expect(mocks.clipboard).toHaveBeenCalledTimes(count);
       expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
     }
-    fixture.editor.selection.active = { line, character: lines[line]!.lastIndexOf(operand) };
+    fixture.editor.selection.active = { line, character: lines[line]!.indexOf("=") };
     await run();
     expect(request).toHaveBeenCalledTimes(count);
     expect(pickers.at(-1)?.items.map(item => item.label)).toEqual([language === "en" ? "Close" : "閉じる"]);
@@ -2029,4 +2029,220 @@ it("#2381 never publishes documented success after a pending saved dependency lo
   expect(mocks.clipboard).not.toHaveBeenCalled();
   expect(harness.verifySaved).toHaveBeenCalledTimes(2);
   expect(harness.request).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["en", "from"], ["en", "source"], ["en", "P"],
+  ["ja", "from"], ["ja", "source"], ["ja", "P"]
+] as const)("#2367 materialized %s %s uses the existing picker without a selector", async (language, token) => {
+  const rows = [
+    "nui 1",
+    "const Zero: number = 0",
+    "const P: point = coordinate(x: 3, y: 4)",
+    "const Q: point = coordinate(x: 8, y: 9)",
+    "const Bad: point = coordinate(x: 3 / Zero, y: 4)",
+    "point Observed = from(source: P)",
+    "point Other = from(source: Q, visible: false)",
+    "point Failed = from(source: Bad)"
+  ];
+  const { fixture, request, run, pickers } = setup(rows.join("\r\n"), language, true);
+  const tuples = language === "ja" ? "= 座標" : "= Coordinates";
+  expect(request).not.toHaveBeenCalled();
+  let count = 0;
+  for (const [line, lexeme, x, y] of [[5, token, 3, 4], [6, "Q", 8, 9]] as const) {
+    const raw = ["(" + x + ", " + y + ")", String(x), String(y)];
+    for (const [row, delta] of [0, Math.min(1, lexeme.length), lexeme.length].entries()) {
+      fixture.editor.selection.active = { line, character: rows[line]!.indexOf(lexeme) + delta };
+      await run();
+      expect(request).toHaveBeenCalledTimes(++count);
+      expect(request.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
+      const picker = pickers.at(-1)!;
+      expect(picker.items.map(item => [item.label, item.description])).toEqual([
+        [raw[0], tuples], [raw[1], "= x"], [raw[2], "= y"]
+      ]);
+      picker.select(row);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenCalledTimes(count);
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(raw[row]);
+    }
+  }
+  fixture.editor.selection.active = { line: 7, character: rows[7]!.indexOf("source") };
+  await run();
+  expect(request).toHaveBeenCalledTimes(count + 1);
+  expect(pickers.at(-1)?.items).toHaveLength(1);
+  expect(mocks.clipboard).toHaveBeenCalledTimes(count);
+
+  fixture.editor.selection.active = { line: 5, character: rows[5]!.indexOf(token) };
+  await run();
+  const stale = pickers.at(-1)!;
+  expect(stale.items).toHaveLength(3);
+  stale.select(0);
+  fixture.generation++;
+  stale.accept();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(count);
+});
+
+it.each(["en", "ja"] as const)("#2367 S2 reads construction and source geometry at its authored stage, %s", async language => {
+  const lines = [
+    "nui 1", "line Edge = segment(start: (0, 0), end: (10, 0))",
+    "move Edge(from: (0, 0), to: (4, 5))", "line Read = from(source: Edge)",
+    "path ReadAsPath = from(source: Edge)", "move Read(from: (0, 0), to: (20, 30))",
+    "move Edge(from: (0, 0), to: (100, 200))",
+    "const P: path = polyline(points: [(0, 0), (4, 0), (4, 3)], closed: false)",
+    "path Route = from(source: P)", "move Route(from: (0, 0), to: (40, 50))",
+    "arc SeedArc = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+    "path ArcPath = from(source: SeedArc)", "line Disabled = from(source: Edge, enabled: false)",
+    "group Other {", "  line Outside = from(source: Edge)", "}"
+  ];
+  const { fixture, request, run, pickers, rust } = setup(lines.join("\r\n"), language, true);
+  const ja = language === "ja";
+  const lineFields = ja ? ["直線の長さ", "始点", "終点", "始点角度", "終点角度"]
+    : ["Line length", "Start point", "End point", "Start angle", "End angle"];
+  const pathFields = ja ? ["パスの長さ", "始点", "終点", "閉じているか", "始点角度", "終点角度"]
+    : ["Path length", "Start point", "End point", "Closed", "Start angle", "End angle"];
+  const capturedLine = ["10", "(4, 5)", "(14, 5)", "0", "180"];
+  const capturedPath = ["7", "(0, 0)", "(4, 3)", "false", "0", "270"];
+  expect(rust.get).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+  let count = 0;
+  let copies = 0;
+  const selectAt = (line: number, token: string, delta = 0) => {
+    fixture.editor.selection.active = { line, character: lines[line]!.lastIndexOf(token) + delta };
+  };
+  for (const [line, name, operand, labels, captured, final] of [
+    [3, "Read", "Edge", lineFields, capturedLine, ["10", "(24, 35)", "(34, 35)", "0", "180"]],
+    [4, "ReadAsPath", "Edge", lineFields, capturedLine, capturedLine],
+    [8, "Route", "P", pathFields, capturedPath, ["7", "(40, 50)", "(44, 53)", "false", "0", "270"]]
+  ] as const) {
+    for (const [token, values] of [[name, final], ["from", captured], ["source", captured], [operand, captured]] as const) {
+      for (const [row, value] of values.entries()) {
+        selectAt(line, token, [0, 1, token.length][row % 3]!);
+        await run();
+        expect(request).toHaveBeenCalledTimes(++count);
+        expect(request.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
+        const picker = pickers.at(-1)!;
+        expect(picker.activeItems).toEqual([picker.items[0]]);
+        expect(picker.items.map(item => [item.label, item.description])).toEqual(values.map((entry, index) =>
+          [index === 0 ? entry + " mm" : entry, "= " + labels[index]]));
+        picker.select(row);
+        picker.accept();
+        expect(mocks.clipboard).toHaveBeenCalledTimes(++copies);
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+      }
+    }
+  }
+  for (const [line, token] of [[12, "source"]] as const) {
+    selectAt(line, token);
+    await run();
+    expect(request).toHaveBeenCalledTimes(++count);
+    const picker = pickers.at(-1)!;
+    expect(picker.items).toEqual([{ label: ja ? "閉じる" : "Close", detail: expect.any(String) }]);
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
+  }
+  selectAt(14, "source");
+  await run();
+  expect(request).toHaveBeenCalledTimes(count);
+  expect(pickers.at(-1)?.items).toHaveLength(1);
+  selectAt(8, "P");
+  request.mockRejectedValueOnce(new Error("Rust offline for selected geometry"));
+  await run();
+  expect(request).toHaveBeenCalledTimes(++count);
+  expect(pickers.at(-1)?.items).toEqual([{ label: ja ? "閉じる" : "Close", detail: expect.any(String) }]);
+  expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
+  await run();
+  expect(request).toHaveBeenCalledTimes(count + 1);
+  const stale = pickers.at(-1)!;
+  expect(stale.items).toHaveLength(6);
+  stale.select(0);
+  fixture.generation++;
+  stale.accept();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
+});
+
+it.each(["en", "ja"] as const)("#2367 S3 displays each supported same-Group direct source through the registered command (%s)", async language => {
+  const cases = [
+    ["Edge", "Line length", "直線の長さ", ["10", "(4, 5)", "(14, 5)", "0", "180"]],
+    ["Round", "Arc length", "円弧の長さ", [String(Math.PI * 5), "10", "(0, 0)", "(10, 0)",
+      `(${Math.cos(Math.PI / 2) * 10}, 10)`, "90", "0", "90", "0", "90"]],
+    ["Curve", "Curve length", "曲線の長さ", ["10", "(0, 0)", "(10, 0)", "0", "180"]],
+    ["Offset", "Path length", "パスの長さ", ["10", "(0, -2)", "(10, -2)", "false", "0", "180"]],
+    ["Joined", "Path length", "パスの長さ", ["20", "(0, 0)", "(10, 10)", "false", "0", "270"]],
+    ["Poly", "Path length", "パスの長さ", ["7", "(0, 0)", "(4, 3)", "false", "0", "270"]]
+  ] as const;
+  const prefix = ["nui 1", "line Outer = segment(start: (20,0), end: (30,0))", "group G {",
+    "  line Edge = segment(start: (0,0), end: (10,0))",
+    "  const Round: path = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+    "  curve Curve = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
+    "  line Offset = offset(sources: [Edge], distance: 2, side: @right, closed: false)",
+    "  line Next = segment(start: (10,0), end: (10,10))",
+    "  line Joined = join(paths: [Edge, Next], closed: false)",
+    "  const Poly: path = polyline(points: [(0,0),(4,0),(4,3)], closed: false)",
+    "  move Edge(from: (0,0), to: (4,5))"];
+  const suffix = prefix.length + cases.length;
+  const lines = [...prefix, ...cases.map(([source]) => `  path Read${source} = from(source: ${source})`),
+    "  move ReadEdge(from: (0,0), to: (20,30))", "  path Cross = from(source: Outer)", "}"];
+  const { fixture, run, request, pickers } = setup(lines.join("\r\n"), language, true);
+  const ja = language === "ja";
+  const fields = ja ? ["半径", "中心点", "始点", "終点", "始点角度", "終点角度", "回転角", "始点半径角度", "終点半径角度", "閉じているか"]
+    : ["Radius", "Center point", "Start point", "End point", "Start angle", "End angle", "Sweep angle", "Start radius angle", "End radius angle", "Closed"];
+  let count = 0;
+  for (const [i, [source, enLength, jaLength, values]] of cases.entries()) {
+    const line = prefix.length + i;
+    const descriptions = source === "Round" ? fields.slice(0, 9) : values.length === 5
+      ? fields.slice(2, 6) : [fields[2], fields[3], fields[9], fields[4], fields[5]];
+    for (const token of ["from", "source", source]) {
+      for (const [row, value] of values.entries()) {
+        fixture.editor.selection.active = { line, character: lines[line]!.lastIndexOf(token) + [0, 1, token.length][row % 3]! };
+        await run();
+        expect(request).toHaveBeenCalledTimes(++count);
+        expect(request.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
+        const picker = pickers.at(-1)!;
+        expect(picker.items.map(item => [item.label, item.description])).toEqual(values.map((text, index) =>
+          [index === 0 ? text + " mm" : text, "= " + (index === 0 ? (ja ? jaLength : enLength) : descriptions[index - 1])]));
+        picker.select(row);
+        picker.accept();
+        expect(mocks.clipboard).toHaveBeenCalledTimes(count);
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+      }
+    }
+  }
+  fixture.editor.selection.active = {line: suffix + 1, character: lines[suffix + 1]!.indexOf("source")};
+  await run();
+  expect(request).toHaveBeenCalledTimes(count);
+  expect(pickers.at(-1)?.items.map(item => item.label)).toEqual([ja ? "閉じる" : "Close"]);
+  expect(mocks.clipboard).toHaveBeenCalledTimes(count);
+});
+
+it.each([
+  [false, "DrawArc"], [true, "DrawArc"],
+  [false, "DrawPoly"], [true, "DrawPoly"],
+  [false, "BaseOnly"], [true, "BaseOnly"]
+] as const)("#2367 native direct drawable and base-stage coverage: grouped=%s input=%s", async (grouped, name) => {
+  const declarations = [
+    "arc DrawArc = arc(center: (20,30), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+    "line DrawPoly = polyline(points: [(10,10),(14,10),(14,13)], closed: false)",
+    "line BaseOnly = segment(start: (6,2), end: (12,2))",
+    `path Read = from(source: ${name})`,
+    "move BaseOnly(from: (0,0), to: (50,60))"
+  ];
+  const lines = ["nui 1", ...(grouped ? ["group G {", ...declarations.map(row => "  " + row), "}"] : declarations)];
+  const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true);
+  const line = lines.findIndex(row => row.includes("path Read ="));
+  const values = {
+    DrawArc: [`${Math.PI * 5} mm`, "10", "(20, 30)", "(30, 30)", "(20, 40)", "90", "0", "90", "0", "90"],
+    DrawPoly: ["7 mm", "(10, 10)", "(14, 13)", "false", "0", "270"],
+    BaseOnly: ["6 mm", "(6, 2)", "(12, 2)", "0", "180"]
+  };
+  const actual = [];
+  for (const token of ["from", "source", name]) {
+    fixture.editor.selection.active = { line, character: lines[line]!.lastIndexOf(token) };
+    await run();
+    actual.push(pickers.at(-1)?.items.map(item => item.label));
+  }
+  expect(actual).toEqual([values[name], values[name], values[name]]);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(request.mock.calls.every(([input]) => input.inspectionSelector === undefined)).toBe(true);
+  expect(mocks.clipboard).not.toHaveBeenCalled();
 });

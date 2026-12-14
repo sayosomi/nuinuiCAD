@@ -1,6 +1,7 @@
-import { geometryValueOccurrenceKey, type GeometryValueOccurrence, type DslDrawableEvaluationPublicationKind } from "@nuinuicad/nui-language";
+import type { DslMaterializedLinearOperandEvaluationResultTarget, DslMaterializedPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
+import { geometryValueOccurrenceKey, transformationStageKey, type GeometryValueOccurrence, type DslDrawableEvaluationPublicationKind } from "@nuinuicad/nui-language";
 import { computedReferencePathValue } from "./numericExpressionsRuntime";
-import type { ComputedGeometry, EvaluationResult } from "./evaluationTypes";
+import type { ComputedGeometry, ComputedGeometryValueArcLine, ComputedGeometryValuePolyline, EvaluationResult } from "./evaluationTypes";
 
 type PointResultRow =
   | { field: "coordinates"; value: readonly [number, number] }
@@ -53,12 +54,14 @@ const numberField = (field: NumericField, value: NumericCellValue, optional?: tr
 const lengthField = (lengthKind: GeometryLengthKind, value: number): ProjectionCell =>
   ({ field: "length", value, lengthKind });
 
-const pathDirections = (geometry: ComputedGeometry): ProjectionCell[] => [
+type ProjectableValuePath = ComputedGeometryValueArcLine | ComputedGeometryValuePolyline;
+
+const pathDirections = (geometry: ComputedGeometry | ProjectableValuePath): ProjectionCell[] => [
   numberField("startAngleDeg", () => computedReferencePathValue(geometry, "startAngleDeg"), true),
   numberField("endAngleDeg", () => computedReferencePathValue(geometry, "endAngleDeg"), true)
 ];
 
-const projectionFor = (geometry: Exclude<ComputedGeometry, { kind: "point" }>): ProjectionCell[] | null => {
+const projectionFor = (geometry: Exclude<ComputedGeometry, { kind: "point" }> | ProjectableValuePath): ProjectionCell[] | null => {
   switch (geometry.kind) {
     case "line":
       return [lengthField("line", geometry.length), pointField("start", geometry.start),
@@ -173,4 +176,79 @@ export const immutablePointEvaluationResultRows = (
   const errors = evaluation.geometryValueErrors;
   if (errors && (errors.length > maximumErrors || errors.some(error => isExactRootOccurrence(error.occurrence, id)))) return null;
   return pointRows(entry.value.x, entry.value.y);
+};
+
+/** The selected use is available only after its exact consumer ran.
+ * The result of the call and the immutable operand are distinct owners. */
+export const materializedPointOperandEvaluationResultRows = (
+  evaluation: EvaluationResult, target: DslMaterializedPointOperandEvaluationResultTarget
+): readonly PointResultRow[] | null => {
+  const final = currentDrawable(evaluation, target.elementId, ["point"]);
+  if (final?.kind !== "point" || !Number.isFinite(final.x) || !Number.isFinite(final.y)) return null;
+  if (target.role !== "construction") return immutablePointEvaluationResultRows(evaluation, target.occurrence);
+  const point = evaluation.preMutationGeometry?.get(target.elementId);
+  return point?.kind === "point" && point.elementId === target.elementId &&
+    Number.isFinite(point.x) && Number.isFinite(point.y) ? pointRows(point.x, point.y) : null;
+};
+
+const sameProjectedRows = (a: readonly DrawableResultRow[] | null, b: readonly DrawableResultRow[] | null): boolean =>
+  !!a && !!b && a.length === b.length && a.every((row, i) => {
+    const other = b[i];
+    if (!other || row.field !== other.field) return false;
+    if (row.field === "length" && other.field === "length" && row.lengthKind !== other.lengthKind) return false;
+    const value = row.value, comparison = other.value;
+    return Array.isArray(value) && Array.isArray(comparison)
+      ? value.length === comparison.length && value.every((part, index) => Object.is(part, comparison[index]))
+      : Object.is(value, comparison);
+  });
+
+const pathPublicationKinds = ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"] as const;
+
+const isPathPublication = (geometry: ComputedGeometry): geometry is Extract<ComputedGeometry, {
+  kind: typeof pathPublicationKinds[number];
+}> => pathPublicationKinds.some(kind => geometry.kind === kind);
+
+const projectedRows = (geometry: Exclude<ComputedGeometry, { kind: "point" }> | ProjectableValuePath) => {
+  const fields = projectionFor(geometry);
+  return fields && validatedRows(fields);
+};
+
+/** Read the exact successful materialization, not its later final shape.
+ * A direct drawable read borrows the shape of the destination's construction
+ * snapshot, while retaining the source ID and authored read stage in the proof. */
+export const materializedLinearOperandEvaluationResultRows = (
+  evaluation: EvaluationResult, target: DslMaterializedLinearOperandEvaluationResultTarget
+): readonly DrawableResultRow[] | null => {
+  const { elementId, role, source } = target;
+  if (!currentDrawable(evaluation, elementId, pathPublicationKinds)) return null;
+  const construction = evaluation.preMutationGeometry?.get(elementId);
+  if (!construction || construction.elementId !== elementId || !isPathPublication(construction)) return null;
+  if (source.kind === "drawable") {
+    if (!source.elementId || source.elementId === elementId || source.stagePath.length !== 1) return null;
+    const rows = projectedRows(construction);
+    if (!rows) return null;
+    const stage = source.stagePath[0]!;
+    if (stage !== "base" && stage !== "final") {
+      if (!/^\$prefix:\d+$/.test(stage)) return null;
+      const publication = evaluation.transformationStageGeometry?.get(
+        transformationStageKey(source.elementId, undefined, source.stagePath)
+      );
+      if (!publication || !isPathPublication(publication) || publication.kind !== construction.kind ||
+          publication.elementId !== source.elementId ||
+          !sameProjectedRows(rows, projectedRows(publication))) return null;
+    }
+    return rows;
+  }
+  if (construction.kind !== "polyline" && construction.kind !== "arcLine") return null;
+  const { occurrence } = source;
+  const sourceId = occurrence.sourceStatementId;
+  if (!sourceId || !isExactRootOccurrence(occurrence, sourceId)) return null;
+  const publication = evaluation.computedGeometryValues?.get(geometryValueOccurrenceKey(occurrence));
+  if (!publication || !isExactRootOccurrence(publication.occurrence, sourceId) || publication.value.kind !== construction.kind ||
+      (publication.value.kind !== "polyline" && publication.value.kind !== "arcLine")) return null;
+  const errors = evaluation.geometryValueErrors;
+  if (errors && (errors.length > maximumErrors || errors.some(error => isExactRootOccurrence(error.occurrence, sourceId)))) return null;
+  const constructionRows = projectedRows(construction);
+  const operandRows = projectedRows(publication.value);
+  return sameProjectedRows(constructionRows, operandRows) ? (role === "construction" ? constructionRows : operandRows) : null;
 };
