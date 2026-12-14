@@ -187,8 +187,15 @@ it.each([false, true])("#2405 native SVG/PDF paint and geometry, saved=%s", asyn
         expect(actual).toHaveLength(expected.length);
         actual.forEach((value, index) => near(value, expected[index]!));
       };
-      near(svg.documentElement.getAttribute("width")?.replace("mm", ""), 140 + 2 * pad);
-      near(svg.documentElement.getAttribute("height")?.replace("mm", ""), 25 + 1 + pad);
+      const physicalMm = (attribute: "width" | "height", expected: number) => {
+        const authored = svg.documentElement.getAttribute(attribute);
+        const match = authored?.match(/^([0-9]+(?:\.[0-9]+)?)mm$/);
+        expect(match, `SVG ${attribute} must be a physical length in millimetres: ${authored}`).not.toBeNull();
+        expect(match?.[1]).toBeDefined();
+        near(match?.[1], expected);
+      };
+      physicalMm("width", 140 + 2 * pad);
+      physicalMm("height", 25 + 1 + pad);
       compareCoordinates(svg.documentElement.getAttribute("viewBox")!.split(" "), [0,0,140 + 2 * pad,25 + 1 + pad]);
       expect(plans[0]?.drawables).toHaveLength(8);
       for (const [i, hex] of expectedColors.entries()) {
@@ -227,7 +234,9 @@ it.each([false, true])("#2405 native SVG/PDF paint and geometry, saved=%s", asyn
       return {fills: fills.map(x => x.getAttribute("fill")), strokes: strokes.map(x => x.getAttribute("stroke")),
         fillRgb: rgb("rg"), strokeRgb: rgb("RG"),
         geometry: [...fills, ...strokes].map(x => x.getAttribute("d")), ids,
-        dimensions: [svg.documentElement.getAttribute("viewBox"), pdf.pages[0]!.box]};
+        dimensions: [svg.documentElement.getAttribute("width"), svg.documentElement.getAttribute("height"),
+          svg.documentElement.getAttribute("viewBox"), pdf.pages[0]!.box],
+        root: { source: doc.spans.sourceMap.source, revision: doc.spans.sourceMap.sourceRevision } };
     };
     const original = await render('"#D0FBB2"', "#6F2F00", "original");
     const edited = await render('"#FFC9C9"', "#6F2F00", "edited");
@@ -245,13 +254,19 @@ it.each([false, true])("#2405 native SVG/PDF paint and geometry, saved=%s", asyn
     expect(edited.dimensions).toEqual(original.dimensions);
     expect(new Set(original.geometry).size).toBe(8);
     if (saved) {
-      const updated = await render('"#D0FBB2"', "#FFC9C9", "saved-palette-update");
-      expect(updated.fills).toEqual(expected("#d0fbb2", "#ffc9c9"));
-      expect(updated.fillRgb).toEqual([[208,251,178],[255,201,201],[111,47,0],[255,201,201]]);
+      // The immediately preceding root (A = DMC761) is unchanged;
+      // only the saved palette backing B and D moves to #AABBCC.
+      const updated = await render('"#FFC9C9"', "#AABBCC", "saved-palette-update");
+      expect(edited.root.source).not.toBe(original.root.source);
+      expect(edited.root.revision).toBeGreaterThan(original.root.revision);
+      expect(updated.root).toEqual(edited.root);
+      expect(updated.fills).toEqual(expected("#ffc9c9", "#aabbcc"));
+      expect(updated.strokes).toEqual(expected("#ffc9c9", "#aabbcc"));
+      expect(updated.fillRgb).toEqual([[255,201,201],[170,187,204],[111,47,0],[170,187,204]]);
       expect(updated.strokeRgb).toEqual(updated.fillRgb);
-      expect(updated.geometry).toEqual(original.geometry);
-      expect(updated.ids).toEqual(original.ids);
-      expect(updated.dimensions).toEqual(original.dimensions);
+      expect(updated.geometry).toEqual(edited.geometry);
+      expect(updated.ids).toEqual(edited.ids);
+      expect(updated.dimensions).toEqual(edited.dimensions);
     }
   } finally {
     rust.dispose();
