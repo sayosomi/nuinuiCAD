@@ -14,7 +14,7 @@ import {
   generatedCanvasReferenceName, generatedCanvasReferenceRoots,
   referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence
 } from "../model/referencePickCandidates";
-import { canvasReferenceCopyPopupFits, useVSCodeCanvasReferenceCopy, type CanvasReferenceCopyPreparation } from "./useVSCodeCanvasReferenceCopy";
+import { canvasReferenceCopyPopupFits, sameLiveGeneratedCopyAuthority, useVSCodeCanvasReferenceCopy, type CanvasReferenceCopyPreparation } from "./useVSCodeCanvasReferenceCopy";
 import { VSCodeCanvasReferenceCopyPopup } from "./VSCodeCanvasReferenceCopyPopup";
 import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import { canvasImageSourceUrl } from "./canvasImageResources";
@@ -1642,7 +1642,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       copyPreparationRef.current = copyPreparation;
     }, [copyPreparation]);
     const copySelectionIsCurrent = useCallback((prepared: CanvasReferenceCopyPreparation) => {
-      if ((!prepared.batch && copyPreparationRef.current?.identity !== prepared.identity) ||
+      const currentPreparation = copyPreparationRef.current;
+      if ((!prepared.batch && currentPreparation?.identity !== prepared.identity &&
+          (!currentPreparation || !sameLiveGeneratedCopyAuthority(prepared, currentPreparation))) ||
         !drawingCanvasRef.current?.isCanvasReferenceCopyReady?.() ||
         referencePickActiveRef.current || !isCanvasReferenceCopyAuthorityCurrent?.(prepared.identity)) return false;
       const ui = useCadUiStore.getState();
@@ -1830,7 +1832,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             : next.canvasSelectionEligibleElementIds?.has(member.identity.runtimeElementId) !== true
         ));
         if (next.selectedElementId !== previous.selectedElementId ||
-          next.selectedElementIds !== previous.selectedElementIds ||
+          !shallow(next.selectedElementIds, previous.selectedElementIds) ||
           next.selectionSubject !== previous.selectionSubject ||
           !shallow(next.hiddenCanvasLayerIds, previous.hiddenCanvasLayerIds) ||
           next.activePickModeSession !== previous.activePickModeSession ||

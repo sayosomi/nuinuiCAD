@@ -4548,6 +4548,25 @@ describe("VS Code production document lifecycle", () => {
               })
             }));
             expect(after, "equivalent visibility must not retire or recompute selected proof").toEqual(before);
+            if (rootOnly && generated) {
+              const stateBefore = useCadUiStore.getState();
+              const previousIds = stateBefore.selectedElementIds;
+              expect(stateBefore.selectionSubject).toMatchObject({ kind: "generated", generatedElementId: subject.id });
+              const controlBefore = snapshots();
+              await act(async () => {
+                useCadUiStore.setState({ selectedElementIds: [...previousIds] });
+                await Promise.all([...pending]);
+              });
+              await act(async () => { await Promise.all([...pending]); });
+              const stateAfter = useCadUiStore.getState();
+              expect(stateAfter.selectedElementIds).not.toBe(previousIds);
+              expect(stateAfter.selectedElementIds).toEqual(previousIds);
+              expect(stateAfter.selectionSubject).toBe(stateBefore.selectionSubject);
+              expect(stateAfter.generatedCanvasSelectionEligibility?.get(subject.id)?.visibilityToken)
+                .toBe(stateBefore.generatedCanvasSelectionEligibility?.get(subject.id)?.visibilityToken);
+              expect(snapshots(), "equal ordered IDs must not retire/recompute the actual generated proof").toEqual(controlBefore);
+            }
+
           }
         }
         expect(mocks.writeReferenceClipboard.mock.calls).toEqual(expected.map(literal => [copied(literal)]));
