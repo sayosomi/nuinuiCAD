@@ -161,13 +161,15 @@ export const diffTexts = (oldTexts: readonly string[], newTexts: readonly string
   return { pairs, hunks };
 };
 
-const statementText = (statements: readonly DslStatement[], lines: readonly string[]) =>
-  statements.map((statement) =>
-    lines
-      .slice(statement.line - 1, statement.endLine)
-      .map((line) => line.trim())
-      .join(" ")
+const statementText = (statements: readonly DslStatement[], lines: readonly string[]) => {
+  const hasDirectConst = statements.some(statement => statement.kind === "typedDeclaration" && statement.directModuleExportConst);
+  const source = hasDirectConst ? lines.join("\n") : "";
+  return statements.map((statement) =>
+    statement.kind === "typedDeclaration" && statement.directModuleExportConst
+      ? source.slice(statement.documentRange.from, statement.documentRange.to)
+      : lines.slice(statement.line - 1, statement.endLine).map(line => line.trim()).join(" ")
   );
+};
 
 export const reconcileStatements = (
   input: ReconcileInput,

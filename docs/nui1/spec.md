@@ -1859,6 +1859,20 @@ identifier as same-name shorthand. `export { Corner }` means
 `export { Corner: Corner }`. The two forms can share a block. Qualified
 references, properties, indexes, and expressions are not bare entries.
 
+A direct entry `const Name: Type = initializer` declares one ordinary const
+in the enclosing Module body and publishes it as if the table contained
+`Name: Name`. It creates no additional scope or evaluation. References inside
+the Module can use that name before or after the table under the ordinary
+const rules. Only declarations that are eligible for an ordinary const export
+are eligible here; this form does not permit other declaration kinds or
+restore the old `export const` prefix.
+
+A complete direct const entry ends at a top-level newline, a top-level comma,
+or the closing brace. Commas and newlines inside types or initializers are
+not entry separators. Explicit, shorthand, and typed Layer entries still
+require a comma before a following entry. One table can mix all these forms.
+A malformed or unclosed table does not publish any partial entry.
+
 The typed form `layer PublicName: layer InternalLayer` publishes a named Layer
 declaration owned by the Module. For the same name, `layer Outline` means
 `layer Outline: layer Outline`. In an explicit mapping both `layer` keywords

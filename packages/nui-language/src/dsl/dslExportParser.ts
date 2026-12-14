@@ -267,9 +267,57 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
   const entries: DslModuleExportEntry[] = [];
   const diagnostics: DslModuleExportBlockParseResult["diagnostics"][number][] = [];
   const names = new Map<string, DslSpan>();
-  const spans = splitDslTopLevelSpans(logicalText, { start: open + 1, end: end - 1 }, ",");
+  const commaSpans = splitDslTopLevelSpans(logicalText, { start: open + 1, end: end - 1 }, ",");
+  const spans = commaSpans.flatMap(span => {
+    if (!/^const\s/.test(logicalText.slice(span.start, span.end))) return [span];
+    const lines = splitDslTopLevelSpans(logicalText, span, "\n").filter(piece => piece.start < piece.end);
+    const result: DslSpan[] = [];
+    let start = span.start;
+    for (const next of lines.slice(1)) {
+      const raw = logicalText.slice(start, next.start);
+      // Other entries continue to require commas. Physical newlines are
+      // separators only after a direct declaration and before an entry.
+      if (!/^const\s/.test(raw) ||
+          !/^(?:const\s|(?:layer\s+)?[\p{L}_][\p{L}\p{N}_]*\s*(?::(?!:)|$))/u.test(logicalText.slice(next.start, next.end))) continue;
+      const preceding = trimDslSpan(logicalText, { start, end: next.start });
+      const declaration = parseDslTypedDeclarationStatement(logicalText.slice(preceding.start, preceding.end));
+      if (!declaration.statement?.initializer || declaration.diagnostics.length) continue;
+      result.push(preceding);
+      start = next.start;
+    }
+    result.push({ start, end: span.end });
+    return result;
+  });
   for (const [index, span] of spans.entries()) {
     if (span.start === span.end && index === spans.length - 1) continue;
+    if (/^const\s/.test(logicalText.slice(span.start, span.end))) {
+      // An authored newline or comma is required between two const
+      // declarations. A nested delimiter or string is never an entry break.
+      const constTokens = splitDslTopLevelSpans(logicalText, span, " ")
+        .filter(token => logicalText.slice(token.start, token.end) === "const");
+      if (constTokens.length > 1) {
+        diagnostics.push({ code: "module-export-entry-invalid", message: "公開 const の間に改行かコンマが必要です。", span: constTokens[1]! });
+        continue;
+      }
+      const parsed = parseDslTypedDeclarationStatement(logicalText.slice(span.start, span.end));
+      if (parsed.diagnostics.length || !parsed.statement?.nameSpan || !parsed.statement.valueType) {
+        diagnostics.push(...(parsed.diagnostics.length ? parsed.diagnostics.map(item => ({
+          ...item, span: { start: span.start + item.span.start, end: span.start + item.span.end }
+        })) : [{ code: "module-export-entry-invalid", message: "const 宣言が必要です。", span }]));
+        continue;
+      }
+      const { name, nameSpan: relative } = parsed.statement;
+      const nameSpan = { start: span.start + relative.start, end: span.start + relative.end };
+      const key = moduleExportNameKey(name, false);
+      const firstNameSpan = names.get(key);
+      if (firstNameSpan) {
+        diagnostics.push({ code: "module-export-name-duplicate", message: "公開名が重複しています。", span: nameSpan, firstNameSpan });
+        continue;
+      }
+      names.set(key, nameSpan);
+      entries.push({ name, nameSpan, targetSpan: nameSpan, targetSegments: [{ name, ...nameSpan }], shorthand: true, directConstSpan: span });
+      continue;
+    }
     const possibleLayerKeyword = layerKeywordAt(logicalText, span.start, span.end);
     const afterKeyword = possibleLayerKeyword
       ? trimSpan(logicalText, possibleLayerKeyword.end, span.end).start : span.start;

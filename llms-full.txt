@@ -2675,6 +2675,24 @@ their own namespace; a declaration may appear only once.
 An absent or empty block publishes nothing. The old `export` declaration prefix
 is not used for Module members.
 
+To declare and publish a const without repeating its name, put the declaration
+inside the table. It remains in the Module's ordinary body scope. A complete
+direct const may be followed by a newline or comma before the next entry;
+mapping, shorthand, and Layer entries still require a comma when followed by
+another entry.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+module ThreadPalette() {
+  export {
+    const Ink: string = "#D0FBB2"
+    const Shadow: string = "#6F2F00"
+  }
+}
+instance Palette = ThreadPalette()
+```
+
 Publish a named Layer with `layer` on both sides of the colon, for example
 `export { layer seam: layer Seam }`. Use `export { layer Seam }` when the
 internal and public names match. The target resolves only in the Layer

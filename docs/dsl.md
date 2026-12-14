@@ -72,6 +72,9 @@ A Module can expose a named Layer with `export { layer seam: layer Seam }`.
 For the same name, `export { layer Seam }` is equivalent to
 `export { layer Seam: layer Seam }`. Ordinary exports can use the same
 shorthand: `export { side }` means `export { side: side }`.
+A const can be declared once in the Module export table, for example
+`export { const Ink: string = "#D0FBB2" }`. It is also an ordinary
+const inside that Module.
 Use `Pieces::A.seam` in a `print` or `svg` `layers` list to select
 that Layer on instance `A` only. It does not select another instance or
 an outer Layer with the same name. The slot is not an ordinary value or
