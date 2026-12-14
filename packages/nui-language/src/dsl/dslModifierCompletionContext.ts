@@ -125,10 +125,19 @@ export const dslModifierCompletionContextAt = (
         statement.directModuleExportConst && statement.enclosing?.statementIndex === owner &&
         statement.documentRange.from <= position && position <= statement.documentRange.to);
       let sub = direct && compiled.spans.logicalStatementByRangeFrom.get(direct.documentRange.from);
-      if (!sub && offset !== null) {
-        const tableText = logicalTextWithPhysicalNewlines(source, logical);
-        const partial = directModuleExportConstAuthoringSpanAt(tableText, offset);
-        if (partial) sub = logicalSubstatement(map, logical, partial) ?? undefined;
+      if (!sub) {
+        // A whitespace-only gap has no mapped caret offset. Start at the
+        // adjacent preceding code in this table, but still require the
+        // resulting entry to physically contain the caret.
+        const prior = offset === null ? logical.segments.filter(segment => segment.to < position).at(-1) : undefined;
+        const probeOffset = offset ?? (prior && !source.slice(prior.to, position).trim()
+          ? physicalToLogicalOffset(map, logical, prior.to) : null);
+        if (probeOffset !== null) {
+          const tableText = logicalTextWithPhysicalNewlines(source, logical);
+          const partial = directModuleExportConstAuthoringSpanAt(tableText, probeOffset);
+          const entry = partial && logicalSubstatement(map, logical, partial);
+          if (entry && entry.range.from <= position && position <= entry.range.to) sub = entry;
+        }
       }
       if (sub) {
         const entryOffset = physicalToLogicalOffset(map, sub, position);

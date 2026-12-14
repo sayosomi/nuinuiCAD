@@ -266,7 +266,9 @@ describe("#2386 source-only Style selectors on geometry const", () => {
     ["  export {\n    const Anchor: point[Guide,\n      In|\n    ] = coordinate(x: 3, y: 4)\n  }", "In"],
     ["  export { const Anchor: point[Gu| }", "Gu"],
     ["  export { const Anchor: point[Guide, | ] = coordinate(x: 3, y: 4) }", ""],
-    ["  export {\n    const Anchor: point[Guide,\n      |\n      Inside\n    ] = coordinate(x: 3, y: 4)\n  }", ""]
+    ["  export {\n    const Anchor: point[Guide,\n      |\n      Inside\n    ] = coordinate(x: 3, y: 4)\n  }", ""],
+    ["  export {\n    const Anchor: point[Guide,\n      |\n      Inside\n    ]\n  }", ""],
+    ["  export {\n    const Anchor: point[Guide,\n      |\n    ]\n  }", ""]
   ])("projects direct export Style completion for %s", (entry, replaced) => {
     const marked = directExportFixture(entry);
     const position = marked.indexOf("|");
@@ -312,7 +314,9 @@ describe("#2386 source-only Style selectors on geometry const", () => {
     "  export { const Anchor: point = Value[In|side] }",
     "  export { Alias: Some[In|side] }",
     "  export { const Anchor: point[Inside] in In|k = coordinate(x: 3, y: 4) }",
-    "  export { const Anchor: point[Inside] = coordinate(x: 3, y: 4) // [In|side]\n  }"
+    "  export { const Anchor: point[Inside] = coordinate(x: 3, y: 4) // [In|side]\n  }",
+    "  export {\n    const Anchor: point[Inside]\n    |\n  }",
+    "  export {\n    const Anchor: point[Guide,\n      // | Inside\n      Inside\n    ]\n  }"
   ])("does not claim a direct-export selector at %s", entry => {
     const marked = directExportFixture(entry);
     const result = completionAt(marked.replace("|", ""), marked.indexOf("|"));
