@@ -1610,14 +1610,14 @@ it.each([["en", "Coordinates"], ["ja", "座標"]] as const)(
   }
 );
 
-it("#2199 refuses non-name, imported, failed and stale point results without copying", async () => {
+it("#2199 refuses unsupported, imported, failed and stale point results without copying", async () => {
   const lines = ["nui 1", "const Zero: number = 0", "const P: point = coordinate(x: 3, y: 4)",
     "const Bad: point = coordinate(x: 3 / Zero, y: 4)", "point Observed = from(source: P)",
     "point Failed = from(source: Bad)", "const Edge: line = segment(start: (0, 0), end: (3, 4))",
     "line Supported = from(source: Edge)"];
   const local = setup(lines.join("\n"), "en", true);
   const { fixture, run, pickers, request, rust, replaceSession, authority } = local;
-  for (const caret of [{ line: 4, character: 0 }, { line: 4, character: lines[4]!.lastIndexOf("P") },
+  for (const caret of [{ line: 4, character: 0 },
     { line: 4, character: lines[4]!.indexOf(" =") + 1 }, { line: 7, character: lines[7]!.lastIndexOf("Edge") }]) {
     fixture.editor.selection.active = caret;
     await run();
@@ -1822,4 +1822,52 @@ it.each(["line", "path"] as const)("#2199 %s command selects the final destinati
   snapshotPicker.select(1);
   snapshotPicker.accept();
   expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["en", "from"], ["en", "source"], ["en", "P"],
+  ["ja", "from"], ["ja", "source"], ["ja", "P"]
+] as const)("#2367 materialized %s %s uses the existing picker without a selector", async (language, token) => {
+  const rows = [
+    "nui 1",
+    "const Zero: number = 0",
+    "const P: point = coordinate(x: 3, y: 4)",
+    "const Q: point = coordinate(x: 8, y: 9)",
+    "const Bad: point = coordinate(x: 3 / Zero, y: 4)",
+    "point Observed = from(source: P)",
+    "point Other = from(source: Q, visible: false)",
+    "point Failed = from(source: Bad)"
+  ];
+  const { fixture, request, run, pickers } = setup(rows.join("\r\n"), language, true);
+  const tuples = language === "ja" ? "= 座標" : "= Coordinates";
+  expect(request).not.toHaveBeenCalled();
+  let count = 0;
+  for (const [line, lexeme, x, y] of [[5, token, 3, 4], [6, "Q", 8, 9]] as const) {
+    fixture.editor.selection.active = { line, character: rows[line]!.indexOf(lexeme) };
+    await run();
+    expect(request).toHaveBeenCalledTimes(++count);
+    expect(request.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
+    const picker = pickers.at(-1)!;
+    expect(picker.items.map(row => [row.label, row.description])).toEqual([
+      ["(" + x + ", " + y + ")", tuples], [String(x), "= x"], [String(y), "= y"]
+    ]);
+    picker.select(2);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenLastCalledWith(String(y));
+  }
+  expect(mocks.clipboard).toHaveBeenCalledTimes(2);
+  fixture.editor.selection.active = { line: 7, character: rows[7]!.indexOf("source") };
+  await run();
+  expect(request).toHaveBeenCalledTimes(count + 1);
+  expect(pickers.at(-1)?.items).toHaveLength(1);
+  expect(mocks.clipboard).toHaveBeenCalledTimes(2);
+
+  fixture.editor.selection.active = { line: 5, character: rows[5]!.indexOf(token) };
+  await run();
+  const stale = pickers.at(-1)!;
+  expect(stale.items).toHaveLength(3);
+  stale.select(0);
+  fixture.generation++;
+  stale.accept();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(2);
 });

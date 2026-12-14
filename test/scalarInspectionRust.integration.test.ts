@@ -2829,3 +2829,75 @@ describe("#2199 materialized line and path destinations", () => {
   }, 90_000);
 
 });
+
+describe("#2367 S1 existing producer admission", () => {
+  it("publishes exact construction-stage and immutable operand values before adding new Source selections", async () => {
+    const source = [
+      "nui 1",
+      "const Zero: number = 0",
+      "const P: point = coordinate(x: 3, y: 4)",
+      "const Q: point = coordinate(x: 8, y: 9)",
+      "const Bad: point = coordinate(x: 3 / Zero, y: 4)",
+      "point Observed = from(source: P)",
+      "point Other = from(source: Q, visible: false)",
+      "point Disabled = from(source: P, enabled: false)",
+      "point Failed = from(source: Bad)"
+    ].join("\n");
+    const fixture = fixtureFromSource(source, true);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const statementId = (name: string) =>
+      doc.statementMap!.statementIdByStatementIndex!.get(doc.statements.findIndex(statement => statement.name === name))!;
+    const id = (name: string) => {
+      const element = fixture.elements.find(value => value.name === name);
+      expect(element).toMatchObject({ name, type: "materializedPoint" });
+      return element!.id;
+    };
+    const observed = id("Observed");
+    const other = id("Other");
+    const disabled = id("Disabled");
+    const failed = id("Failed");
+    const options = optionsFor(fixture);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+    const occurrence = (name: string) => ({ sourceStatementId: statementId(name), instancePath: [] });
+    for (const [elementId, sourceName] of [[observed, "P"], [other, "Q"], [failed, "Bad"]] as const) {
+      expect(doc.geometryInputTargetsByElementId?.get(elementId)?.get("source")).toMatchObject({
+        kind: "geometryValue", occurrence: occurrence(sourceName)
+      });
+    }
+    const payloads = async (current: typeof options) => {
+      const wire = buildRustEvaluationInput(fixture.elements, current);
+      expect(wire).not.toHaveProperty("inspectionSelector");
+      return [evaluateElementsReferencePayload(fixture.elements, current), await rust.evaluateInput(wire)]
+        .map(payload => evaluationPayloadToResult(payload));
+    };
+    try {
+      for (const result of await payloads(options)) {
+        const values = [[observed, "P", 3, 4], [other, "Q", 8, 9]] as const;
+        for (const [elementId, sourceName, x, y] of values) {
+          expect(result.evaluatedElementIds.has(elementId)).toBe(true);
+          expect(result.preMutationGeometry?.get(elementId)).toMatchObject({ elementId, kind: "point", x, y });
+          expect(result.computedGeometry.get(elementId)).toMatchObject({ elementId, kind: "point", x, y });
+          expect(result.computedGeometryValues?.get(geometryValueOccurrenceKey(occurrence(sourceName)))?.value)
+            .toEqual({ kind: "point", x, y });
+        }
+        expect(result.effectiveVisibleElementIds?.has(other)).toBe(false);
+        expect(result.preMutationGeometry?.has(disabled)).toBe(false);
+        expect(result.preMutationGeometry?.has(failed)).toBe(false);
+        expect(result.computedGeometryValues?.get(geometryValueOccurrenceKey(occurrence("Bad")))?.value).toBeUndefined();
+      }
+      const cutoff = fixture.elements.findIndex(element => element.id === other);
+      expect(cutoff).toBeGreaterThan(fixture.elements.findIndex(element => element.id === observed));
+      for (const result of await payloads({ ...options, evaluationLimitIndex: cutoff })) {
+        expect(result.preMutationGeometry?.get(observed)).toMatchObject({ elementId: observed, kind: "point", x: 3, y: 4 });
+        expect(result.preMutationGeometry?.has(other)).toBe(false);
+        expect(result.evaluatedElementIds.has(other)).toBe(false);
+      }
+    } finally {
+      await rust.dispose();
+    }
+  }, 90_000);
+});

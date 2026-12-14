@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
-import { drawableEvaluationResultRows, immutablePointEvaluationResultRows, pointEvaluationResultRows } from "./geometryEvaluationResultPresentation";
+import { drawableEvaluationResultRows, immutablePointEvaluationResultRows, materializedPointOperandEvaluationResultRows, pointEvaluationResultRows } from "./geometryEvaluationResultPresentation";
 import type { ComputedGeometry, ComputedPoint, EvaluationResult } from "./evaluationTypes";
 
 const point: ComputedPoint = { kind: "point", elementId: "id", name: "Same", x: -0, y: -2.125 };
@@ -192,4 +192,29 @@ describe("#2188 bounded final drawable projection", () => {
       { field: "length", value: 0, lengthKind: "path" }, { field: "closed", value: true }
     ]);
   });
+});
+
+it("#2367 separates the construction snapshot, operand occurrence and final point", () => {
+  const occurrence = { sourceStatementId: "P", instancePath: [] };
+  const request = { elementId: "id", destinationStatementId: "dest", statementIndex: 2, sourceRevision: 1,
+    token: { from: 60, to: 64 }, offset: 61 };
+  const call = { ...request, role: "construction" as const };
+  const operand = { ...request, role: "reference" as const, occurrence };
+  const original = published();
+  const evaluation = { ...original, computedGeometryValues: new Map([[geometryValueOccurrenceKey(occurrence),
+    { occurrence, value: { kind: "point" as const, x: 3, y: 4 } }]]) };
+  const rows = (x: number, y: number) => [{ field: "coordinates", value: [x, y] },
+    { field: "x", value: x }, { field: "y", value: y }];
+  expect(pointEvaluationResultRows(evaluation, "id")).toEqual(rows(-0, -2.125));
+  expect(materializedPointOperandEvaluationResultRows(evaluation, call)).toEqual(rows(100, 100));
+  expect(materializedPointOperandEvaluationResultRows(evaluation, operand)).toEqual(rows(3, 4));
+  expect(materializedPointOperandEvaluationResultRows({ ...evaluation, preMutationGeometry: new Map() }, call)).toBeNull();
+  expect(materializedPointOperandEvaluationResultRows({ ...evaluation,
+    preMutationGeometry: new Map([["id", { ...point, elementId: "other" }]]) }, call)).toBeNull();
+  expect(materializedPointOperandEvaluationResultRows({ ...evaluation,
+    preMutationGeometry: new Map([["id", { ...point, x: Infinity }]]) }, call)).toBeNull();
+  expect(materializedPointOperandEvaluationResultRows(evaluation, { ...operand,
+    occurrence: { sourceStatementId: "Different", instancePath: [] } })).toBeNull();
+  expect(materializedPointOperandEvaluationResultRows({ ...evaluation, evaluatedElementIds: new Set(["other"]) }, operand)).toBeNull();
+  expect(materializedPointOperandEvaluationResultRows({ ...evaluation, errors: [errorFor("id")] }, call)).toBeNull();
 });

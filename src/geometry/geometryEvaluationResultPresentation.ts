@@ -1,3 +1,4 @@
+import type { DslMaterializedPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
 import { geometryValueOccurrenceKey, type GeometryValueOccurrence, type DslDrawableEvaluationPublicationKind } from "@nuinuicad/nui-language";
 import { computedReferencePathValue } from "./numericExpressionsRuntime";
 import type { ComputedGeometry, EvaluationResult } from "./evaluationTypes";
@@ -173,4 +174,17 @@ export const immutablePointEvaluationResultRows = (
   const errors = evaluation.geometryValueErrors;
   if (errors && (errors.length > maximumErrors || errors.some(error => isExactRootOccurrence(error.occurrence, id)))) return null;
   return pointRows(entry.value.x, entry.value.y);
+};
+
+/** The selected use is available only after its exact consumer ran.
+ * The result of the call and the immutable operand are distinct owners. */
+export const materializedPointOperandEvaluationResultRows = (
+  evaluation: EvaluationResult, target: DslMaterializedPointOperandEvaluationResultTarget
+): readonly PointResultRow[] | null => {
+  const final = currentDrawable(evaluation, target.elementId, ["point"]);
+  if (final?.kind !== "point" || !Number.isFinite(final.x) || !Number.isFinite(final.y)) return null;
+  if (target.role !== "construction") return immutablePointEvaluationResultRows(evaluation, target.occurrence);
+  const point = evaluation.preMutationGeometry?.get(target.elementId);
+  return point?.kind === "point" && point.elementId === target.elementId &&
+    Number.isFinite(point.x) && Number.isFinite(point.y) ? pointRows(point.x, point.y) : null;
 };
