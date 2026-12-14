@@ -728,7 +728,16 @@ it("#2310 keeps the real impact popover clickable beyond a narrow scrolling list
     const actionCenter = { x: actionBox.x + actionBox.width / 2, y: actionBox.y + actionBox.height / 2 };
     expect(await definition.evaluate((button, { x, y }) => button.contains(document.elementFromPoint(x, y)), actionCenter)).toBe(true);
     await page.mouse.move(actionCenter.x, actionCenter.y);
-    await page.mouse.click(actionCenter.x, actionCenter.y);
+    // Stay beyond the leave delay: an uncancelled trigger timer would remove the card.
+    await page.evaluate(() => new Promise(resolve => window.setTimeout(resolve, 180)));
+    expect(await definition.isVisible()).toBe(true);
+    expect(await definition.evaluate((button, { x, y }) => button.contains(document.elementFromPoint(x, y)), actionCenter)).toBe(true);
+    await page.getByRole("textbox", { name: "Outside" }).hover();
+    await popover.waitFor({ state: "hidden", timeout: 1_000 });
+    expect(await root.getAttribute("data-calls")).toBe("0");
+    expect(await root.getAttribute("data-toggles")).toBe("0");
+    await trigger.hover();
+    await definition.click();
     expect(await root.getAttribute("data-calls")).toBe("1");
     expect(await root.getAttribute("data-binding")).toBe("impact:known");
     await trigger.focus();
