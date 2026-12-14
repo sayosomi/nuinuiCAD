@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { projectEffectiveDrawableLayers } from "../model/effectiveDrawableLayer";
 import {
-  compileDslDocument, parseDslSnapshot,
+  compileDslDocument, DEFAULT_SOURCE_LAYER_ID, parseDslSnapshot,
   verifyGeometryConstConversionSemantics,
   type GeometryConstConversionDirection
 } from "@nuinuicad/nui-language";
@@ -342,17 +343,90 @@ it.each(["Ink", "default"])("#2166 refuses missing, stale or conflicting members
   const row = namespace.layerMembershipsByStatementIndex.get(index)!;
   const range = row.referencePhysicalSpan!.segments[0]!;
   expect(verifyGeometryConstConversionSemantics(source, compiled, caret, "to-const").status).toBe("candidate");
-  for (const next of [
-    null,
-    { ...row, sourceStatementId: "different-owner" },
-    { ...row, layerIdentity: "different-layer" },
-    { ...row, referencePhysicalSpan: { sourceRevision: 0, segments: [range] } },
-    { ...row, referencePhysicalSpan: { sourceRevision: 1, segments: [{ from: range.from - 1, to: range.to }] } }
-  ]) {
+  for (const [next, reason] of [
+    [null, "unsupported-or-stale"],
+    [{ ...row, sourceStatementId: "different-owner" }, "unsupported-or-stale"],
+    [{ ...row, layerIdentity: "different-layer" }, layer === "Ink" ? "semantic-proof-failed" : "unsupported-or-stale"],
+    [{ ...row, referencePhysicalSpan: { sourceRevision: 0, segments: [range] } }, "unsupported-or-stale"],
+    [{ ...row, referencePhysicalSpan: { sourceRevision: 1, segments: [{ from: range.from - 1, to: range.to }] } }, "unsupported-or-stale"]
+  ] as const) {
     const memberships = new Map(namespace.layerMembershipsByStatementIndex);
     if (next) memberships.set(index, next); else memberships.delete(index);
     expect(verifyGeometryConstConversionSemantics(source, {
       ...compiled, sourceLexicalNamespace: { ...namespace, layerMembershipsByStatementIndex: memberships }
-    }, caret, "to-const").status).toBe("rejected");
+    }, caret, "to-const")).toEqual({ status: "rejected", reason });
   }
+});
+
+it("#2166 keeps an inherited Group assignment after an unannotated round trip", () => {
+  const text = ["nui 1", "layer Base", "group G in Base {",
+    "  line A = segment(start: (0, 0), end: (3, 4))", "}"].join("\n");
+  const input = compile(text, 1);
+  expect(input.compiled.diagnostics).toEqual([]);
+  const forward = verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("A ="), "to-const");
+  expect(forward.status).toBe("candidate");
+  if (forward.status !== "candidate") throw new Error("missing inherited conversion");
+  const { header, before, candidate, proposedSource } = forward.change;
+  expect(proposedSource).toBe(text.replace("line A", "const A: line"));
+  const reverse = verifyGeometryConstConversionSemantics({ normalizedSource: proposedSource, sourceRevision: 2 },
+    candidate, proposedSource.indexOf("A:"), "to-drawable");
+  expect(reverse.status).toBe("candidate");
+  if (reverse.status !== "candidate") throw new Error("missing inherited restoration");
+  expect(reverse.change.proposedSource).toBe(text);
+  const layerId = before.sourceLexicalNamespace!.layerDeclarations.find(layer => layer.name === "Base")!.statementId;
+  for (const artifact of [before, reverse.change.candidate]) {
+    const id = artifact.statementMap.elementIdByStatementIndex.get(header.statementIndex)!;
+    expect(artifact.sourceLexicalNamespace!.layerMembershipsByStatementIndex.get(header.statementIndex)).toMatchObject({
+      sourceStatementId: header.statementId, layerIdentity: DEFAULT_SOURCE_LAYER_ID, layerName: "default", explicit: false
+    });
+    expect(projectEffectiveDrawableLayers({
+      elements: artifact.document.elements, assignmentByElementId: artifact.document.sourceLayerMembershipsByElementId!
+    }).get(id)).toMatchObject({ layerName: "Base", layerIdentity: layerId });
+  }
+  expect(candidate.sourceLexicalNamespace!.layerMembershipsByStatementIndex.has(header.statementIndex)).toBe(false);
+  expect(candidate.document.sourceLayerMembershipsBySourceStatementId?.get(header.statementId)).toBeUndefined();
+  expect(candidate.statementMap.elementIdByStatementIndex.has(header.statementIndex)).toBe(false);
+});
+
+it.each(["point A", "const A: point"] as const)(
+  "#2166 refuses recovered or unresolved authored Layer for %s", header => {
+    for (const [token, code] of [["", "layer-membership-reference-required"], ["Missing", "layer-membership-undefined"]]) {
+      const text = ["nui 1", "layer Ink", header + " in " + token + " = coordinate(x: 3, y: 4)"].join("\n");
+      const { source, compiled } = compile(text, 1);
+      expect(compiled.diagnostics.map(d => d.code)).toEqual([code]);
+      const index = compiled.statements.findIndex(statement => statement.name === "A");
+      expect(index).toBeGreaterThanOrEqual(0);
+      const membership = compiled.sourceLexicalNamespace!.layerMembershipsByStatementIndex.get(index);
+      if (!token && header === "point A") {
+        expect(membership).toMatchObject({ explicit: false, layerName: "default", layerIdentity: DEFAULT_SOURCE_LAYER_ID });
+      } else {
+        expect(membership).toBeUndefined();
+      }
+      expect(verifyGeometryConstConversionSemantics(source, compiled, text.indexOf("A" + (header === "point A" ? " in" : ":")),
+        header === "point A" ? "to-const" : "to-drawable")).toEqual({ status: "rejected", reason: "unsupported-or-stale" });
+    }
+  }
+);
+
+it("#2166 keeps the existing refusal for a Module body with only an instance-scoped value occurrence", () => {
+  const text = [
+    "nui 1", "layer Caller", "module Pattern() {",
+    "  line A = segment(start: (0, 0), end: (3, 4))",
+    "}", "instance One in Caller = Pattern()"
+  ].join("\n");
+  const before = compile(text, 1);
+  expect(before.compiled.diagnostics).toEqual([]);
+  expect(before.compiled.document!.elements.map(element => element.name)).toEqual(["One", "A"]);
+  const index = before.compiled.statements.findIndex(statement => statement.name === "A");
+  const map = before.compiled.statementMap!.statementIdByStatementIndex!;
+  const id = map.get(index)!;
+  const instanceId = map.get(before.compiled.statements.findIndex(statement => statement.name === "One"))!;
+  expect(id).toBeTruthy();
+  expect(instanceId).toBeTruthy();
+  const candidate = compile(text.replace("line A", "const A: line"), 2).compiled;
+  expect(candidate.diagnostics).toEqual([]);
+  expect(candidate.geometryValueProgram?.filter(entry => entry.sourceStatementId === id).map(entry => entry.occurrence))
+    .toEqual([{ sourceStatementId: id, instancePath: [instanceId] }]);
+  expect(verifyGeometryConstConversionSemantics(before.source, before.compiled, text.indexOf("A ="), "to-const"))
+    .toEqual({ status: "rejected", reason: "semantic-proof-failed" });
 });
