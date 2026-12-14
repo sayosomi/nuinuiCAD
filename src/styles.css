@@ -1443,6 +1443,64 @@ textarea {
   margin: 0;
 }
 
+.canvas-layer-impact-row {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto;
+  justify-content: start;
+  align-items: center;
+  gap: 4px;
+}
+
+.canvas-layer-impact-trigger {
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.canvas-layer-impact-trigger:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, currentColor);
+  outline-offset: -1px;
+}
+
+.canvas-layer-impact-popover {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+  max-width: min(260px, calc(100vw - 8px));
+  max-height: calc(100vh - 8px);
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--vscode-editorHoverWidget-border, #727272);
+  border-radius: 5px;
+  background: var(--vscode-editorHoverWidget-background, Canvas);
+  color: var(--vscode-editorHoverWidget-foreground, CanvasText);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.canvas-layer-impact-popover p {
+  margin: 0 0 5px;
+}
+
+.canvas-layer-impact-popover button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--vscode-textLink-foreground, LinkText);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.canvas-layer-impact-popover button:disabled {
+  color: var(--vscode-disabledForeground, GrayText);
+  cursor: default;
+}
+
 .vscode-canvas-webview .canvas-layer-panel {
   border-color: var(--vscode-canvas-ribbon-border);
   background: var(--vscode-canvas-ribbon-background);

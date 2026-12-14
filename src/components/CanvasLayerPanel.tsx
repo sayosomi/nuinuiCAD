@@ -1,6 +1,7 @@
 import type { CanvasLayerRow } from "../model/canvasLayerPresentation";
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 type CanvasLayerPanelPosition = { left: number; top: number };
 type CanvasLayerPanelSize = { width: number; height: number };
@@ -200,6 +201,119 @@ const initialPositionFor = (
     }
   }
   return best;
+};
+
+const LayerImpactInfo = ({ name, ja, onDefinition }: { name: string; ja: boolean; onDefinition?: () => void }) => {
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const popover = useRef<HTMLDivElement>(null);
+  const definition = useRef<HTMLButtonElement>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const restoringFocus = useRef(false);
+  const [open, setOpen] = useState(false);
+
+  const cancelDismiss = () => window.clearTimeout(timer.current);
+  const show = () => {
+    cancelDismiss();
+    if (!restoringFocus.current) setOpen(true);
+  };
+  const dismiss = (restore = false) => {
+    cancelDismiss();
+    if (restore) {
+      restoringFocus.current = true;
+      trigger.current?.focus();
+      restoringFocus.current = false;
+    }
+    setOpen(false);
+  };
+  const contains = (target: EventTarget | null) => target instanceof Node &&
+    (trigger.current?.contains(target) || popover.current?.contains(target));
+  const deferDismiss = () => {
+    cancelDismiss();
+    timer.current = window.setTimeout(() => {
+      if (!contains(document.activeElement)) setOpen(false);
+    }, 120);
+  };
+
+  useLayoutEffect(() => () => window.clearTimeout(timer.current), []);
+  useLayoutEffect(() => {
+    const button = trigger.current, card = popover.current;
+    if (!open || !button || !card) return;
+    const place = () => {
+      const anchor = button.getBoundingClientRect();
+      const list = button.closest(".canvas-layer-list");
+      const clip = list?.getBoundingClientRect();
+      if (clip && clip.height > 0 && (anchor.bottom <= clip.top || anchor.top >= clip.bottom)) {
+        setOpen(false);
+        return;
+      }
+      const { width, height } = card.getBoundingClientRect();
+      card.style.left = `${Math.max(4, Math.min(anchor.left, window.innerWidth - width - 4))}px`;
+      card.style.top = `${Math.max(4, anchor.bottom + height <= window.innerHeight - 4
+        ? anchor.bottom : Math.min(anchor.top - height, window.innerHeight - height - 4))}px`;
+    };
+    const outside = (event: PointerEvent) => {
+      if (!(event.target instanceof Node) || (!button.contains(event.target) && !card.contains(event.target))) {
+        setOpen(false);
+      }
+    };
+    const escapeOutside = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && (!(event.target instanceof Node) ||
+          (!button.contains(event.target) && !card.contains(event.target)))) setOpen(false);
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", escapeOutside, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", escapeOutside, true);
+    };
+  }, [open]);
+
+  return <>
+    <button ref={trigger} type="button" className="canvas-layer-impact-trigger"
+      aria-label={ja ? `${name} の影響` : `Impact of ${name}`}
+      aria-expanded={open} aria-controls={open ? id : undefined}
+      aria-describedby={open ? `${id}-description` : undefined}
+      onFocus={show} onBlur={event => { if (!contains(event.relatedTarget)) dismiss(); }}
+      onPointerEnter={show} onPointerLeave={deferDismiss}
+      onClick={show}
+      onKeyDown={event => {
+        if (event.key === "Escape" && open) {
+          event.preventDefault();
+          event.stopPropagation();
+          dismiss();
+        } else if (event.key === "Tab" && !event.shiftKey && open && onDefinition && definition.current) {
+          event.preventDefault();
+          definition.current.focus();
+        }
+      }}>ⓘ</button>
+    {open && createPortal(<div ref={popover} id={id} role="group"
+      aria-label={ja ? `${name} の影響` : `Impact of ${name}`} className="canvas-layer-impact-popover"
+      onPointerEnter={show} onPointerLeave={deferDismiss}
+      onBlur={event => { if (!contains(event.relatedTarget)) dismiss(); }}
+      onKeyDown={event => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          dismiss(true);
+        } else if (event.key === "Tab") {
+          if (event.shiftKey) event.preventDefault();
+          dismiss(true);
+        }
+      }}>
+      <p id={`${id}-description`}>{ja ? `${name} の変更は、Layer表示以外にも影響する可能性があります。`
+        : `Changing ${name} may also affect geometry and output.`}</p>
+      <button ref={definition} type="button" disabled={!onDefinition}
+        onClick={() => { if (onDefinition) { dismiss(); onDefinition(); } }}>
+        {ja ? "定義へ移動" : "Go to Definition"}
+      </button>
+    </div>, document.body)}
+  </>;
 };
 
 export const CanvasLayerPanel = ({
@@ -561,24 +675,28 @@ export const CanvasLayerPanel = ({
           const children = group ? groups.get(group.bindingId) : undefined;
           if (!group || !children?.length) return renderRow(layer);
           if (children[0] !== layer) return null;
-          const impact = group.impact === "nonLayer"
-            ? (ja ? "Layer以外にも影響" : "Also affects non-Layer Source")
-            : (ja ? "他の用途への影響は未確認" : "Other Source effects unknown");
+          const knownImpact = group.impact === "nonLayer";
+          const unknownImpact = ja ? "他の用途への影響は未確認" : "Other Source effects unknown";
           return <div key={group.bindingId} className="canvas-layer-binding-group">
-            <label className="canvas-layer-row" title={impact}>
-              <input type="checkbox" aria-label={`Show layer group ${group.name}`}
-                checked={children.every(child => child.sourceVisible === true)}
-                disabled={sourceEditsDisabled || children.some(child => child.sourceVisible === null)}
-                onKeyDown={event => {
-                  if (event.key !== "F12" || sourceEditsDisabled) return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onGroupDefinition?.(group.bindingId);
-                }}
-                onChange={event => completedToggle(event, () => onGroupToggle?.(children))}
-              />
-              <span>{group.name}</span><small>{impact}</small>
-            </label>
+            <div className={knownImpact ? "canvas-layer-impact-row" : undefined}>
+              <label className="canvas-layer-row" title={knownImpact ? undefined : unknownImpact}>
+                <input type="checkbox" aria-label={`Show layer group ${group.name}`}
+                  checked={children.every(child => child.sourceVisible === true)}
+                  disabled={sourceEditsDisabled || children.some(child => child.sourceVisible === null)}
+                  onKeyDown={event => {
+                    if (event.key !== "F12" || sourceEditsDisabled) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onGroupDefinition?.(group.bindingId);
+                  }}
+                  onChange={event => completedToggle(event, () => onGroupToggle?.(children))}
+                />
+                <span>{group.name}</span>
+                {!knownImpact && <small>{unknownImpact}</small>}
+              </label>
+              {knownImpact && <LayerImpactInfo name={group.name} ja={ja}
+                onDefinition={!sourceEditsDisabled && onGroupDefinition ? () => onGroupDefinition(group.bindingId) : undefined} />}
+            </div>
             <details>
               <summary>{ja ? "対象Layer" : "Controlled Layers"}</summary>
               {children.map(child => <div key={child.id}>
