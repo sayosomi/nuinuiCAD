@@ -1868,14 +1868,28 @@ it.each([false, true])("#2381 reads the defining saved Slot through import/re-ex
   const sources = forwarded ? new Map([[parts, 'nui 1\nimport "./original.nui" as src\nexport src::Piece'], [original, library]])
     : new Map([[parts, library]]);
   const harness = await graphSetup(root, { language: "ja", sources });
-  harness.fixture.editor.selection.active = { line: 3, character: 23 };
+  const spelling = "Pattern.SeamAllowance";
+  const line = 3;
+  const start = root.split("\n")[line]!.indexOf(spelling);
+  for (const character of [start, start + 4, start + spelling.length]) {
+    harness.fixture.editor.selection.active = { line, character };
+    await harness.run();
+    const picker = harness.pickers.at(-1)!;
+    expect(picker.items).toEqual([{ label: "11", description: "= Pattern.SeamAllowance", detail: "縫い代の幅（mm）。", copy: "11" }]);
+    picker.esc();
+  }
+  harness.fixture.editor.selection.active = { line, character: start - 1 };
   await harness.run();
-  const picker = harness.pickers.at(-1)!;
-  expect(picker.items).toEqual([{ label: "11", description: "= Pattern.SeamAllowance", detail: "縫い代の幅（mm）。", copy: "11" }]);
-  expect(harness.request).toHaveBeenCalledTimes(1);
+  expect(harness.pickers.at(-1)!.items).toEqual([{ label: "閉じる", detail: expect.any(String) }]);
+  expect(harness.request).toHaveBeenCalledTimes(3);
+  harness.fixture.editor.selection.active = { line, character: start };
+  await harness.run();
+  const published = harness.pickers.at(-1)!;
+  expect(published.items[0]?.detail).toBe("縫い代の幅（mm）。");
   harness.retire();
-  picker.select(0);
-  picker.accept();
+  published.select(0);
+  published.accept();
+  expect(harness.request).toHaveBeenCalledTimes(4);
   expect(mocks.clipboard).not.toHaveBeenCalled();
 });
 
@@ -1918,4 +1932,83 @@ it("#2381 keeps same-spelling public slots of different Modules distinct across 
   picker.select(0);
   picker.accept();
   expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+const documentedFlightFixture = () => [...seamDocumentationLines.slice(0, -2),
+  "module Other() {", "  const Backing: number = 29", "  export {",
+  "    /// @ja", "    /// 別の公開値。", "    SeamAllowance: Backing,", "  }", "}",
+  "instance Pattern = Piece()", "instance Alternate = Other()",
+  "const Early: number = Pattern.SeamAllowance", "const Late: number = Alternate.SeamAllowance"
+];
+
+it.each(["edit", "escape", "superseded"] as const)(
+  "#2381 prevents a pending documented result from leaking after %s and restarts with its own slot", async cause => {
+    const lines = documentedFlightFixture();
+    const harness = setup(lines.join("\n"), "ja", undefined, true);
+    const evaluate = harness.request.getMockImplementation()!;
+    let release!: () => void;
+    harness.request.mockImplementationOnce(async input => {
+      const original = await evaluate(input);
+      await new Promise<void>(resolve => { release = resolve; });
+      return original;
+    });
+    harness.fixture.editor.selection.active = { line: lines.length - 2, character: lines.at(-2)!.indexOf("SeamAllowance") };
+    const pending = harness.run();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    const oldPicker = harness.pickers[0]!;
+    expect(oldPicker.busy).toBe(true);
+    expect(oldPicker.items).toEqual([]);
+
+    if (cause === "escape") oldPicker.esc();
+    if (cause === "edit") {
+      const changed = lines.join("\n").replace("別の公開値。", "編集後の公開値。");
+      harness.fixture.doc.getText = () => changed;
+      harness.fixture.doc.version++;
+      harness.replaceSession(createNuiLanguageSession(changed));
+      mocks.changed.emit({ document: harness.fixture.doc as unknown as vscode.TextDocument });
+    }
+    harness.fixture.editor.selection.active = { line: lines.length - 1, character: lines.at(-1)!.indexOf("SeamAllowance") };
+    const restarted = harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(1);
+    release();
+    await Promise.all([pending, restarted]);
+    expect(oldPicker.items).toEqual([]);
+    expect(oldPicker.dispose).toHaveBeenCalledOnce();
+    oldPicker.accept();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    const latest = harness.pickers[1]!;
+    expect(latest.items).toEqual([{ label: "29", description: "= Alternate.SeamAllowance",
+      detail: cause === "edit" ? "編集後の公開値。" : "別の公開値。", copy: "29" }]);
+    expect(harness.request).toHaveBeenCalledTimes(2);
+    latest.select(0);
+    latest.accept();
+    await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("29"));
+  }
+);
+
+it("#2381 never publishes documented success after a pending saved dependency loses verification", async () => {
+  const root = ["nui 1", 'import "./parts.nui" as lib', "instance Pattern = lib::Piece()",
+    "const Probe: number = Pattern.SeamAllowance"].join("\n");
+  const library = seamDocumentationLines.slice(0, -2).join("\n").replace("module Piece()", "export module Piece()");
+  const harness = await graphSetup(root, { language: "ja", sources: new Map([["file:///tmp/parts.nui", library]]) });
+  harness.fixture.editor.selection.active = { line: 3, character: root.split("\n")[3]!.indexOf("SeamAllowance") };
+  const evaluate = harness.request.getMockImplementation()!;
+  let release!: () => void;
+  harness.request.mockImplementationOnce(async input => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return await evaluate(input);
+  });
+  const pending = harness.run();
+  await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+  expect(harness.pickers[0]!.items).toEqual([]);
+  harness.verifySaved.mockResolvedValueOnce(false);
+  release();
+  await pending;
+  const picker = harness.pickers[0]!;
+  expect(picker.items).toEqual([{ label: "閉じる", detail: "現在の計算結果を取得できませんでした。" }]);
+  picker.select(0);
+  picker.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+  expect(harness.verifySaved).toHaveBeenCalledTimes(2);
+  expect(harness.request).toHaveBeenCalledTimes(1);
 });
