@@ -6812,7 +6812,19 @@ export const compileModuleScalarRuntime = ({
   const moduleInitializers = new Map<BindingId, TypedScalarExpression>();
   const moduleCarryNextExpressions = new Map<BindingId, TypedScalarExpression>();
   const moduleReferences: InitializerReference[] = [];
-  const lowerForContext = (semantic: ModuleScalarExpressionSemantic, context: InstanceContext, ownerBindingId: BindingId) => {
+  const rootSuppliedScalarInitializers: {
+    semantic: ModuleScalarExpressionSemantic;
+    statementIndex: number;
+    ownerBindingId: BindingId;
+  }[] = [];
+  const storeModuleInitializer = (ownerBindingId: BindingId, lowered: ReturnType<typeof lowerExpression>) => {
+    moduleInitializers.set(ownerBindingId, lowered.expression);
+    for (const reference of lowered.references) moduleReferences.push({ ...reference, fromBindingId: ownerBindingId });
+  };
+  const lowerForContext = (
+    semantic: ModuleScalarExpressionSemantic, context: InstanceContext, ownerBindingId: BindingId,
+    ownerStatementIndex = context.instance.statementIndex
+  ) => {
     if (contextIsDisabled(context)) return;
     const lowered = lowerExpression(
       semantic,
@@ -6834,9 +6846,8 @@ export const compileModuleScalarRuntime = ({
           (binding.state === "omitted" || binding.value?.kind === "none"));
       }
     );
-    reportUnavailableAuthoredReads({ line: statements[context.instance.statementIndex]?.line ?? 1 }, lowered);
-    moduleInitializers.set(ownerBindingId, lowered.expression);
-    for (const reference of lowered.references) moduleReferences.push({ ...reference, fromBindingId: ownerBindingId });
+    reportUnavailableAuthoredReads({ line: statements[ownerStatementIndex]?.line ?? 1 }, lowered);
+    storeModuleInitializer(ownerBindingId, lowered);
   };
 
   const lowerRecordConstructorFields = (
@@ -6875,7 +6886,21 @@ export const compileModuleScalarRuntime = ({
       const info = context.parameters.get(parameter.parameterIndex);
       const binding = context.instance.parameterBindings.find((candidate) => candidate.parameterIndex === parameter.parameterIndex);
       if (!info || !binding || binding.value?.kind !== "scalar") continue;
-      lowerForContext(binding.value.expression, context, info.id);
+      if (binding.state !== "supplied") {
+        lowerForContext(binding.value.expression, context, info.id);
+      } else if (context.parentKey !== null) {
+        // The argument is authored in the parent occurrence, but initializes
+        // the receiving binding in this occurrence.
+        const caller = contextsByKey.get(context.parentKey);
+        if (caller) lowerForContext(binding.value.expression, caller, info.id, context.instance.statementIndex);
+      } else {
+        // Root lowering requires the canonical root resolvers below.
+        rootSuppliedScalarInitializers.push({
+          semantic: binding.value.expression,
+          statementIndex: context.instance.statementIndex,
+          ownerBindingId: info.id
+        });
+      }
     }
     for (const parameter of context.definition.parameters) {
       const binding = context.instance.parameterBindings.find((candidate) => candidate.parameterIndex === parameter.parameterIndex);
@@ -7360,6 +7385,23 @@ export const compileModuleScalarRuntime = ({
     if (target.kind === "iteration") return documentIterationBindingForTarget(target);
     return undefined;
   };
+
+  for (const { semantic, statementIndex, ownerBindingId } of rootSuppliedScalarInitializers) {
+    const lowered = lowerExpression(
+      semantic,
+      target => rootBindingForTarget(target, statementIndex),
+      bindingsById,
+      rootGeometryPropertyFor,
+      rootCollectionLengthFor,
+      resolvedGeometryBuiltinForRoot,
+      valueId => collectionValueIdFor(valueId, null),
+      sourceOrder => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,
+      target => recordParameterCollectionForTargetContext(target, null),
+      rootInputForStatement(statementIndex)
+    );
+    reportUnavailableAuthoredReads(rootAuthoredReadOwner(statementIndex), lowered);
+    storeModuleInitializer(ownerBindingId, lowered);
+  }
 
   const statementIndexByIdentity = new Map(
     [...stableStatementIdByIndex].map(([statementIndex, statementId]) => [statementId, statementIndex] as const)

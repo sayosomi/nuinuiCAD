@@ -14,12 +14,13 @@ import { parsePdf } from "../../test/pdfArtifactInspector";
 import { loadFreshNuiDocumentSnapshot } from "../../mcp-server/src/documentSnapshot";
 import { evaluateNuiDocument } from "../../mcp-server/src/documentEvaluation";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
-import { analyzeDslLintDiagnostics, compileDslDocument, moduleScalarBindingIdFor, planDslRenameEditsResult } from "@nuinuicad/nui-language";
+import { analyzeDslLintDiagnostics, compileDslDocument, moduleParameterScalarBindingIdFor, moduleScalarBindingIdFor, planDslRenameEditsResult } from "@nuinuicad/nui-language";
 import { applyLineSplices, buildModuleModelPatch, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { parseDsl } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
-import { buildOutputPlan, PX_TO_MM, type OutputPlan } from "../output/outputCore";
+import { buildOutputPlan, evaluateOutputPlan, PX_TO_MM, type OutputPlan } from "../output/outputCore";
 import { evaluatePreparedRust, prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
+import { RustEvaluationProcess } from "../node/rustEvaluationProcess";
 import { renderCanvasGeometry } from "../components/canvasRenderer";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import {
@@ -134,6 +135,12 @@ const evaluateCompiled = (compiled: ReturnType<typeof compileDslDocument>) => {
       evaluationLimitIndex: compiled.document.evaluationLimitIndex
     })
   );
+};
+
+const exactRustProcessFor2392 = () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("#2392 needs the real Rust stdio snapshot");
+  return new RustEvaluationProcess(binary);
 };
 
 const evaluateCompiledWithRust = (compiled: ReturnType<typeof compileDslDocument>) => {
@@ -459,6 +466,393 @@ beforeAll(() => {
 }, 125_000);
 
 describe("multi-document module runtime", () => {
+  it.each([
+    ["off-path", "evaluation-path-distance-off-source-point1"],
+    ["disabled", "evaluation-geometry-builtin-disabled"],
+    ["invalid", "evaluation-geometry-builtin-unavailable"],
+    ["captured", null]
+  ] as const)("#2392 saved supplied argument retains its receiver and caller prefix: %s", async (form, issueCode) => {
+    const library = savedSource("file:///prefix-2392/lib.nui", "prefix-2392-receiver", [
+      "nui 1", "export module Receiver(amount: number) {",
+      "  line Answer = segment(start: (0,0), end: (amount,0))", "}"
+    ].join("\n"));
+    const current = rootSource("file:///prefix-2392/main.nui", [
+      "nui 1", 'import "./lib.nui" as lib',
+      "line L = segment(start: (0,0), end: (100,0))",
+      `point P = coordinate(x: ${form === "invalid" ? "1 / 0" : "120"}, y: ${form === "off-path" ? "5" : "0"}, enabled: ${form !== "disabled"})`,
+      "point Q = coordinate(x: 170, y: 0)",
+      "move L(from: (0,0), to: (100,0))",
+      "instance Use = lib::Receiver(amount: pathDistance(path: L, point1: P, point2: Q))",
+      "move L(from: (0,0), to: (200,0))",
+      "instance Control = lib::Receiver(amount: pathDistance(path: L, point1: L#start, point2: L#end))"
+    ].join("\n"));
+    const { compiled, graph, context, semantics } = await compileImported(
+      current, new Map([[current.documentId + "|./lib.nui", library]]), undefined, undefined, true
+    );
+    expect(graph.valid).toBe(true);
+    expect(compiled.diagnostics).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("Missing saved prefix graph");
+    const elements = compiled.document.elements;
+    const definition = semantics.analysesByDocument.get(library.documentId)!.definitions.find(item => item.name === "Receiver")!;
+    const binding = (name: string) => moduleParameterScalarBindingIdFor(context.runtimePathForInstance([],
+      compiled.moduleSemanticAnalysis!.instances.find(instance => instance.name === name)!), definition.statementId, "0");
+    const answer = (name: string) => elements.find(item => item.name === "Answer" && item.parentGroupId === elements.find(e => e.name === name)!.id)!;
+    const id = (name: string) => elements.find(item => item.name === name)!.id;
+    const inputOptions = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+    const prepared = prepareRustEvaluation(elements, inputOptions);
+    expect(prepared.rustEligible).toBe(true);
+    const wire = prepared.input.bindingVersions!;
+    const versions = wire.versions.filter(version => version.bindingId === binding("Use") && version.initializer);
+    expect(versions).toHaveLength(1);
+    const resultOf = (name: string) => wire.versions.find(version => version.bindingId === binding(name) && version.initializer);
+    expect(binding("Use")).not.toBe(binding("Control"));
+    const lineTarget = (prefix: string) => ({
+      kind: "geometryReference", expectedGeometryType: "path",
+      target: { statementId: id("L"), statementIndex: 0, geometryType: "line", stagePath: [prefix] }
+    });
+    expect(versions[0]).toMatchObject({
+      bindingId: binding("Use"), sourceOrder: 4,
+      initializer: {
+        kind: "call", name: "pathDistance", args: [
+          lineTarget("$prefix:5"),
+          { kind: "geometryReference", expectedGeometryType: "point",
+            target: { statementId: id("P"), statementIndex: 1, geometryType: "point", stagePath: ["final"] } },
+          { kind: "geometryReference", expectedGeometryType: "point",
+            target: { statementId: id("Q"), statementIndex: 2, geometryType: "point", stagePath: ["final"] } }
+        ]
+      }
+    });
+    expect(resultOf("Control")).toMatchObject({
+      bindingId: binding("Control"), sourceOrder: 7,
+      initializer: { kind: "call", args: [
+        lineTarget("$prefix:7"),
+        ...(["start", "end"] as const).map(pointKey => ({
+          kind: "geometryReference", expectedGeometryType: "point",
+          target: { statementId: id("L"), statementIndex: 0, geometryType: "point", pointKey, stagePath: ["$prefix:7"] }
+        }))
+      ] }
+    });
+    const rust = exactRustProcessFor2392();
+    try {
+      const ts = evaluateCompiled(compiled);
+      const real = await evaluatePreparedRust(prepared, async wire => await rust.request(wire) as EvaluationPayload);
+      for (const result of [ts, real]) {
+        expect(result.computedGeometry.get(id("L"))).toMatchObject({
+          start: { x: 300, y: 0 }, end: { x: 400, y: 0 }
+        });
+        expect(result.computedScalarBindings?.get(binding("Control"))).toMatchObject({ status: "ok", value: { kind: "number", value: 100 } });
+        expect(result.computedGeometry.get(answer("Control").id)).toMatchObject({ kind: "line", length: 100 });
+        if (issueCode) {
+          expect(result.computedScalarBindings?.get(binding("Use"))).toMatchObject({ status: "error", issueCode });
+          expect(result.computedGeometry.has(answer("Use").id)).toBe(false);
+          // Off-path reports the named parameter; unavailable dependencies
+          // report the canonical receiver BindingId, in both engines.
+          expect(result.errors.filter(error => error.elementId === answer("Use").id))
+            .toEqual([expect.objectContaining({
+              elementName: "Answer", missingDependencyId: form === "off-path" ? "amount" : binding("Use")
+            })]);
+          expect(result.errors.some(error => error.elementId === answer("Control").id)).toBe(false);
+        } else {
+          expect(result.errors).toEqual([]);
+          expect(result.computedScalarBindings?.get(binding("Use"))).toMatchObject({ status: "ok", value: { kind: "number", value: 50 } });
+          expect(result.computedGeometry.get(answer("Use").id)).toMatchObject({ kind: "line", length: 50 });
+        }
+      }
+    } finally {
+      rust.dispose();
+    }
+  });
+
+  it("#2392 distinguishes lexical defaults, caller shadowing and omitted or explicit none", async () => {
+    const library = savedSource("file:///defaults-2392/library.nui", "scope-defaults-2392", [
+      "nui 1", "const seed: number = 3",
+      "export module Measure(amount: number = seed, bonus: number?) {",
+      "  line Edge = segment(start: (0,0), end: (amount + 2 + (bonus ?? 0),0))",
+      "  export { Edge }", "}"
+    ].join("\n"));
+    const main = rootSource("file:///defaults-2392/main.nui", [
+      "nui 1", 'import "./library.nui" as lib', "const seed: number = 20",
+      "instance Default = lib::Measure()", "instance Omitted = lib::Measure(amount: seed)",
+      "instance Empty = lib::Measure(amount: seed, bonus: none)",
+      "instance Filled = lib::Measure(amount: seed, bonus: 4)"
+    ].join("\n"));
+    const { compiled, graph } = await compileImported(main, new Map([[main.documentId + "|./library.nui", library]]), undefined, undefined, true);
+    expect(graph.valid).toBe(true);
+    expect(compiled.diagnostics).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("Missing current default/optional graph");
+    const rust = exactRustProcessFor2392();
+    try {
+      const elements = compiled.document.elements;
+      const prepared = prepareRustEvaluation(elements, buildEvaluationOptions({
+        compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+      }));
+      expect(prepared.rustEligible).toBe(true);
+      for (const result of [
+        evaluateCompiled(compiled), await evaluatePreparedRust(prepared, async wire => await rust.request(wire) as EvaluationPayload)
+      ]) {
+        expect(result.errors).toEqual([]);
+        expect(result.geometryValueErrors).toEqual([]);
+        for (const [name, length] of [["Default",5],["Omitted",22],["Empty",22],["Filled",26]] as const) {
+          const instance = elements.find(element => element.name === name)!;
+          const edge = elements.find(element => element.parentGroupId === instance.id && element.name === "Edge")!;
+          expect(result.computedGeometry.get(edge.id), name).toMatchObject({ kind: "line", length });
+        }
+      }
+    } finally {
+      rust.dispose();
+    }
+  });
+
+  it.each([
+    ["saved inline", 50], ["saved const", 50], ["local inline", 50],
+    ["endpoint", 70], ["addition", 55], ["mixed property", 60]
+  ] as const)("#2392 verifies #2395 A caller geometry and actual SVG: %s", async (form, length) => {
+    const receiver = ["module Measured(n: number) {", "  group Draw {",
+      "    line Answer = segment(start: (0,0), end: (n,0))", "  }", "}"];
+    const call = "pathDistance(path: face.guide, point1: face.left, point2: face.right)";
+    const argument = form === "saved const" ? "Metric"
+      : form === "endpoint" ? call.replace("face.left", "face.guide#start")
+      : form === "addition" ? call + " + 5"
+      : form === "mixed property" ? call + " + face.guide#length / 10"
+      : call;
+    const main = rootSource("file:///pathdistance-2392/main.nui", [
+      "nui 1", 'import "./measured.nui" as saved', ...(form === "local inline" ? receiver : []), "module Geometry() {",
+      "  line A = segment(start: (0,0), end: (100,0))",
+      "  point B = coordinate(x: 20, y: 0)", "  point C = coordinate(x: 70, y: 0)",
+      "  export { guide: A, left: B, right: C }", "}", "instance face = Geometry()",
+      ...(form === "saved const" ? [`const Metric: number = ${call}`] : []),
+      "group Result {",
+      `  instance Use = ${form === "local inline" ? "" : "saved::"}Measured(n: ${argument})`,
+      "}", "layout L {", "  place Result(at: (0,0))", "}", "svg S(layout:L,layers:[default],margin:0)"
+    ].join("\n"));
+    const saved = savedSource("file:///pathdistance-2392/measured.nui", "pathdistance-saved-2392", [
+      "nui 1", "export " + receiver[0], ...receiver.slice(1)
+    ].join("\n"));
+    const { compiled, graph, context, semantics } = await compileImported(
+      main, new Map([[main.documentId + "|./measured.nui", saved]]), undefined, undefined, true
+    );
+    expect(graph.valid).toBe(true);
+    expect(compiled.diagnostics).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("Missing current Measure graph");
+    const elements = compiled.document.elements;
+    const definition = semantics.analysesByDocument.get(form === "local inline" ? main.documentId : saved.documentId)!.definitions.find(def => def.name === "Measured")!;
+    const instance = compiled.moduleSemanticAnalysis!.instances.find(candidate => candidate.name === "Use")!;
+    const bindingId = moduleParameterScalarBindingIdFor(context.runtimePathForInstance([], instance), definition.statementId, "0");
+    const face = elements.find(element => element.name === "face")!;
+    const callerIds = ["A", "B", "C"].map(name => elements.find(element => element.name === name && element.parentGroupId === face.id)!.id);
+    const answer = elements.find(element => element.name === "Answer")!;
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+    const prepared = prepareRustEvaluation(elements, options);
+    expect(prepared.rustEligible).toBe(true);
+    const owners = (prepared.input.bindingVersions?.versions ?? []).filter(item => item.bindingId === bindingId && item.initializer);
+    expect(owners).toHaveLength(1);
+    if (form === "saved inline" || form === "local inline") {
+      expect(owners[0]?.initializer).toMatchObject({
+        kind: "call", name: "pathDistance", args: callerIds.map((statementId, index) => ({
+          kind: "geometryReference", expectedGeometryType: index === 0 ? "path" : "point", target: { statementId }
+        }))
+      });
+    }
+    if (form === "endpoint") {
+      expect(owners[0]?.initializer).toMatchObject({
+        kind: "call", name: "pathDistance", args: [
+          { kind: "geometryReference", target: { statementId: callerIds[0] } },
+          { kind: "geometryReference", expectedGeometryType: "point", target: { statementId: callerIds[0], pointKey: "start" } },
+          { kind: "geometryReference", target: { statementId: callerIds[2] } }
+        ]
+      });
+    }
+    const rust = exactRustProcessFor2392();
+    const out = mkdtempSync(join(tmpdir(), "nuinui-measure-"));
+    try {
+      const transport = async (input: typeof prepared.input) => await rust.request(input) as EvaluationPayload;
+      for (const result of [evaluateCompiled(compiled), await evaluatePreparedRust(prepared, transport)]) {
+        expect(result.errors).toEqual([]);
+        expect(result.geometryValueErrors).toEqual([]);
+        expect(result.computedScalarBindings?.get(bindingId)).toMatchObject({ status: "ok", value: { kind: "number", value: length } });
+        expect(result.computedGeometry.get(answer.id)).toMatchObject({ kind: "line", length });
+      }
+      const plan = await evaluateOutputPlan({
+        compiledDocument: compiled, output: compiled.document.svgOutputs[0]!,
+        evaluate: async (source, opts) => evaluatePreparedRust(prepareRustEvaluation(source, opts), transport)
+      });
+      expect(plan.drawables.map(drawable => drawable.name)).toEqual(["Answer"]);
+      const path = join(out, "actual.svg");
+      expect(await rust.exportOutput({ path, payload: plan.rustPayload })).toEqual({ exported: true });
+      const svg = new DOMParser().parseFromString(readFileSync(path, "utf8"), "image/svg+xml");
+      expect(svg.querySelector("parsererror")).toBeNull();
+      expect(svg.querySelectorAll("path")).toHaveLength(1);
+      const points = (svg.querySelector("path")?.getAttribute("d")?.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+      expect(points).toHaveLength(4);
+      expect(points[2]! - points[0]!).toBeCloseTo(length, 5);
+      expect(points[3]).toBe(points[1]);
+    } finally {
+      rust.dispose();
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["inline", "const", "literal", "materialized from"] as const)(
+    "#2392 copies the closed outline using the %s caller angle and exports it",
+    async form => {
+      const source = [
+        "nui 1", 'import "./copy.nui" as lib', "group Source {",
+        "  point Origin = coordinate(x: 0, y: 0)",
+        "  line A = segment(start: (1,2), end: (11,2))",
+        "  line B = segment(start: (11,2), end: (11,12))",
+        "  line C = segment(start: (11,12), end: (1,2))", "}",
+        "point Destination = coordinate(x: 20, y: 30)",
+        "module AxisOwner() {", "  line Axis = segment(start: (0,0), end: (-10,0))", "  export { axis: Axis }", "}",
+        "instance Turn = AxisOwner()",
+        ...(form === "const" ? ["const Angle: number = Turn.axis#startAngleDeg - 90"] : []),
+        "group Result {",
+        `  instance Use = lib::CopyEar(origin: Source::Origin, destination: Destination, turn: ${form === "const" ? "Angle" : form === "literal" ? "90" : "Turn.axis#startAngleDeg - 90"}, first: Source::A, second: Source::B, third: Source::C)`,
+        "}", "layout L {", "  place Result(at: (0,0))", "}", "svg S(layout:L, layers:[default], margin:0)"
+      ].join("\n");
+      const main = rootSource("file:///copy-ear-2392/main.nui", source);
+      const lib = savedSource("file:///copy-ear-2392/copy.nui", "copy-ear-2392-v1", [
+        "nui 1", "export module CopyEar(origin: point, destination: point, turn: number, first: path, second: path, third: path) {",
+        "  group Inside {",
+        ...(form === "materialized from" ? [
+          "    path FirstPath = from(source: first, visible: false)",
+          "    path SecondPath = from(source: second, visible: false)",
+          "    path ThirdPath = from(source: third, visible: false)"
+        ] : []),
+        `    transformCopy Copied(startPoint: origin, endPoint: destination, angleDeg: turn, visible: false, parts: [${form === "materialized from" ? "outer: FirstPath, inner: SecondPath, base: ThirdPath" : "outer: first, inner: second, base: third"}])`,
+        "    line Outline = join(paths: [Copied.outer, Copied.inner, Copied.base], closed: true)", "  }", "}"
+      ].join("\n"));
+      const { compiled, graph } = await compileImported(main, new Map([[`${main.documentId}|./copy.nui`, lib]]), undefined, undefined, true);
+      expect(graph.valid).toBe(true);
+      expect(compiled.diagnostics).toEqual([]);
+      if (!isLastGoodDslDocument(compiled)) throw new Error("Missing exact CopyEar graph");
+      const rust = exactRustProcessFor2392();
+      const out = mkdtempSync(join(tmpdir(), "nuinui-copyear-"));
+      try {
+        const evaluate = async (...[elements, options]: Parameters<NonNullable<Parameters<typeof evaluateOutputPlan>[0]["evaluate"]>>) => {
+          const prepared = prepareRustEvaluation(elements, options);
+          expect(prepared.rustEligible).toBe(true);
+          return evaluatePreparedRust(prepared, async wire => await rust.request(wire) as EvaluationPayload);
+        };
+        const elements = compiled.document.elements;
+        const outline = elements.find(element => element.name === "Outline");
+        expect(outline).toBeDefined();
+        for (const result of [
+          evaluateCompiled(compiled),
+          await evaluate(elements, buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex }))
+        ]) {
+          expect(result.errors).toEqual([]);
+          expect(result.geometryValueErrors).toEqual([]);
+          const geometry = result.computedGeometry.get(outline!.id);
+          expect(geometry).toMatchObject({ kind: "joinedPath", closed: true });
+          if (geometry?.kind !== "joinedPath") throw new Error("Missing copied triangle");
+          expect(geometry.segments).toHaveLength(3);
+          const points = [[18,31],[18,41],[8,41],[18,31]] as const;
+          for (const [i, edge] of geometry.segments.entries()) {
+            expect(edge.start).toMatchObject({ x: expect.closeTo(points[i]![0], 8), y: expect.closeTo(points[i]![1], 8) });
+            expect(edge.end).toMatchObject({ x: expect.closeTo(points[i+1]![0], 8), y: expect.closeTo(points[i+1]![1], 8) });
+          }
+          expect(Math.hypot(geometry.segments[0]!.end.x - geometry.segments[0]!.start.x,
+            geometry.segments[0]!.end.y - geometry.segments[0]!.start.y)).toBeCloseTo(10, 8);
+        }
+        const plan = await evaluateOutputPlan({ compiledDocument: compiled, output: compiled.document.svgOutputs[0]!, evaluate });
+        expect(plan.drawables.map(drawable => drawable.name)).toEqual(["Outline"]);
+        const path = join(out, "actual.svg");
+        expect(await rust.exportOutput({ path, payload: plan.rustPayload })).toEqual({ exported: true });
+        const svg = new DOMParser().parseFromString(readFileSync(path, "utf8"), "image/svg+xml");
+        expect(svg.querySelector("parsererror")).toBeNull();
+        const strokes = [...svg.querySelectorAll("path")].map(path => {
+          const coordinates = (path.getAttribute("d")?.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+          expect(coordinates).toHaveLength(4);
+          return coordinates;
+        });
+        expect(strokes).toHaveLength(3);
+        expect(strokes.map(([x1, y1, x2, y2]) => [
+          Math.round((x2! - x1!) * 1000) / 1000, Math.round((y2! - y1!) * 1000) / 1000
+        ])).toEqual([[0, -10], [-10, 0], [10, 10]]);
+        expect(strokes.map(stroke => stroke.slice(2))).toEqual([strokes[1]!.slice(0, 2), strokes[2]!.slice(0, 2), strokes[0]!.slice(0, 2)]);
+      } finally {
+        rust.dispose();
+        rmSync(out, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.each(["property", "builtin"] as const)(
+    "#2392 lowers a supplied %s in the actual root and nested lexical callers",
+    async (kind) => {
+      const source = (width: number) => kind === "property"
+        ? [`  line Guide = segment(start: (0, 0), end: (${width}, 0))`, "  export { Guide }"]
+        : [`  arc Guide = arc(center: (0, 0), radius: ${width}, start: 0, end: 90, direction: @counterclockwise)`, "  export { Guide }"];
+      const argument = (owner: string) => kind === "property"
+        ? `${owner}.Guide#length + 2`
+        : `pathDistance(path: ${owner}.Guide, point1: ${owner}.Guide#start, point2: ${owner}.Guide#end) + 2`;
+      const doc = (name: string, lines: string[]) => savedSource(
+        `file:///issue-2392/${name}.nui`, `caller-${name}-${kind}`, ["nui 1", ...lines].join("\n")
+      );
+      const sink = doc("sink", [
+        "export module Sink(amount: number) {",
+        ...source(31).filter(line => !line.includes("export")),
+        "  line Result = segment(start: (0, 0), end: (amount, 0))",
+        "  export { Result }", "}"
+      ]);
+      const makers = doc("makers", [7, 11].flatMap((width, index) => [
+        `export module Maker${index}() {`, ...source(width), "}"
+      ]));
+      const parents = doc("parents", [
+        'import "./sink.nui" as SinkLib', 'import "./makers.nui" as Makers',
+        ...[0, 1].flatMap(index => [
+          `export module Parent${index}() {`,
+          `  instance Input = Makers::Maker${index}()`,
+          `  instance Receiver = SinkLib::Sink(amount: ${argument("Input")})`,
+          "  line Result = segment(start: (0, 0), end: (Receiver.Result#length, 0))",
+          "  export { Result }", "}"
+        ])
+      ]);
+      const root = rootSource("file:///issue-2392/main.nui", [
+        "nui 1", 'import "./sink.nui" as SinkLib', 'import "./makers.nui" as Makers', 'import "./parents.nui" as Parents',
+        "instance Input = Makers::Maker0()",
+        `instance Receiver = SinkLib::Sink(amount: ${argument("Input")})`,
+        "instance A = Parents::Parent0()",
+        "instance B = Parents::Parent1()",
+        "point Root = coordinate(x: Receiver.Result#length, y: 0)",
+        "point Nested = coordinate(x: A.Result#length, y: B.Result#length)"
+      ].join("\n"));
+      const { compiled, graph } = await compileImported(root, new Map([
+        [`${root.documentId}|./sink.nui`, sink], [`${root.documentId}|./makers.nui`, makers],
+        [`${root.documentId}|./parents.nui`, parents],
+        [`${parents.documentId}|./sink.nui`, sink], [`${parents.documentId}|./makers.nui`, makers]
+      ]));
+      expect(graph.valid).toBe(true);
+      expect(compiled.diagnostics).toEqual([]);
+      if (!isLastGoodDslDocument(compiled)) throw new Error("missing saved-graph compilation");
+      const first = kind === "property" ? 9 : 7 * Math.PI / 2 + 2;
+      const second = kind === "property" ? 13 : 11 * Math.PI / 2 + 2;
+      const rust = exactRustProcessFor2392();
+      let results;
+      try {
+        const prepared = prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({
+          compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+        }));
+        expect(prepared.rustEligible).toBe(true);
+        results = [evaluateCompiled(compiled), await evaluatePreparedRust(prepared, async wire => await rust.request(wire) as EvaluationPayload)];
+      } finally {
+        rust.dispose();
+      }
+      for (const [index, result] of results.entries()) {
+        const engine = index === 0 ? "TypeScript" : "real Rust";
+        expect(result.errors, engine).toEqual([]);
+        expect(result.geometryValueErrors, engine).toEqual([]);
+        for (const [name, x, y] of [["Root", first, 0], ["Nested", first, second]] as const) {
+          const element = compiled.document.elements.find(candidate => candidate.name === name);
+          expect(element, name).toBeDefined();
+          expect(result.computedGeometry.get(element!.id), `${engine} ${name}`).toMatchObject({
+            kind: "point", x: expect.closeTo(x, 8), y: expect.closeTo(y, 8)
+          });
+        }
+      }
+    }
+  );
+
   it("renames an instance Style in the root without touching a saved Module's homonymous Style", async () => {
     const text = [
       "nui 1", 'import "./lib.nui" as lib', "style Ink {", "  color: muted,", "}",
