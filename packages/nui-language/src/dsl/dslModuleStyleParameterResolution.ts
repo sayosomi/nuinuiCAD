@@ -1,3 +1,4 @@
+import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { scopeChain } from "../scalars/lexicalScopeIndex";
 import { encodeIdentityTuple } from "../document/identityTuple";
 import type { StatementIdentity } from "../document/statementIdentity";
@@ -130,11 +131,17 @@ export const projectModuleStylePaints = (
         caller.statements[instance.statementIndex] !== entry.statement) return null;
     return { instance, caller, definition };
   };
-  const fixedColor = (key: ColorProperty, text: string) => {
+  type RefusalReason = "style-const-invalid-color" | "style-const-not-literal" | "style-const-unresolved";
+  const fixedColor = (key: ColorProperty, text: string, refuse: (reason: RefusalReason) => void) => {
     const parsed = parseModifierConstLiteral(key, text);
-    return parsed.kind === "fixed" ? parsed.color : null;
+    if (parsed.kind === "fixed") return parsed.color;
+    refuse(parsed.kind === "error" && parsed.code === "style-const-invalid-color"
+      ? "style-const-invalid-color" : "style-const-not-literal");
+    return null;
   };
-  const prove = (entry: MaterializedExecutionStatement, slot: StyleModuleParameter, key: ColorProperty):
+  type RefusalSite = { line: number; documentId?: DocumentId; physical: DslPhysicalSpan };
+  const prove = (entry: MaterializedExecutionStatement, slot: StyleModuleParameter, key: ColorProperty,
+    recordSite: (site: RefusalSite) => void, recordReason: (reason: RefusalReason) => void):
     ReturnType<typeof fixedColor> => {
     for (;;) {
       const current = resolved(entry);
@@ -142,11 +149,19 @@ export const projectModuleStylePaints = (
           current.definition.documentId !== slot.definition.documentId) return null;
       const param = current.definition.parameters[slot.parameter.parameterIndex];
       const binding = current.instance.parameterBindings[slot.parameter.parameterIndex];
+      const defaults = binding?.state === "defaulted";
+      const argument = entry.statement.kind === "moduleInstance" && binding?.argumentIndex != null
+        ? entry.statement.arguments[binding.argumentIndex] : undefined;
+      const authoredDefinition = sourceFor(current.definition.documentId)?.statements[current.definition.statementIndex];
+      const defaultPhysical = authoredDefinition?.kind === "moduleDefinition" && param
+        ? authoredDefinition.parameters[param.parameterIndex]?.defaultPhysicalSpan : undefined;
+      const physical = defaults ? defaultPhysical : argument?.valuePhysicalSpan;
+      if (physical) recordSite({
+        line: defaults ? authoredDefinition!.line : entry.statement.line,
+        documentId: defaults ? current.definition.documentId : entry.origin?.sourceDocumentId, physical
+      });
       if (!param || !validPaintParameter(param) || !binding || binding.parameterIndex !== param.parameterIndex ||
           binding.value?.kind !== "scalar" || binding.value.expression.type?.kind !== "string") return null;
-      const defaults = binding.state === "defaulted";
-      const argument = entry.statement.kind === "moduleInstance" && binding.argumentIndex !== null
-        ? entry.statement.arguments[binding.argumentIndex] : undefined;
       const authored = defaults ? param.defaultValue : binding.state === "supplied" ? argument?.value : undefined;
       const span = defaults ? param.defaultSpan : argument?.valueSpan;
       if (!authored || !span || (defaults ? !binding.usesDefault || binding.argumentIndex !== null
@@ -156,12 +171,15 @@ export const projectModuleStylePaints = (
       // never the caller's namespace or an object-coincidence comparison.
       const expr = defaults ? param.defaultExpression : binding.value.expression;
       if (!expr || expr.type?.kind !== "string") return null;
-      if (expr.ast.kind === "stringLiteral" && expr.references.length === 0) return fixedColor(key, authored);
+      if (expr.ast.kind === "stringLiteral" && expr.references.length === 0) return fixedColor(key, authored, recordReason);
 
       const reference = expr.references[0];
       const target = reference?.target;
-      if (expr.references.length !== 1 || reference?.resolution !== "resolved" || !target ||
-          (expr.ast.kind !== "reference" && expr.ast.kind !== "referenceAccess")) return null;
+      if (expr.ast.kind !== "reference" && expr.ast.kind !== "referenceAccess") {
+        recordReason("style-const-not-literal");
+        return null;
+      }
+      if (expr.references.length !== 1 || reference?.resolution !== "resolved" || !target) return null;
       const owner = defaults ? sourceFor(slot.definition.documentId) : current.caller;
       if (!owner) return null;
       if (target.kind === "parameter" && expr.ast.kind === "reference") {
@@ -186,7 +204,7 @@ export const projectModuleStylePaints = (
               target.identity.documentId !== owner.analysis.documentId)) ||
             declaration?.kind !== "typedDeclaration" || declaration.bindingKind !== "const" ||
             isDslOptionalValueType(declaration.valueType) || scalarTypeOfDslValueType(declaration.valueType)?.kind !== "string") return null;
-        return fixedColor(key, declaration.initializer);
+        return fixedColor(key, declaration.initializer, recordReason);
       }
       if (target.kind !== "deferredModuleScalarExport" || target.declaredType.kind !== "string") return null;
       const authoredPublic = modifierPublicColorReference(key, authored, true);
@@ -201,7 +219,7 @@ export const projectModuleStylePaints = (
         slotProof.slot.targetStatementIndex === target.exportedStatementIndex &&
         (!target.exportedIdentity || (target.exportedIdentity.documentId === scope.documentId &&
           target.exportedIdentity.localIdentity === target.exportedStatementId))
-        ? fixedColor(key, slotProof.backing.statement.initializer) : null;
+        ? fixedColor(key, slotProof.backing.statement.initializer, recordReason) : null;
     }
   };
 
@@ -219,26 +237,28 @@ export const projectModuleStylePaints = (
       const paint = { ...style.base, sourceIdentity: id };
       let valid = true;
       for (const item of style.colors) {
-        const color = prove(entry, item.slot, item.key);
-        if (color) { paint[item.key] = color; continue; }
-        valid = false;
-        const bound = current.instance.parameterBindings[item.slot.parameter.parameterIndex];
-        const arg = entry.statement.kind === "moduleInstance" && bound?.argumentIndex != null
-          ? entry.statement.arguments[bound.argumentIndex] : undefined;
         const definitionSource = sourceFor(style.documentId);
         const declaredStyleProperty = definitionSource?.statements.find(candidate =>
           candidate.kind === "modifierProperty" && candidate.property === item.property);
-        const atDefinition = bound?.state === "defaulted" || !arg;
-        const owner = runtime?.documentFor(atDefinition ? style.documentId : entry.origin?.sourceDocumentId);
-        const authoredDefinition = definitionSource?.statements[current.definition.statementIndex];
-        const physical = atDefinition
-          ? (authoredDefinition?.kind === "moduleDefinition"
-            ? authoredDefinition.parameters[item.slot.parameter.parameterIndex]?.defaultPhysicalSpan : undefined) ??
-              declaredStyleProperty?.payloadPhysicalSpans?.value : arg?.valuePhysicalSpan;
+        const refusal: { site?: RefusalSite; reason: RefusalReason } = { reason: "style-const-unresolved" };
+        const color = prove(entry, item.slot, item.key,
+          current => { refusal.site = current; }, value => { refusal.reason = value; });
+        if (color) { paint[item.key] = color; continue; }
+        const {site, reason} = refusal;
+        valid = false;
+        const owner = runtime?.documentFor(site ? site.documentId : style.documentId);
+        const physical = site?.physical ?? declaredStyleProperty?.payloadPhysicalSpans?.value;
         const segment = physical?.segments.length === 1 ? physical.segments[0] : undefined;
-        diagnostics.push({ severity: "error", line: atDefinition ? declaredStyleProperty?.line ?? entry.statement.line : entry.statement.line,
-          column: 1, code: "style-const-invalid-color", message: "style の引数は #RRGGBB の固定色で指定してください。",
-          presentation: { key: "diagnostic.style-const-invalid-color", parameters: {
+        const message = reason === "style-const-invalid-color" ? "style の引数は #RRGGBB の固定色で指定してください。"
+          : reason === "style-const-not-literal" ? "style の引数には固定色のリテラルまたは直接定義した定数を指定してください。"
+            : "style の引数を固定色として解決できません。";
+        const styleSpan = declaredStyleProperty?.payloadPhysicalSpans?.value;
+        const relatedInformation = site && styleSpan && site.documentId === style.documentId &&
+          owner?.sourceIdentity.kind !== "dependency-saved" && styleSpan.sourceRevision === site.physical.sourceRevision
+          ? [{ message: "この style で引数を参照しています。", physicalSpan: styleSpan }] : undefined;
+        diagnostics.push({ severity: "error", line: site?.line ?? declaredStyleProperty?.line ?? entry.statement.line,
+          column: 1, code: reason, message, ...(relatedInformation ? {relatedInformation} : {}),
+          presentation: { key: "diagnostic." + reason, parameters: {
             name: item.slot.parameter.name, property: item.key
           } }, exactSpanOnly: true,
           ...(owner?.sourceIdentity.kind === "dependency-saved"

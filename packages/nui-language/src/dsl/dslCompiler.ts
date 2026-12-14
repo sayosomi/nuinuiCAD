@@ -2171,9 +2171,13 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
       sourceNamespace: context.sourceLexicalResolution?.sourceNamespace
     });
     diagnostics.push(...moduleGeometryRuntime.diagnostics);
-    const materializedDocuments = new Set(moduleMaterialization.executionStatements.flatMap(entry =>
-      entry.origin?.sourceDocumentId && entry.origin.sourceDocumentId !== rootDocumentId ? [entry.origin.sourceDocumentId] : []
-    ));
+    const materializedDocuments = new Set(moduleMaterialization.executionStatements.flatMap(({ origin }) => {
+      if (!origin) return [];
+      // A concrete call owns validation even if its saved callee has only
+      // inert declarations, so no execution element names that callee as source.
+      return [origin.sourceDocumentId, origin.moduleDefinitionDocumentId]
+        .filter((id): id is DocumentId => id !== undefined && id !== rootDocumentId);
+    }));
     for (const documentId of materializedDocuments) {
       const owner = context.moduleRuntimeContext?.documentFor(documentId);
       if (owner) modifiers.push(...modifierDefinitionsFromStatements(owner.statements, owner.sourceLexicalNamespace, diagnostics, documentId,

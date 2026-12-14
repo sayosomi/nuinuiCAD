@@ -1,4 +1,6 @@
-import { queryDslCompletion, queryDslDefinition, queryDslReferences, planDslRenameEditsResult } from "@nuinuicad/nui-language";
+import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+  moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
+import { compileDslDocument, createModuleRuntimeContext, queryDslCompletion, queryDslDefinition, queryDslReferences, planDslRenameEditsResult } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { describe, expect, it } from "vitest";
 
@@ -90,7 +92,19 @@ it("joins Style use, declared parameter and named argument in native Source quer
   });
   expect(queryDslReferences({ ...context, position: definition + 1 })?.referenceRanges)
     .toEqual([range(style), range(argument)]);
-  expect(planDslRenameEditsResult(context, style + 1, "shade")).toMatchObject({status: "ok"});
+  const renamed = planDslRenameEditsResult(context, style + 1, "shade");
+  expect(renamed).toMatchObject({status: "ok"});
+  if (renamed.status !== "ok") throw new Error("Expected admitted rename");
+  expect(renamed.plan.edits).toEqual([definition, style, argument].map(from => ({
+    ...range(from), expectedText: "hair", newText: "shade"
+  })));
+  const edited = renamed.plan.edits.reduceRight((current, edit) =>
+    current.slice(0, edit.from) + edit.newText + current.slice(edit.to), text);
+  expect(edited).toBe(source("shade").replace("hair: string", "shade: string").replace('hair: "#D0FBB2"', 'shade: "#D0FBB2"'));
+  expect(planDslRenameEditsResult(context, style + 1, "accent")).toMatchObject({status: "rejected"});
+  const stale = {...context, source: {...context.source, sourceRevision: sourceRevision + 1}};
+  expect(queryDslDefinition({...stale, position: style + 1})).toBeNull();
+  expect(planDslRenameEditsResult(stale, style + 1, "shade")).toMatchObject({status: "rejected"});
   expect(queryDslCompletion({ ...context, position: style + 2 })?.candidates).toEqual(expect.arrayContaining([
       expect.objectContaining({kind: "binding", label: "hair"})
     ]));
@@ -126,7 +140,7 @@ it("accepts a directly initialized caller const, but not an alias initializer", 
   ]));
   const alias = compileFreshCanonicalText(text.replace('const Shared: string = "#D0FBB2"', "const Shared: string = Direct"));
   expect(alias.status).toBe("fatal");
-  expect(alias.diagnostics.some(item => item.code === "style-const-invalid-color")).toBe(true);
+  expect(alias.diagnostics.some(item => item.code === "style-const-not-literal")).toBe(true);
 });
 
 it("does not open width or optional strings, and preserves the existing fixed const route", () => {
@@ -145,4 +159,77 @@ it("does not open width or optional strings, and preserves the existing fixed co
   expect(existing.doc.document?.modifiers).toEqual([
     expect.objectContaining({ fill: { kind: "fixed", hex: "#ffc9c9" } })
   ]);
+});
+
+const savedPaint = async (specialization: string, definition: string) => {
+  const root = { kind: "root-current" as const, sourceRevision: 7,
+    documentId: documentIdFromHost("file:///style-module/root.nui"),
+    normalizedSource: ["nui 1", 'import "./lib.nui" as use', specialization].join("\n") };
+  const dependency = { kind: "dependency-saved" as const,
+    documentId: documentIdFromHost("file:///style-module/lib.nui"),
+    savedSourceFingerprint: savedSourceFingerprintFromHost("saved-style-1"),
+    normalizedSource: "nui 1\n" + definition };
+  const graph = await buildMultiDocumentImportGraph({root, stagedAuthoredEndpoint: true,
+    declarationContributors: [moduleDeclarationContributor],
+    loader: { loadSavedDependency: async () => ({status: "loaded", snapshot: dependency}) }
+  });
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, {stagedRootScalarReferenceRoles: true});
+  const artifact = graph.nodes.get(root.documentId)!.artifact;
+  const compiled = compileDslDocument(root.normalizedSource, {
+    sourceRevision: root.sourceRevision, preparsed: artifact.parsed,
+    assignedStatementIds: artifact.statementIdByStatementIndex, stagedRootScalarReferenceRoles: true,
+    moduleRuntimeContext: createModuleRuntimeContext(graph, analysis)
+  });
+  return {compiled, root, dependency};
+};
+
+it("validates a saved callee's unused Style even if the instance has no drawable body", async () => {
+  const definition = ['export module Wrapper(hair: string) {', "  style Paint {",
+    "    fill: hair,", "  }", "}"].join("\n");
+  const valid = await savedPaint('instance A = use::Wrapper(hair: "#D0FBB2")', definition);
+  expect(valid.compiled.diagnostics).toEqual([]);
+  expect(valid.compiled.document?.modifiers).toEqual([expect.objectContaining({
+    fill: {kind: "fixed", hex: "#d0fbb2"}
+  })]);
+  const invalid = await savedPaint('instance A = use::Wrapper(hair: "#123")', definition);
+  expect(invalid.compiled.document).toBeNull();
+  const from = invalid.root.normalizedSource.indexOf('"#123"');
+  expect(invalid.compiled.diagnostics).toContainEqual(expect.objectContaining({
+    code: "style-const-invalid-color", physicalSpan: {sourceRevision: 7, segments: [{from, to: from + 6}]}
+  }));
+});
+
+it("attributes a forwarded refusal to the root argument, not the valid saved forwarding token", async () => {
+  const definition = ["module Colored(hair: string) {", "  style Paint {",
+    "    fill: hair,", "  }", "  line Edge[Paint] = segment(start: (0,0), end: (20,0))", "}",
+    "export module Wrapper(tone: string) {", "  instance Inner = Colored(hair: tone)", "}"].join("\n");
+  const bad = await savedPaint('instance A = use::Wrapper(tone: "#123")', definition);
+  const diagnostic = bad.compiled.diagnostics.find(item => item.code === "style-const-invalid-color");
+  const from = bad.root.normalizedSource.indexOf('"#123"');
+  expect(diagnostic).toMatchObject({physicalSpan: {sourceRevision: 7, segments: [{from, to: from + 6}]}});
+  expect(diagnostic?.location).toBeUndefined();
+});
+
+it("attributes a default forwarding refusal to the earlier default in the saved definition", async () => {
+  const definition = ['export module Wrapper(first: string = "#123", second: string = first) {',
+    "  style Paint {", "    fill: second,", "  }",
+    "  line Edge[Paint] = segment(start: (0,0), end: (20,0))", "}"].join("\n");
+  const bad = await savedPaint("instance A = use::Wrapper()", definition);
+  const from = bad.dependency.normalizedSource.indexOf('"#123"');
+  expect(bad.compiled.diagnostics).toContainEqual(expect.objectContaining({
+    code: "style-const-invalid-color",
+    location: {source: {kind: "dependency-saved", documentId: bad.dependency.documentId,
+      savedSourceFingerprint: bad.dependency.savedSourceFingerprint}, range: {from, to: from + 6}}
+  }));
+});
+
+it("refuses F2 rather than capturing a closer Group const used by a fixed Style", () => {
+  const text = source("hair")
+    .replace("  style Hair {", '  group Inner {\n    const shade: string = "#FFC9C9"\n  style Hair {')
+    .replace("\n}\ninstance Lime", "\n  }\n}\ninstance Lime");
+  const compiled = compileFreshCanonicalText(text).currentCompiled;
+  expect(compiled.diagnostics).toEqual([]);
+  const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+  const context = {source: {normalizedSource: text, sourceRevision}, semantic: {compiled, sourceRevision}};
+  expect(planDslRenameEditsResult(context, text.indexOf("hair,") + 1, "shade")).toMatchObject({status: "rejected"});
 });

@@ -270,12 +270,18 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument, r
       proof.slotBlockStatementId, proof.slotEntryIndex, proof.layerStatementId, proof.documentId ?? null]] : [];
   }));
   const styleProperties = new Map(compiled.statements.flatMap((statement, index) =>
-    publicStyleProperty(statement) ? [[index, statement.physicalSpan.segments]] as const : []));
+    statement.kind === "modifierProperty" && (statement.property.key === "color" || statement.property.key === "fill")
+      ? [[index, { segments: statement.physicalSpan.segments, public: publicStyleProperty(statement) }]] as const
+      : []));
   const styleReferences = styleProperties.size ? createDslSemanticOccurrenceIndex(compiled).occurrences.flatMap(occurrence => {
     const index = statementIndexForOffset(compiled, occurrence.from);
-    const segments = styleProperties.get(index);
-    return segments?.some(segment => occurrence.from >= segment.from && occurrence.to <= segment.to)
-      ? [[index, dslSemanticIdentityKey(occurrence.identity)]] : [];
+    const property = styleProperties.get(index);
+    if (!property?.segments.some(segment => occurrence.from >= segment.from && occurrence.to <= segment.to)) return [];
+    // A recompile still succeeds when a bare parameter is renamed to a
+    // reserved role or captured by a closer const. Its authored parameter
+    // occurrence must survive the same semantic-preservation check.
+    const parameter = occurrence.identity.kind === "module" && occurrence.identity.target.kind === "moduleParameter";
+    return property.public || parameter ? [[index, dslSemanticIdentityKey(occurrence.identity)]] : [];
   }) : [];
   return JSON.stringify({
     styleReferences,

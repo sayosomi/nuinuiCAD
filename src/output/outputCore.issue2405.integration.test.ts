@@ -1,9 +1,10 @@
+import { renderCanvasGeometry } from "../components/canvasRenderer";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { expect, inject, it } from "vitest";
 import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
-import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { compileCanonicalText, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { evaluateElementsReferencePayload } from "../geometry/evaluationEngine";
@@ -35,6 +36,7 @@ const diagram = (modulePrefix: string, override: string) => [
   `  instance A = ${modulePrefix}Painted(dx: 0, tint: ${override})`,
   `  instance B = ${modulePrefix}Painted(dx: 40, tint: Palette.DMC300)`,
   `  instance C = ${modulePrefix}Painted(dx: 80)`,
+  `  instance D = ${modulePrefix}Painted(dx: 120, tint: Palette.DMC300)`,
   "}",
   "layout Page {",
   "  place Figure(origin: Figure::Origin, at: (20, 20))",
@@ -43,10 +45,19 @@ const diagram = (modulePrefix: string, override: string) => [
   "print FigurePdf(layout: Page, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
 ];
 
-const compile = async (saved: boolean, override: string, paletteHex = "#6F2F00") => {
+type RecompileState = {
+  root?: ReturnType<typeof compileFreshCanonicalText>;
+  library?: ReturnType<typeof compileFreshCanonicalText>;
+  rootIds?: ReadonlyMap<number, string>;
+  source?: string;
+  revision: number;
+};
+const compile = async (state: RecompileState, saved: boolean, override: string, paletteHex = "#6F2F00") => {
   const text = ["nui 1", ...(saved ? ['import "./a.nui" as use'] : definitions), ...diagram(saved ? "use::" : "", override)].join("\n");
+  if (text !== state.source) { state.revision++; state.source = text; }
   if (!saved) {
-    const doc = compileFreshCanonicalText(text).currentCompiled;
+    state.root = state.root ? compileCanonicalText(state.root, text) : compileFreshCanonicalText(text);
+    const doc = state.root.currentCompiled;
     expect(doc.diagnostics).toEqual([]);
     if (!isLastGoodDslDocument(doc)) throw new Error("invalid local document");
     return doc;
@@ -55,8 +66,20 @@ const compile = async (saved: boolean, override: string, paletteHex = "#6F2F00")
   const partId = documentIdFromHost("file:///paint/a.nui");
   const normalizedSource = ["nui 1", ...definitions.map(line => line.startsWith("module ") ? "export " + line : line)]
     .join("\n").replace('const Dark: string = "#6F2F00"', `const Dark: string = "${paletteHex}"`);
+  const oldLibraryIds = state.library?.currentCompiled.statementMap?.statementIdByStatementIndex;
+  state.library = state.library ? compileCanonicalText(state.library, normalizedSource) : compileFreshCanonicalText(normalizedSource);
+  expect(state.library.diagnostics).toEqual([]);
+  const savedIds = state.library.currentCompiled.statementMap?.statementIdByStatementIndex;
+  expect(savedIds?.size).toBeGreaterThan(0);
+  if (oldLibraryIds) expect(savedIds).toEqual(oldLibraryIds);
   const graph = await buildMultiDocumentImportGraph({
-    root: { kind: "root-current", documentId: rootId, sourceRevision: 1, normalizedSource: text },
+    root: { kind: "root-current", documentId: rootId, sourceRevision: state.revision, normalizedSource: text },
+    ...(state.rootIds ? {rootStatementIdByStatementIndex: state.rootIds} : {}),
+    savedDependencyStatementIdsForDocument: snapshot => {
+      expect(snapshot.documentId).toBe(partId);
+      expect(snapshot.normalizedSource).toBe(normalizedSource);
+      return savedIds;
+    },
     stagedAuthoredEndpoint: true,
     declarationContributors: [moduleDeclarationContributor],
     loader: { loadSavedDependency: async (importer, path) =>
@@ -67,7 +90,9 @@ const compile = async (saved: boolean, override: string, paletteHex = "#6F2F00")
   });
   const artifact = graph.nodes.get(rootId)!.artifact;
   const ctx = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, {stagedRootScalarReferenceRoles: true}));
-  const doc = compileDslDocument(text, {sourceRevision: 1, preparsed: artifact.parsed,
+  if (state.rootIds) expect(artifact.statementIdByStatementIndex).toEqual(state.rootIds);
+  state.rootIds = artifact.statementIdByStatementIndex;
+  const doc = compileDslDocument(text, {sourceRevision: state.revision, preparsed: artifact.parsed,
     assignedStatementIds: artifact.statementIdByStatementIndex, moduleRuntimeContext: ctx, stagedRootScalarReferenceRoles: true});
   expect(doc.diagnostics).toEqual([]);
   if (!isLastGoodDslDocument(doc)) throw new Error("invalid saved graph");
@@ -80,13 +105,18 @@ it.each([false, true])("#2405 native SVG/PDF paint and geometry, saved=%s", asyn
   const rust = new RustEvaluationProcess(bin);
   const dir = mkdtempSync(join(tmpdir(), "paint2405-"));
   try {
+    const state: RecompileState = {revision: 0};
     const render = async (override: string, paletteHex: string, tag: string) => {
-      const doc = await compile(saved, override, paletteHex);
+      const doc = await compile(state, saved, override, paletteHex);
       const elements = doc.document.elements;
       const options = buildEvaluationOptions({compiledDocument: doc, evaluationLimitIndex: undefined});
       const prepared = prepareRustEvaluation(elements, options);
       expect(prepared.rustEligible).toBe(true);
-      const expectedColors = [JSON.parse(override).toLowerCase() as string, paletteHex.toLowerCase(), "#6f2f00"];
+      const expectedColors = [JSON.parse(override).toLowerCase() as string, paletteHex.toLowerCase(), "#6f2f00", paletteHex.toLowerCase()];
+      const ids = new Map(elements.map(element => [element.id, {
+        type: element.type, owner: element.parentGroupId ?? null,
+        selectors: element.modifierSourceIdentities ?? []
+      }]));
       for (const evaluate of [
         (input: Parameters<RustEvaluationProcess["request"]>[0]) => rust.request(input) as Promise<EvaluationPayload>,
         () => Promise.resolve(evaluateElementsReferencePayload(elements, options))
@@ -94,7 +124,7 @@ it.each([false, true])("#2405 native SVG/PDF paint and geometry, saved=%s", asyn
         const result = await evaluatePreparedRust(prepared, evaluate);
         const styles = effectiveDrawingModifierResolutionsFromResult(result);
         const keys = new Set<string>();
-        for (const [i, name] of ["A", "B", "C"].entries()) {
+        for (const [i, name] of ["A", "B", "C", "D"].entries()) {
           const instance = elements.find(element => element.type === "moduleInstance" && element.name === name)!;
           const patch = elements.find(element => element.name === "Patch" && element.parentGroupId === instance.id)!;
           const edge = elements.find(element => element.name === "Edge" && element.parentGroupId === instance.id)!;
@@ -114,11 +144,15 @@ it.each([false, true])("#2405 native SVG/PDF paint and geometry, saved=%s", asyn
               ownerElementId: edge.id, modifierSourceIdentity: strokeId
             }}
           });
+          expect(result.effectiveDrawingModifierStrokes?.get(edge.id)).toMatchObject({
+            widthPx: 2, style: "solid", color: {kind: "fixed", hex: expectedColors[i]}
+          });
+          expect(result.effectiveDrawingModifierStrokes?.get(patch.id)?.widthPx).toBe(0);
           expect(result.computedGeometry.get(edge.id)).toMatchObject({
             kind: "line", start: {x: i * 40, y: 25}, end: {x: i * 40 + 20, y: 25}
           });
         }
-        expect(keys.size).toBe(6);
+        expect(keys.size).toBe(8);
       }
       const plans = await Promise.all([doc.document.svgOutputs[0]!, doc.document.printOutputs[0]!].map(async output => {
         const plan = (native: boolean) => evaluateOutputPlan({
@@ -143,40 +177,189 @@ it.each([false, true])("#2405 native SVG/PDF paint and geometry, saved=%s", asyn
       expect(svg.querySelector("parsererror")).toBeNull();
       const fills = [...svg.querySelectorAll('path[stroke="none"]')];
       const strokes = [...svg.querySelectorAll('path[fill="none"][stroke]')];
-      expect(fills).toHaveLength(3);
-      expect(strokes).toHaveLength(3);
+      expect(fills).toHaveLength(4);
+      expect(strokes).toHaveLength(4);
+      const pt = 72 / 25.4, widthMm = 2 * 25.4 / 96, pad = 1 + widthMm / 2;
+      const near = (actual: unknown, expected: number) => expect(Number(actual)).toBeCloseTo(expected, 3);
+      const coordinatePairs = (path: Element) =>
+        (path.getAttribute("d")?.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+      const compareCoordinates = (actual: readonly unknown[], expected: readonly number[]) => {
+        expect(actual).toHaveLength(expected.length);
+        actual.forEach((value, index) => near(value, expected[index]!));
+      };
+      near(svg.documentElement.getAttribute("width")?.replace("mm", ""), 140 + 2 * pad);
+      near(svg.documentElement.getAttribute("height")?.replace("mm", ""), 25 + 1 + pad);
+      compareCoordinates(svg.documentElement.getAttribute("viewBox")!.split(" "), [0,0,140 + 2 * pad,25 + 1 + pad]);
+      expect(plans[0]?.drawables).toHaveLength(8);
+      for (const [i, hex] of expectedColors.entries()) {
+        const x = 20 + i * 40;
+        const low = {x,y:20}, right = {x:x+20,y:20}, top = {x:x+20,y:40};
+        const segment = (start: {x:number;y:number}, end: {x:number;y:number}) => ({kind:"line",start,end});
+        expect(plans[0]?.drawables[2 * i]).toMatchObject({
+          kind: "polyline", closed: true, segments: [segment(low,right),segment(right,top),segment(top,low)],
+          stroke: {widthMm: 0}, fill: {colorHex: hex, opacity: 1}
+        });
+        expect(plans[0]?.drawables[2 * i + 1]).toMatchObject({
+          ...segment({x,y:45},{x:x + 20,y:45}), stroke: {widthMm, colorHex: hex}
+        });
+        const sx = pad + i * 40;
+        compareCoordinates(coordinatePairs(fills[i]!), [sx,25+pad,sx+20,25+pad,sx+20,5+pad,sx,25+pad]);
+        expect(fills[i]!.getAttribute("d")).toMatch(/ Z$/);
+        compareCoordinates(coordinatePairs(strokes[i]!), [sx,pad,sx+20,pad]);
+        near(strokes[i]!.getAttribute("stroke-width"), widthMm);
+      }
       const pdf = parsePdf(readFileSync(pdfPath));
       expect(pdf.pages).toHaveLength(1);
       const ops = pdf.pages[0]!.ops;
       const rgb = (key: string) => ops.filter(x => x.op === key).map(x => x.args.map(a => Math.round(Number(a) * 255)));
-      expect(ops.filter(x => x.op === "f")).toHaveLength(3);
-      expect(ops.filter(x => x.op === "S")).toHaveLength(3);
+      compareCoordinates(pdf.pages[0]!.box, [0,0,210*pt,297*pt]);
+      compareCoordinates(ops.find(op => op.op === "re")!.args, [0,0,210*pt,297*pt]);
+      const geometryOps = ops.filter(x => ["rg","RG","w","m","l","h","f","S"].includes(x.op));
+      const operatorOrder = ["rg","m","l","l","l","h","f","RG","w","m","l","S"];
+      expect(geometryOps.map(op => op.op)).toEqual(expectedColors.flatMap(() => operatorOrder));
+      for (const [i] of expectedColors.entries()) {
+        const x = 20 + i * 40;
+        const row = geometryOps.slice(i * operatorOrder.length,(i + 1) * operatorOrder.length);
+        compareCoordinates([1,2,3,4].flatMap(j => row[j]!.args), [x,20,x+20,20,x+20,40,x,20].map(v => v*pt));
+        compareCoordinates([9,10].flatMap(j => row[j]!.args), [x,45,x+20,45].map(v => v*pt));
+        near(row[8]!.args[0], widthMm * pt);
+      }
       return {fills: fills.map(x => x.getAttribute("fill")), strokes: strokes.map(x => x.getAttribute("stroke")),
         fillRgb: rgb("rg"), strokeRgb: rgb("RG"),
-        geometry: [...fills, ...strokes].map(x => x.getAttribute("d"))};
+        geometry: [...fills, ...strokes].map(x => x.getAttribute("d")), ids,
+        dimensions: [svg.documentElement.getAttribute("viewBox"), pdf.pages[0]!.box]};
     };
     const original = await render('"#D0FBB2"', "#6F2F00", "original");
     const edited = await render('"#FFC9C9"', "#6F2F00", "edited");
-    const expected = (first: string, second = "#6f2f00") => [first, second, "#6f2f00"];
+    const expected = (first: string, second = "#6f2f00") => [first, second, "#6f2f00", second];
     expect(original.fills).toEqual(expected("#d0fbb2"));
     expect(original.strokes).toEqual(original.fills);
-    expect(original.fillRgb).toEqual([[208,251,178],[111,47,0],[111,47,0]]);
+    expect(original.fillRgb).toEqual([[208,251,178],[111,47,0],[111,47,0],[111,47,0]]);
     expect(original.strokeRgb).toEqual(original.fillRgb);
     expect(edited.fills).toEqual(expected("#ffc9c9"));
     expect(edited.strokes).toEqual(edited.fills);
-    expect(edited.fillRgb).toEqual([[255,201,201],[111,47,0],[111,47,0]]);
+    expect(edited.fillRgb).toEqual([[255,201,201],[111,47,0],[111,47,0],[111,47,0]]);
     expect(edited.strokeRgb).toEqual(edited.fillRgb);
     expect(edited.geometry).toEqual(original.geometry);
-    expect(new Set(original.geometry).size).toBe(6);
+    expect(edited.ids).toEqual(original.ids);
+    expect(edited.dimensions).toEqual(original.dimensions);
+    expect(new Set(original.geometry).size).toBe(8);
     if (saved) {
       const updated = await render('"#D0FBB2"', "#FFC9C9", "saved-palette-update");
       expect(updated.fills).toEqual(expected("#d0fbb2", "#ffc9c9"));
-      expect(updated.fillRgb).toEqual([[208,251,178],[255,201,201],[111,47,0]]);
+      expect(updated.fillRgb).toEqual([[208,251,178],[255,201,201],[111,47,0],[255,201,201]]);
       expect(updated.strokeRgb).toEqual(updated.fillRgb);
       expect(updated.geometry).toEqual(original.geometry);
+      expect(updated.ids).toEqual(original.ids);
+      expect(updated.dimensions).toEqual(original.dimensions);
     }
   } finally {
     rust.dispose();
     rmSync(dir, {force: true, recursive: true});
   }
+}, 90_000);
+
+it("#2405 keeps caller and callee paint distinct through forwarding, cascade, and transformCopy", async () => {
+  const text = [
+    "nui 1",
+    "style Tint {", "  color: #123456,", "  width: 5px,", "  fill: #ABCDEF,", "}",
+    'module Leaf(tone: string, outline: string = "#6F2F00") {',
+    "  style Tint {", "    color: outline,", "    width: 2px,", "  }",
+    "  style Fill {", "    fill: tone,", "    width: 0px,", "  }",
+    "  style Clear {", "    fill: none,", "  }",
+    "  line Caller = segment(start: (1,2), end: (11,2))",
+    "  line Source[Tint] = segment(start: (0,0), end: (10,0))",
+    "  transformCopy Copies[Tint](startPoint: (0,0), endPoint: (30,15), parts: [Part: Source])",
+    "  line Filled[Fill] = polyline(points: [(0,0),(5,0),(5,5)], closed: true)",
+    "  line Cleared[Fill, Clear] = polyline(points: [(0,10),(5,10),(5,15)], closed: true)",
+    "}",
+    "module Wrapper(tone: string) {",
+    "  style Tint {", "    color: tone,", "    width: 3px,", "  }",
+    "  instance Inner[Tint] = Leaf(tone: tone)",
+    "}",
+    'instance A[Tint] = Wrapper(tone: "#D0FBB2")',
+    'instance B[Tint](visible: false) = Wrapper(tone: "#FFC9C9")'
+  ].join("\n");
+  const compiled = compileFreshCanonicalText(text).currentCompiled;
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("invalid cascade fixture");
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({compiledDocument: compiled, evaluationLimitIndex: undefined});
+  const prepared = prepareRustEvaluation(elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const bin = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof bin !== "string" || !isAbsolute(bin)) throw new Error("missing Rust stdio");
+  const rust = new RustEvaluationProcess(bin);
+  const fixed = (hex: string) => ({kind: "fixed", hex});
+  const instancePaint = (owner: string, path: readonly string[]) =>
+    "module-style-paint:" + [owner, ...path].map(id => id.length + ":" + id).join("");
+  try {
+    for (const evaluate of [
+      () => Promise.resolve(evaluateElementsReferencePayload(elements, options)),
+      (input: Parameters<RustEvaluationProcess["request"]>[0]) => rust.request(input) as Promise<EvaluationPayload>
+    ]) {
+      const result = await evaluatePreparedRust(prepared, evaluate);
+      expect(result.errors).toEqual([]);
+      const resolutions = effectiveDrawingModifierResolutionsFromResult(result);
+      const graph = compiled.moduleMaterialization!;
+      for (const [name, visible, color] of [["A", true, "#d0fbb2"], ["B", false, "#ffc9c9"]] as const) {
+        const wrapper = elements.find(el => el.type === "moduleInstance" && el.name === name)!;
+        const inner = elements.find(el => el.type === "moduleInstance" && el.parentGroupId === wrapper.id)!;
+        const body = (elementName: string) => {
+          const el = elements.find(elem => elem.name === elementName && elem.parentGroupId === inner.id);
+          if (!el) throw new Error("missing nested body " + elementName);
+          return el;
+        };
+        const caller = body("Caller"), seed = body("Source"), patch = body("Filled"), clear = body("Cleared");
+        const copy = elements.find(el => el.name === "Part" &&
+          graph.originByRuntimeElementId.get(el.id)?.instancePath[0] === graph.originByRuntimeElementId.get(wrapper.id)?.instancePath[0]);
+        expect(copy).toBeDefined();
+        const wrapperPath = graph.originByRuntimeElementId.get(wrapper.id)!.instancePath;
+        const innerPath = graph.originByRuntimeElementId.get(inner.id)!.instancePath;
+        const localStyle = compiled.sourceLexicalNamespace!.styleDeclarations.filter(item => item.name === "Tint");
+        expect(localStyle).toHaveLength(3);
+        const authored = (i: number) => "source-style:0:" + localStyle[i]!.statementId.length + ":" + localStyle[i]!.statementId;
+        const wrapped = instancePaint(authored(2), wrapperPath), leaf = instancePaint(authored(1), innerPath);
+        expect(leaf).not.toEqual(wrapped);
+        expect(wrapper.modifierSourceIdentities).toEqual([authored(0)]);
+        expect(inner.modifierSourceIdentities).toEqual([wrapped]);
+        expect(seed.modifierSourceIdentities).toEqual([leaf]);
+        expect(resolutions.get(caller.id)).toMatchObject({color: {value: fixed(color), winner: {
+          modifierSourceIdentity: wrapped, ownerElementId: inner.id
+        }}});
+        expect(resolutions.get(seed.id)).toMatchObject({color: {value: fixed("#6f2f00"), winner: {
+          modifierSourceIdentity: leaf, ownerElementId: seed.id
+        }}});
+        expect(result.effectiveDrawingModifierStrokes?.get(caller.id)).toMatchObject({widthPx: 3, color: fixed(color)});
+        expect(result.effectiveDrawingModifierStrokes?.get(copy!.id)).toMatchObject({widthPx: 2, color: fixed("#6f2f00")});
+        expect(result.computedGeometry.get(copy!.id)).toMatchObject({kind: "offsetLine",start: {x:30,y:15},end:{x:40,y:15}});
+        expect(resolutions.get(patch.id)?.fill?.value).toEqual(fixed(color));
+        expect(resolutions.get(clear.id)?.fill?.value).toEqual({kind: "none"});
+        for (const elem of [caller, seed, copy!, patch, clear]) {
+          expect(result.effectiveEnabledElementIds?.has(elem.id)).toBe(true);
+          expect(result.effectiveVisibleElementIds?.has(elem.id)).toBe(visible);
+        }
+      }
+      const strokes: [string, number][] = [];
+      const canvas = {
+        strokeStyle: "", lineWidth: 0, setLineDash() {}, clearRect() {}, fillRect() {}, beginPath() {},
+        moveTo() {}, lineTo() {},
+        stroke() { strokes.push([this.strokeStyle, this.lineWidth]); }
+      };
+      const geometries = [...result.computedGeometry.values()];
+      renderCanvasGeometry({
+        ctx: canvas as unknown as CanvasRenderingContext2D, size: {width:500,height:300},
+        viewport: {panX:0,panY:0,zoom:1}, lines: geometries.filter(el => el.kind === "line"),
+        arcs: [], curves: [], offsetLines: geometries.filter(el => el.kind === "offsetLine"),
+        polylines: geometries.filter(el => el.kind === "polyline"), points: [],
+        visibleElementIds: result.effectiveVisibleElementIds ?? new Set(),
+        selectedElementId: null, selectedElementIdSet: new Set(),
+        effectiveDrawingModifierStrokes: result.effectiveDrawingModifierStrokes,
+        canvasGridSettings: {enabled:false,spacingMm:10,majorEvery:5,snapEnabled:false},
+        showCanvasPoints: false, isPointPickActive: false,
+        isNumericReferencePickActive: false, isLinePickActive: false
+      });
+      expect(strokes).toEqual([["#d0fbb2",3],["#6f2f00",2],["#6f2f00",2]]);
+    }
+  } finally { rust.dispose(); }
 }, 90_000);
