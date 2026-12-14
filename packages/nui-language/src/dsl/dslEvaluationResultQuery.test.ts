@@ -1742,3 +1742,20 @@ it("#2368 derives opted-in length presentation from the validated selected typed
       span: { ...selector.targetSpan, end: selector.targetSpan.end - 1 } }] }, proof, { includeLength: true })).toBeNull();
   }
 });
+
+it("#2381 attests documentation only when the selected node is the public scalar leaf", () => {
+  const lines = ["nui 1", "module Piece() {", "  const Width: number = 11", "  export {",
+    "    /// @en", "    /// Width to sew.", "    SeamAllowance: Width,", "  }", "}",
+    "instance Pattern = Piece()", "const Total: number = Pattern.SeamAllowance + 2"];
+  const doc = compiled(lines.join("\n"));
+  expect(doc.diagnostics).toEqual([]);
+  const at = (token: string) => queryDslEvaluationResult(doc, { line: 10, character: lines[10]!.indexOf(token) });
+  const publicLeaf = at("SeamAllowance");
+  expect(publicLeaf?.expression).toBe("Pattern.SeamAllowance");
+  expect(publicLeaf?.selector?.targetPath).toEqual([{ role: "left" }]);
+  expect(publicLeaf?.moduleExportDocumentation?.variants).toEqual([{ locale: "en", markdown: "Width to sew." }]);
+  for (const token of ["Total", "+", "2"]) {
+    expect(at(token)).not.toBeNull();
+    expect(at(token)?.moduleExportDocumentation).toBeUndefined();
+  }
+});
