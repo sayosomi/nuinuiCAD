@@ -1392,6 +1392,12 @@ textarea {
   font-size: 11px;
 }
 
+/* Only panels with expandable groups need a width independent of contents.
+   Keep the ordinary ungrouped footprint and Canvas hit surface unchanged. */
+.canvas-layer-panel:has(.canvas-layer-binding-group) {
+  width: min(160px, calc(100% - 24px));
+}
+
 .canvas-layer-panel legend {
   grid-column: 2;
   grid-row: 1;
@@ -1420,6 +1426,7 @@ textarea {
   min-width: 0;
   max-height: min(30vh, 220px);
   overflow: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
   touch-action: pan-y;
 }
@@ -1433,10 +1440,85 @@ textarea {
   cursor: pointer;
 }
 
-.canvas-layer-row span {
+.canvas-layer-entry,
+.canvas-layer-binding-group {
+  min-width: 0;
+}
+
+.canvas-layer-row span,
+.canvas-layer-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.canvas-layer-child {
+  display: block;
+  min-width: 0;
+  padding-inline-start: 12px;
+}
+
+.canvas-layer-child:focus-visible,
+.canvas-layer-context-menu button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, currentColor);
+  outline-offset: -1px;
+}
+
+.canvas-layer-context-shield {
+  position: fixed;
+  inset: 0;
+  /* Own the dismissal gesture even above the actionable Layer impact portal. */
+  z-index: 1001;
+  touch-action: none;
+}
+
+.canvas-layer-context-menu,
+.canvas-layer-name-popover {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+  max-width: min(300px, calc(100vw - 8px));
+  max-height: calc(100vh - 8px);
+  overflow: auto;
+}
+
+.canvas-layer-name-popover {
+  pointer-events: none;
+  padding: 4px 7px;
+  border: 1px solid var(--vscode-editorHoverWidget-border, #727272);
+  border-radius: 4px;
+  background: var(--vscode-editorHoverWidget-background, Canvas);
+  color: var(--vscode-editorHoverWidget-foreground, CanvasText);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.canvas-layer-context-menu {
+  z-index: 1002;
+  padding: 3px;
+  border: 1px solid var(--vscode-menu-border, #727272);
+  border-radius: 4px;
+  background: var(--vscode-menu-background, Canvas);
+  color: var(--vscode-menu-foreground, CanvasText);
+  font-size: 12px;
+}
+
+.canvas-layer-context-menu button {
+  display: block;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.canvas-layer-context-menu button:hover,
+.canvas-layer-context-menu button:focus-visible {
+  background: var(--vscode-menu-selectionBackground, Highlight);
+  color: var(--vscode-menu-selectionForeground, HighlightText);
 }
 
 .canvas-layer-row input {

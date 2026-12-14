@@ -599,19 +599,43 @@ it("#2310 resets just a grouped public override and waits for the Source echo to
     sourceTarget: { kind: "public", reference: "A.Guide", layerStatementId: "guide", instancePath: ["A"] },
     sourceGroup: binding, hasPublicOverride: true };
   const onToggle = vi.fn(), onGroupToggle = vi.fn(), onResetToModuleDefault = vi.fn();
-  const view = (rows: readonly CanvasLayerRow[]) => <div className="canvas-viewport"><CanvasLayerPanel
-    layers={rows} sourceEdits hiddenLayerIds={new Set(rows.filter(row => row.sourceVisible === false).map(row => row.id))}
+  const view = (rows: readonly CanvasLayerRow[], disabled = false) => <div className="canvas-viewport"><button>Outside Layer panel</button><CanvasLayerPanel
+    layers={rows} sourceEdits sourceEditsDisabled={disabled} hiddenLayerIds={new Set(rows.filter(row => row.sourceVisible === false).map(row => row.id))}
     onToggle={onToggle} onGroupToggle={onGroupToggle} onResetToModuleDefault={onResetToModuleDefault} /></div>;
   const mounted = render(view([root, caller]));
   const details = screen.getByText("Controlled Layers").closest("details")!;
   details.open = true;
   expect(screen.queryByRole("checkbox", { name: "Show layer A.Guide" })).toBeNull();
-  const reset = screen.getByRole("button", { name: "Use Module default for A.Guide" });
-  fireEvent.click(reset);
+  const action = { name: "Use Module default for A.Guide" };
+  const child = screen.getByText("A.Guide");
+  expect(screen.queryByRole("button", action)).toBeNull();
+  fireEvent.contextMenu(screen.getByText("Root"));
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.contextMenu(child);
+  const item = screen.getByRole("menuitem", action);
+  expect(document.activeElement).toBe(item);
+  fireEvent.keyDown(item, { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(child);
+  expect(onResetToModuleDefault).not.toHaveBeenCalled();
+  fireEvent.keyDown(child, { key: "F10", shiftKey: true });
+  fireEvent.click(document.querySelector(".canvas-layer-context-shield")!);
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.keyDown(child, { key: "ContextMenu" });
+  const stale = screen.getByRole("menuitem", action);
+  mounted.rerender(view([root, caller], true));
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.click(stale);
+  expect(onResetToModuleDefault).not.toHaveBeenCalled();
+  fireEvent.contextMenu(child);
+  expect(screen.queryByRole("menu")).toBeNull();
+  mounted.rerender(view([root, caller]));
+  fireEvent.keyDown(child, { key: "ContextMenu" });
+  fireEvent.click(screen.getByRole("menuitem", action));
   expect(onResetToModuleDefault).toHaveBeenCalledExactlyOnceWith("caller");
   expect(onGroupToggle).not.toHaveBeenCalled();
   expect(onToggle).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Use Module default for A.Guide" })).toBe(reset);
+  expect(screen.queryByRole("menu")).toBeNull();
   expect(screen.queryByRole("checkbox", { name: "Show layer A.Guide" })).toBeNull();
 
   mounted.rerender(view([root, { ...caller, sourceGroup: undefined, hasPublicOverride: undefined, sourceVisible: true }]));
@@ -800,3 +824,204 @@ it("#2310 keeps the impact explanation but disables navigation when a group valu
   expect(onGroupDefinition).not.toHaveBeenCalled();
   expect(onGroupToggle).not.toHaveBeenCalled();
 });
+
+it("#2310 keeps compact Layers and ribbon positions stable in Chromium with contextual public reset", async () => {
+  const executablePath = [
+    process.env.CHROME_BIN?.trim(), "/usr/bin/google-chrome",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", chromium.executablePath()
+  ].find(path => {
+    if (!path) return false;
+    try { accessSync(path, constants.X_OK); return true; } catch { return false; }
+  });
+  if (!executablePath) throw new Error("Chromium is required for the compact Layers regression");
+  const bundle = execFileSync(process.execPath, [
+    "-e", "const stdin = require('node:fs').readFileSync(0, 'utf8'); " +
+    "const result = require('esbuild').buildSync({ stdin: { contents: stdin, loader: 'tsx', resolveDir: process.cwd() }, " +
+    "bundle: true, jsx: 'automatic', write: false }); process.stdout.write(result.outputFiles[0].text);"
+  ], {
+    encoding: "utf8",
+    maxBuffer: 4 * 1024 * 1024,
+    input: `
+      import { createRoot } from "react-dom/client";
+      import { CanvasLayerPanel } from "./src/components/CanvasLayerPanel";
+      const root = document.getElementById("root");
+      const group = {name: "ShowExtraordinarilyLongGroupNameForLayerVisibility", bindingId: "grouped", impact: "nonLayer"};
+      const publicRow = (id, label, override) => ({ id, name: label, label, isDefault: false, sourceVisible: true,
+        sourceTarget: { kind: "public", reference: label, layerStatementId: "layer:" + id, instancePath: [id] },
+        ...(override && {hasPublicOverride: true}) });
+      const grouped = "A.ExtremelyLongQualifiedLayerNameThatCannotFitInThePanel";
+      const rows = [
+        publicRow("ordinary-public", "B.OrdinaryExtremelyLongQualifiedLayerName", true),
+        { id: "local", name: "Guide", label: "Guide", isDefault: false, sourceVisible: true,
+          sourceGroup: group, sourceTarget: { kind: "declaration", statementId: "local" } },
+        { ...publicRow("group-public", grouped, true), sourceGroup: group },
+        ...Array.from({length: 8}, (_, i) => ({ ...publicRow("peer"+i, "Peer.Layer"+i, false), sourceGroup: group })),
+        publicRow("fit", "C.FitAtWide", false)
+      ];
+      const toggle = () => root.dataset.toggles = String(Number(root.dataset.toggles) + 1);
+      createRoot(root).render(<div className="canvas-viewport"><div className="command-ribbon-layer">
+        <div style={{position:"absolute", top:8, left:8}}><div data-ribbon-id="tools" className="command-ribbon">
+          <button>Ribbon action</button></div></div>
+      </div><CanvasLayerPanel layers={rows} sourceEdits hiddenLayerIds={new Set()} onToggle={toggle}
+        onGroupToggle={toggle} onGroupDefinition={id => root.dataset.definitions += id + ","}
+        onResetToModuleDefault={id => root.dataset.resets += id + ","} /></div>);
+    `
+  });
+  const chromiumBrowser = await chromium.launch({ executablePath, headless: true });
+  try {
+    for (const ja of [false, true]) {
+      const page = await chromiumBrowser.newPage({ viewport: { width: 280, height: 280 } });
+      await page.setContent(`<!doctype html><html lang="${ja ? "ja" : "en"}"><style>${stylesheet}
+        body { margin: 0; } .canvas-viewport { position: relative; width: 100vw; height: 100vh; }
+        #outside { position: fixed; left: 1px; bottom: 1px; }
+      </style><div id="root" data-toggles="0" data-resets="" data-definitions=""></div><button id="outside">Outside</button></html>`);
+      await page.addScriptTag({ content: bundle });
+      const panel = page.locator(".canvas-layer-panel");
+      const ribbon = page.locator("[data-ribbon-id=tools]");
+      const disclosure = page.locator(".canvas-layer-binding-group summary");
+      const list = panel.locator(".canvas-layer-list");
+      const child = panel.getByText("A.ExtremelyLongQualifiedLayerNameThatCannotFitInThePanel");
+      const menu = page.getByRole("menu");
+      const root = page.locator("#root");
+      const ordinary = page.getByRole("checkbox", { name: "Show layer B.OrdinaryExtremelyLongQualifiedLayerName" });
+      const groupControl = page.getByRole("checkbox", { name: /^Show layer group ShowExtraordinarilyLong/ });
+      const fullName = page.locator(".canvas-layer-name-popover");
+      const panelBefore = (await panel.boundingBox())!;
+      const ribbonBefore = await ribbon.boundingBox();
+      expect(await panel.getByRole("button", {name: /Use Module default|Moduleの既定に戻す/}).count()).toBe(0);
+      await disclosure.click();
+      const expanded = (await panel.boundingBox())!;
+      expect(expanded.width).toBe(panelBefore.width);
+      expect(expanded.x).toBe(panelBefore.x);
+      expect(await ribbon.boundingBox()).toEqual(ribbonBefore);
+      expect(await list.evaluate(el => el.scrollHeight > el.clientHeight && el.scrollWidth === el.clientWidth)).toBe(true);
+      expect(await child.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+      // A complete click on an actionable underlying checkbox only dismisses.
+      for (const control of [groupControl, ordinary]) {
+        await child.click({ button: "right" });
+        const controlBox = (await control.boundingBox())!;
+        await page.mouse.click(controlBox.x + controlBox.width / 2, controlBox.y + controlBox.height / 2);
+        expect(await menu.count()).toBe(0);
+        expect(await root.getAttribute("data-toggles")).toBe("0");
+        expect(await root.getAttribute("data-resets")).toBe("");
+      }
+      const outside = page.getByRole("button", {name: "Outside"});
+      const showFullName = (name: string) => fullName.filter({hasText: name}).waitFor({state: "visible", timeout: 1_000});
+      await outside.focus();
+      await child.focus();
+      await showFullName((await child.textContent())!);
+      await outside.focus();
+      await child.hover();
+      await showFullName((await child.textContent())!);
+      expect((await panel.boundingBox())!.width).toBe(panelBefore.width);
+      await groupControl.focus();
+      await showFullName("ShowExtraordinarilyLongGroupNameForLayerVisibility");
+      await ordinary.focus();
+      await showFullName("B.OrdinaryExtremelyLongQualifiedLayerName");
+      const outsideGrip = (await panel.getByRole("button", {name: "Move Layers panel"}).boundingBox())!;
+      const beforeDismissalDrag = await panel.boundingBox();
+      await child.click({button: "right"});
+      await page.mouse.move(outsideGrip.x + 8, outsideGrip.y + 8);
+      await page.mouse.down();
+      await page.mouse.move(outsideGrip.x + 28, outsideGrip.y + 30, {steps: 4});
+      await page.mouse.up();
+      expect(await menu.count()).toBe(0);
+      expect(await panel.boundingBox()).toEqual(beforeDismissalDrag);
+      expect(await root.getAttribute("data-resets")).toBe("");
+      expect(await root.getAttribute("data-toggles")).toBe("0");
+      await panel.getByText("Guide", { exact: true }).click({ button: "right" });
+      expect(await menu.count()).toBe(0);
+      await child.click({ button: "right" });
+      const action = menu.getByRole("menuitem", { name: ja ? /Moduleの既定に戻す/ : /Use Module default/ });
+      expect(await action.evaluate(el => document.activeElement === el)).toBe(true);
+      const box = (await menu.boundingBox())!;
+      expect(box.x >= 0 && box.x + box.width <= 280 && box.y >= 0 && box.y + box.height <= 280).toBe(true);
+      expect((await panel.boundingBox())!.width).toBe(panelBefore.width);
+      await page.keyboard.press("Escape");
+      expect(await child.evaluate(el => document.activeElement === el)).toBe(true);
+      expect(await root.getAttribute("data-resets")).toBe("");
+      await page.keyboard.press("Shift+F10");
+      await page.keyboard.press("Enter");
+      expect(await root.getAttribute("data-resets")).toBe("group-public,");
+      await disclosure.click();
+      expect((await panel.boundingBox())!.width).toBe(panelBefore.width);
+      await ordinary.focus();
+      await page.keyboard.press("Shift+F10");
+      await action.click();
+      expect(await root.getAttribute("data-resets")).toBe("group-public,ordinary-public,");
+      expect(await root.getAttribute("data-toggles")).toBe("0");
+      expect(await ribbon.boundingBox()).toEqual(ribbonBefore);
+      const grip = (await panel.getByRole("button", {name: "Move Layers panel"}).boundingBox())!;
+      const beforeDrag = (await panel.boundingBox())!;
+      await page.mouse.move(grip.x + grip.width / 2, grip.y + 8);
+      await page.mouse.down();
+      await page.mouse.move(grip.x + grip.width / 2 + (beforeDrag.x > 30 ? -24 : 24), grip.y + 32, {steps: 5});
+      await page.mouse.up();
+      const dragged = (await panel.boundingBox())!;
+      expect(dragged.x).not.toBe(beforeDrag.x);
+      await disclosure.click();
+      const draggedExpanded = (await panel.boundingBox())!;
+      expect([draggedExpanded.x, draggedExpanded.width]).toEqual([dragged.x, dragged.width]);
+      expect(await ribbon.boundingBox()).toEqual(ribbonBefore);
+      await disclosure.click();
+      await page.setViewportSize({ width: 170, height: 280 });
+      await page.waitForFunction(() => {
+        const rect = document.querySelector(".canvas-layer-panel")?.getBoundingClientRect();
+        return rect && rect.left >= 0 && rect.right <= innerWidth;
+      });
+      const resized = (await panel.boundingBox())!;
+      expect(resized.width).toBeLessThan(dragged.width);
+      expect(resized.x >= 0 && resized.x + resized.width <= 170).toBe(true);
+      const resizedRibbon = await ribbon.boundingBox();
+      await disclosure.click();
+      const resizedExpanded = (await panel.boundingBox())!;
+      expect([resizedExpanded.x, resizedExpanded.width]).toEqual([resized.x, resized.width]);
+      expect(await ribbon.boundingBox()).toEqual(resizedRibbon);
+      await groupControl.click();
+      expect(await root.getAttribute("data-toggles")).toBe("1");
+
+      // An already-hovered actionable body portal must be behind the
+      // keyboard-open reset menu's outside shield.
+      await page.setViewportSize({width: 280, height: 280});
+      await ordinary.focus();
+      const impactTrigger = panel.locator(".canvas-layer-impact-trigger");
+      const definition = page.locator(".canvas-layer-impact-popover button");
+      await impactTrigger.hover();
+      await definition.hover();
+      const defBox = (await definition.boundingBox())!;
+      await page.keyboard.press("Shift+F10");
+      await menu.waitFor();
+      const defPoint = { x: defBox.x + defBox.width / 2, y: defBox.y + defBox.height / 2 };
+      expect(await page.evaluate(({x, y}) =>
+        document.elementFromPoint(x, y)?.classList.contains("canvas-layer-context-shield"), defPoint)).toBe(true);
+      await page.mouse.click(defPoint.x, defPoint.y);
+      expect(await menu.count()).toBe(0);
+      expect(await root.getAttribute("data-definitions")).toBe("");
+      expect(await root.getAttribute("data-resets")).toBe("group-public,ordinary-public,");
+      expect(await root.getAttribute("data-toggles")).toBe("1");
+      await impactTrigger.hover();
+      await definition.click();
+      expect(await root.getAttribute("data-definitions")).toBe("grouped,");
+
+      // Keep the same focused name while its available width changes twice.
+      const fit = page.getByRole("checkbox", {name: "Show layer C.FitAtWide"});
+      await fit.scrollIntoViewIfNeeded();
+      await fit.focus();
+      await page.mouse.move(2, 275);
+      const fitLabel = panel.getByText("C.FitAtWide", {exact: true});
+      expect(await fitLabel.evaluate(node => node.scrollWidth === node.clientWidth)).toBe(true);
+      expect(await fullName.isVisible()).toBe(false);
+      for (let repeat = 0; repeat < 2; repeat += 1) {
+        await page.setViewportSize({width: 105, height: 280});
+        await showFullName("C.FitAtWide");
+        expect(await fit.evaluate(node => document.activeElement === node)).toBe(true);
+        await page.setViewportSize({width: 280, height: 280});
+        await fullName.waitFor({state: "hidden"});
+        expect(await fit.evaluate(node => document.activeElement === node)).toBe(true);
+      }
+      await page.close();
+    }
+  } finally {
+    await chromiumBrowser.close();
+  }
+}, 15_000);
