@@ -14,7 +14,7 @@ use super::scalars::{
     ScalarValue, TypedBuiltinArgument, TypedScalarExpression,
 };
 use super::types::{
-    element_display_name, element_id, element_name, DependencyError, EvaluationState,
+    element_display_name, element_id, element_name, element_type, DependencyError, EvaluationState,
 };
 
 #[derive(Debug)]
@@ -155,10 +155,48 @@ fn numeric_expression_mut<'a>(
     object.get_mut(parameter_key)
 }
 
+fn owns_point_iteration_binder(
+    consumer_id: &str,
+    binder_id: &str,
+    elements_by_id: &HashMap<&str, &Value>,
+    point_iteration_ids_by_owner: &HashMap<&str, String>,
+) -> bool {
+    let Some(mut element) = elements_by_id.get(consumer_id).copied() else {
+        return false;
+    };
+    let mut visited = HashSet::from([consumer_id]);
+    let mut owns_id = false;
+    while let Some(owner_id) = element.get("parentGroupId").and_then(Value::as_str) {
+        if !visited.insert(owner_id) {
+            return false;
+        }
+        let Some(owner) = elements_by_id.get(owner_id).copied() else {
+            return false;
+        };
+        match element_type(owner) {
+            Some("forGroup" | "group" | "conditionalGroup") => {}
+            // A Module instance is a lexical boundary. The exact owning
+            // runtime loops above the consumer must be inside it.
+            Some("moduleInstance") => break,
+            _ => return false,
+        }
+        if point_iteration_ids_by_owner
+            .get(owner_id)
+            .is_some_and(|id| id == binder_id)
+        {
+            owns_id = true;
+        }
+        element = owner;
+    }
+    owns_id
+}
+
 fn validate_typed_expression_runtime_targets(
     expression: &TypedScalarExpression,
     elements_by_id: &HashMap<&str, &Value>,
     valid_binding_ids: &HashSet<&str>,
+    consumer_id: &str,
+    point_iteration_ids_by_owner: &HashMap<&str, String>,
 ) -> Result<(), String> {
     let mut pending = vec![(expression, Vec::<&str>::new())];
     let mut declared_local_binding_ids = HashSet::new();
@@ -177,6 +215,10 @@ fn validate_typed_expression_runtime_targets(
             }
             TypedScalarExpression::GeometryProperty {
                 element_id,
+                geometry_value_binder_id,
+                geometry_value_point_key,
+                property,
+                r#type,
                 collection_value_id,
                 geometry_value_occurrence,
                 for_group_template_element_id,
@@ -184,6 +226,29 @@ fn validate_typed_expression_runtime_targets(
                 geometry_collection_property_argument,
                 ..
             } => {
+                if let Some(binder_id) = geometry_value_binder_id.as_deref() {
+                    if !matches!(property.as_str(), "x" | "y")
+                        || *r#type != ScalarType::Number
+                        || !element_id.is_empty()
+                        || geometry_value_point_key.is_some()
+                        || geometry_value_occurrence.is_some()
+                        || collection_value_id.is_some()
+                        || for_group_template_element_id.is_some()
+                        || for_group_index.is_some()
+                        || geometry_collection_property_argument.is_some()
+                        || !owns_point_iteration_binder(
+                            consumer_id,
+                            binder_id,
+                            elements_by_id,
+                            point_iteration_ids_by_owner,
+                        )
+                    {
+                        return Err(payload_error(
+                            "numeric binding typedExpression point binder is not owned by the consumer's lexical forGroup",
+                        ));
+                    }
+                    continue;
+                }
                 if let Some(argument) = geometry_collection_property_argument.as_deref() {
                     let TypedBuiltinArgument::GeometryCollectionArgument { index, .. } = argument
                     else {
@@ -324,10 +389,25 @@ fn validate_typed_expression_runtime_targets(
     Ok(())
 }
 
-pub(crate) fn validate_numeric_bindings_payload(
+#[cfg(test)]
+fn validate_numeric_bindings_payload(
     payload: &Value,
     elements_by_id: &HashMap<&str, &Value>,
     valid_binding_ids: &HashSet<&str>,
+) -> Result<Vec<ValidatedNumericBinding>, String> {
+    validate_scoped_numeric_bindings_payload(
+        payload,
+        elements_by_id,
+        valid_binding_ids,
+        &HashMap::new(),
+    )
+}
+
+pub(crate) fn validate_scoped_numeric_bindings_payload(
+    payload: &Value,
+    elements_by_id: &HashMap<&str, &Value>,
+    valid_binding_ids: &HashSet<&str>,
+    point_iteration_ids_by_owner: &HashMap<&str, String>,
 ) -> Result<Vec<ValidatedNumericBinding>, String> {
     let array = payload
         .as_array()
@@ -389,6 +469,8 @@ pub(crate) fn validate_numeric_bindings_payload(
                 typed_expression,
                 elements_by_id,
                 valid_binding_ids,
+                element_id.as_str(),
+                point_iteration_ids_by_owner,
             )?;
         }
         let element = elements_by_id
