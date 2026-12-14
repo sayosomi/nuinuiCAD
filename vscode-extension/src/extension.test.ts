@@ -22453,9 +22453,10 @@ it("#2261 keeps the first dispatched edit's proof after a competing drag and lat
   expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
 });
 
-it.each(["unchanged", "changed", "superseded", "pending-reopen", "settled-reopen", "deleted", "unavailable"] as const)(
-  "#2350 Problems authority hides closed saved warnings through %s observation",
-  async mode => {
+it.each((["unchanged", "changed", "superseded", "pending-reopen", "settled-reopen", "deleted", "unavailable"] as const)
+  .flatMap(mode => [false, true].map(exampleScoped => ({ mode, exampleScoped }))))(
+  "#2350/#2351 Problems authority hides closed saved warnings through $mode (example-scoped=$exampleScoped)",
+  async ({ mode, exampleScoped }) => {
     const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2350-obs-"));
     let context: ReturnType<typeof setup> | undefined;
     let release: (() => void) | undefined;
@@ -22469,14 +22470,22 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen", "settled-reopen
       const normalPath = join(folder, "normal.nui");
       const normalUri = `file://${normalPath}`;
       const source = ['nui 1', 'import "./normal.nui" as normal', 'instance A = normal::Anchor()'].join("\n");
-      const saved = ['nui 1', 'import "./lib.nui" as Spare', 'export module Anchor() {', '}'].join("\n");
+      const preview = ["example {", '  import "./lib.nui" as Spare', "}"];
+      const saved = ['nui 1', 'import "./lib.nui" as Spare', 'export module Anchor() {', '}',
+        ...(exampleScoped ? preview : [])].join("\n");
       const changed = saved.replace("Spare", "Replacement");
+      const unrelatedPath = join(folder, "unrelated.nui");
+      const unrelatedUri = `file://${unrelatedPath}`;
+      const unrelatedSource = ['nui 1', 'import "./lib.nui" as OutsideSpare'].join("\n");
+      if (exampleScoped) await writeFile(unrelatedPath, unrelatedSource);
       await Promise.all([
         writeFile(mainPath, source), writeFile(normalPath, saved),
         writeFile(join(folder, "lib.nui"), "nui 1\nexport module Helper() {\n}")
       ]);
       const doc = documentFor(mainPath, `file://${mainPath}`, source);
-      context = setup(false, editorFor(doc), [doc], undefined, undefined, activateProductionEntry);
+      const sibling = documentFor(unrelatedPath, unrelatedUri, unrelatedSource);
+      const openRoots = exampleScoped ? [doc, sibling] : [doc];
+      context = setup(false, editorFor(doc), openRoots, undefined, undefined, activateProductionEntry);
       const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
       const native = doc as unknown as vscode.TextDocument;
       await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
@@ -22487,8 +22496,23 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen", "settled-reopen
         if (state.status !== "current" || state.owner !== "multi-document") throw new Error("missing installed graph");
         return state.snapshot;
       };
+      if (exampleScoped) {
+        emitDocumentOpen(sibling);
+        await vi.waitFor(() => expect(host.diagnosticsStateFor(sibling as unknown as vscode.TextDocument)).toMatchObject({
+          status: "current", owner: "multi-document", snapshot: { graph: { valid: true } }
+        }));
+      }
       const original = current();
       const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD")!;
+      const assertSibling = () => {
+        if (!exampleScoped) return;
+        const from = unrelatedSource.split("\n")[1]!.indexOf("OutsideSpare");
+        const items = (collection.entries.get(unrelatedUri) ?? []) as vscode.Diagnostic[];
+        expect(items.filter(item => item.code === "unused-import").map(item => [
+          item.severity, item.range.start.line, item.range.start.character, item.range.end.character
+        ])).toEqual([[1, 1, from, from + "OutsideSpare".length]]);
+      };
+      assertSibling();
       const warnings = () => ((collection.entries.get(normalUri) ?? []) as vscode.Diagnostic[])
         .filter(item => item.code === "unused-import").map(item => ({
           text: item.message, severity: item.severity, line: item.range.start.line,
@@ -22577,6 +22601,7 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen", "settled-reopen
       expect(processObservation).toHaveBeenCalledTimes(1);
       pendingEvent = processObservation.mock.results[0]!.value;
       await bytesObserved;
+      assertSibling();
       expect(current()).toBe(original);
       expect(warnings()).toEqual([]);
       const during = collection.set.mock.calls.slice(writeAtPending)
@@ -22587,13 +22612,15 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen", "settled-reopen
 
       if (mode === "pending-reopen") {
         const closed = documentFor(normalPath, normalUri, "nui 1\nconst local: number = 1");
-        const reopened = documentFor(normalPath, normalUri, "nui 1\nconst local: number = 2");
+        const reopenedSource = exampleScoped ? ["nui 1", ...preview.slice(0, 2),
+          "  instance Demo = Spare::Helper()", "}"].join("\n") : "nui 1\nconst local: number = 2";
+        const reopened = documentFor(normalPath, normalUri, reopenedSource);
         const invalid = documentFor(normalPath, normalUri,
           'nui 1\nimport "./lib.nui" as broken\ninstance A = broken::NotExported()');
         for (const target of [closed, invalid, reopened]) {
           target.isDirty = true;
           const start = activate.mock.calls.length;
-          mocks.textDocuments = [doc, target];
+          mocks.textDocuments = [...openRoots, target];
           emitDocumentOpen(target);
           expect(activate.mock.calls[start]?.[0]).toBe(target);
           if (target === invalid) {
@@ -22610,7 +22637,7 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen", "settled-reopen
           }
           expect(warnings()).toEqual([]);
           if (target !== reopened) {
-            mocks.textDocuments = [doc];
+            mocks.textDocuments = openRoots;
             emitDocumentClose(target);
             expect(warnings()).toEqual([]);
           }
@@ -22620,7 +22647,8 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen", "settled-reopen
         await pendingEvent;
         expect(warnings()).toEqual([]);
         expect(host.diagnosticsStateFor(reopened as unknown as vscode.TextDocument)).toMatchObject({
-          status: "current", owner: "local"
+          status: "current", owner: exampleScoped ? "multi-document" : "local",
+          ...(exampleScoped ? { snapshot: { graph: { rootSource: { normalizedSource: reopenedSource } } } } : {})
         });
       } else if (mode === "settled-reopen") {
         release!();
@@ -22654,7 +22682,7 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen", "settled-reopen
         const start = activate.mock.calls.length;
         const firstReopenFrame = frames.length;
         const expectedFingerprint = "sha256:" + createHash("sha256").update(saved).digest("hex");
-        mocks.textDocuments = [doc, invalid];
+        mocks.textDocuments = [...openRoots, invalid];
         emitDocumentOpen(invalid);
         expect(activate.mock.calls[start]?.[0]).toBe(invalid);
         pendingReopen = activate.mock.results[start]!.value;
@@ -22689,7 +22717,7 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen", "settled-reopen
         await pendingRefresh;
         expect(warnings()).toEqual([]);
         rebuild.mockRestore();
-        mocks.textDocuments = [doc];
+        mocks.textDocuments = openRoots;
         emitDocumentClose(invalid);
         expect(refresh.mock.calls[1]).toEqual([normalUri, normalUri]);
         pendingRefresh = refresh.mock.results[1]!.value;
@@ -22793,6 +22821,7 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen", "settled-reopen
           expect(frame.rows).toEqual(row("Replacement"));
         }
       }
+      assertSibling();
       observe.dispose();
       retire.mockRestore();
       read.mockRestore();
@@ -22885,6 +22914,103 @@ it("#2350 Problems authority moves canonical saved rows to the live alias and ne
     } finally {
       activate.mockRestore();
       refresh.mockRestore();
+    }
+  } finally {
+    for (const subscription of context?.subscriptions.splice(0) ?? []) subscription.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+it("#2351 publishes an example-only unused alias only while its own document is open", async () => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2351-problems-"));
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    const rootPath = join(folder, "a.nui");
+    const peerPath = join(folder, "peer.nui");
+    const usedLine = '  import "./b.nui" as Used';
+    const spareLine = '  import "./b.nui" as Spare';
+    const rootSource = ["nui 1", "export module A() {", "}", "example {",
+      usedLine, spareLine, "  instance Example = Used::B()", "}"].join("\r\n");
+    const peerSource = ["nui 1", 'import "./a.nui" as Root', "instance Peer = Root::A()"].join("\n");
+    await Promise.all([
+      writeFile(rootPath, rootSource), writeFile(peerPath, peerSource),
+      writeFile(join(folder, "b.nui"), "nui 1\nexport module B() {\n}")
+    ]);
+    const root = documentFor(rootPath, `file://${rootPath}`, rootSource);
+    const peer = documentFor(peerPath, `file://${peerPath}`, peerSource);
+    context = setup(false, editorFor(peer), [peer], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(peer as unknown as vscode.TextDocument)).toMatchObject({
+      status: "current", owner: "multi-document", snapshot: { graph: { valid: true } }
+    }));
+    const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD")!;
+    const rows = () => ((collection.entries.get(root.uri.toString()) ?? []) as vscode.Diagnostic[])
+      .filter(item => item.code === "unused-import").map(item => [
+        item.message, item.severity, item.range.start.line, item.range.start.character, item.range.end.character
+      ]);
+    expect(rows()).toEqual([]);
+
+    const lifecycle = host as unknown as {
+      activateRoot(document: vscode.TextDocument): Promise<void>;
+      refreshRootsContaining(documentId: string, exclude?: string): Promise<void>;
+      savedFileChanged(uri: vscode.Uri, kind: "change" | "delete"): Promise<void>;
+    };
+    const activate = vi.spyOn(lifecycle, "activateRoot");
+    const refresh = vi.spyOn(lifecycle, "refreshRootsContaining");
+    const save = vi.spyOn(lifecycle, "savedFileChanged");
+    try {
+      mocks.textDocuments = [peer, root];
+      emitDocumentOpen(root);
+      expect(activate.mock.calls[0]?.[0]).toBe(root);
+      await activate.mock.results[0]!.value;
+      await refresh.mock.results[0]?.value;
+      expect(host.diagnosticsStateFor(root as unknown as vscode.TextDocument)).toMatchObject({
+        status: "current", owner: "multi-document", snapshot: { graph: { valid: true } }
+      });
+      const from = spareLine.indexOf("Spare");
+      const expected = [["Import alias 'Spare' is not used anywhere.", 1, 5, from, from + 5]];
+      expect(rows()).toEqual(expected);
+      const update = async (source: string) => {
+        const index = activate.mock.calls.length;
+        root.isDirty = true;
+        root.setSourceText(source);
+        root.version += 1;
+        emitDocumentChange(root);
+        expect(activate.mock.calls[index]?.[0]).toBe(root);
+        await activate.mock.results[index]!.value;
+        expect(host.diagnosticsStateFor(root as unknown as vscode.TextDocument)).toMatchObject({
+          status: "current", owner: "multi-document",
+          snapshot: { documentVersion: root.version, graph: { rootSource: { normalizedSource: source.replace(/\r\n/g, "\n") } } }
+        });
+      };
+      await update(rootSource.replace("instance Example = Used::B()", "instance Example = Used::B()\r\n  instance Another = Spare::B()"));
+      expect(rows()).toEqual([]);
+      await update(rootSource);
+      expect(rows()).toEqual(expected);
+
+      const savedState = host.diagnosticsStateFor(root as unknown as vscode.TextDocument);
+      const saveBefore = save.mock.calls.length;
+      root.isDirty = false;
+      for (const listener of mocks.documentSaveListeners) listener(root);
+      expect(save.mock.calls[saveBefore]).toEqual([root.uri, "change"]);
+      await save.mock.results[saveBefore]!.value;
+      const afterSave = host.diagnosticsStateFor(root as unknown as vscode.TextDocument);
+      expect(afterSave).toEqual(savedState);
+      if (savedState.status === "current" && savedState.owner === "multi-document" &&
+          afterSave.status === "current" && afterSave.owner === "multi-document") {
+        expect(afterSave.snapshot).toBe(savedState.snapshot);
+      }
+      expect(rows()).toEqual(expected);
+
+      const before = refresh.mock.calls.length;
+      mocks.textDocuments = [peer];
+      emitDocumentClose(root);
+      await refresh.mock.results[before]?.value;
+      expect(rows()).toEqual([]);
+    } finally {
+      activate.mockRestore();
+      refresh.mockRestore();
+      save.mockRestore();
     }
   } finally {
     for (const subscription of context?.subscriptions.splice(0) ?? []) subscription.dispose();

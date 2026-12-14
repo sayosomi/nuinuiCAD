@@ -139,7 +139,8 @@ duplicate, missing, or unknown names are errors.
 ## File imports and cross-file names
 
 Each `.nui` file is an independent `nui 1` document; imported files are not
-concatenated. A top-level import requires an alias:
+concatenated. An import requires an alias and belongs at the file root or
+directly inside the single anonymous root example:
 
 <!-- dsl-example: syntax-fragment -->
 ```nui
@@ -155,13 +156,15 @@ start with `./` or `../` and end with `.nui`; package search, URLs, absolute
 paths, and extension inference are not supported. Imports are resolved in their
 legal lexical scope, so an alias may be referenced before its import statement.
 The alias is an ordinary lexical name, and `alias::Name` traverses an imported
-public name.
+public name. A direct example import may shadow a root alias. It is invisible
+from the root (including re-exports) and Module definitions. It is not loaded at
+all when the file is imported as a dependency or compiled for formal output.
 
 Only the imported document's explicit public API is available through its alias.
 The current production foundation supplies that API through top-level exported
 Modules; this generic section does not imply support for importing arbitrary
-top-level scalar or geometry declarations. Nested imports are supported, but
-their names are not transitively visible; import each dependency directly when
+top-level scalar or geometry declarations. Import dependencies may themselves have root imports, but
+those names are not transitively visible; import each dependency directly when
 it is used. The generic re-export spelling is `export alias::Name`. It
 preserves the original declaration identity rather than creating another
 declaration. Rename-style re-exports and export-all are not supported.

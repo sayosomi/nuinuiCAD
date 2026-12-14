@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -277,5 +278,190 @@ describe("inspectNuiDocument", () => {
       .rejects.toThrow(/does not exist/);
     const otherFile = await makeTempDocument("nui 1", "sample.txt");
     await expect(inspectNuiDocument(otherFile)).rejects.toThrow(/only \.nui/);
+  });
+});
+
+describe("#2351 example-scoped imports in document_inspect", () => {
+  it("inspects both reciprocal examples and a normal importer with actual current compile results", async () => {
+    const a = [
+      "nui 1", "const SpareValue: number = 31", "export module A() {", "  line fromA = segment(start: (0, 0), end: (20, 0))", "}",
+      "example {", '  import "./b.nui" as b', "  instance a = A()", "  instance sample = b::B()", "}"
+    ].join("\r\n");
+    const b = [
+      "nui 1", "export module B() {", "  line fromB = segment(start: (0, 10), end: (30, 10))", "}",
+      "example {", '  import "./a.nui" as a', "  instance b = B()", "  instance sample = a::A()", "}"
+    ].join("\n");
+    const files = await makeTempWorkspace({
+      "a.nui": a, "b.nui": b, "peer.nui": ['nui 1', 'import "./a.nui" as a', 'instance peer = a::A()'].join("\n")
+    });
+    for (const [name, elements] of [
+      ["a.nui", ["fromA", "fromB"]], ["b.nui", ["fromA", "fromB"]], ["peer.nui", ["fromA"]]
+    ] as const) {
+      const result = await inspectNuiDocument(files.get(name)!);
+      expect(result.compileStatus).toBe("valid");
+      expect(result.diagnostics.compile).toEqual([]);
+      expect(result.diagnostics.binding).toEqual([]);
+      if (name === "a.nui") {
+        const rows = result.diagnostics.lint.filter(row => row.code === "unused-typed-declaration");
+        expect(rows.map(row => [row.severity, row.range?.segments[0]?.from.line, rangeText(a, row.range!)])).toEqual([
+          ["warning", 2, "SpareValue"]
+        ]);
+      }
+      expect(result.currentSemantics).toEqual({ available: true, sourceRevision: result.lifecycle.sourceRevision });
+      expect(result.lifecycle.currentCompiledSourceRevision).toBe(result.lifecycle.sourceRevision);
+      expect(result.summary.elements.filter(element => element.type === "line").map(element => element.name).sort()).toEqual(elements);
+      expect(new Set(result.summary.elements.map(element => element.id)).size).toBe(result.summary.elements.length);
+    }
+    await writeFile(files.get("b.nui")!, b.replace("line fromB", "line changedB"));
+    const updated = await inspectNuiDocument(files.get("a.nui")!);
+    expect(updated.summary.elements.filter(element => element.type === "line").map(element => element.name).sort())
+      .toEqual(["changedB", "fromA"]);
+  });
+
+  it("reports only exact unused root aliases when an example shadows a root import", async () => {
+    const source = [
+      "nui 1", 'import "./root.nui" as shared', "example {",
+      '  import "./used.nui" as shared', '  import "./spare.nui" as previewOnly',
+      "  instance Sample = shared::Used()", "}"
+    ].join("\r\n");
+    const files = await makeTempWorkspace({
+      "main.nui": source,
+      "root.nui": ['nui 1', 'import "./spare.nui" as savedOnly', "export module Root() {", "}"].join("\n"),
+      "used.nui": ["nui 1", "export module Used() {",
+        "  line Visible = segment(start: (0, 0), end: (12, 0))", "}"].join("\n"),
+      "spare.nui": ["nui 1", "export module Spare() {", "}"].join("\n")
+    });
+    const result = await inspectNuiDocument(files.get("main.nui")!);
+    expect(result.compileStatus).toBe("valid");
+    expect(result.diagnostics.compile).toEqual([]);
+    expect(result.summary.elements.filter(element => element.type === "line").map(element => element.name))
+      .toEqual(["Visible"]);
+    const rows = result.diagnostics.lint.filter(diagnostic => diagnostic.code === "unused-import");
+    expect(rows.map(row => [
+      row.severity, row.presentation, row.sourceRevision, row.range?.segments[0]?.from.line,
+      rangeText(source, row.range!)
+    ])).toEqual([
+      ["warning", { key: "diagnostic.unused-import", parameters: { name: "shared" } },
+        result.lifecycle.sourceRevision, 2, "shared"],
+      ["warning", { key: "diagnostic.unused-import", parameters: { name: "previewOnly" } },
+        result.lifecycle.sourceRevision, 5, "previewOnly"]
+    ]);
+  });
+
+  it("reports an example-only missing dependency on the authored import and refuses geometry", async () => {
+    const source = ["nui 1", "example {", '  import "./missing.nui" as missing',
+      "  point local = coordinate(x: 3, y: 4)", "}"].join("\r\n");
+    const file = await makeTempDocument(source);
+    const result = await inspectNuiDocument(file);
+    expect(result.compileStatus).toBe("fatal");
+    expect(result.currentSemantics).toEqual({ available: false, sourceRevision: null });
+    expect(result.summary.elements).toEqual([]);
+    const diagnostic = result.diagnostics.compile.find(item => item.code === "import-missing");
+    expect(diagnostic).toMatchObject({ severity: "error", sourceRevision: result.lifecycle.sourceRevision });
+    expect(rangeText(source, diagnostic!.range!)).toBe('  import "./missing.nui" as missing');
+  });
+  it("reports the exact root ordinary import error when the root also has a legal example import", async () => {
+    const source = ["nui 1", 'import "./missing.nui" as ordinary', "const SpareValue: number = 31",
+      "example {", '  import "./ok.nui" as preview', "  point local = coordinate(x: 3, y: 4)", "}"].join("\r\n");
+    const files = await makeTempWorkspace({ "main.nui": source, "ok.nui": "nui 1" });
+    const result = await inspectNuiDocument(files.get("main.nui")!);
+    expect(result.currentSemantics).toEqual({ available: false, sourceRevision: null });
+    expect(result.summary.elements).toEqual([]);
+    const rows = result.diagnostics.compile.filter(row => row.code === "import-missing");
+    expect(rows.map(row => [row.severity, row.sourceRevision, rangeText(source, row.range!)])).toEqual([
+      ["error", result.lifecycle.sourceRevision, 'import "./missing.nui" as ordinary']
+    ]);
+    expect(result.diagnostics.lint.filter(row => row.code === "unused-typed-declaration")).toEqual([]);
+  });
+
+  it("reports the exact example-only re-export failure but accepts a root import re-export", async () => {
+    const source = ["nui 1", "example {", '  import "./lib.nui" as demo', "}", "export demo::Part"].join("\r\n");
+    const files = await makeTempWorkspace({
+      "main.nui": source, "lib.nui": ["nui 1", "export module Part() {", "}"].join("\n")
+    });
+    const main = files.get("main.nui")!;
+    const result = await inspectNuiDocument(main);
+    expect(result.compileStatus).toBe("fatal");
+    expect(result.currentSemantics.available).toBe(false);
+    expect(result.diagnostics.compile.map(row => [row.code, row.severity, row.sourceRevision,
+      row.range?.sourceRevision, rangeText(source, row.range!)]))
+      .toEqual([["invalid-reexport-target", "error", result.lifecycle.sourceRevision,
+        result.lifecycle.sourceRevision, "demo::Part"]]);
+    expect(result.diagnostics.dependencies).toBeUndefined();
+    const valid = source.replace("export demo::Part", 'import "./lib.nui" as publicLib\r\nexport publicLib::Part');
+    await writeFile(main, valid);
+    const repaired = await inspectNuiDocument(main);
+    expect(repaired.compileStatus).toBe("valid");
+    expect(repaired.currentSemantics.available).toBe(true);
+    expect(repaired.diagnostics.compile).toEqual([]);
+    expect(repaired.diagnostics.dependencies).toBeUndefined();
+  });
+
+  it("keeps root namespace and saved public API diagnostics on their exact documents", async () => {
+    const importLine = 'import "./lib.nui" as same';
+    const root = ["nui 1", "example {", "  " + importLine, "  " + importLine, "}"].join("\r\n");
+    const saved = ["nui 1", importLine, "export same::Missing"].join("\r\n");
+    const importer = ["nui 1", "example {", '  import "./saved.nui" as dep', "}"].join("\r\n");
+    const files = await makeTempWorkspace({ "root.nui": root, "saved.nui": saved, "main.nui": importer, "lib.nui": "nui 1" });
+
+    const atRoot = await inspectNuiDocument(files.get("root.nui")!);
+    expect(atRoot.compileStatus).toBe("fatal");
+    const rootRows = atRoot.diagnostics.compile.filter(row => row.code === "source-namespace-collision");
+    expect(rootRows.map(row => [row.severity, row.sourceRevision, row.range?.sourceRevision,
+      row.range?.segments[0]?.from.line, rangeText(root, row.range!)])).toEqual([
+      ["error", atRoot.lifecycle.sourceRevision, atRoot.lifecycle.sourceRevision, 4, "same"]
+    ]);
+    expect(atRoot.diagnostics.dependencies).toBeUndefined();
+
+    const from = saved.replaceAll("\r\n", "\n").lastIndexOf("same::Missing");
+    const atSaved = await inspectNuiDocument(files.get("main.nui")!);
+    expect(atSaved.compileStatus).toBe("fatal");
+    expect(atSaved.diagnostics.compile.map(row => row.code)).not.toContain("missing-reexport-target");
+    expect(atSaved.diagnostics.dependencies).toEqual([expect.objectContaining({
+      code: "missing-reexport-target", severity: "error",
+      location: {
+        source: { kind: "dependency-saved", documentId: expect.stringContaining("/saved.nui"),
+          savedSourceFingerprint: "sha256:" + createHash("sha256").update(saved).digest("hex") },
+        range: { from, to: from + "same::Missing".length }
+      }
+    })]);
+
+    // An imported saved node with an otherwise valid import reaches the bound
+    // namespace pass. Its exact diagnostic follows the new saved fingerprint.
+    const bound = ["nui 1", importLine, "point P in Missing = coordinate(x: 1, y: 2)"].join("\r\n");
+    await writeFile(files.get("saved.nui")!, bound);
+    const boundResult = await inspectNuiDocument(files.get("main.nui")!);
+    expect(boundResult.compileStatus).toBe("fatal");
+    expect(boundResult.diagnostics.compile.map(row => row.code)).not.toContain("layer-membership-undefined");
+    const boundFrom = bound.replaceAll("\r\n", "\n").indexOf("Missing");
+    expect(boundResult.diagnostics.dependencies).toEqual([expect.objectContaining({
+      code: "layer-membership-undefined", severity: "error",
+      location: {
+        source: { kind: "dependency-saved", documentId: expect.stringContaining("/saved.nui"),
+          savedSourceFingerprint: "sha256:" + createHash("sha256").update(bound).digest("hex") },
+        range: { from: boundFrom, to: boundFrom + "Missing".length }
+      }
+    })]);
+  });
+
+  it("keeps a saved Module recursion diagnostic on its saved document rather than the root", async () => {
+    const saved = ["nui 1", "export module Loop() {", "  instance Again = Loop()", "}"].join("\n");
+    const source = ["nui 1", "example {", '  import "./saved.nui" as saved',
+      "  instance Preview = saved::Loop()", "}"].join("\n");
+    const files = await makeTempWorkspace({ "main.nui": source, "saved.nui": saved });
+    const result = await inspectNuiDocument(files.get("main.nui")!);
+    expect(result.compileStatus).toBe("fatal");
+    expect(result.summary.elements).toEqual([]);
+    expect(result.diagnostics.compile.map(row => row.code)).not.toContain("module-unresolved-callee");
+    const from = saved.indexOf("Again");
+    const to = from + "Again".length;
+    expect(result.diagnostics.dependencies).toEqual([expect.objectContaining({
+      code: "module-recursion", severity: "error",
+      location: {
+        source: { kind: "dependency-saved", documentId: expect.stringContaining("/saved.nui"),
+          savedSourceFingerprint: "sha256:" + createHash("sha256").update(saved).digest("hex") },
+        range: { from, to }
+      }
+    })]);
   });
 });

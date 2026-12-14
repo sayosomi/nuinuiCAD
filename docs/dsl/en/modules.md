@@ -10,6 +10,10 @@ does not supply a call-local name.
 
 Open a Module definition file in the normal Canvas to work on trial instances.
 Declare them in one top-level `example` block and edit their inputs in Source.
+For preview-only dependencies, put the import directly in that block. The
+[paired example files](../../../examples/example-import/a.nui) can open each
+other's public Module in Canvas without loading the other file's example.
+Download [both files](../../../examples/example-import/b.nui) into one folder.
 Directly authored helpers use the muted theme color by default; Module
 instance geometry keeps its normal Style. Optionally add a document-scope
 Style list to the header, for example `example [Guide] { ... }`, to style

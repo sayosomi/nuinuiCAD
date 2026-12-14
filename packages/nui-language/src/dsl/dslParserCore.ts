@@ -46,6 +46,7 @@ import {
 } from "./dslModuleParser";
 import { parseDslExportStatement, parseDslModuleExportBlock } from "./dslExportParser";
 import {
+  directRootExampleImportOwner,
   parseDslFileReExportStatement,
   parseDslImportStatement,
   type DslFileReExportParsedStatement,
@@ -1140,6 +1141,7 @@ const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnos
       }
       if (!statement.opensBlock) return;
     }
+    const directExampleImport = directRootExampleImportOwner(statements, statement) !== undefined;
     if (statement.kind === "example") {
       if (top) {
         diagnostics.push(diagnostic(statement.line, "example はトップレベルにのみ書けます。", "example-top-level-only"));
@@ -1149,7 +1151,7 @@ const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnos
         hasExample = true;
       }
     } else if (stack.some((frame) => frame.kind === "example")) {
-      const allowed = statement.kind === "group" || statement.kind === "moduleInstance" ||
+      const allowed = directExampleImport || statement.kind === "group" || statement.kind === "moduleInstance" ||
         statement.kind === "transformation" || statement.kind === "extract" || statement.kind === "next" ||
         statement.kind === "layerDeclaration" ||
         ((statement.kind === "typedDeclaration" || statement.kind === "element") && !statement.exported);
@@ -1167,8 +1169,9 @@ const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnos
         { key: "diagnostic.statement-top-level-only", parameters: { keyword: statement.kind } }
       ));
     }
-    if (statement.kind === "import" && statement.enclosing) {
-      diagnostics.push(diagnostic(statement.line, "import は文書のトップレベルにのみ書けます。", "import-top-level-only"));
+    if (statement.kind === "import" && statement.enclosing && !directExampleImport) {
+      diagnostics.push(diagnostic(statement.line, "import は文書のトップレベルまたは example の直下にのみ書けます。",
+        "import-top-level-only", statement.keywordPhysicalSpan ?? undefined));
     }
     if (statement.kind === "fileReExport" && statement.enclosing) {
       diagnostics.push(diagnostic(statement.line, "file re-export は文書のトップレベルにのみ書けます。", "file-reexport-top-level-only"));

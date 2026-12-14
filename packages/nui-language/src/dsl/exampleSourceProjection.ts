@@ -83,7 +83,9 @@ const hasProvenBoundary = (parsed: ParseDslResult, opener: DslStatement, closer:
     (item.code === "invalid-else-placement" || item.code === "statement-block-not-allowed" || item.code === "unclosed-block"));
 };
 
-export const projectSourceWithoutExample = (parsed: ParseDslResult) => {
+/** Return the one parser-owned root example and proven matching close.
+ * Authoring only needs this proof when it actually sees a direct import. */
+export const provenRootExampleBoundary = (parsed: ParseDslResult) => {
   if (parsed.statements[0]?.kind !== "version") return null;
   const rootExamples = parsed.statements.flatMap((statement, index) =>
     statement.kind === "example" && !statement.enclosing ? [index] : []);
@@ -93,6 +95,13 @@ export const projectSourceWithoutExample = (parsed: ParseDslResult) => {
   const closer = parsed.statements.find((statement) =>
     statement.kind === "blockEnd" && statement.enclosing?.statementIndex === openerIndex);
   if (!closer || !hasProvenBoundary(parsed, opener, closer)) return null;
+  return { openerIndex, opener, closer };
+};
+
+export const projectSourceWithoutExample = (parsed: ParseDslResult) => {
+  const boundary = provenRootExampleBoundary(parsed);
+  if (!boundary) return null;
+  const { openerIndex, opener, closer } = boundary;
   const retainedIndexes = parsed.statements.flatMap((_statement, index) =>
     index === openerIndex || enclosingExampleIndex(parsed.statements, index) === openerIndex ? [] : [index]);
   // The range also includes errors for logical statements that have no AST

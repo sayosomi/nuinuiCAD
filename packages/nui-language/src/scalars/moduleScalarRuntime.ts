@@ -2644,7 +2644,12 @@ export const compileModuleScalarRuntime = ({
           sourceMap: moduleRuntimeContext.graph.nodes.get(document.documentId)!.artifact.parsed.sourceMap,
           logicalStatementByRangeFrom: moduleRuntimeContext.graph.nodes.get(document.documentId)!.artifact.parsed.logicalStatementByRangeFrom
         },
-        includeStatement: (_statement, statementIndex) => isCompilableDslStatement(document.statements, statementIndex),
+        // A saved dependency contributes lexical values, not its formal
+        // output consumers. A layout/print/SVG fast-path trigger would
+        // otherwise request a CAD container index for this source-only pass.
+        includeStatement: (statement, statementIndex) =>
+          statement.kind !== "layout" && statement.kind !== "print" && statement.kind !== "svg" &&
+          isCompilableDslStatement(document.statements, statementIndex),
         sourceNamespace: document.sourceLexicalNamespace
       });
       if (!compilation.analysis) continue;

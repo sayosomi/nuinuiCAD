@@ -40,6 +40,7 @@ import {
   planMultiDocumentRename,
   projectDslSemanticDocumentView,
   queryMultiDocumentDefinition,
+  proveScopedImportAliasCandidate,
   queryMultiDocumentCopyOperandDefinition,
   queryMultiDocumentReferences,
   type MultiDocumentRenameDocumentProof,
@@ -2121,6 +2122,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   private readonly proveImportAliasRename: MultiDocumentRenameDocumentProof = ({
     source,
+    identity,
     occurrences,
     newName
   }) => {
@@ -2145,7 +2147,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }, {
       declarationContributors: this.options.declarationContributors
     });
-    return checked.syntaxValid
+    const hasExampleImports = checked.imports.some(directive => checked.parsed.statements[directive.statementIndex]?.enclosing);
+    const compiled = this.rootByDocumentId.get(source.documentId)?.compiled;
+    const candidateIsValid = checked.syntaxValid && (!hasExampleImports || !!compiled &&
+      compiled.spans.sourceMap.source === source.normalizedSource &&
+      compiled.spans.sourceMap.sourceRevision === (source.kind === "root-current" ? source.sourceRevision : undefined) &&
+      proveScopedImportAliasCandidate({ compiled, candidateSource: nextSource,
+        statementId: identity.localIdentity, name: newName, edits }));
+    return candidateIsValid
       ? { status: "ok", edits }
       : { status: "rejected", reason: "invalid alias rename" };
   };

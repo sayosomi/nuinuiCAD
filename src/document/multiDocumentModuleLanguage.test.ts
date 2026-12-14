@@ -464,11 +464,12 @@ const definingPublicCollisionFixture = async () => {
   return { root, rootBundle, definingRoot, definingBundle, rootIndex, definingIndex, proof };
 };
 
-const reExportFixture = async () => {
+const reExportFixture = async (exampleFirst = false) => {
   const cache = new SavedDocumentArtifactCache();
   const library = savedSource("language-chain-library", "sha256:language-chain-library", libraryText);
   const facade = savedSource("language-chain-facade", "sha256:language-chain-facade", [
     "nui 1",
+    ...(exampleFirst ? ["example {", '  import "./demo.nui" as library', "  instance Trial = library::Pocket()", "}"] : []),
     "import \"./library.nui\" as library",
     "export library::Pocket"
   ].join("\n"));
@@ -486,9 +487,14 @@ const reExportFixture = async () => {
   const facadeModuleIndex = savedFacadeNode.artifact.parsed.statements.findIndex((statement) => statement.kind === "fileReExport");
   const libraryModuleIndex = savedLibraryNode.artifact.parsed.statements.findIndex((statement) => statement.kind === "moduleDefinition");
   const facadeRoot = rootSource("language-chain-facade", facade.normalizedSource, 8);
+  const facadeDeps = new Map([[`${facadeRoot.documentId}|./library.nui`, library]]);
+  if (exampleFirst) facadeDeps.set(`${facadeRoot.documentId}|./demo.nui`,
+    savedSource("language-chain-demo", "sha256:language-chain-demo", [
+      "nui 1", "export module Pocket() {", "  line Distinct = segment(start: (0, 0), end: (99, 0))", "}"
+    ].join("\n")));
   const facadeBundle = await buildRoot(
     facadeRoot,
-    new Map([[`${facadeRoot.documentId}|./library.nui`, library]]),
+    facadeDeps,
     new Map([[facadeModuleIndex, savedFacadeNode.artifact.statementIdByStatementIndex.get(facadeModuleIndex)!]]),
     cache
   );
@@ -762,6 +768,30 @@ describe("host-neutral multi-document Module language adapter", () => {
       expect.objectContaining({ expectedText: "Pocket", newText: "Bag" })
     ]));
     expect(result.plan.documents.flatMap((document) => document.edits)).toHaveLength(3);
+  });
+
+  it("#2351 renames the defining Module and facade re-export without touching a homonymous example import", async () => {
+    const fixture = await reExportFixture(true);
+    expect(fixture.facadeBundle.graph.valid).toBe(true);
+    const result = planMultiDocumentRename({
+      index: fixture.libraryIndex,
+      documentId: fixture.libraryRoot.documentId,
+      position: libraryText.indexOf("Pocket") + 1,
+      newName: "Bag",
+      reverseImporters: { status: "complete", indexes: [fixture.facadeIndex, fixture.rootIndex] },
+      proveDocument: fixture.proof
+    });
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") throw new Error("missing cross-file rename proof");
+    expect(result.plan.documents).toHaveLength(3);
+    const edits = result.plan.documents.flatMap(document => document.edits);
+    expect(edits).toHaveLength(3);
+    expect(edits).toContainEqual(expect.objectContaining({
+      from: fixture.facade.normalizedSource.lastIndexOf("Pocket"), expectedText: "Pocket", newText: "Bag"
+    }));
+    expect(edits).not.toContainEqual(expect.objectContaining({
+      from: fixture.facade.normalizedSource.indexOf("Pocket")
+    }));
   });
 
   it("rejects a re-export candidate that collides with another public API name", async () => {
