@@ -3794,11 +3794,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       graphRevision: multiDocumentRuntimePresentationRef.current?.graphRevision, operation });
   }, [api]);
 
-  const postLayerBindingDefinition = useCallback((bindingId: string, sourceRevision: number) => {
+  const postLayerBindingDefinition = useCallback((bindingId: string, sourceRevision: number, graphRevision?: number) => {
     const source = lastAuthoritativeHostSourceSnapshotRef.current;
-    if (!source?.hostDocumentUri || latestHostDocumentVersionRef.current !== source.documentVersion) return;
+    if (!source?.hostDocumentUri || latestHostDocumentVersionRef.current !== source.documentVersion ||
+        graphRevision !== multiDocumentRuntimePresentationRef.current?.graphRevision) return;
     api.postMessage({ type: "canvasLayerBindingDefinition", documentUri: source.hostDocumentUri,
-      documentVersion: source.documentVersion, sourceRevision, bindingId });
+      documentVersion: source.documentVersion, sourceRevision, graphRevision, bindingId });
   }, [api]);
 
   const surfaceStyle = benchmarkConfig?.expectedRenderSurface

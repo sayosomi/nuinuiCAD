@@ -4970,7 +4970,8 @@ export const activate = (
         const document = session.document;
         const authority = readSourceConversionAuthority(document);
         if (!authority || message.documentUri !== session.hostDocumentUri || message.documentVersion !== document.version ||
-            message.sourceRevision !== authority.sourceRevision || typeof message.bindingId !== "string") return;
+            message.sourceRevision !== authority.sourceRevision || message.graphRevision !== authority.graphRevision ||
+            typeof message.bindingId !== "string") return;
         const data = authority.compiled.document;
         const publicSlot = data?.sourcePublicLayerVisibilitySlots?.find(slot => slot.definitionControl?.key === message.bindingId);
         const offset = data?.sourceLayerBindingControls?.find(control =>

@@ -1285,11 +1285,13 @@ evaluation, or Module argument binding. Module bodies do not capture caller
 layers. An explicitly assigned Module-body drawable retains its definition-
 local lexical Layer identity, even when the caller has a distinct Layer with
 the same name. Nested instances use the nearest applicable explicit instance
-assignment. Layer declarations, membership, and Canvas visibility do not
-change computation gates or reevaluate geometry. Output filters by resolved
-lexical Layer identity independently of Canvas visibility. Canonical source
-serialization and reopen preserve declarations and authored `in` clauses
-without rewriting source in response to layer display state.
+assignment. Layer membership and a Layer-only Canvas visibility setting do
+not directly gate computation or formal output. Output filters by resolved
+lexical Layer identity independently of Canvas visibility. Canvas visibility
+edits write back to the current Source; reopening preserves the authored
+settings along with the declarations and `in` clauses. When the edit changes
+a shared Boolean, any other Source expressions depending on it are evaluated
+normally and may change geometry or output.
 
 ### Directed concrete arcs
 

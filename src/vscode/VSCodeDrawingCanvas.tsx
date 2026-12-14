@@ -172,7 +172,7 @@ type VSCodeDrawingCanvasProps = {
   onDiscardGeometryRelease?: (operationId: number) => void;
   postCanvasCommit?: (operationId?: number, coordinatePointConversionRequestId?: number) => void;
   postLayerVisibilityEdit?: (operation: DslLayerVisibilityOperation, sourceRevision: number) => void;
-  postLayerBindingDefinition?: (bindingId: string, sourceRevision: number) => void;
+  postLayerBindingDefinition?: (bindingId: string, sourceRevision: number, graphRevision?: number) => void;
   postCanvasPointerPosition?: (pointer: VscodeCanvasPointer) => void;
   canvasTheme?: CanvasTheme;
   canvasGridSettings?: CanvasGridSettings;
@@ -2708,7 +2708,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             onGroupDefinition={(bindingId) => {
               const revision = canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision;
               if (revision !== undefined && !compilerEditingBlocked && !canvasPresentation.isPinned && sourceMatchesLastGoodDocument) {
-                postLayerBindingDefinition?.(bindingId, revision);
+                postLayerBindingDefinition?.(bindingId, revision, multiDocumentRuntimePresentation?.graphRevision);
               }
             }}
             onResetToModuleDefault={(id) => {

@@ -412,3 +412,30 @@ it.each([false, true])("#2257 completes the same public spelling independently (
     ])
   })]);
 });
+
+it("#2310 offers only Boolean literals and the canonical visible binding in all Layer visibility forms", () => {
+  const root = "nui 1\nconst Show: boolean = false\nconst Size: number = 20\n";
+  for (const setting of ["layer Guide", "layer default", "layer A.Guide"]) {
+    const lead = setting === "layer A.Guide" ? root + [
+      "module M() {", "  layer Inside", "  export { layer Guide: layer Inside }", "}", "instance A = M()", ""
+    ].join("\n") : root;
+    const marked = lead + setting + "(visible: |)";
+    const { result } = query(marked);
+    expect(result?.replacementRange).toEqual({ from: marked.indexOf("|"), to: marked.indexOf("|") });
+    expect(result?.candidates.map(c => c.label).sort()).toEqual(["Show", "false", "true"]);
+  }
+  const shadowed = root + "group G {\n  const Show: number = 0\n  const Local: boolean = true\n  layer Inner(visible: |)\n}";
+  expect(names(shadowed)?.sort()).toEqual(["Local", "false", "true"]);
+  const partial = root + "layer Guide(visible: Sh|ow)";
+  expect(query(partial).result?.replacementRange).toEqual({ from: partial.lastIndexOf("Sh"), to: partial.indexOf("|") + 2 });
+  expect(names(partial)).toEqual(["Show"]);
+  expect(query(root + "layer Guide(visible: !|Show)").result?.category).not.toBe("layerVisibilityOperand");
+});
+
+it("#2310 offers Module Boolean parameters and body bindings without a root capture", () => {
+  const source = [
+    "nui 1", "const Global: boolean = true", "module M(gate: boolean, size: number) {",
+    "  const Local: boolean = false", "  layer Ink(visible: |)", "}"
+  ].join("\n");
+  expect(names(source)?.sort()).toEqual(["Local", "false", "gate", "true"]);
+});

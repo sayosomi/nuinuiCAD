@@ -23261,3 +23261,82 @@ it("#2310 applies one native Canvas Layer edit to the current Source and rejects
   }));
   for (const subscription of context.subscriptions) subscription.dispose();
 });
+
+it("#2310 rejects an old graph Layer F12 after saved dependency replacement and opens only the current owner", async () => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2310-layer-definition-"));
+  const rootPath = join(folder, "root.nui");
+  const libraryPath = join(folder, "piece.nui");
+  const source = 'nui 1\nimport "./piece.nui" as lib\ninstance A = lib::Piece()\n';
+  const library = "nui 1\nexport module Piece() {\n  const Show: boolean = true\n  layer Ink(visible: Show)\n  export { layer Ink: layer Ink }\n}\n";
+  const changed = library.replace("  const Show:", "  // shifted declaration\n  const Show:");
+  const document = documentFor(rootPath, `file://${rootPath}`, source);
+  const dependency = documentFor(libraryPath, `file://${libraryPath}`, library);
+  document.languageId = dependency.languageId = "nui";
+  const editor = editorFor(document);
+  const host = createVscodeModuleMultiDocumentHost();
+  let context: ReturnType<typeof setup> | undefined;
+  let panel: TestPanel | undefined;
+  try {
+    await Promise.all([writeFile(rootPath, source), writeFile(libraryPath, library)]);
+    context = setup(false, editor, [document], undefined, () => host.start());
+    mocks.openTextDocument.mockImplementation(async uri => {
+      expect(uri.fsPath).toBe(libraryPath);
+      return dependency;
+    });
+    panel = openPanelFor(editor);
+    const handlers = panel.webview.onDidReceiveMessage.mock.calls.map(([listener]) =>
+      listener as (message: unknown) => Promise<void> | void);
+    (panel as TestPanel & { messageHandler: (message: unknown) => Promise<void> }).messageHandler = async message => {
+      for (const listener of handlers) await listener(message);
+    };
+    const handler = messageHandlerFor(panel);
+    await handler({ type: "webviewReady" });
+    const current = () => host.diagnosticsStateFor(document as unknown as vscode.TextDocument);
+    await vi.waitFor(() => expect(current()).toMatchObject({ status: "current", owner: "multi-document" }));
+    const original = current();
+    if (original.status !== "current" || original.owner !== "multi-document") throw new Error("Expected the original graph");
+    const binding = original.snapshot.compiled?.document?.sourcePublicLayerVisibilitySlots?.[0]?.definitionControl;
+    expect(binding?.name).toBe("Show");
+    const oldRequest = {
+      type: "canvasLayerBindingDefinition",
+      documentUri: String(canonicalVscodeDocumentId(document.uri as unknown as vscode.Uri)),
+      documentVersion: document.version, sourceRevision: original.snapshot.graph.rootSource.sourceRevision,
+      graphRevision: original.snapshot.graphRevision, bindingId: binding!.key
+    };
+    await writeFile(libraryPath, changed);
+    dependency.setSourceText(changed);
+    await (host as unknown as { savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void> })
+      .savedFileChanged(vscode.Uri.file(libraryPath), "change");
+    await vi.waitFor(() => {
+      const state = current();
+      expect(state).toMatchObject({ status: "current", owner: "multi-document" });
+      if (state.status === "current" && state.owner === "multi-document") {
+        expect(state.snapshot.graphRevision).toBeGreaterThan(original.snapshot.graphRevision);
+      }
+    });
+    const refreshed = current();
+    if (refreshed.status !== "current" || refreshed.owner !== "multi-document") throw new Error("Expected the replacement graph");
+    expect(refreshed.snapshot.graph.rootSource.sourceRevision).toBe(oldRequest.sourceRevision);
+    const newBinding = refreshed.snapshot.compiled?.document?.sourcePublicLayerVisibilitySlots?.[0]?.definitionControl;
+    expect(newBinding?.name).toBe("Show");
+    expect(newBinding?.sourceOffset).toBe(changed.indexOf("Show:"));
+    mocks.openTextDocument.mockClear();
+    mocks.showTextDocument.mockClear();
+    await handler(oldRequest);
+    // Even when the opaque key happens to be usable in the replacement graph,
+    // the original revision is not authority to use the replacement offset.
+    await handler({ ...oldRequest, bindingId: newBinding!.key });
+    expect(mocks.openTextDocument).not.toHaveBeenCalled();
+    expect(mocks.showTextDocument).not.toHaveBeenCalled();
+    await handler({ ...oldRequest, bindingId: newBinding!.key, graphRevision: refreshed.snapshot.graphRevision });
+    const caret = new vscode.Position(3, "  const ".length);
+    expect(mocks.openTextDocument).toHaveBeenCalledTimes(1);
+    expect(mocks.showTextDocument).toHaveBeenCalledWith(dependency, { selection: new vscode.Range(caret, caret) });
+    expect(editor.edit).not.toHaveBeenCalled();
+  } finally {
+    (panel as unknown as vscode.WebviewPanel | undefined)?.dispose();
+    for (const sub of context?.subscriptions.splice(0) ?? []) sub.dispose();
+    host.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});

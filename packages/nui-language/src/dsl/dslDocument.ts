@@ -56,7 +56,7 @@ import { immutableCarryCollectionValueId } from "../scalars/immutableCarryIdenti
 import type { ScalarExpressionResolvedGeometryProperty, ScalarExpressionResolvedGeometryTarget, TypedScalarExpression } from "../scalars/typedExpressionAst";
 import { formatNumericValueForDsl } from "./dslExpressionFormat";
 import { isCompilableDslStatement, isCanonicalValueBindingDeclaration, isInUnloweredModuleSubtree, type DslStatementInclusion } from "./dslCompilationGuard";
-import { compileDslLayerVisibilityValues, compileDslPublicLayerVisibility, findDslLayerBooleanControl, listDslPublicLayerVisibilitySlots, type DslLayerVisibilityValue, type DslPublicLayerVisibilityConfiguration, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
+import { compileDslLayerVisibilityValues, moduleLayerVisibilityControl, compileDslPublicLayerVisibility, findDslLayerBooleanControl, listDslPublicLayerVisibilitySlots, type DslLayerVisibilityValue, type DslPublicLayerVisibilityConfiguration, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
 import { compilePropertyReferenceSyntax } from "./dslPropertyReferenceSyntax";
 import { buildPlacementRefsByStatementIndex } from "./dslPrintLayoutPlacementIndex";
 import { constructionInputMetadata, projectNumericConstructionInputReferences, type NumericConstructionInputSourceReference } from "./dslConstructionInputMetadata";
@@ -6745,7 +6745,9 @@ export const compileDslDocument = (
         owner.statements, owner.sourceLexicalNamespace, owner.statementIdByStatementIndex, owner.moduleSemanticAnalysis, undefined
       ).values);
     }
-    const value = (owner ? savedLayerValues.get(owner.documentId) : layerVisibility.values)?.get(layerIndex);
+    const authoredValue = (owner ? savedLayerValues.get(owner.documentId) : layerVisibility.values)?.get(layerIndex);
+    const value = authoredValue && moduleLayerVisibilityControl(authoredValue, owner?.moduleSemanticAnalysis ?? moduleSemanticCompilation);
+    if (authoredValue?.kind === "moduleLocal" && !value) return { ...slot, callerParameterReadOnly: true as const };
     if (value?.kind === "moduleLocal") {
       const controlIndex = owner
         ? owner.statementMap.statementIndexByStatementId?.get(value.statementId)

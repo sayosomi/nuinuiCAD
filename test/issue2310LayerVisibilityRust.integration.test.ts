@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { expect, inject, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
@@ -12,15 +12,9 @@ import { fixtureFromSource, isRustEligibleFixture, optionsFor } from "./evaluati
 import { parsePdf } from "./pdfArtifactInspector";
 
 it("#2310 applies Layer-only Source settings to Canvas not actual Rust evaluation, SVG or PDF", () => {
-  const supplied = (inject("rustStdioParityBinaryPath" as never) as unknown) ?? process.env.NUINUICAD_RUST_EVALUATION_BINARY;
-  if (supplied !== undefined && (typeof supplied !== "string" || !isAbsolute(supplied))) {
-    throw new Error("Expected an absolute prebuilt evaluation_stdio path");
-  }
-  const binary = supplied ?? resolve(process.env.CARGO_TARGET_DIR ?? "rust-evaluator/target", "debug",
-    process.platform === "win32" ? "evaluation_stdio.exe" : "evaluation_stdio");
-  if (supplied === undefined) {
-    execFileSync("cargo", ["build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"],
-      { timeout: 120_000, stdio: "inherit" });
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) {
+    throw new Error("#2310 requires its selection-aware immutable prebuilt evaluation_stdio");
   }
   const temp = mkdtempSync(join(tmpdir(), "nui-2310-export-"));
   const exchange = (frame: Record<string, unknown>) => {
@@ -37,7 +31,7 @@ it("#2310 applies Layer-only Source settings to Canvas not actual Rust evaluatio
     "  line Main in Ink = segment(start: (10, 10), end: (40, 10))",
     "  line HiddenOnCanvas in Guide = segment(start: (10, 20), end: (30, 20))", "}",
     "layout Sheet {", "  place Pattern(at: (0, 0))", "}",
-    "svg Outline(layout: Sheet, layers: [Ink], margin: 0)",
+    "svg Outline(layout: Sheet, layers: [Guide], margin: 0)",
     "print Page(layout: Sheet, layers: [Guide], paper: a4, overlap: 10)"
   ].join("\n");
   try {
@@ -74,7 +68,7 @@ it("#2310 applies Layer-only Source settings to Canvas not actual Rust evaluatio
       const [svg, print] = [output(0, rust), output(1, rust)];
       expect(svg.drawables).toEqual(output(0, ts).drawables);
       expect(print.drawables).toEqual(output(1, ts).drawables);
-      expect(svg.drawables).toMatchObject([{ name: "Main", start: { x: 10, y: 10 }, end: { x: 40, y: 10 } }]);
+      expect(svg.drawables).toMatchObject([{ name: "HiddenOnCanvas", start: { x: 10, y: 20 }, end: { x: 30, y: 20 } }]);
       expect(print.drawables).toMatchObject([{ name: "HiddenOnCanvas", start: { x: 10, y: 20 }, end: { x: 30, y: 20 } }]);
       const svgPath = join(temp, `${Number(show)}.svg`);
       const pdfPath = join(temp, `${Number(show)}.pdf`);
@@ -83,7 +77,36 @@ it("#2310 applies Layer-only Source settings to Canvas not actual Rust evaluatio
       const svgText = readFileSync(svgPath, "utf8");
       const pdf = parsePdf(readFileSync(pdfPath));
       expect(pdf.pages).toHaveLength(1);
-      expect(pdf.pages[0]!.ops.some((op, i, ops) => op.op === "m" && ops[i + 1]?.op === "l")).toBe(true);
+      const page = pdf.pages[0]!;
+      expect(page.box).toEqual([0, 0, 595.276, 841.89]);
+      const clip = page.ops.findIndex(op => op.op === "W");
+      const restore = page.ops.findIndex((op, i) => i > clip && op.op === "Q");
+      expect(clip).toBeGreaterThan(0);
+      expect(restore).toBeGreaterThan(clip);
+      const painted = page.ops.slice(clip + 1, restore).filter(op => ["m", "l", "S"].includes(op.op));
+      expect(painted.map(op => op.op)).toEqual(["m", "l", "S"]);
+      // A4 with overlap 10 starts at (-10,-10) mm. Only the selected
+      // Guide line, not the always-visible Ink decoy or page guides, is clipped.
+      const pt = 72 / 25.4;
+      for (const [actual, world] of [[painted[0]!.args, [10, 20]], [painted[1]!.args, [30, 20]]] as const) {
+        expect(Number(actual[0])).toBeCloseTo((world[0]! + 10) * pt, 3);
+        expect(Number(actual[1])).toBeCloseTo((world[1]! + 10) * pt, 3);
+      }
+      const svgDom = new DOMParser().parseFromString(svgText, "image/svg+xml");
+      expect(svgDom.querySelector("parsererror")).toBeNull();
+      expect(svgDom.documentElement.getAttribute("viewBox")).toBe("0 0 20.265 0.265");
+      expect(svgDom.documentElement.getAttribute("width")).toBe("20.265mm");
+      expect(svgDom.documentElement.getAttribute("height")).toBe("0.265mm");
+      expect([...svgDom.querySelectorAll("path")].map(path => path.getAttribute("d"))).toEqual([
+        "M 0.132 0.132 L 20.132 0.132"
+      ]);
+      const halfStroke = 25.4 / 192;
+      for (const bounds of [svg.renderedBounds, print.renderedBounds]) {
+        expect(bounds.minX).toBeCloseTo(10 - halfStroke, 8);
+        expect(bounds.minY).toBeCloseTo(20 - halfStroke, 8);
+        expect(bounds.maxX).toBeCloseTo(30 + halfStroke, 8);
+        expect(bounds.maxY).toBeCloseTo(20 + halfStroke, 8);
+      }
       return { svgText, svgBounds: svg.renderedBounds, printBounds: print.renderedBounds, pdfPages: pdf.pages };
     });
     expect(artifacts[1]).toEqual(artifacts[0]);

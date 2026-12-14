@@ -368,4 +368,12 @@ it("#2310 preserves authored visibility during unrelated model patches and refus
   expect(patched.value.sourceText.split("\n").slice(0, 3)).toEqual(source.split("\n").slice(0, 3));
   expect(patched.value.doc.document.elements.find(element => element.name === "Mark")).toMatchObject({ x: 8 });
   expect(() => regenerateCanonicalFromModel(data, 1)).toThrow("SourceのLayer表示設定");
+  const projected = snapshotToDslData(data);
+  expect(projected.sourceLayerVisibilityValues).toEqual(data.sourceLayerVisibilityValues);
+  expect(() => generateShadowFromModel(projected, 1)).toThrow("SourceのLayer表示設定");
+  const failure = vi.fn();
+  expect(() => safeGenerateShadowFromModel(projected, 1, failure)).toThrow("SourceのLayer表示設定");
+  expect(failure).toHaveBeenCalledTimes(1);
+  const old = { text: "nui 1\nprint Broken(", compiled: compileDslDocument("nui 1\nprint Broken(") };
+  expect(advanceShadow(old, projected, 1)).toBe(old);
 });

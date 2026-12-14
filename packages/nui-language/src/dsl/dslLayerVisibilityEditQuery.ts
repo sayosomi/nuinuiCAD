@@ -6,7 +6,7 @@ import { reconcileStatements } from "../document/statementReconciler";
 import { buildMultiDocumentImportGraph } from "../document/multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import { createModuleRuntimeContext } from "./moduleRuntimeContext";
-import { compileDslLayerVisibilityValues, findDslLayerBooleanControl, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
+import { compileDslLayerVisibilityValues, findDslLayerBooleanControl, moduleLayerVisibilityControl, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
 import { physicalSpanForLogicalRange, type DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { scanDslNesting } from "./dslArgScanner";
 
@@ -86,10 +86,13 @@ export const planDslLayerVisibilityEdit = ({
         ? [...foreign.statementIdByStatementIndex].find(([, id]) => id === slot.layerStatementId)?.[0]
         : compiled.statementMap.statementIndexByStatementId?.get(slot.layerStatementId);
       if (layerIndex === undefined) return null;
-      const definitionValue = foreign
+      const authoredValue = foreign
         ? compileDslLayerVisibilityValues(foreign.statements, foreign.sourceLexicalNamespace,
           foreign.statementIdByStatementIndex, foreign.moduleSemanticAnalysis, undefined).values.get(layerIndex)
         : compiled.document.sourceLayerVisibilityValues?.get(layerIndex);
+      const definitionValue = authoredValue && moduleLayerVisibilityControl(authoredValue,
+        foreign?.moduleSemanticAnalysis ?? compiled.moduleSemanticAnalysis);
+      if (authoredValue?.kind === "moduleLocal" && !definitionValue) return null;
       if (definitionValue?.kind !== "moduleParameter") return appendSetting(slot.reference);
       const instance = compiled.moduleSemanticAnalysis?.instances.find(candidate => {
         const path = context ? context.runtimePathForInstance([], candidate) : [candidate.statementId];
@@ -149,8 +152,21 @@ export const planDslLayerVisibilityEdit = ({
       (target.kind === "public" && statement.configuration?.kind !== "public")) return null;
   if (resetToDefault) {
     // Only the settings syntax is removed; keep any author comment or EOL.
-    const span = singleSegment(statement.physicalSpan, sourceRevision);
-    return span ? makeEdit(span.from, span.to, "") : null;
+    const span = statement.physicalSpan;
+    if (!span?.segments.length || span.sourceRevision !== sourceRevision) return null;
+    const [first, ...rest] = span.segments;
+    let previous = first!;
+    let preserved = "";
+    for (const segment of rest) {
+      if (segment.from < previous.to) return null;
+      const from = rawOffsetFor(sourceText, previous.to), to = rawOffsetFor(sourceText, segment.from);
+      if (from < 0 || to < from) return null;
+      // Continuation separators, indentation and comments belong to the
+      // intervening Source, not to the projected statement syntax.
+      preserved += sourceText.slice(from, to);
+      previous = segment;
+    }
+    return makeEdit(first!.from, previous.to, preserved);
   }
   const value = compiled.document.sourceLayerVisibilityValues?.get(statementIndex);
   if (value?.kind === "binding") return bindingEdit(value.bindingId);
@@ -202,11 +218,21 @@ export const planDslLayerVisibilityOperation = (input: {
   return { edits, sourceText };
 };
 
+type ExpectedDslLayerVisibilityEdit = { priorSourceText: string; operation: DslLayerVisibilityOperation };
+
+const publicLayerKey = (target: Pick<DslPublicLayerVisibilitySlot, "definitionDocumentId" | "layerStatementId" | "instancePath">) =>
+  JSON.stringify([target.definitionDocumentId ?? null, target.layerStatementId, target.instancePath]);
+
 /** Compile proposed Source with the same saved graph inputs. This loader has
  * no filesystem route and cannot admit a changed/imported dependency. */
 export const compileDslLayerVisibilityCandidate = async (
-  sourceText: string, before: CompiledDslDocument
+  sourceText: string, before: CompiledDslDocument, expected: ExpectedDslLayerVisibilityEdit
 ): Promise<CompiledDslDocument | null> => {
+  const plan = planDslLayerVisibilityOperation({
+    sourceText: expected.priorSourceText, sourceRevision: before.spans.sourceMap.sourceRevision,
+    compiled: before, operation: expected.operation
+  });
+  if (!plan || plan.sourceText !== sourceText) return null;
   const previous = before.statementMap;
   const sourceRevision = before.spans.sourceMap.sourceRevision + 1;
   if (!before.document || !previous || !Number.isSafeInteger(sourceRevision)) return null;
@@ -267,6 +293,56 @@ export const compileDslLayerVisibilityCandidate = async (
     const nextIndex = nextIds?.get(id);
     const current = nextIndex === undefined ? undefined : candidate.statements[nextIndex];
     if (!current || old.kind !== current.kind || old.name !== current.name) return null;
+  }
+  // The recompiled targets, not a successful parser alone, decide whether the
+  // edit took effect on the same owner. The inverse lookup of a non-reset must
+  // reach a Boolean token authored by this edit; a lost or redirected control
+  // cannot satisfy this condition by simply producing a valid document.
+  const configuredBefore = new Map((before.document.sourcePublicLayerVisibilityConfigurations ?? []).map(c => [publicLayerKey(c), c.reference]));
+  const configuredAfter = new Map((candidate.document.sourcePublicLayerVisibilityConfigurations ?? []).map(c => [publicLayerKey(c), c.reference]));
+  const requestedPublic = new Set(expected.operation.targets.flatMap(target => target.kind === "public" ? [publicLayerKey(target)] : []));
+  for (const [key, reference] of configuredBefore) {
+    if (!requestedPublic.has(key) && configuredAfter.get(key) !== reference) return null;
+  }
+  for (const key of configuredAfter.keys()) {
+    if (!configuredBefore.has(key) && !requestedPublic.has(key)) return null;
+  }
+
+  let shift = 0;
+  const changedRanges = plan.edits.map(edit => {
+    const from = edit.from + shift;
+    const to = from + edit.newText.length;
+    shift += edit.newText.length - (edit.to - edit.from);
+    return { from, to };
+  });
+  for (const target of expected.operation.targets) {
+    if (target.kind === "public") {
+      const key = publicLayerKey(target);
+      const slot = candidate.document.sourcePublicLayerVisibilitySlots?.find(item => publicLayerKey(item) === key);
+      if (!slot) return null;
+      if (expected.operation.resetToDefault) {
+        if (!configuredBefore.has(key) || configuredAfter.has(key)) return null;
+        continue;
+      }
+    }
+    if (expected.operation.resetToDefault) return null;
+    let candidateTarget = target;
+    if (target.kind === "declaration") {
+      const beforeIndex = previous.statementIndexByStatementId?.get(target.statementId) ??
+        (target.sourceNameRange ? before.statements.findIndex(statement => {
+          const range = singleSegment(statement.namePhysicalSpan, before.spans.sourceMap.sourceRevision);
+          return statement.kind === "layerDeclaration" && !statement.configuration &&
+            range?.from === target.sourceNameRange?.from && range?.to === target.sourceNameRange?.to;
+        }) : undefined);
+      const id = beforeIndex === undefined ? undefined : previous.statementIdByStatementIndex?.get(beforeIndex);
+      if (!id) return null;
+      candidateTarget = { kind: "declaration", statementId: id };
+    }
+    const inverse = planDslLayerVisibilityEdit({ compiled: candidate, sourceText, sourceRevision,
+      target: candidateTarget, visible: !expected.operation.visible });
+    if (!inverse || inverse.expectedText !== String(expected.operation.visible) ||
+        inverse.newText !== String(!expected.operation.visible) ||
+        !changedRanges.some(range => inverse.from >= range.from && inverse.to <= range.to)) return null;
   }
   return candidate;
 };

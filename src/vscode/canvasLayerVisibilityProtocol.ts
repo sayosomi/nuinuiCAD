@@ -22,4 +22,5 @@ export type VscodeCanvasLayerBindingDefinition = {
   documentVersion: number;
   sourceRevision: number;
   bindingId: string;
+  graphRevision?: number;
 };

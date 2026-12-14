@@ -54,6 +54,7 @@ import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 
 export type DslCompletionContext =
   | { kind: "layerReference"; from: number; to: number; prefix: string | null }
+  | { kind: "layerVisibilityOperand"; from: number; to: number; prefix: string }
   | { kind: "publicLayerMember"; from: number; to: number; prefix: string; receiver: string }
   | { kind: "exportLayerTarget"; from: number; to: number; prefix: string; groupPath?: string }
   | { kind: "knotArgument"; from: number; to: number; used: ReadonlySet<string> }
@@ -693,7 +694,23 @@ const publicLayerContextAt = (code: string, pos: number): DslCompletionContext =
     const start = setting[0].length;
     const token = /^[^\s(]+/.exec(code.slice(start))?.[0];
     if (token && pos >= start && pos <= start + token.length) return publicMemberAt(start, start + token.length);
-    return null;
+    if (!token) return null;
+    const opener = /^\s*\(/.exec(code.slice(start + token.length));
+    if (!opener) return null;
+    const open = start + token.length + opener[0].length - 1;
+    const end = scanDslNesting(code).matchedDelimiters.find(pair => pair.open.index === open)?.close.index ?? code.length;
+    if (pos <= open || pos > end) return null;
+    const argument = /^\s*visible\s*:/.exec(code.slice(open + 1, end));
+    if (!argument) return null;
+    const valueStart = open + 1 + argument[0].length;
+    if (pos < valueStart) return null;
+    const whole = code.slice(valueStart, end);
+    const value = whole.trim();
+    if (!value) return { kind: "layerVisibilityOperand", from: pos, to: pos, prefix: "" };
+    const from = valueStart + whole.length - whole.trimStart().length;
+    const to = from + value.length;
+    if (pos < from || pos > to || !/^(?:::)?[\p{L}\p{N}_]+(?:::[\p{L}\p{N}_]*)*$/u.test(value)) return null;
+    return { kind: "layerVisibilityOperand", from, to, prefix: code.slice(from, pos) };
   }
   const output = /^\s*(?:svg|print)\s+[^\s(]+\s*\(/.exec(code);
   if (!output) return null;

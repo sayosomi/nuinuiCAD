@@ -590,3 +590,46 @@ it("#2310 exposes one keyboard-operated Layer group for a shared binding and kee
   expect(onGroupToggle).toHaveBeenCalledExactlyOnceWith(rows.slice(0, 2));
   expect(onToggle).not.toHaveBeenCalled();
 });
+
+it("#2310 resets just a grouped public override and waits for the Source echo to regroup", () => {
+  const binding = { bindingId: "binding:flag", name: "ShowGuide", impact: "nonLayer" as const };
+  const root: CanvasLayerRow = { id: "root", name: "Root", label: "Root", isDefault: false, sourceVisible: false,
+    sourceTarget: { kind: "declaration", statementId: "root" }, sourceGroup: binding };
+  const caller: CanvasLayerRow = { id: "caller", name: "Guide", label: "A.Guide", isDefault: false, sourceVisible: false,
+    sourceTarget: { kind: "public", reference: "A.Guide", layerStatementId: "guide", instancePath: ["A"] },
+    sourceGroup: binding, hasPublicOverride: true };
+  const onToggle = vi.fn(), onGroupToggle = vi.fn(), onResetToModuleDefault = vi.fn();
+  const view = (rows: readonly CanvasLayerRow[]) => <div className="canvas-viewport"><CanvasLayerPanel
+    layers={rows} sourceEdits hiddenLayerIds={new Set(rows.filter(row => row.sourceVisible === false).map(row => row.id))}
+    onToggle={onToggle} onGroupToggle={onGroupToggle} onResetToModuleDefault={onResetToModuleDefault} /></div>;
+  const mounted = render(view([root, caller]));
+  const details = screen.getByText("Controlled Layers").closest("details")!;
+  details.open = true;
+  expect(screen.queryByRole("checkbox", { name: "Show layer A.Guide" })).toBeNull();
+  const reset = screen.getByRole("button", { name: "Use Module default for A.Guide" });
+  fireEvent.click(reset);
+  expect(onResetToModuleDefault).toHaveBeenCalledExactlyOnceWith("caller");
+  expect(onGroupToggle).not.toHaveBeenCalled();
+  expect(onToggle).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Use Module default for A.Guide" })).toBe(reset);
+  expect(screen.queryByRole("checkbox", { name: "Show layer A.Guide" })).toBeNull();
+
+  mounted.rerender(view([root, { ...caller, sourceGroup: undefined, hasPublicOverride: undefined, sourceVisible: true }]));
+  expect(screen.queryByRole("button", { name: "Use Module default for A.Guide" })).toBeNull();
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Show layer A.Guide" }).checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Show layer group ShowGuide" }).checked).toBe(false);
+});
+
+it("#2310 explains a known computed Layer value without admitting a write", () => {
+  const onToggle = vi.fn();
+  const computed: CanvasLayerRow = { id: "calc", name: "Guide", label: "Guide", isDefault: false, sourceVisible: true,
+    sourceTarget: { kind: "declaration", statementId: "guide" }, sourceControl: { kind: "binding", bindingId: "computed" } };
+  render(<div className="canvas-viewport"><CanvasLayerPanel layers={[computed]} sourceEdits
+    hiddenLayerIds={new Set()} onToggle={onToggle}/></div>);
+  const checkbox = screen.getByRole<HTMLInputElement>("checkbox", { name: "Show layer Guide" });
+  expect(checkbox.checked).toBe(true);
+  expect(checkbox.disabled).toBe(true);
+  expect(screen.getByText("This Source value cannot be changed from Canvas.")).toBeTruthy();
+  fireEvent.click(checkbox);
+  expect(onToggle).not.toHaveBeenCalled();
+});

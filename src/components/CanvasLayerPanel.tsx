@@ -481,32 +481,39 @@ export const CanvasLayerPanel = ({
   }
   const ja = typeof document !== "undefined" && document.documentElement.lang.startsWith("ja");
   const completedToggle = (event: React.ChangeEvent<HTMLInputElement>, toggle: () => void) => {
-    if (event.defaultPrevented || event.nativeEvent.defaultPrevented) return;
+    if (event.currentTarget.disabled || event.defaultPrevented || event.nativeEvent.defaultPrevented) return;
     const control = event.currentTarget;
     const completedWithMouse = mouseToggle.current?.control === control && mouseToggle.current.click === event.nativeEvent;
     mouseToggle.current = null;
     toggle();
     if (completedWithMouse) onMouseToggleComplete?.(control);
   };
-  const renderRow = (layer: CanvasLayerRow) => (
-    <div key={layer.id}>
-      <label className="canvas-layer-row" title={sourceEdits && layer.sourceVisible === null
-        ? (ja ? "現在のSourceでは表示を確認できません" : "Visibility unavailable in the current Source") : layer.label}>
-        <input type="checkbox" aria-label={`Show layer ${layer.label}`}
+  const resetToModuleDefault = (layer: CanvasLayerRow) => sourceEdits && layer.hasPublicOverride && onResetToModuleDefault
+    ? (
+      <button type="button" disabled={sourceEditsDisabled}
+        aria-label={ja ? `${layer.label}をModuleの既定に戻す` : `Use Module default for ${layer.label}`}
+        onClick={() => onResetToModuleDefault(layer.id)}>{ja ? "Moduleの既定に戻す" : "Use Module default"}</button>
+    ) : null;
+  const renderRow = (layer: CanvasLayerRow) => {
+    const reason = !sourceEdits ? undefined : layer.sourceVisible === null
+      ? (ja ? "現在のSourceでは表示を確認できません。" : "Visibility unavailable in the current Source.")
+      : layer.sourceReadOnly || (layer.sourceControl?.kind === "binding" && !layer.sourceGroup)
+      ? (ja ? "このSourceの値はCanvasから変更できません。" : "This Source value cannot be changed from Canvas.")
+      : !layer.sourceTarget
+      ? (ja ? "この文書からはこのLayerを変更できません。" : "This Layer cannot be changed from this document.")
+      : undefined;
+    return <div key={layer.id}>
+      <label className="canvas-layer-row" title={reason ?? layer.label}>
+        <input type="checkbox" aria-label={`Show layer ${layer.label}`} aria-description={reason}
           checked={!hiddenLayerIds.has(layer.id)}
-          disabled={sourceEdits && (sourceEditsDisabled || !layer.sourceTarget || layer.sourceReadOnly || layer.sourceVisible === null ||
-            (layer.sourceControl?.kind === "binding" && !layer.sourceGroup))}
+          disabled={sourceEdits && (sourceEditsDisabled || !!reason)}
           onChange={(event) => completedToggle(event, () => onToggle(layer.id))}
         />
-        <span>{layer.label}</span>
+        <span>{layer.label}</span>{reason && <small>{reason}</small>}
       </label>
-      {sourceEdits && layer.hasPublicOverride && onResetToModuleDefault && (
-        <button type="button" disabled={sourceEditsDisabled}
-          aria-label={`Use Module default for ${layer.label}`}
-          onClick={() => onResetToModuleDefault(layer.id)}>{ja ? "Moduleの既定に戻す" : "Use Module default"}</button>
-      )}
-    </div>
-  );
+      {resetToModuleDefault(layer)}
+    </div>;
+  };
 
   return (
     <fieldset
@@ -574,7 +581,10 @@ export const CanvasLayerPanel = ({
             </label>
             <details>
               <summary>{ja ? "対象Layer" : "Controlled Layers"}</summary>
-              {children.map(child => <div key={child.id}>{child.label}</div>)}
+              {children.map(child => <div key={child.id}>
+                <span>{child.label}</span>
+                {resetToModuleDefault(child)}
+              </div>)}
             </details>
           </div>;
         })}

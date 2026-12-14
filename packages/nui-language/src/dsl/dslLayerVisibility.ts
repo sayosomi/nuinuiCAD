@@ -265,3 +265,55 @@ export const findDslLayerBooleanControl = (
   }
   return null;
 };
+
+/** Follow only checked Module-local scalar references. The stored authored
+ * value still names the operand used for navigation and evaluation. */
+export const moduleLayerVisibilityControl = (
+  value: DslLayerVisibilityValue,
+  analysis: ModuleSemanticAnalysis | undefined
+): DslLayerVisibilityValue | null => {
+  if (value.kind !== "moduleLocal") return value;
+  const definition = analysis?.definitionsByStatementId.get(value.definitionStatementId);
+  if (!definition) return null;
+  let id = value.statementId;
+  const seen = new Set<string>();
+  while (!seen.has(id)) {
+    seen.add(id);
+    const local = definition.localScalars.find(candidate => candidate.statementId === id);
+    if (local?.type?.kind !== "boolean" || local.initializer?.type?.kind !== "boolean") return null;
+    const initializer = local.initializer;
+    if (initializer.ast.kind !== "reference") {
+      return { ...value, statementId: id, bindingId: bindingIdForStableStatementId(id) };
+    }
+    if (initializer.references.length !== 1) return null;
+    const ref = initializer.references[0];
+    if (ref?.resolution !== "resolved" || !ref.target) return null;
+    if (ref.target.kind === "parameter") {
+      const slot = ref.target;
+      if (slot.definitionStatementId !== definition.statementId ||
+          definition.parameters[slot.parameterIndex]?.valueType?.kind !== "boolean" ||
+          definition.parameters[slot.parameterIndex]?.optional) return null;
+      return { kind: "moduleParameter", slot };
+    }
+    if (ref.target.kind !== "moduleLocal" || ref.target.carryBindingId !== undefined) return null;
+    id = ref.target.statementId;
+  }
+  return null;
+};
+
+export class DslLayerVisibilityRegenerationError extends Error {}
+
+/** The model alone cannot reconstruct authored Boolean or public overrides. */
+export const assertDslLayerVisibilityRegenerable = (document: Pick<
+  import("./dslDocument").DslDocumentData,
+  "sourceLayerVisibilityValues" | "sourcePublicLayerVisibilityConfigurations" |
+  "sourceDefaultLayerVisibilityLiteral" | "sourceLayerDeclarations"
+>) => {
+  const representable = (document.sourceDefaultLayerVisibilityLiteral === undefined ? 0 : 1) +
+    (document.sourceLayerDeclarations ?? []).filter(layer => layer.visibilityLiteral !== undefined &&
+      (layer.scopeKind === "root" || (layer.scopeKind === "group" && layer.groupElementId !== undefined))).length;
+  if (document.sourcePublicLayerVisibilityConfigurations?.length ||
+      (document.sourceLayerVisibilityValues?.size ?? 0) > representable) {
+    throw new DslLayerVisibilityRegenerationError("SourceのLayer表示設定をモデルから安全に再生成できません。");
+  }
+};

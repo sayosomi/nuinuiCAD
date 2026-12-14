@@ -5,6 +5,7 @@ import {
   type DslDocumentData,
   type DslMajorVersion
 } from "../dsl/dslDocument";
+import { assertDslLayerVisibilityRegenerable, DslLayerVisibilityRegenerationError } from "../dsl/dslLayerVisibility";
 import { isElementDslStatement, parseDsl } from "../dsl/dslParser";
 import type {
   DslStatement } from "../dsl/dslTypes";
@@ -42,6 +43,8 @@ export type ShadowState = {
 // 影機構自体の純粋性維持)。読むフィールドだけを構造的に受け取る。
 export type ModelSnapshotForShadow = {
   elements: CadElement[];
+  sourceLayerVisibilityValues?: DslDocumentData["sourceLayerVisibilityValues"];
+  sourcePublicLayerVisibilityConfigurations?: DslDocumentData["sourcePublicLayerVisibilityConfigurations"];
   sourceDefaultLayerVisibilityLiteral?: DslDocumentData["sourceDefaultLayerVisibilityLiteral"];
   sourceLayerDeclarations?: DslDocumentData["sourceLayerDeclarations"];
   sourceLayerMembershipsBySourceStatementId?: DslDocumentData["sourceLayerMembershipsBySourceStatementId"];
@@ -57,6 +60,10 @@ export type ModelSnapshotForShadow = {
 
 export const snapshotToDslData = (snapshot: ModelSnapshotForShadow): DslDocumentData => ({
   elements: snapshot.elements,
+  ...(snapshot.sourceLayerVisibilityValues ? { sourceLayerVisibilityValues: snapshot.sourceLayerVisibilityValues } : {}),
+  ...(snapshot.sourcePublicLayerVisibilityConfigurations ? {
+    sourcePublicLayerVisibilityConfigurations: snapshot.sourcePublicLayerVisibilityConfigurations
+  } : {}),
   ...(snapshot.sourceDefaultLayerVisibilityLiteral === undefined ? {} : {
     sourceDefaultLayerVisibilityLiteral: snapshot.sourceDefaultLayerVisibilityLiteral
   }),
@@ -148,6 +155,7 @@ const compileWithZippedIds = (text: string, elements: readonly CadElement[]): Sh
 // unexpected serializer/parser/compiler invariant break; the safe wrapper is
 // retained as the final defense for that class of failure.
 export const generateShadowFromModel = (afterDoc: DslDocumentData, majorVersion: DslMajorVersion): ShadowState => {
+  assertDslLayerVisibilityRegenerable(afterDoc);
   const text = serializeDocumentToDsl(afterDoc, majorVersion);
   const result = compileWithZippedIds(text, afterDoc.elements);
   if (!result.ok) {
@@ -170,6 +178,7 @@ export const safeGenerateShadowFromModel = (
     return generateShadowFromModel(afterDoc, majorVersion);
   } catch (error) {
     onFailure?.(error instanceof Error ? error.message : String(error));
+    if (error instanceof DslLayerVisibilityRegenerationError) throw error;
     return { text: MINIMAL_SHADOW_TEXT, compiled: compileDslDocument(MINIMAL_SHADOW_TEXT) };
   }
 };

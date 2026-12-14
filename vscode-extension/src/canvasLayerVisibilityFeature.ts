@@ -43,7 +43,9 @@ export const applyCanvasLayerVisibilityEdit = async (
     const plan = planDslLayerVisibilityOperation({
       sourceText: source.sourceText, sourceRevision: authority.sourceRevision, compiled: authority.compiled, operation
     });
-    if (!plan || !await compileDslLayerVisibilityCandidate(plan.sourceText, authority.compiled)) return false;
+    if (!plan || !await compileDslLayerVisibilityCandidate(plan.sourceText, authority.compiled, {
+      priorSourceText: source.sourceText, operation
+    })) return false;
     if (!await authority.savedDependenciesAreCurrent() || !source.isCurrent() || !authority.isCurrent()) return false;
     return await source.apply(plan.edits, plan.sourceText);
   } catch {
