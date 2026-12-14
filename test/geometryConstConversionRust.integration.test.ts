@@ -10,6 +10,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { runtimeScalarDiagnostics } from "../src/scalars/runtimeScalarDiagnostics";
 import { proveGeometryConstConversion } from "../src/geometry/geometryConstConversionProof";
 import { evaluateOutputPlan } from "../src/output/outputCore";
+import { canvasLayerVisibleElementIds, projectCanvasLayerPresentation } from "../src/model/canvasLayerPresentation";
 import { evaluatePreparedRust, prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { createRustStdioParityClient } from "./evaluationParitySupport";
 
@@ -365,3 +366,135 @@ it("preserves the independently expected print and SVG output across a geometry/
   expect(await plans(change.candidate)).toEqual(baseline);
   expect(await plans(backward.change.candidate)).toEqual(baseline);
 });
+
+it("#2166 retains explicit Ink through a real round trip while only its drawable leaves selected output", async () => {
+  const original = [
+    "nui 1", "layer Base", "layer Ink(visible: false)", "group Pattern in Base {",
+    "  line BaseEdge = segment(start: (0, 15), end: (10, 15))",
+    "  line Subject in Ink = segment(start: (0, 0), end: (3, 4))",
+    "  line InkEdge in Ink = segment(start: (10, 0), end: Subject#end)",
+    "}", "layout Sheet {", "  place Pattern(at: (10, 20))", "}",
+    "print InkPrint(layout: Sheet, layers: [Ink], paper: a4, overlap: 0)",
+    "svg InkVector(layout: Sheet, layers: [Ink], margin: 0)",
+    "print BasePrint(layout: Sheet, layers: [Base], paper: a4, overlap: 0)",
+    "svg BaseVector(layout: Sheet, layers: [Base], margin: 0)"
+  ].join("\n");
+  const forward = planFor(original, "to-const");
+  expect(forward.proposedSource).toBe(original.replace("line Subject", "const Subject: line"));
+  const replaced = verifyGeometryConstConversionSemantics(
+    { normalizedSource: forward.proposedSource, sourceRevision: 2 }, forward.candidate,
+    forward.proposedSource.indexOf("Subject"), "to-drawable"
+  );
+  expect(replaced.status).toBe("candidate");
+  if (replaced.status !== "candidate") throw new Error("missing exact backward proof");
+  expect(replaced.change.proposedSource).toBe(original);
+  const [before, constant] = await evaluateBoth(forward);
+  const [, restored] = await evaluateBoth(replaced.change);
+  for (const [artifact, payload, drawn] of [
+    [forward.before, before, true], [forward.candidate, constant, false], [replaced.change.candidate, restored, true]
+  ] as const) {
+    checkPayload(payload, forward.header.statementId, drawn, line(0, 0, 3, 4));
+    expect(payload.computedGeometry.find(item => item.name === "InkEdge")).toMatchObject(line(10, 0, 3, 4));
+    expect(payload.computedGeometry.find(item => item.name === "BaseEdge")).toMatchObject(line(0, 15, 10, 15));
+    const evaluation = evaluationPayloadToResult(payload);
+    const presentation = projectCanvasLayerPresentation({
+      compiledDocument: artifact, elements: artifact.document.elements, evaluation, sourceVisibility: true
+    });
+    const displayIds = canvasLayerVisibleElementIds(new Set(evaluation.computedGeometry.keys()), presentation);
+    const names = [...evaluation.computedGeometry].filter(([id]) => displayIds.has(id)).map(([, item]) => item.name);
+    expect(names).toContain("BaseEdge");
+    expect(names).not.toContain("InkEdge");
+    expect(names).not.toContain("Subject");
+    for (const output of [...artifact.document.printOutputs, ...artifact.document.svgOutputs]) {
+      const ink = output.layers[0]?.name === "Ink";
+      const plan = await evaluateOutputPlan({ compiledDocument: artifact, output, evaluate: async (elements, options) => {
+        const prepared = prepareRustEvaluation(elements, options);
+        expect(prepared.rustEligible).toBe(true);
+        const e = await evaluatePreparedRust(prepared, frame => rust.evaluateInput(frame));
+        expect(e.errors).toEqual([]);
+        return e;
+      } });
+      expect(plan.placements).toHaveLength(1);
+      expect(plan.drawables.map(item => item.name).sort()).toEqual(ink ? drawn ? ["InkEdge", "Subject"] : ["InkEdge"] : ["BaseEdge"]);
+      expect(plan.drawables.find(item => item.name === (ink ? "InkEdge" : "BaseEdge"))).toMatchObject(
+        ink ? { kind: "line", start: xy(20, 20), end: xy(13, 24) } : { kind: "line", start: xy(10, 35), end: xy(20, 35) }
+      );
+      if (ink && drawn) expect(plan.drawables.find(item => item.name === "Subject")).toMatchObject({ kind: "line", start: xy(10, 20), end: xy(13, 24) });
+    }
+  }
+}, 90_000);
+
+
+it.each([
+  ["point", "point", "coordinate(x: 3, y: 4)", "line Edge = segment(start: (0, 0), end: Subject)", point(3, 4)],
+  ["line", "path", "polyline(points: [Origin, Tip, Third], closed: false)", "", expectedGeometry[14]],
+  ["arc", "path", "arc(center: Origin, radius: 5, start: 0, end: 90)", "", arc(0, 0, 5)],
+  ["curve", "path", "bezier(start: Origin, end: Tip, startAngle: 0, startLength: 1, endAngle: 90, endLength: 1)", "", expectedGeometry[15]]
+] as const)("#2166 preserves explicit Ink on the %s ⇄ const %s Rust round trip", async (category, type, initializer, consumer, expected) => {
+  const source = fixture(`${category} Subject in Ink = ${initializer}`, consumer).replace("nui 1", "nui 1\nlayer Ink");
+  const forward = planFor(source, "to-const");
+  expect(forward.before.diagnostics).toEqual([]);
+  expect(forward.proposedSource).toBe(source.replace(`${category} Subject`, `const Subject: ${type}`));
+  const reverse = verifyGeometryConstConversionSemantics(
+    { normalizedSource: forward.proposedSource, sourceRevision: 2 }, forward.candidate,
+    forward.proposedSource.indexOf("Subject"), "to-drawable"
+  );
+  expect(reverse.status).toBe("candidate");
+  if (reverse.status !== "candidate") throw new Error("missing exact reverse proof");
+  expect(reverse.change.proposedSource).toBe(source);
+  for (const [plan, drawnBefore] of [[forward, true], [reverse.change, false]] as const) {
+    const [before, after] = await evaluateBoth(plan);
+    for (const [artifact, payload, drawn] of [[plan.before, before, drawnBefore], [plan.candidate, after, !drawnBefore]] as const) {
+      const ink = artifact.sourceLexicalNamespace!.layerDeclarations.find(layer => layer.name === "Ink")!;
+      const assignment = { explicit: true, layerName: "Ink", layerIdentity: ink.statementId };
+      expect(artifact.document.sourceLayerMembershipsBySourceStatementId?.get(plan.header.statementId)).toEqual(assignment);
+      expect(artifact.document.sourceLayerMembershipsByElementId?.get(plan.header.statementId)).toEqual(drawn ? assignment : undefined);
+      checkPayload(payload, plan.header.statementId, drawn, expected);
+      if (consumer) {
+        expect(payload.computedGeometry.find(item => item.name === "Edge")).toMatchObject(line(0, 0, 3, 4));
+      }
+    }
+  }
+});
+
+it.each([[true, true], [false, true], [true, false], [false, false]] as const)(
+  "#2166 keeps the Ink=%s and Base=%s Canvas controls independent in a real round trip", async (ink, base) => {
+    const source = [
+      "nui 1", `layer Ink(visible: ${ink})`, `layer Base(visible: ${base})`, "group G in Base {",
+      "  line Subject in Ink = segment(start: (0, 0), end: (3, 4))",
+      "  line InkEdge in Ink = segment(start: (10, 0), end: Subject#end)",
+      "  line BaseEdge = segment(start: (0, 15), end: (10, 15))", "}"
+    ].join("\n");
+    const forward = planFor(source, "to-const");
+    const reverse = verifyGeometryConstConversionSemantics(
+      { normalizedSource: forward.proposedSource, sourceRevision: 2 }, forward.candidate,
+      forward.proposedSource.indexOf("Subject"), "to-drawable"
+    );
+    expect(reverse.status).toBe("candidate");
+    if (reverse.status !== "candidate") throw new Error("missing exact reverse proof");
+    expect(reverse.change.proposedSource).toBe(source);
+    for (const [plan, drawnBefore] of [[forward, true], [reverse.change, false]] as const) {
+      const [before, after] = await evaluateBoth(plan);
+      for (const [artifact, payload, drawn] of [[plan.before, before, drawnBefore], [plan.candidate, after, !drawnBefore]] as const) {
+        checkPayload(payload, plan.header.statementId, drawn, line(0, 0, 3, 4));
+        expect(payload.computedGeometry.find(item => item.name === "InkEdge")).toMatchObject(line(10, 0, 3, 4));
+        expect(payload.computedGeometry.find(item => item.name === "BaseEdge")).toMatchObject(line(0, 15, 10, 15));
+        const evaluation = evaluationPayloadToResult(payload);
+        const presentation = projectCanvasLayerPresentation({
+          compiledDocument: artifact, elements: artifact.document.elements, evaluation, sourceVisibility: true
+        });
+        const inkRow = presentation.layers.find(layer => layer.name === "Ink")!;
+        const baseRow = presentation.layers.find(layer => layer.name === "Base")!;
+        expect(inkRow.sourceVisible).toBe(ink);
+        expect(baseRow.sourceVisible).toBe(base);
+        for (const [name, row] of [["InkEdge", inkRow], ["BaseEdge", baseRow], ...(drawn ? [["Subject", inkRow] as const] : [])] as const) {
+          const element = artifact.document.elements.find(element => element.name === name)!;
+          expect(presentation.layerIdByElementId.get(element.id)).toBe(row.id);
+        }
+        const visible = canvasLayerVisibleElementIds(new Set(evaluation.computedGeometry.keys()), presentation);
+        const names = [...evaluation.computedGeometry].filter(([id]) => visible.has(id)).map(([, item]) => item.name).sort();
+        expect(names).toEqual([...(base ? ["BaseEdge"] : []), ...(ink ? ["InkEdge"] : []), ...(ink && drawn ? ["Subject"] : [])]);
+      }
+    }
+  }
+);
