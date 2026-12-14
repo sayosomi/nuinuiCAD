@@ -1194,7 +1194,28 @@ declarations use the Layer namespace and have stable source identities.
 Same-name declarations in distinct legal scopes remain distinct. A Module body
 does not resolve an outer layer implicitly. Declarations may appear before or
 after their uses when ordinary lexical scope permits the reference. A layer
-named `default` is invalid because that name belongs to the built-in layer.
+named `default` is not a declaration because that name belongs to the built-in layer.
+
+Use `layer NAME(visible: false)` or `layer NAME(visible: showGuide)` to
+set initial Canvas visibility with a Boolean literal or a resolved Boolean
+reference. Without a setting, visibility is true. At document root only,
+`layer default(visible: false)` configures the built-in layer; it does not
+declare another Layer. A caller can override a public Layer of one Module
+instance with `layer A.Guide(visible: false)` (or `layer G::A.Guide(visible: false)`
+through an ordinary Group). An unqualified declaration is not an override.
+A public selector must resolve through the existing public Layer namespace:
+private and unknown Layers, indexed and nested selectors, duplicate settings,
+and non-Boolean values are not accepted.
+
+Canvas visibility does not change Layer membership, geometry evaluation, or
+which items formal Output Preview, SVG, and PDF include. The Canvas edits
+the authoritative Source when toggled; it does not persist a separate list of
+hidden Layer names. An editable shared Boolean and its direct aliases appear
+as one control; editing it can also change other Source expressions that use
+it. Computed caller controls cannot be inverted. A Module argument is edited
+at the call site, while an internal Module default is overridden only at an
+exposed caller Layer. Returning a Layer to the Module default deletes that
+override without editing the definition or a sibling instance.
 
 An optional `in LAYER` clause assigns a drawable declaration to exactly one
 resolved layer. It follows the optional `[Style]` selector and precedes `=`:
@@ -1264,11 +1285,13 @@ evaluation, or Module argument binding. Module bodies do not capture caller
 layers. An explicitly assigned Module-body drawable retains its definition-
 local lexical Layer identity, even when the caller has a distinct Layer with
 the same name. Nested instances use the nearest applicable explicit instance
-assignment. Layer declarations, membership, and Canvas visibility do not
-change computation gates or reevaluate geometry. Output filters by resolved
-lexical Layer identity independently of Canvas visibility. Canonical source
-serialization and reopen preserve declarations and authored `in` clauses
-without rewriting source in response to layer display state.
+assignment. Layer membership and a Layer-only Canvas visibility setting do
+not directly gate computation or formal output. Output filters by resolved
+lexical Layer identity independently of Canvas visibility. Canvas visibility
+edits write back to the current Source; reopening preserves the authored
+settings along with the declarations and `in` clauses. When the edit changes
+a shared Boolean, any other Source expressions depending on it are evaluated
+normally and may change geometry or output.
 
 ### Directed concrete arcs
 
@@ -1523,8 +1546,11 @@ on the value occurrence and do not allocate a drawable identity.
 
 Canvas visibility grouping uses Layers. The legacy declarations `role`, `view`,
 and `activeView`, and the old `roles:` assignment, are not valid nui1 syntax.
-Canvas Layer toggles do not change evaluation or the explicit Layer selection
-of `print` and `svg` outputs.
+A Layer-only visibility change directly affects only the Canvas. It does not
+change computation or the explicit Layer selection of `print` and `svg`
+outputs. When a Canvas control edits a shared Source Boolean, other
+expressions that use it are evaluated normally and can change geometry or
+the resulting output without changing the output's Layer selection.
 
 `group` combines four roles:
 

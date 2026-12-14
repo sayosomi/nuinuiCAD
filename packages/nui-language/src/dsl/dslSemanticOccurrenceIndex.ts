@@ -1,3 +1,4 @@
+import { readDslPublicLayerVisibilityTarget, resolveDslPublicLayerVisibilityTarget } from "./dslLayerVisibility";
 import { moduleScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
 import { preferredDslCaretHits } from "./dslCaretTarget";
 import { recordDefaultKeyFor } from "../scalars/recordScalarLowering";
@@ -33,7 +34,6 @@ import {
   resolveSourceLexicalPath,
   resolveSourceLexicalPathSegments,
   resolveSourceOutputLayerPath,
-  resolveSourcePublicLayer,
   resolveSourceLexicalDeclaration,
   type SourceLexicalDeclaration
 } from "./sourceLexicalNamespaceIndex";
@@ -2233,10 +2233,42 @@ const addMirrorCopyGroupOccurrences = (compiled: CompiledDslDocument, add: AddOc
   });
 };
 
+const addPublicLayerSelectorOccurrences = (
+  compiled: CompiledDslDocument, add: AddOccurrence, statementIndex: number,
+  token: string, spanStart: number
+) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis;
+  const target = namespace && analysis && resolveDslPublicLayerVisibilityTarget(
+    namespace, statementIndex, token, analysis, compiled.moduleRuntimeContext
+  );
+  if (!target) return;
+  const { authored, member, proof } = target;
+  const receiver = readDslReferencePathSegments(token, authored.pathRange.start, authored.pathRange.end);
+  if (receiver.kind !== "valid" || receiver.segments.length !== proof.receiver.segments.length) return;
+  proof.receiver.segments.forEach((declaration, i) => {
+    const segment = receiver.segments[i]!;
+    const identity: DslSemanticIdentity | null = declaration.kind === "moduleInstance"
+      ? { kind: "module", target: { kind: "moduleInstance", statementId: declaration.statementId } }
+      : declarationIdentity(compiled, declaration);
+    addPhysicalOccurrence(add, compiled, statementIndex, {
+      start: spanStart + segment.start, end: spanStart + segment.end
+    }, identity, "reference");
+  });
+  addPhysicalOccurrence(add, compiled, statementIndex, {
+    start: spanStart + member.nameRange.start, end: spanStart + member.nameRange.end
+  }, { kind: "module", target: publicSlotTarget(proof.slot, proof.definition.statementId, proof.documentId) }, "reference");
+};
+
 const addSourceOutputOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence) => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return;
   for (const [statementIndex, statement] of compiled.statements.entries()) {
+    if (statement.kind === "layerDeclaration" && statement.configuration?.kind === "public" &&
+        statement.nameSpan && statement.attrs.length) {
+      addPublicLayerSelectorOccurrences(compiled, add, statementIndex, statement.configuration.reference, statement.nameSpan.start);
+      continue;
+    }
     if (statement.kind !== "layout" && statement.kind !== "print" && statement.kind !== "svg" && statement.kind !== "place") continue;
     const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
     if (!logical) continue;
@@ -2275,28 +2307,8 @@ const addSourceOutputOccurrences = (compiled: CompiledDslDocument, add: AddOccur
       while (end > start && /\s/.test(trimmed[end - 1]!)) end -= 1;
       if (start === end) continue;
       const token = trimmed.slice(start, end);
-      const authored = parseDslAuthoredGeometryOperandReference(token);
-      const member = authored?.postfix?.length === 1 ? authored.postfix[0] : undefined;
-      if (authored && member?.kind === "member" && !member.optional) {
-        const analysis = compiled.moduleSemanticAnalysis;
-        const proof = analysis && resolveSourcePublicLayer(namespace, statementIndex, authored.path, member.name,
-          analysis, compiled.moduleRuntimeContext);
-        if (!proof) continue;
-        const spanStart = valueStart + start;
-        const receiver = readDslReferencePathSegments(token, authored.pathRange.start, authored.pathRange.end);
-        if (receiver.kind !== "valid" || receiver.segments.length !== proof.receiver.segments.length) continue;
-        proof.receiver.segments.forEach((declaration, i) => {
-          const segment = receiver.segments[i]!;
-          const identity: DslSemanticIdentity | null = declaration.kind === "moduleInstance"
-            ? { kind: "module", target: { kind: "moduleInstance", statementId: declaration.statementId } }
-            : declarationIdentity(compiled, declaration);
-          addPhysicalOccurrence(add, compiled, statementIndex, {
-            start: spanStart + segment.start, end: spanStart + segment.end
-          }, identity, "reference");
-        });
-        addPhysicalOccurrence(add, compiled, statementIndex, {
-          start: spanStart + member.nameRange.start, end: spanStart + member.nameRange.end
-        }, { kind: "module", target: publicSlotTarget(proof.slot, proof.definition.statementId, proof.documentId) }, "reference");
+      if (readDslPublicLayerVisibilityTarget(token)) {
+        addPublicLayerSelectorOccurrences(compiled, add, statementIndex, token, valueStart + start);
         continue;
       }
       const parsed = parseDslSourceReference(token);
@@ -2455,6 +2467,21 @@ export const createDslSemanticOccurrenceIndex = (
     const token = logical && parseDslSourceReference(logical.logicalText.slice(span.start, span.end));
     if (token?.kind !== "valid") continue;
     addPhysicalOccurrence(add, compiled, membership.statementIndex, { start: span.start + token.reference.pathRange.start, end: span.start + token.reference.pathRange.end }, { kind: "source", statementId: declaration.statementId }, "reference");
+  }
+  for (const [statementIndex, value] of compiled.document?.sourceLayerVisibilityValues ?? []) {
+    const span = compiled.statements[statementIndex]?.payloadSpans.visible;
+    if (!span || value.kind === "literal") continue;
+    if (value.kind === "binding") {
+      addQualifiedPathOccurrences(compiled, add, statementIndex, span, { kind: "typed", bindingId: value.bindingId });
+    } else if (value.kind === "moduleLocal") {
+      addQualifiedPathOccurrences(compiled, add, statementIndex, span, semanticIdentityForModuleTarget(compiled, {
+        kind: "moduleSource", statementId: value.statementId
+      }));
+    } else {
+      addPhysicalOccurrence(add, compiled, statementIndex, span, semanticIdentityForModuleTarget(compiled, {
+        kind: "moduleParameter", slot: value.slot
+      }), "reference");
+    }
   }
   addSourceOutputOccurrences(compiled, add);
   addTransformationOccurrences(compiled, add);

@@ -1,3 +1,4 @@
+import type { VscodeCanvasLayerBindingDefinition, VscodeCanvasLayerVisibilityEdit, VscodeCanvasLayerVisibilityEditResult } from "./canvasLayerVisibilityProtocol";
 import type { NativeReleaseHostEvidence } from "../performance/nativeCanvasReleaseHostTimeline";
 import type {
   CanvasGeneratedDefinitionConfirm, CanvasGeneratedDefinitionConfirmation,
@@ -313,6 +314,8 @@ export type VscodeCoordinatePointConversionStartIdentity = {
 };
 
 export type VscodeToExtensionMessage =
+  | VscodeCanvasLayerVisibilityEdit
+  | VscodeCanvasLayerBindingDefinition
   | CanvasReferenceCopyFromWebview
   | VscodeWebviewReady
   | { type: "webviewReady" }
@@ -481,6 +484,7 @@ export type VscodeBenchmarkConfig = {
 export type VscodeCanvasImageResources = Readonly<Record<string, string>>;
 
 export type ExtensionToVscodeMessage =
+  | VscodeCanvasLayerVisibilityEditResult
   | { type: "nativeReleaseHostEvidence"; runId: string; evidence: NativeReleaseHostEvidence }
   | CanvasReferenceCopyToWebview
   | { type: "webviewPresentation"; presentation: VscodeWebviewPresentation }

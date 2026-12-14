@@ -2296,7 +2296,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         moduleMaterialization: runtimePresentation?.revealMaterialization ?? commandCompiled?.moduleMaterialization,
         elements: commandElements ?? initialElements,
         evaluation: capturedEvaluation,
-        hiddenLayerIds: useCadUiStore.getState().hiddenCanvasLayerIds
+        sourceVisibility: true
       });
       const canvasUi = useCadUiStore.getState();
       const selectionIsCurrent = () => {
@@ -2582,7 +2582,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         moduleMaterialization: runtimePresentation?.revealMaterialization ?? current.compiled.moduleMaterialization,
         elements: runtimeElements,
         evaluation: currentEvaluation,
-        hiddenLayerIds: useCadUiStore.getState().hiddenCanvasLayerIds
+        sourceVisibility: true
       });
       const drawingModifiers = current.state.modifiers ?? [];
       const effectiveVisibleElementIds = effectiveDrawElementIds(runtimeElements, drawingModifiers);
@@ -2862,6 +2862,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         return;
       } else if (message.type === "canvasFreePointAtPointer") {
         runCanvasFreePointAtPointer(message);
+        return;
+      } else if (message.type === "canvasLayerVisibilityEditResult") {
+        if (message.status === "rejected" && latestHostDocumentVersionRef.current === message.documentVersion) {
+          useCadUiStore.getState().setCommandErrorMessage(document.documentElement.lang.startsWith("ja")
+            ? "Layerの表示設定をSourceに反映できませんでした。" : "The Layer visibility change could not be applied to Source.");
+        }
         return;
       } else if (message.type === "canvasCommitResult") {
         nativeReleaseCaptureRef.current?.observeAck(message.operationId, message.documentVersion, message.status === "accepted");
@@ -3250,7 +3256,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           moduleMaterialization: runtimeModuleMaterialization,
           elements: runtimeElements,
           evaluation: currentEvaluation,
-          hiddenLayerIds: useCadUiStore.getState().hiddenCanvasLayerIds
+          sourceVisibility: true
         });
         const selectionEligibleIds = computeCanvasSelectionEligibleElementIds({
           elements: runtimeElements,
@@ -3778,6 +3784,24 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return true;
   }, [api, benchmarkConfig]);
 
+  const postLayerVisibilityEdit = useCallback((operation: import("@nuinuicad/nui-language").DslLayerVisibilityOperation, sourceRevision: number) => {
+    const hostSource = lastAuthoritativeHostSourceSnapshotRef.current;
+    const state = useCadDocumentStore.getState();
+    if (!hostSource?.hostDocumentUri || latestHostDocumentVersionRef.current !== hostSource.documentVersion ||
+        state.sourceText !== state.docText || normalizedSourceFor(state.sourceText) !== hostSource.normalizedSource) return;
+    api.postMessage({ type: "canvasLayerVisibilityEdit", documentUri: hostSource.hostDocumentUri,
+      documentVersion: hostSource.documentVersion, sourceRevision, normalizedSource: hostSource.normalizedSource,
+      graphRevision: multiDocumentRuntimePresentationRef.current?.graphRevision, operation });
+  }, [api]);
+
+  const postLayerBindingDefinition = useCallback((bindingId: string, sourceRevision: number, graphRevision?: number) => {
+    const source = lastAuthoritativeHostSourceSnapshotRef.current;
+    if (!source?.hostDocumentUri || latestHostDocumentVersionRef.current !== source.documentVersion ||
+        graphRevision !== multiDocumentRuntimePresentationRef.current?.graphRevision) return;
+    api.postMessage({ type: "canvasLayerBindingDefinition", documentUri: source.hostDocumentUri,
+      documentVersion: source.documentVersion, sourceRevision, graphRevision, bindingId });
+  }, [api]);
+
   const surfaceStyle = benchmarkConfig?.expectedRenderSurface
     ? {
         width: `${benchmarkConfig.expectedRenderSurface.cssWidthPx}px`,
@@ -3789,6 +3813,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     <main className="canvas-workspace" style={surfaceStyle}>
       <VSCodeDrawingCanvas
         ref={drawingCanvasRef}
+        postLayerVisibilityEdit={postLayerVisibilityEdit}
+        postLayerBindingDefinition={postLayerBindingDefinition}
         onProductionDrawCompleted={canvasOpenCaptureConfig ? notifyCanvasOpenDraw : undefined}
         onNativeProjectedReleaseDraw={benchmarkConfig?.nativeRelease ? observeNativeProjectedDraw : undefined}
         onNativeReleaseFormalDraw={benchmarkConfig?.nativeRelease ? observeNativeReleaseFormalDraw : undefined}

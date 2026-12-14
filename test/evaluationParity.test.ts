@@ -12,10 +12,12 @@ import {
   geometryValueOccurrenceKey,
   moduleCarryBindingIdFor,
   moduleScalarBindingIdFor,
+  planDslLayerVisibilityOperation,
   propertyBindingOccurrenceKey,
   resolveTypedDependencyGraphRuntime,
   typedDependencyBindingHasActiveGeometryPrerequisite
 } from "@nuinuicad/nui-language";
+import { buildOutputPlan } from "../src/output/outputCore";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { effectiveDrawingModifierResolutionsFromResult } from "../src/model/drawingModifierInspection";
@@ -10944,3 +10946,53 @@ it.skipIf(!runRustParity).each([
     expect(evaluation.computedGeometry.get(p.id), engine).toMatchObject({ kind: "point", x, y });
   }
 }, 30_000);
+
+describe.runIf(runRustParity)("#2310 Source Layer boolean publication", () => {
+  it.each([false, true])("retains ordinary geometry and formal output effects of a shared Boolean (%s)", show => {
+    const sourceFor = (flag: boolean) => [
+      "nui 1", `const Show: boolean = ${flag}`, "layer Guide(visible: Show)", "group Pattern {",
+      "  line Base in Guide = segment(start: (10, 10), end: (30, 10))",
+      "  line Optional in Guide = segment(start: (40, 20), end: (50, 20), enabled: Show)",
+      "}", "layout Sheet {", "  place Pattern(at: (0, 0))", "}",
+      "svg PatternSVG(layout: Sheet, layers: [Guide], margin: 0)"
+    ].join("\n");
+    const before = fixtureFromSource(sourceFor(!show), true);
+    const compiled = before.compiled!.doc;
+    const statementIndex = compiled.statements.findIndex(statement => statement.kind === "layerDeclaration" && statement.name === "Guide");
+    const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex);
+    expect(statementId).toBeTruthy();
+    const patched = planDslLayerVisibilityOperation({
+      compiled, sourceText: sourceFor(!show), sourceRevision: compiled.spans.sourceMap.sourceRevision,
+      operation: { targets: [{ kind: "declaration", statementId: statementId! }], visible: show }
+    });
+    expect(patched?.edits).toHaveLength(1);
+    // This comparison is against an independently authored ordinary edit.
+    expect(patched?.sourceText).toBe(sourceFor(show));
+    const fixture = fixtureFromSource(patched!.sourceText, true);
+    const target = fixture.compiled!.doc;
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const [base, optional] = ["Base", "Optional"].map(
+      name => fixture.elements.find(element => element.name?.split("::").at(-1) === name)!.id
+    );
+    const typeScript = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
+    const productionRust = evaluateWithRustFixture(repoRoot, fixture);
+    const main = { kind: "line", start: { x: 10, y: 10 }, end: { x: 30, y: 10 } };
+    const enabled = { kind: "line", start: { x: 40, y: 20 }, end: { x: 50, y: 20 } };
+    for (const payload of [typeScript, productionRust]) {
+      expect(payload.errors).toEqual([]);
+      expect(scalarBindingFor(fixture, payload, "Show")).toMatchObject({
+        status: "ok", value: { kind: "boolean", value: show }
+      });
+      expect(payload.effectiveEnabledElementIds).toContain(base);
+      expect(payload.effectiveVisibleElementIds).toContain(base);
+      expect(payload.effectiveEnabledElementIds.includes(optional)).toBe(show);
+      const result = evaluationPayloadToResult(payload);
+      expect(result.computedGeometry.get(base)).toMatchObject(main);
+      if (show) expect(result.computedGeometry.get(optional)).toMatchObject(enabled);
+      else expect(result.computedGeometry.has(optional)).toBe(false);
+      const svg = buildOutputPlan({ compiledDocument: target, output: target.document.svgOutputs[0]!, evaluation: result });
+      expect(svg.drawables).toMatchObject(show ? [main, enabled] : [main]);
+      expect(svg.drawables.map(drawable => drawable.name)).toEqual(show ? ["Base", "Optional"] : ["Base"]);
+    }
+  });
+});

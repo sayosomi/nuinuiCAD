@@ -462,3 +462,158 @@ it("#1601 keeps extract membership, Source dependencies and formal outputs indep
   expect(compiled.spans.sourceMap.source).toBe(source);
   expect(planIds()).toEqual(expected);
 });
+
+it("#2310 projects Source visibility per exact root/Group declaration and keeps explicit default separate", () => {
+  const compiled = compile([
+    "nui 1",
+    "const Show: boolean = false",
+    "layer Ink(visible: Show)",
+    "layer Unused(visible: true)",
+    "layer default(visible: false)",
+    "point RootInk in Ink = coordinate(x: 1, y: 0)",
+    "point DefaultPoint = coordinate(x: 2, y: 0)",
+    "group G {",
+    "  layer Ink(visible: true)",
+    "  point GroupInk in Ink = coordinate(x: 3, y: 0)",
+    "}"
+  ].join("\n"));
+  expect(compiled.diagnostics).toEqual([]);
+  const elements = compiled.document!.elements;
+  const byName = (name: string) => elements.find(element => element.name === name)!.id;
+  const presentation = projectCanvasLayerPresentation({
+    compiledDocument: compiled, elements, sourceVisibility: true,
+    evaluation: emptyEvaluation({
+      computedScalarBindings: new Map([["binding:test:statement:1", {
+        status: "ok", type: { kind: "boolean" }, value: { kind: "boolean", value: false }
+      }]])
+    })
+  });
+  const ink = presentation.layers.filter(row => row.name === "Ink");
+  expect(ink).toHaveLength(2);
+  expect(presentation.layers.some(row => row.name === "Unused")).toBe(true);
+  expect(presentation.layerIdByElementId.get(byName("RootInk"))).not.toBe(presentation.layerIdByElementId.get(byName("GroupInk")));
+  expect(canvasLayerVisibleElementIds(new Set([
+    byName("RootInk"), byName("GroupInk"), byName("DefaultPoint")
+  ]), presentation)).toEqual(new Set([byName("GroupInk")]));
+  const unproven = projectCanvasLayerPresentation({
+    compiledDocument: compiled, elements, sourceVisibility: true, evaluation: emptyEvaluation()
+  });
+  const rootId = unproven.layerIdByElementId.get(byName("RootInk"));
+  expect(unproven.layers.find(row => row.id === rootId)?.sourceVisible).toBeNull();
+  expect(unproven.hiddenLayerIds.has(rootId!)).toBe(false);
+});
+
+it("#2310 uses actual runtime boolean results and applies a caller override only to its own instance", async () => {
+  const { evaluateElementsReference } = await import("../geometry/evaluationEngine");
+  const { buildEvaluationOptions } = await import("../geometry/productionEvaluationContext");
+  const compiled = compile([
+    "nui 1",
+    "module Piece(gate: boolean) {",
+    "  layer Ink(visible: gate)",
+    "  layer Empty(visible: true)",
+    "  line Edge in Ink = segment(start: (0, 0), end: (20, 0))",
+    "  export { layer Public: layer Ink, layer Empty: layer Empty }",
+    "}",
+    "layer Ink(visible: false)",
+    "instance A = Piece(gate: true)",
+    "instance B = Piece(gate: true)",
+    "instance C = Piece(gate: false)",
+    "layer A.Public(visible: false)"
+  ].join("\n"));
+  expect(compiled.diagnostics).toEqual([]);
+  const { isLastGoodDslDocument } = await import("@nuinuicad/nui-language/document");
+  if (!isLastGoodDslDocument(compiled)) throw new Error("expected a complete Canvas source snapshot");
+  const elements = compiled.document.elements;
+  const materialization = compiled.moduleMaterialization!;
+  const evaluation = evaluateElementsReference(elements, buildEvaluationOptions({
+    compiledDocument: compiled, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+  }));
+  expect(evaluation.errors).toEqual([]);
+  const ids = compiled.statementMap!.statementIdByStatementIndex!;
+  const callIndex = (name: string) => compiled.statements.findIndex(statement => statement.kind === "moduleInstance" && statement.name === name);
+  const runtimeFor = (name: string): string => {
+    const callId = ids.get(callIndex(name));
+    const edgeSourceId = ids.get(compiled.statements.findIndex(statement => statement.name === "Edge"));
+    const rows = [...materialization.originByRuntimeElementId].filter(([, origin]) =>
+      origin.kind === "moduleBody" && origin.instancePath[0] === callId && origin.sourceStatementId === edgeSourceId);
+    expect(rows).toHaveLength(1);
+    return rows[0]![0];
+  };
+  const a = runtimeFor("A"), b = runtimeFor("B"), c = runtimeFor("C");
+  const presentation = projectCanvasLayerPresentation({
+    compiledDocument: compiled, moduleMaterialization: materialization, elements, evaluation, sourceVisibility: true
+  });
+  expect(new Set([a, b, c].map(id => presentation.layerIdByElementId.get(id))).size).toBe(3);
+  expect([a, b, c].map(id => evaluation.computedGeometry.has(id))).toEqual([true, true, true]);
+  expect(canvasLayerVisibleElementIds(new Set([a, b, c]), presentation)).toEqual(new Set([b]));
+  const empty = presentation.layers.filter(row => row.name === "Empty");
+  expect(empty).toHaveLength(3);
+  expect(empty.map(row => [row.label, row.sourceVisible])).toEqual([
+    ["::A.Empty", true], ["::B.Empty", true], ["::C.Empty", true]
+  ]);
+  const rowFor = (id: string) => presentation.layers.find(row => row.id === presentation.layerIdByElementId.get(id));
+  expect([rowFor(a)?.sourceVisible, rowFor(b)?.sourceVisible, rowFor(c)?.sourceVisible]).toEqual([false, true, false]);
+});
+
+it("#2310 honors the saved Module definition when there is no caller override, without leaking to a same-name root Layer", async () => {
+  const { buildMultiDocumentImportGraph, analyzeMultiDocumentModuleSemantics, documentIdFromHost,
+    moduleDeclarationContributor, savedSourceFingerprintFromHost } = await import("@nuinuicad/nui-language/workspace");
+  const { createModuleRuntimeContext } = await import("@nuinuicad/nui-language");
+  const { evaluateElementsReference } = await import("../geometry/evaluationEngine");
+  const { buildEvaluationOptions } = await import("../geometry/productionEvaluationContext");
+  const rootId = documentIdFromHost("canvas-2310-root");
+  const libraryId = documentIdFromHost("canvas-2310-library");
+  const caller = [
+    "nui 1", 'import "./piece.nui" as lib', "layer Ink(visible: true)",
+    "point RootInk in Ink = coordinate(x: 1, y: 1)", "instance A = lib::Piece()", "instance B = lib::Piece()",
+    "layer A.Public(visible: true)"
+  ].join("\n");
+  const library = [
+    "nui 1", "export module Piece() {", "  const closed: boolean = false", "  layer Ink(visible: closed)",
+    "  line Edge in Ink = segment(start: (0, 0), end: (20, 0))", "  export { layer Public: layer Ink }", "}"
+  ].join("\n");
+  const graph = await buildMultiDocumentImportGraph({
+    root: { kind: "root-current", documentId: rootId, normalizedSource: caller, sourceRevision: 2310 },
+    declarationContributors: [moduleDeclarationContributor],
+    loader: {
+      async loadSavedDependency(importer, path) {
+        return importer === rootId && path === "./piece.nui" ? {
+          status: "loaded", snapshot: { kind: "dependency-saved", documentId: libraryId, normalizedSource: library,
+            savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:canvas-2310-library") }
+        } : { status: "failed", reason: "missing" };
+      }
+    }
+  });
+  expect(graph.valid).toBe(true);
+  const rootArtifact = graph.nodes.get(rootId)!.artifact;
+  const compiled = compileDslDocument(caller, {
+    preparsed: rootArtifact.parsed, assignedStatementIds: rootArtifact.statementIdByStatementIndex, sourceRevision: 2310,
+    moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+  });
+  expect(compiled.diagnostics).toEqual([]);
+  const { isLastGoodDslDocument } = await import("@nuinuicad/nui-language/document");
+  if (!isLastGoodDslDocument(compiled)) throw new Error("expected a complete Canvas source snapshot");
+  const elements = compiled.document.elements;
+  const materialization = compiled.moduleMaterialization!;
+  const evaluation = evaluateElementsReference(elements, buildEvaluationOptions({
+    compiledDocument: compiled, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+  }));
+  expect(evaluation.errors).toEqual([]);
+  const presentation = projectCanvasLayerPresentation({
+    compiledDocument: compiled, moduleMaterialization: materialization, elements, evaluation, sourceVisibility: true
+  });
+  const root = elements.find(element => element.name === "RootInk")!.id;
+  const expected = new Map([["A", true], ["B", false]]);
+  for (const [name, visible] of expected) {
+    const instance = compiled.moduleSemanticAnalysis?.instances.find(entry => entry.name === name);
+    expect(instance).toBeDefined();
+    const bodyIds = [...materialization.originByRuntimeElementId].filter(([, origin]) =>
+      origin.kind === "moduleBody" && origin.instancePath[0] === instance!.statementId).map(([id]) => id);
+    expect(bodyIds).toHaveLength(1);
+    const layerId = presentation.layerIdByElementId.get(bodyIds[0]!);
+    expect(layerId).not.toBe(presentation.layerIdByElementId.get(root));
+    expect(canvasLayerVisibleElementIds(new Set([root, ...bodyIds]), presentation)).toEqual(
+      new Set(visible ? [root, ...bodyIds] : [root])
+    );
+  }
+});

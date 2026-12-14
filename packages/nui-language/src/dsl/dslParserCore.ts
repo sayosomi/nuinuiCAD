@@ -1,8 +1,10 @@
+import { matchingDslDelimiter, MISSING_ATTRIBUTE_VALUE_CODE, scanCallArgs } from "./dslArgScanner";
 import { parseDslExtract, extractMemberStatements } from "./dslExtractParser";
 import { parseDslRecordDefinitionStatement } from "./dslRecordParser";
 import type {
   DslAttribute,
   DslDiagnostic,
+  DslLayerConfiguration,
   DslSpan,
   DslStatement,
   DslStatementBase,
@@ -53,7 +55,7 @@ import {
   type DslImportParsedStatement
 } from "./dslMultiDocumentSyntax";
 import { isCompilableDslStatement } from "./dslCompilationGuard";
-import { parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import {
   modifierPropertyAuthoringTokens,
   modifierConstReference,
@@ -811,12 +813,70 @@ const parseSourceLayerDeclaration = (
   while (start < logicalText.length && /\s/.test(logicalText[start]!)) start += 1;
   let end = logicalText.length;
   while (end > start && /\s/.test(logicalText[end - 1]!)) end -= 1;
-  const nameSpan = { start, end };
-  const rawName = logicalText.slice(start, end);
-  const name = start === end ? "" : unquoteDslString(rawName);
+  let afterName = start;
+  while (afterName < end && (isBareDslIdentifierChar(logicalText[afterName]!) || logicalText.slice(afterName, afterName + 2) === "::")) {
+    afterName += logicalText.slice(afterName, afterName + 2) === "::" ? 2 : 1;
+  }
+  while (afterName < end && /\s/.test(logicalText[afterName]!)) afterName += 1;
+  const opening = logicalText[afterName] === "(" ? afterName : -1;
+  let nameEnd = opening < 0 ? end : opening;
+  while (nameEnd > start && /\s/.test(logicalText[nameEnd - 1]!)) nameEnd -= 1;
+  const nameSpan = { start, end: nameEnd };
+  const rawName = logicalText.slice(start, nameEnd);
+  const name = start === nameEnd ? "" : unquoteDslString(rawName);
+  const attrs: DslAttribute[] = [];
+  const payloadSpans: Record<string, DslSpan> = start === nameEnd ? {} : { name: nameSpan };
+  let configuration: DslLayerConfiguration | undefined;
+  if (opening >= 0 && rawName === "default") {
+    configuration = { kind: "default" };
+  } else if (opening >= 0 && (rawName.includes(".") || rawName.includes("::"))) {
+    const reference = parseDslAuthoredGeometryOperandReference(rawName);
+    const member = reference?.postfix?.length === 1 ? reference.postfix[0] : undefined;
+    if (member?.kind === "member" && !member.optional) {
+      configuration = { kind: "public", reference: rawName };
+      payloadSpans.layerMember = { start: start + member.nameRange.start, end: start + member.nameRange.end };
+    } else {
+      configuration = { kind: "invalid" };
+      const partial = parseDslSourceReferenceAt(rawName, 0, rawName.length, {
+        rolePostfix: true, allowIncompleteProperty: true
+      });
+      const tail = partial.kind === "valid" && partial.end === rawName.length && partial.reference.postfix?.length === 1
+        ? partial.reference.postfix[0] : undefined;
+      const incomplete = tail?.kind === "member" && !tail.optional && tail.name === "";
+      diagnostics.push(diagnostic(line, "公開レイヤーの指定が不正です。",
+        incomplete ? "layer-visibility-public-target-incomplete" : "layer-invalid-visibility-target",
+        project(nameSpan) ?? undefined));
+    }
+  }
+  if (opening >= 0) {
+    const close = matchingDslDelimiter(logicalText, opening, end);
+    if (close !== end - 1) {
+      diagnostics.push(diagnostic(line, "layer の表示設定が不正です。", "layer-invalid-visibility-options",
+        project({ start: opening, end }) ?? undefined));
+    } else {
+      const { args, errors } = scanCallArgs(logicalText, { start: opening + 1, end: close });
+      diagnostics.push(...errors.map(item => {
+        // A blank Layer setting must not publish a usable visibility state.
+        const missingValue = item.code === MISSING_ATTRIBUTE_VALUE_CODE;
+        return diagnostic(line, item.message, missingValue ? "layer-visibility-value-missing" : item.code,
+          project(item.span) ?? undefined, missingValue ? undefined : item.presentation);
+      }));
+      const option = args.length === 1 ? args[0] : undefined;
+      if (errors.length === 0 && option?.key === "visible" && option.keySpan) {
+        attrs.push({
+          key: option.key, value: option.value, keyStart: option.keySpan.start,
+          valueStart: option.valueSpan.start, valueEnd: option.valueSpan.end
+        });
+        payloadSpans.visible = option.valueSpan;
+      } else if (errors.length === 0) {
+        diagnostics.push(diagnostic(line, "layer の表示設定には visible を一度だけ指定します。", "layer-invalid-visibility-options",
+          project({ start: opening, end }) ?? undefined));
+      }
+    }
+  }
   if (!name.trim()) {
     diagnostics.push(diagnostic(line, "layer には名前が必要です。", "layer-missing-name"));
-  } else if ([...rawName].some((character) => !isBareDslIdentifierChar(character))) {
+  } else if (!configuration && [...rawName].some((character) => !isBareDslIdentifierChar(character))) {
     const quoted = (rawName.startsWith("\"") && rawName.endsWith("\"")) ||
       (rawName.startsWith("'") && rawName.endsWith("'"));
     diagnostics.push(diagnostic(
@@ -830,16 +890,17 @@ const parseSourceLayerDeclaration = (
     line,
     endLine,
     name,
-    nameSpan: start === end ? null : nameSpan,
+    nameSpan: start === nameEnd ? null : nameSpan,
     keywordSpan,
     opensBlock: false,
-    payloadSpans: start === end ? {} : { name: nameSpan },
+    payloadSpans,
     enclosing: null,
-    attrs: [],
+    attrs,
     sourceRevision: 0,
     documentRange: { from: 0, to: 0, startLine: line, endLine, sourceRevision: 0 },
     physicalSpan: { segments: [], sourceRevision: 0 },
-    kind: "layerDeclaration"
+    kind: "layerDeclaration",
+    ...(configuration ? { configuration } : {})
   };
 };
 

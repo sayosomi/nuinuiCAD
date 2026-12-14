@@ -1,3 +1,4 @@
+import type { DslLayerVisibilityOperation } from "@nuinuicad/nui-language";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import { measureNativeReleaseWork } from "../performance/nativeCanvasReleaseWebviewTiming";
 import type { NativeReleaseCanvasPointerObservation } from "../performance/nativeCanvasReleaseTrace";
@@ -170,6 +171,8 @@ type VSCodeDrawingCanvasProps = {
   canvasDragReleaseHostStatus?: CanvasDragReleaseHostStatus | null;
   onDiscardGeometryRelease?: (operationId: number) => void;
   postCanvasCommit?: (operationId?: number, coordinatePointConversionRequestId?: number) => void;
+  postLayerVisibilityEdit?: (operation: DslLayerVisibilityOperation, sourceRevision: number) => void;
+  postLayerBindingDefinition?: (bindingId: string, sourceRevision: number, graphRevision?: number) => void;
   postCanvasPointerPosition?: (pointer: VscodeCanvasPointer) => void;
   canvasTheme?: CanvasTheme;
   canvasGridSettings?: CanvasGridSettings;
@@ -264,6 +267,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     canvasDragReleaseHostStatus,
     onDiscardGeometryRelease,
     postCanvasCommit,
+    postLayerVisibilityEdit,
+    postLayerBindingDefinition,
     postCanvasPointerPosition,
     canvasTheme = LEGACY_CANVAS_THEME,
     canvasGridSettings = DEFAULT_CANVAS_GRID_SETTINGS,
@@ -1017,7 +1022,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         canvasPresentation.moduleSemanticContext.moduleMaterialization,
       elements: canvasPresentation.elements,
       evaluation: canvasPresentation.renderEvaluation,
-      hiddenLayerIds: hiddenCanvasLayerIds
+      hiddenLayerIds: hiddenCanvasLayerIds,
+      sourceVisibility: Boolean(postLayerVisibilityEdit)
     }), [
       canvasPresentation.canvasLayerMaterialization,
       canvasPresentation.graphRootDocumentId,
@@ -1026,7 +1032,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasPresentation.elements,
       canvasPresentation.moduleSemanticContext.moduleMaterialization,
       canvasPresentation.renderEvaluation,
-      hiddenCanvasLayerIds
+      hiddenCanvasLayerIds,
+      postLayerVisibilityEdit
     ]);
     const generatedSelectionSubject = useCadUiStore(state => state.selectionSubject);
     // A verified identity-only graph can arrive after the local Rust frame.
@@ -2677,8 +2684,40 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           ) : null}
           <CanvasLayerPanel
             layers={canvasLayerPresentation.layers}
-            hiddenLayerIds={hiddenCanvasLayerIds}
-            onToggle={useCadUiStore.getState().toggleCanvasLayerVisibility}
+            hiddenLayerIds={postLayerVisibilityEdit ? canvasLayerPresentation.hiddenLayerIds : hiddenCanvasLayerIds}
+            sourceEdits={Boolean(postLayerVisibilityEdit)}
+            sourceEditsDisabled={compilerEditingBlocked || canvasPresentation.isPinned || !sourceMatchesLastGoodDocument}
+            onToggle={(id) => {
+              if (!postLayerVisibilityEdit) {
+                useCadUiStore.getState().toggleCanvasLayerVisibility(id);
+                return;
+              }
+              const row = canvasLayerPresentation.layers.find(layer => layer.id === id);
+              const revision = canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision;
+              if (!row?.sourceTarget || typeof row.sourceVisible !== "boolean" || revision === undefined ||
+                  compilerEditingBlocked || canvasPresentation.isPinned || !sourceMatchesLastGoodDocument) return;
+              postLayerVisibilityEdit({ targets: [row.sourceTarget], visible: !row.sourceVisible }, revision);
+            }}
+            onGroupToggle={(rows) => {
+              const revision = canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision;
+              if (revision === undefined || compilerEditingBlocked || canvasPresentation.isPinned || !sourceMatchesLastGoodDocument ||
+                  !rows.every(row => row.sourceTarget && typeof row.sourceVisible === "boolean")) return;
+              postLayerVisibilityEdit?.({ targets: rows.flatMap(row => row.sourceTarget ? [row.sourceTarget] : []),
+                visible: !rows.every(row => row.sourceVisible) }, revision);
+            }}
+            onGroupDefinition={(bindingId) => {
+              const revision = canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision;
+              if (revision !== undefined && !compilerEditingBlocked && !canvasPresentation.isPinned && sourceMatchesLastGoodDocument) {
+                postLayerBindingDefinition?.(bindingId, revision, multiDocumentRuntimePresentation?.graphRevision);
+              }
+            }}
+            onResetToModuleDefault={(id) => {
+              const row = canvasLayerPresentation.layers.find(layer => layer.id === id);
+              const revision = canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision;
+              if (!row?.sourceTarget || row.sourceTarget.kind !== "public" || revision === undefined ||
+                  compilerEditingBlocked || canvasPresentation.isPinned || !sourceMatchesLastGoodDocument) return;
+              postLayerVisibilityEdit?.({ targets: [row.sourceTarget], visible: true, resetToDefault: true }, revision);
+            }}
             onMouseToggleComplete={(control) => {
               const viewport = canvasFocusRef.current;
               if (viewport?.isConnected && viewport.contains(control) &&
@@ -2751,6 +2790,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       showCanvasPoints,
       showCanvasDirectionArrows,
       hiddenCanvasLayerIds,
+      postLayerVisibilityEdit,
+      postLayerBindingDefinition,
+      sourceMatchesLastGoodDocument,
       executeRibbonCommand,
       onCanvasRibbonPositionCommit,
       canvasRibbonPositions,

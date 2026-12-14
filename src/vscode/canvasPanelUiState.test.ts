@@ -18,7 +18,11 @@ const changed = {
   showCanvasPoints: false, showCanvasPointNames: false,
   showCanvasGeometryNames: true, showCanvasDirectionArrows: true,
 };
-const snapshot = { version: 1, ...changed, hiddenCanvasLayerIds: [seam, defaultLayer] };
+const changedDisplay = { canvasViewport: changed.canvasViewport, showCanvasPoints: changed.showCanvasPoints,
+  showCanvasPointNames: changed.showCanvasPointNames, showCanvasGeometryNames: changed.showCanvasGeometryNames,
+  showCanvasDirectionArrows: changed.showCanvasDirectionArrows };
+const snapshot = { version: 1, ...changedDisplay };
+const legacySnapshot = { ...snapshot, hiddenCanvasLayerIds: [seam, defaultLayer] };
 
 const nativePanel = (seed?: unknown) => {
   let state: unknown = seed;
@@ -34,7 +38,7 @@ describe("Canvas panel UI state", () => {
   beforeEach(() => useCadUiStore.setState(initialCadUiState()));
   afterEach(() => stop?.());
 
-  it("persists only actual display changes and restores all six fields before the next renderer mounts", () => {
+  it("persists only actual display changes and restores viewport and display flags, not old Layer toggles before the next renderer mounts", () => {
     const panel = nativePanel();
     stop = bindCanvasPanelUiState(panel);
     const ui = useCadUiStore.getState();
@@ -45,24 +49,24 @@ describe("Canvas panel UI state", () => {
       showCanvasPoints: false, showCanvasPointNames: false,
       showCanvasGeometryNames: true, showCanvasDirectionArrows: true,
     });
-    expect(panel.setState).toHaveBeenCalledTimes(4);
+    expect(panel.setState).toHaveBeenCalledTimes(2);
     expect(panel.setState).toHaveBeenLastCalledWith(snapshot);
     useCadUiStore.setState({ hiddenCanvasLayerIds: new Set(changed.hiddenCanvasLayerIds),
       canvasViewport: { ...changed.canvasViewport }, canvasSelectionEligibleElementIds: new Set() });
-    expect(panel.setState).toHaveBeenCalledTimes(4);
+    expect(panel.setState).toHaveBeenCalledTimes(2);
     stop();
     useCadUiStore.setState(initialCadUiState());
     stop = bindCanvasPanelUiState(panel);
-    expect(useCadUiStore.getState()).toMatchObject(changed);
-    expect(panel.setState).toHaveBeenCalledTimes(4);
+    expect(useCadUiStore.getState()).toMatchObject({ ...changedDisplay, hiddenCanvasLayerIds: new Set() });
+    expect(panel.setState).toHaveBeenCalledTimes(2);
     useCadUiStore.getState().resetCanvasViewport();
-    expect(panel.setState).toHaveBeenCalledTimes(5);
+    expect(panel.setState).toHaveBeenCalledTimes(3);
     expect(panel.getState()).toEqual({ ...snapshot, canvasViewport: initial.canvasViewport });
     expect(panel.postMessage).not.toHaveBeenCalled();
   });
 
   it("keeps native panels isolated and refuses an old renderer's late cleanup", () => {
-    const panelA = nativePanel(snapshot);
+    const panelA = nativePanel(legacySnapshot);
     const panelB = nativePanel();
     const disposeA = bindCanvasPanelUiState(panelA);
     stop = bindCanvasPanelUiState(panelB);
@@ -72,7 +76,7 @@ describe("Canvas panel UI state", () => {
     expect(panelA.setState).not.toHaveBeenCalled();
     expect(panelB.setState).toHaveBeenCalledTimes(1);
     stop = bindCanvasPanelUiState(panelA);
-    expect(useCadUiStore.getState()).toMatchObject(changed);
+    expect(useCadUiStore.getState()).toMatchObject({ ...changedDisplay, hiddenCanvasLayerIds: new Set() });
     const reopenedA = nativePanel();
     stop = bindCanvasPanelUiState(reopenedA);
     expect(useCadUiStore.getState()).toMatchObject(initial);
@@ -85,8 +89,6 @@ describe("Canvas panel UI state", () => {
     { ...snapshot, canvasViewport: { panX: Infinity, panY: 0, zoom: 1 } },
     { ...snapshot, canvasViewport: { panX: 0, panY: 0, zoom: 0 } },
     { ...snapshot, canvasViewport: { panX: 0, panY: 0, zoom: NaN } },
-    { ...snapshot, hiddenCanvasLayerIds: [seam, 2] },
-    { ...snapshot, hiddenCanvasLayerIds: ["not-a-canonical-layer-key"] },
     { ...snapshot, showCanvasPoints: "false" },
   ])("uses defaults for absent or invalid panel data (%j)", (value) => {
     useCadUiStore.setState(changed);
@@ -95,7 +97,7 @@ describe("Canvas panel UI state", () => {
     expect(useCadUiStore.getState()).toMatchObject(initial);
     expect(panel.setState).not.toHaveBeenCalled();
     useCadUiStore.getState().toggleCanvasLayerVisibility(seam);
-    expect(panel.getState()).toEqual({ version: 1, ...initial, hiddenCanvasLayerIds: [seam] });
+    expect(panel.setState).not.toHaveBeenCalled();
   });
 
   it("keeps a valid out-of-range fit zoom rather than applying an interaction clamp", () => {

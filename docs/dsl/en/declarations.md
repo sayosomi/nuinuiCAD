@@ -372,3 +372,20 @@ const width: number = 5(step: 0.5, min: 0, max: 20)
 const showDetail: boolean = true
 const side: choice(left, right) = @right
 ```
+
+
+## Set a Layer's Canvas visibility
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+const showGuide: boolean = false
+layer Guide(visible: showGuide)
+layer default(visible: true)
+line Edge in Guide = segment(start: (0, 0), end: (20, 0))
+```
+
+A Layer is visible by default. Use a Boolean literal or a resolved Boolean
+reference to set its visibility. Only the document root can configure the
+built-in `default` Layer. This setting changes the Canvas, not formal output.
+When a Canvas control edits a shared Boolean, all its Source consumers update.

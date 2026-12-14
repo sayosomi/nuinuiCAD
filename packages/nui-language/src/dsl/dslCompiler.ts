@@ -1974,6 +1974,9 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
   // still fails closed; no invalid target becomes an evaluation dependency.
   if (parsed.diagnostics.some((item) => item.severity === "error" &&
     item.code !== MISSING_ATTRIBUTE_VALUE_CODE &&
+    // Keep the enclosing Group/instance authority for completion while the
+    // public member is empty. The document facade still rejects the error.
+    item.code !== "layer-visibility-public-target-incomplete" &&
     !isTransformationAuthoringDiagnostic(item, parsed.statements)
   )) {
     return {

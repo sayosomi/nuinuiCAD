@@ -6,17 +6,28 @@ import type {
   ModuleMaterialization,
   SourceLexicalNamespaceIndex
 } from "@nuinuicad/nui-language";
-import { DEFAULT_SOURCE_LAYER_ID } from "@nuinuicad/nui-language";
+import { compileDslLayerVisibilityValues, DEFAULT_SOURCE_LAYER_ID, moduleParameterScalarBindingIdFor, moduleScalarBindingIdFor } from "@nuinuicad/nui-language";
 import type { CadElement, ElementId, EvaluationResult } from "../types/geometry";
 import { isContainerElement } from "@nuinuicad/nui-language";
 import { runtimeOnlyElementTypes } from "../types/geometry";
 import { projectEffectiveDrawableLayers, type SourceLayerAssignment } from "./effectiveDrawableLayer";
 
+type CanvasLayerVisibilityValue = NonNullable<DslDocumentData["sourceLayerVisibilityValues"]> extends ReadonlyMap<number, infer Value>
+  ? Value : never;
+
 export type CanvasLayerDeclaration = {
   identity: string;
   name: string;
   ownerPath: readonly string[];
+  instanceOwned?: true;
+  visibility?: CanvasLayerVisibilityValue;
+  sourceNameRange?: { from: number; to: number };
 };
+
+export type CanvasSourceLayerTarget =
+  | { kind: "default" }
+  | { kind: "declaration"; statementId: string; sourceNameRange?: { from: number; to: number } }
+  | { kind: "public"; reference: string; layerStatementId: string; definitionDocumentId?: string; instancePath: readonly string[] };
 
 export type CanvasLayerRow = {
   /** Exact source layer name projected to one transient Canvas toggle. */
@@ -24,6 +35,13 @@ export type CanvasLayerRow = {
   name: string;
   label: string;
   isDefault: boolean;
+  /** null means no current, proven boolean result. */
+  sourceVisible?: boolean | null;
+  sourceTarget?: CanvasSourceLayerTarget;
+  sourceControl?: CanvasLayerVisibilityValue;
+  hasPublicOverride?: true;
+  sourceReadOnly?: true;
+  sourceGroup?: { bindingId: string; name: string; sourceOffset?: number; impact: "nonLayer" | "unknown" };
 };
 
 export type CanvasLayerMembership = {
@@ -37,6 +55,16 @@ export type CanvasLayerMembership = {
 export type CanvasLayerSourceDocument = {
   documentId: string;
   declarations: readonly CanvasLayerDeclaration[];
+  defaultVisibility?: CanvasLayerVisibilityValue;
+  bindingControls?: DslDocumentData["sourceLayerBindingControls"];
+  publicSlots?: DslDocumentData["sourcePublicLayerVisibilitySlots"];
+  publicVisibility?: readonly {
+    layerStatementId: string;
+    definitionDocumentId?: string;
+    instancePath: readonly string[];
+    reference: string;
+    visibility: CanvasLayerVisibilityValue;
+  }[];
   membershipsBySourceStatementId: readonly (readonly [string, CanvasLayerMembership])[];
   membershipsByElementId: readonly (readonly [ElementId, CanvasLayerMembership])[];
 };
@@ -57,16 +85,38 @@ export type CanvasLayerMaterialization = Partial<Pick<ModuleMaterialization, "ro
 export const canvasLayerVisibilityKeyForName = (name: string): string =>
   name === "default" ? DEFAULT_SOURCE_LAYER_ID : `canvas-layer-name:${JSON.stringify(name)}`;
 
+const canvasSourceLayerKey = (documentId: string, declarationId: string, instancePath: readonly string[]) =>
+  declarationId === DEFAULT_SOURCE_LAYER_ID ? DEFAULT_SOURCE_LAYER_ID
+    : `canvas-source-layer:${JSON.stringify([documentId, declarationId, instancePath])}`;
+
+const sourceVisibleFor = (
+  visibility: CanvasLayerVisibilityValue | undefined,
+  path: readonly string[],
+  evaluation: EvaluationResult
+): boolean | null => {
+  if (!visibility) return true;
+  if (visibility.kind === "literal") return visibility.value;
+  if ((visibility.kind === "moduleLocal" || visibility.kind === "moduleParameter") && path.length === 0) return null;
+  const bindingId = visibility.kind === "binding" ? visibility.bindingId
+    : visibility.kind === "moduleLocal"
+      ? moduleScalarBindingIdFor(path, visibility.definitionStatementId, visibility.statementId)
+      : moduleParameterScalarBindingIdFor(path, visibility.slot.definitionStatementId, String(visibility.slot.parameterIndex));
+  const scalar = evaluation.computedScalarBindings?.get(bindingId);
+  return scalar?.status === "ok" && scalar.value.kind === "boolean" ? scalar.value.value : null;
+};
+
 const ownerPathFor = (
   declarationScopeId: string,
   namespace: SourceLexicalNamespaceIndex,
   statements: readonly DslStatement[]
-): string[] => {
+): { segments: string[]; instanceOwned: boolean } => {
   const segments: string[] = [];
+  let instanceOwned = false;
   let scopeId: string | null = declarationScopeId;
   while (scopeId) {
     const scope = namespace.scopeIndex.scopes.get(scopeId);
     if (!scope) break;
+    if (scope.kind === "module") instanceOwned = true;
     if ((scope.kind === "module" || scope.kind === "group") && scope.openingStatementIndex !== null) {
       const statement = statements[scope.openingStatementIndex];
       const name = statement?.name?.trim();
@@ -74,7 +124,7 @@ const ownerPathFor = (
     }
     scopeId = scope.parentId;
   }
-  return segments;
+  return { segments, instanceOwned };
 };
 
 const membershipProjectionFor = (
@@ -94,12 +144,14 @@ export const canvasLayerSourceDocumentFor = ({
   documentId,
   sourceLexicalNamespace,
   statements,
-  document
+  document,
+  visibilityValues = document?.sourceLayerVisibilityValues
 }: {
   documentId: string;
   sourceLexicalNamespace: SourceLexicalNamespaceIndex;
   statements: readonly DslStatement[];
   document?: DslDocumentData | null;
+  visibilityValues?: ReadonlyMap<number, CanvasLayerVisibilityValue>;
 }): CanvasLayerSourceDocument => {
   const namespaceDeclarations = new Map(sourceLexicalNamespace.layerDeclarations.map((declaration) => [
     declaration.statementId,
@@ -110,12 +162,21 @@ export const canvasLayerSourceDocumentFor = ({
     name: declaration.name
   }))).map((declaration) => {
     const lexicalDeclaration = namespaceDeclarations.get(declaration.identity);
+    const ownership = lexicalDeclaration
+      ? ownerPathFor(lexicalDeclaration.scopeId, sourceLexicalNamespace, statements)
+      : { segments: [], instanceOwned: false };
+    const visibility = lexicalDeclaration
+      ? visibilityValues?.get(lexicalDeclaration.statementIndex)
+      : undefined;
+    const name = lexicalDeclaration?.statement.namePhysicalSpan;
+    const sourceNameRange = name?.segments.length === 1 ? name.segments[0] : undefined;
     return {
       identity: declaration.identity,
       name: declaration.name,
-      ownerPath: lexicalDeclaration
-        ? ownerPathFor(lexicalDeclaration.scopeId, sourceLexicalNamespace, statements)
-        : []
+      ...(sourceNameRange ? { sourceNameRange } : {}),
+      ownerPath: ownership.segments,
+      ...(ownership.instanceOwned ? { instanceOwned: true as const } : {}),
+      ...(visibility ? { visibility } : {})
     };
   });
 
@@ -141,7 +202,33 @@ export const canvasLayerSourceDocumentFor = ({
       ] as const)
     : [];
 
-  return { documentId, declarations, membershipsBySourceStatementId, membershipsByElementId };
+  const defaultVisibility = document?.sourceLayerVisibilityValues?.get(statements.findIndex(
+    statement => statement.kind === "layerDeclaration" && statement.configuration?.kind === "default"
+  ));
+  const publicVisibility = document?.sourcePublicLayerVisibilityConfigurations?.flatMap(configuration => {
+    const visibility = document.sourceLayerVisibilityValues?.get(configuration.statementIndex);
+    return visibility ? [{ ...configuration, visibility }] : [];
+  });
+  return { documentId, declarations, membershipsBySourceStatementId, membershipsByElementId,
+    ...(defaultVisibility ? { defaultVisibility } : {}),
+    ...(document?.sourceLayerBindingControls?.length ? { bindingControls: document.sourceLayerBindingControls } : {}),
+    ...(publicVisibility?.length ? { publicVisibility } : {}),
+    ...(document?.sourcePublicLayerVisibilitySlots?.length ? { publicSlots: document.sourcePublicLayerVisibilitySlots } : {})
+  };
+};
+
+type CanvasSavedLayerSource = Pick<NonNullable<CompiledDslDocument["moduleRuntimeContext"]>["documentsById"] extends ReadonlyMap<unknown, infer Value> ? Value : never,
+  "documentId" | "sourceLexicalNamespace" | "statements" | "statementIdByStatementIndex" | "moduleSemanticAnalysis">;
+
+export const canvasSavedLayerSourceDocumentFor = (source: CanvasSavedLayerSource): CanvasLayerSourceDocument => {
+  const values = compileDslLayerVisibilityValues(
+    source.statements, source.sourceLexicalNamespace, source.statementIdByStatementIndex,
+    source.moduleSemanticAnalysis, undefined
+  ).values;
+  return canvasLayerSourceDocumentFor({
+    documentId: String(source.documentId), sourceLexicalNamespace: source.sourceLexicalNamespace,
+    statements: source.statements, visibilityValues: values
+  });
 };
 
 export const canvasLayerSourceDocumentForCompiled = (
@@ -169,7 +256,8 @@ export const projectCanvasLayerPresentation = ({
   moduleMaterialization,
   elements,
   evaluation,
-  hiddenLayerIds = new Set<string>()
+  hiddenLayerIds = new Set<string>(),
+  sourceVisibility = false
 }: {
   rootDocumentId?: string;
   compiledDocument?: CompiledDslDocument;
@@ -178,6 +266,7 @@ export const projectCanvasLayerPresentation = ({
   elements: readonly CadElement[];
   evaluation: EvaluationResult;
   hiddenLayerIds?: ReadonlySet<string>;
+  sourceVisibility?: boolean;
 }): CanvasLayerPresentation => {
   const rootDocumentId = String(
     explicitRootDocumentId ?? moduleMaterialization?.rootDocumentId ?? compiledDocument?.moduleRuntimeContext?.rootDocumentId ?? "root"
@@ -193,6 +282,13 @@ export const projectCanvasLayerPresentation = ({
     documents.set(sourceDocument.documentId, sourceDocument);
   }
   if (rootSourceDocument) documents.set(rootSourceDocument.documentId, rootSourceDocument);
+  if (sourceVisibility || [...hiddenLayerIds].some(id => id.startsWith("canvas-source-layer:"))) {
+    for (const source of compiledDocument?.moduleRuntimeContext?.documentsById.values() ?? []) {
+      const docId = String(source.documentId);
+      if (docId !== rootDocumentId && !documents.has(docId)) documents.set(docId, canvasSavedLayerSourceDocumentFor(source));
+    }
+    return projectSourceCanvasLayers(rootDocumentId, documents, elements, evaluation, moduleMaterialization);
+  }
   const layerByName = new Map<string, CanvasLayerRow>([["default", {
     id: DEFAULT_SOURCE_LAYER_ID,
     name: "default",
@@ -257,6 +353,111 @@ export const projectCanvasLayerPresentation = ({
   }
 
   return { layers: rows, hiddenLayerIds: new Set(hiddenLayerIds), layerIdByElementId, unmappedModuleDrawableIds };
+};
+
+const projectSourceCanvasLayers = (
+  rootDocumentId: string,
+  documents: ReadonlyMap<string, CanvasLayerSourceDocument>,
+  elements: readonly CadElement[],
+  evaluation: EvaluationResult,
+  materialization?: CanvasLayerMaterialization
+): CanvasLayerPresentation => {
+  const root = documents.get(rootDocumentId);
+  const controls = new Map((root?.bindingControls ?? []).map(control => [control.sourceBindingId, control] as const));
+  const groupFor = (control: CanvasLayerVisibilityValue | undefined) => control?.kind === "binding" ? controls.get(control.bindingId) : undefined;
+  const defaultGroup = groupFor(root?.defaultVisibility);
+  const rows = new Map<string, CanvasLayerRow>([[DEFAULT_SOURCE_LAYER_ID, {
+    id: DEFAULT_SOURCE_LAYER_ID, name: "default", label: "default", isDefault: true,
+    sourceVisible: sourceVisibleFor(root?.defaultVisibility, [], evaluation),
+    sourceTarget: { kind: "default" },
+    ...(root?.defaultVisibility ? { sourceControl: root.defaultVisibility } : {}),
+    ...(defaultGroup ? { sourceGroup: defaultGroup } : {})
+  }]]);
+  const overrides = new Map<string, NonNullable<CanvasLayerSourceDocument["publicVisibility"]>[number]>();
+  for (const configuration of root?.publicVisibility ?? []) {
+    const key = canvasSourceLayerKey(configuration.definitionDocumentId ?? rootDocumentId, configuration.layerStatementId, configuration.instancePath);
+    overrides.set(key, configuration);
+  }
+  const slotsById = new Map((root?.publicSlots ?? []).map(slot =>
+    [canvasSourceLayerKey(slot.definitionDocumentId ?? rootDocumentId, slot.layerStatementId, slot.instancePath), slot] as const));
+  const declarations = new Map<string, CanvasLayerDeclaration>();
+  const memberships = new Map<string, CanvasLayerMembership>();
+  const sourceKey = (documentId: string, statementId: string) => JSON.stringify([documentId, statementId]);
+  const addRow = (documentId: string, layerId: string, path: readonly string[]): string => {
+    const id = canvasSourceLayerKey(documentId, layerId, path);
+    if (rows.has(id)) return id;
+    const declaration = declarations.get(sourceKey(documentId, layerId));
+    if (!declaration) return id;
+    const override = overrides.get(id);
+    const slot = slotsById.get(id);
+    const label = override?.reference ?? slot?.reference ?? [...declaration.ownerPath, declaration.name].join(" / ");
+    const publicTarget = override ?? slot;
+    const sourceTarget: CanvasSourceLayerTarget | undefined = publicTarget ? {
+      kind: "public", reference: publicTarget.reference, layerStatementId: publicTarget.layerStatementId,
+      definitionDocumentId: publicTarget.definitionDocumentId, instancePath: publicTarget.instancePath
+    } : documentId === rootDocumentId && !declaration.instanceOwned ? {
+      kind: "declaration", statementId: declaration.identity, sourceNameRange: declaration.sourceNameRange
+    } : undefined;
+    const sourceControl = override?.visibility ?? declaration.visibility;
+    const sourceGroup = override || (documentId === rootDocumentId && !declaration.instanceOwned) ? groupFor(sourceControl)
+      : slot?.callerBindingId ? controls.get(slot.callerBindingId)
+      : slot?.callerParameter ? { bindingId: slot.callerParameter.key, name: slot.callerParameter.name,
+        sourceOffset: slot.callerParameter.sourceOffset, impact: "unknown" as const }
+      : slot?.definitionControl ? { bindingId: slot.definitionControl.key, name: slot.definitionControl.name,
+        sourceOffset: slot.definitionControl.sourceOffset, impact: "unknown" as const } : undefined;
+    const sourceReadOnly = !override && (slot?.callerParameterReadOnly || (slot?.callerBindingId && !sourceGroup));
+    rows.set(id, { id, name: declaration.name, label, isDefault: false,
+      sourceVisible: sourceVisibleFor(sourceControl, override ? [] : path, evaluation),
+      ...(sourceTarget ? { sourceTarget } : {}),
+      ...(sourceControl ? { sourceControl } : {}),
+      ...(sourceGroup ? { sourceGroup } : {}),
+      ...(sourceReadOnly ? { sourceReadOnly: true as const } : {}),
+      ...(override ? { hasPublicOverride: true as const } : {})
+    });
+    return id;
+  };
+  for (const doc of documents.values()) {
+    for (const declaration of doc.declarations) declarations.set(sourceKey(doc.documentId, declaration.identity), declaration);
+    for (const [statementId, membership] of doc.membershipsBySourceStatementId) memberships.set(sourceKey(doc.documentId, statementId), membership);
+  }
+  for (const declaration of root?.declarations ?? []) {
+    if (!declaration.instanceOwned) addRow(rootDocumentId, declaration.identity, []);
+  }
+  for (const slot of slotsById.values()) {
+    addRow(slot.definitionDocumentId ?? rootDocumentId, slot.layerStatementId, slot.instancePath);
+  }
+  for (const override of overrides.values()) {
+    addRow(override.definitionDocumentId ?? rootDocumentId, override.layerStatementId, override.instancePath);
+  }
+  const assignmentByElementId = new Map<ElementId, SourceLayerAssignment>();
+  const assign = (elementId: ElementId, docId: string, membership: CanvasLayerMembership, path: readonly string[]) => {
+    const declaration = declarations.get(sourceKey(docId, membership.layerIdentity));
+    const layerIdentity = addRow(docId, membership.layerIdentity, declaration?.instanceOwned ? path : []);
+    assignmentByElementId.set(elementId, { layerIdentity, layerName: membership.layerName, explicit: membership.explicit === true });
+  };
+  for (const [elementId, membership] of root?.membershipsByElementId ?? []) assign(elementId, rootDocumentId, membership, []);
+  const drawableIds = new Set(elements.filter(element => !isContainerElement(element) && !runtimeOnlyElementTypes.has(element.type)).map(element => element.id));
+  const unmappedModuleDrawableIds = new Set<ElementId>();
+  for (const [elementId, origin] of materialization?.originByRuntimeElementId ?? []) {
+    if ((origin.kind !== "moduleBody" && origin.kind !== "moduleInstance") || !origin.sourceStatementId) continue;
+    const docId = String(origin.sourceDocumentId ?? materialization?.rootDocumentId ?? rootDocumentId);
+    const membership = memberships.get(sourceKey(docId, origin.sourceStatementId));
+    const path = origin.runtimeInstancePath ?? origin.instancePath ?? [];
+    if (membership) assign(elementId, docId, membership, origin.kind === "moduleInstance" ? path.slice(0, -1) : path);
+    else if (origin.kind === "moduleBody" && drawableIds.has(elementId)) unmappedModuleDrawableIds.add(elementId);
+  }
+  const generatedTemplateById = new Map<ElementId, ElementId>((evaluation.forGroupGeneratedRows ?? [])
+    .map(row => [row.generatedElementId, row.templateElementId]));
+  for (const [generatedId, templateId] of generatedTemplateById) {
+    if (unmappedModuleDrawableIds.has(templateId)) unmappedModuleDrawableIds.add(generatedId);
+  }
+  const effective = projectEffectiveDrawableLayers({ elements, assignmentByElementId, generatedTemplateById });
+  return {
+    layers: [...rows.values()],
+    hiddenLayerIds: new Set([...rows.values()].filter(row => row.sourceVisible === false).map(row => row.id)),
+    layerIdByElementId: new Map([...effective].map(([id, layer]) => [id, layer.layerIdentity])),
+    unmappedModuleDrawableIds
+  };
 };
 
 export const canvasLayerVisibleElementIds = (

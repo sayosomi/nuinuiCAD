@@ -273,3 +273,12 @@ module Name(
   export { PublicName: internalName }
 }
 ```
+
+
+## Override the visibility of a public Layer
+
+After creating instance `A`, `layer A.Guide(visible: false)` hides its public
+Layer `Guide` on the Canvas. This does not change the Module definition, a
+peer instance, or the layers included in SVG or PDF. Private Layers cannot be
+addressed through an instance. Removing the override restores the Module
+default.

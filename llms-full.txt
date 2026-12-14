@@ -1349,6 +1349,23 @@ const showDetail: boolean = true
 const side: choice(left, right) = @right
 ```
 
+
+## Set a Layer's Canvas visibility
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+const showGuide: boolean = false
+layer Guide(visible: showGuide)
+layer default(visible: true)
+line Edge in Guide = segment(start: (0, 0), end: (20, 0))
+```
+
+A Layer is visible by default. Use a Boolean literal or a resolved Boolean
+reference to set its visibility. Only the document root can configure the
+built-in `default` Layer. This setting changes the Canvas, not formal output.
+When a Canvas control edits a shared Boolean, all its Source consumers update.
+
 <!-- Source document: docs/dsl/en/constructions.md -->
 <!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/constructions.md -->
 
@@ -2818,6 +2835,15 @@ module Name(
 }
 ```
 
+
+## Override the visibility of a public Layer
+
+After creating instance `A`, `layer A.Guide(visible: false)` hides its public
+Layer `Guide` on the Canvas. This does not change the Module definition, a
+peer instance, or the layers included in SVG or PDF. Private Layers cannot be
+addressed through an instance. Removing the override restores the Module
+default.
+
 <!-- Source document: docs/dsl/en/records.md -->
 <!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/records.md -->
 
@@ -3367,6 +3393,10 @@ layout Name(scale: number) {
   place Group(origin: Group::Origin, at: (x, y), angle: 0, mirror: false)
 }
 ```
+
+
+A Layer's Source `visible:` setting only changes the Canvas. Output Preview,
+SVG, and PDF still follow the output declaration's Layer selection.
 
 <!-- Source document: docs/dsl/en/builtins.md -->
 <!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/builtins.md -->

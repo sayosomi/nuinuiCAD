@@ -5,6 +5,9 @@ import { expectSemanticallyEqualDocuments } from "@nuinuicad/nui-language";
 import type { CadElement } from "../types/geometry";
 import {
   advanceShadow,
+  commitModelBridge,
+  compileFreshCanonicalText,
+  regenerateCanonicalFromModel,
   generateShadowFromModel,
   safeGenerateShadowFromModel,
   snapshotToDslData,
@@ -344,4 +347,33 @@ describe("advanceShadow 構造ケース(group入れ子・if/else・for・無名�
     expect(next.compiled.document!.elements.map((e) => e.id)).toEqual(afterDoc.elements.map((e) => e.id));
     expect(next.text).toContain("parent: G");
   });
+});
+
+
+it("#2310 preserves authored visibility during unrelated model patches and refuses lossy regeneration", () => {
+  const source = [
+    "nui 1",
+    "const Show: boolean = false // source binding",
+    "layer Ink(visible: Show) // keep this setting",
+    "point Mark in Ink = coordinate(x: 1, y: 2)"
+  ].join("\n");
+  const canonical = compileFreshCanonicalText(source);
+  expect(canonical.status).toBe("valid");
+  if (canonical.status !== "valid") throw new Error("expected an exact Source view");
+  const data = canonical.doc.document;
+  const elements = data.elements.map(element => element.type === "freePoint" ? { ...element, x: 8 } : element);
+  const patched = commitModelBridge(canonical, { ...data, elements });
+  expect(patched.status).toBe("committed");
+  if (patched.status !== "committed") throw new Error("expected an unrelated point edit");
+  expect(patched.value.sourceText.split("\n").slice(0, 3)).toEqual(source.split("\n").slice(0, 3));
+  expect(patched.value.doc.document.elements.find(element => element.name === "Mark")).toMatchObject({ x: 8 });
+  expect(() => regenerateCanonicalFromModel(data, 1)).toThrow("SourceのLayer表示設定");
+  const projected = snapshotToDslData(data);
+  expect(projected.sourceLayerVisibilityValues).toEqual(data.sourceLayerVisibilityValues);
+  expect(() => generateShadowFromModel(projected, 1)).toThrow("SourceのLayer表示設定");
+  const failure = vi.fn();
+  expect(() => safeGenerateShadowFromModel(projected, 1, failure)).toThrow("SourceのLayer表示設定");
+  expect(failure).toHaveBeenCalledTimes(1);
+  const old = { text: "nui 1\nprint Broken(", compiled: compileDslDocument("nui 1\nprint Broken(") };
+  expect(advanceShadow(old, projected, 1)).toBe(old);
 });

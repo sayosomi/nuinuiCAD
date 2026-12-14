@@ -687,6 +687,27 @@ describe("#2257 public Module Layer output selection", () => {
       .toThrow("unresolved public ownership");
   });
 
+  it("#2310 keeps declared/overridden Canvas visibility out of the formal output plans", () => {
+    const result = compileFreshCanonicalText(source.replace("  layer Seam", "  layer Seam(visible: false)")
+      + "\nlayer Right::B.seam(visible: true)\nlayer default(visible: false)");
+    expect(result.diagnostics).toEqual([]);
+    if (result.status !== "valid") throw new Error("expected a valid visibility and output fixture");
+    const doc = result.doc;
+    const evaluation = evaluateElementsReference(doc.document.elements, buildEvaluationOptions({
+      compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex
+    }));
+    expect(evaluation.errors).toEqual([]);
+    for (const output of [doc.document.svgOutputs[2]!, doc.document.printOutputs[2]!]) {
+      const plan = buildOutputPlan({ compiledDocument: doc, output, evaluation });
+      expect(plan.drawables).toHaveLength(2);
+      expect(plan.drawables).toMatchObject([
+        { name: "Stitch", kind: "line", start: { x: 10, y: 15 }, end: { x: 30, y: 15 } },
+        { name: "Stitch", kind: "line", start: { x: 260, y: 45 }, end: { x: 280, y: 45 } }
+      ]);
+      if (plan.print) expect(plan.print.pages).toHaveLength(2);
+    }
+  });
+
   it("does not substitute the same Layer in another placed instance for an empty selection", () => {
     const result = compileFreshCanonicalText(source.replace("  place Right(at: (260, 40))\n", ""));
     expect(result.diagnostics).toEqual([]);

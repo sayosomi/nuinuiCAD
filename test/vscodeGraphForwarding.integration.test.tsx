@@ -5377,8 +5377,9 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const rootUri = "file:///tmp/issue-1952/root.nui";
     const view = render(<VSCodeApp api={api} />);
     try {
-      for (const [index, fixture] of cases.entries()) {
-        const version = index + 1;
+      let nextVersion = 0;
+      for (const fixture of cases) {
+        const version = ++nextVersion;
         const requestStart = requests.length;
         const frameStart = canvas.productionFrames.length;
         await send({
@@ -5394,17 +5395,12 @@ line Joined = join(paths: ${paths}, closed: false)`;
         await waitFor(() => expect(canvas.productionFrames.slice(frameStart).some(frame =>
           frame.documentVersion === version && frame.hostRootDocumentId === rootUri && frame.isCurrentDraw && !frame.isProjectedDraw
         ), fixture.name).toBe(true));
-        const requestsBeforeFit = requests.length;
-        const selectionBeforeFit = useCadUiStore.getState().selectedElementIds;
         if (fixture.finished || fixture.single) {
           const layers = drawingSurface.props!.hostAdapter.canvasLayerPresentation!.layers;
           const draft = layers.find(layer => layer.name === "draft");
           if (!draft) throw new Error("F2 missing draft layer");
           act(() => {
             useCadUiStore.getState().setShowCanvasPoints(false);
-            if (useCadUiStore.getState().hiddenCanvasLayerIds.has(draft.id)) {
-              useCadUiStore.getState().toggleCanvasLayerVisibility(draft.id);
-            }
             useCadUiStore.getState().setCanvasViewport(displaced);
           });
           const fullDrawn = drawnSegments.filter(([x,y,xx,yy]) =>
@@ -5468,12 +5464,27 @@ line Joined = join(paths: ${paths}, closed: false)`;
               upperEvidence, strokes: fullDrawn, diagnostics: runtimePublication()
             }));
           }
-          if (fixture.finished) act(() => {
-            if (!useCadUiStore.getState().hiddenCanvasLayerIds.has(draft.id)) {
-              useCadUiStore.getState().toggleCanvasLayerVisibility(draft.id);
-            }
-          });
+          if (fixture.finished) {
+            const updated = fixture.source.replace("layer draft", "layer draft(visible: false)");
+            const hiddenVersion = ++nextVersion;
+            const requestStart = requests.length;
+            const frameStart = canvas.productionFrames.length;
+            await send({
+              type: "commitText", sourceText: updated, reason: "edit", documentVersion: hiddenVersion, hostDocumentUri: rootUri
+            });
+            await waitFor(() => expect(requests.slice(requestStart)).toHaveLength(1));
+            const hidden = requests[requestStart]!;
+            const payload = await rust.evaluateInput(hidden.input);
+            await send({ type: "rustEvaluationResponse", id: hidden.id, payload });
+            await waitFor(() => expect(canvas.productionFrames.slice(frameStart).some(frame =>
+              frame.documentVersion === hiddenVersion && frame.isCurrentDraw && !frame.isProjectedDraw)).toBe(true));
+            const hiddenDraft = drawingSurface.props!.hostAdapter.canvasLayerPresentation!.layers.find(layer => layer.name === "draft")!;
+            expect(hiddenDraft.id).toBe(draft.id);
+            expect(hiddenDraft.sourceVisible).toBe(false);
+          }
         }
+        const requestsBeforeFit = requests.length;
+        const selectionBeforeFit = useCadUiStore.getState().selectedElementIds;
         act(() => useCadUiStore.getState().setCanvasViewport(displaced));
         const { hostAdapter, evaluation } = drawingSurface.props!;
         const input = {
@@ -5527,11 +5538,6 @@ line Joined = join(paths: ${paths}, closed: false)`;
           expect(canvas.productionFrames.at(-1)?.drawablePrimitiveCount, fixture.name).toBe(fixture.count);
         }
         expectViewport(after, fixture.expected, fixture.name);
-        if (fixture.finished) {
-          const draft = hostAdapter.canvasLayerPresentation?.layers.find(layer => layer.name === "draft");
-          if (!draft) throw new Error("F2 missing draft layer");
-          act(() => useCadUiStore.getState().toggleCanvasLayerVisibility(draft.id));
-        }
       }
     } finally {
       view.unmount();
