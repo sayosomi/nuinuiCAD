@@ -4548,6 +4548,25 @@ describe("VS Code production document lifecycle", () => {
               })
             }));
             expect(after, "equivalent visibility must not retire or recompute selected proof").toEqual(before);
+            if (rootOnly && generated) {
+              const stateBefore = useCadUiStore.getState();
+              const previousIds = stateBefore.selectedElementIds;
+              expect(stateBefore.selectionSubject).toMatchObject({ kind: "generated", generatedElementId: subject.id });
+              const controlBefore = snapshots();
+              await act(async () => {
+                useCadUiStore.setState({ selectedElementIds: [...previousIds] });
+                await Promise.all([...pending]);
+              });
+              await act(async () => { await Promise.all([...pending]); });
+              const stateAfter = useCadUiStore.getState();
+              expect(stateAfter.selectedElementIds).not.toBe(previousIds);
+              expect(stateAfter.selectedElementIds).toEqual(previousIds);
+              expect(stateAfter.selectionSubject).toBe(stateBefore.selectionSubject);
+              expect(stateAfter.generatedCanvasSelectionEligibility?.get(subject.id)?.visibilityToken)
+                .toBe(stateBefore.generatedCanvasSelectionEligibility?.get(subject.id)?.visibilityToken);
+              expect(snapshots(), "equal ordered IDs must not retire/recompute the actual generated proof").toEqual(controlBefore);
+            }
+
           }
         }
         expect(mocks.writeReferenceClipboard.mock.calls).toEqual(expected.map(literal => [copied(literal)]));
@@ -23202,8 +23221,87 @@ it("#2350 Problems authority preserves ordinary and explicit rows during automat
   }
 });
 
+it("#2310 proves the explicit default independently of a same-spelling scoped control", async () => {
+  const source = [
+    "nui 1", "const Show: boolean = true", "layer default(visible: Show)", "group Inner {",
+    "  const Show: boolean = false", "  layer Guide(visible: Show)",
+    "  line Edge in Guide = segment(start: (0, 0), end: (10, 0))", "}"
+  ].join("\n") + "\n";
+  const document = documentFor("/tmp/local-layer-default.nui", "file:///tmp/local-layer-default.nui", source);
+  document.languageId = "nui";
+  const editor = editorFor(document);
+  setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+  const panel = openPanelFor(editor);
+  const handlers = panel.webview.onDidReceiveMessage.mock.calls.map(([listener]) =>
+    listener as (message: unknown) => Promise<void> | void);
+  const handle = async (message: unknown) => { for (const handler of handlers) await handler(message); };
+  await handle({ type: "webviewReady" });
+  const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+  await vi.waitFor(() => expect(host.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({
+    status: "current", owner: "local", documentVersion: document.version
+  }));
+  const liveSession = observationInstrumentation.languageSessions.find(item =>
+    (item as { getSource(): string }).getSource() === source) as Parameters<typeof currentCompiledSemanticSnapshotFor>[0];
+  const native = currentCompiledSemanticSnapshotFor(liveSession)!.compiled;
+  const web = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
+  const outer = source.indexOf("Show:");
+  const inner = source.lastIndexOf("Show:");
+  expect(native.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  expect(web.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  const outerNative = native.document!.sourceLayerBindingControls!.find(control => control.sourceOffset === outer)!;
+  const innerNative = native.document!.sourceLayerBindingControls!.find(control => control.sourceOffset === inner)!;
+  const outerWeb = web.document!.sourceLayerBindingControls!.find(control => control.sourceOffset === outer)!;
+  const innerWeb = web.document!.sourceLayerBindingControls!.find(control => control.sourceOffset === inner)!;
+  expect(outerNative.bindingId).not.toBe(outerWeb.bindingId);
+  expect(innerNative.bindingId).not.toBe(innerWeb.bindingId);
+  const request = { type: "canvasLayerBindingDefinition",
+    documentUri: String(canonicalVscodeDocumentId(document.uri as unknown as vscode.Uri)),
+    documentVersion: document.version, sourceRevision: native.spans.sourceMap.sourceRevision,
+    normalizedSource: source };
+  const from = source.indexOf("Guide");
+  for (const { bindingId, localWitness, caret } of [
+    { bindingId: outerWeb.bindingId, localWitness: { kind: "default", terminalOffset: outer }, caret: new vscode.Position(1, 6) },
+    { bindingId: innerWeb.bindingId, localWitness: { kind: "declaration", from, to: from + 5, terminalOffset: inner },
+      caret: new vscode.Position(4, 8) }
+  ]) {
+    mocks.showTextDocument.mockClear();
+    await handle({ ...request, bindingId, localWitness });
+    expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, { selection: new vscode.Range(caret, caret) });
+    expect(document.getText()).toBe(source);
+  }
+  mocks.showTextDocument.mockClear();
+  await handle({ ...request, bindingId: innerNative.bindingId, localWitness: { kind: "default", terminalOffset: outer } });
+  expect(mocks.showTextDocument).not.toHaveBeenCalled();
+  expect(editor.edit).not.toHaveBeenCalled();
+  // Model a malformed compiler projection at the registered bridge. The
+  // authored bytes, real control and independently allocated key stay intact.
+  // A duplicate must not gain authority merely because the first row is valid.
+  const statements = native.statements;
+  const namespace = native.sourceLexicalNamespace!;
+  const defaultIndex = statements.findIndex(stmt => stmt.kind === "layerDeclaration" &&
+    stmt.configuration?.kind === "default");
+  expect(defaultIndex).toBeGreaterThan(-1);
+  const scopeOfStatement = new Map(namespace.scopeIndex.scopeOfStatement);
+  scopeOfStatement.set(statements.length, namespace.scopeIndex.rootScopeId);
+  Object.assign(native, { statements: [...statements, statements[defaultIndex]!],
+    sourceLexicalNamespace: { ...namespace, scopeIndex: { ...namespace.scopeIndex, scopeOfStatement } } });
+  try {
+    await handle({ ...request, bindingId: outerWeb.bindingId, localWitness: { kind: "default", terminalOffset: outer } });
+    expect(mocks.showTextDocument).not.toHaveBeenCalled();
+    expect(editor.edit).not.toHaveBeenCalled();
+  } finally {
+    Object.assign(native, { statements, sourceLexicalNamespace: namespace });
+  }
+
+});
+
 it("#2310 applies one native Canvas Layer edit to the current Source and rejects stale follow-ups", async () => {
-  const source = "nui 1\nconst Show: boolean = true\nlayer Guide(visible: Show)\nlayer default(visible: false) // keep\npoint P = coordinate(x: 0, y: 0)\n";
+  const normalizedSource = "nui 1\nconst Show: boolean = true\nconst Alias: boolean = Show\nlayer Guide(visible: Alias)\nlayer default(visible: false) // keep\nconst Other: boolean = true\nlayer OtherLayer(visible: Other)\npoint P = coordinate(x: 0, y: 0)\n" +
+    "module Piece(Input: boolean = true) {\n  const Local: boolean = true\n  layer Ink(visible: Input)\n" +
+    "  layer Detail(visible: Local)\n  line Edge in Ink = segment(start: (0, 0), end: (10, 0))\n" +
+    "  line EdgeOther in Detail = segment(start: (0, 2), end: (10, 2))\n" +
+    "  export { layer Ink: layer Ink, layer Detail: layer Detail }\n}\ninstance A = Piece(Input: false)\n";
+  const source = normalizedSource.replace(/\n/g, "\r\n");
   const document = documentFor("/tmp/layer-native.nui", "file:///tmp/layer-native.nui", source);
   document.languageId = "nui";
   const getText = document.getText;
@@ -23239,13 +23337,71 @@ it("#2310 applies one native Canvas Layer edit to the current Source and rejects
   expect(liveSession).toBeDefined();
   const snapshot = currentCompiledSemanticSnapshotFor(liveSession as Parameters<typeof currentCompiledSemanticSnapshotFor>[0]);
   const authoredControl = snapshot?.compiled.document?.sourceLayerBindingControls?.find(control => control.name === "Show");
-  expect(authoredControl?.sourceOffset).toBe(source.indexOf("Show:"));
+  expect(authoredControl?.sourceOffset).toBe(normalizedSource.indexOf("Show:"));
   await handler({ type: "canvasLayerBindingDefinition",
     documentUri: String(canonicalVscodeDocumentId(document.uri as unknown as vscode.Uri)),
     documentVersion: document.version, sourceRevision: liveSession!.getSourceRevision(), bindingId: authoredControl!.bindingId
   });
   const expectedCaret = new vscode.Position(1, "const ".length);
   expect(mocks.showTextDocument).toHaveBeenCalledWith(document, { selection: new vscode.Range(expectedCaret, expectedCaret) });
+  const webview = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
+  const webControl = webview.document?.sourceLayerBindingControls?.find(control => control.name === "Show");
+  expect(webview.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  expect(webControl?.sourceOffset).toBe(normalizedSource.indexOf("Show:"));
+  expect(webControl?.bindingId).not.toBe(authoredControl!.bindingId);
+  const from = normalizedSource.indexOf("Guide");
+  const localRequest = { type: "canvasLayerBindingDefinition", bindingId: webControl!.bindingId,
+    documentUri: String(canonicalVscodeDocumentId(document.uri as unknown as vscode.Uri)),
+    documentVersion: document.version, sourceRevision: liveSession!.getSourceRevision(),
+    normalizedSource, localWitness: { kind: "declaration", from, to: from + "Guide".length,
+      terminalOffset: normalizedSource.indexOf("Show:") }
+  };
+  mocks.showTextDocument.mockClear();
+  await handler(localRequest);
+  expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, { selection: new vscode.Range(expectedCaret, expectedCaret) });
+  expect(editor.edit).not.toHaveBeenCalled();
+  expect(document.getText()).toBe(source);
+  const slots = snapshot!.compiled.document!.sourcePublicLayerVisibilitySlots!;
+  const parameter = slots.find(slot => slot.reference === "::A.Ink")?.callerParameter;
+  const definition = slots.find(slot => slot.reference === "::A.Detail")?.definitionControl;
+  expect(parameter?.name).toBe("Input");
+  expect(definition?.name).toBe("Local");
+  expect(parameter?.sourceOffset).toBe(normalizedSource.lastIndexOf("Input: false") + "Input: ".length);
+  expect(definition?.sourceOffset).toBe(normalizedSource.indexOf("Local:"));
+  for (const { key, token } of [
+    { key: parameter!.key, token: "false)" }, { key: definition!.key, token: "Local:" }
+  ]) {
+    const prefix = normalizedSource.slice(0, normalizedSource.lastIndexOf(token));
+    const line = prefix.split("\n").length - 1;
+    const caret = new vscode.Position(line, prefix.length - prefix.lastIndexOf("\n") - 1);
+    mocks.showTextDocument.mockClear();
+    await handler({ ...localRequest, bindingId: key, localWitness: undefined, normalizedSource: undefined });
+    expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, { selection: new vscode.Range(caret, caret) });
+  }
+  for (const invalid of [
+    { ...localRequest, localWitness: undefined },
+    { ...localRequest, localWitness: undefined, normalizedSource: undefined },
+    { ...localRequest, bindingId: parameter!.key },
+    { ...localRequest, bindingId: definition!.key },
+    { ...localRequest, normalizedSource: normalizedSource + " " },
+    { ...localRequest, documentVersion: document.version + 1 },
+    { ...localRequest, documentUri: "file:///tmp/other.nui" },
+    { ...localRequest, sourceRevision: liveSession!.getSourceRevision() + 1 },
+    { ...localRequest, graphRevision: 1 },
+    { ...localRequest, localWitness: { ...localRequest.localWitness, from: from + 1 } },
+    { ...localRequest, localWitness: { ...localRequest.localWitness, from: normalizedSource.indexOf("OtherLayer"),
+      to: normalizedSource.indexOf("OtherLayer") + "OtherLayer".length } },
+    { ...localRequest, bindingId: snapshot!.compiled.document!.sourceLayerBindingControls!.find(control => control.name === "Other")!.bindingId },
+    { ...localRequest, localWitness: { kind: "default", terminalOffset: normalizedSource.indexOf("Show:") } },
+    { ...localRequest, localWitness: { ...localRequest.localWitness, kind: "default" } },
+    { ...localRequest, bindingId: authoredControl!.bindingId,
+      localWitness: { ...localRequest.localWitness, terminalOffset: normalizedSource.indexOf("Guide") } }
+  ]) {
+    mocks.showTextDocument.mockClear();
+    await handler(invalid);
+    expect(mocks.showTextDocument).not.toHaveBeenCalled();
+    expect(editor.edit).not.toHaveBeenCalled();
+  }
   const request = { type: "canvasLayerVisibilityEdit" as const,
     documentUri: String(canonicalVscodeDocumentId(document.uri as unknown as vscode.Uri)), documentVersion: document.version,
     sourceRevision: liveSession!.getSourceRevision(), operation: { targets: [{ kind: "default" as const }], visible: true } };
@@ -23266,7 +23422,7 @@ it("#2310 rejects an old graph Layer F12 after saved dependency replacement and 
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2310-layer-definition-"));
   const rootPath = join(folder, "root.nui");
   const libraryPath = join(folder, "piece.nui");
-  const source = 'nui 1\nimport "./piece.nui" as lib\ninstance A = lib::Piece()\n';
+  const source = 'nui 1\nimport "./piece.nui" as lib\nconst Root: boolean = true\nlayer Guide(visible: Root)\ninstance A = lib::Piece()\n';
   const library = "nui 1\nexport module Piece() {\n  const Show: boolean = true\n  layer Ink(visible: Show)\n  export { layer Ink: layer Ink }\n}\n";
   const changed = library.replace("  const Show:", "  // shifted declaration\n  const Show:");
   const document = documentFor(rootPath, `file://${rootPath}`, source);
@@ -23328,7 +23484,19 @@ it("#2310 rejects an old graph Layer F12 after saved dependency replacement and 
     await handler({ ...oldRequest, bindingId: newBinding!.key });
     expect(mocks.openTextDocument).not.toHaveBeenCalled();
     expect(mocks.showTextDocument).not.toHaveBeenCalled();
-    await handler({ ...oldRequest, bindingId: newBinding!.key, graphRevision: refreshed.snapshot.graphRevision });
+    const from = source.indexOf("Guide");
+    const terminalOffset = source.indexOf("Root:");
+    const rootControl = refreshed.snapshot.compiled?.document?.sourceLayerBindingControls?.find(control => control.name === "Root");
+    expect(rootControl?.sourceOffset).toBe(terminalOffset);
+    const graphRequest = { ...oldRequest, graphRevision: refreshed.snapshot.graphRevision };
+    for (const key of [rootControl!.bindingId, newBinding!.key]) {
+      await handler({ ...graphRequest, bindingId: key, normalizedSource: source,
+        localWitness: { kind: "declaration", from, to: from + "Guide".length, terminalOffset } });
+    }
+    expect(mocks.openTextDocument).not.toHaveBeenCalled();
+    expect(mocks.showTextDocument).not.toHaveBeenCalled();
+    expect(editor.edit).not.toHaveBeenCalled();
+    await handler({ ...graphRequest, bindingId: newBinding!.key });
     const caret = new vscode.Position(3, "  const ".length);
     expect(mocks.openTextDocument).toHaveBeenCalledTimes(1);
     expect(mocks.showTextDocument).toHaveBeenCalledWith(dependency, { selection: new vscode.Range(caret, caret) });

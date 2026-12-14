@@ -10,6 +10,7 @@ export {
   projectDslSemanticDocumentView,
   queryMultiDocumentDefinition,
   queryMultiDocumentReferences,
+  selectProvenExportShorthandBacking,
   type DslSemanticIdentityResolver,
   type MultiDocumentDefinitionResult,
   type MultiDocumentReferencesResult,

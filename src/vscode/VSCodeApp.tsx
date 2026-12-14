@@ -1,3 +1,4 @@
+import type { VscodeCanvasLocalLayerBindingWitness } from "./canvasLayerVisibilityProtocol";
 import type { EvaluationResult } from "../types/geometry";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
@@ -3784,22 +3785,54 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return true;
   }, [api, benchmarkConfig]);
 
-  const postLayerVisibilityEdit = useCallback((operation: import("@nuinuicad/nui-language").DslLayerVisibilityOperation, sourceRevision: number) => {
+  const postLayerVisibilityEdit = useCallback((
+    operation: import("@nuinuicad/nui-language").DslLayerVisibilityOperation,
+    sourceRevision: number,
+    graphRevision?: number
+  ) => {
     const hostSource = lastAuthoritativeHostSourceSnapshotRef.current;
     const state = useCadDocumentStore.getState();
+    const present = multiDocumentRuntimePresentationRef.current;
     if (!hostSource?.hostDocumentUri || latestHostDocumentVersionRef.current !== hostSource.documentVersion ||
-        state.sourceText !== state.docText || normalizedSourceFor(state.sourceText) !== hostSource.normalizedSource) return;
+        normalizedSourceFor(state.sourceText) !== hostSource.normalizedSource) return;
+    if (graphRevision === undefined) {
+      if (present || state.sourceText !== state.docText) return;
+    } else {
+      const publication = multiDocumentGraphPublicationRef.current;
+      const runtime = publication?.status === "current" ? publication.canvasRuntime : null;
+      const sourceEditing = present?.sourceEditing;
+      if (publication?.status !== "current" || !publication.graph.valid || !runtime || runtime.identityOnly ||
+          runtime.evaluationOnly || runtime.staleForCurrent || !present || !sourceEditing ||
+          publication.documentVersion !== hostSource.documentVersion ||
+          publication.hostDocumentUri !== hostSource.hostDocumentUri ||
+          publication.graph.rootDocumentId !== hostSource.hostDocumentUri ||
+          publication.graph.rootSource.normalizedSource !== hostSource.normalizedSource ||
+          publication.graph.revision !== graphRevision || publication.graph.rootSource.sourceRevision !== sourceRevision ||
+          runtime.rootDocumentId !== hostSource.hostDocumentUri || runtime.graphRevision !== graphRevision ||
+          runtime.rootSourceRevision !== sourceRevision || present.rootDocumentId !== hostSource.hostDocumentUri ||
+          present.graphRevision !== graphRevision || present.rootSourceRevision !== sourceRevision ||
+          sourceEditing.sourceRevision !== sourceRevision || sourceEditing.sourceText !== hostSource.normalizedSource ||
+          sourceEditing.compiled.spans.sourceMap.source !== sourceEditing.sourceText ||
+          sourceEditing.compiled.spans.sourceMap.sourceRevision !== sourceRevision ||
+          sourceEditing.compiled.statementMap.sourceRevision !== sourceRevision) return;
+    }
     api.postMessage({ type: "canvasLayerVisibilityEdit", documentUri: hostSource.hostDocumentUri,
       documentVersion: hostSource.documentVersion, sourceRevision, normalizedSource: hostSource.normalizedSource,
-      graphRevision: multiDocumentRuntimePresentationRef.current?.graphRevision, operation });
+      graphRevision, operation });
   }, [api]);
 
-  const postLayerBindingDefinition = useCallback((bindingId: string, sourceRevision: number, graphRevision?: number) => {
+  const postLayerBindingDefinition = useCallback((
+    bindingId: string, sourceRevision: number, graphRevision?: number,
+    localWitness?: VscodeCanvasLocalLayerBindingWitness
+  ) => {
     const source = lastAuthoritativeHostSourceSnapshotRef.current;
+    const state = useCadDocumentStore.getState();
     if (!source?.hostDocumentUri || latestHostDocumentVersionRef.current !== source.documentVersion ||
-        graphRevision !== multiDocumentRuntimePresentationRef.current?.graphRevision) return;
+        graphRevision !== multiDocumentRuntimePresentationRef.current?.graphRevision ||
+        state.sourceText !== state.docText || normalizedSourceFor(state.sourceText) !== source.normalizedSource) return;
     api.postMessage({ type: "canvasLayerBindingDefinition", documentUri: source.hostDocumentUri,
-      documentVersion: source.documentVersion, sourceRevision, graphRevision, bindingId });
+      documentVersion: source.documentVersion, sourceRevision, graphRevision, bindingId,
+      ...(localWitness ? { localWitness, normalizedSource: source.normalizedSource } : {}) });
   }, [api]);
 
   const surfaceStyle = benchmarkConfig?.expectedRenderSurface

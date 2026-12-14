@@ -1,3 +1,4 @@
+import { moduleSemanticTargetKey, publicSlotTarget } from "./moduleSemanticEditor";
 import { geometryArrayModuleOwnerIndexOf } from "./geometryArraySemanticAnalysis";
 import { isNumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
@@ -7,6 +8,7 @@ import { readableRecordFields } from "./recordSemanticAnalysis";
 import { isModuleLookupVisibleWithinBody, resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { transformCopyDeclarationArguments } from "./dslExtractParser";
+import { extractOperandLookupIndex } from "./extractSemantic";
 import { bezierKnotFields } from "./dslBezierKnots";
 import { dslModuleParameterTypeNames, dslTypedDeclarationTypeNames } from "./dslDeclarationParser";
 import { argumentCompletionCandidates, constructionCompletionCandidates, pureGeometryValueConstructionCandidates } from "./dslCallCompletionCandidates";
@@ -37,6 +39,8 @@ import {
   resolveSourceLexicalPath,
   resolveAuthoredSourceGeometryDeclaration,
   resolveSourceGeneratedPart,
+  resolveSourcePublicStyleColorConst,
+  resolveSourceStylePaletteReceiver,
   resolveSourceLexicalDeclaration,
   sourceNamespaceScopeIdForDeclaration
 } from "./sourceLexicalNamespaceIndex";
@@ -935,17 +939,60 @@ const sourceIndexedGeometryPropertyCandidates = (
     authoredGeometryPropertyCandidate(property, `${declaration.statementId}:occurrence:${ordinal}:${property}`, selectors));
 };
 
+// An unfinished selector can suppress the Module semantic catalog, but the
+// exact live extract head, Module header and lexical scope still prove a
+// required parameter. Never take a parameter from a last-good body or by name alone.
+const incompleteExtractModuleParameterEndpoints = (
+  compiled: CompiledDslDocument, statementIndex: number, token: string, ordinal?: string
+): DslCompletionCandidate[] => {
+  if (statementIndex < 0 || compiled.moduleSemanticAnalysis) return [];
+  const namespace = compiled.sourceLexicalNamespace;
+  const ids = compiled.statementMap?.statementIdByStatementIndex;
+  const headIndex = extractOperandLookupIndex(compiled.statements, statementIndex);
+  const head = compiled.statements[headIndex];
+  if (!namespace || !ids || head?.kind !== "extract" || head.declaration !== "extract") return [];
+  const ownerIndex = moduleOwnerIndexOf(compiled.statements, headIndex);
+  const owner = ownerIndex === null ? undefined : compiled.statements[ownerIndex];
+  const ownerId = ownerIndex === null ? undefined : ids.get(ownerIndex);
+  if (owner?.kind !== "moduleDefinition" || !ownerId) return [];
+  const scope = [...namespace.scopeIndex.scopes.values()].find(candidate =>
+    candidate.kind === "module" && candidate.openingStatementIndex === ownerIndex);
+  if (!scope || new Set(owner.parameters.map(parameter => parameter.name)).size !== owner.parameters.length) return [];
+  const lookup = resolveModuleLexicalPath({
+    sourceNamespace: namespace, stableStatementIdByIndex: ids,
+    parameterOverlays: [{ bodyScopeId: scope.id, value: owner,
+      parameters: owner.parameters.map((value, index) => ({ index, name: value.name, value })) }]
+  }, headIndex, parseDslReferenceToken(token));
+  if (lookup.kind !== "parameter") return [];
+  const type = lookup.parameter.value.valueType;
+  const geometry = ordinal !== undefined && isDslArrayValueType(type) ? type.elementType : type;
+  if ((ordinal !== undefined && (!isDslArrayValueType(type) || /^-\d+$/.test(ordinal))) ||
+      !isDslGeometryValueType(geometry) || !isModuleGeometryInterfaceAssignable(geometry.kind, "path")) return [];
+  return (["start", "end"] as const).map(label => ({
+    kind: "property", label,
+    identity: `module-parameter:${ownerId}:${lookup.parameter.index}${ordinal !== undefined ? `:occurrence:${ordinal}` : ""}:${label}`
+  }));
+};
+
 const sourceGeometryEndpointCandidates = (
   compiled: CompiledDslDocument,
   statementIndex: number,
   elementToken: string,
   occurrenceIndex?: string,
-  stageMembers?: readonly string[]
+  stageMembers?: readonly string[],
+  extractBoundary?: { member?: string }
 ): DslCompletionCandidate[] => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace || statementIndex < 0) return [];
-  const lookup = resolveSourceLexicalPath(namespace, statementIndex, parseDslReferenceToken(elementToken));
-  if (lookup.kind !== "resolved") return [];
+  const path = parseDslReferenceToken(elementToken);
+  const lexical = resolveSourceLexicalPath(namespace, statementIndex, path,
+    extractBoundary ? { authoredRolePath: true } : {});
+  const member = extractBoundary?.member;
+  const generated = member ? resolveAuthoredSourceGeometryDeclaration(namespace, statementIndex, path, member) : null;
+  const lookup = member ? (generated ? { kind: "resolved" as const, declaration: generated } : null) : lexical;
+  if (lookup?.kind !== "resolved") return [];
+  if (extractBoundary && (moduleOwnerIndexOf(compiled.statements, lookup.declaration.statementIndex) !== moduleOwnerIndexOf(compiled.statements, statementIndex) ||
+      (member && occurrenceIndex !== undefined))) return [];
   if (lookup.declaration.kind === "geometry" && lookup.declaration.statement.kind === "element") {
     if (lookup.declaration.statement.construction === "mirrorCopy") return [];
     if (occurrenceIndex && !isMaterializedForGroupTemplate(compiled.statements, lookup.declaration.statementIndex)) return [];
@@ -1728,10 +1775,24 @@ const queryCandidates = (
     const literals = metadata?.options.map((label) => ({ kind: "literal" as const, label })) ?? [];
     const expected = modifierConstExpectedType(context.property);
     const namespace = exact ? compiled?.sourceLexicalNamespace : undefined;
-    if (!expected || !namespace || !compiled) return literals;
+    if (!expected || !namespace || !compiled) return context.publicColorReceiver ? [] : literals;
     const ownerIndex = compiled.statements.findIndex(statement =>
       statement.kind === "modifierDefinition" && statement.line === context.modifierLine);
-    if (ownerIndex < 0) return literals;
+    if (ownerIndex < 0) return context.publicColorReceiver ? [] : literals;
+    if (context.publicColorReceiver) {
+      const analysis = compiled.moduleSemanticAnalysis;
+      const palette = analysis && resolveSourceStylePaletteReceiver(namespace, ownerIndex,
+        context.publicColorReceiver, analysis, compiled.moduleRuntimeContext);
+      if (!palette) return [];
+      return (palette.definition.sourceExportEntries ?? []).flatMap(slot => {
+        const proof = resolveSourcePublicStyleColorConst(namespace, palette, slot.name);
+        if (!proof || proof.slot !== slot || proof.backing.statement.kind !== "typedDeclaration" ||
+            parseModifierConstLiteral(context.property, proof.backing.statement.initializer).kind !== "fixed") return [];
+        return [{ kind: "binding" as const, label: slot.name,
+          sourceText: formatDslReferencePath({ absolute: false, segments: [slot.name] }),
+          identity: moduleSemanticTargetKey(publicSlotTarget(slot, palette.definition.statementId, palette.documentId)) }];
+      });
+    }
     const constants: DslCompletionCandidate[] = namespace.allDeclarations.flatMap(declaration => {
       const statement = declaration.statement;
       if (statement.kind !== "typedDeclaration" || statement.valueType?.kind !== expected ||
@@ -1920,14 +1981,22 @@ const queryCandidates = (
         );
       }
       if (context.expectedGeometryEndpoint && selectors.length === 0) {
-        if (context.authoredGeometryMember) return moduleAuthoredGeometryMemberEndpointCandidates(
-          compiled, statementIndex, context.elementToken, context.authoredGeometryMember, context.occurrenceIndex
-        ).map(moduleCandidate);
-        const local = sourceGeometryEndpointCandidates(compiled, statementIndex, context.elementToken, context.occurrenceIndex);
-        if (local.length > 0 || !isInsideModuleSemanticStatement(compiled, position)) return local;
-        return moduleGeometryEndpointCandidates(
+        if (context.authoredGeometryMember) {
+          const exported = moduleAuthoredGeometryMemberEndpointCandidates(
+            compiled, statementIndex, context.elementToken, context.authoredGeometryMember, context.occurrenceIndex
+          ).map(moduleCandidate);
+          return exported.length || !context.extractBoundaryEndpoint ? exported :
+            sourceGeometryEndpointCandidates(compiled, statementIndex, context.elementToken, context.occurrenceIndex,
+              undefined, { member: context.authoredGeometryMember });
+        }
+        const local = sourceGeometryEndpointCandidates(compiled, statementIndex, context.elementToken, context.occurrenceIndex,
+          undefined, context.extractBoundaryEndpoint ? {} : undefined);
+        if (local.length > 0 || (!context.extractBoundaryEndpoint && !isInsideModuleSemanticStatement(compiled, position))) return local;
+        const module = moduleGeometryEndpointCandidates(
           compiled, statementIndex, context.elementToken, context.occurrenceIndex
         ).map(moduleCandidate);
+        return module.length || !context.extractBoundaryEndpoint ? module :
+          incompleteExtractModuleParameterEndpoints(compiled, statementIndex, context.elementToken, context.occurrenceIndex);
       }
       const hasInputNamespace = selectors.length === 1 && selectors[0] === "input";
       const candidates = !context.authoredGeometryMember && (selectors.length === 0 || hasInputNamespace)

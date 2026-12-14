@@ -16,6 +16,10 @@ export type VscodeCanvasLayerVisibilityEditResult = {
   status: "applied" | "rejected";
 };
 
+export type VscodeCanvasLocalLayerBindingWitness =
+  | { kind: "declaration"; from: number; to: number; terminalOffset: number }
+  | { kind: "default"; terminalOffset: number };
+
 export type VscodeCanvasLayerBindingDefinition = {
   type: "canvasLayerBindingDefinition";
   documentUri: string;
@@ -23,4 +27,6 @@ export type VscodeCanvasLayerBindingDefinition = {
   sourceRevision: number;
   bindingId: string;
   graphRevision?: number;
+  normalizedSource?: string;
+  localWitness?: VscodeCanvasLocalLayerBindingWitness;
 };

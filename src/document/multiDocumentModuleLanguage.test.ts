@@ -1,4 +1,4 @@
-import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { isLastGoodDslDocument, reconcileStatements } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElements } from "../geometry/evaluate";
 import { describe, expect, it } from "vitest";
@@ -1134,4 +1134,236 @@ it.each([false, true])("#2257 completes equal saved public names in their roles 
       library.documentId, def.statementId, layerSlot.blockStatementId, layerSlot.entryIndex, "layer"
     ])
   })]);
+});
+
+it.each([false, true])("#2393 keeps the saved shorthand slot separate from its backing; typed Layer=%s", async layer => {
+  const member = "Outline";
+  const memberText = [
+    "nui 1", "export module Piece() {",
+    ...(layer ? [
+      "  layer Outline",
+      "  line Stitch in Outline = segment(start: (0, 5), end: (20, 5))"
+    ] : [
+      "  const Outline: number = 20",
+      "  point Probe = coordinate(x: Outline, y: 0)"
+    ]),
+    `  export { ${layer ? "layer " : ""}Outline } // keep`,
+    "}"
+  ].join("\n");
+  const ownerId = documentIdFromHost("2393-shorthand-owner");
+  const saved = savedSource(ownerId, "2393-saved-v1", memberText);
+  const source = rootSource("2393-shorthand-caller", [
+    "nui 1", 'import "./piece.nui" as p', "group Placed {", "  instance A = p::Piece()", "}",
+    ...(layer ? ["layout L {", "  place Placed(at: (0, 0))", "}",
+      "svg SA(layout: L, layers: [Placed::A.Outline], margin: 0)"] :
+      ["point Result = coordinate(x: Placed::A.Outline, y: 0)"])
+  ].join("\n"));
+  const caller = await buildRoot(source, new Map([[source.documentId + "|./piece.nui", saved]]), undefined, undefined, true);
+  expect(caller.compiled.diagnostics).toEqual([]);
+  const ownerSource = rootSource(ownerId, memberText);
+  const defining = await buildRoot(ownerSource, new Map(), authoredIdsFor(caller.graph, ownerId), undefined, true);
+  expect(defining.compiled.diagnostics).toEqual([]);
+  const buildIndex = (root: typeof source, bundle: typeof caller) => buildMultiDocumentSemanticOccurrenceIndex({
+    graph: bundle.graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled: bundle.compiled })]
+  });
+  const index = buildIndex(source, caller);
+  const ownerIndex = buildIndex(ownerSource, defining);
+  const prefix = layer ? "layer " : "";
+  const range = (from: number) => ({ from, to: from + member.length });
+  const slot = memberText.indexOf("export { " + prefix) + "export { ".length + prefix.length;
+  const declarationMarker = layer ? "layer " : "const ";
+  const backing = memberText.indexOf(declarationMarker + member) + declarationMarker.length;
+  const use = source.normalizedSource.indexOf("A." + member) + 2;
+  const fromSlot = queryMultiDocumentDefinition({ index: ownerIndex, documentId: ownerId, position: slot + 1 });
+  expect(fromSlot).toMatchObject({
+    reference: { range: range(slot) }, target: { source: { documentId: ownerId }, range: range(backing) }
+  });
+  expect(queryMultiDocumentDefinition({ index, documentId: source.documentId, position: use + 1 })).toMatchObject({
+    target: { source: { documentId: ownerId }, range: range(slot) }
+  });
+  const newName = "Shown";
+  const result = planMultiDocumentRename({
+    index, documentId: source.documentId, position: use + 1, newName,
+    reverseImporters: { status: "complete", indexes: [ownerIndex] },
+    proveDocument: createMultiDocumentModuleRenameDocumentProof({
+      graph: caller.graph, analysis: caller.analysis, graphs: [defining.graph],
+      compiledByDocument: new Map([[source.documentId, caller.compiled], [ownerId, defining.compiled]])
+    })
+  });
+  if (result.status !== "ok") throw new Error(JSON.stringify(result));
+  expect(new Map(result.plan.documents.map(item => [item.source.documentId, item.edits]))).toEqual(new Map([
+    [source.documentId, [{ ...range(use), expectedText: member, newText: newName }]],
+    [ownerId, [{ ...range(slot), expectedText: member, newText: `Shown: ${prefix}Outline` }]]
+  ]));
+});
+
+it.each(["public", "backing"] as const)("#2398 applies a %s direct-const split across the exact saved importer graph", async role => {
+  const ownerText = [
+    "nui 1", "export module Piece() {", "  const Seed: number = 11",
+    "  export {", "    const Cap: number = 7,",
+    "    /// @ja", "    /// 幅。",
+    "    const Outline: number = Seed + 9, const Shade: number = 4, // keep",
+    "  }", "  point Local = coordinate(x: Outline, y: 0)", "}"
+  ].join("\n");
+  const ownerId = documentIdFromHost("2398-direct-owner");
+  const saved = savedSource(ownerId, "2398-saved-v1", ownerText);
+  const source = rootSource("2398-direct-caller", [
+    "nui 1", 'import "./piece.nui" as p', "instance A = p::Piece()",
+    "point Result = coordinate(x: A.Outline, y: 0)"
+  ].join("\n"));
+  const mirror = rootSource("2398-direct-mirror", source.normalizedSource.replace("point Result", "point Mirror"));
+  const cache = new SavedDocumentArtifactCache();
+  const loadOwner = (root: typeof source, dependency: typeof saved) =>
+    new Map([[root.documentId + "|./piece.nui", dependency]]);
+  const caller = await buildRoot(source, loadOwner(source, saved), undefined, cache, true);
+  const mirrored = await buildRoot(mirror, loadOwner(mirror, saved), undefined, cache, true);
+  const ownerSource = rootSource(ownerId, ownerText);
+  const defining = await buildRoot(ownerSource, new Map(), authoredIdsFor(caller.graph, ownerId), undefined, true);
+  expect(caller.compiled.diagnostics).toEqual([]);
+  expect(defining.compiled.diagnostics).toEqual([]);
+  const buildIndex = (root: typeof source, bundle: typeof caller) => buildMultiDocumentSemanticOccurrenceIndex({
+    graph: bundle.graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled: bundle.compiled })]
+  });
+  const index = buildIndex(source, caller);
+  const ownerIndex = buildIndex(ownerSource, defining);
+  const mirrorIndex = buildIndex(mirror, mirrored);
+  const declarationFrom = ownerText.indexOf("Outline: number");
+  const localFrom = ownerText.indexOf("x: Outline") + 3;
+  const references = queryMultiDocumentReferences({
+    index: ownerIndex, documentId: ownerId, position: declarationFrom + 1
+  });
+  expect(references?.references).toMatchObject([{
+    source: { documentId: ownerId }, range: { from: localFrom, to: localFrom + 7 }
+  }]);
+  const privateRename = planDslRenameEditsResult({
+    source: ownerSource, semantic: { compiled: defining.compiled, sourceRevision: ownerSource.sourceRevision }
+  }, declarationFrom + 1, "Backing");
+  expect(privateRename.status).toBe("ok");
+  if (privateRename.status !== "ok") throw new Error(JSON.stringify(privateRename));
+  expect([...privateRename.plan.edits].reverse().reduce((text, edit) =>
+    text.slice(0, edit.from) + edit.newText + text.slice(edit.to), ownerText)).toBe(ownerText
+    .replace("  export {", "  const Backing: number = Seed + 9\n  export {")
+    .replace("const Outline: number = Seed + 9, const Shade", "Outline: Backing, const Shade")
+    .replace("x: Outline", "x: Backing"));
+  const from = source.normalizedSource.indexOf("A.Outline") + 2;
+  const result = planMultiDocumentRename({
+    index, documentId: source.documentId, position: from + 1, newName: "Width",
+    reverseImporters: { status: "complete", indexes: [ownerIndex, mirrorIndex] },
+    proveDocument: createMultiDocumentModuleRenameDocumentProof({
+      graph: caller.graph, analysis: caller.analysis, graphs: [defining.graph, mirrored.graph],
+      compiledByDocument: new Map([[source.documentId, caller.compiled], [ownerId, defining.compiled], [mirror.documentId, mirrored.compiled]])
+    })
+  });
+  const missing = planMultiDocumentRename({
+    index, documentId: source.documentId, position: from + 1, newName: "Width",
+    reverseImporters: { status: "incomplete" },
+    proveDocument: createMultiDocumentModuleRenameDocumentProof({
+      graph: caller.graph, analysis: caller.analysis, graphs: [defining.graph, mirrored.graph],
+      compiledByDocument: new Map([[source.documentId, caller.compiled], [ownerId, defining.compiled], [mirror.documentId, mirrored.compiled]])
+    })
+  });
+  expect(missing).toMatchObject({ status: "rejected", reason: "incomplete-discovery" });
+  const dirty = compileDslDocument(ownerText.replace("Seed: number = 11", "Seed: number = 12"), {
+    sourceRevision: 2, stagedRootScalarReferenceRoles: true
+  });
+  expect(dirty.diagnostics).toEqual([]);
+  const refused = planMultiDocumentRename({
+    index, documentId: source.documentId, position: from + 1, newName: "Width",
+    reverseImporters: { status: "complete", indexes: [ownerIndex, mirrorIndex] },
+    proveDocument: createMultiDocumentModuleRenameDocumentProof({
+      graph: caller.graph, analysis: caller.analysis, graphs: [defining.graph, mirrored.graph],
+      compiledByDocument: new Map([[source.documentId, caller.compiled], [ownerId, dirty], [mirror.documentId, mirrored.compiled]])
+    })
+  });
+  expect(refused).toMatchObject({ status: "rejected", reason: "unsafe-edit-proof" });
+  if (result.status !== "ok") throw new Error(JSON.stringify(result));
+  const edits = new Map(result.plan.documents.map(document => [document.source.documentId, document.edits]));
+  expect(edits.get(source.documentId)).toEqual([{ from, to: from + 7, expectedText: "Outline", newText: "Width" }]);
+  expect(edits.get(mirror.documentId)).toEqual([{ from, to: from + 7, expectedText: "Outline", newText: "Width" }]);
+  const publicOwnerAfter = [...edits.get(ownerId)!].reverse().reduce((text, edit) =>
+    text.slice(0, edit.from) + edit.newText + text.slice(edit.to), ownerText);
+  expect(publicOwnerAfter).toBe(ownerText
+    .replace("  export {", "  const Outline: number = Seed + 9\n  export {")
+    .replace("const Outline: number = Seed + 9, const Shade", "Width: Outline, const Shade"));
+  const apply = (text: string, sourceEdits: readonly { from: number; to: number; newText: string }[]) =>
+    [...sourceEdits].reverse().reduce((current, edit) =>
+      current.slice(0, edit.from) + edit.newText + current.slice(edit.to), text);
+  const ownerAfter = role === "public" ? publicOwnerAfter : apply(ownerText, privateRename.plan.edits);
+  const publicName = role === "public" ? "Width" : "Outline";
+  const backingName = role === "public" ? "Outline" : "Backing";
+  const moved = compileDslDocument(ownerAfter, { stagedRootScalarReferenceRoles: true });
+  expect(moved.diagnostics).toEqual([]);
+  const reconcile = (before: typeof caller.compiled, after: typeof caller.compiled) => reconcileStatements({
+    oldStatements: before.statements, newStatements: after.statements,
+    oldLines: before.sourceLines, newLines: after.sourceLines,
+    oldStatementIds: before.statementMap?.statementIdByStatementIndex,
+    oldElementIds: before.statementMap?.elementIdByStatementIndex ?? new Map()
+  }).assignedIds;
+  const savedAfter = savedSource(ownerId, "2398-saved-v2", ownerAfter);
+  const afterCache = new SavedDocumentArtifactCache();
+  const movedIds = reconcile(defining.compiled, moved);
+  afterCache.set(analyzeMultiDocumentSource(savedAfter, {
+    declarationContributors: [moduleDeclarationContributor], statementIdByStatementIndex: movedIds,
+    stagedAuthoredEndpoint: true
+  }), true);
+  const definitionAfter = rootSource(ownerId, ownerAfter, 2);
+  const ownerBundle = await buildRoot(definitionAfter, new Map(), movedIds, afterCache, true);
+  const backingId = (compiled: typeof caller.compiled, name: string) =>
+    compiled.statementMap?.statementIdByStatementIndex?.get(compiled.statements.findIndex(
+      statement => statement.kind === "typedDeclaration" && statement.name === name
+    ));
+  const originalId = backingId(defining.compiled, "Outline");
+  expect(originalId).toBeDefined();
+  expect(backingId(ownerBundle.compiled, backingName)).toBe(originalId);
+
+  const value = (compiled: typeof caller.compiled, name: string) => {
+    if (!compiled.document) throw new Error("Expected current compiled document");
+    const evaluated = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled as Parameters<typeof buildEvaluationOptions>[0]["compiledDocument"],
+      evaluationLimitIndex: compiled.document.evaluationLimitIndex
+    }));
+    expect(evaluated.errors).toEqual([]);
+    const point = compiled.document.elements.find(element => element.name === name);
+    expect(point).toBeDefined();
+    expect(evaluated.computedGeometry.get(point!.id)).toMatchObject({ kind: "point", x: 20, y: 0 });
+  };
+  const appliedImporters = await Promise.all(([[source, caller, "Result"], [mirror, mirrored, "Mirror"]] as const).map(async ([beforeSource, beforeBundle, resultName]) => {
+      const afterText = role === "public" ? apply(beforeSource.normalizedSource, edits.get(beforeSource.documentId)!) :
+        beforeSource.normalizedSource;
+      const afterSource = rootSource(beforeSource.documentId, afterText, 2);
+      const afterBundle = await buildRoot(afterSource, loadOwner(afterSource, savedAfter), undefined, afterCache, true);
+      return { beforeSource, beforeBundle, resultName, afterSource, afterBundle };
+    }));
+  for (const { beforeSource, beforeBundle, resultName, afterSource, afterBundle } of appliedImporters) {
+    value(beforeBundle.compiled, resultName);
+    expect(afterBundle.compiled.diagnostics).toEqual([]);
+    value(afterBundle.compiled, resultName);
+    const beforeIndex = buildIndex(beforeSource, beforeBundle);
+    const afterIndex = buildIndex(afterSource, afterBundle);
+    const prior = queryMultiDocumentDefinition({ index: beforeIndex, documentId: beforeSource.documentId, position: from + 1 });
+    expect(prior?.target).toMatchObject({ source: { documentId: ownerId }, range: {
+      from: declarationFrom, to: declarationFrom + "Outline".length
+    } });
+    const definition = queryMultiDocumentDefinition({ index: afterIndex, documentId: afterSource.documentId, position: from + 1 });
+    const publicFrom = ownerAfter.indexOf(`    ${publicName}:`) + 4;
+    expect(definition?.target).toMatchObject({ source: { documentId: ownerId }, range: {
+      from: publicFrom, to: publicFrom + publicName.length
+    } });
+    const slot = (source: typeof beforeSource, compiled: typeof beforeBundle.compiled) =>
+      projectMultiDocumentModuleSemanticDocumentView({ source, compiled }).occurrences.find(row =>
+        row.kind === "reference" && row.range.from === from)?.identity;
+    const priorSlot = slot(beforeSource, beforeBundle.compiled);
+    expect(priorSlot).toBeDefined();
+    expect(slot(afterSource, afterBundle.compiled)).toEqual(priorSlot);
+    const references = queryMultiDocumentReferences({
+      index: afterIndex, documentId: afterSource.documentId, position: from + 1,
+      reverseImporters: { status: "complete", indexes: [buildIndex(definitionAfter, ownerBundle),
+        ...appliedImporters.filter(other => other.afterSource.documentId !== afterSource.documentId)
+          .map(other => buildIndex(other.afterSource, other.afterBundle))] }
+    });
+    expect(references?.references.map(ref => [ref.source.documentId, ref.range])).toEqual([
+      [source.documentId, { from, to: from + publicName.length }],
+      [mirror.documentId, { from, to: from + publicName.length }]
+    ]);
+  }
 });

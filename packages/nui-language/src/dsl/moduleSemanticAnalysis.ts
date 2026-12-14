@@ -2730,6 +2730,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   ): ModuleGeometryReferenceSemantic => {
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const statement = statements[statementIndex];
+    const isExtractIntervalBoundary = expected === "point" &&
+      statement?.kind === "element" && statement.extractPart?.declaration === "extract";
     if (
       expected === "line" &&
       options.role === "lineReferenceList" &&
@@ -3549,6 +3551,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       );
     }
     if (lookup.kind === "parameter") {
+      // The endpoint becomes a point only after the receiver is proven required.
+      if (isExtractIntervalBoundary && pointKey && isDslOptionalValueType(lookup.parameter.parameter.valueType)) {
+        addLocal(statementIndex, issue("module-optional-value-required", baseSpan,
+          `optional module parameter「${base}」は optional value を解決してから参照してください。`, {
+            relatedSources: relatedForParameter(lookup.definition, lookup.parameter.index),
+            presentation: { key: "diagnostic.module-optional-value-required", parameters: { name: base, target: base } }
+          }));
+        return semantic(null, "invalid", null, derivedRole);
+      }
       const parameterTarget = geometryParameterTarget(lookup.definition, lookup.parameter);
       const pointTarget = pointKey
         ? parameterTarget && expected === "point" && parameterTarget.geometryKind === "line" && isLineEndpointPointKey(pointKey)
@@ -3728,7 +3739,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const expectedValueType = options.expectedValueType ?? { kind: options.expectedInterfaceType ?? (expected === "point" ? "point" : "path") } satisfies DslValueType;
       const optionalSourceRequiresResolution = isDslOptionalValueType(actualValueType) && !isDslOptionalValueType(expectedValueType);
       const compatible = pointKey
-        ? actualInterfaceType !== "point" && isLineEndpointPointKey(pointKey)
+        ? (!isExtractIntervalBoundary || !optionalSourceRequiresResolution) &&
+          actualInterfaceType !== "point" && isLineEndpointPointKey(pointKey)
         : Boolean(!optionalSourceRequiresResolution && actualValueType && actualRequiredValueType && isDslValueTypeAssignable(actualValueType, expectedValueType));
       const optionalRequirementSatisfied = !options.requireOptional || isDslOptionalValueType(actualValueType);
       if (!compatible || !optionalRequirementSatisfied) {

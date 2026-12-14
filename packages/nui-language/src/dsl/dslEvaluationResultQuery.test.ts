@@ -1744,6 +1744,46 @@ it("#2368 derives opted-in length presentation from the validated selected typed
   }
 });
 
+it("#2381 attests documentation only when the selected node is the public scalar leaf", () => {
+  const lines = ["nui 1", "module Piece() {", "  const Width: number = 11", "  export {",
+    "    /// @en", "    /// Width to sew.", "    SeamAllowance: Width,", "  }", "}",
+    "instance Pattern = Piece()", "const Total: number = Pattern.SeamAllowance + 2"];
+  const doc = compiled(lines.join("\n"));
+  expect(doc.diagnostics).toEqual([]);
+  const at = (token: string) => queryDslEvaluationResult(doc, { line: 10, character: lines[10]!.indexOf(token) });
+  const spelling = "Pattern.SeamAllowance";
+  const start = lines[10]!.indexOf(spelling);
+  const atOffset = (character: number, artifact = doc) => queryDslEvaluationResult(artifact, { line: 10, character });
+  const proof = atOffset(start);
+  for (const character of [start, start + 3, lines[10]!.indexOf("SeamAllowance"), start + spelling.length]) {
+    const publicLeaf = atOffset(character);
+    expect(publicLeaf?.expression).toBe(spelling);
+    expect(publicLeaf?.selector?.targetPath).toEqual([{ role: "left" }]);
+    expect(publicLeaf?.selector).toEqual(proof?.selector);
+    expect(publicLeaf?.moduleExport).toEqual(proof?.moduleExport);
+    expect(publicLeaf?.moduleExportDocumentation?.variants).toEqual([{ locale: "en", markdown: "Width to sew." }]);
+  }
+  for (const token of ["Total", "+", "2"]) {
+    expect(at(token)).not.toBeNull();
+    expect(at(token)?.moduleExportDocumentation).toBeUndefined();
+  }
+  expect(atOffset(start - 1)?.moduleExportDocumentation).toBeUndefined();
+  expect(atOffset(start + spelling.length + 1)?.moduleExportDocumentation).toBeUndefined();
+
+  const semantics = doc.moduleSemanticAnalysis!;
+  const owner = semantics.rootScalarExpressionsByStatementId.get(proof!.owner.statementId)!;
+  const references = owner.expression.references;
+  const slot = references.find(reference => reference.target?.kind === "deferredModuleScalarExport")!;
+  expect(slot).toBeDefined();
+  const ambiguous = { ...doc, moduleSemanticAnalysis: {
+    ...semantics, rootScalarExpressionsByStatementId: new Map([
+      ...semantics.rootScalarExpressionsByStatementId,
+      [proof!.owner.statementId, { ...owner, expression: { ...owner.expression, references: [...references, slot] } }]
+    ])
+  } };
+  expect(atOffset(start, ambiguous)).toBeNull();
+});
+
 it.each([false, true])("#2367 S1 proves the authored call, argument spans and exact occurrence before production edits (group=%s)", grouped => {
   const row = grouped ? "  point Observed = from(source: P)" : "point Observed = from(source: P)";
   const lines = ["nui 1", "// 🧵", "const P: point = coordinate(x: 3, y: 4)",

@@ -189,6 +189,7 @@ import {
   analyzeMultiDocumentModuleSemantics,
   buildMultiDocumentImportGraph,
   buildMultiDocumentSemanticOccurrenceIndex,
+  projectMultiDocumentModuleSemanticDocumentView,
   type MultiDocumentImportGraph,
   moduleDeclarationContributor
 } from "@nuinuicad/nui-language/workspace";
@@ -5302,6 +5303,38 @@ describe("VS Code multi-document host lifecycle", () => {
     }
   });
 
+  it("#2391 uses disk palette values rather than an open dirty palette before and after save", async () => {
+    const rootPath = "/workspace/palette-2391/root.nui";
+    const libraryPath = "/workspace/palette-2391/palette.nui";
+    const root = documentFor(rootPath, [
+      "nui 1", 'import "./palette.nui" as lib', "instance Palette = lib::Catalog()", "style Ink {",
+      "  width: 0px,", "  fill: Palette.Shade,", "}",
+      "line Shape[Ink] = polyline(points: [(0,0),(10,0),(10,10)], closed: true)"
+    ].join("\n"));
+    const palette = (value: string) => [
+      "nui 1", "export module Catalog() {", `  const Light: string = "${value}"`, "  export { Shade: Light }", "}"
+    ].join("\n");
+    const dirty = documentFor(libraryPath, palette("#aa1122"), { dirty: true });
+    mocks.files.set(libraryPath, encoder.encode(palette("#d0fbb2")));
+    mocks.textDocuments = [root, dirty];
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    host.start();
+    const expectFill = async (hex: string) => vi.waitFor(async () => {
+      const snapshot = await host.languageSemanticSnapshotFor(asTextDocument(root));
+      expect(snapshot?.compiled.document?.modifiers).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "Ink", widthPx: 0, fill: { kind: "fixed", hex } })
+      ]));
+    });
+    try {
+      await expectFill("#d0fbb2");
+      expect(dirty.getText()).toContain("#aa1122");
+      mocks.files.set(libraryPath, encoder.encode(palette("#fe9821")));
+      mocks.watcherChangeListeners[0]?.(dirty.uri);
+      await expectFill("#fe9821");
+      expect(dirty.getText()).toContain("#aa1122");
+    } finally { host.dispose(); }
+  });
+
   it("keeps imported Module documentation disk-authoritative when a dependency is dirty", async () => {
     const rootPath = "/workspace/root.nui";
     const dependencyPath = "/workspace/library.nui";
@@ -9269,4 +9302,193 @@ it("#2350 Problems authority notifies start and settlement and isolates disposed
   await deleted;
   expect(seen).toHaveLength(3);
   expect(pending()).toBe(false);
+});
+
+it.each([false, true])("#2393 native saved-graph F2 expands only the shorthand backing (Layer=%s)", async layer => {
+  const rootPath = "/workspace/shorthand-root.nui";
+  const dependencyPath = "/workspace/shorthand-lib.nui";
+  const dependency = "nui 1\nexport module Other() {\n}\n";
+  const lines = [
+    "nui 1", 'import "./shorthand-lib.nui" as lib', "instance Foreign = lib::Other()",
+    "module Local() {",
+    layer ? "  layer Ink" : "  line Ink = segment(start: (0,0), end: (20,0))",
+    ...(layer ? ["  line Stitch in Ink = segment(start: (0,5), end: (20,5))"] : []),
+    layer ? "  export { layer Ink }" : "  export { Ink }", "}",
+    "group Result {", "  instance Use = Local()", "}",
+    ...(layer
+      ? ["layout L {", "  place Result(at: (0,0))", "}", "svg S(layout: L, layers: [Result::Use.Ink])"]
+      : ["const Length: number = Result::Use.Ink#length"])
+  ];
+  const source = lines.join("\n");
+  const exportLine = lines.findIndex(line => line.startsWith("  export"));
+  const column = lines[exportLine]!.lastIndexOf("Ink");
+  const position = new vscode.Position(exportLine, column + 1);
+  const root = documentFor(rootPath, source);
+  mocks.files.set(rootPath, encoder.encode(source));
+  mocks.files.set(dependencyPath, encoder.encode(dependency));
+  mocks.textDocuments = [root];
+  mocks.findFiles.mockResolvedValue([rootPath, dependencyPath].map(file => vscode.Uri.file(file) as unknown as TestUri));
+  const host = createVscodeModuleMultiDocumentHost(undefined, true);
+  host.start();
+  try {
+    await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.nodes).toHaveLength(2));
+    const prepared = await host.prepareRename(root, position);
+    expect(prepared).toMatchObject({ handled: true, value: {
+      placeholder: "Ink", range: { start: { line: exportLine, character: column },
+        end: { line: exportLine, character: column + 3 } }
+    } });
+    const result = await host.provideRenameEdits(root, position, "Moved");
+    expect(result.handled).toBe(true);
+    const edits = (result.value as { replacements: {
+      uri: TestUri; range: { start: { line: number; character: number }; end: { line: number; character: number } }; newText: string
+    }[] }).replacements;
+    const actual = edits.map(edit => [
+      edit.uri.fsPath, edit.range.start.line, edit.range.start.character, edit.range.end.character, edit.newText
+    ]).sort((a, b) => Number(a[1]) - Number(b[1]));
+    const editedRows = layer ? [4, 5, exportLine] : [4, exportLine];
+    expect(actual).toEqual(editedRows.map(line => {
+      const from = lines[line]!.indexOf("Ink");
+      return [rootPath, line, from, from + 3, line === exportLine ? (layer ? "Ink: layer Moved" : "Ink: Moved") : "Moved"];
+    }));
+    const changedDependency = documentFor(dependencyPath, dependency.replace("Other", "DirtyOther"), { dirty: true, version: 2 });
+    mocks.textDocuments = [root, changedDependency];
+    mocks.changeListeners[0]?.({ document: changedDependency });
+    await vi.waitFor(async () => {
+      expect(await host.provideRenameEdits(root, position, "Moved")).toMatchObject({ handled: true, value: undefined });
+    });
+  } finally {
+    host.dispose();
+  }
+});
+
+it("#2398 applies the native public rename to both importers and refreshes the saved owner", async () => {
+  const owner = "/workspace/direct-piece.nui";
+  const a = "/workspace/direct-a.nui";
+  const b = "/workspace/direct-b.nui";
+  const ownerText = [
+    "nui 1", "export module Piece() {", "  const Base: number = 11",
+    "  export {", "    const Cap: number = 7,", "    const Outline: number = Base + 9",
+    "  }", "  point Private = coordinate(x: Outline, y: 0)", "}"
+  ].join("\n");
+  const callerText = [
+    "nui 1", 'import "./direct-piece.nui" as p', "instance A = p::Piece()",
+    "point Result = coordinate(x: A.Outline, y: 0)"
+  ].join("\n");
+  const texts = new Map([[owner, ownerText], [a, callerText], [b, callerText]]);
+  const docs = new Map([...texts].map(([path, source]) => {
+    const document = documentFor(path, source);
+    document.getText = () => texts.get(path)!;
+    mocks.files.set(path, encoder.encode(source));
+    return [path, document];
+  }));
+  const caller = docs.get(a)!;
+  const target = docs.get(owner)!;
+  mocks.textDocuments = [...docs.values()];
+  mocks.findFiles.mockResolvedValue([...docs.values()].map(document => document.uri));
+  const host = createVscodeModuleMultiDocumentHost(undefined, true);
+  host.start();
+  try {
+    const location = callerText.indexOf("A.Outline") + 2;
+    const position = normalizedPositionAt(callerText, location + 1);
+    await vi.waitFor(async () => {
+      for (const path of [a, b]) expect((await host.languageSemanticSnapshotFor(docs.get(path)!))?.compiled)
+        .toBeDefined();
+    });
+    const ownerIdentity = (
+      compiled: NonNullable<Awaited<ReturnType<typeof host.languageSemanticSnapshotFor>>>["compiled"],
+      expectedOwnerSource: string, publicName: string
+    ) => {
+      const context = compiled.moduleRuntimeContext;
+      const ownerId = canonicalVscodeDocumentId(target.uri);
+      const owner = context?.documentFor(ownerId);
+      if (!context?.valid || !owner || owner.source.kind !== "dependency-saved") {
+        throw new Error("Expected a current saved native owner");
+      }
+      expect(owner.source.normalizedSource).toBe(expectedOwnerSource);
+      const backing = owner.statementIdByStatementIndex.get(owner.statements.findIndex(
+        statement => statement.kind === "typedDeclaration" && statement.name === "Outline"
+      ));
+      const table = owner.statementIdByStatementIndex.get(owner.statements.findIndex(
+        statement => statement.kind === "moduleExportBlock"
+      ));
+      const slot = owner.moduleSemanticAnalysis.definitions[0]?.sourceExportEntries?.find(entry => entry.name === publicName);
+      const reference = projectMultiDocumentModuleSemanticDocumentView({
+        source: context.graph.rootSource, compiled
+      }).occurrences.find(row => row.kind === "reference" &&
+        row.range.from === location && row.range.to === location + publicName.length);
+      expect(backing).toBeDefined();
+      expect(table).toBeDefined();
+      expect(slot?.targetStatementId).toBe(backing);
+      expect(reference?.identity.documentId).toBe(ownerId);
+      return { backing, table, publicIdentity: reference?.identity };
+    };
+    const identitiesBefore = new Map();
+    for (const path of [a, b]) {
+      const compiled = (await host.languageSemanticSnapshotFor(docs.get(path)!))?.compiled;
+      if (!compiled) throw new Error("Expected the initial native saved importer graph");
+      identitiesBefore.set(path, ownerIdentity(compiled, ownerText, "Outline"));
+    }
+    expect(identitiesBefore.get(a)).toEqual(identitiesBefore.get(b));
+    const provider = createNuiRenameProvider(vi.fn(() =>
+      createLanguageAnalysisSession(callerText, { stagedRootScalarReferenceRoles: true })));
+    expect(await provider.prepareRename!(asTextDocument(caller), position, undefined as never))
+      .toMatchObject({ placeholder: "Outline" });
+    const rename = await provider.provideRenameEdits!(asTextDocument(caller), position, "Width", undefined as never);
+    const replacements = (rename as unknown as { replacements: {
+      uri: TestUri; range: vscode.Range; newText: string;
+    }[] })?.replacements;
+    expect([...new Set(replacements?.map(edit => edit.uri.fsPath))].sort()).toEqual([a, b, owner].sort());
+    const targets = new Map([...texts].map(([path, text]) => [
+      path, replacements.filter(edit => edit.uri.fsPath === path)
+        .sort((left, right) => normalizedOffsetAt(text, right.range.start) - normalizedOffsetAt(text, left.range.start))
+        .reduce((source, edit) => source.slice(0, normalizedOffsetAt(text, edit.range.start)) +
+          edit.newText + source.slice(normalizedOffsetAt(text, edit.range.end)), text)
+    ]));
+    expect(targets.get(owner)).toBe(ownerText
+      .replace("  export {", "  const Outline: number = Base + 9\n  export {")
+      .replace("    const Outline: number = Base + 9", "    Width: Outline"));
+    for (const path of [a, b]) expect(targets.get(path)).toBe(callerText.replace("A.Outline", "A.Width"));
+    for (const [path, next] of targets) {
+      const document = docs.get(path)!;
+      texts.set(path, next);
+      document.version += 1;
+      document.isDirty = true;
+      mocks.changeListeners.forEach(listener => listener({ document }));
+    }
+    for (const [path, next] of targets) {
+      const document = docs.get(path)!;
+      mocks.files.set(path, encoder.encode(next));
+      document.isDirty = false;
+      mocks.saveListeners.forEach(listener => listener(document));
+    }
+    const definition = createNuiDefinitionProvider(vi.fn(() =>
+      createLanguageAnalysisSession(callerText, { stagedRootScalarReferenceRoles: true })));
+    await vi.waitFor(async () => {
+      for (const path of [a, b]) {
+        const document = docs.get(path)!;
+        const compiled = (await host.languageSemanticSnapshotFor(document))?.compiled;
+        if (!compiled?.document) throw new Error("Expected recompiled saved importer");
+        expect(compiled.diagnostics).toEqual([]);
+        expect(ownerIdentity(compiled, targets.get(owner)!, "Width")).toEqual(identitiesBefore.get(path));
+        const point = compiled.document.elements.find(element => element.name === "Result");
+        expect(point).toBeDefined();
+        const evaluated = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+          compiledDocument: compiled as Parameters<typeof buildEvaluationOptions>[0]["compiledDocument"],
+          evaluationLimitIndex: compiled.document.evaluationLimitIndex
+        }));
+        expect(evaluated.errors).toEqual([]);
+        expect(evaluated.computedGeometry.get(point!.id)).toMatchObject({ kind: "point", x: 20, y: 0 });
+        const linked = await definition.provideDefinition!(asTextDocument(document),
+          normalizedPositionAt(targets.get(path)!, location + 1), undefined as never);
+        expect(Array.isArray(linked)).toBe(true);
+        const links = linked as readonly vscode.LocationLink[];
+        expect(links.map(link => [
+          link.targetUri.toString(), link.targetSelectionRange?.start.line,
+          link.targetSelectionRange?.start.character, link.targetSelectionRange?.end.character
+        ])).toEqual([[target.uri.toString(), 6, 4, 9]]);
+      }
+    });
+  } finally {
+    host.dispose();
+  }
 });

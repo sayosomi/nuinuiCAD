@@ -105,13 +105,39 @@ Module body declarations are private unless listed in its single optional
 `export { PublicName: internal::Name }` block. Entries can publish a named drawable
 or an eligible named const, including geometry, scalar, Record, and collection values.
 An internal reference may traverse ordinary Groups in the same Module with `::`.
-Each entry requires both names separated by a colon; `export { Edge }` is
-not shorthand for `export { Edge: Edge }`. Public names are unique in their own namespace; a declaration may appear only once.
+For a simple unqualified name, `export { Edge }` is shorthand for
+`export { Edge: Edge }`. Explicit and shorthand entries can be mixed;
+qualified targets still need the explicit mapping. Public names are unique in
+their own namespace; a declaration may appear only once.
 An absent or empty block publishes nothing. The old `export` declaration prefix
 is not used for Module members.
 
+To declare and publish a const without repeating its name, put the declaration
+inside the table. It remains in the Module's ordinary body scope. A complete
+direct const may be followed by a newline or comma before the next entry;
+mapping, shorthand, and Layer entries still require a comma when followed by
+another entry.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+module ThreadPalette() {
+  export {
+    const Ink: string = "#D0FBB2"
+    const Shadow: string = "#6F2F00"
+  }
+}
+instance Palette = ThreadPalette()
+```
+
+Renaming only the public or backing name of a direct const moves the
+ordinary declaration just before the table and leaves an explicit mapping.
+At the declaration the backing name is selected; an external use selects
+the public name. The table entry retains its public documentation.
+
 Publish a named Layer with `layer` on both sides of the colon, for example
-`export { layer seam: layer Seam }`. The right side resolves only in the Layer
+`export { layer seam: layer Seam }`. Use `export { layer Seam }` when the
+internal and public names match. The target resolves only in the Layer
 namespace, even if a drawable has the same name; `default` cannot be published.
 The public Layer and ordinary namespaces can share a name, such as
 `export { Outline: Outline, layer Outline: layer Outline }`. A Layer selector
@@ -119,6 +145,9 @@ uses the Layer slot, and a value or drawable reference uses the ordinary slot.
 A public Layer slot is not a value or drawable. It is available as an instance
 selector in `print` and `svg` layer lists. The left side has its own public
 identity; the right side still refers to the original Layer declaration.
+Tools at the shared shorthand identifier select the internal declaration.
+Renaming a public use or the backing name independently expands that entry
+to an explicit mapping and preserves the other identity.
 
 <!-- dsl-example: compile-success -->
 ```nui

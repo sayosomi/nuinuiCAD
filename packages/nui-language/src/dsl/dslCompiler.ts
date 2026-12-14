@@ -1,3 +1,4 @@
+import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { isContainerElementType } from "../model/containers";
 import { elementTypesWithoutOwnDrawableGeometry } from "../model/elementActivity";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
@@ -33,7 +34,7 @@ import { isCompilableDslStatement, isInUnloweredModuleSubtree, type DslStatement
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { createNameIndex, resolveAnchor as resolveAnchorFromDsl, resolveId, type NameIndex } from "./dslReferences";
 import { formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget, parseDslSourceReference, parseDslSourceReferenceAt, type DslSourceReference } from "./dslReferenceTokens";
-import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourceOutputLayerPath, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourceOutputLayerPath, resolveSourcePublicLayer, resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver, sourcePublicLayerSelectionIdentity, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import type {
   CompileDslContext,
   CompileDslResult,
@@ -43,7 +44,7 @@ import type {
   DslSpan,
   DslStatement
 } from "./dslTypes";
-import { modifierConstExpectedType, modifierConstReference, parseModifierConstLiteral } from "./dslModifierAuthoring";
+import { modifierConstExpectedType, modifierConstReference, modifierPublicColorReference, parseModifierConstLiteral } from "./dslModifierAuthoring";
 import { scalarTypeOfDslValueType } from "./dslValueTypes";
 import { unquoteDslString } from "./dslTokens";
 import type { DslMajorVersion } from "./dslVersion";
@@ -129,7 +130,9 @@ const modifierDefinitionsFromStatements = (
   statements: readonly DslStatement[],
   sourceNamespace: SourceLexicalNamespaceIndex | undefined,
   diagnostics: DslDiagnostic[],
-  documentId?: string
+  documentId?: DocumentId,
+  moduleAnalysis?: CompileDslContext["moduleSemanticAnalysis"],
+  runtime?: CompileDslContext["moduleRuntimeContext"]
 ): DrawingModifierDefinition[] => {
   let propertyIndices: Map<DslModifierProperty, number> | undefined;
   const declarations = new Map(sourceNamespace?.styleDeclarations.map(declaration => [declaration.statementIndex, declaration]));
@@ -145,7 +148,8 @@ const modifierDefinitionsFromStatements = (
     for (const property of statement.properties) {
       if (seen.has(property.key)) continue;
       seen.add(property.key);
-      const name = modifierConstReference(property.key, property.value);
+      const publicColor = modifierPublicColorReference(property.key, property.value, true);
+      const name = publicColor ? property.value.trim() : modifierConstReference(property.key, property.value);
       if (!name) continue;
       propertyIndices ??= new Map(statements.flatMap((candidate, index) =>
         candidate.kind === "modifierProperty" ? [[candidate.property, index] as const] : []
@@ -153,13 +157,39 @@ const modifierDefinitionsFromStatements = (
       const useIndex = propertyIndices.get(property);
       if (useIndex === undefined) continue;
       const use = statements[useIndex]!;
-      const report = (code: string, message: string) => diagnostics.push({
-        ...diagnostic(use.line, message, code, { name, property: property.key }),
-        statementIndex: useIndex,
-        logicalSpan: property.valueSpan
-      });
-      const match = resolveSourceLexicalDeclaration(sourceNamespace, ownerIndex, name);
-      const declaration = match.kind === "resolved" ? match.declaration.statement : undefined;
+      const report = (code: string, message: string) => {
+        const presentationCode = code === "style-public-color-reference-unavailable" ? "style-const-unresolved" : code;
+        const base = { ...diagnostic(use.line, message, presentationCode, { name, property: property.key }), code };
+        if (!publicColor) {
+          diagnostics.push({ ...base, statementIndex: useIndex, logicalSpan: property.valueSpan });
+          return;
+        }
+        const span = use.payloadPhysicalSpans?.value;
+        const owner = runtime?.documentFor(documentId);
+        if (owner?.sourceIdentity.kind === "dependency-saved") {
+          // Keep the saved owner and exact token without letting a root editor
+          // interpret offsets from a different source.
+          const range = span?.segments.length === 1 ? span.segments[0] : undefined;
+          diagnostics.push({ ...base, exactSpanOnly: true,
+            ...(range ? { location: { source: owner.sourceIdentity, range } } : {}) });
+          return;
+        }
+        diagnostics.push({ ...base, exactSpanOnly: true,
+          ...(span ? { physicalSpan: span, sourceRevision: span.sourceRevision } : {}) });
+      };
+      if (publicColor && !moduleAnalysis) {
+        report("style-public-color-reference-unavailable", `style の公開定数「${name}」をこのスコープで解決できません。`);
+        continue;
+      }
+      const palette = publicColor && moduleAnalysis && resolveSourceStylePaletteReceiver(
+        sourceNamespace, ownerIndex, publicColor.receiver.path, moduleAnalysis, runtime
+      );
+      const declaration = publicColor
+        ? palette && resolveSourcePublicStyleColorConst(sourceNamespace, palette, publicColor.member.name)?.backing.statement
+        : (() => {
+          const match = resolveSourceLexicalDeclaration(sourceNamespace, ownerIndex, name);
+          return match.kind === "resolved" ? match.declaration.statement : undefined;
+        })();
       if (!declaration) {
         report("style-const-unresolved", `style の定数「${name}」をこのスコープで解決できません。`);
         continue;
@@ -491,7 +521,12 @@ const resolveTransformationOwner = ({
   return null;
 };
 
-type ResolvedModuleTransformationOwner = { id: ElementId; instanceStatementIndex: number };
+type ResolvedModuleTransformationOwner = {
+  id: ElementId;
+  instanceStatementIndex: number;
+  /** Exact nested drawable proof; never enter it in the caller's name index. */
+  element?: CadElement;
+};
 
 const parseTransformationTargetSelector = (
   source: string,
@@ -584,7 +619,7 @@ const parseTransformationTargetSelector = (
       return null;
     }
   }
-  const owner = index.elementsById.get(ownerId);
+  const owner = moduleOwner?.element ?? index.elementsById.get(ownerId);
   if (!owner || !isLineLikeElement(owner)) {
     diagnostics.push(transformationDiagnostic(statement, `transformation target「${source}」は線 / path geometry ではありません。`, "transformation-target-kind-incompatible", span, statementIndex, { operation, target: source }));
   }
@@ -1218,6 +1253,64 @@ const compileModuleTransformationRecipes = ({
     ? [...moduleRuntimeContext.documentsById.values()].flatMap(document => document.moduleSemanticAnalysis.definitions)
     : moduleSemanticAnalysis.definitions;
   const definitionKey = (definition: typeof definitions[number]) => `${definition.documentId ?? ""}\u0000${definition.statementId}`;
+  const nestedEdgeOwner = (
+    caller: typeof definitions[number], target: DslSourceReference, statementIndex: number,
+    parent?: ModuleMaterialization["executionStatements"][number]
+  ): ResolvedModuleTransformationOwner | undefined => {
+    const callerDocument = moduleRuntimeContext?.documentFor(caller.documentId);
+    const statements = callerDocument?.statements ?? rootStatements;
+    const namespace = callerDocument?.sourceLexicalNamespace ?? rootNamespace;
+    const member = target.postfix?.[0];
+    const statement = statements[statementIndex];
+    if (!stagedAuthoredEndpoint || !namespace || member?.kind !== "member" || target.occurrenceIndex !== null ||
+        statement?.kind !== "transformation" || statement.construction !== "edge" || moduleDefinitionIndexFor(statements, statementIndex) !== caller.statementIndex) return undefined;
+    const selected = resolveSourceLexicalPath(namespace, statementIndex, target.path, { authoredRolePath: true });
+    if (selected.kind !== "resolved" || selected.declaration.kind !== "moduleInstance") return undefined;
+    const callerAnalysis = callerDocument?.moduleSemanticAnalysis ?? moduleSemanticAnalysis;
+    const child = callerAnalysis.instancesByStatementId.get(selected.declaration.statementId);
+    if (!child?.callee || child.callerModuleDefinitionStatementId !== caller.statementId ||
+        child.statementIndex !== selected.declaration.statementIndex ||
+        (callerDocument && child.documentId !== callerDocument.documentId)) return undefined;
+    // A saved callee's identity is authoritative; never substitute a
+    // same-index definition from the caller when that identity is absent.
+    const callee = moduleRuntimeContext
+      ? moduleRuntimeContext.definitionFor(child.callee.definitionIdentity)
+      : moduleSemanticAnalysis.definitionsByStatementId.get(child.callee.definitionStatementId);
+    if (!callee) return undefined;
+    const exported = callee.exports.find(entry => entry.kind === "geometry" && entry.name === member.name);
+    if (!exported || exported.kind !== "geometry") return undefined;
+    const calleeDocument = moduleRuntimeContext?.documentFor(callee.documentId);
+    if (moduleRuntimeContext && (!calleeDocument || exported.exportedIdentity?.documentId !== calleeDocument.documentId)) return undefined;
+    const calleeStatements = calleeDocument?.statements ?? rootStatements;
+    const calleeIds = calleeDocument?.statementIdByStatementIndex ?? rootStatementIds;
+    const body = calleeStatements[exported.exportedStatementIndex];
+    if (body?.kind !== "element" || !body.type ||
+        moduleDefinitionIndexFor(calleeStatements, exported.exportedStatementIndex) !== callee.statementIndex ||
+        calleeIds.get(exported.exportedStatementIndex) !== exported.exportedStatementId) return undefined;
+    if (parent) {
+      const parentPath = parent.runtimeInstancePath ?? parent.instancePath;
+      const childPath = moduleRuntimeContext
+        ? moduleRuntimeContext.runtimePathForInstance(parentPath, child) : [...parentPath, child.statementId];
+      const exact = materialization.executionStatements.filter(entry =>
+        entry.origin?.kind === "moduleBody" &&
+        entry.sourceStatementId === exported.exportedStatementId &&
+        entry.sourceStatementIndex === exported.exportedStatementIndex &&
+        entry.origin.moduleDefinitionStatementId === callee.statementId &&
+        (!calleeDocument || entry.origin.sourceDocumentId === calleeDocument.documentId) &&
+        sameStatementPath(entry.runtimeInstancePath ?? entry.instancePath, childPath)
+      );
+      const element = exact.length === 1 ? elements.find(candidate => candidate.id === exact[0]!.runtimeElementId) : undefined;
+      if (!element || !isLineLikeElement(element)) return undefined;
+      return { id: element.id, instanceStatementIndex: child.statementIndex, element };
+    }
+    // Definition checking may run with no instance. Give the checked
+    // declaration a source-only identity scoped to this child call site.
+    const id = encodeIdentityTuple(["module-edge-source", caller.documentId ?? "", caller.statementId,
+      child.statementId, callee.documentId ?? "", exported.exportedStatementId]);
+    const element = { ...createCadElement(body.type, [], { createId: () => id }), name: body.name ?? "" };
+    if (!isLineLikeElement(element)) return undefined;
+    return { id, instanceStatementIndex: child.statementIndex, element };
+  };
   for (const definition of definitions) {
     const document = moduleRuntimeContext?.documentFor(definition.documentId);
     const statements = document?.statements ?? rootStatements;
@@ -1258,6 +1351,7 @@ const compileModuleTransformationRecipes = ({
       statements,
       elements: scope.elements,
       index: createNameIndex(scope.elements),
+      resolveModuleOwner: (target, statementIndex) => nestedEdgeOwner(definition, target, statementIndex),
       sourceNamespace,
       sourceElementIds: scope.sourceElementIds,
       stableStatementIdByIndex,
@@ -1302,6 +1396,7 @@ const compileModuleTransformationRecipes = ({
       statements,
       elements: runtimeElements,
       index: createNameIndex(runtimeElements),
+      resolveModuleOwner: (target, statementIndex) => nestedEdgeOwner(definition, target, statementIndex, instanceEntry),
       sourceNamespace,
       sourceElementIds: runtimeSourceElementIds,
       resolveArgumentAnchor: transformationArgumentAnchorResolver(moduleGeometryRuntime,
@@ -1965,7 +2060,8 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     : buildSourceOutputModel;
   const sourceNamespace = context.sourceLexicalResolution?.sourceNamespace;
   const rootDocumentId = context.moduleRuntimeContext?.rootDocumentId;
-  const modifiers = modifierDefinitionsFromStatements(parsed.statements, sourceNamespace, diagnostics, rootDocumentId);
+  const modifiers = modifierDefinitionsFromStatements(parsed.statements, sourceNamespace, diagnostics, rootDocumentId,
+    context.moduleSemanticAnalysis, context.moduleRuntimeContext);
   // Same missing-attribute-value carve-out as dslDocument.ts's fatal gates:
   // an intentionally-blank `key:` value must not prevent every other
   // statement in the document from compiling into elements.
@@ -2051,7 +2147,8 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     ));
     for (const documentId of materializedDocuments) {
       const owner = context.moduleRuntimeContext?.documentFor(documentId);
-      if (owner) modifiers.push(...modifierDefinitionsFromStatements(owner.statements, owner.sourceLexicalNamespace, diagnostics, documentId));
+      if (owner) modifiers.push(...modifierDefinitionsFromStatements(owner.statements, owner.sourceLexicalNamespace, diagnostics, documentId,
+        owner.moduleSemanticAnalysis, context.moduleRuntimeContext));
     }
     const materialized = compileMaterializedExecution({
       statements: parsed.statements,
@@ -2137,17 +2234,41 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
       ...rootTransformationRecipes,
       ...moduleTransformationCompilation.sourceRecipes
     ];
+    const orderedRuntimeRecipes = [
+      ...runtimeRootTransformationRecipes,
+      ...moduleTransformationCompilation.runtimeRecipes
+    ].sort((left, right) =>
+      (left.runtimeSourceOrder ?? left.sourceStatementIndex) -
+      (right.runtimeSourceOrder ?? right.sourceStatementIndex)
+    );
+    // Fractions describe positions within a definition, not between a caller
+    // and its child. A coupled caller edge consumes the child's completed
+    // root branch. Pull only that exact descendant owner's chain before it,
+    // preserving the chain's order and leaving unrelated recipes alone.
+    const runtimeTransformationRecipes: TransformationRecipe[] = [];
+    const emitted = new Set<TransformationRecipe>();
+    const emitRuntimeRecipe = (recipe: TransformationRecipe) => {
+      if (emitted.has(recipe)) return;
+      const caller = recipe.runtimeInstancePath;
+      if (recipe.construction === "edge" && caller) {
+        const ownerIds = new Set(recipe.targets.filter(target => target.stagePath.length === 0).map(target => target.ownerId));
+        for (const child of orderedRuntimeRecipes) {
+          const path = child.runtimeInstancePath;
+          if (path?.length === caller.length + 1 && sameStatementPath(path.slice(0, -1), caller) &&
+              child.targets.some(target => target.stagePath.length === 0 && ownerIds.has(target.ownerId))) {
+            emitRuntimeRecipe(child);
+          }
+        }
+      }
+      emitted.add(recipe);
+      runtimeTransformationRecipes.push(recipe);
+    };
+    for (const recipe of orderedRuntimeRecipes) emitRuntimeRecipe(recipe);
     return {
       ...materialized,
       transformationRecipes,
       documentTransformationRecipes: rootTransformationRecipes,
-      runtimeTransformationRecipes: [
-        ...runtimeRootTransformationRecipes,
-        ...moduleTransformationCompilation.runtimeRecipes
-      ].sort((left, right) =>
-        (left.runtimeSourceOrder ?? left.sourceStatementIndex) -
-        (right.runtimeSourceOrder ?? right.sourceStatementIndex)
-      ),
+      runtimeTransformationRecipes,
       modifiers,
     };
   }

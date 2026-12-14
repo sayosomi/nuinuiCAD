@@ -1,3 +1,4 @@
+import type { DocumentQualifiedSourceLocation } from "../document/multiDocumentPrimitives";
 import type {
   CadElement,
   CadElementType,
@@ -68,6 +69,8 @@ export type DslDiagnostic = {
   presentation?: DslDiagnosticPresentation;
   sourceRevision?: SourceRevision;
   physicalSpan?: DslPhysicalSpan;
+  /** Exact document-qualified position, never a root editor span for a dependency. */
+  location?: DocumentQualifiedSourceLocation;
   /** Exact current source locations that explain the diagnostic's direct cause. */
   relatedInformation?: readonly DslDiagnosticRelatedInformation[];
   /** Stable machine-readable identifier (e.g. Quick Fix routing). Optional; most diagnostics don't set one yet. */
@@ -286,6 +289,11 @@ export type DslExtractPart = {
 });
 
 export type DslModuleExportEntry = {
+  /** The authored identifier is shared by the public slot and backing target. */
+  shorthand?: true;
+  /** Full ordinary const declaration span, excluding the entry delimiter. */
+  directConstSpan?: DslSpan;
+  directConstPhysicalSpan?: DslPhysicalSpan | null;
   name: string;
   nameSpan: DslSpan;
   targetSpan: DslSpan;
@@ -425,6 +433,8 @@ export type DslStatement =
   | (DslStatementBase & { kind: "place"; group: string })
   | (DslStatementBase & {
       kind: "typedDeclaration";
+      /** A physical declaration authored inside a closed Module export table. */
+      directModuleExportConst?: true;
       bindingKind: "const";
       /** `null` when the type annotation failed. */
       valueType: DslValueType | null;

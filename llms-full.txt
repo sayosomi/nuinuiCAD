@@ -1005,12 +1005,12 @@ nui 1
 layer draft
 layer finished
 line L in draft = segment(start: (0, 0), end: (100, 0))
-point Cut = coordinate(x: 40, y: 0)
+line Guide in draft = segment(start: (40, 0), end: (70, 0))
 extract E in finished(
   source: L,
   parts: [
-    lower: start..Cut,
-    upper: Cut..end,
+    lower: start..Guide#start,
+    upper: Guide#start..end,
   ],
 )
 move E.upper(from: (0, 0), to: (0, 20))
@@ -1023,7 +1023,9 @@ choose explicit output layers in SVG/Print separately.
 
 Sources may be straight lines, arcs, cubic Beziers, offsets, polylines,
 joined paths, or typed path captures. Boundaries are `start`, `end`, or explicit
-point references. Referenced points must lie uniquely on the captured source
+point references, including named points and derived endpoints such as
+`Guide#start` and `Guide#end`. Bare `start` and `end` still name the extract
+source's own endpoints. Referenced points must lie uniquely on the captured source
 (within 0.001 mm). Ambiguous repeated coordinates, off-path points, invalid
 or non-finite geometry, and zero intervals produce diagnostics.
 
@@ -2666,13 +2668,39 @@ Module body declarations are private unless listed in its single optional
 `export { PublicName: internal::Name }` block. Entries can publish a named drawable
 or an eligible named const, including geometry, scalar, Record, and collection values.
 An internal reference may traverse ordinary Groups in the same Module with `::`.
-Each entry requires both names separated by a colon; `export { Edge }` is
-not shorthand for `export { Edge: Edge }`. Public names are unique in their own namespace; a declaration may appear only once.
+For a simple unqualified name, `export { Edge }` is shorthand for
+`export { Edge: Edge }`. Explicit and shorthand entries can be mixed;
+qualified targets still need the explicit mapping. Public names are unique in
+their own namespace; a declaration may appear only once.
 An absent or empty block publishes nothing. The old `export` declaration prefix
 is not used for Module members.
 
+To declare and publish a const without repeating its name, put the declaration
+inside the table. It remains in the Module's ordinary body scope. A complete
+direct const may be followed by a newline or comma before the next entry;
+mapping, shorthand, and Layer entries still require a comma when followed by
+another entry.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+module ThreadPalette() {
+  export {
+    const Ink: string = "#D0FBB2"
+    const Shadow: string = "#6F2F00"
+  }
+}
+instance Palette = ThreadPalette()
+```
+
+Renaming only the public or backing name of a direct const moves the
+ordinary declaration just before the table and leaves an explicit mapping.
+At the declaration the backing name is selected; an external use selects
+the public name. The table entry retains its public documentation.
+
 Publish a named Layer with `layer` on both sides of the colon, for example
-`export { layer seam: layer Seam }`. The right side resolves only in the Layer
+`export { layer seam: layer Seam }`. Use `export { layer Seam }` when the
+internal and public names match. The target resolves only in the Layer
 namespace, even if a drawable has the same name; `default` cannot be published.
 The public Layer and ordinary namespaces can share a name, such as
 `export { Outline: Outline, layer Outline: layer Outline }`. A Layer selector
@@ -2680,6 +2708,9 @@ uses the Layer slot, and a value or drawable reference uses the ordinary slot.
 A public Layer slot is not a value or drawable. It is available as an instance
 selector in `print` and `svg` layer lists. The left side has its own public
 identity; the right side still refers to the original Layer declaration.
+Tools at the shared shorthand identifier select the internal declaration.
+Renaming a public use or the backing name independently expands that entry
+to an explicit mapping and preserves the other identity.
 
 <!-- dsl-example: compile-success -->
 ```nui
@@ -3174,6 +3205,29 @@ pixels implied for a width const. Neither expressions nor aliases are
 accepted. Direct theme roles, `fill: none`, and inline pixel widths are
 unchanged.
 
+For `color` and `fill`, an instance can provide a palette through its
+Module's public export table. The public name can differ from the backing
+const. The same syntax works when the Module comes from a saved import.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+module ThreadPalette() {
+  const Green: string = "#238946"
+  export { EarGreen: Green }
+}
+instance Palette = ThreadPalette()
+style Ear {
+  fill: Palette.EarGreen,
+  width: 0px,
+}
+line Pattern [Ear] = polyline(points: [(0, 0), (10, 0), (8, 7)], closed: true)
+```
+
+The palette entry must still back a direct fixed-color string const;
+private entries and computed values cannot supply a Style color. A
+public palette entry is not allowed for `width` or `fillOpacity`.
+
 ## Inheritance and activity
 
 Multiple Style owners cascade from outer group to inner group to element in
@@ -3286,7 +3340,8 @@ millimetres. For paper width `W` and height `H`, the usable dimensions are
 uses those usable dimensions, so overlap reduces the stride and adjacent
 sheets physically overlap.
 
-A Module can publish a Layer with `export { layer seam: layer Seam }`. Use the
+A Module can publish a Layer with `export { layer seam: layer Seam }` or use
+`export { layer Seam }` to publish it under its original name. Use the
 public name on a specific instance in `layers`, for example
 `Pieces::A.seam`. This selects the published Layer for that instance only:
 it does not select the same Layer on another instance, or a caller Layer

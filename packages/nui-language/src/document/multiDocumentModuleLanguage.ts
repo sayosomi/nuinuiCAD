@@ -1,4 +1,4 @@
-import { publicSlotTarget } from "../dsl/moduleSemanticEditor";
+import { moduleExportShorthandSlotAt, publicSlotTarget } from "../dsl/moduleSemanticEditor";
 import { documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
 import { parseDslReferenceToken, readDslReferencePathSegments } from "../dsl/dslReferenceTokens";
 import { resolveSourceLexicalPath } from "../dsl/sourceLexicalNamespaceIndex";
@@ -47,7 +47,8 @@ import {
   type MultiDocumentPublicApiEntry,
   type MultiDocumentPublicApiCatalog
 } from "./multiDocumentPublicApi";
-import { compileSourceSemanticRenameCandidate } from "./sourceSemanticRenameCandidate";
+import { compileSourceSemanticRenameCandidate, directConstRelocationCandidateIds } from "./sourceSemanticRenameCandidate";
+import { directConstEditsExactlyCover, type DirectConstRelocation } from "./typedRenameSplice";
 import { bindDocumentRecordSemantics } from "./multiDocumentRecordSemantics";
 import { createModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
 import {
@@ -885,6 +886,8 @@ type MemberCandidateSource = {
   source: MultiDocumentSourceSnapshot;
   edits: readonly MultiDocumentRenameEdit[];
   text: string;
+  direct?: DirectConstRelocation;
+  ids?: ReadonlyMap<number, string>;
 };
 type MemberCandidateEdits = ReadonlyMap<DocumentId, MemberCandidateSource>;
 
@@ -914,7 +917,7 @@ const candidateGraphForPublicMember = (
       : { ...original, normalizedSource: candidate.text, savedSourceFingerprint: savedSourceFingerprintFromHost(
           JSON.stringify(["member-rename-candidate", original.savedSourceFingerprint, candidate.edits])
         ) };
-    const rebuilt = rebuildRenameNode(node, source, node.artifact.statementIdByStatementIndex, node.artifact.parsed.statements.length);
+    const rebuilt = rebuildRenameNode(node, source, candidate.ids ?? node.artifact.statementIdByStatementIndex, node.artifact.parsed.statements.length);
     if (!rebuilt) return null;
     nodes.set(documentId, rebuilt);
     if (source.kind === "dependency-saved") dependencyFingerprints.set(documentId, source.savedSourceFingerprint);
@@ -1007,7 +1010,9 @@ const translatedRenameRange = (
 const semanticViewsSurviveMemberRename = (
   before: MultiDocumentSemanticDocumentView,
   after: MultiDocumentSemanticDocumentView,
-  edits: readonly MultiDocumentRenameEdit[]
+  edits: readonly MultiDocumentRenameEdit[],
+  expanded?: { identity: DocumentQualifiedSemanticIdentity<string>; range: { from: number; to: number };
+    publicName: string; internalName: string; layer: boolean }
 ) => {
   if (!before.valid || !after.valid) return false;
   const key = (candidate: MultiDocumentSemanticDocumentView["occurrences"][number]) => JSON.stringify([
@@ -1015,12 +1020,68 @@ const semanticViewsSurviveMemberRename = (
   ]);
   const expected = new Set<string>();
   for (const occurrence of before.occurrences) {
-    const range = translatedRenameRange(occurrence.range, edits);
+    let range = translatedRenameRange(occurrence.range, edits);
     if (!range) return false;
+    if (expanded && occurrence.range.from === expanded.range.from && occurrence.range.to === expanded.range.to) {
+      const targetPrefix = expanded.layer ? "layer " : "";
+      const text = `${expanded.publicName}: ${targetPrefix}${expanded.internalName}`;
+      if (range.to - range.from !== text.length ||
+          after.source.normalizedSource.slice(range.from, range.to) !== text) return false;
+      if (occurrence.kind === "declaration" && sameIdentity(occurrence.identity, expanded.identity)) {
+        range = { from: range.from, to: range.from + expanded.publicName.length };
+      } else if (occurrence.kind === "reference" && occurrence.backingOfExportShorthand &&
+          sameIdentity(occurrence.backingOfExportShorthand, expanded.identity)) {
+        range = { from: range.to - expanded.internalName.length, to: range.to };
+      } else return false;
+    }
     expected.add(key({ ...occurrence, range }));
   }
   const actual = new Set(after.occurrences.map(key));
   return actual.size === expected.size && [...expected].every(entry => actual.has(entry));
+};
+
+const semanticViewSurvivesDirectPublicSplit = (
+  before: MultiDocumentSemanticDocumentView,
+  after: MultiDocumentSemanticDocumentView,
+  publicIdentity: DocumentQualifiedSemanticIdentity<string>,
+  candidate: MemberCandidateSource
+): boolean => {
+  const plan = candidate.direct;
+  if (!plan || plan.renameRole !== "public" || !before.valid || !after.valid) return false;
+  const nameAt = (occurrence: MultiDocumentSemanticDocumentView["occurrences"][number]) =>
+    occurrence.range.from === plan.nameRange.from && occurrence.range.to === plan.nameRange.to;
+  const backing = before.occurrences.filter(occurrence => nameAt(occurrence) &&
+    occurrence.kind === "declaration" && occurrence.backingOfExportShorthand &&
+    sameIdentity(publicIdentity, occurrence.backingOfExportShorthand));
+  if (backing.length !== 1 || backing[0]!.identity.documentId !== publicIdentity.documentId) return false;
+  const ordinary = candidate.edits.filter(edit => edit.from !== plan.insertion.from || edit.to !== plan.insertion.to);
+  const insertion = translatedRenameRange(plan.insertion, ordinary);
+  if (!insertion) return false;
+  const movedAt = insertion.from + (/^[ \t]*/.exec(plan.insertion.newText)?.[0].length ?? 0);
+  const mapped = translatedRenameRange(plan.mapping, candidate.edits);
+  if (!mapped || after.source.normalizedSource.slice(mapped.from, mapped.to) !== plan.mapping.newText) return false;
+  const key = (occurrence: MultiDocumentSemanticDocumentView["occurrences"][number]) =>
+    JSON.stringify([occurrence.kind, occurrence.identity.documentId, occurrence.identity.localIdentity, occurrence.range.from, occurrence.range.to]);
+  const expected = new Set<string>();
+  for (const occurrence of before.occurrences) {
+    let range;
+    if (nameAt(occurrence) && occurrence.kind === "declaration" && sameIdentity(occurrence.identity, publicIdentity)) {
+      range = { from: mapped.from, to: mapped.from + plan.newName.length };
+    } else if (occurrence.range.from >= plan.declarationRange.from && occurrence.range.to <= plan.declarationRange.to) {
+      range = {
+        from: movedAt + occurrence.range.from - plan.declarationRange.from,
+        to: movedAt + occurrence.range.to - plan.declarationRange.from
+      };
+    } else {
+      range = translatedRenameRange(occurrence.range, candidate.edits);
+    }
+    if (!range) return false;
+    expected.add(key({ ...occurrence, range }));
+  }
+  const rhs = mapped.from + plan.newName.length + 2;
+  expected.add(key({ ...backing[0]!, kind: "reference", range: { from: rhs, to: rhs + plan.oldName.length } }));
+  const actual = new Set(after.occurrences.map(key));
+  return actual.size === expected.size && [...expected].every(identity => actual.has(identity));
 };
 
 const provePublicMemberRename = (
@@ -1049,11 +1110,34 @@ const provePublicMemberRename = (
   if (universe.occurrences.filter(o => o.kind === "declaration").length !== 1 ||
       !bySource.has(identity.documentId)) return null;
 
+  const shorthand = moduleExportShorthandSlotAt(defining, member.range.from, member.range.to);
+  const direct = shorthand ? analyzeModuleSemanticRename(definingSource.normalizedSource, defining, shorthand, newName) : null;
+  const split = direct?.verdict === "ok" ? direct.directRelocation : undefined;
+  const splitEdits = direct?.verdict === "ok" ? direct.directEdits : undefined;
+  const expanded = shorthand && !split ? {
+    identity, range: member.range, publicName: newName, internalName: oldName, layer: shorthand.namespace === "layer"
+  } : undefined;
   const candidates = new Map<DocumentId, MemberCandidateSource>();
   for (const [documentId, occurrences] of bySource) {
     const source = universe.sourceByDocument.get(documentId);
     if (!source) return null;
-    const edits = occurrences.map(({ location }) => ({ ...location.range, expectedText: oldName, newText: newName }))
+    if (split && splitEdits && documentId === identity.documentId) {
+      if (!directConstEditsExactlyCover(source.normalizedSource, splitEdits, split.plan,
+        occurrences.map(item => ({ ...item.location.range, kind: item.kind })))) return null;
+      const text = [...splitEdits].reverse().reduce((current, edit) =>
+        current.slice(0, edit.from) + edit.newText + current.slice(edit.to), source.normalizedSource);
+      const ids = directConstRelocationCandidateIds(defining, text, split.plan, split.additionalEdits);
+      if (!ids) return null;
+      candidates.set(documentId, { source, text, edits: splitEdits, direct: split.plan, ids });
+      continue;
+    }
+    const edits = occurrences.map(({ location, kind }) => ({
+      ...location.range,
+      expectedText: oldName,
+      newText: expanded && kind === "declaration" && documentId === identity.documentId &&
+        location.range.from === expanded.range.from && location.range.to === expanded.range.to
+        ? `${newName}: ${expanded.layer ? "layer " : ""}${oldName}` : newName
+    }))
       .sort((a, b) => a.from - b.from);
     if (!editsExactlyCover(source, edits, occurrences, identity) ||
         edits.some((edit, index) => index > 0 && edit.from < edits[index - 1]!.to)) return null;
@@ -1079,9 +1163,13 @@ const provePublicMemberRename = (
 
     const candidateGraph = candidateGraphForPublicMember(graph, candidates, universe);
     const after = candidateGraph && compilePublicMemberCandidate(candidateGraph);
-    if (!after || !candidateGraph || moduleSemanticStableFingerprint(before) !== moduleSemanticStableFingerprint(after)) return null;
+    if (!after || !candidateGraph || moduleSemanticStableFingerprint(before, split?.backingId) !== moduleSemanticStableFingerprint(after, split?.backingId)) return null;
     const afterView = projectMultiDocumentModuleSemanticDocumentView({ source: candidateGraph.rootSource, compiled: after });
-    if (!semanticViewsSurviveMemberRename(oldView, afterView, candidates.get(documentId)?.edits ?? [])) return null;
+    const editedDocument = candidates.get(documentId);
+    if (!(split && documentId === identity.documentId && editedDocument
+      ? semanticViewSurvivesDirectPublicSplit(oldView, afterView, identity, editedDocument)
+      : semanticViewsSurviveMemberRename(oldView, afterView, editedDocument?.edits ?? [],
+        documentId === identity.documentId ? expanded : undefined))) return null;
     const oldDiagnostics = before.diagnostics.map(d => JSON.stringify([d.severity, d.code ?? null, d.message])).sort();
     const nextDiagnostics = after.diagnostics.map(d => JSON.stringify([d.severity, d.code ?? null, d.message])).sort();
     if (oldDiagnostics.join("\n") !== nextDiagnostics.join("\n")) return null;
@@ -1134,7 +1222,10 @@ const provePublicMemberRename = (
   const result = analyzeModuleSemanticRename(definingSource.normalizedSource, defining, declaration.target, newName,
     { compileCandidate: edited => edited === definingEdits.text ? definingCandidate : null });
   const edits = result.verdict === "ok" ? physicalRenameEdits(result) : null;
-  if (!edits || !editsExactlyCover(definingSource, edits, bySource.get(identity.documentId) ?? [], identity)) return null;
+  if (split) {
+    if (result.verdict !== "ok" || !result.directRelocation || !result.directEdits ||
+        JSON.stringify(result.directEdits) !== JSON.stringify(definingEdits.edits)) return null;
+  } else if (!edits || !editsExactlyCover(definingSource, edits, bySource.get(identity.documentId) ?? [], identity)) return null;
   return candidates;
 };
 
@@ -1166,10 +1257,13 @@ export const createMultiDocumentModuleRenameDocumentProof = (
       }
       const candidate = memberProof.candidates?.get(source.documentId);
       if (!candidate || !sameSourceSnapshot(candidate.source, source) ||
-          !editsExactlyCover(source, candidate.edits, occurrences, identity)) {
+          !(candidate.direct
+            ? directConstEditsExactlyCover(source.normalizedSource, candidate.edits, candidate.direct,
+                occurrences.map(item => ({ ...item.location.range, kind: item.kind })))
+            : editsExactlyCover(source, candidate.edits, occurrences, identity))) {
         return { status: "rejected", reason: "coordinated public member rename could not be proved" };
       }
-      return { status: "ok", edits: candidate.edits };
+      return { status: "ok", edits: candidate.edits, ...(candidate.direct ? { directConst: candidate.direct } : {}) };
     }
     const compiled = input.compiledByDocument.get(source.documentId);
     const compiledAnalysis = compiledAnalysisFor(compiled, source.documentId);

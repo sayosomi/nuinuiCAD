@@ -29,7 +29,9 @@ describe("#1967 explicit Module export-block grammar", () => {
   });
 
   it.each([
-    ["export { tip }", "module-export-entry-invalid", "tip"],
+    ["export { group::tip }", "module-export-entry-invalid", "group::tip"],
+    ["export { tip#start }", "module-export-entry-invalid", "tip#start"],
+    ["export { tip[1] }", "module-export-entry-invalid", "tip[1]"],
     ["export { tip: A#start }", "module-export-target-invalid", "A#start"],
     ["export { tip: A[1] }", "module-export-target-invalid", "A[1]"],
     ["export { tip: A.member }", "module-export-target-invalid", "A.member"],
@@ -92,7 +94,7 @@ it.each([
   expect(parsed.diagnostics.filter(row => row.severity === "error").map(row => [row.line, row.code])).toEqual([[line, code]]);
 });
 
-it.each(["P", '"tip": P', "123"].flatMap(entry => [true, false].map(sameLine => ({ entry, sameLine }))))(
+it.each(["::P", '"tip": P', "123"].flatMap(entry => [true, false].map(sameLine => ({ entry, sameLine }))))(
   "#1967 keeps a closed malformed multiline table within the Module ($entry; inline close=$sameLine)",
   ({ entry, sameLine }) => {
     const closingLines = sameLine ? ["    " + entry + ", }"] :
@@ -468,4 +470,74 @@ it.each(["layer:", "layer :", "layer\t:"])("#2257 keeps an ordinary public ident
     text.slice(entry.nameSpan.start, entry.nameSpan.end)])).toEqual([
     ["layer", false, "layer"], ["layer", true, "layer"]
   ]);
+});
+
+it("#2393 retains the one authored token for ordinary and Layer shorthand, without an invented keyword", () => {
+  const text = "export { 輪郭, layer 輪郭, Alias: Point, layer Public: layer Ink }";
+  const result = parseDslModuleExportBlock(text)!;
+  expect(result.diagnostics).toEqual([]);
+  const tokens = result.entries.map(entry => ({
+    name: text.slice(entry.nameSpan.start, entry.nameSpan.end),
+    target: text.slice(entry.targetSpan.start, entry.targetSpan.end),
+    shared: entry.nameSpan.start === entry.targetSegments[0]?.start &&
+      entry.nameSpan.end === entry.targetSegments[0]?.end,
+    shorthand: entry.shorthand ?? false,
+    keywordRange: entry.layerKeywordSpan
+  }));
+  expect(tokens).toEqual([
+    { name: "輪郭", target: "輪郭", shared: true, shorthand: true, keywordRange: undefined },
+    { name: "輪郭", target: "layer 輪郭", shared: true, shorthand: true, keywordRange: { start: 13, end: 18 } },
+    { name: "Alias", target: "Point", shared: false, shorthand: false, keywordRange: undefined },
+    { name: "Public", target: "layer Ink", shared: false, shorthand: false, keywordRange: { start: 51, end: 56 } }
+  ]);
+  expect(result.entries[1]?.publicLayerKeywordSpan).toEqual(result.entries[1]?.layerKeywordSpan);
+});
+
+it("#2393 contains bare Layer entries only within a closed table", () => {
+  const normalizedSource = [
+    "nui 1", "module M() {", "  export {", "    layer Ink, DMC14, // comment", "  }",
+    "  layer Ink", '  const DMC14: string = "#d0fbb2"', "}"
+  ].join("\n");
+  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: 38 });
+  expect(parsed.diagnostics).toEqual([]);
+  const table = parsed.statements.find(row => row.kind === "moduleExportBlock");
+  expect(table).toMatchObject({ line: 3, endLine: 5, entries: [
+    { name: "Ink", shorthand: true }, { name: "DMC14", shorthand: true }
+  ] });
+  expect(parsed.statements.find(row => row.name === "Ink")).toMatchObject({ kind: "layerDeclaration", line: 6 });
+});
+it.each([["  ", "    "], ["", ""]])(
+  "#2393 keeps a terminal Layer declaration and Module close after an unclosed table (%j)",
+  (bodyIndent, entryIndent) => {
+    const normalizedSource = [
+      "nui 1", "module M() {", bodyIndent + "layer Backing", bodyIndent + "export {",
+      entryIndent + "layer Seam: layer Backing,", bodyIndent + "layer Separate",
+      "}", "point Outside = coordinate(x: 1, y: 2)"
+    ].join("\n");
+    const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: 43 });
+    expect(parsed.diagnostics.map(row => row.code)).toEqual(["module-export-block-unclosed"]);
+    expect(parsed.statements.find(row => row.kind === "moduleExportBlock")).toMatchObject({
+      line: 4, endLine: 5, entries: []
+    });
+    expect(parsed.statements.find(row => row.name === "Separate")).toMatchObject({
+      kind: "layerDeclaration", line: 6, enclosing: { statementIndex: 1, branch: "then" }
+    });
+    expect(parsed.statements.filter(row => row.kind === "blockEnd").map(row => row.line)).toEqual([7]);
+    expect(parsed.statements.find(row => row.name === "Outside")?.enclosing).toBeFalsy();
+  }
+);
+
+it.each(["", "  "])("#2393 accepts a comma-less Layer when the Module has its own close (%j)", indent => {
+  const normalizedSource = [
+    "nui 1", "module M() {", indent + "export {", indent + "layer Ink", indent + "}",
+    indent + "layer Ink", "}", "point Outside = coordinate(x: 1, y: 2)"
+  ].join("\n");
+  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: 44 });
+  expect(parsed.diagnostics).toEqual([]);
+  expect(parsed.statements.find(row => row.kind === "moduleExportBlock")).toMatchObject({
+    line: 3, endLine: 5, entries: [{ name: "Ink", shorthand: true }]
+  });
+  expect(parsed.statements.find(row => row.name === "Ink")).toMatchObject({ kind: "layerDeclaration", line: 6 });
+  expect(parsed.statements.filter(row => row.kind === "blockEnd").map(row => row.line)).toEqual([7]);
+  expect(parsed.statements.find(row => row.name === "Outside")?.enclosing).toBeFalsy();
 });

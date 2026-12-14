@@ -19,6 +19,8 @@ import type {
 import { isBareDslIdentifierChar, isDslSymbolicOperatorChar, splitDslTerms, unquoteDslString } from "./dslTokens";
 import {
   createLogicalStatementSourceMap,
+  logicalSubstatement,
+  logicalTextWithPhysicalNewlines,
   physicalSpanForLogicalRange,
   physicalSpanForStatement,
   type DslPhysicalSpan,
@@ -59,6 +61,7 @@ import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, pars
 import {
   modifierPropertyAuthoringTokens,
   modifierConstReference,
+  modifierPublicColorReference,
   parseModifierColorValue,
   parseModifierFillOpacityValue,
   parseModifierFillValue,
@@ -1354,9 +1357,11 @@ const finalizeModifierStatements = (statements: DslStatement[], diagnostics: Dsl
     definition.widthPx = widthProperties[0] && !modifierConstReference("width", widthProperties[0].value)
       ? parseModifierWidth(widthProperties[0].value, diagnostics, definition.line) : null;
     definition.lineType = lineTypeProperties[0] ? parseModifierLineType(lineTypeProperties[0].value, diagnostics, definition.line) : null;
-    definition.color = colorProperties[0] && !modifierConstReference("color", colorProperties[0].value)
+    definition.color = colorProperties[0] && !modifierConstReference("color", colorProperties[0].value) &&
+      !modifierPublicColorReference("color", colorProperties[0].value, true)
       ? parseModifierColor(colorProperties[0].value, diagnostics, definition.line) : null;
-    definition.fill = fillProperties[0] && !modifierConstReference("fill", fillProperties[0].value)
+    definition.fill = fillProperties[0] && !modifierConstReference("fill", fillProperties[0].value) &&
+      !modifierPublicColorReference("fill", fillProperties[0].value, true)
       ? parseModifierFill(fillProperties[0].value, diagnostics, definition.line) : null;
     definition.fillOpacity = fillOpacityProperties[0] && !modifierConstReference("fillOpacity", fillOpacityProperties[0].value)
       ? parseModifierFillOpacity(fillOpacityProperties[0].value, diagnostics, definition.line) : null;
@@ -1413,6 +1418,7 @@ const decorateStatement = (statement: DslStatement, logical: LogicalStatement, s
   if (statement.kind === "moduleExportBlock") {
     statement.entries = statement.entries.map(entry => ({
       ...entry, namePhysicalSpan: project(entry.nameSpan), targetPhysicalSpan: project(entry.targetSpan),
+      ...(entry.directConstSpan ? { directConstPhysicalSpan: project(entry.directConstSpan) } : {}),
       ...(entry.publicLayerKeywordSpan ? { publicLayerKeywordPhysicalSpan: project(entry.publicLayerKeywordSpan) } : {}),
       ...(entry.layerKeywordSpan ? { layerKeywordPhysicalSpan: project(entry.layerKeywordSpan) } : {}),
       targetSegmentPhysicalSpans: entry.targetSegments.map(segment => project(segment))
@@ -1572,7 +1578,9 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     const next = sourceMap.statements[index + 1];
     const opensOnNextLine = next?.structural === "open";
     const project = (span: DslSpan) => physicalSpanForLogicalRange(sourceMap, logical, span);
-    const parsed = parseLine(logical.logicalText, logical.range.startLine, logical.range.endLine, opensOnNextLine, project, stagedAuthoredEndpoint);
+    const authored = /^export\s*\{/.test(logical.logicalText)
+      ? logicalTextWithPhysicalNewlines(sourceMap.source, logical) : logical.logicalText;
+    const parsed = parseLine(authored, logical.range.startLine, logical.range.endLine, opensOnNextLine, project, stagedAuthoredEndpoint);
     if (parsed.statement) {
       const statement = decorateStatement(parsed.statement, logical, sourceMap);
       if (opensOnNextLine) statement.openBraceLine = next!.range.startLine;
@@ -1649,6 +1657,68 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
       }
     }
     diagnostics.push(...parsed.diagnostics);
+  }
+  // Treat direct declarations as ordinary lexical siblings of the table.
+  // Confirm physical scope first, so a dirty or duplicate table cannot
+  // manufacture declarations in the surrounding lexical namespace.
+  if (statements.some(statement => statement.kind === "moduleExportBlock" && statement.entries.some(entry => entry.directConstSpan))) {
+    const frames: number[] = [];
+    const tablesByOwner = new Map<number, number[]>();
+    const tableOwners = new Map<number, number>();
+    statements.forEach((statement, index) => {
+      if (statement.kind === "blockEnd") {
+        frames.pop();
+        return;
+      }
+      const top = frames.at(-1);
+      if (statement.kind === "moduleExportBlock" && top !== undefined && statements[top]?.kind === "moduleDefinition") {
+        const existing = tablesByOwner.get(top) ?? [];
+        existing.push(index);
+        tablesByOwner.set(top, existing);
+        tableOwners.set(index, top);
+      }
+      if (statement.opensBlock && blockFrameKind(statement)) frames.push(index);
+    });
+    const projected: DslStatement[] = [];
+    const oldToNew = new Map<number, number>();
+    for (const [index, statement] of statements.entries()) {
+      if (statement.kind === "moduleExportBlock" && statement.entries.some(entry => entry.directConstSpan)) {
+        const owner = tableOwners.get(index);
+        const table = logicalStatementByRangeFrom.get(statement.documentRange.from);
+        if (owner === undefined || tablesByOwner.get(owner)?.length !== 1 || !table) {
+          statement.entries = [];
+        } else {
+          const local: DslStatement[] = [];
+          const substatements: LogicalStatement[] = [];
+          for (const entry of statement.entries) {
+            if (!entry.directConstSpan) continue;
+            const sub = logicalSubstatement(sourceMap, table, entry.directConstSpan);
+            if (!sub) break;
+            const parsed = parseDslTypedDeclarationStatement(sub.logicalText);
+            if (!parsed.statement || parsed.diagnostics.length) break;
+            const decl = declarationStatementToDslStatement(parsed.statement, sub.range.startLine, sub.range.endLine);
+            if (decl.kind !== "typedDeclaration") break;
+            decl.directModuleExportConst = true;
+            local.push(decorateStatement(decl, sub, sourceMap));
+            substatements.push(sub);
+          }
+          if (local.length === statement.entries.filter(entry => entry.directConstSpan).length) {
+            for (const sub of substatements) logicalStatementByRangeFrom.set(sub.range.from, sub);
+            projected.push(...local);
+          } else {
+            statement.entries = [];
+            diagnostics.push(diagnostic(statement.line, "公開 const の範囲を解決できません。",
+              "module-export-entry-invalid", statement.keywordPhysicalSpan ?? undefined));
+          }
+        }
+      }
+      oldToNew.set(index, projected.length);
+      projected.push(statement);
+    }
+    for (const statement of projected) if (statement.kind === "element" && statement.extractPart) {
+      statement.extractPart = { ...statement.extractPart, declarationIndex: oldToNew.get(statement.extractPart.declarationIndex)! };
+    }
+    statements.splice(0, statements.length, ...projected);
   }
   applyBlockStructure(statements, diagnostics);
   for (const statement of statements) if (statement.kind === "element" && statement.extractPart) {

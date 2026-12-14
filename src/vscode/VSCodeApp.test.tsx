@@ -71,7 +71,8 @@ import { issue1664CoordinatePointCreationCases } from "./testSupport/issue1664Co
 
 const drawingCanvasProps = vi.hoisted(() => ({
   imageResources: {} as VscodeCanvasImageResources,
-  postLayerVisibilityEdit: null as ((operation: import("@nuinuicad/nui-language").DslLayerVisibilityOperation, sourceRevision: number) => void) | null,
+  postLayerBindingDefinition: null as ((bindingId: string, sourceRevision: number, graphRevision?: number, witness?: import("./canvasLayerVisibilityProtocol").VscodeCanvasLocalLayerBindingWitness) => void) | null,
+  postLayerVisibilityEdit: null as ((operation: import("@nuinuicad/nui-language").DslLayerVisibilityOperation, sourceRevision: number, graphRevision?: number) => void) | null,
   postCanvasCommit: null as ((operationId?: number, coordinatePointConversionRequestId?: number, sourceText?: string, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void) | null,
   postCanonicalSourceText: null as ((sourceText: string, operationId?: number, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void) | null,
   postTrackedGeometryRelease: null as ((sourceText: string, operationId: number, graphAuthority?: undefined, target?: CanvasDragReleaseTarget) => boolean) | null,
@@ -196,6 +197,7 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
     imageResources?: VscodeCanvasImageResources;
     canvasFocusRef: RefObject<HTMLDivElement | null>;
     postLayerVisibilityEdit: NonNullable<typeof drawingCanvasProps.postLayerVisibilityEdit>;
+    postLayerBindingDefinition: NonNullable<typeof drawingCanvasProps.postLayerBindingDefinition>;
     postCanvasCommit: (operationId?: number, coordinatePointConversionRequestId?: number, sourceText?: string, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void;
     postCanonicalSourceText: (sourceText: string, operationId?: number, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void;
     postTrackedGeometryRelease: NonNullable<typeof drawingCanvasProps.postTrackedGeometryRelease>;
@@ -223,6 +225,7 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
     imageResources,
     canvasFocusRef,
     postLayerVisibilityEdit,
+    postLayerBindingDefinition,
     postCanvasCommit,
     postCanonicalSourceText,
     postTrackedGeometryRelease,
@@ -257,6 +260,7 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
     }), []);
     drawingCanvasProps.imageResources = imageResources ?? {};
     drawingCanvasProps.postLayerVisibilityEdit = postLayerVisibilityEdit;
+    drawingCanvasProps.postLayerBindingDefinition = postLayerBindingDefinition;
     drawingCanvasProps.postCanvasCommit = postCanvasCommit;
     drawingCanvasProps.postCanonicalSourceText = postCanonicalSourceText;
     drawingCanvasProps.postTrackedGeometryRelease = postTrackedGeometryRelease;
@@ -1162,6 +1166,71 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     expect(drawingCanvasProps.canvasGridSettings).toEqual({ enabled: false, spacingMm: 2.5, majorEvery: 1, snapEnabled: true });
     expect(useCadDocumentStore.getState().sourceText).toBe(sourceBefore);
+  });
+
+  it("#2310 sends a local definition witness only from the current acknowledged Source", async () => {
+    const api = { postMessage: vi.fn(), getState: () => undefined, setState: vi.fn() };
+    const mounted = render(<VSCodeAppForTest api={api} />);
+    const sourceText = "nui 1\r\nconst Show: boolean = true\r\nlayer Guide(visible: Show)\r\n";
+    const normalizedSource = sourceText.replace(/\r\n/g, "\n");
+    const documentUri = "file:///layer-definition.nui";
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data: {
+        type: "replaceTextDocument", sourceText, documentVersion: 4, hostDocumentUri: documentUri
+      } }));
+    });
+    const state = useCadDocumentStore.getState();
+    const revision = state.doc.spans.sourceMap.sourceRevision;
+    const witness = { kind: "declaration" as const, from: normalizedSource.indexOf("Guide"),
+      to: normalizedSource.indexOf("Guide") + 5, terminalOffset: normalizedSource.indexOf("Show:") };
+    const post = drawingCanvasProps.postLayerBindingDefinition!;
+    const requests = () => api.postMessage.mock.calls.map(([entry]) => entry)
+      .filter(entry => entry.type === "canvasLayerBindingDefinition");
+    post("canvas-group", revision, undefined, witness);
+    expect(requests()).toEqual([{ type: "canvasLayerBindingDefinition", documentUri, documentVersion: 4,
+      sourceRevision: revision, graphRevision: undefined, bindingId: "canvas-group",
+      normalizedSource, localWitness: witness }]);
+    post("canvas-group", revision, 123, witness);
+    try {
+      act(() => useCadDocumentStore.setState({ sourceText: state.sourceText + " " }));
+      post("canvas-group", revision, undefined, witness);
+      expect(requests()).toHaveLength(1);
+    } finally {
+      act(() => useCadDocumentStore.setState({ sourceText: state.sourceText }));
+      mounted.unmount();
+    }
+  });
+
+  it("#2310 posts an edit for the exact current imported graph, not an obsolete graph or source", async () => {
+    const fixture = await buildIssue1651ImportedModuleCanvasEditFixture(true);
+    const runtime = fixture.runtimePresentation;
+    const api = { postMessage: vi.fn() };
+    const mounted = render(<VSCodeAppForTest api={api} />);
+    const send = (data: unknown) => act(() => window.dispatchEvent(new MessageEvent("message", { data })));
+    send({ type: "replaceTextDocument", sourceText: fixture.source,
+      documentVersion: fixture.publication.documentVersion, hostDocumentUri: runtime.rootDocumentId });
+    send(fixture.publication);
+    expect(drawingCanvasProps.multiDocumentRuntimePresentation?.sourceEditing?.sourceText).toBe(fixture.source);
+    expect(useCadDocumentStore.getState().docText).not.toBe(fixture.source);
+    const post = drawingCanvasProps.postLayerVisibilityEdit!;
+    const operation = { targets: [{ kind: "default" as const }], visible: false };
+    const sourceRevision = runtime.rootSourceRevision, graphRevision = runtime.graphRevision;
+    const messages = () => api.postMessage.mock.calls.map(([message]) => message)
+      .filter(message => message.type === "canvasLayerVisibilityEdit");
+    post(operation, sourceRevision, graphRevision - 1);
+    post(operation, sourceRevision - 1, graphRevision);
+    expect(messages()).toEqual([]);
+    post(operation, sourceRevision, graphRevision);
+    expect(messages()).toEqual([{
+      type: "canvasLayerVisibilityEdit", documentUri: runtime.rootDocumentId,
+      documentVersion: fixture.publication.documentVersion, sourceRevision,
+      normalizedSource: fixture.source, graphRevision, operation
+    }]);
+    send({ type: "multiDocumentGraphPublication", status: "invalidated",
+      documentVersion: fixture.publication.documentVersion, hostDocumentUri: runtime.rootDocumentId, graph: null });
+    post(operation, sourceRevision, graphRevision);
+    expect(messages()).toHaveLength(1);
+    mounted.unmount();
   });
 
   it("takes Layer visibility from Source through edit, Undo, Redo and panel recreation", async () => {

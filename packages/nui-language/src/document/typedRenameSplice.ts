@@ -177,3 +177,123 @@ export const projectTypedRenameEdits = (
 };
 
 export const buildSourceSemanticRenameSplices = buildTypedRenameSplices;
+
+/** Only this operation can replace a multiline authored export entry and
+ * insert a declaration at a separate zero-width anchor. The two shapes do not
+ * enter the ordinary identifier splice lane. */
+export type DirectConstRelocation = {
+  readonly blockIndex: number;
+  readonly declarationIndex: number;
+  readonly entryIndex: number;
+  readonly renameRole: "backing" | "public";
+  readonly oldName: string;
+  readonly newName: string;
+  readonly nameRange: { from: number; to: number };
+  readonly declarationRange: { from: number; to: number };
+  readonly insertion: ExactRenameEdit;
+  readonly mapping: ExactRenameEdit;
+};
+
+export const planDirectConstRelocation = ({
+  sourceText, compiled, blockIndex, entryIndex, declarationIndex, renameRole, newName, internalEdits = []
+}: {
+  sourceText: string;
+  compiled: CompiledDslDocument;
+  blockIndex: number;
+  entryIndex: number;
+  declarationIndex: number;
+  renameRole: DirectConstRelocation["renameRole"];
+  newName: string;
+  internalEdits?: readonly ExactRenameEdit[];
+}): DirectConstRelocation | null => {
+  const snapshot = compiled.spans.sourceMap;
+  if (sourceText !== snapshot.source || sourceText.includes("\r")) return null;
+  const block = compiled.statements[blockIndex];
+  const declaration = compiled.statements[declarationIndex];
+  if (block?.kind !== "moduleExportBlock" || declaration?.kind !== "typedDeclaration" || !declaration.directModuleExportConst ||
+      block.enclosing?.statementIndex === undefined || block.enclosing.statementIndex !== declaration.enclosing?.statementIndex ||
+      compiled.statements[block.enclosing.statementIndex]?.kind !== "moduleDefinition" ||
+      block.sourceRevision !== snapshot.sourceRevision || declaration.sourceRevision !== snapshot.sourceRevision) return null;
+  const entry = block.entries[entryIndex];
+  const ep = entry?.directConstPhysicalSpan;
+  const slotName = entry?.namePhysicalSpan;
+  const ownName = declaration.namePhysicalSpan;
+  const start = ep?.segments[0], end = ep?.segments.at(-1);
+  const shared = slotName?.segments[0];
+  if (!entry || !entry.shorthand || !entry.directConstSpan || !start || !end || !shared ||
+      ep?.sourceRevision !== snapshot.sourceRevision || slotName?.sourceRevision !== snapshot.sourceRevision ||
+      ownName?.sourceRevision !== snapshot.sourceRevision || slotName.segments.length !== 1 || ownName.segments.length !== 1 ||
+      shared.from !== ownName.segments[0]?.from || shared.to !== ownName.segments[0]?.to ||
+      start.from !== declaration.documentRange.from || end.to !== declaration.documentRange.to ||
+      sourceText.slice(shared.from, shared.to) !== entry.name || entry.name !== declaration.name ||
+      !/^const[ \t]+/.test(sourceText.slice(start.from, end.to))) return null;
+
+  const insertAt = block.documentRange.from;
+  const indent = /^[ \t]*/.exec(sourceText.slice(insertAt))?.[0] ?? "";
+  if (insertAt >= start.from || (insertAt > 0 && sourceText[insertAt - 1] !== "\n") ||
+      !/^export[ \t]*\{/.test(sourceText.slice(insertAt + indent.length))) return null;
+  const original = sourceText.slice(start.from, end.to);
+  if (!original.trimEnd() || original.trimEnd().endsWith(",")) return null;
+  if (renameRole === "public" && internalEdits.length) return null;
+  const edits = renameRole === "backing"
+    ? [...internalEdits, { from: shared.from, to: shared.to, expectedText: entry.name, newText: newName }]
+    : [];
+  edits.sort((a, b) => a.from - b.from);
+  if (edits.some((edit, index) => edit.from < start.from || edit.to > end.to || edit.from >= edit.to ||
+      sourceText.slice(edit.from, edit.to) !== edit.expectedText ||
+      (index > 0 && edits[index - 1]!.to > edit.from))) return null;
+  const moved = edits.reduceRight((body, edit) =>
+    body.slice(0, edit.from - start.from) + edit.newText + body.slice(edit.to - start.from), original);
+
+  // If another entry originally followed on a newline, a direct const
+  // needed no comma; an explicit mapping does. Keep an existing delimiter
+  // on the table side, and do not attach it to the moved declaration.
+  const next = block.entries[entryIndex + 1]?.namePhysicalSpan?.segments[0];
+  const trailingLine = sourceText.slice(end.to).split("\n", 1)[0] ?? "";
+  const needsComma = Boolean(next && next.from > end.to && !/^\s*,/.test(trailingLine));
+  const mapped = renameRole === "public" ? `${newName}: ${entry.name}` : `${entry.name}: ${newName}`;
+  return {
+    blockIndex, declarationIndex, entryIndex, renameRole, oldName: entry.name, newName,
+    nameRange: shared, declarationRange: { from: start.from, to: end.to },
+    insertion: { from: insertAt, to: insertAt, expectedText: "", newText: indent + moved + "\n" },
+    mapping: { from: start.from, to: end.to, expectedText: original, newText: mapped + (needsComma ? "," : "") }
+  };
+};
+
+/** Coverage for the two exceptional edit shapes, after the semantic owner has
+ * proved the actual direct-const plan and the recompiled candidate. Normal
+ * token-only callers never enter this branch. */
+export const directConstEditsExactlyCover = (
+  source: string, edits: readonly ExactRenameEdit[], plan: DirectConstRelocation,
+  occurrences: readonly { kind: "declaration" | "reference"; from: number; to: number }[]
+): boolean => {
+  const is = (edit: ExactRenameEdit, expected: ExactRenameEdit) =>
+    edit.from === expected.from && edit.to === expected.to &&
+    edit.expectedText === expected.expectedText && edit.newText === expected.newText;
+  const inserts = edits.filter(edit => is(edit, plan.insertion));
+  const maps = edits.filter(edit => is(edit, plan.mapping));
+  if (inserts.length !== 1 || maps.length !== 1 ||
+      plan.insertion.from !== plan.insertion.to || plan.insertion.expectedText !== "" ||
+      plan.insertion.from >= plan.mapping.from ||
+      plan.mapping.from !== plan.declarationRange.from || plan.mapping.to !== plan.declarationRange.to ||
+      !occurrences.some(occurrence => occurrence.kind === "declaration" &&
+        occurrence.from === plan.nameRange.from && occurrence.to === plan.nameRange.to)) return false;
+  const ordered = [...edits].sort((a, b) => a.from - b.from || a.to - b.to);
+  const plain = ordered.filter(edit => !is(edit, plan.insertion) && !is(edit, plan.mapping));
+  if (ordered.some((edit, index) =>
+    !Number.isSafeInteger(edit.from) || !Number.isSafeInteger(edit.to) ||
+    edit.from < 0 || edit.to > source.length || edit.from > edit.to ||
+    (edit.from === edit.to && !is(edit, plan.insertion)) ||
+    source.slice(edit.from, edit.to) !== edit.expectedText ||
+    (index > 0 && ordered[index - 1]!.to > edit.from))) return false;
+  const contained = (occurrence: { from: number; to: number }) =>
+    plan.mapping.from <= occurrence.from && occurrence.to <= plan.mapping.to;
+  const outside = occurrences.filter(occurrence => !contained(occurrence));
+  if (plain.length !== outside.length || !outside.every(occurrence =>
+    plain.filter(edit => edit.from === occurrence.from && edit.to === occurrence.to &&
+      edit.expectedText === plan.oldName && edit.newText === plan.newName).length === 1)) return false;
+  return occurrences.every(occurrence =>
+    !contained(occurrence) || (occurrence.kind === "declaration" &&
+      occurrence.from === plan.nameRange.from && occurrence.to === plan.nameRange.to) ||
+    (plan.renameRole === "backing" && occurrence.kind === "reference"));
+};

@@ -1,4 +1,5 @@
 import { materializedRuntimeElementId, type ModuleOrigin } from "./moduleMaterialization";
+import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
 import type { ModuleDefinitionSemantic, ModuleInstanceSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
 import { projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVersionIdFor,
@@ -106,6 +107,7 @@ export type DslEvaluationResultTarget = {
   reference?: BindingProof;
   selectedModuleInstanceIds?: readonly string[];
   moduleExport?: BindingProof;
+  moduleExportDocumentation?: ModuleDocumentation;
   token: { from: number; to: number };
   expression: string;
   requiresExecutionOrdering: boolean;
@@ -1290,7 +1292,26 @@ const proveModuleExport = (compiled: CompiledDslDocument, node: TypedScalarExpre
           target.exportedIdentity?.documentId !== runtime.rootDocumentId)) return null;
   }
   const binding = proveModuleScalarBinding(compiled, bindingId, versionId, target.declaredType.kind, instance.statementIndex);
-  return binding ? { proof: binding.proof, instanceId: selected.id } : null;
+  if (!binding) return null;
+  const slot = exported.sourceSlot;
+  let documentation: ModuleDocumentation | null = null;
+  const localBlock = slot && !runtime ? compiled.statements[slot.blockStatementIndex] : undefined;
+  const localSlotIsCurrent = slot && localBlock?.kind === "moduleExportBlock" &&
+    localBlock.enclosing?.statementIndex === selected.definition.statementIndex &&
+    localBlock.entries[slot.entryIndex]?.name === exported.name &&
+    selected.definition.sourceExportEntries?.[slot.entryIndex] === slot &&
+    slot.targetStatementId === target.exportedStatementId && slot.targetStatementIndex === target.exportedStatementIndex &&
+    compiled.statementMap?.statementIdByStatementIndex?.get(slot.blockStatementIndex) === slot.blockStatementId;
+  if (slot && (runtime || localSlotIsCurrent)) {
+    const metadata = runtime ? runtime.moduleDocumentationFor(selected.definition.identity)
+      : buildModuleDocumentationMetadata({
+          statements: compiled.statements, spans: compiled.spans,
+          definitionStatementIndex: selected.definition.statementIndex, parameterIndexes: [], exports: [],
+          statementIdByStatementIndex: compiled.statementMap?.statementIdByStatementIndex
+        });
+    documentation = documentationForModuleExportMetadata(metadata, exported);
+  }
+  return { proof: binding.proof, instanceId: selected.id, documentation };
 };
 
 // Lowered argument nodes must still refer to the parser-owned authored value.
@@ -1778,7 +1799,10 @@ export const queryDslEvaluationResult = (
     requiresExecutionOrdering, ...(requiresPublicBinding ? { requiresPublicBinding } :
       selector && isLocalOptionalInspectionAddress(selector) ? { [legacyLocalHistory]: true } : {}),
     ...(selector && authored ? { selector, authored } : {}),
-    ...(moduleExport ? { moduleExport: moduleExport.proof, selectedModuleInstanceIds: [moduleExport.instanceId] } : {})
+    ...(moduleExport ? {
+      moduleExport: moduleExport.proof, selectedModuleInstanceIds: [moduleExport.instanceId],
+      ...(moduleExport.documentation ? { moduleExportDocumentation: moduleExport.documentation } : {})
+    } : {})
   };
 };
 

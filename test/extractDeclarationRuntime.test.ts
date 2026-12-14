@@ -10,6 +10,7 @@ const run = (source: string, diagnosticCount = 0) => {
   const fixture = fixtureFromSource(source, true), options = optionsFor(fixture);
   expect(fixture.compiled!.diagnostics).toHaveLength(diagnosticCount);
   const ts = evaluateElementsReferencePayload(fixture.elements, options);
+  let rustResult: ReturnType<typeof evaluationPayloadToResult> | undefined;
   if (process.env.VITE_RUN_RUST_PARITY === "1") {
     const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath");
     if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim() === "") {
@@ -17,11 +18,171 @@ const run = (source: string, diagnosticCount = 0) => {
     }
     const rust = evaluateWithRustOptions(root, fixture.elements, options, { prebuiltBinaryPath });
     expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));
+    rustResult = evaluationPayloadToResult(rust);
   }
-  return { fixture, result: evaluationPayloadToResult(ts) };
+  return { fixture, result: evaluationPayloadToResult(ts), rustResult };
 };
 
 describe("authored extract declarations", () => {
+  it.each([false, true])("#2389 computes independent authored endpoint intervals (derived=%s)", derived => {
+    const [left, right] = derived ? ["Guide#start", "Guide#end"] : ["P", "Q"];
+    const source = [
+      "nui 1", "line L = segment(start: (0, 0), end: (100, 0))",
+      "line Guide = segment(start: (20, 0), end: (70, 0))",
+      "point P = coordinate(x: 20, y: 0)", "point Q = coordinate(x: 70, y: 0)",
+      "extract E(source: L, parts: [",
+      "  first: start.." + left + ",",
+      "  middle: " + left + ".." + right + ",",
+      "  last: " + right + "..end,",
+      "])"
+    ].join("\n");
+    const { fixture, result, rustResult } = run(source);
+    const ids = new Map(fixture.elements.map(element => [element.name, element.id]));
+    for (const evaluation of rustResult ? [result, rustResult] : [result]) {
+      expect(evaluation.errors).toEqual([]);
+      expect(evaluation.geometryValueErrors).toEqual([]);
+      for (const [name, x0, x1] of [["first", 0, 20], ["middle", 20, 70], ["last", 70, 100]] as const) {
+        const id = ids.get(name);
+        expect(id).toBeDefined();
+        expect(id).not.toBe(ids.get("L"));
+        expect(id).not.toBe(ids.get("Guide"));
+        expect(evaluation.computedGeometry.get(id!)).toMatchObject({
+          kind: "joinedPath", elementId: id, start: { x: x0, y: 0 }, end: { x: x1, y: 0 }, length: x1 - x0
+        });
+      }
+      expect(evaluation.computedGeometry.get(ids.get("L")!)).toMatchObject({
+        kind: "line", elementId: ids.get("L"), start: { x: 0, y: 0 }, end: { x: 100, y: 0 }, length: 100
+      });
+    }
+  });
+
+  it.each([
+    ["module argument", [
+      "module Piece(guide: path) {",
+      "  line L = segment(start: (0, 0), end: (100, 0))",
+      "  extract E(source: L, parts: [middle: guide#start..guide#end])",
+      "}",
+      "line Guide = segment(start: (20, 0), end: (70, 0))",
+      "instance A = Piece(guide: Guide)"
+    ]],
+    ["qualified group and captured prefix", [
+      "line L = segment(start: (0, 0), end: (100, 0))",
+      "group G {", "  line Guide = segment(start: (10, 0), end: (60, 0))", "}",
+      "move G::Guide(from: (0, 0), to: (10, 0))",
+      "extract E(source: L, parts: [middle: G::Guide#start..G::Guide#end])",
+      "move G::Guide(from: (0, 0), to: (0, 50))"
+    ]],
+    ["public instance member", [
+      "line L = segment(start: (0, 0), end: (100, 0))",
+      "module Piece() {",
+      "  line Edge = segment(start: (20, 0), end: (70, 0))",
+      "  export { Guide: Edge }",
+      "}", "instance A = Piece()",
+      "extract E(source: L, parts: [middle: A.Guide#start..A.Guide#end])"
+    ]],
+    ["existing generated extract member", [
+      "line L = segment(start: (0, 0), end: (100, 0))",
+      "line Guide = segment(start: (20, 0), end: (70, 0))",
+      "extract Seed(source: Guide, parts: [edge: start..end])",
+      "extract E(source: L, parts: [middle: Seed.edge#start..Seed.edge#end])"
+    ]]
+  ] as const)("#2389 resolves a %s without changing point ownership", (_name, body) => {
+    const { result, rustResult } = run(["nui 1", ...body].join("\n"));
+    for (const evaluation of rustResult ? [result, rustResult] : [result]) {
+      expect(evaluation.errors).toEqual([]);
+      expect(evaluation.geometryValueErrors).toEqual([]);
+      const geometry = [...evaluation.computedGeometry.values()].find(row =>
+        row.kind === "joinedPath" && row.name?.split("::").at(-1) === "middle");
+      expect(geometry).toMatchObject({ kind: "joinedPath", start: { x: 20, y: 0 }, end: { x: 70, y: 0 }, length: 50 });
+      expect([...evaluation.computedGeometry.values()].filter(row => row.name?.split("::").at(-1) === "middle")).toHaveLength(1);
+    }
+  });
+
+  it("#2389 reverses endpoint order and isolates a rejected off-source sibling", () => {
+    const { result, rustResult } = run([
+      "nui 1", "line L = segment(start: (0, 0), end: (100, 0))",
+      "line Guide = segment(start: (20, 0), end: (70, 0))",
+      "line Off = segment(start: (20, 3), end: (70, 3))",
+      "extract E(source: L, parts: [bad: Off#start..end, reversePart: Guide#end..Guide#start])"
+    ].join("\n"));
+    for (const evaluation of rustResult ? [result, rustResult] : [result]) {
+      const rows = [...evaluation.computedGeometry.values()].filter(row => row.kind === "joinedPath");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ name: "reversePart", start: { x: 70, y: 0 }, end: { x: 20, y: 0 }, length: 50 });
+      expect(evaluation.errors.some(error => error.elementName === "bad")).toBe(true);
+    }
+  });
+
+  it.each([["Guide.start", "invalid-source-reference"], ["Missing#start", "module-undefined-geometry-reference"]])(
+    "#2389 rejects %s but publishes an independently valid direct-endpoint sibling", (boundary, code) => {
+      const { fixture, result, rustResult } = run([
+        "nui 1", "line L = segment(start: (0, 0), end: (100, 0))",
+        "line Guide = segment(start: (20, 0), end: (70, 0))",
+        "extract E(source: L, parts: [bad: " + boundary + "..end, good: start..Guide#end])"
+      ].join("\n"), 1);
+      expect(fixture.compiled!.diagnostics).toMatchObject([{ code, isolatedExtractPart: { boundary: "left" } }]);
+      for (const resultForEngine of rustResult ? [result, rustResult] : [result]) {
+        const rows = [...resultForEngine.computedGeometry.values()].filter(row => row.kind === "joinedPath");
+        expect(rows).toMatchObject([{ name: "good", start: { x: 0, y: 0 }, end: { x: 70, y: 0 }, length: 70 }]);
+        expect(resultForEngine.errors.some(error => error.elementName === "bad")).toBe(true);
+      }
+    }
+  );
+
+  it.each(["Guide", "none"])("#2389 refuses an unguarded optional path endpoint (%s)", initializer => {
+    const { fixture, result, rustResult } = run([
+      "nui 1", "line L = segment(start: (0,0), end: (100,0))",
+      "line Guide = segment(start: (20,0), end: (70,0))",
+      "const Maybe: path? = " + initializer,
+      "extract E(source: L, parts: [bad: Maybe#start..end, good: start..Guide#end])"
+    ].join("\n"), 1);
+    expect(fixture.compiled!.diagnostics).toMatchObject([
+      { code: "module-optional-value-required", isolatedExtractPart: { boundary: "left" } }
+    ]);
+    for (const evaluation of rustResult ? [result, rustResult] : [result]) {
+      expect([...evaluation.computedGeometry.values()].filter(row => row.kind === "joinedPath")).toMatchObject([
+        { name: "good", start: { x: 0, y: 0 }, end: { x: 70, y: 0 }, length: 70 }
+      ]);
+      expect(evaluation.errors.some(error => error.elementName === "bad")).toBe(true);
+    }
+  });
+
+  it.each(["Guide", "none"])("#2389 refuses an unguarded optional Module parameter endpoint (%s)", initializer => {
+    const { fixture, result, rustResult } = run([
+      "nui 1", "module Piece(guide: path?, valid: path) {",
+      "  line L = segment(start: (0,0), end: (100,0))",
+      "  extract E(source: L, parts: [bad: guide#start..end, good: start..valid#end])",
+      "}", "line Guide = segment(start: (20,0), end: (70,0))",
+      "instance A = Piece(guide: " + initializer + ", valid: Guide)"
+    ].join("\n"), 1);
+    expect(fixture.compiled!.diagnostics).toMatchObject([
+      { code: "module-optional-value-required", isolatedExtractPart: { boundary: "left" } }
+    ]);
+    for (const evaluation of rustResult ? [result, rustResult] : [result]) {
+      const rows = [...evaluation.computedGeometry.values()].filter(row => row.kind === "joinedPath");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ start: { x: 0, y: 0 }, end: { x: 70, y: 0 }, length: 70 });
+      expect(rows[0]?.name?.split("::").at(-1)).toBe("good");
+    }
+  });
+
+  it.each([["A.Hidden", "module-private-member"], ["count", "module-geometry-type-mismatch"]])(
+    "#2389 refuses the nonpublic or nongeometry receiver %s", (receiver, code) => {
+      const { fixture, result, rustResult } = run([
+        "nui 1", "line L = segment(start: (0,0), end: (100,0))",
+        "line Guide = segment(start: (20,0), end: (70,0))",
+        "module Piece() {", "line Hidden = segment(start: (20,0), end: (70,0))", "}", "instance A = Piece()",
+        "const count: number = 20",
+        `extract E(source: L, parts: [bad: ${receiver}#start..end, good: start..Guide#end])`
+      ].join("\n"), 1);
+      expect(fixture.compiled!.diagnostics).toMatchObject([{ code, isolatedExtractPart: { boundary: "left" } }]);
+      for (const evaluation of rustResult ? [result, rustResult] : [result]) {
+        const rows = [...evaluation.computedGeometry.values()].filter(row => row.kind === "joinedPath");
+        expect(rows).toMatchObject([{ name: "good", start: { x: 0, y: 0 }, end: { x: 70, y: 0 }, length: 70 }]);
+        expect(evaluation.errors.some(error => error.elementName === "bad")).toBe(true);
+      }
+    });
+
   it("resolves a record-prefixed extract member for Canvas geometry and SVG/print plans", () => {
     const source = `nui 1
 record Settings(width: number)

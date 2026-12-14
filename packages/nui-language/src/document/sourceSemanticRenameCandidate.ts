@@ -1,4 +1,6 @@
 import { compileDslDocument, type CompiledDslDocument } from "../dsl/dslDocument";
+import { parseDslSnapshot } from "../dsl/dslParser";
+import type { DirectConstRelocation, ExactRenameEdit } from "./typedRenameSplice";
 import { createModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
 import { analyzeMultiDocumentSource, createGraphExternalNamespaceResolver, resolvedFileRootImportEdge } from "./multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "./multiDocumentModuleSemantics";
@@ -9,12 +11,16 @@ import { bindDocumentRecordSemantics } from "./multiDocumentRecordSemantics";
  * An explicit import-alias candidate keeps the same edge ID and saved target.
  * Public cross-file renames retain their separate graph/catalog proof. */
 export const compileSourceSemanticRenameCandidate = (
-  source: string, before: CompiledDslDocument, aliasRename?: { statementId: string; name: string }
+  source: string, before: CompiledDslDocument, aliasRename?: { statementId: string; name: string },
+  direct?: { plan: DirectConstRelocation; additionalEdits: readonly ExactRenameEdit[] }
 ): CompiledDslDocument | null => {
-  const ids = before.statementMap?.statementIdByStatementIndex;
+  const ids = direct
+    ? directConstRelocationCandidateIds(before, source, direct.plan, direct.additionalEdits)
+    : before.statementMap?.statementIdByStatementIndex;
+  if (direct && (!ids || aliasRename)) return null;
   const context = before.moduleRuntimeContext;
   const stagedRootScalarReferenceRoles = (before.moduleSemanticAnalysis ?? before.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
-  if (!context) return aliasRename ? null : compileDslDocument(source, { assignedStatementIds: ids, stagedRootScalarReferenceRoles });
+  if (!context) return aliasRename ? null : compileDslDocument(source, { assignedStatementIds: ids ?? undefined, stagedRootScalarReferenceRoles });
   const graph = context.graph;
   const root = graph.nodes.get(graph.rootDocumentId);
   const revision = before.spans.sourceMap.sourceRevision;
@@ -62,4 +68,71 @@ export const compileSourceSemanticRenameCandidate = (
   if (!nextContext.valid) return null;
   return compileDslDocument(source, { preparsed: artifact.parsed, sourceRevision: snapshot.sourceRevision,
     assignedStatementIds: ids, moduleRuntimeContext: nextContext, stagedRootScalarReferenceRoles });
+};
+
+/** Assign old IDs to actual reparsed ranges of an exact direct-const split.
+ * A relocated declaration is the sole exception to span translation. All
+ * other statements must map one-to-one, including the original table. */
+export const directConstRelocationCandidateIds = (
+  compiled: CompiledDslDocument,
+  editedSource: string,
+  plan: DirectConstRelocation,
+  additionalEdits: readonly ExactRenameEdit[]
+): ReadonlyMap<number, string> | null => {
+  const ids = compiled.statementMap?.statementIdByStatementIndex;
+  if (!ids) return null;
+  const source = compiled.spans.sourceMap.source;
+  const replacements = [plan.insertion, plan.mapping, ...additionalEdits]
+    .sort((a, b) => a.from - b.from || a.to - b.to);
+  if (replacements.some((edit, index) =>
+    source.slice(edit.from, edit.to) !== edit.expectedText ||
+    (index > 0 && replacements[index - 1]!.to > edit.from))) return null;
+  const applied = replacements.reduceRight((text, edit) =>
+    text.slice(0, edit.from) + edit.newText + text.slice(edit.to), source);
+  if (applied !== editedSource) return null;
+  const staged = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const parsed = parseDslSnapshot({ normalizedSource: editedSource,
+    sourceRevision: compiled.spans.sourceMap.sourceRevision + 1 }, staged);
+  if (parsed.diagnostics.some(diagnostic => diagnostic.severity === "error") ||
+      parsed.statements.length !== compiled.statements.length) return null;
+  const translate = (offset: number, beforeInsertion = false) => {
+    let shifted = offset;
+    for (const edit of replacements) {
+      if (edit.to <= offset && !(beforeInsertion && edit.from === offset && edit.to === offset)) {
+        shifted += edit.newText.length - (edit.to - edit.from);
+      } else if (edit.from < offset && offset < edit.to) return null;
+    }
+    return shifted;
+  };
+  const idByNewIndex = new Map<number, string>();
+  const newIndexByOldIndex = new Map<number, number>();
+  const visited = new Set<number>();
+  for (const [oldIndex, prior] of compiled.statements.entries()) {
+    const moved = oldIndex === plan.declarationIndex;
+    const from = moved ? translate(plan.insertion.from, true) : translate(prior.documentRange.from);
+    if (from === null) return null;
+    const matches = parsed.statements.flatMap((candidate, index) => {
+      if (candidate.documentRange.from !== from || candidate.kind !== prior.kind) return [];
+      const expected = moved && plan.renameRole === "backing" ? plan.newName : prior.name;
+      return candidate.name === expected ? [index] : [];
+    });
+    if (matches.length !== 1 || visited.has(matches[0]!)) return null;
+    const newIndex = matches[0]!;
+    const candidate = parsed.statements[newIndex]!;
+    if (moved && (candidate.kind !== "typedDeclaration" || candidate.directModuleExportConst)) return null;
+    visited.add(newIndex);
+    newIndexByOldIndex.set(oldIndex, newIndex);
+    const identity = ids.get(oldIndex);
+    if (identity) idByNewIndex.set(newIndex, identity);
+  }
+  const assignedBlock = parsed.statements[newIndexByOldIndex.get(plan.blockIndex)!];
+  const assignedDecl = parsed.statements[newIndexByOldIndex.get(plan.declarationIndex)!];
+  if (assignedBlock?.kind !== "moduleExportBlock" || assignedDecl?.kind !== "typedDeclaration" ||
+      assignedBlock.enclosing?.statementIndex !== assignedDecl.enclosing?.statementIndex) return null;
+  const mappedEntry = assignedBlock.entries[plan.entryIndex];
+  if (!mappedEntry || mappedEntry.shorthand || mappedEntry.directConstSpan ||
+      mappedEntry.name !== (plan.renameRole === "public" ? plan.newName : plan.oldName) ||
+      mappedEntry.targetSegments.length !== 1 || mappedEntry.targetSegments[0]?.name !== assignedDecl.name ||
+      idByNewIndex.size !== ids.size) return null;
+  return idByNewIndex;
 };

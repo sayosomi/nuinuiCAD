@@ -1151,8 +1151,11 @@ runtime owner and subsequent transformations do not affect the captured source
 or siblings. Module instances and statement `for`/`if` occurrences preserve
 these separate identities, including references to an outer-loop source.
 
-Each boundary is `start`, `end`, or an explicit point reference. Points must
-resolve to exactly one station on the captured source within 0.001 mm. Adjacent
+Each boundary is `start`, `end`, or an explicit point reference. Use an authored
+point name or a derived endpoint such as `Guide#start` or `Guide#end`; a derived
+endpoint keeps the receiver’s ordinary scope and preceding recipe prefix.
+The bare forms `start` and `end` name the extract source’s own endpoints.
+Points must resolve to exactly one station on the captured source within 0.001 mm. Adjacent
 segment endpoints denote one shared station; distinct visits to a repeated
 coordinate remain ambiguous. Off-source or ambiguous points, invalid or
 non-finite sources, and zero intervals fail deterministically.
@@ -1619,6 +1622,17 @@ An inline width still requires `px`. Direct theme roles and `fill: none`
 retain their meaning even if a const has the same name. Computed
 initializers, aliases, and non-const targets are not accepted.
 
+For `color` and `fill` only, a Style may also use an authored
+`Instance.PublicConst` reference. Resolve the instance in the Style's
+ordinary lexical scope (including ordinary Group qualification), then
+resolve exactly one public export slot of that instance's Module, including
+a Module from a saved import. The slot may rename its backing declaration;
+the backing declaration must still be a `string` const initialized directly
+to a fixed `"#RRGGBB"` literal. Private or unknown members, other kinds or
+types, optional/indexed/nested member access, and computed or invalid color
+values are errors rather than fallback to a default color. Width and
+opacity do not accept public const references.
+
 A Style may be declared at the document root, in a Group, or in a Module
 body. A selector is a single bare name. It resolves to the nearest Style
 of that name, including forward declarations. Same-scope Style duplicates
@@ -1835,17 +1849,46 @@ const 輪郭: path[] = [サイド, 裾]
 
 export {
   角: 頂点,
-  実高さ: 実高さ,
-  輪郭: 輪郭,
+  実高さ,
+  輪郭,
 }
 ```
 
-Each ordinary entry uses `PublicName: InternalTarget`. The colon and both sides are
-required; shorthand such as `export { Corner }` is invalid.
+An ordinary entry may use `PublicName: InternalTarget`, or a simple unqualified
+identifier as same-name shorthand. `export { Corner }` means
+`export { Corner: Corner }`. The two forms can share a block. Qualified
+references, properties, indexes, and expressions are not bare entries.
+
+A direct entry `const Name: Type = initializer` declares one ordinary const
+in the enclosing Module body and publishes it as if the table contained
+`Name: Name`. It creates no additional scope or evaluation. References inside
+the Module can use that name before or after the table under the ordinary
+const rules. Only declarations that are eligible for an ordinary const export
+are eligible here; this form does not permit other declaration kinds or
+restore the old `export const` prefix.
+
+A complete direct const entry ends at a top-level newline, a top-level comma,
+or the closing brace. Commas and newlines inside types or initializers are
+not entry separators. Explicit, shorthand, and typed Layer entries still
+require a comma before a following entry. One table can mix all these forms.
+A malformed or unclosed table does not publish any partial entry.
+
+A direct const has one physical name but two identities, internal and public.
+Source operations at the declaration select the internal const; a member
+reference from outside selects the public slot. Renaming one side moves the
+ordinary const immediately before its export table and replaces the original
+entry with an explicit mapping at the same position. Renaming the public
+side yields `New: Old`; renaming the internal side yields `Old: New`. Public
+documentation stays with the mapping. The initializer, the other identity,
+and unaffected entries are preserved. The Source editor refuses the rename
+if it cannot prove the exact declaration and source ranges or preserve the
+existing references and applicable saved imports.
 
 The typed form `layer PublicName: layer InternalLayer` publishes a named Layer
-declaration owned by the Module. Both `layer` keywords are required; a keyword
-on just one side is invalid. Public Layer and ordinary names are unique
+declaration owned by the Module. For the same name, `layer Outline` means
+`layer Outline: layer Outline`. In an explicit mapping both `layer` keywords
+remain required; a keyword on just one side is invalid. A qualified Layer
+target requires an explicit mapping. Public Layer and ordinary names are unique
 within their own namespaces, and may have the same spelling across them.
 The right side selects the Layer namespace; an ordinary entry cannot publish
 a Layer. The builtin `default` is not
@@ -1871,7 +1914,12 @@ References and Rename on a public name use the public slot and its external
 uses, including external mutation selectors, not the backing name. Find
 References and Rename on an internal declaration use its internal references,
 including the relevant right-side export path segment, and never change the
-public slot or its external uses.
+public slot or its external uses. A shorthand identifier has both identities.
+At that token, Go to Definition, Find References, Rename, and Hover select the
+internal declaration. External references select the public slot. Renaming
+only the public name expands `Old` to `New: Old`; renaming only the backing
+name expands it to `Old: New`. Layer equivalents preserve both `layer`
+keywords in the expanded mapping. Formatting preserves the authored form.
 An export entry is not an executable declaration and does not create a new
 value, drawable, or runtime identity.
 

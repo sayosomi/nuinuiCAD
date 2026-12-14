@@ -92,7 +92,7 @@ import { isScalarTypeAssignable } from "./scalarAssignability";
 import type { ReconciledCadContainerInput } from "./containerIndex";
 import type { SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceIndex";
 import type { ModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
-import type { TransformationRecipe } from "../dsl/transformationRecipes";
+import { collidingChildRootStage, type TransformationRecipe } from "../dsl/transformationRecipes";
 import { effectiveElementActivityById } from "../model/elementActivity";
 import { readableRecordFields, type RecordFieldIdentity, type RecordSemanticAnalysis, type RecordDefinitionSemantic } from "../dsl/recordSemanticAnalysis";
 import {
@@ -6373,7 +6373,8 @@ export const compileModuleScalarRuntime = ({
   };
   const resolvedGeometryPropertyForContext = (
     target: ModuleGeometryPropertySourceTarget,
-    context: InstanceContext
+    context: InstanceContext,
+    useStatementIndex?: number
   ): ModuleGeometryPropertyRuntimeTarget | undefined => {
     if (moduleGeometryRuntime) {
       const lowered = moduleGeometryRuntime.resolvePropertyTarget(target, context.path, new Map(elements.map((element) => [element.id, element])));
@@ -6414,7 +6415,30 @@ export const compileModuleScalarRuntime = ({
         };
       }
       const sourceOrder = elementOrderById.get(lowered.elementId);
-      return sourceOrder === undefined ? undefined : { ...lowered, targetSourceOrder: sourceOrder };
+      if (sourceOrder === undefined) return undefined;
+      if (useStatementIndex !== undefined && target.kind === "deferredModuleExportProperty" && !target.stagePath) {
+        // Compare authored positions only within the current caller. A
+        // proper child occurrence already completed its own base-branch
+        // recipes by the time this invocation reads the export.
+        const ownerRecipes = (transformationRecipes ?? []).filter(recipe =>
+          recipe.targets.some(selector => selector.ownerId === lowered.elementId && selector.stagePath.length === 0)
+        );
+        const callerEdges = ownerRecipes.filter(recipe =>
+          recipe.construction === "edge" &&
+          recipe.runtimeInstancePath?.length === context.path.length &&
+          recipe.runtimeInstancePath.every((part, index) => part === context.path[index])
+        );
+        if (callerEdges.length > 0) {
+          const preceding = callerEdges.filter(recipe => recipe.sourceStatementIndex < useStatementIndex).at(-1) ??
+            ownerRecipes.filter(recipe =>
+              recipe.runtimeInstancePath?.length === context.path.length + 1 &&
+              context.path.every((part, index) => part === recipe.runtimeInstancePath?.[index])
+            ).at(-1);
+          const stage = preceding && (collidingChildRootStage(preceding, lowered.elementId, ownerRecipes) ?? preceding.stageName);
+          return { ...lowered, targetSourceOrder: sourceOrder, stagePath: [stage ?? "base"] };
+        }
+      }
+      return { ...lowered, targetSourceOrder: sourceOrder };
     }
     if (target.kind !== "sourceGeometryProperty") return undefined;
     let cursor: InstanceContext | undefined = context;
@@ -6812,13 +6836,25 @@ export const compileModuleScalarRuntime = ({
   const moduleInitializers = new Map<BindingId, TypedScalarExpression>();
   const moduleCarryNextExpressions = new Map<BindingId, TypedScalarExpression>();
   const moduleReferences: InitializerReference[] = [];
-  const lowerForContext = (semantic: ModuleScalarExpressionSemantic, context: InstanceContext, ownerBindingId: BindingId) => {
+  const rootSuppliedScalarInitializers: {
+    semantic: ModuleScalarExpressionSemantic;
+    statementIndex: number;
+    ownerBindingId: BindingId;
+  }[] = [];
+  const storeModuleInitializer = (ownerBindingId: BindingId, lowered: ReturnType<typeof lowerExpression>) => {
+    moduleInitializers.set(ownerBindingId, lowered.expression);
+    for (const reference of lowered.references) moduleReferences.push({ ...reference, fromBindingId: ownerBindingId });
+  };
+  const lowerForContext = (
+    semantic: ModuleScalarExpressionSemantic, context: InstanceContext, ownerBindingId: BindingId,
+    ownerStatementIndex = context.instance.statementIndex, useStatementIndex?: number
+  ) => {
     if (contextIsDisabled(context)) return;
     const lowered = lowerExpression(
       semantic,
       (target) => resolvedBindingForContext(target, context),
       bindingsById,
-      (target) => resolvedGeometryPropertyForContext(target, context),
+      (target) => resolvedGeometryPropertyForContext(target, context, useStatementIndex),
       (target) => collectionLengthForTargetContext(target, context),
       (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
       (valueId) => collectionValueIdFor(valueId, context),
@@ -6834,9 +6870,8 @@ export const compileModuleScalarRuntime = ({
           (binding.state === "omitted" || binding.value?.kind === "none"));
       }
     );
-    reportUnavailableAuthoredReads({ line: statements[context.instance.statementIndex]?.line ?? 1 }, lowered);
-    moduleInitializers.set(ownerBindingId, lowered.expression);
-    for (const reference of lowered.references) moduleReferences.push({ ...reference, fromBindingId: ownerBindingId });
+    reportUnavailableAuthoredReads({ line: statements[ownerStatementIndex]?.line ?? 1 }, lowered);
+    storeModuleInitializer(ownerBindingId, lowered);
   };
 
   const lowerRecordConstructorFields = (
@@ -6875,7 +6910,21 @@ export const compileModuleScalarRuntime = ({
       const info = context.parameters.get(parameter.parameterIndex);
       const binding = context.instance.parameterBindings.find((candidate) => candidate.parameterIndex === parameter.parameterIndex);
       if (!info || !binding || binding.value?.kind !== "scalar") continue;
-      lowerForContext(binding.value.expression, context, info.id);
+      if (binding.state !== "supplied") {
+        lowerForContext(binding.value.expression, context, info.id);
+      } else if (context.parentKey !== null) {
+        // The argument is authored in the parent occurrence, but initializes
+        // the receiving binding in this occurrence.
+        const caller = contextsByKey.get(context.parentKey);
+        if (caller) lowerForContext(binding.value.expression, caller, info.id, context.instance.statementIndex);
+      } else {
+        // Root lowering requires the canonical root resolvers below.
+        rootSuppliedScalarInitializers.push({
+          semantic: binding.value.expression,
+          statementIndex: context.instance.statementIndex,
+          ownerBindingId: info.id
+        });
+      }
     }
     for (const parameter of context.definition.parameters) {
       const binding = context.instance.parameterBindings.find((candidate) => candidate.parameterIndex === parameter.parameterIndex);
@@ -6914,7 +6963,7 @@ export const compileModuleScalarRuntime = ({
       const info = context.locals.get(local.statementId);
       const body = context.definition.bodyStatements.find((candidate) => candidate.statementId === local.statementId);
       if (info && local.initializer && body && moduleBodyStatementIsReachable(context, body)) {
-        lowerForContext(local.initializer, context, info.id);
+        lowerForContext(local.initializer, context, info.id, context.instance.statementIndex, body.statementIndex);
       }
     }
     for (const slot of context.definition.numericConstructionInputs ?? []) {
@@ -7360,6 +7409,23 @@ export const compileModuleScalarRuntime = ({
     if (target.kind === "iteration") return documentIterationBindingForTarget(target);
     return undefined;
   };
+
+  for (const { semantic, statementIndex, ownerBindingId } of rootSuppliedScalarInitializers) {
+    const lowered = lowerExpression(
+      semantic,
+      target => rootBindingForTarget(target, statementIndex),
+      bindingsById,
+      rootGeometryPropertyFor,
+      rootCollectionLengthFor,
+      resolvedGeometryBuiltinForRoot,
+      valueId => collectionValueIdFor(valueId, null),
+      sourceOrder => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,
+      target => recordParameterCollectionForTargetContext(target, null),
+      rootInputForStatement(statementIndex)
+    );
+    reportUnavailableAuthoredReads(rootAuthoredReadOwner(statementIndex), lowered);
+    storeModuleInitializer(ownerBindingId, lowered);
+  }
 
   const statementIndexByIdentity = new Map(
     [...stableStatementIdByIndex].map(([statementIndex, statementId]) => [statementId, statementIndex] as const)

@@ -269,10 +269,15 @@ export const buildModuleDocumentationMetadata = ({
       const range = physical?.segments.length === 1 ? physical.segments[0] : undefined;
       if (!range || physical?.sourceRevision !== spans.sourceMap.sourceRevision ||
           spans.sourceMap.source.slice(range.from, range.to) !== entry.name) continue;
-      const lineIndex = lineIndexAtOffset(lineStarts, range.from);
-      // A forward group belongs only to the first token on this physical
-      // line. Neither a same-line sibling nor the table header inherits it.
-      if (lineIndex <= firstLine || spans.sourceMap.source.slice(lineStarts[lineIndex], range.from).trim()) continue;
+      const direct = entry.directConstPhysicalSpan;
+      const first = direct?.segments[0];
+      if (entry.directConstSpan && (!first || direct?.sourceRevision !== spans.sourceMap.sourceRevision ||
+          first.from >= range.from || !/^const\s+$/.test(spans.sourceMap.source.slice(first.from, range.from)))) continue;
+      const anchor = first?.from ?? range.from;
+      const lineIndex = lineIndexAtOffset(lineStarts, anchor);
+      // A direct declaration starts at its authored const keyword. A
+      // same-line sibling still cannot inherit the previous line's docs.
+      if (lineIndex <= firstLine || spans.sourceMap.source.slice(lineStarts[lineIndex], anchor).trim()) continue;
       const documentation = documentationBeforeLine(spans, lineIndex, firstLine + 1);
       if (documentation) sourceSlots.push({ blockStatementId, entryIndex, documentation });
     }

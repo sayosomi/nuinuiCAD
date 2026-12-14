@@ -8,6 +8,7 @@ import {
   queryDslMaterializedPointOperandEvaluationResult,
   queryDslLocalImmutablePointEvaluationResult,
   selectDslEvaluationResultCandidate,
+  selectModuleDocumentationMarkdown,
   readDslConditionEvaluationResult,
   readDslEvaluationResult,
   readDslDrawableNumericLiteralInspectionRows,
@@ -62,7 +63,7 @@ type ReasonItem = vscode.QuickPickItem & { copy?: never };
 type Item = ResultItem | ReasonItem;
 
 // Success producers never construct native picker items or add a prefix.
-type SuccessRow = { valueLabel: string; explanation: string; rawCopy: string };
+type SuccessRow = { valueLabel: string; explanation: string; rawCopy: string; documentationDetail?: string };
 
 const displayText = (text: string): string => text
   .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, character => {
@@ -74,7 +75,8 @@ const displayText = (text: string): string => text
 const numberText = (number: number): string => Object.is(number, -0) ? "-0" : String(number);
 
 const publishableResult = (row: SuccessRow): ResultItem => ({
-  label: row.valueLabel, description: "= " + displayText(row.explanation), copy: row.rawCopy
+  label: row.valueLabel, description: "= " + displayText(row.explanation), copy: row.rawCopy,
+  ...(row.documentationDetail ? { detail: displayText(row.documentationDetail) } : {})
 });
 
 const successRowFor = (
@@ -281,7 +283,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const { document } = editor;
     const { line, character } = editor.selection.active;
     const version = document.version;
-    const locale = language().startsWith("ja") ? "ja" : "en";
+    const displayLanguage = language();
+    const locale = displayLanguage.startsWith("ja") ? "ja" : "en";
     const text = messages[locale];
     const picker = nativeCreateQuickPick<Item>();
     picker.title = text.title;
@@ -437,12 +440,18 @@ export const registerVscodeShowEvaluationResultFeature = ({
     }
     const value = readDslEvaluationResult(target.value, evaluated.evaluation);
     if (!value) return setReason(text.noValue);
+    const documentationDetail = selectModuleDocumentationMarkdown(
+      target.value.moduleExportDocumentation, displayLanguage
+    )?.split("\n", 1)[0];
+    const withDocumentation = (row: SuccessRow): SuccessRow =>
+      documentationDetail?.trim() ? { ...row, documentationDetail } : row;
     if (selector) {
       const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult, value, { includeLength: true });
       const selected = rows?.[0];
-      return selected ? setResults([successRowForSelectedInspection(selected, evaluated.evaluation, locale)]) : setReason(text.noValue);
+      return selected ? setResults([withDocumentation(successRowForSelectedInspection(selected, evaluated.evaluation, locale))])
+        : setReason(text.noValue);
     }
-    return setResults([successRowFor(value, { expression: target.value.expression })]);
+    return setResults([withDocumentation(successRowFor(value, { expression: target.value.expression }))]);
   });
   return { dispose() {
     disposed = true;

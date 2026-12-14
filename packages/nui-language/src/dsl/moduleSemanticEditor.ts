@@ -169,6 +169,28 @@ export const moduleShorthandParameterTargetAt = (
   };
 };
 
+/** The exact authored identifier serves both export slot and backing reference. */
+export const moduleExportShorthandSlotAt = (
+  compiled: CompiledDslDocument,
+  from: number,
+  to: number
+): Extract<ModuleSemanticTarget, { kind: "moduleExportSlot" }> | null => {
+  const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+  for (const definition of compiled.moduleSemanticAnalysis?.definitions ?? []) {
+    for (const slot of definition.sourceExportEntries ?? []) {
+      const name = slot.namePhysicalSpan;
+      const backing = slot.targetSegmentPhysicalSpans?.[0];
+      if (!slot.shorthand || slot.declarationStatementIds.length !== 1 ||
+          name?.sourceRevision !== sourceRevision || backing?.sourceRevision !== sourceRevision ||
+          name.segments.length !== 1 || backing.segments.length !== 1 ||
+          name.segments[0]?.from !== from || name.segments[0].to !== to ||
+          backing.segments[0]?.from !== from || backing.segments[0].to !== to) continue;
+      return publicSlotTarget(slot, definition.statementId);
+    }
+  }
+  return null;
+};
+
 const sourceTarget = (target: ModuleSourceTarget | ModuleRecordSourceTarget | null): ModuleSemanticTarget | null => {
   if (!target) return null;
   if (target.kind === "parameter" || target.kind === "parameterProperty") {
@@ -213,7 +235,7 @@ const scalarReferenceSpan = (reference: { nameSpan: DslSpan }): DslSpan => refer
 const projectedSpan = (compiled: CompiledDslDocument, statementIndex: number, span: DslSpan): DslPhysicalSpan | null => {
   const statement = compiled.statements[statementIndex];
   if (!statement) return null;
-  const logical = compiled.spans.sourceMap.statements.find((candidate) => candidate.range.from === statement.documentRange.from);
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
   return logical ? physicalSpanForLogicalRange(compiled.spans.sourceMap, logical, span) : null;
 };
 
@@ -274,7 +296,7 @@ const moduleDefinitionParameterFoldRange = (
   const statement = compiled.statements[statementIndex];
   if (!statement || statement.kind !== "moduleDefinition" || statement.parameters.length === 0) return null;
   const parameters = statement.payloadSpans.parameters;
-  const logical = compiled.spans.sourceMap.statements.find((candidate) => candidate.range.from === statement.documentRange.from);
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
   if (
     !parameters || !logical || !Number.isInteger(parameters.start) || !Number.isInteger(parameters.end) ||
     parameters.start < 1 || parameters.end < parameters.start || parameters.end + 1 > logical.logicalText.length

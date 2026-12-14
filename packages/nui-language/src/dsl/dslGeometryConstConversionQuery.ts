@@ -1,4 +1,5 @@
 import { dslAuthoredStatementOwnsCaret } from "./dslCaretTarget";
+import { DEFAULT_SOURCE_LAYER_ID } from "./sourceLexicalNamespaceIndex";
 import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { OutputLayerReference } from "../model/cadDocumentTypes";
@@ -30,6 +31,35 @@ const oneRange = (span: DslPhysicalSpan | null | undefined, source: SourceSnapsh
     ? span.segments[0] : undefined;
   return range && range.from >= 0 && range.from < range.to && range.to <= source.normalizedSource.length
     ? range : null;
+};
+
+const sameRange = (a: { from: number; to: number }, b: { from: number; to: number }) =>
+  a.from === b.from && a.to === b.to;
+
+/** Trust the compiler-owned assignment and all its current coordinates, not
+ * the mere presence, absence or spelling of an authored Layer token. */
+const authoredLayerAssignment = (compiled: CompiledDslDocument, index: number, source: SourceSnapshot) => {
+  const statement = compiled.statements[index];
+  const map = compiled.statementMap;
+  const id = map?.statementIdByStatementIndex?.get(index);
+  const row = compiled.sourceLexicalNamespace?.layerMembershipsByStatementIndex.get(index);
+  if (!statement || !id || map?.sourceRevision !== source.sourceRevision ||
+      map.statementIndexByStatementId?.get(id) !== index || statement.sourceRevision !== source.sourceRevision) return null;
+  if (!row) return statement.layerReference === undefined && !statement.layerReferenceSpan &&
+    !statement.layerReferencePhysicalSpan && statement.kind !== "element" ? { row: null, range: null } : null;
+  if (row.sourceStatementId !== id || row.statementIndex !== index || !row.layerIdentity ||
+      ((row.layerName === "default") !== (row.layerIdentity === DEFAULT_SOURCE_LAYER_ID))) return null;
+  if (!row.explicit) return statement.layerReference === undefined && !statement.layerReferenceSpan &&
+    !statement.layerReferencePhysicalSpan && !row.referenceSpan && !row.referencePhysicalSpan &&
+    row.layerIdentity === DEFAULT_SOURCE_LAYER_ID && statement.kind === "element" ? { row, range: null } : null;
+  const span = statement.layerReferenceSpan;
+  if (!statement.layerReference || row.layerName !== statement.layerReference || !span || !row.referenceSpan ||
+      span.start !== row.referenceSpan.start || span.end !== row.referenceSpan.end) return null;
+  const range = oneRange(statement.layerReferencePhysicalSpan, source);
+  const assignment = oneRange(row.referencePhysicalSpan, source);
+  const authored = oneRange(exactPhysicalSpan(compiled.spans, statement, span), source);
+  return range && assignment && authored && sameRange(range, assignment) && sameRange(range, authored) &&
+    source.normalizedSource.slice(range.from, range.to) === statement.layerReference ? { row, range } : null;
 };
 
 const acceptedSpec = (spec: DslConstructionSpec | null): spec is DslConstructionSpec & {
@@ -81,7 +111,8 @@ const selectGeometryConstConversionHeader = (
   if (owners.length !== 1) return null;
   const { statement, index } = owners[0]!;
   const statementId = compiled.statementMap.statementIdByStatementIndex?.get(index);
-  if (!statementId || statement.opensBlock || statement.layerReference || statement.modifierNames?.length) return null;
+  if (!statementId || statement.opensBlock || statement.modifierNames?.length ||
+      !compiled.sourceLexicalNamespace || !authoredLayerAssignment(compiled, index, source)) return null;
   const keyword = oneRange(statement.keywordPhysicalSpan, source);
   const name = oneRange(statement.namePhysicalSpan, source);
   if (!keyword || !name || keyword.to >= name.from ||
@@ -159,6 +190,48 @@ const mapHeaderRange = (range: { from: number; to: number }, edit: GeometryConst
   if (range.from < edit.to) return null;
   const shift = edit.newText.length - edit.expectedText.length;
   return { from: range.from + shift, to: range.to + shift };
+};
+
+const preservesLayerAssignments = (
+  before: LastGoodDslDocument, after: LastGoodDslDocument, edit: GeometryConstConversionHeader,
+  drawable: LastGoodDslDocument, constant: LastGoodDslDocument, drawableId: string
+): boolean => {
+  const sourceOf = (doc: LastGoodDslDocument) => ({
+    normalizedSource: doc.spans.sourceMap.source,
+    sourceRevision: doc.spans.sourceMap.sourceRevision
+  });
+  const oldSource = sourceOf(before), newSource = sourceOf(after);
+  const keys = new Set([
+    ...before.sourceLexicalNamespace!.layerMembershipsByStatementIndex.keys(),
+    ...after.sourceLexicalNamespace!.layerMembershipsByStatementIndex.keys(), edit.statementIndex
+  ]);
+  const serial = (row: NonNullable<NonNullable<ReturnType<typeof authoredLayerAssignment>>["row"]>) =>
+    ({ layerIdentity: row.layerIdentity, layerName: row.layerName, explicit: row.explicit });
+  for (const index of keys) {
+    const a = authoredLayerAssignment(before, index, oldSource), b = authoredLayerAssignment(after, index, newSource);
+    if (!a || !b) return false;
+    if (index === edit.statementIndex && !a.row?.explicit && !b.row?.explicit) {
+      const [draw, imm] = before === drawable ? [a, b] : [b, a];
+      if (!draw.row || draw.row.layerIdentity !== DEFAULT_SOURCE_LAYER_ID || draw.range || imm.row || imm.range) return false;
+      continue;
+    }
+    if (!a.row || !b.row || a.row.sourceStatementId !== b.row.sourceStatementId ||
+        JSON.stringify(serial(a.row)) !== JSON.stringify(serial(b.row))) return false;
+    if (a.range || b.range) {
+      const mapped = a.range && mapHeaderRange(a.range, edit);
+      if (!a.range || !mapped || !b.range || !sameRange(mapped, b.range) ||
+        oldSource.normalizedSource.slice(a.range.from, a.range.to) !== newSource.normalizedSource.slice(b.range.from, b.range.to)) return false;
+    }
+  }
+
+  const drawRow = authoredLayerAssignment(drawable, edit.statementIndex, sourceOf(drawable))?.row;
+  const drawMembership = drawable.document.sourceLayerMembershipsByElementId;
+  const constMembership = constant.document.sourceLayerMembershipsByElementId;
+  if (!drawRow || !drawMembership?.has(drawableId) || constMembership?.has(drawableId) ||
+      JSON.stringify(drawMembership.get(drawableId)) !== JSON.stringify(serial(drawRow))) return false;
+  const otherElementRows = (rows: typeof drawMembership | undefined) =>
+    [...(rows ?? [])].filter(([id]) => id !== drawableId).map(row => JSON.stringify(row)).sort();
+  return JSON.stringify(otherElementRows(drawMembership)) === JSON.stringify(otherElementRows(constMembership));
 };
 
 // These compiler-owned offsets are physical locations in normalized Source,
@@ -364,6 +437,7 @@ export const verifyGeometryConstConversionSemantics = (
   const immutable = constant.geometryValueProgram?.filter(entry => entry.sourceStatementId === edit.statementId);
   if (!drawableId || immutable?.length !== 1 || immutable[0]!.occurrence.instancePath.length ||
     constant.statementMap.elementIdByStatementIndex.has(index)) return reject;
+  if (!preservesLayerAssignments(compiled, after, edit, drawable, constant, drawableId)) return reject;
   const valueKey = geometryValueOccurrenceKey(immutable[0]!.occurrence);
   const counterpart = proposeGeometryConstConversionHeader(
     { normalizedSource: proposedSource, sourceRevision: revision }, after,
