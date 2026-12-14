@@ -1194,7 +1194,28 @@ declarations use the Layer namespace and have stable source identities.
 Same-name declarations in distinct legal scopes remain distinct. A Module body
 does not resolve an outer layer implicitly. Declarations may appear before or
 after their uses when ordinary lexical scope permits the reference. A layer
-named `default` is invalid because that name belongs to the built-in layer.
+named `default` is not a declaration because that name belongs to the built-in layer.
+
+Use `layer NAME(visible: false)` or `layer NAME(visible: showGuide)` to
+set initial Canvas visibility with a Boolean literal or a resolved Boolean
+reference. Without a setting, visibility is true. At document root only,
+`layer default(visible: false)` configures the built-in layer; it does not
+declare another Layer. A caller can override a public Layer of one Module
+instance with `layer A.Guide(visible: false)` (or `layer G::A.Guide(visible: false)`
+through an ordinary Group). An unqualified declaration is not an override.
+A public selector must resolve through the existing public Layer namespace:
+private and unknown Layers, indexed and nested selectors, duplicate settings,
+and non-Boolean values are not accepted.
+
+Canvas visibility does not change Layer membership, geometry evaluation, or
+which items formal Output Preview, SVG, and PDF include. The Canvas edits
+the authoritative Source when toggled; it does not persist a separate list of
+hidden Layer names. An editable shared Boolean and its direct aliases appear
+as one control; editing it can also change other Source expressions that use
+it. Computed caller controls cannot be inverted. A Module argument is edited
+at the call site, while an internal Module default is overridden only at an
+exposed caller Layer. Returning a Layer to the Module default deletes that
+override without editing the definition or a sibling instance.
 
 An optional `in LAYER` clause assigns a drawable declaration to exactly one
 resolved layer. It follows the optional `[Style]` selector and precedes `=`:

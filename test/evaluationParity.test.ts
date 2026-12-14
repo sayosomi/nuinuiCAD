@@ -10944,3 +10944,31 @@ it.skipIf(!runRustParity).each([
     expect(evaluation.computedGeometry.get(p.id), engine).toMatchObject({ kind: "point", x, y });
   }
 }, 30_000);
+
+describe.runIf(runRustParity)("#2310 Source Layer boolean publication", () => {
+  it.each([false, true])("retains the exact shared Boolean and its ordinary enabled consumer (%s)", show => {
+    const fixture = fixtureFromSource([
+      "nui 1", `const Show: boolean = ${show}`, "layer Guide(visible: Show)",
+      "line Base in Guide = segment(start: (0, 0), end: (10, 0))",
+      "line Optional = segment(start: (0, 20), end: (10, 20), enabled: Show)"
+    ].join("\n"), true);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const [base, optional] = ["Base", "Optional"].map(
+      name => fixture.elements.find(element => element.name === name)!.id
+    );
+    const typeScript = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
+    const productionRust = evaluateWithRustFixture(repoRoot, fixture);
+    for (const payload of [typeScript, productionRust]) {
+      expect(payload.errors).toEqual([]);
+      expect(scalarBindingFor(fixture, payload, "Show")).toMatchObject({
+        status: "ok", value: { kind: "boolean", value: show }
+      });
+      expect(payload.effectiveEnabledElementIds).toContain(base);
+      expect(payload.effectiveVisibleElementIds).toContain(base);
+      expect(payload.effectiveEnabledElementIds.includes(optional)).toBe(show);
+      expect(evaluationPayloadToResult(payload).computedGeometry.get(base)).toMatchObject({
+        kind: "line", start: { x: 0, y: 0 }, end: { x: 10, y: 0 }
+      });
+    }
+  });
+});
