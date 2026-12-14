@@ -72,7 +72,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number = width", language: "en" | "ja" = "en", authored?: true) {
+function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number = width", language = "en", authored?: true, allowDocumentedDetail = false) {
   const host = {};
   const createDocument = (source: string) => ({
     languageId: "nui", fileName: "/tmp/inspection.nui", version: 1,
@@ -122,9 +122,9 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
             // Copy-bearing rows identify success independently of their description.
             expect(typeof item.copy).toBe("string");
             expect(item.description).toMatch(/^= (?![= ]).+/u);
-            expect(item.detail).toBeUndefined();
+            if (!allowDocumentedDetail) expect(item.detail).toBeUndefined();
           } else {
-            expect(item.label).toBe(language === "en" ? "Close" : "閉じる");
+            expect(item.label).toBe(language.startsWith("ja") ? "閉じる" : "Close");
             expect(item.description).toBeUndefined();
             expect(item.detail).toEqual(expect.any(String));
           }
@@ -196,8 +196,9 @@ it.each(["en", "ja"] as const)("#2155 displays and copies just the selected inde
   expect(mocks.clipboard).toHaveBeenCalledTimes(inspected.length);
 });
 
-const graphSetup = async (source = 'nui 1\nimport "./parts.nui" as lib\nconst Width: number = 7 + 5') => {
-  const harness = setup(source);
+const graphSetup = async (source = 'nui 1\nimport "./parts.nui" as lib\nconst Width: number = 7 + 5',
+  documentationFixture?: { language: string; sources: ReadonlyMap<string, string> }) => {
+  const harness = setup(source, documentationFixture?.language, undefined, !!documentationFixture);
   harness.fixture.editor.selection.active.line = 2;
   const local = harness.authority();
   if (!local) throw new Error("missing local session");
@@ -206,11 +207,17 @@ const graphSetup = async (source = 'nui 1\nimport "./parts.nui" as lib\nconst Wi
     documentId: documentIdFromHost("file:///tmp/inspection.nui") };
   const graph = await buildMultiDocumentImportGraph({
     root, declarationContributors: [moduleDeclarationContributor],
-    loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
-      kind: "dependency-saved", documentId: documentIdFromHost("file:///tmp/parts.nui"),
-      savedSourceFingerprint: savedSourceFingerprintFromHost("graph-command-test"),
-      normalizedSource: "nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}"
-    } }) }
+    loader: { loadSavedDependency: async (importer, relativePath) => {
+      const key = new URL(relativePath, String(importer)).href;
+      const normalizedSource = documentationFixture
+        ? documentationFixture.sources.get(key)
+        : "nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}";
+      if (normalizedSource === undefined) throw new Error(`Unexpected saved documentation fixture: ${key}`);
+      return { status: "loaded", snapshot: {
+        kind: "dependency-saved", documentId: documentIdFromHost(documentationFixture ? key : "file:///tmp/parts.nui"),
+        savedSourceFingerprint: savedSourceFingerprintFromHost(`graph-command-test:${key}`), normalizedSource
+      } };
+    } }
   });
   const artifact = graph.nodes.get(root.documentId)!.artifact;
   const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
@@ -1822,4 +1829,204 @@ it.each(["line", "path"] as const)("#2199 %s command selects the final destinati
   snapshotPicker.select(1);
   snapshotPicker.accept();
   expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+
+const seamDocumentationLines = [
+  "nui 1", "module Piece() {",
+  "  /// @ja", "  /// 内部宣言の説明。",
+  "  const Width: number = 11",
+  "  export {",
+  "    /// @ja", "    /// 縫い代の幅（mm）。", "    /// 二行目は表示しない。",
+  "    /// @en", "    /// Seam allowance width (mm).", "    SeamAllowance: Width,",
+  "  }", "}", "instance Pattern = Piece()",
+  "const Probe: number = Pattern.SeamAllowance"
+];
+it.each([["ja", "縫い代の幅（mm）。"], ["en", "Seam allowance width (mm)."], ["ja-JP", "Seam allowance width (mm)."]])(
+  "#2381 publishes the exact first authored line for locale %s and copies only the value", async (language, detail) => {
+    const lines = seamDocumentationLines;
+    const harness = setup(lines.join("\n"), language, undefined, true);
+    harness.fixture.editor.selection.active = { line: lines.length - 1, character: lines.at(-1)!.indexOf("SeamAllowance") };
+    await harness.run();
+    const picker = harness.pickers.at(-1)!;
+    expect(picker.items).toEqual([{ label: "11", description: "= Pattern.SeamAllowance", detail, copy: "11" }]);
+    picker.select(0);
+    picker.accept();
+    await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("11"));
+    expect(harness.request).toHaveBeenCalledTimes(1);
+    harness.fixture.editor.selection.active = { line: lines.length - 1, character: lines.at(-1)!.indexOf("Probe") };
+    await harness.run();
+    expect(harness.pickers.at(-1)!.items).toEqual([{ label: "11", description: "= Pattern.SeamAllowance", copy: "11" }]);
+  }
+);
+
+it.each([false, true])("#2381 reads the defining saved Slot through import/re-export (forwarded=%s)", async forwarded => {
+  const root = ["nui 1", 'import "./parts.nui" as lib', "instance Pattern = lib::Piece()",
+    "const Probe: number = Pattern.SeamAllowance"].join("\n");
+  const library = seamDocumentationLines.slice(0, -2).join("\n").replace("module Piece()", "export module Piece()");
+  const parts = "file:///tmp/parts.nui", original = "file:///tmp/original.nui";
+  const sources = forwarded ? new Map([[parts, 'nui 1\nimport "./original.nui" as src\nexport src::Piece'], [original, library]])
+    : new Map([[parts, library]]);
+  const harness = await graphSetup(root, { language: "ja", sources });
+  const spelling = "Pattern.SeamAllowance";
+  const line = 3;
+  const start = root.split("\n")[line]!.indexOf(spelling);
+  for (const character of [start, start + 4, start + spelling.length]) {
+    harness.fixture.editor.selection.active = { line, character };
+    await harness.run();
+    const picker = harness.pickers.at(-1)!;
+    expect(picker.items).toEqual([{ label: "11", description: "= Pattern.SeamAllowance", detail: "縫い代の幅（mm）。", copy: "11" }]);
+    picker.esc();
+  }
+  harness.fixture.editor.selection.active = { line, character: start - 1 };
+  await harness.run();
+  expect(harness.pickers.at(-1)!.items).toEqual([{ label: "閉じる", detail: expect.any(String) }]);
+  expect(harness.request).toHaveBeenCalledTimes(3);
+  harness.fixture.editor.selection.active = { line, character: start };
+  await harness.run();
+  const published = harness.pickers.at(-1)!;
+  expect(published.items[0]?.detail).toBe("縫い代の幅（mm）。");
+  harness.retire();
+  published.select(0);
+  published.accept();
+  expect(harness.request).toHaveBeenCalledTimes(4);
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it.each([
+  [[], "ja", undefined],
+  [["/// @ja", "///   ", "/// 後ろだけ。"], "ja", undefined],
+  [["/// @fr", "/// Largeur."], "ja", "Largeur."],
+  [["/// @ja", "/// $(warning) 幅。"], "ja", "\\u0024(warning) 幅。"]
+] as const)("#2381 handles absent, blank, fallback and escaped public documentation: %s", async (docs, language, detail) => {
+  const lines = [...seamDocumentationLines.slice(0, 6), ...docs.map(line => "    " + line), ...seamDocumentationLines.slice(11)];
+  const harness = setup(lines.join("\n"), language, undefined, true);
+  harness.fixture.editor.selection.active = { line: lines.length - 1, character: lines.at(-1)!.indexOf("SeamAllowance") };
+  await harness.run();
+  expect(harness.pickers.at(-1)!.items).toEqual([{ label: "11", description: "= Pattern.SeamAllowance", copy: "11",
+    ...(detail ? { detail } : {}) }]);
+});
+
+it("#2381 keeps same-spelling public slots of different Modules distinct across instances and primitive kinds", async () => {
+  const lines = ["nui 1",
+    "module Check() {", "  const Status: boolean = false", "  export {",
+    "    /// @en", "    /// Check state.", "    Value: Status,", "  }", "}",
+    "module Note() {", '  const Text: string = "cut"', "  export {",
+    "    /// @en", "    /// Label content.", "    Value: Text,", "  }", "}",
+    "instance First = Check()", "instance Second = Note()", "instance Third = Check()",
+    "const Before: boolean = First.Value", "const Middle: string = Second.Value", "const After: boolean = Third.Value"];
+  const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", undefined, true);
+  for (const [line, label, description, detail, copy] of [
+    [20, "false", "= First.Value", "Check state.", "false"],
+    [21, '"cut"', "= Second.Value", "Label content.", "cut"],
+    [22, "false", "= Third.Value", "Check state.", "false"]
+  ] as const) {
+    fixture.editor.selection.active = { line, character: lines[line]!.indexOf("Value") };
+    await run();
+    expect(pickers.at(-1)!.items).toEqual([{ label, description, detail, copy }]);
+  }
+  expect(request).toHaveBeenCalledTimes(3);
+  const picker = pickers.at(-1)!;
+  fixture.doc.version++;
+  mocks.changed.emit({ document: fixture.doc as unknown as vscode.TextDocument });
+  picker.select(0);
+  picker.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+const documentedFlightFixture = () => [...seamDocumentationLines.slice(0, -2),
+  "module Other() {", "  const Backing: number = 29", "  export {",
+  "    /// @ja", "    /// 別の公開値。", "    SeamAllowance: Backing,", "  }", "}",
+  "instance Pattern = Piece()", "instance Alternate = Other()",
+  "const Early: number = Pattern.SeamAllowance", "const Late: number = Alternate.SeamAllowance"
+];
+
+it.each(["edit", "escape", "superseded"] as const)(
+  "#2381 prevents a pending documented result from leaking after %s and restarts with its own slot", async cause => {
+    const lines = documentedFlightFixture();
+    const harness = setup(lines.join("\n"), "ja", undefined, true);
+    const evaluate = harness.request.getMockImplementation()!;
+    let release!: () => void;
+    harness.request.mockImplementationOnce(async input => {
+      const original = await evaluate(input);
+      await new Promise<void>(resolve => { release = resolve; });
+      return original;
+    });
+    harness.fixture.editor.selection.active = { line: lines.length - 2, character: lines.at(-2)!.indexOf("SeamAllowance") };
+    const pending = harness.run();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    const oldPicker = harness.pickers[0]!;
+    expect(oldPicker.busy).toBe(true);
+    expect(oldPicker.items).toEqual([]);
+
+    if (cause === "escape") oldPicker.esc();
+    if (cause === "edit") {
+      const changed = lines.join("\n").replace("別の公開値。", "編集後の公開値。");
+      harness.fixture.doc.getText = () => changed;
+      harness.fixture.doc.version++;
+      harness.replaceSession(createNuiLanguageSession(changed));
+      mocks.changed.emit({ document: harness.fixture.doc as unknown as vscode.TextDocument });
+    }
+    const restart = () => {
+      harness.fixture.editor.selection.active = { line: lines.length - 1, character: lines.at(-1)!.indexOf("SeamAllowance") };
+      return harness.run();
+    };
+    const assertOldCannotPublishOrCopy = () => {
+      expect(oldPicker.items).toEqual([]);
+      expect(oldPicker.dispose).toHaveBeenCalledOnce();
+      oldPicker.accept();
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    };
+    if (cause === "superseded") {
+      const restarted = restart();
+      expect(harness.request).toHaveBeenCalledTimes(1);
+      release();
+      await Promise.all([pending, restarted]);
+      assertOldCannotPublishOrCopy();
+    } else {
+      // Prove cancellation before any second command can close the first picker.
+      expect(harness.pickers).toHaveLength(1);
+      assertOldCannotPublishOrCopy();
+      release();
+      await pending;
+      expect(harness.pickers).toHaveLength(1);
+      expect(harness.request).toHaveBeenCalledTimes(1);
+      assertOldCannotPublishOrCopy();
+      await restart();
+    }
+    const latest = harness.pickers[1]!;
+    expect(latest.items).toEqual([{ label: "29", description: "= Alternate.SeamAllowance",
+      detail: cause === "edit" ? "編集後の公開値。" : "別の公開値。", copy: "29" }]);
+    expect(harness.request).toHaveBeenCalledTimes(2);
+    latest.select(0);
+    latest.accept();
+    await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("29"));
+  }
+);
+
+it("#2381 never publishes documented success after a pending saved dependency loses verification", async () => {
+  const root = ["nui 1", 'import "./parts.nui" as lib', "instance Pattern = lib::Piece()",
+    "const Probe: number = Pattern.SeamAllowance"].join("\n");
+  const library = seamDocumentationLines.slice(0, -2).join("\n").replace("module Piece()", "export module Piece()");
+  const harness = await graphSetup(root, { language: "ja", sources: new Map([["file:///tmp/parts.nui", library]]) });
+  harness.fixture.editor.selection.active = { line: 3, character: root.split("\n")[3]!.indexOf("SeamAllowance") };
+  const evaluate = harness.request.getMockImplementation()!;
+  let release!: () => void;
+  harness.request.mockImplementationOnce(async input => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return await evaluate(input);
+  });
+  const pending = harness.run();
+  await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+  expect(harness.pickers[0]!.items).toEqual([]);
+  harness.verifySaved.mockResolvedValueOnce(false);
+  release();
+  await pending;
+  const picker = harness.pickers[0]!;
+  expect(picker.items).toEqual([{ label: "閉じる", detail: "現在の計算結果を取得できませんでした。" }]);
+  picker.select(0);
+  picker.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+  expect(harness.verifySaved).toHaveBeenCalledTimes(2);
+  expect(harness.request).toHaveBeenCalledTimes(1);
 });
