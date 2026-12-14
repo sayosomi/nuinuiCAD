@@ -1967,15 +1967,33 @@ it.each(["edit", "escape", "superseded"] as const)(
       harness.replaceSession(createNuiLanguageSession(changed));
       mocks.changed.emit({ document: harness.fixture.doc as unknown as vscode.TextDocument });
     }
-    harness.fixture.editor.selection.active = { line: lines.length - 1, character: lines.at(-1)!.indexOf("SeamAllowance") };
-    const restarted = harness.run();
-    expect(harness.request).toHaveBeenCalledTimes(1);
-    release();
-    await Promise.all([pending, restarted]);
-    expect(oldPicker.items).toEqual([]);
-    expect(oldPicker.dispose).toHaveBeenCalledOnce();
-    oldPicker.accept();
-    expect(mocks.clipboard).not.toHaveBeenCalled();
+    const restart = () => {
+      harness.fixture.editor.selection.active = { line: lines.length - 1, character: lines.at(-1)!.indexOf("SeamAllowance") };
+      return harness.run();
+    };
+    const assertOldCannotPublishOrCopy = () => {
+      expect(oldPicker.items).toEqual([]);
+      expect(oldPicker.dispose).toHaveBeenCalledOnce();
+      oldPicker.accept();
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    };
+    if (cause === "superseded") {
+      const restarted = restart();
+      expect(harness.request).toHaveBeenCalledTimes(1);
+      release();
+      await Promise.all([pending, restarted]);
+      assertOldCannotPublishOrCopy();
+    } else {
+      // Prove cancellation before any second command can close the first picker.
+      expect(harness.pickers).toHaveLength(1);
+      assertOldCannotPublishOrCopy();
+      release();
+      await pending;
+      expect(harness.pickers).toHaveLength(1);
+      expect(harness.request).toHaveBeenCalledTimes(1);
+      assertOldCannotPublishOrCopy();
+      await restart();
+    }
     const latest = harness.pickers[1]!;
     expect(latest.items).toEqual([{ label: "29", description: "= Alternate.SeamAllowance",
       detail: cause === "edit" ? "編集後の公開値。" : "別の公開値。", copy: "29" }]);
