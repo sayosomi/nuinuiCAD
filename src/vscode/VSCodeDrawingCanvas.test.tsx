@@ -1151,7 +1151,7 @@ describe("VSCodeDrawingCanvas adapter", () => {
       currentReferencePickAuthorityFor: () => null, postLayerVisibilityEdit, postLayerBindingDefinition
     };
     const canvas = render(<VSCodeDrawingCanvas {...props} />);
-    const overlay = () => mocks.hostAdapter?.renderHostOverlay?.({ width: 400, height: 300 }, {});
+    const overlay = () => mocks.hostAdapter?.renderHostOverlay?.({ width: 400, height: 300 }, { canvasModeChromeHeight: 0 });
     const panel = render(<div className="canvas-viewport">{overlay()}</div>);
     const checkbox = screen.getByRole("checkbox", { name: "Show layer group Show" });
     fireEvent.keyDown(checkbox, { key: "F12" });
