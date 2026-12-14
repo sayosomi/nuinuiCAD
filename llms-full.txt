@@ -994,6 +994,30 @@ line Edge in finished = segment(start: (0, 0), end: Anchor)
 filtering use the concrete drawable's own Layer (`finished` for `Edge`), not the
 const's Source-only selection. `in default` is also valid.
 
+## Keep Style selectors on a geometry const
+
+A singular `point`, `line`, or `path` const may retain an ordered list of
+Styles after its type and before its optional Layer clause. The selectors
+resolve just like drawable Style selectors, but are kept only in Source.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+style Guide {
+  width: 2px,
+}
+style Accent {
+  color: accent,
+}
+layer Ink
+const Anchor: point[Guide, Accent] in Ink = coordinate(x: 3, y: 4)
+line Edge = segment(start: (0, 0), end: Anchor)
+```
+
+The const is not drawn. `Edge` uses its own Style and Layer; it does not
+inherit either selection from `Anchor`. Arrays, optional types, and other
+const types do not accept a Style list.
+
 ## Extract named path intervals
 
 `extract` keeps its source path and creates independent named drawable

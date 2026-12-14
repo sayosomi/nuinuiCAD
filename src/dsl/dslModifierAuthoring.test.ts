@@ -167,6 +167,208 @@ describe("style authoring semantics", () => {
   });
 });
 
+describe("#2386 source-only Style selectors on geometry const", () => {
+  const declarations = [
+    "nui 1", "// 🧵", "style Guide {", "  width: 2px,", "}",
+    "style Accent {", "  color: accent,", "}", "layer Guide"
+  ];
+  const withHeader = (header: string) => [...declarations, header].join("\n");
+
+  it.each([
+    ["const Anchor: point[Gu", "[Gu", "Gu"],
+    ["const Anchor: point [|", "[", ""],
+    ["const Anchor: point[Accent, Gu|ide] in Guide = coordinate(x: 3, y: 4)", " Gu", "Guide"],
+    ["const Anchor: point[Accent,\n  Gu|ide\n] = coordinate(x: 3, y: 4)", " Gu", "Guide"]
+  ])("offers canonical Style candidates inside %s", (marked, fallbackMarker, replaced) => {
+    const marker = marked.indexOf("|");
+    const text = withHeader(marked.replace("|", ""));
+    const position = marker < 0 ? text.lastIndexOf(fallbackMarker) + fallbackMarker.length
+      : text.length - marked.length + marker + 1;
+    const result = completionAt(text, position);
+    expect(result?.category).toBe("modifierReference");
+    expect(result?.candidates.some(candidate => candidate.label === "Guide")).toBe(true);
+    const range = result!.replacementRange;
+    expect(text.slice(range.from, range.to)).toBe(replaced);
+  });
+
+  it.each([
+    "const Anchor: point[|] = []",
+    "const Anchor: point?[Gu|] = none",
+    "const Anchor: point[][Gu|] = []",
+    "const Anchor: number[Gu|] = 1",
+    "const Anchor: point = Some[Gu|]",
+    "const Anchor: point = (0, 0) // Style[Gu|]"
+  ])("does not offer Style in %s", marked => {
+    const text = withHeader(marked.replace("|", ""));
+    const result = completionAt(text, text.length - marked.length + marked.indexOf("|") + 1);
+    expect(result?.category).not.toBe("modifierReference");
+  });
+
+  it("keeps Style candidates separate from stale semantics and from the Layer suffix", () => {
+    const partial = withHeader("const Anchor: point[Gu");
+    const stale = queryDslCompletion({
+      source: { normalizedSource: partial, sourceRevision: 2 }, position: partial.length,
+      semantic: { sourceRevision: 1, compiled: compiled(partial) }
+    });
+    expect(stale?.candidates ?? []).toEqual([]);
+    const layer = withHeader("const Anchor: point[Accent] in Gu");
+    expect(completionAt(layer, layer.length)?.category).toBe("layerReference");
+  });
+
+  it("#2386 preserves Module export selectors and exact CRLF-normalized spans", () => {
+    const text = [
+      ...declarations,
+      "module Shape() {",
+      "  style Inside {", "    width: 4px,", "  }",
+      "  export {", "    const Anchor: point[", "      Inside", "    ] = coordinate(x: 3, y: 4)", "  }",
+      "}", "instance Use = Shape()", "line Edge = segment(start: (0, 0), end: Use.Anchor)"
+    ].join("\n");
+    const result = compileDslDocument(text.replaceAll("\n", "\r\n"), { sourceRevision: 1 });
+    expect(result.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const anchor = result.statements.find(statement => statement.kind === "typedDeclaration" && statement.name === "Anchor");
+    expect(anchor?.modifierNames).toEqual(["Inside"]);
+    const selected = text.indexOf("      Inside") + 6;
+    expect(anchor?.modifierNamePhysicalSpans?.[0]?.segments).toEqual([{ from: selected, to: selected + "Inside".length }]);
+    const declaration = text.indexOf("style Inside") + "style ".length;
+    expect(queryDslDefinition({
+      source: { normalizedSource: text, sourceRevision: 1 }, position: selected + 2,
+      semantic: { sourceRevision: 1, compiled: result }
+    })).toEqual({
+      referenceRange: { from: selected, to: selected + "Inside".length },
+      declarationRange: { from: declaration, to: declaration + "Inside".length }
+    });
+    expect(result.document?.elements.some(element => element.name === "Anchor")).toBe(false);
+    expect(result.document?.elements.find(element => element.name === "Edge")?.modifierSourceIdentities ?? []).toEqual([]);
+    const inaccessible = compiled(text.replace("      Inside", "      Guide"));
+    expect(inaccessible.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "style-reference-inaccessible" })
+    ]));
+    const unknown = compiled(text.replace("      Inside", "      Missing"));
+    expect(unknown.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "undefined-drawing-style" })
+    ]));
+  });
+
+  const directExportFixture = (entry: string) => [
+    ...declarations,
+    "module Shape() {",
+    "  style Guide {", "    width: 4px,", "  }",
+    "  style Inside {", "    width: 6px,", "  }",
+    "  const Alias: number = 2",
+    entry,
+    "}"
+  ].join("\n");
+
+  it.each([
+    ["  export { const Anchor: point[In|side] = coordinate(x: 3, y: 4) }", "Inside"],
+    ["  export { Alias, const Anchor: point[Guide, In|side] = coordinate(x: 3, y: 4) }", "Inside"],
+    ["  export {\n    const First: number = 1\n    const Anchor: point[Guide,\n      In|side\n    ] = coordinate(x: 3, y: 4)\n  }", "Inside"],
+    ["  export {\n    const Anchor: point[Guide,\n      In|\n    ] = coordinate(x: 3, y: 4)\n  }", "In"],
+    ["  export { const Anchor: point[Gu| }", "Gu"],
+    ["  export { const Anchor: point[Guide, | ] = coordinate(x: 3, y: 4) }", ""],
+    ["  export {\n    const Anchor: point[Guide,\n      |\n      Inside\n    ] = coordinate(x: 3, y: 4)\n  }", ""],
+    ["  export {\n    const Anchor: point[Guide,\n      |\n      Inside\n    ]\n  }", ""],
+    ["  export {\n    const Anchor: point[Guide,\n      |\n    ]\n  }", ""]
+  ])("projects direct export Style completion for %s", (entry, replaced) => {
+    const marked = directExportFixture(entry);
+    const position = marked.indexOf("|");
+    const text = marked.replace("|", "");
+    const current = compiled(text);
+    const result = queryDslCompletion({
+      source: { normalizedSource: text, sourceRevision: 1 }, position,
+      semantic: { sourceRevision: 1, compiled: current }
+    });
+    const expectedStyles = current.sourceLexicalNamespace!.styleDeclarations
+      .filter(style => style.name === "Inside" || style.name === "Guide" && style.statementIndex > current.statements.findIndex(statement => statement.kind === "moduleDefinition"))
+      .map(style => ({ kind: "style", label: style.name, identity: style.statementId, sourceText: style.name }));
+    expect(expectedStyles).toHaveLength(2);
+    expect(result?.category).toBe("modifierReference");
+    expect(result?.candidates).toEqual(expect.arrayContaining(expectedStyles));
+    expect(result?.candidates).toHaveLength(2);
+    const before = entry.slice(0, entry.indexOf("|")).match(/[a-zA-Z]+$/)?.[0]?.length ?? 0;
+    expect(result?.replacementRange).toEqual({ from: position - before, to: position - before + replaced.length });
+    expect(text.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe(replaced);
+    if (replaced && entry.includes("] =")) {
+      const range = result!.replacementRange;
+      const candidate = result!.candidates.find(style => style.label === "Inside")!;
+      const inserted = text.slice(0, range.from) + candidate.sourceText + text.slice(range.to);
+      const applied = compiled(inserted);
+      expect(applied.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      const index = applied.statements.findIndex(statement => statement.kind === "typedDeclaration" && statement.name === "Anchor");
+      expect(applied.sourceLexicalNamespace?.styleSelectorsByStatementIndex.get(index)?.at(-1)).toMatchObject({
+        name: "Inside", resolution: "resolved", declaration: { statementId: candidate.identity }
+      });
+    }
+    const stale = queryDslCompletion({
+      source: { normalizedSource: text, sourceRevision: 2 }, position,
+      semantic: { sourceRevision: 1, compiled: current }
+    });
+    expect(stale?.candidates ?? []).not.toEqual(expect.arrayContaining(expectedStyles));
+    expect(stale?.candidates.some(candidate => candidate.kind === "style") ?? false).toBe(false);
+  });
+
+  it.each([
+    "  export { const Anchor: point[|] = [] }",
+    "  export { const Anchor: point?[In|side] = none }",
+    "  export { const Count: number[In|side] = 1 }",
+    "  export { const Anchor: point = Value[In|side] }",
+    "  export { Alias: Some[In|side] }",
+    "  export { const Anchor: point[Inside] in In|k = coordinate(x: 3, y: 4) }",
+    "  export { const Anchor: point[Inside] = coordinate(x: 3, y: 4) // [In|side]\n  }",
+    "  export {\n    const Anchor: point[Inside]\n    |\n  }",
+    "  export {\n    const Anchor: point[Guide,\n      // | Inside\n      Inside\n    ]\n  }"
+  ])("does not claim a direct-export selector at %s", entry => {
+    const marked = directExportFixture(entry);
+    const result = completionAt(marked.replace("|", ""), marked.indexOf("|"));
+    expect(result?.category).not.toBe("modifierReference");
+  });
+
+  it("rejects ambiguous Style selection at the exact const token", () => {
+    const text = withHeader("style Guide {\n  width: 6px,\n}\nconst Anchor: point[Guide] = coordinate(x: 3, y: 4)");
+    const result = compiled(text);
+    const position = text.lastIndexOf("[Guide]") + 1;
+    const statementIndex = result.statements.findIndex(statement => statement.name === "Anchor");
+    expect(result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: "style-reference-ambiguous",
+      physicalSpan: { sourceRevision: 1, segments: [{ from: position, to: position + "Guide".length }] }
+    })]));
+    expect(result.sourceLexicalNamespace?.styleSelectorsByStatementIndex.get(statementIndex)).toMatchObject([
+      { name: "Guide", partIndex: null, resolution: "ambiguous", declaration: null }
+    ]);
+  });
+
+  it("binds const and drawable uses to the same lexical declaration without paint leakage", () => {
+    const text = [...declarations,
+      "group Shape {",
+      "  const Anchor: point[Guide, Accent] = coordinate(x: 3, y: 4)",
+      "  style Guide {", "    width: 5px,", "  }",
+      "  line Styled[Guide] = segment(start: (0, 0), end: Anchor)",
+      "  line Plain = segment(start: (4, 1), end: Anchor)",
+      "}",
+      "line Root[Guide] = segment(start: (0, 2), end: (1, 3))"
+    ].join("\n");
+    const result = compiled(text);
+    expect(result.diagnostics).toEqual([]);
+    const anchor = result.statements.find(statement => statement.name === "Anchor")!;
+    expect(anchor.modifierNames).toEqual(["Guide", "Accent"]);
+    const ref = text.indexOf("[Guide, Accent]") + 1;
+    const style = text.indexOf("  style Guide") + "  style ".length;
+    const drawable = text.indexOf("Styled[Guide]") + "Styled[".length;
+    const exact = (from: number) => ({ from, to: from + "Guide".length });
+    const snapshot = { source: { normalizedSource: text, sourceRevision: 1 }, semantic: { sourceRevision: 1, compiled: result } };
+    expect(queryDslDefinition({ ...snapshot, position: ref + 1 })).toEqual({ referenceRange: exact(ref), declarationRange: exact(style) });
+    expect(queryDslReferences({ ...snapshot, position: ref + 1 })?.referenceRanges).toEqual([exact(ref), exact(drawable)]);
+    const plan = planDslRenameEditsResult(snapshot, ref + 1, "Contour");
+    expect(plan.status).toBe("ok");
+    if (plan.status !== "ok") throw new Error(JSON.stringify(plan));
+    expect(plan.plan.edits.map(({ from, to, newText }) => ({ from, to, newText })))
+      .toEqual([ref, style, drawable].map(from => ({ ...exact(from), newText: "Contour" })));
+    const elements = result.document!.elements;
+    expect(elements.some(element => element.name === "Anchor")).toBe(false);
+    expect(elements.find(element => element.name === "Plain")?.modifierSourceIdentities ?? []).toEqual([]);
+  });
+});
+
 describe("#1776 lexical Style authoring", () => {
   const snapshotFor = (text: string) => ({
     source: { normalizedSource: text, sourceRevision: 1 },

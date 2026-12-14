@@ -205,7 +205,7 @@ const isQuotedName = (source: string, span: DslSpan | null) => {
   return (quote === "\"" || quote === "'") && source[span.end - 1] === quote;
 };
 
-const matchingSquareClose = (source: string, open: number) => {
+export const matchingSquareClose = (source: string, open: number) => {
   let quote: string | null = null;
   let depth = 0;
   for (let index = open; index < source.length; index += 1) {
@@ -390,12 +390,26 @@ export const parseNameWithModifiers = (
   if (!allowAnonymousStyle && nameSpan.start === nameSpan.end) {
     diagnostic(diagnostics, "この宣言でstyle参照を指定するには名前が必要です。", { start: listOpen, end: listOpen + 1 }, "style-reference-name-required");
   }
+  return {
+    ...parseName(source, nameSpan),
+    ...parseModifierReferenceList(source, listOpen, nameAndStyleEnd, diagnostics),
+    ...layerMembership
+  };
+};
+
+/** One grammar and range projection for every authored Style selector list. */
+export const parseModifierReferenceList = (
+  source: string,
+  listOpen: number,
+  listEnd: number,
+  diagnostics: DslCallDiagnostic[]
+): Pick<ParsedNameWithModifiers, "modifierNames" | "modifierNameSpans"> => {
   const close = matchingSquareClose(source, listOpen);
-  if (close < 0 || close > nameAndStyleEnd) {
+  if (close < 0 || close > listEnd) {
     diagnostic(diagnostics, "style参照リストの「[」が閉じられていません。", { start: listOpen, end: listOpen + 1 }, "style-reference-list-unclosed");
-    return { ...parseName(source, nameSpan), modifierNames: [], modifierNameSpans: [], ...layerMembership };
+    return { modifierNames: [], modifierNameSpans: [] };
   }
-  const tail = trimSpan(source, close + 1, nameAndStyleEnd);
+  const tail = trimSpan(source, close + 1, listEnd);
   if (tail.start < tail.end) {
     diagnostic(diagnostics, "style参照リストの後に余分なトークンがあります。", tail, "style-reference-list-trailing-token");
   }
@@ -421,7 +435,7 @@ export const parseNameWithModifiers = (
     modifierNames.push(name);
     modifierNameSpans.push(arg.valueSpan);
   }
-  return { ...parseName(source, nameSpan), modifierNames, modifierNameSpans, ...layerMembership };
+  return { modifierNames, modifierNameSpans };
 };
 
 const retiredTransformCopy = (diagnostics: DslCallDiagnostic[], span: DslSpan) =>

@@ -31,6 +31,16 @@ const legacyCompilerDiagnosticsFor = (source: string) => {
   return nuiDiagnosticsFor(source, compiled.diagnostics, []);
 };
 
+it("#2386 localizes the const Style type diagnostic without treating it as an unknown type", () => {
+  const source = ["nui 1", "style Guide {", "  width: 2px,", "}", "const A: point[][Guide] = []"].join("\n");
+  const diagnostic = documentDiagnosticsFor(source).find(entry =>
+    entry.presentation?.key === "diagnostic.style-reference-const-type-ineligible"
+  );
+  expect(diagnostic).toBeDefined();
+  expect(diagnosticTextFor(diagnostic!, "en")).toBe("Only a singular, non-optional point, line, or path const can select a Style.");
+  expect(diagnosticTextFor(diagnostic!, "ja-JP")).toBe("const のStyle指定は単一の point・line・path 型に限られます。");
+});
+
 it.each([false, true] as const)("describes expected endpoints without suggesting a retired separator (Module: %s)", (insideModule) => {
   const body = [
     "line A = segment(start: (0, 0), end: (3, 4))",

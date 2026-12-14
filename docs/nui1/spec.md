@@ -1263,6 +1263,16 @@ an explicit part layer takes precedence over an explicit extract-head layer;
 when both are omitted, instance ancestry then Group ancestry supplies the
 fallback.
 
+A singular immutable `point`, `line`, or `path` const may also author a
+nonempty Style selector list after its type and before any Layer clause:
+`const Anchor: point[Guide, Accent] in Ink = coordinate(x: 3, y: 4)`.
+Use the same ordered list, lexical Style identities, and diagnostics as a
+drawable selector. Arrays, optional values, and other types cannot author
+these selectors; `point[]` remains an array type. An omitted list inherits
+nothing. The selection is Source-only: it does not make the value drawable,
+affect its evaluation or presentation, or propagate to any drawable that uses
+the value.
+
 Style selection remains independent from layer membership. A drawable without
 `in` belongs to the built-in `default` layer; an explicit `in default` is also
 valid. Layer references resolve to declaration identities rather than names

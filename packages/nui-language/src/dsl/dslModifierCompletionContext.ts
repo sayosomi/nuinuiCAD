@@ -1,9 +1,15 @@
 import type { DslReferencePath } from "./dslReferenceTokens";
 import type { CompiledDslDocument } from "./dslDocument";
-import { parseNameWithModifiers, type DslCallDiagnostic } from "./dslCallParser";
+import { matchingSquareClose, parseNameWithModifiers, type DslCallDiagnostic } from "./dslCallParser";
+import { scanDslTypedDeclarationHeader } from "./dslDeclarationParser";
+import { directModuleExportConstAuthoringSpanAt } from "./dslExportParser";
+import { parseDslDeclaredValueType } from "./dslTypeParser";
+import { isDslGeometryValueType } from "./dslValueTypes";
 import { modifierPublicColorReference, modifierPropertyMetadata, modifierPropertySchema } from "./dslModifierAuthoring";
 import { scanDslSource } from "./dslTokens";
-import { physicalSpanForLogicalRange, physicalToLogicalOffset } from "./logicalStatementSourceMap";
+import {
+  logicalSubstatement, logicalTextWithPhysicalNewlines, physicalSpanForLogicalRange, physicalToLogicalOffset
+} from "./logicalStatementSourceMap";
 
 export type DslModifierCompletionContext =
   | { kind: "modifierReference"; from: number; to: number }
@@ -65,6 +71,16 @@ const authoredProperties = (compiled: CompiledDslDocument | undefined, modifierL
 };
 
 const selectorOpening = (code: string): number | null => {
+  const constPrefix = /^\s*(?:export\s+)?(?=const\b)/.exec(code);
+  if (constPrefix) {
+    const offset = constPrefix[0].length;
+    const source = code.slice(offset);
+    const { colon, styleAt } = scanDslTypedDeclarationHeader(source);
+    if (colon < 0 || styleAt < 0) return null;
+    const diagnostics: DslCallDiagnostic[] = [];
+    const type = parseDslDeclaredValueType(source, { start: colon + 1, end: styleAt }, diagnostics);
+    return diagnostics.length === 0 && isDslGeometryValueType(type.valueType) ? styleAt + offset : null;
+  }
   const example = /^\s*example\s*\[/.exec(code);
   if (example) return example[0].length - 1;
   const header = /^\s*(?:export\s+)?(point|line|arc|curve|path|group|text|instance|extract|transformCopy)\s+([^=()[\]]*?)\[/.exec(code);
@@ -75,7 +91,7 @@ const selectorOpening = (code: string): number | null => {
 const selectorRangeAt = (code: string, cursor: number) => {
   const open = selectorOpening(code);
   if (open === null) return null;
-  const close = code.indexOf("]", open + 1);
+  const close = matchingSquareClose(code, open);
   const end = close < 0 ? code.length : close;
   const prefix = code.slice(open + 1, cursor);
   if (cursor <= open || cursor > end || /["'=():]/.test(prefix)) return null;
@@ -101,12 +117,57 @@ export const dslModifierCompletionContextAt = (
     : undefined;
   if (map && logical) {
     const offset = physicalToLogicalOffset(map, logical, position);
-    const range = offset === null ? null : selectorRangeAt(logical.logicalText, offset);
-    if (range) {
-      if (range.from === range.to) return { kind: "modifierReference", from: position, to: position };
-      const physical = physicalSpanForLogicalRange(map, logical, { start: range.from, end: range.to });
-      const segment = physical?.segments.length === 1 ? physical.segments[0] : undefined;
-      if (segment) return { kind: "modifierReference", ...segment };
+    const table = compiled?.statements.find(statement => statement.kind === "moduleExportBlock" &&
+      statement.documentRange.from === logical.range.from);
+    const owner = table?.enclosing?.statementIndex;
+    if (table && owner !== undefined && compiled?.statements[owner]?.kind === "moduleDefinition") {
+      const direct = compiled.statements.find(statement => statement.kind === "typedDeclaration" &&
+        statement.directModuleExportConst && statement.enclosing?.statementIndex === owner &&
+        statement.documentRange.from <= position && position <= statement.documentRange.to);
+      let sub = direct && compiled.spans.logicalStatementByRangeFrom.get(direct.documentRange.from);
+      if (!sub) {
+        // A whitespace-only gap has no mapped caret offset. Start at the
+        // adjacent preceding code in this table, but still require the
+        // resulting entry to physically contain the caret.
+        const prior = offset === null ? logical.segments.filter(segment => segment.to < position).at(-1) : undefined;
+        const probeOffset = offset ?? (prior && !source.slice(prior.to, position).trim()
+          ? physicalToLogicalOffset(map, logical, prior.to) : null);
+        if (probeOffset !== null) {
+          const tableText = logicalTextWithPhysicalNewlines(source, logical);
+          const partial = directModuleExportConstAuthoringSpanAt(tableText, probeOffset);
+          const entry = partial && logicalSubstatement(map, logical, partial);
+          if (entry && entry.range.from <= position && position <= entry.range.to) sub = entry;
+        }
+      }
+      if (sub) {
+        const entryOffset = physicalToLogicalOffset(map, sub, position);
+        if (entryOffset !== null) {
+          const range = selectorRangeAt(sub.logicalText, entryOffset);
+          if (range) {
+            if (range.from === range.to) return { kind: "modifierReference", from: position, to: position };
+            const physical = physicalSpanForLogicalRange(map, sub, { start: range.from, end: range.to });
+            const segment = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+            if (segment) return { kind: "modifierReference", ...segment };
+          }
+        } else {
+          // A blank/indented continuation has no mapped offset. Only an
+          // adjacent code boundary in the same direct const can prove it.
+          const previous = sub.segments.filter(segment => segment.to < position).at(-1);
+          const boundary = previous ? physicalToLogicalOffset(map, sub, previous.to) : null;
+          if (previous && boundary !== null && !source.slice(previous.to, position).trim() &&
+              selectorRangeAt(sub.logicalText, boundary)) {
+            return { kind: "modifierReference", from: position, to: position };
+          }
+        }
+      }
+    } else {
+      const range = offset === null ? null : selectorRangeAt(logical.logicalText, offset);
+      if (range) {
+        if (range.from === range.to) return { kind: "modifierReference", from: position, to: position };
+        const physical = physicalSpanForLogicalRange(map, logical, { start: range.from, end: range.to });
+        const segment = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+        if (segment) return { kind: "modifierReference", ...segment };
+      }
     }
   }
   if (map?.source === source) {

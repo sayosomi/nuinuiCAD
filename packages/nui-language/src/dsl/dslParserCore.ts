@@ -1498,6 +1498,9 @@ const decorateStatement = (statement: DslStatement, logical: LogicalStatement, s
       } } : {})
     }));
   } else if (statement.kind === "typedDeclaration") {
+    if (statement.modifierNameSpans) {
+      statement.modifierNamePhysicalSpans = statement.modifierNameSpans.map(span => project(span));
+    }
     statement.layerReferencePhysicalSpan = statement.layerReferenceSpan ? project(statement.layerReferenceSpan) : null;
     statement.exportPhysicalSpan = statement.exportSpan ? project(statement.exportSpan) : null;
   } else if (statement.kind === "next") {

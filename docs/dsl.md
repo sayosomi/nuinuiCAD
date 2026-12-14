@@ -138,6 +138,11 @@ may carry a Source-only `in NAME` clause after its type. This does not make the
 const drawable or assign it runtime Layer membership. A drawable using
 the value has its own membership. An exported drawable remains a drawable
 and can be referenced through the instance.
+A singular geometry const can also retain a Source-only Style list between
+its type and optional Layer: `const Anchor: point[Guide, Accent] in Ink = ...`.
+Its ordered selectors resolve in the ordinary Style namespace. They neither
+paint the const nor affect its consumers, evaluation, Canvas, or output.
+Array, optional, and non-geometry const types do not accept this list.
 Layer membership does not change geometry evaluation or Module argument binding.
 `layer NAME(visible: false)` or a resolved Boolean reference controls only its
 Canvas visibility. Canvas controls write back to Source and distinguish exact
