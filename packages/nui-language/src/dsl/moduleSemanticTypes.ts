@@ -1249,6 +1249,8 @@ export type ModuleSemanticAnalysis = {
   numericConstructionInputSites?: readonly import("./dslConstructionInputMetadata").NumericConstructionInputSourceSite[];
   /** Source-only numeric scalar expressions in root geometry inputs. */
   rootElementScalarExpressionsByStatementId: ReadonlyMap<StatementIdentity, readonly ModuleScalarExpressionSite[]>;
+  /** Checked authored root label holes; not const initializers or numeric properties. */
+  rootOptionalTextHolesByStatementId?: ReadonlyMap<StatementIdentity, readonly ModuleTextTemplateHoleSite[]>;
   /** Source-only qualified geometry references in the root document. */
   rootGeometryReferencesByStatementId: ReadonlyMap<StatementIdentity, readonly ModuleGeometryReferenceSite[]>;
   /** Source-only nominal-record values, including projected control flow. */

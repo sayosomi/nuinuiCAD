@@ -3896,7 +3896,7 @@ export const compileDslDocument = (
     [...sourceSemanticCompilation.rootElementScalarExpressionsByStatementId.values()].some(sites =>
       sites.some(usesAuthoredRecordOrCollection))
   );
-  const moduleSemanticCompilation = hasAuthoredOrdinaryMembers || hasInlinePointOffsets || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
+  const moduleSemanticCompilation = sourceSemanticCompilation?.rootOptionalTextHolesByStatementId?.size || hasAuthoredOrdinaryMembers || hasInlinePointOffsets || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
   const geometryInputTargetsByElementId = new Map<ElementId, Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
   const constructionInputConsumerElementIds = new Set<ElementId>();
   const coordinateTargetFor = (coordinate: import("./moduleSemanticTypes").ModulePointCoordinateSemantic, statementIndex: number, sourceText: string): GeometryInputTarget => {
@@ -5468,6 +5468,25 @@ export const compileDslDocument = (
         includeStatement,
         authoredGeometryForStatement: options.stagedRootScalarReferenceRoles
           ? statementIndex => ({
+              ...(!options.moduleRuntimeContext && !parsed.statements[statementIndex]?.enclosing ? {
+                rootTypedValue: {
+                  index: rootCollectionIndexResolver,
+                  optionalHoles: moduleScalarCompilation?.rootOptionalTextHolesByStatementIndex.get(statementIndex),
+                  property: ({ node }) => {
+                    if (node.occurrenceIndex || (node.property !== "length" && node.property !== "x" && node.property !== "y")) return null;
+                    const value = rootGeometryValuePropertyResolver?.({ statementIndex, node });
+                    if (value?.kind === "geometryValue") return value;
+                    if (value?.kind !== "collection" || !sourceLexicalNamespace) return null;
+                    // The first scalar pass can return a provisional Module collection.
+                    // Only an actual lexical collection owner proves an authored member.
+                    const owner = resolveSourceLexicalPath(
+                      sourceLexicalNamespace, statementIndex, parseDslReferenceToken(node.elementName)
+                    );
+                    return owner.kind === "resolved" &&
+                      (owner.declaration.kind === "typedDeclaration" || owner.declaration.kind === "carry") ? value : null;
+                  }
+                }
+              } : {}),
               elementIdForStatementIndex: index => compiled.elementIdsByStatementIndex?.get(index),
               isRuntimeDrawableId: id => authoredTextRuntimeStatements?.has(id) ?? false,
               builtinContext: authoredTextDeclarations && sourceLexicalNamespace ? {
