@@ -1196,3 +1196,86 @@ it.each([false, true])("#2393 keeps the saved shorthand slot separate from its b
     [ownerId, [{ ...range(slot), expectedText: member, newText: `Shown: ${prefix}Outline` }]]
   ]));
 });
+
+it("#2398 applies a public direct-const split across the exact saved importer graph", async () => {
+  const ownerText = [
+    "nui 1", "export module Piece() {", "  const Seed: number = 11",
+    "  export {", "    const Cap: number = 7,",
+    "    /// @ja", "    /// 幅。",
+    "    const Outline: number = Seed + 9, const Shade: number = 4, // keep",
+    "  }", "  point Local = coordinate(x: Outline, y: 0)", "}"
+  ].join("\n");
+  const ownerId = documentIdFromHost("2398-direct-owner");
+  const saved = savedSource(ownerId, "2398-saved-v1", ownerText);
+  const source = rootSource("2398-direct-caller", [
+    "nui 1", 'import "./piece.nui" as p', "instance A = p::Piece()",
+    "point Result = coordinate(x: A.Outline, y: 0)"
+  ].join("\n"));
+  const caller = await buildRoot(source, new Map([[source.documentId + "|./piece.nui", saved]]), undefined, undefined, true);
+  const ownerSource = rootSource(ownerId, ownerText);
+  const defining = await buildRoot(ownerSource, new Map(), authoredIdsFor(caller.graph, ownerId), undefined, true);
+  expect(caller.compiled.diagnostics).toEqual([]);
+  expect(defining.compiled.diagnostics).toEqual([]);
+  const buildIndex = (root: typeof source, bundle: typeof caller) => buildMultiDocumentSemanticOccurrenceIndex({
+    graph: bundle.graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled: bundle.compiled })]
+  });
+  const index = buildIndex(source, caller);
+  const ownerIndex = buildIndex(ownerSource, defining);
+  const declarationFrom = ownerText.indexOf("Outline: number");
+  const localFrom = ownerText.indexOf("x: Outline") + 3;
+  const references = queryMultiDocumentReferences({
+    index: ownerIndex, documentId: ownerId, position: declarationFrom + 1
+  });
+  expect(references?.references).toMatchObject([{
+    source: { documentId: ownerId }, range: { from: localFrom, to: localFrom + 7 }
+  }]);
+  const privateRename = planDslRenameEditsResult({
+    source: ownerSource, semantic: { compiled: defining.compiled, sourceRevision: ownerSource.sourceRevision }
+  }, declarationFrom + 1, "Backing");
+  expect(privateRename.status).toBe("ok");
+  if (privateRename.status !== "ok") throw new Error(JSON.stringify(privateRename));
+  expect([...privateRename.plan.edits].reverse().reduce((text, edit) =>
+    text.slice(0, edit.from) + edit.newText + text.slice(edit.to), ownerText)).toBe(ownerText
+    .replace("  export {", "  const Backing: number = Seed + 9\n  export {")
+    .replace("const Outline: number = Seed + 9, const Shade", "Outline: Backing, const Shade")
+    .replace("x: Outline", "x: Backing"));
+  const from = source.normalizedSource.indexOf("A.Outline") + 2;
+  const result = planMultiDocumentRename({
+    index, documentId: source.documentId, position: from + 1, newName: "Width",
+    reverseImporters: { status: "complete", indexes: [ownerIndex] },
+    proveDocument: createMultiDocumentModuleRenameDocumentProof({
+      graph: caller.graph, analysis: caller.analysis, graphs: [defining.graph],
+      compiledByDocument: new Map([[source.documentId, caller.compiled], [ownerId, defining.compiled]])
+    })
+  });
+  const missing = planMultiDocumentRename({
+    index, documentId: source.documentId, position: from + 1, newName: "Width",
+    reverseImporters: { status: "incomplete" },
+    proveDocument: createMultiDocumentModuleRenameDocumentProof({
+      graph: caller.graph, analysis: caller.analysis, graphs: [defining.graph],
+      compiledByDocument: new Map([[source.documentId, caller.compiled], [ownerId, defining.compiled]])
+    })
+  });
+  expect(missing).toMatchObject({ status: "rejected", reason: "incomplete-discovery" });
+  const dirty = compileDslDocument(ownerText.replace("Seed: number = 11", "Seed: number = 12"), {
+    sourceRevision: 2, stagedRootScalarReferenceRoles: true
+  });
+  expect(dirty.diagnostics).toEqual([]);
+  const refused = planMultiDocumentRename({
+    index, documentId: source.documentId, position: from + 1, newName: "Width",
+    reverseImporters: { status: "complete", indexes: [ownerIndex] },
+    proveDocument: createMultiDocumentModuleRenameDocumentProof({
+      graph: caller.graph, analysis: caller.analysis, graphs: [defining.graph],
+      compiledByDocument: new Map([[source.documentId, caller.compiled], [ownerId, dirty]])
+    })
+  });
+  expect(refused).toMatchObject({ status: "rejected", reason: "unsafe-edit-proof" });
+  if (result.status !== "ok") throw new Error(JSON.stringify(result));
+  const edits = new Map(result.plan.documents.map(document => [document.source.documentId, document.edits]));
+  expect(edits.get(source.documentId)).toEqual([{ from, to: from + 7, expectedText: "Outline", newText: "Width" }]);
+  const ownerAfter = [...edits.get(ownerId)!].reverse().reduce((text, edit) =>
+    text.slice(0, edit.from) + edit.newText + text.slice(edit.to), ownerText);
+  expect(ownerAfter).toBe(ownerText
+    .replace("  export {", "  const Outline: number = Seed + 9\n  export {")
+    .replace("const Outline: number = Seed + 9, const Shade", "Width: Outline, const Shade"));
+});

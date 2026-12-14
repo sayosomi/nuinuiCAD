@@ -14,7 +14,7 @@ import {
   moduleSemanticTargetKey,
   type ModuleSemanticTarget
 } from "../dsl/moduleSemanticEditor";
-import type { SourceSemanticRenameSpliceEntry } from "./typedRenameSplice";
+import { planDirectConstRelocation, type DirectConstRelocation, type ExactRenameEdit, type SourceSemanticRenameSpliceEntry } from "./typedRenameSplice";
 
 type ModuleRenameCollision = {
   conflictingName: string;
@@ -26,7 +26,7 @@ export type ModuleRenameAnalysisRejected =
   | { verdict: "rejected"; reason: "target-not-found" | "stale" | "span-mismatch" | "invalid-name" | "capture" | "overlap"; detail?: string };
 
 export type ModuleRenameAnalysis =
-  | { verdict: "ok"; target: ModuleSemanticTarget; oldName: string; newName: string; entries: readonly SourceSemanticRenameSpliceEntry[] }
+  | { verdict: "ok"; target: ModuleSemanticTarget; oldName: string; newName: string; entries: readonly SourceSemanticRenameSpliceEntry[]; directEdits?: readonly ExactRenameEdit[]; directRelocation?: { plan: DirectConstRelocation; additionalEdits: readonly ExactRenameEdit[]; backingId: string } }
   | ModuleRenameAnalysisRejected;
 
 /** Optional boundary for callers whose exact candidate source needs the
@@ -162,7 +162,10 @@ const canonicalModuleOccurrences = (
 /** Stable-resolution snapshot used by both module rename safety && its
  * compile-after-splice boundary. Names && export labels are intentionally
  * absent; source statement/parameter identities are the comparison keys. */
-export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument) => {
+export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument, relocatedConstId?: string) => {
+  const canonicalRelocationOrder = <T>(items: readonly T[], idOf: (item: T) => string): readonly T[] => relocatedConstId
+    ? [...items.filter(value => idOf(value) !== relocatedConstId), ...items.filter(value => idOf(value) === relocatedConstId)]
+    : items;
   const analysis = compiled.moduleSemanticAnalysis;
   if (!analysis) return null;
   const targetFingerprint = (target: unknown): unknown => {
@@ -279,10 +282,10 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument) =
     publicLayerSelections,
     definitions: analysis.definitions.map((definition) => ({
       id: definition.statementId,
-      body: definition.bodyStatementIds,
+      body: canonicalRelocationOrder(definition.bodyStatementIds, id => id),
       parameters: definition.parameters.map((parameter) => ({ index: parameter.parameterIndex, type: parameter.type, recordTypeIdentity: parameter.recordTypeIdentity, default: expressionFingerprint(parameter.defaultExpression) })),
-      locals: definition.localScalars.map((local) => ({ id: local.statementId, type: local.type, initializer: expressionFingerprint(local.initializer) })),
-      records: definition.recordValues.map((record) => ({
+      locals: canonicalRelocationOrder(definition.localScalars, local => local.statementId).map((local) => ({ id: local.statementId, type: local.type, initializer: expressionFingerprint(local.initializer) })),
+      records: canonicalRelocationOrder(definition.recordValues, record => record.value.statementId).map((record) => ({
         id: record.value.statementId,
         typeIdentity: record.value.typeIdentity,
         reference: record.value.reference?.targetTypeIdentity ?? null,
@@ -337,7 +340,7 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument) =
             : null
       }))
     })),
-    bodies: analysis.definitions.flatMap((definition) => definition.bodyStatements.map((body) => ({
+    bodies: analysis.definitions.flatMap((definition) => canonicalRelocationOrder(definition.bodyStatements, body => body.statementId).map((body) => ({
       id: body.statementId,
       scalar: body.scalarExpressions.map((site) => [site.parameterKey, expressionFingerprint(site.expression)]),
       geometry: body.geometryReferences.map((site) => [site.parameterKey, geometryFingerprint(site.reference)]),
@@ -347,7 +350,7 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument) =
     roots: [...analysis.rootGeometryReferencesByStatementId].map(([id, refs]) => [id, refs.map((site) => geometryFingerprint(site.reference))]),
     scalarRoots: [...analysis.rootScalarExpressionsByStatementId].map(([id, site]) => [id, expressionFingerprint(site.expression)]),
     geometryArrays: geometryArrayAnalysis ? {
-      values: geometryArrayAnalysis.values.map((value) => ({
+      values: canonicalRelocationOrder(geometryArrayAnalysis.values, value => value.statementId).map((value) => ({
         id: value.statementId,
         type: value.type,
         owner: value.ownerModuleDefinitionStatementIndex === null
@@ -413,6 +416,101 @@ export const shorthandRenameReplacement = (
     : { from: token.from, to: token.to, oldName, newName: `${oldName}: ${targetPrefix}${newName}` };
 };
 
+const directConstSlotFor = (compiled: CompiledDslDocument, target: ModuleSemanticTarget) => {
+  if (target.kind !== "moduleSource" && target.kind !== "moduleExportSlot") return null;
+  const ids = compiled.statementMap?.statementIdByStatementIndex;
+  if (!ids) return null;
+  const hits = (compiled.moduleSemanticAnalysis?.definitions ?? []).flatMap(definition =>
+    (definition.sourceExportEntries ?? []).flatMap(slot => {
+      const matches = target.kind === "moduleExportSlot"
+        ? !target.namespace && definition.statementId === target.moduleStatementId &&
+          slot.blockStatementId === target.statementId && slot.entryIndex === target.entryIndex
+        : slot.targetStatementId === target.statementId;
+      if (!matches) return [];
+      const blockIndex = compiled.statements.findIndex((node, index) =>
+        node.kind === "moduleExportBlock" && ids.get(index) === slot.blockStatementId && !!node.entries[slot.entryIndex]?.directConstSpan);
+      const declarationIndex = compiled.statements.findIndex((node, index) =>
+        node.kind === "typedDeclaration" && node.directModuleExportConst === true && ids.get(index) === slot.targetStatementId);
+      return blockIndex < 0 || declarationIndex < 0 ? [] : [{ slot, blockIndex, declarationIndex }];
+    })
+  );
+  return hits.length === 1 ? hits[0]! : null;
+};
+
+const analyzeDirectConstRename = (
+  sourceText: string, compiled: CompiledDslDocument, target: ModuleSemanticTarget, oldName: string, newName: string,
+  direct: NonNullable<ReturnType<typeof directConstSlotFor>>,
+  compileCandidate?: ModuleRenameCandidateCompiler
+): ModuleRenameAnalysis => {
+  const { slot, blockIndex, declarationIndex } = direct;
+  const renameRole = target.kind === "moduleExportSlot" ? "public" : "backing";
+  const declaration = compiled.statements[declarationIndex]!;
+  const anchor = declaration.namePhysicalSpan?.segments[0];
+  if (!anchor || sourceText.slice(anchor.from, anchor.to) !== oldName) return { verdict: "rejected", reason: "span-mismatch" };
+  const before = createDslSemanticOccurrenceIndex(compiled).occurrences;
+  const expectedTarget = moduleSemanticTargetKey(target);
+  const backingIdentity = (identity: (typeof before)[number]["identity"]) =>
+    identity.kind === "module" && identity.target.kind === "moduleSource" && identity.target.statementId === slot.targetStatementId ||
+    identity.kind === "recordValue" && identity.statementId === slot.targetStatementId;
+  const references = before.filter(occurrence => occurrence.kind === "reference" &&
+    (renameRole === "backing" ? backingIdentity(occurrence.identity) :
+      occurrence.identity.kind === "module" && moduleSemanticTargetKey(occurrence.identity.target) === expectedTarget));
+  const additional: ExactRenameEdit[] = references.map(token => ({
+    from: token.from, to: token.to, expectedText: oldName, newText: newName
+  }));
+  const inside = additional.filter(edit => edit.from >= declaration.documentRange.from && edit.to <= declaration.documentRange.to);
+  const outside = additional.filter(edit => !inside.includes(edit));
+  const plan = planDirectConstRelocation({ sourceText, compiled, blockIndex, declarationIndex,
+    entryIndex: slot.entryIndex, renameRole, newName, internalEdits: inside });
+  if (!plan || outside.some(edit => sourceText.slice(edit.from, edit.to) !== edit.expectedText)) return { verdict: "rejected", reason: "span-mismatch" };
+  const edits = [plan.insertion, plan.mapping, ...outside].sort((a, b) => a.from - b.from || a.to - b.to);
+  if (edits.some((edit, index) => index > 0 && edits[index - 1]!.to > edit.from)) return { verdict: "rejected", reason: "overlap" };
+  const candidate = edits.reduceRight((text, edit) => text.slice(0, edit.from) + edit.newText + text.slice(edit.to), sourceText);
+  const after = compileCandidate ? compileCandidate(candidate, compiled)
+    : compileSourceSemanticRenameCandidate(candidate, compiled, undefined, { plan, additionalEdits: outside });
+  if (!after || after.spans.sourceMap.source !== candidate || after.diagnostics.some(d => d.severity === "error") ||
+      moduleSemanticStableFingerprint(after, slot.targetStatementId) !== moduleSemanticStableFingerprint(compiled, slot.targetStatementId))
+    return { verdict: "rejected", reason: "capture" };
+
+  // Preserve all indexed identities, allowing precisely one new reference to
+  // the backing const at the explicit mapping's right token.
+  const mapped = createDslSemanticOccurrenceIndex(after).occurrences;
+  const slotId = (item: (typeof mapped)[number]) => item.identity.kind === "module" &&
+    item.identity.target.kind === "moduleExportSlot" && item.identity.target.statementId === slot.blockStatementId &&
+    item.identity.target.entryIndex === slot.entryIndex;
+  const backing = (item: (typeof mapped)[number]) => backingIdentity(item.identity);
+  const lengthDeltaBefore = (offset: number, replacements: readonly ExactRenameEdit[], skipAt?: number) =>
+    replacements.reduce((delta, edit) => delta + (edit.to <= offset && !(edit.from === edit.to && edit.from === skipAt)
+      ? edit.newText.length - (edit.to - edit.from) : 0), 0);
+  const declarationAt = plan.insertion.from + lengthDeltaBefore(plan.insertion.from, edits, plan.insertion.from) +
+    (/^[ \t]*/.exec(plan.insertion.newText)?.[0].length ?? 0);
+  const slotAt = plan.mapping.from + lengthDeltaBefore(plan.mapping.from, edits);
+  const newPublicName = renameRole === "public" ? newName : oldName;
+  const newBackingName = renameRole === "backing" ? newName : oldName;
+  const added = { from: slotAt + newPublicName.length + 2, to: slotAt + newPublicName.length + 2 + newBackingName.length };
+  const movedEdits = renameRole === "backing" ? [...inside, { ...plan.nameRange, expectedText: oldName, newText: newName }] : [];
+  const actual = new Set(mapped.map(item => JSON.stringify([item.kind, item.from, item.to, dslSemanticIdentityKey(item.identity)])));
+  const rhs = mapped.find(item => backing(item) && item.kind === "reference" && item.from === added.from && item.to === added.to);
+  if (!rhs || actual.size !== before.length + 1) return { verdict: "rejected", reason: "capture" };
+  actual.delete(JSON.stringify([rhs.kind, rhs.from, rhs.to, dslSemanticIdentityKey(rhs.identity)]));
+  for (const item of before) {
+    let from: number, to: number;
+    if (item.kind === "declaration" && item.from === anchor.from && item.to === anchor.to && slotId(item)) {
+      from = slotAt; to = from + newPublicName.length;
+    } else if (item.from >= plan.declarationRange.from && item.to <= plan.declarationRange.to) {
+      from = declarationAt + item.from - plan.declarationRange.from + lengthDeltaBefore(item.from, movedEdits);
+      to = declarationAt + item.to - plan.declarationRange.from + lengthDeltaBefore(item.to, movedEdits);
+    } else {
+      from = item.from + lengthDeltaBefore(item.from, edits);
+      to = item.to + lengthDeltaBefore(item.to, edits);
+    }
+    if (!actual.delete(JSON.stringify([item.kind, from, to, dslSemanticIdentityKey(item.identity)]))) return { verdict: "rejected", reason: "capture" };
+  }
+  if (actual.size) return { verdict: "rejected", reason: "capture" };
+  return { verdict: "ok", target, oldName, newName, entries: [], directEdits: edits,
+    directRelocation: { plan, additionalEdits: outside, backingId: slot.targetStatementId } };
+};
+
 export const analyzeModuleSemanticRename = (
   sourceText: string,
   compiled: CompiledDslDocument,
@@ -436,7 +534,10 @@ export const analyzeModuleSemanticRename = (
     ? canonicalModuleOccurrences(compiled, target) : null;
   const geometryArrayOnly = geometryArrayOccurrences !== null && !compiled.moduleSemanticAnalysis;
   if (!compiled.moduleSemanticAnalysis && !geometryArrayOnly) return { verdict: "rejected", reason: "stale" };
-  const declaration = moduleSemanticDeclarationRange(index, target) ?? geometryArrayOccurrences?.declaration;
+  const direct = directConstSlotFor(compiled, target);
+  const directName = direct && compiled.statements[direct.declarationIndex]?.namePhysicalSpan;
+  const declaration = moduleSemanticDeclarationRange(index, target) ?? geometryArrayOccurrences?.declaration ??
+    (directName?.segments.length === 1 ? directName.segments[0] : undefined);
   if (!declaration) return { verdict: "rejected", reason: "target-not-found" };
   const oldName = sourceText.slice(declaration.from, declaration.to);
   if (!oldName || !validIdentifier(oldName)) return { verdict: "rejected", reason: "span-mismatch" };
@@ -450,6 +551,7 @@ export const analyzeModuleSemanticRename = (
       ...(collision.conflictingRange ? { conflictingRange: collision.conflictingRange } : {})
     };
   }
+  if (direct) return analyzeDirectConstRename(sourceText, compiled, target, oldName, newName, direct, options.compileCandidate);
   const targetKey = moduleSemanticTargetKey(target);
   const entries: SourceSemanticRenameSpliceEntry[] = [];
   const seen = new Set<string>();

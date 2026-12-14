@@ -130,6 +130,11 @@ module ThreadPalette() {
 instance Palette = ThreadPalette()
 ```
 
+Renaming only the public or backing name of a direct const moves the
+ordinary declaration just before the table and leaves an explicit mapping.
+At the declaration the backing name is selected; an external use selects
+the public name. The table entry retains its public documentation.
+
 Publish a named Layer with `layer` on both sides of the colon, for example
 `export { layer seam: layer Seam }`. Use `export { layer Seam }` when the
 internal and public names match. The target resolves only in the Layer

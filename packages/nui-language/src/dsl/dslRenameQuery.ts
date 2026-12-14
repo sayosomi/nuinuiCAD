@@ -898,7 +898,14 @@ export const planDslRenameEditsResult = (
   if (!selected) return { status: "rejected", rejection: unavailableRenameRejection() };
 
   let edits: readonly DslRenameEdit[];
-  const identity = selected.candidate.identity;
+  const selectedIdentity = selected.candidate.identity;
+  const directRecordBacking = selectedIdentity.kind === "recordValue" &&
+    exact.compiled.statements.some((statement, index) =>
+      statement.kind === "typedDeclaration" && statement.directModuleExportConst &&
+      exact.compiled.statementMap?.statementIdByStatementIndex?.get(index) === selectedIdentity.statementId);
+  const identity = directRecordBacking && selectedIdentity.kind === "recordValue"
+    ? { kind: "module" as const, target: { kind: "moduleSource" as const, statementId: selectedIdentity.statementId } }
+    : selectedIdentity;
   if (identity.kind === "typed") {
     const valueForBinder = identity.bindingId.startsWith("value-for-binder:") || identity.bindingId.startsWith("geometry-value-for-binder:");
     if (valueForBinder) {
@@ -932,9 +939,12 @@ export const planDslRenameEditsResult = (
   } else if (identity.kind === "module") {
     const analysis = analyzeModuleSemanticRename(exact.source.normalizedSource, exact.compiled, identity.target, newName);
     if (analysis.verdict !== "ok") return { status: "rejected", rejection: moduleRenameRejection(analysis, newName, exact.compiled) };
-    const projection = projectTypedRenameEdits(exact.source.normalizedSource, exact.compiled, analysis.entries);
-    if (!projection.ok) return { status: "rejected", rejection: unavailableRenameRejection() };
-    edits = projection.edits.map((edit) => ({ ...edit }));
+    if (analysis.directEdits) edits = analysis.directEdits;
+    else {
+      const projection = projectTypedRenameEdits(exact.source.normalizedSource, exact.compiled, analysis.entries);
+      if (!projection.ok) return { status: "rejected", rejection: unavailableRenameRejection() };
+      edits = projection.edits.map((edit) => ({ ...edit }));
+    }
   } else if (identity.kind === "recordType" || identity.kind === "recordValue" || identity.kind === "recordField") {
     const analysis = analyzeRecordSemanticRename(exact.source.normalizedSource, exact.compiled, identity, newName);
     if (analysis.verdict !== "ok") return { status: "rejected", rejection: recordRenameRejection(analysis, exact.compiled) };

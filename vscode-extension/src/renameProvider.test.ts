@@ -20,7 +20,7 @@ vi.mock("vscode", () => {
 
 import * as vscode from "vscode";
 import { compileDslDocument, createDslSemanticOccurrenceIndex, parseDslSnapshot } from "@nuinuicad/nui-language";
-import { createLanguageAnalysisSession } from "./languageAnalysisSession";
+import { createLanguageAnalysisSession, currentCompiledSemanticSnapshotFor } from "./languageAnalysisSession";
 import {
   createNuiRenameProvider,
   nuiRenameSelector,
@@ -937,4 +937,50 @@ it.each([false, true])("#2393 expands only the selected export identity at exact
     : source.replace("point 前身頃", "point 後身頃").replace("export { 前身頃 }", "export { 前身頃: 後身頃 }");
   expect(applyWorkspaceEdits(source, document, edits!.edits)).toBe(expected);
   expect(compileDslDocument(expected, { stagedRootScalarReferenceRoles: true }).diagnostics).toEqual([]);
+});
+
+it.each(["backing", "public"] as const)("#2398 applies exact native CRLF edits and retains identities after a %s split", async role => {
+  const source = [
+    "nui 1", "module Palette() {", "  const 起点: number = 10", "  export {",
+    "    const Cap: number = 1,",
+    "    /// @ja", "    /// 縫い幅。🧵",
+    "    const 縫幅: number = (",
+    "      起点 + 2", "    ), const Shade: number = 7, // keep",
+    "  }", "  point Local = coordinate(x: 縫幅, y: 0)", "}",
+    "instance Use = Palette()", "point Read = coordinate(x: Use.縫幅, y: 0)"
+  ].join("\r\n");
+  const { document, provider, session } = providerFor(source, documentFor(source), true);
+  const position = role === "backing" ? positionAtText(document, source, "縫幅: number")
+    : positionAtText(document, source, "Use.縫幅", "Use.".length);
+  const snapshot = () => currentCompiledSemanticSnapshotFor(session, { normalizedSource: session.getSource().replace(/\r\n/g, "\n"), sourceRevision: session.getSourceRevision() })?.compiled;
+  const ids = (name: string) => {
+    const compiled = snapshot();
+    const declaration = compiled?.statements.findIndex(statement => statement.kind === "typedDeclaration" && statement.name === name) ?? -1;
+    const table = compiled?.statements.findIndex(statement => statement.kind === "moduleExportBlock") ?? -1;
+    const map = compiled?.statementMap?.statementIdByStatementIndex;
+    const definition = compiled?.moduleSemanticAnalysis?.definitions[0];
+    return { backing: map?.get(declaration), table: map?.get(table),
+      slot: definition?.sourceExportEntries?.[1]?.targetStatementId };
+  };
+  const before = ids("縫幅");
+  expect(before.backing).toBeDefined();
+  expect(before.table).toBeDefined();
+  expect(before.slot).toBe(before.backing);
+  expect((await prepareAt(provider, document, position) as { placeholder: string }).placeholder).toBe("縫幅");
+  const edit = await editsAt(provider, document, position, "新幅");
+  expect(edit?.edits).toHaveLength(3);
+  // VS Code's text model adopts the existing document EOL for inserted text.
+  const applied = applyWorkspaceEdits(source, document, edit!.edits.map(item => ({
+    ...item, newText: item.newText.replace(/\r?\n/g, "\r\n")
+  })));
+  const backing = role === "backing" ? "新幅" : "縫幅";
+  const after = source.replace("  export {", `  const ${backing}: number = (\r\n      起点 + 2\r\n    )\r\n  export {`)
+    .replace("const 縫幅: number = (\r\n      起点 + 2\r\n    ),",
+      role === "backing" ? "縫幅: 新幅," : "新幅: 縫幅,")
+    .replace(role === "backing" ? "x: 縫幅" : "Use.縫幅", role === "backing" ? "x: 新幅" : "Use.新幅");
+  expect(applied).toBe(after);
+  document.setSourceText(applied);
+  session.replaceSource(applied);
+  expect(session.diagnostics().filter(d => d.severity === "error")).toEqual([]);
+  expect(ids(backing)).toEqual(before);
 });

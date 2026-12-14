@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, parseDsl, queryDslFormatting } from "@nuinuicad/nui-language";
+import { compileDslDocument, parseDsl, queryDslFormatting, planDslRenameEditsResult, queryDslReferences } from "@nuinuicad/nui-language";
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 
@@ -114,4 +115,92 @@ describe("#2398 physical direct const declarations", () => {
     expect(parsed.statements.find(s => s.kind === "typedDeclaration")).toMatchObject({ name: "A", line: 5 });
     expect(parsed.statements.filter(s => s.kind === "blockEnd")).toHaveLength(1);
   });
+});
+
+describe("#2398 exact local split-role rename", () => {
+  const source = [
+    "nui 1", "module Palette() {", "  const Seed: number = 3", "  export {",
+    "    const A: number = 1,",
+    "    /// @en", "    /// Public paint width.",
+    "    const Ink: number = Seed + 9, const Shade: number = 7, // retain",
+    "  }", "  point Local = coordinate(x: Ink, y: 0)", "}",
+    "instance Use = Palette()", "point Read = coordinate(x: Use.Ink, y: 0)"
+  ].join("\n");
+  it.each(["backing", "public"] as const)("moves only the selected declaration for %s rename", role => {
+    const compiled = compileFreshCanonicalText(source, true).currentCompiled;
+    expect(compiled.diagnostics).toEqual([]);
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const snapshot = { source: { normalizedSource: source, sourceRevision }, semantic: { compiled, sourceRevision } };
+    const pos = role === "backing" ? source.indexOf("Ink: number") + 1 : source.indexOf("Use.Ink") + 5;
+    const rename = planDslRenameEditsResult(snapshot, pos, "Width");
+    expect(rename.status).toBe("ok");
+    if (rename.status !== "ok") throw new Error("Expected safe split-role rename");
+    const candidate = [...rename.plan.edits].reverse().reduce(
+      (text, edit) => text.slice(0, edit.from) + edit.newText + text.slice(edit.to), source
+    );
+    const expected = source
+      .replace("  export {", `  const ${role === "backing" ? "Width" : "Ink"}: number = Seed + 9\n  export {`)
+      .replace("const Ink: number = Seed + 9,", role === "backing" ? "Ink: Width," : "Width: Ink,")
+      .replace(role === "backing" ? "x: Ink" : "Use.Ink", role === "backing" ? "x: Width" : "Use.Width");
+    expect(candidate).toBe(expected);
+    expect(compileFreshCanonicalText(candidate, true).currentCompiled.diagnostics).toEqual([]);
+    const reference = role === "backing" ? "x: Ink" : "Use.Ink";
+    expect(queryDslReferences({ ...snapshot, position: pos })?.referenceRanges).toEqual([
+      { from: source.indexOf(reference) + reference.length - 3, to: source.indexOf(reference) + reference.length }
+    ]);
+  });
+});
+
+it.each(["direct", "mapped"] as const)("#2398 retains ordinary Boolean, Record, collection and geometry semantics in %s form", form => {
+  const declarations = [
+    "const Flag: boolean = true",
+    "const Wrap: Packet = Packet(value: 9)",
+    "const OtherPoints: point[] = [(2,3),(5,6)]",
+    "const Points: number[] = [3,7]",
+    "const Count: number = Points.length",
+    "const FlagValue: number = if (Flag) { 5 } else { 0 }",
+    "const Edge: line = segment(start: (0,0), end: (8,0))"
+  ];
+  const source = [
+    "nui 1", "record Packet(value: number)", "module Values() {",
+    ...(form === "direct"
+      ? ["  export {", ...declarations.map(line => "    " + line), "  }"]
+      : [...declarations.map(line => "  " + line), "  export { Flag, Wrap, OtherPoints, Points, Count, FlagValue, Edge }"]),
+    "}", "instance Use = Values()",
+    "const Width: number = Use.Wrap.value",
+    "const Length: number = Use.Edge#length",
+    "const Size: number = Use.Count",
+    "const Branch: number = Use.FlagValue",
+    "point Marker = coordinate(x: Width, y: Length)",
+    "point Number = coordinate(x: Size, y: Branch)"
+  ].join("\n");
+  const compiled = compileFreshCanonicalText(source, true).currentCompiled;
+  expect(compiled.diagnostics).toEqual([]);
+  if (form === "direct") {
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const snapshot = { source: { normalizedSource: source, sourceRevision }, semantic: { compiled, sourceRevision } };
+    for (const name of ["Wrap", "OtherPoints", "Points", "Edge"]) {
+      const renamed = planDslRenameEditsResult(snapshot, source.indexOf("const " + name + ":") + "const ".length + 1, `New${name}`);
+      expect.soft(renamed.status, name).toBe("ok");
+      if (renamed.status !== "ok") continue;
+      const text = [...renamed.plan.edits].reverse().reduce(
+        (current, edit) => current.slice(0, edit.from) + edit.newText + current.slice(edit.to), source
+      );
+      expect.soft(text).toContain(`    ${name}: New${name}`);
+      expect.soft(compileFreshCanonicalText(text, true).currentCompiled.diagnostics).toEqual([]);
+    }
+  }
+  expect(compiled.moduleSemanticAnalysis?.definitions[0]?.exports.map(entry => [entry.name, entry.kind])).toEqual([
+    ["Flag", "scalar"], ["Wrap", "record"], ["OtherPoints", "collection"], ["Points", "collection"], ["Count", "scalar"], ["FlagValue", "scalar"], ["Edge", "geometry"]
+  ]);
+  if (!compiled.document) throw new Error("Expected an evaluable document");
+  const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+    compiledDocument: compiled as Parameters<typeof buildEvaluationOptions>[0]["compiledDocument"],
+    evaluationLimitIndex: compiled.document.evaluationLimitIndex
+  }));
+  expect(result.errors).toEqual([]);
+  for (const [name, x, y] of [["Marker", 9, 8], ["Number", 2, 5]] as const) {
+    const element = compiled.document.elements.find(candidate => candidate.name === name);
+    expect(result.computedGeometry.get(element!.id)).toMatchObject({ kind: "point", x, y });
+  }
 });

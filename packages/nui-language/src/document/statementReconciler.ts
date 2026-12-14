@@ -268,6 +268,74 @@ export const reconcileStatements = (
     if (!oldResidue.has(oldIndex) || !newResidue.has(newIndex)) continue;
     match(oldIndex, newIndex, 1);
   }
+  // A previously authored direct const can split into an ordinary const and
+  // the exact in-place public mapping. Preserve identity for this specific
+  // relocation, not for a generic moved-and-renamed declaration. Anchor both
+  // tables in already matched Module definitions and compare the authored
+  // declaration and complete table bytes (including sibling/entry order).
+  if (oldStatements.some(statement => statement.kind === "typedDeclaration" && statement.directModuleExportConst)) {
+    const oldSource = oldLines.join("\n");
+    const newSource = newLines.join("\n");
+    const proposals: Array<{ oldConst: number; newConst: number; oldTable: number; newTable: number }> = [];
+    for (const [newTableIndex, table] of newStatements.entries()) {
+      if (table.kind !== "moduleExportBlock" || table.enclosing?.statementIndex === undefined) continue;
+      const beforeOwner = oldBlockByNewBlock.get(table.enclosing.statementIndex);
+      if (beforeOwner === undefined || oldStatements[beforeOwner]?.kind !== "moduleDefinition" ||
+          newStatements[table.enclosing.statementIndex]?.kind !== "moduleDefinition") continue;
+      const oldTables = oldStatements.flatMap((candidate, index) => candidate.kind === "moduleExportBlock" &&
+        candidate.enclosing?.statementIndex === beforeOwner ? [{ table: candidate, index }] : []);
+      if (oldTables.length !== 1 || newStatements.filter(candidate =>
+        candidate.kind === "moduleExportBlock" && candidate.enclosing?.statementIndex === table.enclosing!.statementIndex).length !== 1) continue;
+      const oldTable = oldTables[0]!;
+      if (oldTable.table.entries.length !== table.entries.length) continue;
+      const movedCandidates = newStatements.flatMap((candidate, index) => candidate.kind === "typedDeclaration" &&
+        !candidate.directModuleExportConst && !candidate.exported &&
+        candidate.enclosing?.statementIndex === table.enclosing!.statementIndex &&
+        candidate.endLine + 1 === table.line ? [{ candidate, index }] : []);
+      if (movedCandidates.length !== 1) continue;
+      const { candidate, index: newConst } = movedCandidates[0]!;
+      const candidateStart = candidate.keywordPhysicalSpan?.segments[0]?.from;
+      const candidateName = candidate.namePhysicalSpan?.segments[0];
+      if (candidateStart === undefined || !candidateName) continue;
+      const candidateEnd = candidate.physicalSpan.segments.at(-1)?.to;
+      if (candidateEnd === undefined) continue;
+      const afterText = newSource.slice(candidateStart, candidateEnd);
+      const beforeTableText = oldSource.slice(oldTable.table.documentRange.from, oldTable.table.documentRange.to);
+      const afterTableText = newSource.slice(table.documentRange.from, table.documentRange.to);
+      for (const [entryIndex, entry] of oldTable.table.entries.entries()) {
+        const range = entry.directConstPhysicalSpan;
+        const first = range?.segments[0], last = range?.segments.at(-1), name = entry.namePhysicalSpan?.segments[0];
+        const mapping = table.entries[entryIndex];
+        if (!first || !last || !name || !mapping || mapping.shorthand || mapping.directConstSpan || mapping.layerKeywordSpan ||
+            mapping.targetSegments.length !== 1 || mapping.targetSegments[0]?.name !== candidate.name ||
+            (entry.name !== mapping.name && entry.name !== candidate.name) ||
+            (entry.name === mapping.name && entry.name === candidate.name)) continue;
+        const begin = first.from - oldTable.table.documentRange.from;
+        const end = last.to - oldTable.table.documentRange.from;
+        const oldDecl = oldSource.slice(first.from, last.to);
+        const renamed = oldDecl.slice(0, name.from - first.from) + candidate.name + oldDecl.slice(name.to - first.from);
+        if (afterText !== renamed) continue;
+        const mappingText = `${mapping.name}: ${candidate.name}`;
+        const retained = (extra: string) => beforeTableText.slice(0, begin) + mappingText + extra + beforeTableText.slice(end);
+        if (afterTableText !== retained("") && (entryIndex + 1 >= table.entries.length || afterTableText !== retained(","))) continue;
+        const oldConst = oldStatements.findIndex(statement => statement.kind === "typedDeclaration" &&
+          statement.directModuleExportConst === true && statement.enclosing?.statementIndex === beforeOwner &&
+          statement.documentRange.from === first.from && statement.documentRange.to === last.to &&
+          statement.namePhysicalSpan?.segments[0]?.from === name.from);
+        if (oldConst >= 0) proposals.push({ oldConst, newConst, oldTable: oldTable.index, newTable: newTableIndex });
+      }
+    }
+    for (const proposal of proposals) {
+      const { oldConst, newConst, oldTable, newTable } = proposal;
+      if (proposals.filter(candidate => candidate.oldConst === oldConst || candidate.newConst === newConst ||
+          candidate.oldTable === oldTable || candidate.newTable === newTable).length !== 1) continue;
+      const ready = (before: number, after: number) =>
+        (oldResidue.has(before) && newResidue.has(after)) || assignedIds.get(after) === oldStatementIds.get(before);
+      if (!ready(oldConst, newConst) || !ready(oldTable, newTable)) continue;
+      if (newResidue.has(newConst)) match(oldConst, newConst, 2);
+      if (newResidue.has(newTable)) match(oldTable, newTable, 2);
+    }
+  }
   // ==== スコープキー(親の対応が変わるまでのみ再利用) ====
   const computeScopeKey = (side: "old" | "new", index: number): string => {
     const statements = side === "old" ? oldStatements : newStatements;

@@ -25,6 +25,7 @@ import {
   type DocumentTextRange,
   type MultiDocumentSourceSnapshot
 } from "./multiDocumentPrimitives";
+import { directConstEditsExactlyCover, type DirectConstRelocation } from "./typedRenameSplice";
 import type { MultiDocumentPublicApiEntry } from "./multiDocumentPublicApi";
 
 export type MultiDocumentSemanticOccurrence = {
@@ -85,19 +86,42 @@ export const projectDslSemanticDocumentView = (input: {
   const compiledIsExact =
     compiledSource.source === input.source.normalizedSource &&
     (input.source.kind !== "root-current" || compiledSource.sourceRevision === input.source.sourceRevision);
-  const shorthandSlots = new Map<string, DocumentQualifiedSemanticIdentity<string>>();
+  const shorthandSlots = new Map<string, {
+    identity: DocumentQualifiedSemanticIdentity<string>;
+    directBackingStatementId?: string;
+  }>();
   for (const occurrence of index.occurrences) {
     if (occurrence.kind !== "declaration" || occurrence.identity.kind !== "module" ||
         occurrence.identity.target.kind !== "moduleExportSlot") continue;
     const slot = moduleExportShorthandSlotAt(input.compiled, occurrence.from, occurrence.to);
     if (!slot || moduleSemanticTargetKey(slot) !== moduleSemanticTargetKey(occurrence.identity.target)) continue;
     const identity = identityFor(occurrence.identity);
-    if (identity) shorthandSlots.set(`${occurrence.from}:${occurrence.to}`, identity);
+    if (!identity) continue;
+    const ids = input.compiled.statementMap?.statementIdByStatementIndex;
+    const table = input.compiled.statements.find((statement, index) =>
+      statement.kind === "moduleExportBlock" && ids?.get(index) === slot.statementId);
+    const entry = table?.kind === "moduleExportBlock" ? table.entries[slot.entryIndex] : undefined;
+    const definition = (input.compiled.moduleSemanticAnalysis ?? input.compiled.sourceSemanticAnalysis)
+      ?.definitions.find(item => item.statementId === slot.moduleStatementId);
+    const sourceSlot = definition?.sourceExportEntries?.find(item =>
+      item.blockStatementId === slot.statementId && item.entryIndex === slot.entryIndex);
+    const direct = entry?.directConstSpan && sourceSlot && input.compiled.statements.some((statement, index) => {
+      const range = statement.namePhysicalSpan?.segments[0];
+      return statement.kind === "typedDeclaration" && statement.directModuleExportConst &&
+        ids?.get(index) === sourceSlot.targetStatementId && range?.from === occurrence.from && range.to === occurrence.to;
+    }) ? sourceSlot.targetStatementId : undefined;
+    shorthandSlots.set(`${occurrence.from}:${occurrence.to}`, { identity, directBackingStatementId: direct });
   }
   const occurrences = index.occurrences.flatMap((occurrence) => {
     const identity = identityFor(occurrence.identity);
     const range = { from: occurrence.from, to: occurrence.to };
-    const publicSlot = occurrence.kind === "reference" && shorthandSlots.get(`${range.from}:${range.to}`);
+    const pairing = shorthandSlots.get(`${range.from}:${range.to}`);
+    const selected = occurrence.identity;
+    const backingId = selected.kind === "module" && selected.target.kind === "moduleSource"
+      ? selected.target.statementId : selected.kind === "recordValue" ? selected.statementId : undefined;
+    const publicSlot = pairing &&
+      (occurrence.kind === "reference" || (backingId && backingId === pairing.directBackingStatementId))
+      ? pairing.identity : undefined;
     return identity && sourceRangeIsExact(input.source.normalizedSource, range)
       ? [{ kind: occurrence.kind, identity, range,
           ...(publicSlot && !sameIdentity(identity, publicSlot) ? { backingOfExportShorthand: publicSlot } : {}) }]
@@ -339,8 +363,7 @@ export const selectProvenExportShorthandBacking = (
 ): MultiDocumentSemanticOccurrence | null => {
   const identities = new Set(shortestMatches.map(occurrence => identityKey(occurrence.identity)));
   if (identities.size !== 2) return null;
-  const backings = shortestMatches.filter(occurrence => occurrence.kind === "reference" &&
-    occurrence.backingOfExportShorthand && shortestMatches.some(slot =>
+  const backings = shortestMatches.filter(occurrence => occurrence.backingOfExportShorthand && shortestMatches.some(slot =>
       slot.kind === "declaration" &&
       sameIdentity(slot.identity, occurrence.backingOfExportShorthand!) &&
       slot.location.range.from === occurrence.location.range.from &&
@@ -556,7 +579,7 @@ export type MultiDocumentRenameEdit = {
 };
 
 export type MultiDocumentRenameDocumentProofResult =
-  | { status: "ok"; edits: readonly MultiDocumentRenameEdit[] }
+  | { status: "ok"; edits: readonly MultiDocumentRenameEdit[]; directConst?: DirectConstRelocation }
   | { status: "rejected"; reason?: string };
 
 export type MultiDocumentRenameUniverse = {
@@ -667,7 +690,10 @@ export const planMultiDocumentRename = (input: {
       newName: input.newName,
       universe: proofUniverse
     });
-    if (proof.status !== "ok" || !editsSafelyCoverOccurrences(source.normalizedSource, proof.edits, occurrences)) {
+    if (proof.status !== "ok" || !(proof.directConst
+      ? directConstEditsExactlyCover(source.normalizedSource, proof.edits, proof.directConst,
+          occurrences.map(item => ({ ...item.location.range, kind: item.kind })))
+      : editsSafelyCoverOccurrences(source.normalizedSource, proof.edits, occurrences))) {
       return { status: "rejected", reason: "unsafe-edit-proof" };
     }
     documents.push({
