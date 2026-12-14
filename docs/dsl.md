@@ -26,7 +26,10 @@ Module instance inside a Group. Optional member and geometry reads use
 zero-based suffix such as `Mark[1]` or `Mark[i]`.
 The suffix is an occurrence expression after the resolved source reference, not
 part of a qualified path; bare `Mark` is not allowed to silently choose
-occurrence zero when multiple loop occurrences are available. Choice values use
+occurrence zero when multiple loop occurrences are available. In `extract`
+intervals, use `Guide#start` or `Guide#end` to use another drawable’s endpoint
+as a point boundary. Bare `start` and `end` refer to the extracted source.
+Choice values use
 `@option`; their names remain unprefixed in `choice(...)` declarations.
 
 Use a top-level `example { ... }` block to keep trial geometry and Module

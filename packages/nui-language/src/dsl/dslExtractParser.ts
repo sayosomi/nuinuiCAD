@@ -1,6 +1,6 @@
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { parseNameWithModifiers, type DslCallDiagnostic } from "./dslCallParser";
-import { parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslAttribute, DslExtractPart, DslSpan, DslStatementBase } from "./dslTypes";
 
 const trim = (source: string, start: number, end: number): DslSpan => {
@@ -83,7 +83,10 @@ export const parseDslExtract = (source: string, declaration: "extract" | "transf
       const leftSpan = trim(source, colon + 1, separator), rightSpan = trim(source, separator + 2, span.end);
       const left = source.slice(leftSpan.start, leftSpan.end), right = source.slice(rightSpan.start, rightSpan.end);
       for (const [value, boundSpan] of [[left, leftSpan], [right, rightSpan]] as const) {
-        if (value !== "start" && value !== "end" && parseDslSourceReference(value).kind !== "valid") report("extract-point-boundary-required", boundSpan, "境界は start / end または明示的な点参照で指定してください。");
+        if (value === "start" || value === "end" || parseDslSourceReference(value).kind === "valid") continue;
+        const endpoint = parseDslAuthoredGeometryOperandReference(value);
+        if (endpoint?.property === "start" || endpoint?.property === "end") continue;
+        report("extract-point-boundary-required", boundSpan, "境界は start / end または明示的な点参照で指定してください。");
       }
       parts.push({ ...partHead, kind: "interval", colonSpan, left, leftSpan, right, rightSpan, intervalSpan: { start: separator, end: separator + 2 } });
     }

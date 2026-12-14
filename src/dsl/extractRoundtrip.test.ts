@@ -37,6 +37,27 @@ describe("extract saved Source and serializer", () => {
     expect(reparsed.diagnostics).toEqual([]);
     expect(serializeExtractDeclaration(reparsed.statements[0] as typeof head)).toBe(formatted);
   });
+  it("#2389 round-trips direct endpoint spelling and physical geometry", () => {
+    const prefix = base + "line Guide = segment(start: (20,0), end: (70,0))\n";
+    const authored = prefix + "extract E(source: Path, parts: [middle: Guide#start..Guide#end])";
+    const cold = compileFreshCanonicalText(authored, true);
+    expect(cold.status).toBe("valid");
+    const head = parseDsl(authored).statements.find(statement => statement.kind === "extract");
+    if (head?.kind !== "extract") throw Error("extract head absent");
+    const serialized = serializeExtractDeclaration(head);
+    expect(serialized).toContain("middle: Guide#start..Guide#end");
+    const warm = compileCanonicalText(cold, prefix + serialized);
+    expect(warm.status).toBe("valid");
+    expect(warm.doc.document.elements.map(element => element.id)).toEqual(cold.doc.document.elements.map(element => element.id));
+    const reopened = compileFreshCanonicalText(prefix + serialized, true);
+    expect(reopened.status).toBe("valid");
+    const computed = evaluateElementsReference(reopened.doc.document.elements,
+      buildEvaluationOptions({ compiledDocument: reopened.doc, evaluationLimitIndex: undefined }));
+    expect([...computed.computedGeometry.values()].find(value => value.kind === "joinedPath")).toMatchObject({
+      length: 50, start: { x: 20, y: 0 }, end: { x: 70, y: 0 }
+    });
+  });
+
   it.each(extractFixtures)("round-trips and reevaluates the explicit $count-part nui 1 fixture", fixture => {
     const parsed = parseDsl(fixture.source);
     const head = parsed.statements.find(statement => statement.kind === "extract")!;

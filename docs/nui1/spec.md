@@ -1151,8 +1151,11 @@ runtime owner and subsequent transformations do not affect the captured source
 or siblings. Module instances and statement `for`/`if` occurrences preserve
 these separate identities, including references to an outer-loop source.
 
-Each boundary is `start`, `end`, or an explicit point reference. Points must
-resolve to exactly one station on the captured source within 0.001 mm. Adjacent
+Each boundary is `start`, `end`, or an explicit point reference. Use an authored
+point name or a derived endpoint such as `Guide#start` or `Guide#end`; a derived
+endpoint keeps the receiver’s ordinary scope and preceding recipe prefix.
+The bare forms `start` and `end` name the extract source’s own endpoints.
+Points must resolve to exactly one station on the captured source within 0.001 mm. Adjacent
 segment endpoints denote one shared station; distinct visits to a repeated
 coordinate remain ambiguous. Off-source or ambiguous points, invalid or
 non-finite sources, and zero intervals fail deterministically.

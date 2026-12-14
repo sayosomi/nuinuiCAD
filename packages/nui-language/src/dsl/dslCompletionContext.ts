@@ -80,6 +80,7 @@ export type DslCompletionContext =
       authoredGeometrySelectors?: readonly (string | number)[];
       optional?: true;
       expectedGeometryEndpoint?: true;
+      extractBoundaryEndpoint?: true;
       expectedGeometryEndpointStageMembers?: readonly string[];
     }
   | { kind: "declaredType"; from: number; to: number; bindingKind: "const" }
@@ -772,6 +773,16 @@ export const dslCompletionContextAt = (
       if (span) {
         const point = Boolean(pointSpan);
         const token = code.slice(span.start, pos).trimStart();
+        if (authoredGeometry && pointSpan && head.declaration === "extract" && token.includes("#")) {
+          const endpoint = typedGeometryPropertyCompletionContextAt(code, pos, pointSpan, null, authoredGeometry);
+          if (!endpoint || endpoint.optional || endpoint.authoredGeometryMemberOptional ||
+              endpoint.authoredGeometrySelectors?.length !== 0) return null;
+          const suffix = code.slice(pos, pointSpan.end);
+          const selectorTail = /^[\p{L}\p{N}_]*/u.exec(suffix)![0];
+          if (suffix.slice(selectorTail.length).trim()) return null;
+          return { kind: "elementParameter", ...endpoint, to: pos + selectorTail.length, sigil: false,
+            expectedScalarType: null, expectedGeometryEndpoint: true, extractBoundaryEndpoint: true };
+        }
         const qualified = token.lastIndexOf("::");
         if (qualified >= 0 && !token.startsWith("@")) return { kind: "moduleQualifiedMember", from: pos - (token.length - qualified - 2), to: pos,
           qualifiedInstanceName: token.slice(0, qualified), expectedGeometryKind: point ? "point" : "path" };

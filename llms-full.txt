@@ -1005,12 +1005,12 @@ nui 1
 layer draft
 layer finished
 line L in draft = segment(start: (0, 0), end: (100, 0))
-point Cut = coordinate(x: 40, y: 0)
+line Guide in draft = segment(start: (40, 0), end: (70, 0))
 extract E in finished(
   source: L,
   parts: [
-    lower: start..Cut,
-    upper: Cut..end,
+    lower: start..Guide#start,
+    upper: Guide#start..end,
   ],
 )
 move E.upper(from: (0, 0), to: (0, 20))
@@ -1023,7 +1023,9 @@ choose explicit output layers in SVG/Print separately.
 
 Sources may be straight lines, arcs, cubic Beziers, offsets, polylines,
 joined paths, or typed path captures. Boundaries are `start`, `end`, or explicit
-point references. Referenced points must lie uniquely on the captured source
+point references, including named points and derived endpoints such as
+`Guide#start` and `Guide#end`. Bare `start` and `end` still name the extract
+source's own endpoints. Referenced points must lie uniquely on the captured source
 (within 0.001 mm). Ambiguous repeated coordinates, off-path points, invalid
 or non-finite geometry, and zero intervals produce diagnostics.
 

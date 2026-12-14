@@ -150,6 +150,36 @@ const evaluateCompiledWithRust = (compiled: ReturnType<typeof compileDslDocument
   ));
 };
 
+it("#2389 evaluates imported extract endpoint intervals through the saved graph", async () => {
+  const libraryText = [
+    "nui 1", "export module Piece(guide: path) {",
+    "  line L = segment(start: (0, 0), end: (100, 0))",
+    "  extract E(source: L, parts: [lower: start..guide#start, middle: guide#start..guide#end, upper: guide#end..end])",
+    "}"
+  ].join("\n");
+  const root = rootSource("file:///issue-2389/main.nui", [
+    "nui 1", 'import "./library.nui" as Lib',
+    "line Guide = segment(start: (20, 0), end: (70, 0))",
+    "instance A = Lib::Piece(guide: Guide)"
+  ].join("\n"));
+  const library = savedSource("file:///issue-2389/library.nui", "2389-library", libraryText);
+  const { graph, compiled } = await compileImported(root, new Map([[root.documentId + "|./library.nui", library]]), undefined, undefined, true);
+  expect(graph.valid, JSON.stringify(graph.diagnostics)).toBe(true);
+  expect(compiled.diagnostics).toEqual([]);
+  for (const result of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+    expect(result.errors).toEqual([]);
+    expect(result.geometryValueErrors).toEqual([]);
+    const parts = [...result.computedGeometry.values()].filter(row => row.kind === "joinedPath");
+    expect(parts).toHaveLength(3);
+    expect(new Set(parts.map(row => row.elementId)).size).toBe(3);
+    for (const [name, start, end] of [["lower", 0, 20], ["middle", 20, 70], ["upper", 70, 100]] as const) {
+      const row = parts.find(value => value.name?.split("::").at(-1) === name);
+      expect(row).toMatchObject({ start: { x: start, y: 0 }, end: { x: end, y: 0 }, length: end - start });
+      expect(row?.elementId).not.toBe(compiled.document?.elements.find(el => el.name === "Guide")?.id);
+    }
+  }
+});
+
 it("#2320 preserves authored geometry selectors in graph-bound collection conditions", async () => {
   const libraryText = `nui 1
 export module Pick(width: number) {
