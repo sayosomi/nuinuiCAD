@@ -105,22 +105,58 @@ force-push, add unrelated changes, or use empty filler commits to force CI.
 
 ### Independent review
 
-Require an independent review of the exact pushed HEAD before integration.
-Never omit the first independent review. The implementing agent's own review
-does not qualify.
+Require independent review for the current exact Base and pushed HEAD before
+integration. Never omit the first independent review. The implementing agent's
+own review does not qualify. Use the
+[trusted pinned-review procedure](../../.agents/skills/nuinuicad-independent-review/SKILL.md)
+from the verified Base or trusted default branch, never from candidate changes.
+Use the currently authorized review route; the existing Chat route remains
+in effect until coordinated activation under the project Issue policy. This
+document neither dispatches reviewers nor activates a new route.
 
-**Activation gate.** Keep the existing exact-HEAD requirement, including for
-the PR that introduces this policy, until this policy and the corresponding
-[dev-context Issue-policy change](https://github.com/sayosomi/dev-context/issues/381)
-have both been merged, both authoritative main branches have been read back,
-and the explicit activation checkpoint in that Work has been verified.
-Merging this product policy alone does not activate the exception.
+**Coverage and collective PASS.** A single independent reviewer may cover the
+whole contract, or coverage may be divided into independently assigned
+packets with stable IDs, actual inspected paths and contract scope, and
+explicit ownership of shared interfaces. The parent provides the manifest as
+an index, keeps the candidate stable where avoidable, and may aggregate
+verified records mechanically, but cannot author a substitute verdict, edit
+or suppress findings, or count its own implementation judgment. Each
+reviewer posts their own exact-pair record and reads it back, on the PR
+Conversation or the expressly approved pre-PR Issue checkpoint. An Issue
+checkpoint does not pass a later PR HEAD.
 
-After activation, an independent re-review may be omitted only if the last
-actual independent review was PASS with no unresolved findings, the PR Base
-still exactly matches that review's Base, and the cumulative changes from its
-reviewed HEAD to the current pushed HEAD are proven to consist solely of
-one of the following:
+Collective PASS requires every required packet to PASS with verified,
+current records on the same full Base and HEAD, complete applicable contract,
+diff and interface coverage, and no unresolved blockers. A single packet
+covering all of that can establish collective PASS. Overlap does not fill
+an uncovered interface. A FAIL blocks integration; missing, unconfirmed,
+conflicting, stale or incomplete evidence, including a required packet
+reported BLOCKED or OUTDATED, cannot establish PASS. Refresh the pair and
+material contract before verdict publication and again before merge. Do not
+transfer a verdict to a changed pair.
+
+For required delta review, compare against actual independent records and
+their cumulative changed scope, not an intervening unreviewed checkpoint.
+Resolve all applicable prior blockers and check affected owners, paths,
+and cross-packet interfaces. Repartition or widen through the applicable
+trusted procedure when a change or missing proof invalidates prior coverage.
+Re-establish exact current coverage through new verdicts unless the narrow
+exception below is already active and proven.
+
+**Limited-omission activation gate.** Keep exact-HEAD independent review
+until both the corresponding product and
+[dev-context Issue-policy changes](https://github.com/sayosomi/dev-context/issues/381)
+are merged, both authoritative main branches are read back, and the explicit
+activation checkpoint for that omission is verified. The policy that
+introduces the omission cannot use its own exception. Its
+[recorded activation](https://github.com/sayosomi/dev-context/issues/381#issuecomment-7596165054)
+applies to the limited omission only, not to a change of reviewer route.
+
+The limited independent re-review omission, once activated, applies only
+when the last actual independent review was a collective PASS with no
+unresolved findings, the PR Base still exactly matches that review's Base,
+and the cumulative changes from its reviewed HEAD to the current pushed
+HEAD are proven to consist solely of one of the following:
 
 1. All tracked file contents are identical, and the only change is an
    additive `CI-Verification:` trailer request for required CI coverage. No CI
@@ -137,17 +173,19 @@ impact or insufficient evidence require independent review of the current
 HEAD. When re-review is required, follow the existing independent review
 procedure for delta or full review.
 
-Before merging with an omission, record in the PR the previous independent
-PASS's Base and HEAD and its review record, the current pushed HEAD, and the
-reason supported by the inspected cumulative diff. Do not report the old PASS
+Before merging with an omission, record in the PR the previous actual
+collective PASS's Base and HEAD and its review records, the current pushed
+HEAD, and the reason supported by the inspected cumulative diff. Do not
+report the old PASS
 as an actual review of the current HEAD. The exception does not waive any
 current-HEAD CI, local verification, freshness, Human Manual E2E, or ordinary
 protected merge condition.
 
-Before the ordinary protected merge, verify the exact pushed HEAD's
-independent review or the recorded, active exception above, the PR base and
-tested merge commit, and the automatic, requested, and effective CI selection. Verify every required job and step actually
-succeeded for that revision. An intentional skip of an inapplicable gate is
+Before the ordinary protected merge, verify collective PASS for the current
+exact Base and pushed HEAD or the recorded, active exception above. Verify
+the PR Base and tested merge commit, and the automatic, requested, and
+effective CI selection. Verify every required job and step actually succeeded
+for that revision. An intentional skip of an inapplicable gate is
 different from a required skip. Aggregate green alone, a required gate that
 is pending, missing, skipped, failed or cancelled, identity drift, or unknown
 evidence does not authorize merge. Correct coverage gaps through the normal
