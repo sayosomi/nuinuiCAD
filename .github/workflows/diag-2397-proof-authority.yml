@@ -1,0 +1,170 @@
+name: PR 2397 exact generated proof candidate
+
+on:
+  push:
+    branches:
+      - dot/diag-2397-ci-failures
+    paths:
+      - .github/workflows/diag-2397-proof-authority.yml
+
+permissions:
+  contents: read
+
+jobs:
+  control:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Checkout exact previously tested code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 190aa27339fd4cab0167ee7a0a2d71fb368dc7f8
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Apply exact authority prototype and same controlled event
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 190aa27339fd4cab0167ee7a0a2d71fb368dc7f8
+          test "$(git show -s --format=%P HEAD)" = 'a71f4ec67632614d4191560b95819595cee010a5 ff3be93a87513822c726aec8b3189810e5da32ed'
+          test "$(git rev-parse 'HEAD^{tree}')" = b038056ca7faa62df614f6df848f9d089575b526
+          test "$(git hash-object src/vscode/VSCodeDrawingCanvas.tsx)" = 04ed1145549e82a69763047cdbe1745426ceca94
+          test "$(git hash-object vscode-extension/src/extension.test.ts)" = d339865fbfd4cdbd7587ddc1939d7041074843b6
+          python3 - <<'OVERLAY'
+          from pathlib import Path
+          import os
+          test = Path("vscode-extension/src/extension.test.ts")
+          s = test.read_text()
+          old = '            expect(after, "equivalent visibility must not retire or recompute selected proof").toEqual(before);'
+          assert s.count(old) == 1
+          s = s.replace(old, old + """
+                      if (rootOnly && generated) {
+                        const stateBefore = useCadUiStore.getState();
+                        const previousIds = stateBefore.selectedElementIds;
+                        expect(stateBefore.selectionSubject).toMatchObject({ kind: "generated", generatedElementId: subject.id });
+                        const controlBefore = snapshots();
+                        await act(async () => {
+                          useCadUiStore.setState({ selectedElementIds: [...previousIds] });
+                          await Promise.all([...pending]);
+                        });
+                        await act(async () => { await Promise.all([...pending]); });
+                        const stateAfter = useCadUiStore.getState();
+                        expect(stateAfter.selectedElementIds).not.toBe(previousIds);
+                        expect(stateAfter.selectedElementIds).toEqual(previousIds);
+                        expect(stateAfter.selectionSubject).toBe(stateBefore.selectionSubject);
+                        expect(stateAfter.generatedCanvasSelectionEligibility?.get(subject.id)?.visibilityToken)
+                          .toBe(stateBefore.generatedCanvasSelectionEligibility?.get(subject.id)?.visibilityToken);
+                        expect(snapshots(), "equal ordered IDs must not retire/recompute the actual generated proof").toEqual(controlBefore);
+                      }
+          """)
+          test.write_text(s)
+          hook = Path("src/vscode/useVSCodeCanvasReferenceCopy.ts")
+          s = hook.read_text()
+          def repl(a, b):
+              global s
+              assert s.count(a) == 1, a
+              s = s.replace(a, b, 1)
+          repl('import { useCallback', 'import { shallow } from "zustand/shallow";\nimport { useCallback')
+          repl('export const canvasReferenceCopyPopupFits', """// Object churn during a render is not a new verified generated occurrence.
+          // Keep this proof comparison narrow: only ordinary current graph-generated
+          // single-copy preparations, never batch, local, stale, or unverified proofs.
+          export const sameLiveGeneratedCopyAuthority = (
+            left: CanvasReferenceCopyPreparation, right: CanvasReferenceCopyPreparation
+          ): boolean => {
+            const { graph: leftGraph, generated: leftGenerated, ...leftIdentity } = left.identity;
+            const { graph: rightGraph, generated: rightGenerated, ...rightIdentity } = right.identity;
+            if (!leftGraph || !rightGraph || !leftGenerated || !rightGenerated ||
+              left.batch || right.batch || left.identity.staleGraph || right.identity.staleGraph ||
+              left.identity.localGraph || right.identity.localGraph || left.localLeaves || right.localLeaves ||
+              !left.generatedVisibilityToken || left.generatedVisibilityToken !== right.generatedVisibilityToken ||
+              left.localPrivateModule !== right.localPrivateModule || left.localUnsupported !== right.localUnsupported ||
+              left.graphPrivateTemplateId !== right.graphPrivateTemplateId || left.displayName !== right.displayName ||
+              !shallow(left.hiddenLayerIds, right.hiddenLayerIds) || !shallow(leftIdentity, rightIdentity)) return false;
+            const { instancePath: leftInstancePath, ...leftGraphKey } = leftGraph;
+            const { instancePath: rightInstancePath, ...rightGraphKey } = rightGraph;
+            const { occurrencePath: leftOccurrencePath, ...leftGeneratedKey } = leftGenerated;
+            const { occurrencePath: rightOccurrencePath, ...rightGeneratedKey } = rightGenerated;
+            return shallow(leftGraphKey, rightGraphKey) && shallow(leftInstancePath, rightInstancePath) &&
+              shallow(leftGeneratedKey, rightGeneratedKey) && leftOccurrencePath.length === rightOccurrencePath.length &&
+              leftOccurrencePath.every((step, i) => shallow(step, rightOccurrencePath[i]));
+          };
+          
+          export const canvasReferenceCopyPopupFits""")
+          repl("  useLayoutEffect(() => retire, [isCurrent, post, preparation, retire]);", """  // Unmount or a changed transport always retires. In-place render updates
+            // retain only a still-current, equivalent verified graph-generated proof.
+            useLayoutEffect(() => retire, [retire]);
+            useLayoutEffect(() => {
+              const previous = proofRef.current;
+              if (previous && (!preparation || !sameLiveGeneratedCopyAuthority(previous, preparation) || !isCurrent(previous))) retire();
+            }, [isCurrent, preparation, retire]);""")
+          repl("      if (disposed || !isCurrent(preparation)) return;\n      const next = ++generation.current;", """      if (disposed || !isCurrent(preparation)) return;
+                const previous = proofRef.current;
+                if (previous && sameLiveGeneratedCopyAuthority(previous, preparation) && isCurrent(previous)) return;
+                const next = ++generation.current;""")
+          hook.write_text(s)
+          
+          canvas = Path("src/vscode/VSCodeDrawingCanvas.tsx")
+          s = canvas.read_text()
+          repl('import { canvasReferenceCopyPopupFits, useVSCodeCanvasReferenceCopy,', 'import { canvasReferenceCopyPopupFits, sameLiveGeneratedCopyAuthority, useVSCodeCanvasReferenceCopy,')
+          repl('      if ((!prepared.batch && copyPreparationRef.current?.identity !== prepared.identity) ||', """      const currentPreparation = copyPreparationRef.current;
+                if ((!prepared.batch && currentPreparation?.identity !== prepared.identity &&
+                    (!currentPreparation || !sameLiveGeneratedCopyAuthority(prepared, currentPreparation))) ||""")
+          repl('''        if (next.selectedElementId !== previous.selectedElementId ||
+                    next.selectedElementIds !== previous.selectedElementIds ||
+                    next.selectionSubject !== previous.selectionSubject ||
+                    !shallow(next.hiddenCanvasLayerIds, previous.hiddenCanvasLayerIds) ||
+                    next.activePickModeSession !== previous.activePickModeSession ||
+                    (prepared?.identity.staleGraph && next.showCanvasPoints !== previous.showCanvasPoints) ||
+                    eligibilityChanged) {
+                    retireReferenceCopy();''','''        if (next.selectedElementId !== previous.selectedElementId ||
+                    !shallow(next.selectedElementIds, previous.selectedElementIds) ||
+                    next.selectionSubject !== previous.selectionSubject ||
+                    !shallow(next.hiddenCanvasLayerIds, previous.hiddenCanvasLayerIds) ||
+                    next.activePickModeSession !== previous.activePickModeSession ||
+                    (prepared?.identity.staleGraph && next.showCanvasPoints !== previous.showCanvasPoints) ||
+                    eligibilityChanged) {
+                    retireReferenceCopy();''')
+          canvas.write_text(s)
+          OVERLAY
+          git diff --check
+          git diff --stat
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Prebuild Rust evaluation test binaries
+        env:
+          BUILD_PARITY: "true"
+        run: |
+          targets=(--example evaluate_fixture)
+          if [[ "$BUILD_PARITY" == "true" ]]; then
+            targets+=(--bin evaluation_stdio)
+          fi
+          cargo build --quiet --manifest-path rust-evaluator/Cargo.toml "${targets[@]}"
+
+      - name: Prebuild MCP bundle
+        run: |
+          npm run build:mcp
+          test -s mcp-server/dist/server.js
+      - name: Run all eight registered copy cases with original assertions
+        env:
+          VITEST_JUNIT_OUTPUT_FILE: ${{ runner.temp }}/proof-control.xml
+        run: npm test -- vscode-extension/src/extension.test.ts -t "real Canvas and registered Host copy"
+      - name: Retain diagnostic results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: proof-authority-control
+          path: ${{ runner.temp }}/proof-control.xml
+          if-no-files-found: ignore
+          retention-days: 1
