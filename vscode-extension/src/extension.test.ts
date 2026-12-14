@@ -23254,10 +23254,34 @@ it("#2310 proves the explicit default independently of a same-spelling scoped co
   await handle({ ...request, bindingId: innerNative.bindingId, localWitness: { kind: "default", terminalOffset: outer } });
   expect(mocks.showTextDocument).not.toHaveBeenCalled();
   expect(editor.edit).not.toHaveBeenCalled();
+  // Model a malformed compiler projection at the registered bridge. The
+  // authored bytes, real control and independently allocated key stay intact.
+  // A duplicate must not gain authority merely because the first row is valid.
+  const statements = native.statements;
+  const namespace = native.sourceLexicalNamespace!;
+  const defaultIndex = statements.findIndex(stmt => stmt.kind === "layerDeclaration" &&
+    stmt.configuration?.kind === "default");
+  expect(defaultIndex).toBeGreaterThan(-1);
+  const scopeOfStatement = new Map(namespace.scopeIndex.scopeOfStatement);
+  scopeOfStatement.set(statements.length, namespace.scopeIndex.rootScopeId);
+  Object.assign(native, { statements: [...statements, statements[defaultIndex]!],
+    sourceLexicalNamespace: { ...namespace, scopeIndex: { ...namespace.scopeIndex, scopeOfStatement } } });
+  try {
+    await handle({ ...request, bindingId: outerWeb.bindingId, localWitness: { kind: "default", terminalOffset: outer } });
+    expect(mocks.showTextDocument).not.toHaveBeenCalled();
+    expect(editor.edit).not.toHaveBeenCalled();
+  } finally {
+    Object.assign(native, { statements, sourceLexicalNamespace: namespace });
+  }
+
 });
 
 it("#2310 applies one native Canvas Layer edit to the current Source and rejects stale follow-ups", async () => {
-  const normalizedSource = "nui 1\nconst Show: boolean = true\nconst Alias: boolean = Show\nlayer Guide(visible: Alias)\nlayer default(visible: false) // keep\nconst Other: boolean = true\nlayer OtherLayer(visible: Other)\npoint P = coordinate(x: 0, y: 0)\n";
+  const normalizedSource = "nui 1\nconst Show: boolean = true\nconst Alias: boolean = Show\nlayer Guide(visible: Alias)\nlayer default(visible: false) // keep\nconst Other: boolean = true\nlayer OtherLayer(visible: Other)\npoint P = coordinate(x: 0, y: 0)\n" +
+    "module Piece(Input: boolean = true) {\n  const Local: boolean = true\n  layer Ink(visible: Input)\n" +
+    "  layer Detail(visible: Local)\n  line Edge in Ink = segment(start: (0, 0), end: (10, 0))\n" +
+    "  line EdgeOther in Detail = segment(start: (0, 2), end: (10, 2))\n" +
+    "  export { layer Ink: layer Ink, layer Detail: layer Detail }\n}\ninstance A = Piece(Input: false)\n";
   const source = normalizedSource.replace(/\n/g, "\r\n");
   const document = documentFor("/tmp/layer-native.nui", "file:///tmp/layer-native.nui", source);
   document.languageId = "nui";
@@ -23318,8 +23342,28 @@ it("#2310 applies one native Canvas Layer edit to the current Source and rejects
   expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, { selection: new vscode.Range(expectedCaret, expectedCaret) });
   expect(editor.edit).not.toHaveBeenCalled();
   expect(document.getText()).toBe(source);
+  const slots = snapshot!.compiled.document!.sourcePublicLayerVisibilitySlots!;
+  const parameter = slots.find(slot => slot.reference === "::A.Ink")?.callerParameter;
+  const definition = slots.find(slot => slot.reference === "::A.Detail")?.definitionControl;
+  expect(parameter?.name).toBe("Input");
+  expect(definition?.name).toBe("Local");
+  expect(parameter?.sourceOffset).toBe(normalizedSource.lastIndexOf("Input: false") + "Input: ".length);
+  expect(definition?.sourceOffset).toBe(normalizedSource.indexOf("Local:"));
+  for (const { key, token } of [
+    { key: parameter!.key, token: "false)" }, { key: definition!.key, token: "Local:" }
+  ]) {
+    const prefix = normalizedSource.slice(0, normalizedSource.lastIndexOf(token));
+    const line = prefix.split("\n").length - 1;
+    const caret = new vscode.Position(line, prefix.length - prefix.lastIndexOf("\n") - 1);
+    mocks.showTextDocument.mockClear();
+    await handler({ ...localRequest, bindingId: key, localWitness: undefined, normalizedSource: undefined });
+    expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, { selection: new vscode.Range(caret, caret) });
+  }
   for (const invalid of [
     { ...localRequest, localWitness: undefined },
+    { ...localRequest, localWitness: undefined, normalizedSource: undefined },
+    { ...localRequest, bindingId: parameter!.key },
+    { ...localRequest, bindingId: definition!.key },
     { ...localRequest, normalizedSource: normalizedSource + " " },
     { ...localRequest, documentVersion: document.version + 1 },
     { ...localRequest, documentUri: "file:///tmp/other.nui" },
@@ -23359,7 +23403,7 @@ it("#2310 rejects an old graph Layer F12 after saved dependency replacement and 
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2310-layer-definition-"));
   const rootPath = join(folder, "root.nui");
   const libraryPath = join(folder, "piece.nui");
-  const source = 'nui 1\nimport "./piece.nui" as lib\ninstance A = lib::Piece()\n';
+  const source = 'nui 1\nimport "./piece.nui" as lib\nconst Root: boolean = true\nlayer Guide(visible: Root)\ninstance A = lib::Piece()\n';
   const library = "nui 1\nexport module Piece() {\n  const Show: boolean = true\n  layer Ink(visible: Show)\n  export { layer Ink: layer Ink }\n}\n";
   const changed = library.replace("  const Show:", "  // shifted declaration\n  const Show:");
   const document = documentFor(rootPath, `file://${rootPath}`, source);
@@ -23421,7 +23465,19 @@ it("#2310 rejects an old graph Layer F12 after saved dependency replacement and 
     await handler({ ...oldRequest, bindingId: newBinding!.key });
     expect(mocks.openTextDocument).not.toHaveBeenCalled();
     expect(mocks.showTextDocument).not.toHaveBeenCalled();
-    await handler({ ...oldRequest, bindingId: newBinding!.key, graphRevision: refreshed.snapshot.graphRevision });
+    const from = source.indexOf("Guide");
+    const terminalOffset = source.indexOf("Root:");
+    const rootControl = refreshed.snapshot.compiled?.document?.sourceLayerBindingControls?.find(control => control.name === "Root");
+    expect(rootControl?.sourceOffset).toBe(terminalOffset);
+    const graphRequest = { ...oldRequest, graphRevision: refreshed.snapshot.graphRevision };
+    for (const key of [rootControl!.bindingId, newBinding!.key]) {
+      await handler({ ...graphRequest, bindingId: key, normalizedSource: source,
+        localWitness: { kind: "declaration", from, to: from + "Guide".length, terminalOffset } });
+    }
+    expect(mocks.openTextDocument).not.toHaveBeenCalled();
+    expect(mocks.showTextDocument).not.toHaveBeenCalled();
+    expect(editor.edit).not.toHaveBeenCalled();
+    await handler({ ...graphRequest, bindingId: newBinding!.key });
     const caret = new vscode.Position(3, "  const ".length);
     expect(mocks.openTextDocument).toHaveBeenCalledTimes(1);
     expect(mocks.showTextDocument).toHaveBeenCalledWith(dependency, { selection: new vscode.Range(caret, caret) });

@@ -676,15 +676,16 @@ export const CanvasLayerPanel = ({
           if (!group || !children?.length) return renderRow(layer);
           if (children[0] !== layer) return null;
           const knownImpact = group.impact === "nonLayer";
+          const groupDisabled = sourceEditsDisabled || children.some(child => child.sourceVisible === null);
           const unknownImpact = ja ? "他の用途への影響は未確認" : "Other Source effects unknown";
           return <div key={group.bindingId} className="canvas-layer-binding-group">
             <div className={knownImpact ? "canvas-layer-impact-row" : undefined}>
               <label className="canvas-layer-row" title={knownImpact ? undefined : unknownImpact}>
                 <input type="checkbox" aria-label={`Show layer group ${group.name}`}
                   checked={children.every(child => child.sourceVisible === true)}
-                  disabled={sourceEditsDisabled || children.some(child => child.sourceVisible === null)}
+                  disabled={groupDisabled}
                   onKeyDown={event => {
-                    if (event.key !== "F12" || sourceEditsDisabled) return;
+                    if (event.key !== "F12" || groupDisabled) return;
                     event.preventDefault();
                     event.stopPropagation();
                     onGroupDefinition?.(group.bindingId);
@@ -695,7 +696,7 @@ export const CanvasLayerPanel = ({
                 {!knownImpact && <small>{unknownImpact}</small>}
               </label>
               {knownImpact && <LayerImpactInfo name={group.name} ja={ja}
-                onDefinition={!sourceEditsDisabled && onGroupDefinition ? () => onGroupDefinition(group.bindingId) : undefined} />}
+                onDefinition={!groupDisabled && onGroupDefinition ? () => onGroupDefinition(group.bindingId) : undefined} />}
             </div>
             <details>
               <summary>{ja ? "対象Layer" : "Controlled Layers"}</summary>

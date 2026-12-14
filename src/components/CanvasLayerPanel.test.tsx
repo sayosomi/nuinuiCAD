@@ -779,3 +779,24 @@ it("#2310 refuses impact navigation when the source becomes stale with the popov
   expect(onGroupDefinition).not.toHaveBeenCalled();
   expect(onToggle).not.toHaveBeenCalled();
 });
+
+it("#2310 keeps the impact explanation but disables navigation when a group value is unresolved", () => {
+  const layer: CanvasLayerRow = {
+    id: "guide", name: "Guide", label: "Guide", isDefault: false, sourceVisible: null,
+    sourceGroup: { bindingId: "impact", name: "Show", impact: "nonLayer" },
+    sourceTarget: { kind: "declaration", statementId: "guide" }
+  };
+  const onGroupDefinition = vi.fn(), onGroupToggle = vi.fn();
+  render(<CanvasLayerPanel layers={[layer]} hiddenLayerIds={new Set()} sourceEdits
+    onToggle={vi.fn()} onGroupToggle={onGroupToggle} onGroupDefinition={onGroupDefinition}/>);
+  const checkbox = screen.getByRole<HTMLInputElement>("checkbox", { name: "Show layer group Show" });
+  expect(checkbox.disabled).toBe(true);
+  fireEvent.focus(screen.getByRole("button", { name: "Impact of Show" }));
+  expect(screen.getByText("Changing Show may also affect geometry and output.")).toBeTruthy();
+  const link = screen.getByRole<HTMLButtonElement>("button", { name: "Go to Definition" });
+  expect(link.disabled).toBe(true);
+  fireEvent.keyDown(checkbox, { key: "F12" });
+  fireEvent.click(link);
+  expect(onGroupDefinition).not.toHaveBeenCalled();
+  expect(onGroupToggle).not.toHaveBeenCalled();
+});
