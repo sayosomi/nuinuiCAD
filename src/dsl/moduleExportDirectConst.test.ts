@@ -118,6 +118,20 @@ describe("#2398 physical direct const declarations", () => {
     expect(parsed.statements.filter(s => s.kind === "blockEnd")).toHaveLength(2);
   });
 
+  it.each(["Existing,,", "Existing, \"bad-name\",", "Existing, Broken: ,"])(
+    "keeps a malformed same-row prefix inside its physically closed table: %s", prefix => {
+      const parsed = parseDsl([
+        "nui 1", "module Palette() {", "  const Existing: number = 5",
+        "  export {", "    " + prefix + " const A: number = 12",
+        "    const B: number = 8", "  }", "}"
+      ].join("\n"));
+      expect(parsed.diagnostics.some(d => d.code === "module-export-entry-invalid" || d.code === "module-export-target-invalid")).toBe(true);
+      expect(parsed.statements.find(s => s.kind === "moduleExportBlock")?.entries).toEqual([]);
+      expect(parsed.statements.filter(s => s.kind === "typedDeclaration").map(s => s.name)).toEqual(["Existing"]);
+      expect(parsed.statements.filter(s => s.kind === "blockEnd")).toHaveLength(1);
+    }
+  );
+
   it("formats the authored table without emitting a second declaration", () => {
     const normalizedSource = palette(' export {\n const A: number = 12 // mm\n const Ink: string = "#D0FBB2"\n }');
     const edits = queryDslFormatting({ normalizedSource, options: { tabSize: 2, insertSpaces: true } });

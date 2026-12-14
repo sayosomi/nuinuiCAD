@@ -189,6 +189,7 @@ import {
   analyzeMultiDocumentModuleSemantics,
   buildMultiDocumentImportGraph,
   buildMultiDocumentSemanticOccurrenceIndex,
+  projectMultiDocumentModuleSemanticDocumentView,
   type MultiDocumentImportGraph,
   moduleDeclarationContributor
 } from "@nuinuicad/nui-language/workspace";
@@ -9393,6 +9394,41 @@ it("#2398 applies the native public rename to both importers and refreshes the s
       for (const path of [a, b]) expect((await host.languageSemanticSnapshotFor(docs.get(path)!))?.compiled)
         .toBeDefined();
     });
+    const ownerIdentity = (
+      compiled: NonNullable<Awaited<ReturnType<typeof host.languageSemanticSnapshotFor>>>["compiled"],
+      expectedOwnerSource: string, publicName: string
+    ) => {
+      const context = compiled.moduleRuntimeContext;
+      const ownerId = canonicalVscodeDocumentId(target.uri);
+      const owner = context?.documentFor(ownerId);
+      if (!context?.valid || !owner || owner.source.kind !== "dependency-saved") {
+        throw new Error("Expected a current saved native owner");
+      }
+      expect(owner.source.normalizedSource).toBe(expectedOwnerSource);
+      const backing = owner.statementIdByStatementIndex.get(owner.statements.findIndex(
+        statement => statement.kind === "typedDeclaration" && statement.name === "Outline"
+      ));
+      const table = owner.statementIdByStatementIndex.get(owner.statements.findIndex(
+        statement => statement.kind === "moduleExportBlock"
+      ));
+      const slot = owner.moduleSemanticAnalysis.definitions[0]?.sourceExportEntries?.find(entry => entry.name === publicName);
+      const reference = projectMultiDocumentModuleSemanticDocumentView({
+        source: context.graph.rootSource, compiled
+      }).occurrences.find(row => row.kind === "reference" &&
+        row.range.from === location && row.range.to === location + publicName.length);
+      expect(backing).toBeDefined();
+      expect(table).toBeDefined();
+      expect(slot?.targetStatementId).toBe(backing);
+      expect(reference?.identity.documentId).toBe(ownerId);
+      return { backing, table, publicIdentity: reference?.identity };
+    };
+    const identitiesBefore = new Map();
+    for (const path of [a, b]) {
+      const compiled = (await host.languageSemanticSnapshotFor(docs.get(path)!))?.compiled;
+      if (!compiled) throw new Error("Expected the initial native saved importer graph");
+      identitiesBefore.set(path, ownerIdentity(compiled, ownerText, "Outline"));
+    }
+    expect(identitiesBefore.get(a)).toEqual(identitiesBefore.get(b));
     const provider = createNuiRenameProvider(vi.fn(() =>
       createLanguageAnalysisSession(callerText, { stagedRootScalarReferenceRoles: true })));
     expect(await provider.prepareRename!(asTextDocument(caller), position, undefined as never))
@@ -9433,6 +9469,7 @@ it("#2398 applies the native public rename to both importers and refreshes the s
         const compiled = (await host.languageSemanticSnapshotFor(document))?.compiled;
         if (!compiled?.document) throw new Error("Expected recompiled saved importer");
         expect(compiled.diagnostics).toEqual([]);
+        expect(ownerIdentity(compiled, targets.get(owner)!, "Width")).toEqual(identitiesBefore.get(path));
         const point = compiled.document.elements.find(element => element.name === "Result");
         expect(point).toBeDefined();
         const evaluated = evaluateElements(compiled.document.elements, buildEvaluationOptions({
