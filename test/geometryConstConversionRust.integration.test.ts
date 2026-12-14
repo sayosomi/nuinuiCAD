@@ -186,6 +186,19 @@ it("#2165 keeps the const's source Layer out of both output filters", async () =
   }
 });
 
+const expectDefaultStylePaint = (payload: EvaluationPayload, elementId: string) => {
+  const result = evaluationPayloadToResult(payload);
+  expect(result.effectiveDrawingModifierStrokes?.has(elementId)).toBe(false);
+  expect(result.effectiveDrawingModifierResolutions?.get(elementId)).toEqual({
+    visible: { value: true, winner: null },
+    widthPx: { value: 1, winner: null },
+    lineType: { value: "solid", winner: null },
+    color: { value: { kind: "themeRole", role: "foreground" }, winner: null },
+    fill: { value: null, winner: null },
+    fillOpacity: { value: 1, winner: null }
+  });
+};
+
 it("#2386 keeps const Style source-only in actual Rust, Canvas, print and SVG", async () => {
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string") throw new Error("expected a provisioned Rust executable");
@@ -208,6 +221,7 @@ it("#2386 keeps const Style source-only in actual Rust, Canvas, print and SVG", 
         `  const Beam: line${mark} = segment(start: (0, 0), end: Anchor)`,
         "  const Tail: line = segment(start: (3, 4), end: (9, 4))",
         `  const Route: path${mark} = join(paths: [Beam, Tail], closed: false)`,
+        "  const Measured: number = Anchor#x + Beam#length + Route#length",
         "  line Edge in Ink = segment(start: (0, 0), end: Anchor)",
         "  path Piece[Own] in Ink = from(source: Route)",
         "}",
@@ -237,8 +251,34 @@ it("#2386 keeps const Style source-only in actual Rust, Canvas, print and SVG", 
         const id = accepted.statementMap.statementIdByStatementIndex?.get(index);
         return result.computedGeometryValues?.find(entry => entry.occurrence.sourceStatementId === id)?.value;
       };
+      const edge = accepted.document.elements.find(element => element.name === "Edge")!;
+      const piece = accepted.document.elements.find(element => element.name === "Piece")!;
+      const ink = accepted.sourceLexicalNamespace?.layerDeclarations.find(layer => layer.name === "Ink");
+      if (!ink) throw new Error("missing Ink declaration");
+      const assignment = { layerName: "Ink", layerIdentity: ink.statementId, explicit: true };
+      const membership = accepted.document.sourceLayerMembershipsByElementId;
+      expect(membership?.get(edge.id)).toEqual(assignment);
+      expect(membership?.get(piece.id)).toEqual(assignment);
+      for (const name of ["Anchor", "Beam", "Tail", "Route"]) {
+        const index = accepted.statements.findIndex(statement => statement.name === name);
+        const id = accepted.statementMap.statementIdByStatementIndex?.get(index);
+        if (!id) throw new Error(`no authored const ID for ${name}`);
+        expect(accepted.statementMap.elementIdByStatementIndex.has(index)).toBe(false);
+        expect(membership?.has(id)).toBe(false);
+        if (name === "Anchor") {
+          expect(accepted.document.sourceLayerMembershipsBySourceStatementId?.get(id)).toEqual(assignment);
+        }
+      }
+      const measured = accepted.bindingAnalysis?.catalog.bindings.find(binding => binding.name === "Measured");
+      if (!measured) throw new Error("missing Measured binding");
       for (const result of [payload, reference]) {
         expect(result.errors).toEqual([]);
+        expect(evaluationPayloadToResult(result).computedScalarBindings?.get(measured.id)).toEqual({
+          status: "ok", type: { kind: "number" }, value: { kind: "number", value: 19 }
+        });
+        const computedIds = new Set(result.computedGeometry.map(geometry => geometry.elementId));
+        expect(result.effectiveVisibleElementIds.filter(id => computedIds.has(id)).sort()).toEqual([edge.id, piece.id].sort());
+        expectDefaultStylePaint(result, edge.id);
         expect(valueByName("Anchor", result)).toMatchObject(point(3, 4));
         expect(valueByName("Beam", result)).toMatchObject(line(0, 0, 3, 4));
         expect(valueByName("Route", result)).toMatchObject({
@@ -251,12 +291,14 @@ it("#2386 keeps const Style source-only in actual Rust, Canvas, print and SVG", 
       const presentation = projectCanvasLayerPresentation({
         compiledDocument: accepted, elements: accepted.document.elements, evaluation, sourceVisibility: true
       });
-      const visible = canvasLayerVisibleElementIds(new Set(evaluation.computedGeometry.keys()), presentation);
-      const edge = accepted.document.elements.find(element => element.name === "Edge")!;
-      const piece = accepted.document.elements.find(element => element.name === "Piece")!;
+      const inkRow = presentation.layers.find(layer => layer.name === "Ink");
+      expect(inkRow?.sourceTarget).toMatchObject({ kind: "declaration", statementId: ink.statementId });
+      expect(new Map([...presentation.layerIdByElementId].filter(([id]) => id === edge.id || id === piece.id)))
+        .toEqual(new Map([[edge.id, inkRow!.id], [piece.id, inkRow!.id]]));
+      const evaluatedVisibleDrawables = new Set(payload.effectiveVisibleElementIds.filter(id => evaluation.computedGeometry.has(id)));
+      const visible = canvasLayerVisibleElementIds(evaluatedVisibleDrawables, presentation);
       expect([...visible].sort()).toEqual([edge.id, piece.id].sort());
       expect(edge.modifierSourceIdentities ?? []).toEqual([]);
-      expect(evaluation.effectiveDrawingModifierStrokes?.get(edge.id)?.widthPx).not.toBe(9);
       expect(evaluation.effectiveDrawingModifierStrokes?.get(piece.id)).toMatchObject({
         widthPx: 2, color: { kind: "fixed", hex: "#386a96" }
       });
@@ -269,7 +311,9 @@ it("#2386 keeps const Style source-only in actual Rust, Canvas, print and SVG", 
       const print = await outputFor(accepted.document.printOutputs[0]!);
       for (const plan of [svg, print]) {
         expect(plan.drawables.map(entry => entry.name).sort()).toEqual(["Edge", "Piece"]);
-        expect(plan.drawables.find(entry => entry.name === "Edge")).toMatchObject({ kind: "line", start: xy(10, 20), end: xy(13, 24) });
+        expect(plan.drawables.find(entry => entry.name === "Edge")).toMatchObject({ kind: "line", start: xy(10, 20), end: xy(13, 24),
+          stroke: { widthMm: expect.closeTo(25.4 / 96, 9), style: "solid", colorHex: "#31322f" }
+        });
       }
       const svgPath = join(directory, `${styled}.svg`);
       expect(await exporter.exportOutput({ path: svgPath, payload: svg.rustPayload })).toEqual({ exported: true });
@@ -277,6 +321,7 @@ it("#2386 keeps const Style source-only in actual Rust, Canvas, print and SVG", 
       expect(emitted).toContain("<svg ");
       // Edge is one stroke; the joined Piece is emitted as two line segments.
       expect(emitted.match(/<(?:line|path) /g)).toHaveLength(3);
+      expect(emitted.toLowerCase()).toContain('stroke="#31322f"');
       expect(emitted.toLowerCase()).toContain("#386a96");
       expect(emitted.toLowerCase()).not.toContain("#bc3142");
       results.push({ payload, svg: emitted, wire: prepareRustEvaluation(accepted.document.elements, options).input });
@@ -316,7 +361,7 @@ it("#2386 keeps an exported Module const Style out of the caller's actual Rust p
     expect(payload.computedGeometry.map(item => item.name)).toEqual(["Edge"]);
     expect(payload.computedGeometry[0]).toMatchObject(line(0, 0, 3, 4));
     expect(payload.effectiveVisibleElementIds).toContain(edge.id);
-    expect(evaluationPayloadToResult(payload).effectiveDrawingModifierStrokes?.get(edge.id)?.widthPx).not.toBe(8);
+    expectDefaultStylePaint(payload, edge.id);
   }
 });
 
