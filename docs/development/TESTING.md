@@ -69,16 +69,30 @@ requires them.
 
 ## Performance verification
 
-For performance changes, use the same fixture and real production path to
-demonstrate the unwanted work on the baseline and its absence on the candidate.
-Use separate independent oracles for that absence and for the continued
-correctness and safety of normal behavior and any affected explicit operation.
-Retain justified work bounds, tolerances, exact call-count assertions, and
-required repetitions. Report timings and ratios with their conditions as
-supporting evidence, not as a substitute for those oracles. Do not shift the
-same work to another owner, event, debounce, or background task, or count stale
-results as correct. Do not omit inconvenient cases or failures, weaken tests,
-or remove needed behavior to make the measurements look better.
+Performance measurement is optional by default for ordinary features, fixes,
+and maintenance. Do not require baseline/candidate timing, memory, CPU,
+exhaustive work counts, dedicated large fixtures or performance-only tests,
+repeated benchmarks, native-host captures, or profiling solely for performance
+verification. If omitted, record **not measured** when reporting performance;
+it is neither a pass nor a failure and does not block completion by itself.
+
+For a performance improvement, independently verify the intended structural
+change and continued correctness and safety through code inspection and the
+necessary focused regression tests. For example, an existing production-path
+test can prove that redundant work no longer occurs; an additional benchmark
+or broad work-count matrix is not required. Do not shift the same work to a
+different owner, event or background task, or count stale results as correct.
+If performance measurement or causal evidence is itself the deliverable,
+define the minimum evidence in the individual Task. Preserve any explicit
+measurement gate in an existing Task until its contract is revised.
+
+Keep functional and safety requirements, including exact target identity,
+single-write or 0/1 call constraints, stale/cancel behavior and required
+race or lifecycle repetitions. These checks are not optional performance
+measurements. Preserve existing test coverage and product performance design
+constraints. Report actual performance regressions or failed checks with
+their conditions; do not relabel a measured failure as not measured, discard
+inconvenient cases, or weaken the existing test to obtain a pass.
 
 ## Test and fixture retention
 

@@ -65,8 +65,19 @@ required CI and independent review below.
 Do not duplicate broad checks before push when equivalent, required CI will run
 them before merge. Keep explicitly local Task checks, host-specific or native
 verification without an equivalent CI step and environment, macOS-specific
-failure/performance/parallel-stability evidence, and any gate whose equivalence
-is unproven. Human Manual E2E is never replaced by CI.
+failure or parallel-stability evidence, and any required gate whose
+equivalence is unproven. Human Manual E2E is never replaced by CI.
+
+Apply the [performance measurement policy](./TESTING.md#performance-verification)
+when selecting gates. Do not require optional performance measurements to
+implement, review, merge, or close an ordinary Task. Verify a performance
+improvement structurally with appropriate focused regressions when this is
+sufficient; for research that promises measurements, retain the minimum
+evidence required by its contract. For an existing explicit measurement gate,
+update that individual contract before omitting it. Record omitted
+measurements as not measured; report actual failures separately. This policy
+does not change required functional or safety checks, race/lifecycle repeats,
+existing CI selection, independent review, or required Human Manual E2E.
 
 ## Required pre-merge verification
 
