@@ -38,6 +38,89 @@ describe("extract source language features", () => {
     const originalStart = text.indexOf("line L") + "line ".length;
     expect(original?.declarationRange).toEqual({ from: originalStart, to: originalStart + "L".length });
   });
+  it("#2389 binds only boundary receiver spans in Definition, References and Rename", () => {
+    const source = [
+      "nui 1", "line L = segment(start: (0,0), end: (100,0))",
+      "line Guide = segment(start: (20,0), end: (70,0))",
+      "extract E(source: L, parts: [middle: Guide#start..Guide#end])"
+    ].join("\n");
+    const c = context(source);
+    const declaration = source.indexOf("line Guide") + "line ".length;
+    const starts = [source.indexOf("Guide#start"), source.indexOf("Guide#end")];
+    const range = (from: number) => ({ from, to: from + "Guide".length });
+    expect(queryDslReferences({ ...c, position: declaration + 1 })?.referenceRanges).toEqual(starts.map(range));
+    for (const from of starts) {
+      expect(queryDslDefinition({ ...c, position: from + 1 })).toMatchObject({
+        referenceRange: range(from), declarationRange: range(declaration)
+      });
+      const plan = planDslRenameEditsResult(c, from + 1, "Control");
+      expect(plan.status).toBe("ok");
+      if (plan.status !== "ok") throw Error(JSON.stringify(plan));
+      expect(plan.plan.edits).toEqual([declaration, ...starts].map(position => ({
+        ...range(position), expectedText: "Guide", newText: "Control"
+      })));
+    }
+    const completionSource = source.replace("Guide#end", "Guide#");
+    const draft = compileFreshCanonicalText(completionSource, true).currentCompiled;
+    const completion = queryDslCompletion({
+      source: { normalizedSource: completionSource, sourceRevision: draft.spans.sourceMap.sourceRevision },
+      semantic: { compiled: draft, sourceRevision: draft.spans.sourceMap.sourceRevision },
+      position: completionSource.lastIndexOf("Guide#") + "Guide#".length
+    });
+    expect(completion?.candidates.map(candidate => candidate.label)).toEqual(expect.arrayContaining(["start", "end"]));
+    expect(completion?.replacementRange).toEqual({ from: starts[1]! + "Guide#".length, to: starts[1]! + "Guide#".length });
+  });
+
+  const line = (name: string) => `line ${name} = segment(start: (20,0), end: (70,0))`;
+  const mainLine = "line L = segment(start: (0,0), end: (100,0))";
+  const completeAtMarker = (lines: readonly string[]) => {
+    const marked = ["nui 1", ...lines].join("\n");
+    const position = marked.indexOf("|");
+    const source = marked.slice(0, position) + marked.slice(position + 1);
+    const compiled = compileFreshCanonicalText(source, true).currentCompiled;
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    return { source, position, result: queryDslCompletion({
+      source: { normalizedSource: source, sourceRevision }, semantic: { compiled, sourceRevision }, position
+    }) };
+  };
+  it.each([
+    { name: "left", lines: [mainLine, line("Guide"), "extract E(source: L, parts: [edge: Guide#|..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
+    { name: "right, partial with tail", lines: [mainLine, line("Guide"), "extract E(source: L, parts: [edge: start..Guide#st|art])"], fromDelta: -2, toDelta: 3, labels: ["start", "end"] },
+    { name: "Group", lines: [mainLine, "group G {", line("Guide"), "}", "extract E(source: L, parts: [edge: G::Guide#|..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
+    { name: "Module argument", lines: ["module Piece(guide: path) {", mainLine, "extract E(source: L, parts: [edge: guide#|..end])", "}", line("Guide"), "instance A = Piece(guide: Guide)"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
+    { name: "public export", lines: [mainLine, "module Piece() {", line("Backing"), "export { Guide: Backing }", "}", "instance A = Piece()", "extract E(source: L, parts: [edge: A.Guide#|..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] },
+    { name: "generated part", lines: [mainLine, line("Guide"), "extract Seed(source: Guide, parts: [inner: start..end])", "extract E(source: L, parts: [edge: Seed.inner#|..end])"], fromDelta: 0, toDelta: 0, labels: ["start", "end"] }
+  ])("#2389 completes only a $name endpoint selector", ({ lines, fromDelta, toDelta, labels }) => {
+    const { source, position, result } = completeAtMarker(lines);
+    const from = position + fromDelta, to = position + toDelta;
+    expect(result?.replacementRange).toEqual({ from, to });
+    expect(result?.candidates.map(candidate => candidate.label).sort()).toEqual([...labels].sort());
+    const receiverEnd = source.lastIndexOf("#", position) + 1;
+    expect(from).toBe(receiverEnd);
+    for (const candidate of result!.candidates) {
+      expect(candidate).toMatchObject({ kind: "property", identity: expect.stringMatching(new RegExp(`:${candidate.label}$`)) });
+      const applied = source.slice(0, from) + (candidate.sourceText ?? candidate.label) + source.slice(to);
+      const independent = ["nui 1", ...lines].join("\n").replace(/#(?:st)?\|(?:art)?/, `#${candidate.label}`);
+      expect(applied).toBe(independent);
+      expect(context(applied).result.doc.diagnostics).toEqual([]);
+    }
+  });
+
+  it.each(["P#", "n#", "Missing#", "Guide?#", "Guide#start#",
+    "Guide#st|art#x", "A.Backing#"])("#2389 offers no endpoint or destructive bare fallback for %s", (receiver) => {
+    const { result } = completeAtMarker([mainLine, line("Guide"), "point P = coordinate(x: 20, y: 0)",
+      "const n: number = 3", "module Piece() {", line("Backing"), "}", "instance A = Piece()",
+      `extract E(source: L, parts: [edge: ${receiver.includes("|") ? receiver : receiver + "|"}..end])`]);
+    expect(result?.candidates.some(candidate => candidate.label === "start" || candidate.label === "end") ?? false).toBe(false);
+  });
+
+  it("#2389 keeps bare sentinels and a named point without a geometry selector", () => {
+    const { result, position } = completeAtMarker([mainLine, "point P = coordinate(x: 20, y: 0)",
+      "extract E(source: L, parts: [edge: |start..end])"]);
+    expect(result?.replacementRange).toEqual({ from: position, to: position });
+    expect(result?.candidates.map(candidate => candidate.label)).toEqual(expect.arrayContaining(["start", "end", "P"]));
+  });
+
   it("keeps an unqualified geometry reference on its existing declaration", () => {
     const source = `nui 1
 line E = segment(start: (0,0), end: (10,0))

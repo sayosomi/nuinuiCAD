@@ -160,3 +160,33 @@ extract Sections(source: Ring, parts: [A: E..Q, B: Q..E, C: end..Q, D: Q..end, N
     await rust.dispose();
   }
 }, 120000);
+
+
+it("#2389 uses direct endpoints on a closed path without reversing the wrapped interval", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1", "line Box = polyline(points: [(0,0),(10,0),(10,10),(0,10)], closed: true)",
+    "line Guide = segment(start: (5,0), end: (10,5))",
+    "extract E(source: Box, parts: [short: Guide#start..Guide#end, wrapped: Guide#end..Guide#start, zero: Guide#start..Guide#start])"
+  ].join("\n"), true);
+  expect(fixture.compiled!.doc.diagnostics).toEqual([]);
+  const options = optionsFor(fixture);
+  const rust = createRustStdioParityClient(process.cwd());
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluate(fixture.elements, options)]) {
+      const result = evaluationPayloadToResult(payload);
+      const get = (name: string) => [...result.computedGeometry.values()].find(value => value.name === name);
+      expect(get("short")).toMatchObject({
+        kind: "joinedPath", start: { x: 5, y: 0 }, end: { x: 10, y: 5 }, length: 10,
+        segments: [{ end: { x: 10, y: 0 } }, { end: { x: 10, y: 5 } }]
+      });
+      expect(get("wrapped")).toMatchObject({
+        kind: "joinedPath", start: { x: 10, y: 5 }, end: { x: 5, y: 0 }, length: 30,
+        segments: [{ end: { x: 10, y: 10 } }, { end: { x: 0, y: 10 } }, { end: { x: 0, y: 0 } }, { end: { x: 5, y: 0 } }]
+      });
+      expect(get("zero")).toBeUndefined();
+      expect(result.geometryValueErrors?.map(error => error.extract?.code)).toEqual(["zero-interval"]);
+    }
+  } finally {
+    await rust.dispose();
+  }
+}, 120_000);

@@ -4,6 +4,7 @@ import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { referencePickCandidates } from "../model/referencePickCandidates";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
+import { referencePickAuthoredText } from "../vscode/referencePickProtocol";
 
 const source = `nui 1
 line L = segment(start: (0,0), end: (100,0))
@@ -54,6 +55,24 @@ describe("extract Reference Pick slots", () => {
     expect(right?.range).toEqual({ from: end, to: end });
     expect(right?.sourceAnchor.statementId).toBe(sourceTarget?.sourceAnchor.statementId);
     expect(right?.range).not.toEqual(left?.range);
+  });
+  it("#2389 offers the authored endpoint spelling while replacing only the selected boundary", () => {
+    const text = [
+      "nui 1", "line L = segment(start: (0,0), end: (100,0))",
+      "line Guide = segment(start: (20,0), end: (70,0))",
+      "extract E(source: L, parts: [middle: Guide#start..Guide#end])"
+    ].join("\n");
+    const compiled = compileFreshCanonicalText(text, true).doc;
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const from = text.indexOf("Guide#start"), to = from + "Guide#start".length;
+    const target = queryDslReferencePickTarget({ source: { normalizedSource: text, sourceRevision },
+      position: from + 1, semantic: { sourceRevision, compiled } });
+    expect(target?.range).toEqual({ from, to });
+    expect(target?.expectedGeometryInterface).toBe("point");
+    const evaluation = evaluateElementsReference(compiled.document.elements,
+      buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+    const options = referencePickCandidates({ compiled, evaluation, target: target! }).flatMap(row => row.options);
+    expect(options.map(option => referencePickAuthoredText(option.reference, undefined, true))).toContain("Guide#start");
   });
   it("rejects stale source proof", () => expect(query(source.indexOf("L",source.indexOf("extract")),6)).toBeNull());
 });

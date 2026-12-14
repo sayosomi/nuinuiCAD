@@ -38,6 +38,27 @@ describe("extract declarations and canonical virtual namespace", () => {
     expect(members.map(s => s.modifierNames)).toEqual([["outline"], ["outline", "preassemble"]]);
     expect(members.map(s => s.kind === "element" && s.layerReference)).toEqual(["finished", "draft"]);
   });
+  it("#2389 retains authored geometry endpoint roles on both interval boundaries", () => {
+    const source = "nui 1\nextract E(source: L, parts: [first: start..G::Guide#start, middle: A.Guide#start..E0.generated[1]#end, last: Guide#end..end])";
+    const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 8 });
+    expect(parsed.diagnostics).toEqual([]);
+    const head = parsed.statements.find(s => s.kind === "extract");
+    if (head?.kind !== "extract") throw new Error("extract head required");
+    const expected = [["start", "G::Guide#start"], ["A.Guide#start", "E0.generated[1]#end"], ["Guide#end", "end"]];
+    const text = (span: typeof head.physicalSpan | null | undefined) => span?.segments.map(s => source.slice(s.from, s.to)).join("");
+    expect(head.parts.map(part => part.kind === "interval" && [part.left, part.right])).toEqual(expected);
+    expect(head.parts.map(part => part.kind === "interval" && [text(part.leftPhysicalSpan), text(part.rightPhysicalSpan)])).toEqual(expected);
+  });
+
+  it.each(["Guide#length", "Guide#center", "Guide?#start", "(20,0)", "Guide#start + 1"])(
+    "#2389 rejects non-endpoint boundary expression %s",
+    boundary => {
+      const input = "nui 1\nextract E(source: L, parts: [part: " + boundary + "..end])";
+      const parsed = parseDslSnapshot({ normalizedSource: input, sourceRevision: 8 });
+      expect(parsed.diagnostics.map(diagnostic => diagnostic.code)).toEqual(["extract-point-boundary-required"]);
+    }
+  );
+
   it("projects each named copy operand through the same physical source map", () => {
     const copy = "nui 1\ntransformCopy C(startPoint: (0, 0), parts: [edge: G::Line])";
     const parsed = parseDslSnapshot({ normalizedSource: copy, sourceRevision: 3 });
