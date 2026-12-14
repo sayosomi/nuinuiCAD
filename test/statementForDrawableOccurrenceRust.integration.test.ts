@@ -347,6 +347,55 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     }
   });
 
+  it.each(["propertyBindings", "textPropertyBindings"] as const)(
+    "#2241 B1 rejects contradictory collection member types in %s before evaluation", async (decoder) => {
+      const fixture = fixtureFromSource([
+        "nui 1", 'const Items: string[] = ["alpha", "omega"]',
+        "for item in Items {", "  text Main = label(text: item, anchor: none, size: 3)", "}"
+      ].join("\n"), true);
+      expectCompiledWithoutErrors(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+      const source = input.scalarProgram?.collectionValues?.find(value => value.kind === "literal");
+      if (!source) throw new Error("expected authored string collection");
+      const member = {kind:"literal",type:{kind:"number"},value:{kind:"number",value:7}} as const;
+      for (const throughAlias of [false, true]) {
+        const contradictory = throughAlias ? [
+          {kind:"alias", valueId:source.valueId, targetValueId:"alternative-number-collection"} as const,
+          {kind:"literal", valueId:"alternative-number-collection", members:[member]} as const
+        ] : [{...source, members:[member]}];
+        await expect.soft(rustStdio.evaluateInput({
+          ...input, ...(decoder === "textPropertyBindings" ? {propertyBindings:undefined} : {}),
+          scalarProgram: {...input.scalarProgram!, collectionValues:contradictory}
+        })).rejects.toThrow(new RegExp(decoder === "propertyBindings"
+          ? "invalid-binding-id: property binding" : "invalid-binding-id: text property binding"));
+      }
+    }
+  );
+
+  it.each([
+    ["Alias", ["alpha", "omega"]], ["Nothing", []]
+  ] as const)("#2241 B1 retains ordinary typed aliases and empty sources (%s)", async (source, expected) => {
+    const fixture = fixtureFromSource([
+      "nui 1", 'const Words: string[] = ["alpha", "omega"]',
+      "const Alias: string[] = Words",
+      "const Nothing: string[] = []", `for item in ${source} {`,
+      "  text Main = label(text: item, anchor: none, size: 3)", "}"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+    expect(input.bindingVersions).toBeUndefined();
+    expect(input.scalarProgram?.collectionValues?.some(entry => entry.kind === "alias")).toBe(true);
+    const {reference, rust, referencePayload, rustPayload} = await evaluateBoth(fixture);
+    const template = elementNamed(fixture, "Main");
+    for (const [result, payload] of [[reference, referencePayload], [rust, rustPayload]] as const) {
+      const rows = result.forGroupGeneratedRows.filter(row => row.templateElementId === template.id);
+      expect(rows.map(row => result.computedGeometry.get(row.generatedElementId)))
+        .toEqual(expected.map(text => expect.objectContaining({text})));
+      expect(result.errors).toEqual([]);
+      expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+    }
+  });
+
   it("lowers the minimal indexed drawable reproducer and dispatches production Rust", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

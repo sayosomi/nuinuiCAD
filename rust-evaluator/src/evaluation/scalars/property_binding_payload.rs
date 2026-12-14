@@ -3,13 +3,17 @@
 //! validates the JSON shape, stable IDs, and the typed AST contract before
 //! evaluating an already-compiled source.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 
 use super::expression_payload::validate_typed_expression_payload;
 use super::issue::{ScalarPayloadIssue, ScalarPayloadIssueCode as Code};
 use super::json_helpers::{as_object, issue, reject_unexpected_fields, require_field};
+use super::program_payload::{
+    ValidatedScalarProgram, ValidatedScalarProgramCollectionMember as Member,
+    ValidatedScalarProgramCollectionValue as Collection, ValidatedScalarProgramRecordFieldIdentity,
+};
 use super::scalar_payload::decode_scalar_type;
 use super::types::{BindingId, ScalarType, TypedScalarExpression};
 
@@ -20,6 +24,180 @@ pub(crate) struct ValidatedPropertyBinding {
     pub(crate) binding_id: Option<BindingId>,
     pub(crate) expression: Option<TypedScalarExpression>,
     pub(crate) expected_type: ScalarType,
+}
+
+fn collection_branches(value: &Collection) -> Option<Vec<&str>> {
+    Some(match value {
+        Collection::Alias(source) => vec![source.as_str()],
+        Collection::Coalesce {
+            left_value_id,
+            right_value_id,
+        } => vec![left_value_id.as_str(), right_value_id.as_str()],
+        Collection::If {
+            then_value_id,
+            else_value_id,
+            ..
+        } => vec![then_value_id.as_str(), else_value_id.as_str()],
+        Collection::Match { arms, .. } if !arms.is_empty() => {
+            arms.iter().map(|arm| arm.value_id.as_str()).collect()
+        }
+        _ => return None,
+    })
+}
+
+fn proves_projected_string_type<'a>(
+    start: &'a str,
+    field: &ValidatedScalarProgramRecordFieldIdentity,
+    values: &HashMap<&'a str, &'a Collection>,
+    declared_types: &HashMap<&str, &ScalarType>,
+) -> bool {
+    if field.r#type != ScalarType::String {
+        return false;
+    }
+    let owner_id = field
+        .field_path
+        .as_deref()
+        .and_then(|path| path.first())
+        .map(|entry| entry.record_statement_id.as_str())
+        .unwrap_or(field.record_statement_id.as_str());
+    let matching_path = |record: &str, index, path| {
+        super::bindings::record_field_path_matches(record, index, path, field)
+    };
+    let mut pending = vec![(start, false)];
+    let mut active = HashSet::new();
+    let mut done = HashSet::new();
+    while let Some((id, exit)) = pending.pop() {
+        if exit {
+            active.remove(id);
+            done.insert(id);
+            continue;
+        }
+        if done.contains(id) {
+            continue;
+        }
+        if !active.insert(id) {
+            return false;
+        }
+        let Some(&value) = values.get(id) else {
+            return false;
+        };
+        pending.push((id, true));
+        match value {
+            Collection::None => {}
+            Collection::Literal(members) if members.iter().all(|member| {
+                matches!(member, Member::Record {type_identity, fields}
+                    if type_identity == owner_id && fields.iter().any(|candidate|
+                        matching_path(&candidate.record_statement_id, candidate.field_index, candidate.field_path.as_deref())
+                            && candidate.r#type == ScalarType::String
+                            && declared_types.get(candidate.binding_id.as_str())
+                                .map_or(true, |actual| **actual == ScalarType::String)))
+            }) => {}
+            Collection::RecordMap { result_type_identity, fields, .. }
+                if result_type_identity == owner_id && fields.iter().any(|candidate|
+                    matching_path(&candidate.record_statement_id, candidate.field_index, candidate.field_path.as_deref())
+                    && candidate.r#type == ScalarType::String
+                    && declared_type(&candidate.body) == Some(ScalarType::String)) => {}
+            Collection::RecordField {source_value_id, field: forwarded}
+                if forwarded.r#type == ScalarType::String && matching_path(
+                    &forwarded.record_statement_id, forwarded.field_index, forwarded.field_path.as_deref()
+                ) => pending.push((source_value_id, false)),
+            other => {
+                let Some(branches) = collection_branches(other) else { return false };
+                pending.extend(branches.into_iter().map(|branch| (branch, false)));
+            }
+        }
+    }
+    true
+}
+
+impl ValidatedScalarProgram {
+    /// String result evidence from the decoded collection program, not from
+    /// the raw loop metadata. An empty literal contributes no contradictory
+    /// element, and an absent arm cannot produce a member. Alias/branch
+    /// nodes must reach compatible producers on every path. The worklist
+    /// leaves missing or cyclic dependencies unproven, without recursion.
+    pub(crate) fn string_collection_value_ids(&self) -> HashSet<&str> {
+        let declared_types: HashMap<_, _> = self
+            .statements
+            .iter()
+            .map(|statement| (statement.binding_id.as_str(), &statement.declared_type))
+            .collect();
+        let values: HashMap<_, _> = self
+            .collection_values
+            .iter()
+            .map(|collection| (collection.value_id.as_str(), &collection.value))
+            .collect();
+        let mut ready = VecDeque::new();
+        let mut dependents = HashMap::<&str, Vec<&str>>::new();
+        let mut remaining = HashMap::<&str, usize>::new();
+        for collection in &self.collection_values {
+            let id = collection.value_id.as_str();
+            let sources: Vec<&str> = match &collection.value {
+                Collection::None => Vec::new(),
+                Collection::Literal(members)
+                    if members.iter().all(|member| match member {
+                        Member::Literal { r#type, .. } => *r#type == ScalarType::String,
+                        Member::Binding { r#type, binding_id } => {
+                            *r#type == ScalarType::String
+                                && declared_types
+                                    .get(binding_id.as_str())
+                                    .map_or(true, |actual| **actual == ScalarType::String)
+                        }
+                        Member::Record { .. } => false,
+                    }) =>
+                {
+                    Vec::new()
+                }
+                Collection::Map {
+                    result_element_type,
+                    body,
+                    ..
+                } if *result_element_type == ScalarType::String
+                    && declared_type(body) == Some(ScalarType::String) =>
+                {
+                    Vec::new()
+                }
+                Collection::RecordField {
+                    source_value_id,
+                    field,
+                } if proves_projected_string_type(
+                    source_value_id,
+                    field,
+                    &values,
+                    &declared_types,
+                ) =>
+                {
+                    Vec::new()
+                }
+                other => {
+                    let Some(branches) = collection_branches(other) else {
+                        continue;
+                    };
+                    branches
+                }
+            };
+            if sources.is_empty() {
+                ready.push_back(id);
+            } else {
+                remaining.insert(id, sources.len());
+                for source in sources {
+                    dependents.entry(source).or_default().push(id);
+                }
+            }
+        }
+        let mut verified = HashSet::new();
+        while let Some(id) = ready.pop_front() {
+            verified.insert(id);
+            for dependent in dependents.remove(id).into_iter().flatten() {
+                let count = remaining.get_mut(dependent).expect("registered dependent");
+                *count -= 1;
+                if *count == 0 {
+                    ready.push_back(dependent);
+                }
+            }
+        }
+        verified
+    }
 }
 
 pub(crate) fn declared_type(expression: &TypedScalarExpression) -> Option<ScalarType> {
