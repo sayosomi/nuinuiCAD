@@ -1,3 +1,4 @@
+import { resolveStyleModuleParameter } from "./dslModuleStyleParameterResolution";
 import { readDslPublicLayerVisibilityTarget, resolveDslPublicLayerVisibilityTarget } from "./dslLayerVisibility";
 import { moduleScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
 import { preferredDslCaretHits } from "./dslCaretTarget";
@@ -368,6 +369,10 @@ const addTypedOccurrences = (
       if (owner?.kind !== "modifierDefinition") return;
       const name = modifierConstReference(statement.property.key, statement.property.value);
       if (!name) return;
+      const moduleAnalysis = compiled.moduleSemanticAnalysis;
+      const ids = compiled.statementMap?.statementIdByStatementIndex;
+      if ((statement.property.key === "color" || statement.property.key === "fill") && moduleAnalysis && ids &&
+          resolveStyleModuleParameter(namespace, ids, moduleAnalysis, ownerIndex, name).kind !== "other") return;
       const target = resolveSourceLexicalDeclaration(namespace, ownerIndex, name);
       if (target.kind !== "resolved" || target.declaration.kind !== "typedDeclaration") return;
       const bindingId = bindingIdForStableStatementId(target.declaration.statementId);
@@ -2115,6 +2120,19 @@ const addModuleOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence)
     ? compiled
     : { ...compiled, moduleSemanticAnalysis: compiled.sourceSemanticAnalysis };
   const index = createModuleSemanticRangeIndex(semanticCompiled);
+  const namespace = compiled.sourceLexicalNamespace;
+  const moduleAnalysis = compiled.moduleSemanticAnalysis;
+  const ids = compiled.statementMap?.statementIdByStatementIndex;
+  if (namespace && moduleAnalysis && ids) compiled.statements.forEach((statement, statementIndex) => {
+    if (statement.kind !== "modifierProperty" || (statement.property.key !== "color" && statement.property.key !== "fill")) return;
+    const ownerIndex = statement.enclosing?.statementIndex;
+    const name = modifierConstReference(statement.property.key, statement.property.value);
+    if (!name || ownerIndex === undefined || compiled.statements[ownerIndex]?.kind !== "modifierDefinition") return;
+    const proof = resolveStyleModuleParameter(namespace, ids, moduleAnalysis, ownerIndex, name);
+    if (proof.kind !== "parameter") return;
+    addPhysicalOccurrence(add, compiled, statementIndex, statement.property.valueSpan,
+      moduleParameterIdentity(proof.slot.parameter), "reference");
+  });
   const source = compiled.spans.sourceMap.source;
   const recordValueStatementIds = new Set(
     compiled.sourceLexicalNamespace?.allDeclarations

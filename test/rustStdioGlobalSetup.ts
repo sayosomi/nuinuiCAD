@@ -58,6 +58,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "src/output/outputCore.issue1748.integration.test.ts"),
   resolve(repositoryRoot, "src/output/outputCore.issue1780.integration.test.ts"),
   resolve(repositoryRoot, "src/output/outputCore.issue1795.integration.test.ts"),
+  resolve(repositoryRoot, "src/output/outputCore.issue2405.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1493ModuleEvaluation.integration.test.ts"),
   resolve(repositoryRoot, "src/model/referencePickCandidateScopes.test.ts"),
   resolve(repositoryRoot, "mcp-server/test/documentEvaluation.test.ts")

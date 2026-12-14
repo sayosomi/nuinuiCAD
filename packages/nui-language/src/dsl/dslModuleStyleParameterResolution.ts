@@ -1,0 +1,257 @@
+import { scopeChain } from "../scalars/lexicalScopeIndex";
+import { encodeIdentityTuple } from "../document/identityTuple";
+import type { StatementIdentity } from "../document/statementIdentity";
+import type { DocumentId } from "../document/multiDocumentPrimitives";
+import type { DrawingModifierDefinition } from "../model/cadDocumentTypes";
+import { modifierPublicColorReference, parseModifierConstLiteral } from "./dslModifierAuthoring";
+import type { MaterializedExecutionStatement } from "./moduleMaterialization";
+import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
+import type { DslDiagnostic, DslModifierProperty, DslStatement } from "./dslTypes";
+import { resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver } from "./sourceLexicalNamespaceIndex";
+import { isDslOptionalValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
+import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
+import type { ModuleDefinitionSemantic, ModuleSemanticAnalysis, ResolvedModuleParameter } from "./moduleSemanticTypes";
+import type { SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+
+export type StyleModuleParameter = {
+  definition: ModuleDefinitionSemantic;
+  parameter: ResolvedModuleParameter;
+};
+
+const validPaintParameter = (parameter: ResolvedModuleParameter) =>
+  !parameter.optional && !isDslOptionalValueType(parameter.valueType) &&
+  scalarTypeOfDslValueType(parameter.valueType)?.kind === "string";
+
+const containingModuleScope = (namespace: SourceLexicalNamespaceIndex, index: number) => {
+  const scope = namespace.scopeIndex.scopeOfStatement.get(index);
+  return scope ? scopeChain(namespace.scopeIndex, scope)
+    .find(id => namespace.scopeIndex.scopes.get(id)?.kind === "module") : undefined;
+};
+
+/** Shared authored proof for compiler and language services. A closer ordinary
+ * declaration or iteration binder owns the token instead of a parameter. */
+export const resolveStyleModuleParameter = (
+  namespace: SourceLexicalNamespaceIndex,
+  statementIds: ReadonlyMap<number, StatementIdentity>,
+  analysis: ModuleSemanticAnalysis,
+  statementIndex: number,
+  name: string
+): { kind: "parameter" | "invalidType"; slot: StyleModuleParameter } | { kind: "other" | "iteration" } => {
+  const bodyScope = containingModuleScope(namespace, statementIndex);
+  if (!bodyScope) return { kind: "other" };
+  const lookup = resolveModuleLexicalDeclaration({
+    sourceNamespace: namespace,
+    stableStatementIdByIndex: statementIds,
+    parameterOverlays: analysis.definitions.filter(definition => definition.bodyScopeId === bodyScope).map(definition => ({
+      bodyScopeId: definition.bodyScopeId,
+      value: definition,
+      parameters: definition.parameters.map(parameter => ({
+        index: parameter.parameterIndex, name: parameter.name, value: parameter
+      }))
+    }))
+  }, statementIndex, name);
+  if (lookup.kind === "iteration") return { kind: "iteration" };
+  if (lookup.kind !== "parameter") return { kind: "other" };
+  const definition = lookup.definition.value;
+  const parameter = lookup.parameter.value;
+  if (parameter.definitionStatementId !== definition.statementId) return { kind: "other" };
+  return {kind: validPaintParameter(parameter) ? "parameter" : "invalidType", slot: { definition, parameter }};
+};
+
+/** The structural pass defers only an authored nearest parameter in the
+ * owning module. It proves no type, value or executable paint. */
+export const isPreflightStyleModuleParameter = (
+  namespace: SourceLexicalNamespaceIndex, ids: ReadonlyMap<number, StatementIdentity>,
+  statements: readonly DslStatement[], index: number, name: string
+) => {
+  const bodyScopeId = containingModuleScope(namespace, index);
+  if (!bodyScopeId) return false;
+  const indexOfDefinition = namespace.scopeIndex.scopes.get(bodyScopeId)?.openingStatementIndex;
+  const definition = indexOfDefinition != null ? statements[indexOfDefinition] : undefined;
+  if (definition?.kind !== "moduleDefinition") return false;
+  return resolveModuleLexicalDeclaration({
+    sourceNamespace: namespace, stableStatementIdByIndex: ids, parameterOverlays: [{
+      bodyScopeId, value: definition, parameters: definition.parameters.map((parameter, i) => ({
+        index: i, name: parameter.name, value: parameter
+      }))
+    }]
+  }, index, name).kind === "parameter";
+};
+
+/** Runtime IDs are not authored declaration identities or rename targets. */
+export const stylePaintIdentity = (authoredStyleId: string, path: readonly string[]) =>
+  `module-style-paint:${encodeIdentityTuple([authoredStyleId, ...path])}`;
+
+type ColorProperty = "color" | "fill";
+type DependentColor = { key: ColorProperty; property: DslModifierProperty; slot: StyleModuleParameter };
+export type DependentStylePaint = {
+  base: DrawingModifierDefinition;
+  documentId?: DocumentId;
+  colors: readonly DependentColor[];
+};
+
+type SourceSlice = {
+  statements: readonly DslStatement[];
+  ids: ReadonlyMap<number, StatementIdentity>;
+  namespace: SourceLexicalNamespaceIndex;
+  analysis: ModuleSemanticAnalysis;
+};
+const paintPath = (entry: MaterializedExecutionStatement) => entry.runtimeInstancePath ?? entry.instancePath;
+const pathKey = (path: readonly string[]) => encodeIdentityTuple(path);
+const sameSpan = (a: {start: number; end: number}, b: {start: number; end: number}) =>
+  a.start === b.start && a.end === b.end;
+
+// Materialization provides the already-proven concrete call tree. The color
+// proof reads only authored bindings and never runs scalar evaluation.
+export const projectModuleStylePaints = (
+  entries: readonly MaterializedExecutionStatement[],
+  styles: readonly DependentStylePaint[],
+  root: SourceSlice,
+  runtime: ModuleRuntimeContext | undefined,
+  diagnostics: DslDiagnostic[]
+) => {
+  const instances = new Map(entries.filter(entry => entry.origin?.kind === "moduleInstance")
+    .map(entry => [pathKey(paintPath(entry)), entry]));
+  const sourceFor = (id: DocumentId | undefined): SourceSlice | undefined => {
+    if (!runtime) return root;
+    const owner = runtime.documentFor(id);
+    return owner && { statements: owner.statements, ids: owner.statementIdByStatementIndex,
+      namespace: owner.sourceLexicalNamespace, analysis: owner.moduleSemanticAnalysis };
+  };
+  const resolved = (entry: MaterializedExecutionStatement) => {
+    const origin = entry.origin!;
+    const caller = sourceFor(origin.sourceDocumentId);
+    const instance = caller?.analysis.instancesByStatementId.get(entry.sourceStatementId);
+    const callee = instance?.callee;
+    const definition = runtime ? runtime.definitionFor(callee?.definitionIdentity)
+      : callee && root.analysis.definitionsByStatementId.get(callee.definitionStatementId);
+    if (!caller || !instance || !definition || instance.calleeResolution !== "resolved" ||
+        definition.statementId !== origin.moduleDefinitionStatementId ||
+        caller.statements[instance.statementIndex] !== entry.statement) return null;
+    return { instance, caller, definition };
+  };
+  const fixedColor = (key: ColorProperty, text: string) => {
+    const parsed = parseModifierConstLiteral(key, text);
+    return parsed.kind === "fixed" ? parsed.color : null;
+  };
+  const prove = (entry: MaterializedExecutionStatement, slot: StyleModuleParameter, key: ColorProperty):
+    ReturnType<typeof fixedColor> => {
+    for (;;) {
+      const current = resolved(entry);
+      if (!current || current.definition.statementId !== slot.definition.statementId ||
+          current.definition.documentId !== slot.definition.documentId) return null;
+      const param = current.definition.parameters[slot.parameter.parameterIndex];
+      const binding = current.instance.parameterBindings[slot.parameter.parameterIndex];
+      if (!param || !validPaintParameter(param) || !binding || binding.parameterIndex !== param.parameterIndex ||
+          binding.value?.kind !== "scalar" || binding.value.expression.type?.kind !== "string") return null;
+      const defaults = binding.state === "defaulted";
+      const argument = entry.statement.kind === "moduleInstance" && binding.argumentIndex !== null
+        ? entry.statement.arguments[binding.argumentIndex] : undefined;
+      const authored = defaults ? param.defaultValue : binding.state === "supplied" ? argument?.value : undefined;
+      const span = defaults ? param.defaultSpan : argument?.valueSpan;
+      if (!authored || !span || (defaults ? !binding.usesDefault || binding.argumentIndex !== null
+        : binding.usesDefault || !binding.argumentSpan || !sameSpan(binding.argumentSpan, span))) return null;
+      // Graph linking can copy the supplied/defaulted semantic binding. For a
+      // default, read the checked expression from the actual definition owner,
+      // never the caller's namespace or an object-coincidence comparison.
+      const expr = defaults ? param.defaultExpression : binding.value.expression;
+      if (!expr || expr.type?.kind !== "string") return null;
+      if (expr.ast.kind === "stringLiteral" && expr.references.length === 0) return fixedColor(key, authored);
+
+      const reference = expr.references[0];
+      const target = reference?.target;
+      if (expr.references.length !== 1 || reference?.resolution !== "resolved" || !target ||
+          (expr.ast.kind !== "reference" && expr.ast.kind !== "referenceAccess")) return null;
+      const owner = defaults ? sourceFor(slot.definition.documentId) : current.caller;
+      if (!owner) return null;
+      if (target.kind === "parameter" && expr.ast.kind === "reference") {
+        const frame = defaults ? entry : instances.get(pathKey(paintPath(entry).slice(0, -1)));
+        const next = frame && resolved(frame);
+        if (!frame || !next || target.definitionStatementId !== next.definition.statementId ||
+            (target.definitionIdentity && (target.definitionIdentity.documentId !== next.definition.documentId ||
+              target.definitionIdentity.localIdentity !== next.definition.statementId)) ||
+            (defaults && target.parameterIndex >= param.parameterIndex)) return null;
+        const parameter = next.definition.parameters[target.parameterIndex];
+        if (!parameter) return null;
+        // A forwarding edge shortens the instance path. A default edge keeps
+        // the path and lowers the parameter index. No arbitrary depth cutoff.
+        entry = frame;
+        slot = { definition: next.definition, parameter };
+        continue;
+      }
+      if ((target.kind === "documentBinding" || target.kind === "moduleLocal") && expr.ast.kind === "reference") {
+        const declaration = owner.statements[target.statementIndex];
+        if (owner.ids.get(target.statementIndex) !== target.statementId ||
+            (target.identity && (target.identity.localIdentity !== target.statementId ||
+              target.identity.documentId !== owner.analysis.documentId)) ||
+            declaration?.kind !== "typedDeclaration" || declaration.bindingKind !== "const" ||
+            isDslOptionalValueType(declaration.valueType) || scalarTypeOfDslValueType(declaration.valueType)?.kind !== "string") return null;
+        return fixedColor(key, declaration.initializer);
+      }
+      if (target.kind !== "deferredModuleScalarExport" || target.declaredType.kind !== "string") return null;
+      const authoredPublic = modifierPublicColorReference(key, authored, true);
+      const scope = authoredPublic && resolveSourceStylePaletteReceiver(owner.namespace,
+        defaults ? current.definition.statementIndex : current.instance.statementIndex,
+        authoredPublic.receiver.path, owner.analysis, runtime);
+      if (!scope || authoredPublic.member.name !== target.exportName || scope.instance.statementId !== target.instanceStatementId ||
+          scope.instance.statementIndex !== target.instanceStatementIndex ||
+          (target.instanceIdentity && target.instanceIdentity.documentId !== scope.instance.documentId)) return null;
+      const slotProof = resolveSourcePublicStyleColorConst(owner.namespace, scope, authoredPublic.member.name);
+      return slotProof && slotProof.backing.statement.kind === "typedDeclaration" && slotProof.slot.targetStatementId === target.exportedStatementId &&
+        slotProof.slot.targetStatementIndex === target.exportedStatementIndex &&
+        (!target.exportedIdentity || (target.exportedIdentity.documentId === scope.documentId &&
+          target.exportedIdentity.localIdentity === target.exportedStatementId))
+        ? fixedColor(key, slotProof.backing.statement.initializer) : null;
+    }
+  };
+
+  const modifiers: DrawingModifierDefinition[] = [];
+  const dependentIds = new Set(styles.flatMap(style => style.base.sourceIdentity ? [style.base.sourceIdentity] : []));
+  const published = new Set<string>();
+  for (const entry of instances.values()) {
+    const current = resolved(entry);
+    if (!current) continue;
+    for (const style of styles) {
+      const authoredId = style.base.sourceIdentity;
+      if (!authoredId || style.colors[0]?.slot.definition.statementId !== current.definition.statementId ||
+          style.documentId !== current.definition.documentId) continue;
+      const id = stylePaintIdentity(authoredId, paintPath(entry));
+      const paint = { ...style.base, sourceIdentity: id };
+      let valid = true;
+      for (const item of style.colors) {
+        const color = prove(entry, item.slot, item.key);
+        if (color) { paint[item.key] = color; continue; }
+        valid = false;
+        const bound = current.instance.parameterBindings[item.slot.parameter.parameterIndex];
+        const arg = entry.statement.kind === "moduleInstance" && bound?.argumentIndex != null
+          ? entry.statement.arguments[bound.argumentIndex] : undefined;
+        const definitionSource = sourceFor(style.documentId);
+        const declaredStyleProperty = definitionSource?.statements.find(candidate =>
+          candidate.kind === "modifierProperty" && candidate.property === item.property);
+        const atDefinition = bound?.state === "defaulted" || !arg;
+        const owner = runtime?.documentFor(atDefinition ? style.documentId : entry.origin?.sourceDocumentId);
+        const authoredDefinition = definitionSource?.statements[current.definition.statementIndex];
+        const physical = atDefinition
+          ? (authoredDefinition?.kind === "moduleDefinition"
+            ? authoredDefinition.parameters[item.slot.parameter.parameterIndex]?.defaultPhysicalSpan : undefined) ??
+              declaredStyleProperty?.payloadPhysicalSpans?.value : arg?.valuePhysicalSpan;
+        const segment = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+        diagnostics.push({ severity: "error", line: atDefinition ? declaredStyleProperty?.line ?? entry.statement.line : entry.statement.line,
+          column: 1, code: "style-const-invalid-color", message: "style の引数は #RRGGBB の固定色で指定してください。",
+          presentation: { key: "diagnostic.style-const-invalid-color", parameters: {
+            name: item.slot.parameter.name, property: item.key
+          } }, exactSpanOnly: true,
+          ...(owner?.sourceIdentity.kind === "dependency-saved"
+            ? (segment ? { location: { source: owner.sourceIdentity, range: segment } } : {})
+            : physical ? { physicalSpan: physical, sourceRevision: physical.sourceRevision } : {})
+        });
+      }
+      if (valid && !published.has(id)) { published.add(id); modifiers.push(paint); }
+    }
+  }
+  return { modifiers, resolveStyleIdsForEntry: (ids: string[], entry: MaterializedExecutionStatement) => {
+    const path = paintPath(entry);
+    const callerPath = entry.origin?.kind === "moduleInstance" ? path.slice(0, -1) : path;
+    return ids.map(id => dependentIds.has(id) ? stylePaintIdentity(id, callerPath) : id);
+  } };
+};

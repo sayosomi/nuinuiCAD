@@ -1612,15 +1612,16 @@ the parser.
 
 A Style may also use a bare name for `color`, `fill`, `width`, or
 `fillOpacity`. Resolve the name in the existing Source lexical scope of the
-Style, regardless of declaration order. For color and fill, the target must
-be a `string` const initialized directly to a fixed `"#RRGGBB"` literal.
+Style, regardless of declaration order. For color and fill, a const target
+must be a `string` const initialized directly to a fixed `"#RRGGBB"` literal.
 For width and opacity, the target must be a `number` const initialized
 directly to a finite numeric literal. Width uses pixels and must be
 non-negative. Opacity must be within `0..1`; values are never clamped.
 Write `width: sharedWidth` without a `px` suffix on the const reference.
 An inline width still requires `px`. Direct theme roles and `fill: none`
 retain their meaning even if a const has the same name. Computed
-initializers, aliases, and non-const targets are not accepted.
+const initializers and aliases are not accepted. The Module parameter
+exception below applies only to color and fill.
 
 For `color` and `fill` only, a Style may also use an authored
 `Instance.PublicConst` reference. Resolve the instance in the Style's
@@ -1632,6 +1633,20 @@ to a fixed `"#RRGGBB"` literal. Private or unknown members, other kinds or
 types, optional/indexed/nested member access, and computed or invalid color
 values are errors rather than fallback to a default color. Width and
 opacity do not accept public const references.
+
+Inside a Module body, a bare `color` or `fill` value can also resolve to
+a non-optional `string` parameter of that Module. The nearest lexical
+binding owns the name; a closer declaration does not fall through to an
+outer parameter. Each concrete call must prove a fixed six-digit hex
+literal, a direct fixed-color const, or a valid public palette const via
+its existing argument, omitted-argument default, or permitted parameter
+forwarding. Defaults use definition scope and only apply to omitted
+arguments. Supplied arguments use caller scope. A computed or optional
+string, a theme-role string, or a refused public value is not a color and
+must not silently fall back to the default. Ordinary string parameters
+that do not supply a Style keep their usual rules. Materialization uses
+each concrete instance's paint without changing source parameter or Style
+identity, selector precedence, or drawing geometry.
 
 A Style may be declared at the document root, in a Group, or in a Module
 body. A selector is a single bare name. It resolves to the nearest Style

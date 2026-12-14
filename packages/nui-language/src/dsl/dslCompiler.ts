@@ -1,3 +1,5 @@
+import type { StatementIdentity } from "../document/statementIdentity";
+import { isPreflightStyleModuleParameter, projectModuleStylePaints, resolveStyleModuleParameter, type DependentStylePaint } from "./dslModuleStyleParameterResolution";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { isContainerElementType } from "../model/containers";
 import { elementTypesWithoutOwnDrawableGeometry } from "../model/elementActivity";
@@ -132,7 +134,9 @@ const modifierDefinitionsFromStatements = (
   diagnostics: DslDiagnostic[],
   documentId?: DocumentId,
   moduleAnalysis?: CompileDslContext["moduleSemanticAnalysis"],
-  runtime?: CompileDslContext["moduleRuntimeContext"]
+  runtime?: CompileDslContext["moduleRuntimeContext"],
+  stableIds?: ReadonlyMap<number, StatementIdentity>,
+  dependentStyles?: DependentStylePaint[]
 ): DrawingModifierDefinition[] => {
   let propertyIndices: Map<DslModifierProperty, number> | undefined;
   const declarations = new Map(sourceNamespace?.styleDeclarations.map(declaration => [declaration.statementIndex, declaration]));
@@ -145,6 +149,8 @@ const modifierDefinitionsFromStatements = (
     // lexical namespace. Resolve only in the namespace-backed pass.
     if (!sourceNamespace) return [{ name: statement.name, ...properties }];
     const seen = new Set<string>();
+    const dependentColors: Array<DependentStylePaint["colors"][number]> = [];
+    let deferredPaint = false;
     for (const property of statement.properties) {
       if (seen.has(property.key)) continue;
       seen.add(property.key);
@@ -157,10 +163,10 @@ const modifierDefinitionsFromStatements = (
       const useIndex = propertyIndices.get(property);
       if (useIndex === undefined) continue;
       const use = statements[useIndex]!;
-      const report = (code: string, message: string) => {
+      const report = (code: string, message: string, definitionOwned = false) => {
         const presentationCode = code === "style-public-color-reference-unavailable" ? "style-const-unresolved" : code;
         const base = { ...diagnostic(use.line, message, presentationCode, { name, property: property.key }), code };
-        if (!publicColor) {
+        if (!publicColor && !definitionOwned) {
           diagnostics.push({ ...base, statementIndex: useIndex, logicalSpan: property.valueSpan });
           return;
         }
@@ -177,6 +183,23 @@ const modifierDefinitionsFromStatements = (
         diagnostics.push({ ...base, exactSpanOnly: true,
           ...(span ? { physicalSpan: span, sourceRevision: span.sourceRevision } : {}) });
       };
+      if (!publicColor && (property.key === "fill" || property.key === "color") &&
+          !moduleAnalysis && stableIds && isPreflightStyleModuleParameter(sourceNamespace, stableIds, statements, ownerIndex, name)) {
+        deferredPaint = true;
+        continue;
+      }
+      if (!publicColor && (property.key === "fill" || property.key === "color") &&
+          moduleAnalysis && stableIds && dependentStyles) {
+        const proof = resolveStyleModuleParameter(sourceNamespace, stableIds, moduleAnalysis, ownerIndex, name);
+        if (proof.kind === "parameter") {
+          dependentColors.push({ key: property.key, property, slot: proof.slot });
+          continue;
+        }
+        if (proof.kind === "invalidType" || proof.kind === "iteration") {
+          report("style-const-invalid-type", `style の ${property.key} には optional ではない string 型の引数が必要です。`, true);
+          continue;
+        }
+      }
       if (publicColor && !moduleAnalysis) {
         report("style-public-color-reference-unavailable", `style の公開定数「${name}」をこのスコープで解決できません。`);
         continue;
@@ -210,7 +233,12 @@ const modifierDefinitionsFromStatements = (
         else properties.fillOpacity = literal.value;
       }
     }
-    return [{ name: statement.name, sourceIdentity: sourceStyleIdentity(declaration!.statementId, documentId), ...properties }];
+    const base = { name: statement.name, sourceIdentity: sourceStyleIdentity(declaration!.statementId, documentId), ...properties };
+    if (dependentColors.length && dependentStyles) {
+      dependentStyles.push({ base, documentId, colors: dependentColors });
+      return [];
+    }
+    return deferredPaint ? [] : [base];
   });
 };
 
@@ -2060,8 +2088,9 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     : buildSourceOutputModel;
   const sourceNamespace = context.sourceLexicalResolution?.sourceNamespace;
   const rootDocumentId = context.moduleRuntimeContext?.rootDocumentId;
+  const dependentStyles: DependentStylePaint[] = [];
   const modifiers = modifierDefinitionsFromStatements(parsed.statements, sourceNamespace, diagnostics, rootDocumentId,
-    context.moduleSemanticAnalysis, context.moduleRuntimeContext);
+    context.moduleSemanticAnalysis, context.moduleRuntimeContext, context.stableStatementIdByIndex, dependentStyles);
   // Same missing-attribute-value carve-out as dslDocument.ts's fatal gates:
   // an intentionally-blank `key:` value must not prevent every other
   // statement in the document from compiling into elements.
@@ -2148,9 +2177,16 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     for (const documentId of materializedDocuments) {
       const owner = context.moduleRuntimeContext?.documentFor(documentId);
       if (owner) modifiers.push(...modifierDefinitionsFromStatements(owner.statements, owner.sourceLexicalNamespace, diagnostics, documentId,
-        owner.moduleSemanticAnalysis, context.moduleRuntimeContext));
+        owner.moduleSemanticAnalysis, context.moduleRuntimeContext, owner.statementIdByStatementIndex, dependentStyles));
     }
+    const paintProjection = sourceNamespace && dependentStyles.length ? projectModuleStylePaints(
+      moduleMaterialization.executionStatements, dependentStyles, { statements: parsed.statements,
+        ids: context.stableStatementIdByIndex, namespace: sourceNamespace, analysis: context.moduleSemanticAnalysis },
+      context.moduleRuntimeContext, diagnostics
+    ) : undefined;
+    if (paintProjection) modifiers.push(...paintProjection.modifiers);
     const materialized = compileMaterializedExecution({
+      resolveStyleIdsForEntry: paintProjection?.resolveStyleIdsForEntry,
       statements: parsed.statements,
       context,
       diagnostics,
