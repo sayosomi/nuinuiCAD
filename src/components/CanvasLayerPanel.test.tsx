@@ -582,7 +582,7 @@ it("#2310 exposes one keyboard-operated Layer group for a shared binding and kee
     onGroupToggle={onGroupToggle} onGroupDefinition={onGroupDefinition}/></div>);
   const checkbox = screen.getByRole("checkbox", { name: "Show layer group ShowGuide" });
   expect(screen.queryByRole("checkbox", { name: "Show layer Guide" })).toBeNull();
-  expect(screen.getByText("Also affects non-Layer Source")).toBeTruthy();
+  expect(screen.queryByText("Also affects non-Layer Source")).toBeNull();
   expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Show layer ReadOnly" }).disabled).toBe(true);
   fireEvent.keyDown(checkbox, { key: "F12" });
   expect(onGroupDefinition).toHaveBeenCalledExactlyOnceWith("binding:flag");
@@ -632,4 +632,171 @@ it("#2310 explains a known computed Layer value without admitting a write", () =
   expect(screen.getByText("This Source value cannot be changed from Canvas.")).toBeTruthy();
   fireEvent.click(checkbox);
   expect(onToggle).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("#2310 opens the known-impact explanation without toggling Layer visibility (ja=%s)", ja => {
+  const previousLang = document.documentElement.lang;
+  document.documentElement.lang = ja ? "ja" : "en";
+  try {
+    const binding = { bindingId: "binding:impact", name: "Show", impact: "nonLayer" as const };
+    const unknown = { bindingId: "binding:unknown", name: "Other", impact: "unknown" as const };
+    const rows: CanvasLayerRow[] = [
+      { id: "known", name: "Guide", label: "Guide", isDefault: false, sourceVisible: true, sourceTarget: { kind: "declaration", statementId: "known" }, sourceGroup: binding },
+      { id: "unknown", name: "Other", label: "Other", isDefault: false, sourceVisible: true, sourceTarget: { kind: "declaration", statementId: "unknown" }, sourceGroup: unknown }
+    ];
+    const onGroupDefinition = vi.fn(), onGroupToggle = vi.fn(), onToggle = vi.fn();
+    const { container } = render(<div className="canvas-viewport"><CanvasLayerPanel layers={rows}
+      hiddenLayerIds={new Set()} sourceEdits onGroupDefinition={onGroupDefinition}
+      onGroupToggle={onGroupToggle} onToggle={onToggle}/></div>);
+    const trigger = screen.getByRole("button", { name: ja ? "Show の影響" : "Impact of Show" });
+    const explanation = ja ? "Show の変更は、Layer表示以外にも影響する可能性があります。"
+      : "Changing Show may also affect geometry and output.";
+    expect(screen.getByText(ja ? "他の用途への影響は未確認" : "Other Source effects unknown")).toBeTruthy();
+    expect(screen.queryByText(explanation)).toBeNull();
+    expect(screen.getAllByText("ⓘ")).toHaveLength(1);
+    fireEvent.pointerEnter(trigger);
+    const detail = screen.getByText(explanation);
+    expect(container.querySelector(".canvas-layer-list")?.contains(detail)).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: ja ? "定義へ移動" : "Go to Definition" }));
+    expect(onGroupDefinition).toHaveBeenCalledExactlyOnceWith(binding.bindingId);
+    expect(screen.queryByText(explanation)).toBeNull();
+    expect(onGroupToggle).not.toHaveBeenCalled();
+    expect(onToggle).not.toHaveBeenCalled();
+  } finally {
+    document.documentElement.lang = previousLang;
+  }
+});
+
+it("#2310 keeps the real impact popover clickable beyond a narrow scrolling list", async () => {
+  const executablePath = [
+    process.env.CHROME_BIN?.trim(),
+    "/usr/bin/google-chrome",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    chromium.executablePath()
+  ].find(path => {
+    if (!path) return false;
+    try { accessSync(path, constants.X_OK); return true; } catch { return false; }
+  });
+  if (!executablePath) throw new Error("Chromium is required for the native impact popover regression");
+  const bundle = execFileSync(process.execPath, [
+    "-e",
+    "const stdin = require('node:fs').readFileSync(0, 'utf8'); " +
+    "const result = require('esbuild').buildSync({ stdin: { contents: stdin, loader: 'tsx', resolveDir: process.cwd() }, " +
+    "bundle: true, jsx: 'automatic', write: false }); process.stdout.write(result.outputFiles[0].text);"
+  ], {
+    encoding: "utf8",
+    maxBuffer: 4 * 1024 * 1024,
+    input: `
+      import { createRoot } from "react-dom/client";
+      import { CanvasLayerPanel } from "./src/components/CanvasLayerPanel";
+      const root = document.getElementById("root");
+      const group = {name: "ShowGuide", bindingId: "impact:known", impact: "nonLayer"};
+      const layer = {id: "guide", name: "Guide", label: "Guide", isDefault: false, sourceVisible: true,
+        sourceGroup: group, sourceTarget: {kind: "declaration", statementId: "guide"}};
+      let toggles = 0;
+      let calls = 0;
+      const countToggle = () => root.dataset.toggles = String(++toggles);
+      createRoot(root).render(<div className="canvas-viewport">
+        <CanvasLayerPanel layers={[layer]} sourceEdits hiddenLayerIds={new Set()}
+          onGroupDefinition={id => {root.dataset.binding = id; root.dataset.calls = String(++calls);}}
+          onGroupToggle={countToggle} onToggle={countToggle} />
+      </div>);
+    `
+  });
+  const browser = await chromium.launch({ executablePath, headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 300, height: 240 } });
+    await page.setContent(`<style>${stylesheet}
+      .canvas-viewport { position: relative; width: 290px; height: 220px; }
+      .canvas-layer-panel { width: 146px; }
+      .canvas-layer-list { max-height: 40px; }
+    </style><div id="root" data-calls="0" data-toggles="0"></div><input aria-label="Outside">`);
+    await page.addScriptTag({ content: bundle });
+    const root = page.locator("#root");
+    const trigger = page.getByRole("button", { name: "Impact of ShowGuide" });
+    const popover = page.getByRole("group", { name: "Impact of ShowGuide" });
+    const definition = page.getByRole("button", { name: "Go to Definition" });
+    const checkbox = page.getByRole("checkbox", { name: "Show layer group ShowGuide" });
+    const list = page.locator(".canvas-layer-list");
+    const initialPanelWidth = (await page.locator(".canvas-layer-panel").boundingBox())!.width;
+    await trigger.hover();
+    expect(await popover.isVisible()).toBe(true);
+    expect((await page.locator(".canvas-layer-panel").boundingBox())!.width).toBe(initialPanelWidth);
+    const clip = (await list.boundingBox())!;
+    const actionBox = (await definition.boundingBox())!;
+    expect(actionBox.y + actionBox.height / 2).toBeGreaterThan(clip.y + clip.height);
+    const actionCenter = { x: actionBox.x + actionBox.width / 2, y: actionBox.y + actionBox.height / 2 };
+    expect(await definition.evaluate((button, { x, y }) => button.contains(document.elementFromPoint(x, y)), actionCenter)).toBe(true);
+    await page.mouse.move(actionCenter.x, actionCenter.y);
+    // Stay beyond the leave delay: an uncancelled trigger timer would remove the card.
+    await page.evaluate(() => new Promise(resolve => window.setTimeout(resolve, 180)));
+    expect(await definition.isVisible()).toBe(true);
+    expect(await definition.evaluate((button, { x, y }) => button.contains(document.elementFromPoint(x, y)), actionCenter)).toBe(true);
+    await page.getByRole("textbox", { name: "Outside" }).hover();
+    await popover.waitFor({ state: "hidden", timeout: 1_000 });
+    expect(await root.getAttribute("data-calls")).toBe("0");
+    expect(await root.getAttribute("data-toggles")).toBe("0");
+    await trigger.hover();
+    await definition.click();
+    expect(await root.getAttribute("data-calls")).toBe("1");
+    expect(await root.getAttribute("data-binding")).toBe("impact:known");
+    await trigger.focus();
+    await page.keyboard.press("Tab");
+    expect(await definition.evaluate(button => document.activeElement === button)).toBe(true);
+    await page.keyboard.press("Escape");
+    expect(await popover.isVisible()).toBe(false);
+    expect(await trigger.evaluate(button => document.activeElement === button)).toBe(true);
+    await page.getByRole("textbox", { name: "Outside" }).focus();
+    await trigger.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    expect(await root.getAttribute("data-calls")).toBe("2");
+    expect(await root.getAttribute("data-toggles")).toBe("0");
+    expect(await checkbox.isChecked()).toBe(true);
+  } finally {
+    await browser.close();
+  }
+});
+
+it("#2310 refuses impact navigation when the source becomes stale with the popover open", () => {
+  const layer: CanvasLayerRow = {
+    id: "guide", name: "Guide", label: "Guide", isDefault: false, sourceVisible: true,
+    sourceGroup: { bindingId: "impact", name: "Show", impact: "nonLayer" },
+    sourceTarget: { kind: "declaration", statementId: "guide" }
+  };
+  const onGroupDefinition = vi.fn();
+  const onToggle = vi.fn();
+  const panel = (stale: boolean) => <CanvasLayerPanel layers={[layer]} hiddenLayerIds={new Set()} sourceEdits
+    sourceEditsDisabled={stale} onToggle={onToggle} onGroupDefinition={onGroupDefinition}/>;
+  const { rerender } = render(panel(false));
+  fireEvent.focus(screen.getByRole("button", { name: "Impact of Show" }));
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Go to Definition" }).disabled).toBe(false);
+  rerender(panel(true));
+  const action = screen.getByRole<HTMLButtonElement>("button", { name: "Go to Definition" });
+  expect(action.disabled).toBe(true);
+  fireEvent.click(action);
+  fireEvent.keyDown(screen.getByRole("checkbox", { name: "Show layer group Show" }), { key: "F12" });
+  expect(onGroupDefinition).not.toHaveBeenCalled();
+  expect(onToggle).not.toHaveBeenCalled();
+});
+
+it("#2310 keeps the impact explanation but disables navigation when a group value is unresolved", () => {
+  const layer: CanvasLayerRow = {
+    id: "guide", name: "Guide", label: "Guide", isDefault: false, sourceVisible: null,
+    sourceGroup: { bindingId: "impact", name: "Show", impact: "nonLayer" },
+    sourceTarget: { kind: "declaration", statementId: "guide" }
+  };
+  const onGroupDefinition = vi.fn(), onGroupToggle = vi.fn();
+  render(<CanvasLayerPanel layers={[layer]} hiddenLayerIds={new Set()} sourceEdits
+    onToggle={vi.fn()} onGroupToggle={onGroupToggle} onGroupDefinition={onGroupDefinition}/>);
+  const checkbox = screen.getByRole<HTMLInputElement>("checkbox", { name: "Show layer group Show" });
+  expect(checkbox.disabled).toBe(true);
+  fireEvent.focus(screen.getByRole("button", { name: "Impact of Show" }));
+  expect(screen.getByText("Changing Show may also affect geometry and output.")).toBeTruthy();
+  const link = screen.getByRole<HTMLButtonElement>("button", { name: "Go to Definition" });
+  expect(link.disabled).toBe(true);
+  fireEvent.keyDown(checkbox, { key: "F12" });
+  fireEvent.click(link);
+  expect(onGroupDefinition).not.toHaveBeenCalled();
+  expect(onGroupToggle).not.toHaveBeenCalled();
 });

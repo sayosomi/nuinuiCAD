@@ -1,3 +1,4 @@
+import type { VscodeCanvasLocalLayerBindingWitness } from "./canvasLayerVisibilityProtocol";
 import type { DslLayerVisibilityOperation } from "@nuinuicad/nui-language";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import { measureNativeReleaseWork } from "../performance/nativeCanvasReleaseWebviewTiming";
@@ -172,7 +173,8 @@ type VSCodeDrawingCanvasProps = {
   onDiscardGeometryRelease?: (operationId: number) => void;
   postCanvasCommit?: (operationId?: number, coordinatePointConversionRequestId?: number) => void;
   postLayerVisibilityEdit?: (operation: DslLayerVisibilityOperation, sourceRevision: number) => void;
-  postLayerBindingDefinition?: (bindingId: string, sourceRevision: number, graphRevision?: number) => void;
+  postLayerBindingDefinition?: (bindingId: string, sourceRevision: number, graphRevision?: number,
+    localWitness?: VscodeCanvasLocalLayerBindingWitness) => void;
   postCanvasPointerPosition?: (pointer: VscodeCanvasPointer) => void;
   canvasTheme?: CanvasTheme;
   canvasGridSettings?: CanvasGridSettings;
@@ -2708,7 +2710,19 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             onGroupDefinition={(bindingId) => {
               const revision = canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision;
               if (revision !== undefined && !compilerEditingBlocked && !canvasPresentation.isPinned && sourceMatchesLastGoodDocument) {
-                postLayerBindingDefinition?.(bindingId, revision, multiDocumentRuntimePresentation?.graphRevision);
+                const graphRevision = multiDocumentRuntimePresentation?.graphRevision;
+                const localWitness = graphRevision === undefined
+                  ? canvasLayerPresentation.layers.map((row): VscodeCanvasLocalLayerBindingWitness | undefined => {
+                    const { sourceGroup, sourceTarget, sourceControl } = row;
+                    if (!sourceGroup || sourceGroup.bindingId !== bindingId || sourceGroup.sourceOffset === undefined ||
+                        sourceControl?.kind !== "binding") return undefined;
+                    const terminalOffset = sourceGroup.sourceOffset;
+                    if (sourceTarget?.kind === "default") return { kind: "default", terminalOffset };
+                    if (sourceTarget?.kind !== "declaration" || !sourceTarget.sourceNameRange) return undefined;
+                    return { kind: "declaration", ...sourceTarget.sourceNameRange, terminalOffset };
+                  }).find(witness => witness !== undefined)
+                  : undefined;
+                postLayerBindingDefinition?.(bindingId, revision, graphRevision, localWitness);
               }
             }}
             onResetToModuleDefault={(id) => {
