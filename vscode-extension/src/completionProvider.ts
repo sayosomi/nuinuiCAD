@@ -87,7 +87,13 @@ const completionItemFor = (
   displayLanguage: string,
   queryPosition: number
 ): vscode.CompletionItem => {
-  const item = new vscode.CompletionItem(candidate.label, completionItemKindFor[candidate.kind]);
+  const ja = displayLanguage.toLowerCase().startsWith("ja");
+  const role = candidate.kind === "layer" ? (ja ? "レイヤー" : "Layer")
+    : candidate.kind === "style" ? (ja ? "スタイル" : "Style") : undefined;
+  // Only decorate the visible label. The identifier, insertion, filtering,
+  // range and existing documentation still come from the original candidate.
+  const label = role ? { label: candidate.label, detail: ` · ${role}` } : candidate.label;
+  const item = new vscode.CompletionItem(label, completionItemKindFor[candidate.kind]);
   item.range = range;
   if (candidate.detail !== undefined) item.detail = candidate.detail;
   item.insertText = insertionFor(candidate, result, normalizedSource);

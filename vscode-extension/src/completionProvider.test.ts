@@ -24,15 +24,22 @@ vi.mock("vscode", () => {
   class SnippetString {
     constructor(public readonly value: string) {}
   }
+  class MarkdownString {
+    isTrusted?: boolean;
+    supportHtml?: boolean;
+
+    constructor(public readonly value: string) {}
+  }
   class CompletionItem {
     detail?: string;
+    documentation?: MarkdownString;
     filterText?: string;
     sortText?: string;
     preselect?: boolean;
     range?: Range;
     insertText?: string | SnippetString;
 
-    constructor(public readonly label: string, public readonly kind: number) {}
+    constructor(public readonly label: string | { label: string; detail?: string }, public readonly kind: number) {}
   }
   class CompletionList {
     constructor(public readonly items: CompletionItem[], public readonly isIncomplete: boolean) {}
@@ -42,6 +49,7 @@ vi.mock("vscode", () => {
     Position,
     Range,
     SnippetString,
+    MarkdownString,
     CompletionItem,
     CompletionList,
     env: { language: "en" }
@@ -101,6 +109,9 @@ const itemsFor = (source: string, line = source.split(/\r?\n/).length - 1, chara
   return Array.isArray(result) ? result : result.items;
 };
 
+const completionName = (item: vscode.CompletionItem): string =>
+  typeof item.label === "string" ? item.label : item.label.label;
+
 describe("native Style completion (#1776)", () => {
   it("inserts at the CRLF empty slot before an existing selector entry", () => {
     const text = [
@@ -109,8 +120,8 @@ describe("native Style completion (#1776)", () => {
       "  instance Use[", "    ", "    , Other] = Shape()", "}"
     ].join("\r\n");
     const items = itemsFor(text, 13, 4);
-    expect(items.map(item => item.label)).toEqual(["Ink", "Other"]);
-    const ink = items.find(item => item.label === "Ink");
+    expect(items.map(completionName)).toEqual(["Ink", "Other"]);
+    const ink = items.find(item => completionName(item) === "Ink");
     expect(ink?.insertText).toBe("Ink");
     expect(ink?.range).toEqual(new vscode.Range(new vscode.Position(13, 4), new vscode.Position(13, 4)));
   });
@@ -122,7 +133,7 @@ describe("native Style completion (#1776)", () => {
         "group G {", "  style Ink {", "    width: 2px,", "  }", "  instance Use[", "    "
       ].join("\r\n");
       const items = itemsFor(prefix + suffix, 10, 4);
-      expect(items.map(item => item.label)).toEqual(["Ink"]);
+      expect(items.map(completionName)).toEqual(["Ink"]);
       expect(items[0]?.insertText).toBe("Ink");
       expect(items[0]?.range).toEqual(new vscode.Range(new vscode.Position(10, 4), new vscode.Position(10, 4)));
     }
@@ -138,7 +149,7 @@ describe("native Style completion (#1776)", () => {
     const draft = source.replace("Use[Ink]", "Use[In]");
     const start = "  instance Use[".length;
     const items = itemsFor(draft, 12, start + 2);
-    expect(items.map(item => item.label)).toEqual(["Ink"]);
+    expect(items.map(completionName)).toEqual(["Ink"]);
     expect(items[0]?.range).toEqual(new vscode.Range(new vscode.Position(12, start), new vscode.Position(12, start + 2)));
   });
 });
@@ -157,8 +168,8 @@ describe("native Layer completion (#1581)", () => {
     const position = normalizedPositionAt(normalized, cursor);
     const items = itemsFor(source.replace("|", ""), position.line, position.character);
     expect(nuiCompletionTriggerCharacters).toContain("@");
-    expect(items.map(i => i.label)).toEqual(["default", "outline", "seam", "guide"]);
-    const seam = items.find(i => i.label === "seam")!;
+    expect(items.map(completionName)).toEqual(["default", "outline", "seam", "guide"]);
+    const seam = items.find(i => completionName(i) === "seam")!;
     expect(seam.insertText).toBe("seam");
     expect(seam.kind).toBe(vscode.CompletionItemKind.Reference);
     expect(seam.range).toEqual(new vscode.Range(position, position));
@@ -171,7 +182,7 @@ describe("native Layer completion (#1581)", () => {
     const cursor = source.lastIndexOf('縫い') + '縫い'.length;
     const position = normalizedPositionAt(source, cursor);
     const items = itemsFor(source, position.line, position.character);
-    expect(items.map(i => i.label)).toEqual(["縫い線"]);
+    expect(items.map(completionName)).toEqual(["縫い線"]);
     expect(items[0]?.insertText).toBe('縫い線');
     expect(items[0]?.filterText).toBe('縫い');
     const range = items[0]!.range as vscode.Range;
@@ -188,7 +199,7 @@ describe("native Layer completion (#1581)", () => {
       source = next;
       const list = provider.provideCompletionItems(doc as vscode.TextDocument, new vscode.Position(2, "line L in ".length), undefined as never, undefined as never) as vscode.CompletionList;
       expect(list.isIncomplete).toBe(true);
-      expect(list.items.map(i => i.label)).toEqual(["default", next.includes("seam") ? "seam" : "guide"]);
+      expect(list.items.map(completionName)).toEqual(["default", next.includes("seam") ? "seam" : "guide"]);
     }
   });
 
@@ -783,7 +794,7 @@ describe("VS Code native nui completion provider", () => {
       "line L [Gui] = segment(start: A, end: A)"
     ].join("\n");
     const items = itemsFor(source, 5, "line L [Gui".length);
-    const guide = items.find((item) => item.label === "GuideLine");
+    const guide = items.find((item) => completionName(item) === "GuideLine");
     expect(guide?.insertText).toBe('GuideLine');
     expect(guide?.range).toMatchObject({
       start: { line: 5, character: "line L [".length },
@@ -1552,7 +1563,7 @@ it("#2257 projects native CRLF completion ranges for public selectors and typed 
   const source = lines.join("\r\n");
   const exact = (line: number, token: string, expected: string, from: number) => {
     const got = itemsFor(source, line, from + 1, true);
-    expect(got.map(row => row.label)).toEqual([expected]);
+    expect(got.map(completionName)).toEqual([expected]);
     expect(got[0]?.range).toEqual(new vscode.Range(new vscode.Position(line, from), new vscode.Position(line, from + token.length)));
     expect(got[0]?.insertText).toBe(expected);
   };
@@ -1561,11 +1572,134 @@ it("#2257 projects native CRLF completion ranges for public selectors and typed 
   const open = source.replace("A.publicSeam, default", "A., default");
   const at = lines[13]!.indexOf("publicSeam");
   const choices = itemsFor(open, 13, at, true);
-  expect(choices.map(row => row.label)).toEqual(["publicSeam"]);
+  expect(choices.map(completionName)).toEqual(["publicSeam"]);
   expect(choices[0]?.range).toEqual(new vscode.Range(new vscode.Position(13, at), new vscode.Position(13, at)));
   const emptyRhs = source.replace("layer Seam, publicLine:", "layer  , publicLine:");
   const rhs = lines[5]!.indexOf("layer Seam") + "layer ".length;
   const emptyChoices = itemsFor(emptyRhs, 5, rhs, true);
-  expect(emptyChoices.map(row => row.label)).toEqual(["Seam"]);
+  expect(emptyChoices.map(completionName)).toEqual(["Seam"]);
   expect(emptyChoices[0]?.range).toEqual(new vscode.Range(new vscode.Position(5, rhs), new vscode.Position(5, rhs)));
 });
+
+it.each([
+  ["en", "Layer", "Style"], ["ja-JP", "レイヤー", "スタイル"]
+])("#2379 displays Layer and Style types without changing the identifier (%s)", async (locale, layer, style) => {
+  const source = [
+    "nui 1", "layer Common", "style Common {", "  width: 2px,", "}",
+    "module M() {", "  layer Inner", "  point Inner = coordinate(x: 8, y: 9)",
+    "  line Stitch in Inner = segment(start: (0, 10), end: (20, 10))",
+    "  export { Common: Inner, layer Common: layer Inner }", "}",
+    "group Placed {", "  instance A = M()", "  line Styled[Common] in Common = segment(start: (0, 0), end: (3, 3))", "}",
+    "layout Sheet {", "  place Placed(at: (0, 0))", "}",
+    "line Use = segment(start: (0, 0), end: Placed::A.Common)",
+    "svg Page(layout: Sheet, layers: [Placed::A.Common], margin: 0)"
+  ].join("\r\n");
+  const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
+  const provider = createNuiCompletionProvider(() => session, () => locale);
+  const rows = source.split("\r\n");
+  for (const [line, anchor, suffix, prefix] of [
+    [rows.findIndex(row => row.includes("line Styled")), "[Common", style, undefined],
+    [rows.findIndex(row => row.includes("line Styled")), "in Common", layer, "Com"],
+    [rows.findIndex(row => row.startsWith("svg Page")), ".Common", layer, undefined],
+    [rows.findIndex(row => row.startsWith("line Use")), ".Common", null, undefined]
+  ] as const) {
+    const start = rows[line]!.indexOf(anchor) + anchor.indexOf("Common");
+    const position = new vscode.Position(line, start + 3);
+    const raw = await provider.provideCompletionItems(documentFor(source) as vscode.TextDocument, position,
+      undefined as never, undefined as never);
+    const items = Array.isArray(raw) ? raw : raw?.items ?? [];
+    if (prefix === undefined) {
+      expect(Array.isArray(raw)).toBe(true);
+    } else {
+      expect(raw).toMatchObject({ isIncomplete: true });
+    }
+    const candidate = items.find(item => completionName(item) === "Common");
+    expect(candidate).toBeDefined();
+    expect(candidate?.label, `line ${line + 1}`).toEqual(suffix === null ? "Common" : { label: "Common", detail: ` · ${suffix}` });
+    expect(candidate?.insertText).toBe("Common");
+    expect(candidate?.filterText).toBe(prefix);
+    expect(candidate?.detail).toBeUndefined();
+    expect(candidate?.documentation).toBeUndefined();
+    expect(candidate?.kind).toBe(vscode.CompletionItemKind.Reference);
+    expect(candidate?.range).toEqual(new vscode.Range(new vscode.Position(line, start), new vscode.Position(line, start + 6)));
+  }
+});
+
+it.each([["en", "Layer"], ["ja-JP", "レイヤー"]])(
+  "#2379 saved public Layer and its same-spelling ordinary export keep distinct presentation (%s)", async (locale, layer) => {
+  const library = [
+    "nui 1", "export module Piece() {", "  layer Inside", "  point Inside = coordinate(x: 7, y: 8)",
+    "  line Mark in Inside = segment(start: (0, 0), end: (20, 0))",
+    "  export { Common: Inside, layer Common: layer Inside }", "}"
+  ].join("\n");
+  const rows = [
+    "nui 1", 'import "./library.nui" as lib', "group G {", "  instance A = lib::Piece()", "}",
+    "layout L {", "  place G(at: (0, 0))", "}",
+    "line Use = segment(start: (0, 0), end: G::A.Common)", "svg Page(layout: L, layers: [G::A.Common], margin: 0)"
+  ];
+  const normalized = rows.join("\n");
+  const source = rows.join("\r\n");
+  const snapshot = await importedModuleSnapshotFor(normalized, library, true);
+  expect(snapshot.compiled.diagnostics).toEqual([]);
+  const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
+  vscodeMocks.multiDocumentHost = { completionSemanticSnapshotFor: vi.fn(async () => snapshot) };
+  const provider = createNuiCompletionProvider(() => session, () => locale);
+  const document = documentFor(source) as vscode.TextDocument;
+  for (const [line, expected] of [[8, "Common"], [9, { label: "Common", detail: " · " + layer }]] as const) {
+    const start = rows[line]!.indexOf("Common");
+    const result = await provider.provideCompletionItems(document, new vscode.Position(line, start + 1),
+      undefined as never, undefined as never);
+    const items = Array.isArray(result) ? result : result?.items ?? [];
+    expect(Array.isArray(result)).toBe(true);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      label: expected, insertText: "Common", kind: vscode.CompletionItemKind.Reference,
+      range: new vscode.Range(new vscode.Position(line, start), new vscode.Position(line, start + 6))
+    });
+    expect(items[0]?.filterText).toBeUndefined();
+    expect(items[0]?.detail).toBeUndefined();
+    expect(items[0]?.documentation).toBeUndefined();
+  }
+});
+
+it("#2379 keeps quoted and escaped ordinary Layer references unavailable in the native list", async () => {
+  const rows = ["nui 1", "layer Guide", 'line Use in "Gui\\"de" = segment(start: (0, 0), end: (3, 0))'];
+  const source = rows.join("\r\n");
+  const provider = createNuiCompletionProvider(() => createLanguageAnalysisSession(source));
+  const cursor = rows[2]!.indexOf("de\"") + 1;
+  const raw = await provider.provideCompletionItems(documentFor(source) as vscode.TextDocument,
+    new vscode.Position(2, cursor), undefined as never, undefined as never);
+  expect(raw).toMatchObject({ isIncomplete: true, items: [] });
+});
+
+it.each([["en", "Layer", "English help"], ["ja", "レイヤー", "日本語の説明"]])(
+  "#2379 keeps existing detail, Markdown and the authored escaped prefix on projected Layer rows (%s)",
+  (locale, layer, markdown) => {
+    // The live grammar rejects quoted Layer references. This synthetic projector
+    // input tests preservation of an already-admitted range and existing metadata,
+    // not a newly supported authored Layer name.
+    const prefix = '"Gui\\"';
+    const spelling = '"Gui\\"de"';
+    const source = "// 😀\n" + spelling;
+    const from = "// 😀\n".length;
+    const projected = projectDslCompletionItems(source, {
+      context: {} as never,
+      category: "layerReference",
+      replacementRange: { from, to: from + spelling.length },
+      candidates: [{
+        kind: "layer", label: 'Gui"de', sourceText: spelling, detail: "existing detail",
+        documentation: { variants: [{ locale: "en", markdown: "English help" }, { locale: "ja", markdown: "日本語の説明" }] }
+      }]
+    }, locale, from + prefix.length);
+    expect(projected).toHaveLength(1);
+    expect(projected[0]).toMatchObject({
+      label: { label: 'Gui"de', detail: " · " + layer },
+      insertText: spelling,
+      filterText: prefix,
+      kind: vscode.CompletionItemKind.Reference,
+      detail: "existing detail",
+      documentation: { value: markdown, isTrusted: false, supportHtml: false },
+      range: new vscode.Range(new vscode.Position(1, 0), new vscode.Position(1, 9))
+    });
+    expect(projected[0]?.documentation).toBeInstanceOf(vscode.MarkdownString);
+  });
