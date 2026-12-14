@@ -331,6 +331,40 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
         })));
       }
     });
+    it("keeps a binder-independent literal local to each ordinary for frame", async () => {
+      const fixture = fixtureFromSource([
+        "nui 1", "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+        "  const Width: number = 7", "  point P = coordinate(x: Width, y: i)", "}"
+      ].join("\n"));
+      const doc = fixture.compiled!.doc;
+      expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      expect(input.bindingVersions).toBeUndefined();
+      const local = doc.bindingAnalysis!.catalog.bindings.find(binding => binding.name === "Width")!;
+      const declaration = input.scalarProgram?.statements.find(statement => statement.bindingId === local.id);
+      expect(declaration?.scopeId).toMatch(/^for:/);
+      expect(declaration?.declaration.initializer).toMatchObject({ kind: "numberLiteral", value: 7 });
+      const templateId = doc.statementMap.elementIdByStatementIndex.get(3)!;
+      const groupId = doc.statementMap.elementIdByStatementIndex.get(1)!;
+      for (const [engine, payload] of [
+        ["TS", evaluateElementsReferencePayload(fixture.elements, options)],
+        ["Rust stdio", await rustStdio!.evaluateInput(input)]
+      ] as const) {
+        const rows = payload.forGroupGeneratedRows ?? [];
+        expect(rows.map(row => [row.templateElementId, row.occurrencePath]), engine).toEqual([0, 1].map(iterationIndex =>
+          [templateId, [{ templateForGroupId: groupId, iterationIndex }]]));
+        const result = evaluationPayloadToResult(payload);
+        expect(rows.map(row => result.computedGeometry.get(row.generatedElementId)), engine).toEqual([
+          expect.objectContaining({ kind: "point", x: 7, y: 0 }),
+          expect.objectContaining({ kind: "point", x: 7, y: 1 })
+        ]);
+        expect(rows.every(row => result.effectiveVisibleElementIds?.has(row.generatedElementId)), engine).toBe(true);
+        expect(result.errors, engine).toEqual([]);
+        expect(publishFor(fixture, payload), engine).toEqual({ scalar: [], geometry: [] });
+        expect.soft(result.computedScalarBindings?.get(local.id), engine + ": literal local must not be published").toBeUndefined();
+      }
+    });
     it("retains true non-local failures and successful document bindings", async () => {
       const fixture = fixtureFromSource([
         "nui 1", "const Good: number = 21", "const Bad: number = 1 / (Good - Good)",
