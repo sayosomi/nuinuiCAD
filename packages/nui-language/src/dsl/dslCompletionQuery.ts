@@ -1622,7 +1622,7 @@ const queryCandidates = (
     if (!compiled || !exact || !namespace || statementIndex < 0) return [];
     if (context.kind === "publicLayerMember") {
       const statement = compiled.statements[statementIndex];
-      if (statement?.kind !== "svg" && statement?.kind !== "print") return [];
+      if (statement?.kind !== "svg" && statement?.kind !== "print" && statement?.kind !== "layerDeclaration") return [];
       return moduleAuthoredPublicLayerCandidates(compiled, statementIndex, context.receiver)
         .filter(candidate => candidate.label.startsWith(context.prefix));
     }

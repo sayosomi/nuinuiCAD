@@ -56,6 +56,7 @@ import { immutableCarryCollectionValueId } from "../scalars/immutableCarryIdenti
 import type { ScalarExpressionResolvedGeometryProperty, ScalarExpressionResolvedGeometryTarget, TypedScalarExpression } from "../scalars/typedExpressionAst";
 import { formatNumericValueForDsl } from "./dslExpressionFormat";
 import { isCompilableDslStatement, isCanonicalValueBindingDeclaration, isInUnloweredModuleSubtree, type DslStatementInclusion } from "./dslCompilationGuard";
+import { compileDslLayerVisibilityValues, diagnoseDslPublicLayerVisibility, type DslLayerVisibilityValue } from "./dslLayerVisibility";
 import { compilePropertyReferenceSyntax } from "./dslPropertyReferenceSyntax";
 import { buildPlacementRefsByStatementIndex } from "./dslPrintLayoutPlacementIndex";
 import { constructionInputMetadata, projectNumericConstructionInputReferences, type NumericConstructionInputSourceReference } from "./dslConstructionInputMetadata";
@@ -148,6 +149,7 @@ export {
 export type DslDocumentData = {
   elements: CadElement[];
   /** Source-owned layer declarations and resolved memberships retained for canonical model serialization. */
+  sourceLayerVisibilityValues?: ReadonlyMap<number, DslLayerVisibilityValue>;
   sourceLayerDeclarations?: readonly {
     identity: string;
     name: string;
@@ -2031,7 +2033,8 @@ export const compileDslDocument = (
     // The preliminary lexical pass has no final Module authority. Only the
     // materialized pass can publish the selector; if it cannot run, its
     // predecessor's diagnostic remains in the final error set.
-    !(hasModuleStatements && item.code === "output-public-layer-reference-unavailable") &&
+    !(hasModuleStatements && (item.code === "output-public-layer-reference-unavailable" ||
+      item.code === "layer-visibility-public-target-incomplete")) &&
     !isTransformationAuthoringDiagnostic(item, parsed.statements) &&
     !(hasModuleStatements && item.code?.includes("transformation"));
   const earlyFatalDiagnostics = baseDiagnostics.filter(isEarlyFatalDiagnostic);
@@ -5302,9 +5305,14 @@ export const compileDslDocument = (
       }
     };
   }
+  const layerVisibility = compileDslLayerVisibilityValues(
+    parsed.statements, sourceLexicalNamespace, stableStatementIdByIndex, moduleSemanticCompilation, scalarAnalysis?.bindingAnalysis
+  );
   const allDiagnostics = [
     ...versionValidation.diagnostics,
+    ...layerVisibility.diagnostics,
     ...sourceOutputPlacementDiagnostics,
+    ...diagnoseDslPublicLayerVisibility(parsed.statements, sourceLexicalNamespace, moduleSemanticCompilation, moduleRuntimeContext),
     ...(sourceLexicalNamespace?.diagnostics ?? []).filter(isSourceStyleSelectorDiagnostic),
     ...compiled.diagnostics.map((diagnostic) =>
       (diagnostic.code === "undefined-geometry-reference" || diagnostic.code === "unused-drawing-style" ||
@@ -6699,6 +6707,7 @@ export const compileDslDocument = (
 
   const document: DslDocumentData = {
     elements: compiled.elements,
+    ...(layerVisibility.values.size ? { sourceLayerVisibilityValues: layerVisibility.values } : {}),
     ...(sourceLayerDeclarations.length ? { sourceLayerDeclarations } : {}),
     ...(sourceLayerMembershipsBySourceStatementId.size ? { sourceLayerMembershipsBySourceStatementId } : {}),
     ...(sourceLayerMembershipsByElementId.size ? { sourceLayerMembershipsByElementId } : {}),

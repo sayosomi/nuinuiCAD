@@ -1,0 +1,167 @@
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
+import {
+  resolveSourcePublicLayer,
+  sourcePublicLayerSelectionIdentity,
+  type SourceLexicalNamespaceIndex
+} from "./sourceLexicalNamespaceIndex";
+import type { DslDiagnostic, DslStatement } from "./dslTypes";
+import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
+import { geometryArrayModuleOwnerIndexOf } from "./geometryArraySemanticAnalysis";
+import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
+import { bindingIdForStableStatementId, type BindingId } from "../scalars/bindingCatalog";
+import { resolveReferencesAtSites, type SiteReferenceRequest } from "../scalars/bindingResolution";
+import type { BindingAnalysis } from "../scalars/bindingAnalysis";
+import type { ModuleParameterSlot, ModuleSemanticAnalysis } from "./moduleSemanticTypes";
+
+export const readDslPublicLayerVisibilityTarget = (token: string) => {
+  const authored = parseDslAuthoredGeometryOperandReference(token);
+  const member = authored?.postfix?.length === 1 ? authored.postfix[0] : undefined;
+  return authored && member?.kind === "member" && !member.optional ? { authored, member } : null;
+};
+
+export const resolveDslPublicLayerVisibilityTarget = (
+  namespace: SourceLexicalNamespaceIndex,
+  statementIndex: number,
+  token: string,
+  analysis: ModuleSemanticAnalysis,
+  runtime?: ModuleRuntimeContext
+) => {
+  const target = readDslPublicLayerVisibilityTarget(token);
+  if (!target) return null;
+  const proof = resolveSourcePublicLayer(namespace, statementIndex, target.authored.path, target.member.name, analysis, runtime);
+  return proof ? { ...target, proof } : null;
+};
+
+export const diagnoseDslPublicLayerVisibility = (
+  statements: readonly DslStatement[],
+  namespace: SourceLexicalNamespaceIndex | undefined,
+  analysis: ModuleSemanticAnalysis | undefined,
+  runtime?: ModuleRuntimeContext
+): DslDiagnostic[] => {
+  const diagnostics: DslDiagnostic[] = [];
+  const seen = new Set<string>();
+  statements.forEach((statement, statementIndex) => {
+    if (statement.kind !== "layerDeclaration" || statement.configuration?.kind !== "public" ||
+        !statement.attrs.length) return;
+    const target = namespace && analysis && resolveDslPublicLayerVisibilityTarget(
+      namespace, statementIndex, statement.configuration.reference, analysis, runtime
+    );
+    const span = target ? statement.payloadSpans.layerMember : statement.nameSpan;
+    const physicalSpan = target ? statement.payloadPhysicalSpans?.layerMember : statement.namePhysicalSpan;
+    const report = (code: string, message: string) => {
+      diagnostics.push({
+        code, message, severity: "error", line: statement.line, column: (span?.start ?? 0) + 1,
+        statementIndex, sourceRevision: statement.sourceRevision, exactSpanOnly: true,
+        ...(span ? { logicalSpan: span } : {}),
+        ...(physicalSpan ? { physicalSpan, navigationTarget: { kind: "sourceSpan", physicalSpan } as const } : {})
+      });
+    };
+    if (!target) {
+      report("layer-visibility-public-target-unresolved", "表示設定の公開レイヤーを解決できません。");
+      return;
+    }
+    const { instancePath, documentId, declaration } = target.proof;
+    const identity = sourcePublicLayerSelectionIdentity(instancePath, documentId, declaration.statementId);
+    if (seen.has(identity)) report("layer-visibility-duplicate", "同じ公開レイヤーの表示設定が重複しています。");
+    seen.add(identity);
+  });
+  return diagnostics;
+};
+
+
+export type DslLayerVisibilityValue =
+  | { kind: "literal"; value: boolean }
+  | { kind: "binding"; bindingId: BindingId }
+  | { kind: "moduleLocal"; definitionStatementId: string; statementId: string; bindingId: BindingId }
+  | { kind: "moduleParameter"; slot: ModuleParameterSlot };
+
+export const compileDslLayerVisibilityValues = (
+  statements: readonly DslStatement[],
+  namespace: SourceLexicalNamespaceIndex | undefined,
+  ids: ReadonlyMap<number, string> | undefined,
+  modules: ModuleSemanticAnalysis | undefined,
+  bindings: BindingAnalysis | undefined
+) => {
+  const values = new Map<number, DslLayerVisibilityValue>();
+  const diagnostics: DslDiagnostic[] = [];
+  const requests: SiteReferenceRequest[] = [];
+  const report = (statementIndex: number) => {
+    const statement = statements[statementIndex]!;
+    const span = statement.payloadSpans.visible;
+    const physicalSpan = statement.payloadPhysicalSpans?.visible;
+    diagnostics.push({
+      code: "layer-visibility-value-not-boolean", message: "visible には boolean リテラルか boolean の参照を指定してください。",
+      severity: "error", line: statement.line, column: (span?.start ?? 0) + 1,
+      statementIndex, sourceRevision: statement.sourceRevision, exactSpanOnly: true,
+      ...(span ? { logicalSpan: span } : {}),
+      ...(physicalSpan ? { physicalSpan, navigationTarget: { kind: "sourceSpan", physicalSpan } as const } : {})
+    });
+  };
+
+  statements.forEach((statement, statementIndex) => {
+    if (statement.kind !== "layerDeclaration" || statement.configuration?.kind === "invalid") return;
+    const attribute = statement.attrs.find(candidate => candidate.key === "visible");
+    if (!attribute) return;
+    if (attribute.value === "true" || attribute.value === "false") {
+      values.set(statementIndex, { kind: "literal", value: attribute.value === "true" });
+      return;
+    }
+    const parsed = parseDslSourceReference(attribute.value);
+    if (parsed.kind !== "valid" || parsed.reference.property || parsed.reference.occurrenceIndex !== null ||
+        !namespace || !ids) {
+      report(statementIndex);
+      return;
+    }
+    const ownerIndex = geometryArrayModuleOwnerIndexOf(statements, statementIndex);
+    if (ownerIndex !== null) {
+      const id = ids.get(ownerIndex);
+      const owner = id !== undefined ? modules?.definitionsByStatementId.get(id) : undefined;
+      if (!owner) {
+        report(statementIndex);
+        return;
+      }
+      const lookup = resolveModuleLexicalPath({
+        sourceNamespace: namespace,
+        stableStatementIdByIndex: ids,
+        parameterOverlays: [{
+          bodyScopeId: owner.bodyScopeId,
+          value: owner,
+          parameters: owner.parameters.map((parameter, index) => ({ index, name: parameter.name, value: parameter }))
+        }]
+      }, statementIndex, parsed.reference.path);
+      if (lookup.kind === "parameter" && lookup.parameter.value.valueType?.kind === "boolean" &&
+          !lookup.parameter.value.optional) {
+        const { definitionStatementId, definitionIdentity, parameterIndex } = lookup.parameter.value;
+        values.set(statementIndex, { kind: "moduleParameter",
+          slot: { definitionStatementId, parameterIndex, ...(definitionIdentity ? { definitionIdentity } : {}) } });
+      } else if (lookup.kind === "resolved" && lookup.declaration.kind === "typedDeclaration" &&
+          lookup.declaration.statement.kind === "typedDeclaration" &&
+          lookup.declaration.statement.valueType?.kind === "boolean") {
+        const statementId = lookup.declaration.statementId;
+        values.set(statementIndex, { kind: "moduleLocal", definitionStatementId: owner.statementId,
+          statementId, bindingId: bindingIdForStableStatementId(statementId) });
+      } else {
+        report(statementIndex);
+      }
+      return;
+    }
+    const scopeId = bindings?.catalog.scopeIndex.scopeOfStatement.get(statementIndex);
+    if (scopeId === undefined) {
+      report(statementIndex);
+      return;
+    }
+    requests.push({ key: String(statementIndex), name: parsed.reference.pathText, site: { scopeId, statementIndex } });
+  });
+  if (bindings && requests.length) {
+    const resolutions = resolveReferencesAtSites(bindings.catalog, requests);
+    for (const { key, site } of requests) {
+      const resolution = resolutions.get(key);
+      if (resolution?.kind === "resolved" && resolution.binding.declaredType?.kind === "boolean") {
+        values.set(site.statementIndex, { kind: "binding", bindingId: resolution.binding.id });
+      } else {
+        report(site.statementIndex);
+      }
+    }
+  }
+  return { values, diagnostics };
+};

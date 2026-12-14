@@ -336,6 +336,19 @@ describe("#2257 role-specific Layer completion", () => {
     expect(ordinary.result?.candidates.map(row => row.label)).not.toContain("publicSeam");
   });
 
+  it("completes the same public slot in a visibility setter, not an ordinary export", () => {
+    const full = query(prefix + "\nlayer Placed::A.pub|licSeam(visible: true)");
+    expect(full.result?.category).toBe("publicLayerMember");
+    expect(full.result?.candidates.map(row => row.label)).toEqual(["publicSeam"]);
+    expect(full.source.slice(full.result!.replacementRange.from, full.result!.replacementRange.to)).toBe("publicSeam");
+    const editing = query(prefix + "\nlayer Placed::A.|(visible: true)");
+    expect(editing.compiled.document).toBeNull();
+    expect(editing.compiled.diagnostics.map(item => item.code)).toContain("layer-visibility-public-target-incomplete");
+    expect(editing.result?.candidates.map(row => row.label)).toEqual(["publicSeam"]);
+    expect(query(prefix + "\nlayer Placed::Missing.|(visible: true)").result?.candidates).toEqual([]);
+    expect(query(prefix + "\nlayer Placed::A.Child.|(visible: true)").result?.category).not.toBe("publicLayerMember");
+  });
+
   it("refuses ambiguous typed Layer terminals in the exact Module or qualified Group", () => {
     const moduleSite = prefix.replace("layer Seam, publicLine:", "layer S|eam, publicLine:");
     expect(query(moduleSite.replace("  layer Seam", "  layer Seam\n  layer Seam")).result?.candidates).toEqual([]);

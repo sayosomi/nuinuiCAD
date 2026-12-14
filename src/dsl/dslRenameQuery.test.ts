@@ -2219,12 +2219,17 @@ it("#2257 renames the public Layer slot, backing Layer and same-name line indepe
     "  layer Spare",
     "  export { layer publicSeam: layer Seam, publicLine: Seam, layer taken: layer Spare }", "}",
     "group Placed {", "  instance A = Piece()", "}", "layout L {", "  place Placed(at: (0, 0))", "}",
-    "svg S(layout: L, layers: [Placed::A.publicSeam], margin: 0)"
+    "svg S(layout: L, layers: [Placed::A.publicSeam], margin: 0)",
+    "layer ::Placed::A.publicSeam(visible: false)"
   ].join("\n");
   const state = snapshot(source, 39, true);
   expect(state.semantic?.compiled?.diagnostics).toEqual([]);
+  const publicFroms = [
+    at(source, "publicSeam:"), at(source, ".publicSeam", 1),
+    at(source, "layer ::Placed::A.publicSeam", "layer ::Placed::A.".length)
+  ];
   for (const [oldName, newName, froms] of [
-    ["publicSeam", "PublicChanged", [at(source, "publicSeam:"), at(source, ".publicSeam", 1)]],
+    ["publicSeam", "PublicChanged", publicFroms],
     ["Seam", "LayerChanged", [at(source, "  layer Seam", 8), at(source, "in Seam", 3), at(source, "layer Seam, publicLine", 6)]],
     ["Seam", "LineChanged", [at(source, "  line Seam", 7), at(source, "publicLine: Seam", 12)]]
   ] as const) {
@@ -2239,7 +2244,7 @@ it("#2257 renames the public Layer slot, backing Layer and same-name line indepe
   const layerCollision = planDslRenameEdits(state, at(source, "publicSeam:"), "taken");
   expect(layerCollision).toBeNull();
   const layerToOrdinary = planDslRenameEdits(state, at(source, "publicSeam:"), "publicLine");
-  expect(layerToOrdinary?.edits).toEqual([at(source, "publicSeam:"), at(source, ".publicSeam", 1)].map(from => ({
+  expect(layerToOrdinary?.edits).toEqual(publicFroms.map(from => ({
     from, to: from + 10, expectedText: "publicSeam", newText: "publicLine"
   })));
   const lineToLayer = planDslRenameEdits(state, at(source, "publicLine:"), "publicSeam");
@@ -2296,5 +2301,31 @@ it("#2257 F2 on a public Layer receiver edits the instance and its own selector 
       { ...before![0], selector: "Placed::RenamedA.visible" }, before![1]
     ]);
     expect(moduleSemanticStableFingerprint(after)).toBe(moduleSemanticStableFingerprint(compiled));
+  }
+});
+
+it("#2310 renames a visibility binding without renaming the Layer with the same spelling", () => {
+  const source = [
+    "nui 1", "const Gate: boolean = false", "layer Gate(visible: Gate)",
+    "group G {", "  const Gate: boolean = true", "  layer Local(visible: Gate)",
+    "  layer Outer(visible: ::Gate)", "}", "layer default(visible: Gate)"
+  ].join("\n");
+  const state = snapshot(source, 41, true);
+  expect(state.semantic?.compiled?.diagnostics).toEqual([]);
+  const root = [
+    at(source, "const Gate", "const ".length),
+    at(source, "layer Gate(visible: Gate", "layer Gate(visible: ".length),
+    at(source, "visible: ::Gate", "visible: ::".length),
+    at(source, "layer default(visible: Gate", "layer default(visible: ".length)
+  ];
+  for (const from of root) {
+    const plan = planDslRenameEdits(state, from + 1, "Show");
+    expect(plan?.edits).toEqual(root.map(offset => ({
+      from: offset, to: offset + 4, expectedText: "Gate", newText: "Show"
+    })));
+    const candidate = applyEdits(source, plan!.edits);
+    expect(candidate).toContain("layer Gate(visible: Show)");
+    expect(candidate).toContain("  layer Local(visible: Gate)");
+    expect(compile(candidate, 42, true).diagnostics).toEqual([]);
   }
 });
