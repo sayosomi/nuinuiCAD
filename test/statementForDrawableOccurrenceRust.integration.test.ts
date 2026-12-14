@@ -372,6 +372,41 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     }
   );
 
+  it.each(["propertyBindings", "textPropertyBindings"] as const)(
+    "#2241 B1 rejects map producer dependencies in %s before evaluation", async (decoder) => {
+      const fixture = fixtureFromSource([
+        "nui 1", 'const Items: string[] = ["alpha"]',
+        "for item in Items {", "  text Main = label(text: item, anchor: none, size: 3)", "}"
+      ].join("\n"), true);
+      expectCompiledWithoutErrors(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+      const program = input.scalarProgram;
+      const source = program?.collectionValues?.find(value => value.kind === "literal");
+      if (!program || !source) throw new Error("expected authored string collection");
+      const body = {kind:"stringLiteral", type:{kind:"string"}, value:"mapped", span:{start:0,end:1}} as const;
+      const field = {recordStatementId:"Result", fieldIndex:0, type:{kind:"string"}} as const;
+      const record = {kind:"recordMap", valueId:"mapped", sourceValueId:"source",
+        sourceTypeIdentity:"Input", resultTypeIdentity:"Result",
+        binderId:"local", binderFields:[], fields:[{...field, body}], sourceOrder:0} as const;
+      const scalar = {kind:"map", valueId:"mapped", sourceValueId:"source", sourceElementType:{kind:"number"},
+        resultElementType:{kind:"string"}, binderId:"local", body, sourceOrder:0} as const;
+      const mismatch = {kind:"literal", valueId:"source", members:source.members} as const;
+      const cycle = {kind:"alias", valueId:"source", targetValueId:"mapped"} as const;
+      for (const producer of [scalar, record]) {
+        const root = producer.kind === "recordMap"
+          ? {kind:"recordField", valueId:source.valueId, sourceValueId:"mapped", field, sourceOrder:0} as const
+          : {kind:"alias", valueId:source.valueId, targetValueId:"mapped"} as const;
+        for (const dependency of [[], [cycle], [mismatch]]) {
+          await expect.soft(rustStdio.evaluateInput({
+            ...input, ...(decoder === "textPropertyBindings" ? {propertyBindings:undefined} : {}),
+            scalarProgram: {...program, collectionValues:[root, producer, ...dependency]}
+          })).rejects.toThrow(new RegExp(decoder === "propertyBindings"
+            ? "invalid-binding-id: property binding" : "invalid-binding-id: text property binding"));
+        }
+      }
+    }
+  );
+
   it.each([
     ["Alias", ["alpha", "omega"]], ["Nothing", []]
   ] as const)("#2241 B1 retains ordinary typed aliases and empty sources (%s)", async (source, expected) => {

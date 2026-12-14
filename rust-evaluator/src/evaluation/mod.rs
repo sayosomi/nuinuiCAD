@@ -712,6 +712,113 @@ mod scoped_string_iteration_property_tests {
     }
 
     #[test]
+    fn decoded_map_source_dependencies_are_proven_by_both_property_decoders() {
+        let mut input = fixture();
+        let payload = json!([binding("label", "loop", "string")]);
+        input.property_bindings = Some(payload.clone());
+        input.text_property_bindings = Some(payload);
+        let body = json!({"kind":"stringLiteral","type":{"kind":"string"},"value":"mapped",
+            "span":{"start":0,"end":1}});
+        let field = json!({"recordStatementId":"Result","fieldIndex":0,"type":{"kind":"string"}});
+        let mut false_admissions = Vec::new();
+        for record in [false, true] {
+            for case in [
+                "missing",
+                "cycle",
+                "mismatch",
+                "wrong field",
+                "valid",
+                "empty",
+            ] {
+                if !record && case == "wrong field" {
+                    continue;
+                }
+                let mut collections = if record {
+                    vec![
+                        json!({"valueId":"words","kind":"recordField","sourceValueId":"mapped",
+                               "field":field,"sourceOrder":0}),
+                        json!({"valueId":"mapped","kind":"recordMap","sourceValueId":"source",
+                               "sourceTypeIdentity":"Input","resultTypeIdentity":"Result",
+                               "binderId":"local","binderFields":[{"recordStatementId":"Input","fieldIndex":0,
+                                  "type":{"kind":"number"},"bindingId":"input-field"}],
+                               "fields":[{"recordStatementId":"Result","fieldIndex":0,
+                                   "type":{"kind":"string"},"body":body}],"sourceOrder":0}),
+                    ]
+                } else {
+                    vec![
+                        json!({"valueId":"words","kind":"alias","targetValueId":"mapped"}),
+                        json!({"valueId":"mapped","kind":"map","sourceValueId":"source",
+                               "sourceElementType":{"kind":"number"},"resultElementType":{"kind":"string"},
+                               "binderId":"local","body":body,"sourceOrder":0}),
+                    ]
+                };
+                match case {
+                    "missing" => {}
+                    "cycle" => collections.push(json!({"valueId":"source","kind":"alias",
+                        "targetValueId":"mapped"})),
+                    "mismatch" if record => collections
+                        .push(json!({"valueId":"source","kind":"literal",
+                        "members":[{"kind":"record","typeIdentity":"Other","fields":[]}]})),
+                    "mismatch" => collections.push(json!({"valueId":"source","kind":"literal",
+                        "members":[{"kind":"literal","type":{"kind":"string"},
+                            "value":{"kind":"string","value":"other"}}]})),
+                    "wrong field" | "valid" if record => {
+                        collections.push(json!({"valueId":"source","kind":"literal",
+                        "members":[{"kind":"record","typeIdentity":"Input","fields":[
+                            {"recordStatementId":"Input","fieldIndex":0,"bindingId":"input-value",
+                             "type":{"kind":if case == "valid" {"number"} else {"string"}}}]}]}))
+                    }
+                    "valid" => collections.push(json!({"valueId":"source","kind":"literal",
+                        "members":[{"kind":"literal","type":{"kind":"number"},
+                            "value":{"kind":"number","value":7}}]})),
+                    "empty" => {
+                        collections.push(json!({"valueId":"source","kind":"literal","members":[]}))
+                    }
+                    _ => unreachable!(),
+                }
+                let program = validate_scalar_program_payload(&json!({
+                    "statements":[], "collectionValues":collections
+                }))
+                .expect("each producer fixture must decode");
+                for (decoder, result) in [
+                    (
+                        "generic",
+                        decode_property_bindings(&input, Some(&program), None),
+                    ),
+                    (
+                        "text",
+                        decode_text_property_bindings(&input, Some(&program), None),
+                    ),
+                ] {
+                    let route = if record {
+                        "record projection"
+                    } else {
+                        "scalar map"
+                    };
+                    if matches!(case, "valid" | "empty") {
+                        let entries = result.expect(route).unwrap();
+                        assert_eq!(
+                            entries[0].binding_id.as_deref(),
+                            Some("binding:iteration:loop")
+                        );
+                    } else if let Err(error) = result {
+                        assert!(
+                            error.code.ends_with("invalid-binding-id"),
+                            "{route} {case} {decoder}"
+                        );
+                    } else {
+                        false_admissions.push((route, case, decoder));
+                    }
+                }
+            }
+        }
+        assert!(
+            false_admissions.is_empty(),
+            "unexpected decoder admissions: {false_admissions:?}"
+        );
+    }
+
+    #[test]
     fn genuine_lexical_string_iteration_is_admitted_by_either_property_decoder() {
         let mut input = fixture();
         let payload = json!([

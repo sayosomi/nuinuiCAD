@@ -45,77 +45,223 @@ fn collection_branches(value: &Collection) -> Option<Vec<&str>> {
     })
 }
 
-fn proves_projected_string_type<'a>(
-    start: &'a str,
-    field: &ValidatedScalarProgramRecordFieldIdentity,
-    values: &HashMap<&'a str, &'a Collection>,
-    declared_types: &HashMap<&str, &ScalarType>,
-) -> bool {
-    if field.r#type != ScalarType::String {
-        return false;
-    }
-    let owner_id = field
+type FieldIdentity = ValidatedScalarProgramRecordFieldIdentity;
+
+fn field_owner(field: &FieldIdentity) -> &str {
+    field
         .field_path
         .as_deref()
         .and_then(|path| path.first())
         .map(|entry| entry.record_statement_id.as_str())
-        .unwrap_or(field.record_statement_id.as_str());
-    let matching_path = |record: &str, index, path| {
-        super::bindings::record_field_path_matches(record, index, path, field)
-    };
-    let mut pending = vec![(start, false)];
-    let mut active = HashSet::new();
-    let mut done = HashSet::new();
-    while let Some((id, exit)) = pending.pop() {
-        if exit {
-            active.remove(id);
-            done.insert(id);
-            continue;
-        }
-        if done.contains(id) {
-            continue;
-        }
-        if !active.insert(id) {
-            return false;
-        }
-        let Some(&value) = values.get(id) else {
-            return false;
-        };
-        pending.push((id, true));
-        match value {
-            Collection::None => {}
-            Collection::Literal(members) if members.iter().all(|member| {
-                matches!(member, Member::Record {type_identity, fields}
-                    if type_identity == owner_id && fields.iter().any(|candidate|
-                        matching_path(&candidate.record_statement_id, candidate.field_index, candidate.field_path.as_deref())
-                            && candidate.r#type == ScalarType::String
-                            && declared_types.get(candidate.binding_id.as_str())
-                                .map_or(true, |actual| **actual == ScalarType::String)))
-            }) => {}
-            Collection::RecordMap { result_type_identity, fields, .. }
-                if result_type_identity == owner_id && fields.iter().any(|candidate|
-                    matching_path(&candidate.record_statement_id, candidate.field_index, candidate.field_path.as_deref())
-                    && candidate.r#type == ScalarType::String
-                    && declared_type(&candidate.body) == Some(ScalarType::String)) => {}
-            Collection::RecordField {source_value_id, field: forwarded}
-                if forwarded.r#type == ScalarType::String && matching_path(
-                    &forwarded.record_statement_id, forwarded.field_index, forwarded.field_path.as_deref()
-                ) => pending.push((source_value_id, false)),
-            other => {
-                let Some(branches) = collection_branches(other) else { return false };
-                pending.extend(branches.into_iter().map(|branch| (branch, false)));
-            }
-        }
+        .unwrap_or(&field.record_statement_id)
+}
+
+fn same_field(left: &FieldIdentity, right: &FieldIdentity) -> bool {
+    left.r#type == right.r#type
+        && super::bindings::record_field_path_matches(
+            &left.record_statement_id,
+            left.field_index,
+            left.field_path.as_deref(),
+            right,
+        )
+}
+
+#[derive(Clone)]
+enum CollectionProof {
+    // Neither an absent branch nor an authored empty literal has a member
+    // that can contradict an expected type.
+    Empty,
+    Scalar(ScalarType, Option<FieldIdentity>),
+    Record(String, Vec<FieldIdentity>),
+}
+
+impl CollectionProof {
+    fn scalar_matches(&self, expected: &ScalarType) -> bool {
+        matches!(self, Self::Empty) || matches!(self, Self::Scalar(actual, _) if actual == expected)
     }
-    true
+
+    fn record_matches(&self, owner: &str, fields: &[FieldIdentity]) -> bool {
+        matches!(self, Self::Empty)
+            || matches!(self, Self::Record(actual, available) if actual == owner
+                && fields.iter().all(|field| field_owner(field) == owner
+                    && available.iter().any(|candidate| same_field(candidate, field))))
+    }
+
+    // All possible producing branches must agree; for records, only retain
+    // fields proven on every nonempty branch.
+    fn combine(self, next: &Self) -> Option<Self> {
+        Some(match (self, next) {
+            (Self::Empty, other) => other.clone(),
+            (other, Self::Empty) => other,
+            (Self::Scalar(ty, a), Self::Scalar(other, b)) if &ty == other => Self::Scalar(
+                ty,
+                a.filter(|field| b.as_ref().is_some_and(|b| same_field(field, b))),
+            ),
+            (Self::Record(owner, mut fields), Self::Record(other, available))
+                if &owner == other =>
+            {
+                fields.retain(|field| {
+                    available
+                        .iter()
+                        .any(|candidate| same_field(candidate, field))
+                });
+                Self::Record(owner, fields)
+            }
+            _ => return None,
+        })
+    }
+}
+
+fn binding_field(
+    field: &super::program_payload::ValidatedScalarProgramRecordField,
+) -> FieldIdentity {
+    FieldIdentity {
+        record_statement_id: field.record_statement_id.clone(),
+        field_index: field.field_index,
+        r#type: field.r#type.clone(),
+        field_path: field.field_path.clone(),
+    }
+}
+
+fn compatible_fields(
+    owner: &str,
+    candidates: impl IntoIterator<Item = (FieldIdentity, bool)>,
+) -> Vec<FieldIdentity> {
+    let fields: Vec<_> = candidates.into_iter().collect();
+    fields
+        .iter()
+        .filter(|(field, valid)| {
+            *valid
+                && field_owner(field) == owner
+                && fields
+                    .iter()
+                    .filter(|(other, _)| {
+                        super::bindings::record_field_path_matches(
+                            &other.record_statement_id,
+                            other.field_index,
+                            other.field_path.as_deref(),
+                            field,
+                        )
+                    })
+                    .count()
+                    == 1
+        })
+        .map(|(field, _)| field.clone())
+        .collect()
+}
+
+fn collection_proof(
+    value: &Collection,
+    proofs: &HashMap<&str, CollectionProof>,
+    declared_types: &HashMap<&str, &ScalarType>,
+) -> Option<CollectionProof> {
+    let source = |id: &str| proofs.get(id);
+    let compatible_binding = |id: &str, expected: &ScalarType| {
+        declared_types
+            .get(id)
+            .map_or(true, |actual| *actual == expected)
+    };
+    Some(match value {
+        Collection::None => CollectionProof::Empty,
+        Collection::Literal(members) => {
+            let mut result = CollectionProof::Empty;
+            for member in members {
+                let proof = match member {
+                    Member::Literal { r#type, .. } => CollectionProof::Scalar(r#type.clone(), None),
+                    Member::Binding { r#type, binding_id }
+                        if compatible_binding(binding_id, r#type) =>
+                    {
+                        CollectionProof::Scalar(r#type.clone(), None)
+                    }
+                    Member::Record {
+                        type_identity,
+                        fields,
+                    } => CollectionProof::Record(
+                        type_identity.clone(),
+                        compatible_fields(
+                            type_identity,
+                            fields.iter().map(|field| {
+                                (
+                                    binding_field(field),
+                                    compatible_binding(&field.binding_id, &field.r#type),
+                                )
+                            }),
+                        ),
+                    ),
+                    _ => return None,
+                };
+                result = result.combine(&proof)?;
+            }
+            result
+        }
+        Collection::Map {
+            source_value_id,
+            source_element_type,
+            result_element_type,
+            body,
+            ..
+        } if source(source_value_id)?.scalar_matches(source_element_type)
+            && declared_type(body).as_ref() == Some(result_element_type) =>
+        {
+            CollectionProof::Scalar(result_element_type.clone(), None)
+        }
+        Collection::RecordMap {
+            source_value_id,
+            source_type_identity,
+            result_type_identity,
+            binder_fields,
+            fields,
+            ..
+        } => {
+            let input_fields: Vec<_> = binder_fields.iter().map(binding_field).collect();
+            if input_fields
+                .iter()
+                .any(|field| field_owner(field) != source_type_identity)
+                || !source(source_value_id)?.record_matches(source_type_identity, &input_fields)
+            {
+                return None;
+            }
+            CollectionProof::Record(
+                result_type_identity.clone(),
+                compatible_fields(
+                    result_type_identity,
+                    fields.iter().map(|field| {
+                        (
+                            FieldIdentity {
+                                record_statement_id: field.record_statement_id.clone(),
+                                field_index: field.field_index,
+                                r#type: field.r#type.clone(),
+                                field_path: field.field_path.clone(),
+                            },
+                            declared_type(&field.body).as_ref() == Some(&field.r#type),
+                        )
+                    }),
+                ),
+            )
+        }
+        Collection::RecordField {
+            source_value_id,
+            field,
+        } => {
+            let producer = source(source_value_id)?;
+            if !producer.record_matches(field_owner(field), std::slice::from_ref(field))
+                && !matches!(producer, CollectionProof::Scalar(_, Some(previous)) if same_field(previous, field))
+            {
+                return None;
+            }
+            CollectionProof::Scalar(field.r#type.clone(), Some(field.clone()))
+        }
+        other => collection_branches(other)?
+            .into_iter()
+            .try_fold(CollectionProof::Empty, |acc, id| acc.combine(source(id)?))?,
+    })
 }
 
 impl ValidatedScalarProgram {
-    /// String result evidence from the decoded collection program, not from
-    /// the raw loop metadata. An empty literal contributes no contradictory
-    /// element, and an absent arm cannot produce a member. Alias/branch
-    /// nodes must reach compatible producers on every path. The worklist
-    /// leaves missing or cyclic dependencies unproven, without recursion.
+    /// Prove types from decoded producers, not raw loop metadata. A producer
+    /// is checked only after all its input collections have been proven. An
+    /// unresolved source, cycle, or incompatible dependency cannot seed
+    /// downstream proofs. No runtime expression is executed here.
     pub(crate) fn string_collection_value_ids(&self) -> HashSet<&str> {
         let declared_types: HashMap<_, _> = self
             .statements
@@ -130,51 +276,18 @@ impl ValidatedScalarProgram {
         let mut ready = VecDeque::new();
         let mut dependents = HashMap::<&str, Vec<&str>>::new();
         let mut remaining = HashMap::<&str, usize>::new();
-        for collection in &self.collection_values {
-            let id = collection.value_id.as_str();
-            let sources: Vec<&str> = match &collection.value {
-                Collection::None => Vec::new(),
-                Collection::Literal(members)
-                    if members.iter().all(|member| match member {
-                        Member::Literal { r#type, .. } => *r#type == ScalarType::String,
-                        Member::Binding { r#type, binding_id } => {
-                            *r#type == ScalarType::String
-                                && declared_types
-                                    .get(binding_id.as_str())
-                                    .map_or(true, |actual| **actual == ScalarType::String)
-                        }
-                        Member::Record { .. } => false,
-                    }) =>
-                {
-                    Vec::new()
-                }
+        for (&id, &value) in &values {
+            let sources = match value {
                 Collection::Map {
-                    result_element_type,
-                    body,
-                    ..
-                } if *result_element_type == ScalarType::String
-                    && declared_type(body) == Some(ScalarType::String) =>
-                {
-                    Vec::new()
+                    source_value_id, ..
                 }
-                Collection::RecordField {
-                    source_value_id,
-                    field,
-                } if proves_projected_string_type(
-                    source_value_id,
-                    field,
-                    &values,
-                    &declared_types,
-                ) =>
-                {
-                    Vec::new()
+                | Collection::RecordMap {
+                    source_value_id, ..
                 }
-                other => {
-                    let Some(branches) = collection_branches(other) else {
-                        continue;
-                    };
-                    branches
-                }
+                | Collection::RecordField {
+                    source_value_id, ..
+                } => vec![source_value_id.as_str()],
+                other => collection_branches(other).unwrap_or_default(),
             };
             if sources.is_empty() {
                 ready.push_back(id);
@@ -185,9 +298,12 @@ impl ValidatedScalarProgram {
                 }
             }
         }
-        let mut verified = HashSet::new();
+        let mut proofs = HashMap::new();
         while let Some(id) = ready.pop_front() {
-            verified.insert(id);
+            let Some(proof) = collection_proof(values[id], &proofs, &declared_types) else {
+                continue;
+            };
+            proofs.insert(id, proof);
             for dependent in dependents.remove(id).into_iter().flatten() {
                 let count = remaining.get_mut(dependent).expect("registered dependent");
                 *count -= 1;
@@ -196,7 +312,10 @@ impl ValidatedScalarProgram {
                 }
             }
         }
-        verified
+        proofs
+            .into_iter()
+            .filter_map(|(id, proof)| proof.scalar_matches(&ScalarType::String).then_some(id))
+            .collect()
     }
 }
 
