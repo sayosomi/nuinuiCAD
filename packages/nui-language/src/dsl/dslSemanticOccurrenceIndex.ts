@@ -11,6 +11,7 @@ import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
+import type { DslSpan } from "./dslTypes";
 import {
   createModuleSemanticRangeIndex,
   moduleSemanticTargetKey,
@@ -34,6 +35,8 @@ import {
   resolveSourceLexicalPath,
   resolveSourceLexicalPathSegments,
   resolveSourceOutputLayerPath,
+  resolveSourcePublicStyleColorConst,
+  resolveSourceStylePaletteReceiver,
   resolveSourceLexicalDeclaration,
   type SourceLexicalDeclaration
 } from "./sourceLexicalNamespaceIndex";
@@ -69,7 +72,7 @@ import type { CompiledNumericBinding } from "../scalars/numericBindingCompiler";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
 import type { ElementId } from "../types/geometry";
 import { createModifierAuthoringIndex } from "./dslModifierAuthoringIndex";
-import { modifierConstExpectedType, modifierConstReference } from "./dslModifierAuthoring";
+import { modifierConstExpectedType, modifierConstReference, modifierPublicColorReference, parseModifierConstLiteral } from "./dslModifierAuthoring";
 import { numericValueSpan } from "./dslCompiledGeometryProperty";
 import { resolveParameterValueSpan } from "./dslParameterSpans";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
@@ -2260,6 +2263,37 @@ const addPublicLayerSelectorOccurrences = (
   }, { kind: "module", target: publicSlotTarget(proof.slot, proof.definition.statementId, proof.documentId) }, "reference");
 };
 
+const addPublicStyleColorOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis;
+  if (!namespace || !analysis) return;
+  compiled.statements.forEach((statement, statementIndex) => {
+    if (statement.kind !== "modifierProperty") return;
+    const ownerIndex = statement.enclosing?.statementIndex;
+    if (ownerIndex === undefined || compiled.statements[ownerIndex]?.kind !== "modifierDefinition") return;
+    const property = statement.property;
+    const authored = modifierPublicColorReference(property.key, property.value);
+    if (!authored) return;
+    const palette = resolveSourceStylePaletteReceiver(namespace, ownerIndex, authored.receiver.path, analysis, compiled.moduleRuntimeContext);
+    const proof = palette && resolveSourcePublicStyleColorConst(namespace, palette, authored.member.name);
+    if (!proof || proof.backing.statement.kind !== "typedDeclaration" ||
+        parseModifierConstLiteral(property.key, proof.backing.statement.initializer).kind !== "fixed") return;
+    const { start, end } = authored.receiver.pathRange;
+    const receiver = readDslReferencePathSegments(property.value, start, end);
+    if (receiver.kind !== "valid" || receiver.segments.length !== proof.receiver.segments.length) return;
+    const addSpan = (span: DslSpan, target: DslSemanticIdentity | null) => addPhysicalOccurrence(
+      add, compiled, statementIndex, { start: property.valueSpan.start + span.start, end: property.valueSpan.start + span.end },
+      target, "reference"
+    );
+    proof.receiver.segments.forEach((declaration, index) => addSpan(receiver.segments[index]!,
+      declaration.kind === "moduleInstance"
+        ? { kind: "module", target: { kind: "moduleInstance", statementId: declaration.statementId } }
+        : declarationIdentity(compiled, declaration)));
+    addSpan(authored.member.nameRange,
+      { kind: "module", target: publicSlotTarget(proof.slot, proof.definition.statementId, proof.documentId) });
+  });
+};
+
 const addSourceOutputOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence) => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return;
@@ -2484,6 +2518,7 @@ export const createDslSemanticOccurrenceIndex = (
     }
   }
   addSourceOutputOccurrences(compiled, add);
+  addPublicStyleColorOccurrences(compiled, add);
   addTransformationOccurrences(compiled, add);
   addDrawingModifierOccurrences(compiled, add);
   addMirrorCopyGroupOccurrences(compiled, add);

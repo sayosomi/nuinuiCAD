@@ -4,6 +4,7 @@ import type { CompiledDslDocument } from "../dsl/dslDocument";
 import { compileSourceSemanticRenameCandidate } from "./sourceSemanticRenameCandidate";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey } from "../dsl/dslSemanticOccurrenceIndex";
 import { parseGeometryArrayDeferredModuleExportId } from "../dsl/geometryArraySemanticAnalysis";
+import { modifierPublicColorReference } from "../dsl/dslModifierAuthoring";
 import { isAuthoredDslIdentifierChar } from "../dsl/dslTokens";
 import {
   createModuleSemanticRangeIndex,
@@ -60,6 +61,9 @@ const validIdentifier = (name: string) => {
 const statementIndexForOffset = (compiled: CompiledDslDocument, offset: number) => compiled.statements.findIndex((statement) =>
   statement.physicalSpan.segments.some((segment) => offset >= segment.from && offset <= segment.to)
 );
+
+const publicStyleProperty = (statement: CompiledDslDocument["statements"][number] | undefined) =>
+  statement?.kind === "modifierProperty" && modifierPublicColorReference(statement.property.key, statement.property.value) !== null;
 
 const declarationNameRange = (declaration: { statement: CompiledDslDocument["statements"][number] }) => {
   const physical = declaration.statement.namePhysicalSpan;
@@ -261,7 +265,16 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument) =
     return proof ? [[index, proof.receiverStatementId, proof.instancePath, proof.moduleStatementId,
       proof.slotBlockStatementId, proof.slotEntryIndex, proof.layerStatementId, proof.documentId ?? null]] : [];
   }));
+  const styleProperties = new Map(compiled.statements.flatMap((statement, index) =>
+    publicStyleProperty(statement) ? [[index, statement.physicalSpan.segments]] as const : []));
+  const styleReferences = styleProperties.size ? createDslSemanticOccurrenceIndex(compiled).occurrences.flatMap(occurrence => {
+    const index = statementIndexForOffset(compiled, occurrence.from);
+    const segments = styleProperties.get(index);
+    return segments?.some(segment => occurrence.from >= segment.from && occurrence.to <= segment.to)
+      ? [[index, dslSemanticIdentityKey(occurrence.identity)]] : [];
+  }) : [];
   return JSON.stringify({
+    styleReferences,
     publicLayerSelections,
     definitions: analysis.definitions.map((definition) => ({
       id: definition.statementId,
@@ -440,10 +453,14 @@ export const analyzeModuleSemanticRename = (
   const isPublicLayerReceiver = target.kind === "moduleInstance" && [
     ...(compiled.document?.printOutputs ?? []), ...(compiled.document?.svgOutputs ?? [])
   ].some(output => output.layers.some(layer => layer.publicLayer?.receiverStatementId === target.statementId));
-  const receiverOccurrences = isPublicLayerReceiver ? canonicalModuleOccurrences(compiled, target) : null;
+  const receiverOccurrences = target.kind === "moduleInstance" &&
+    (isPublicLayerReceiver || compiled.statements.some(publicStyleProperty))
+    ? canonicalModuleOccurrences(compiled, target) : null;
   if (isPublicLayerReceiver && !receiverOccurrences) return { verdict: "rejected", reason: "span-mismatch" };
+  const selectorReceivers = isPublicLayerReceiver ? receiverOccurrences?.tokens : receiverOccurrences?.tokens.filter(token =>
+    publicStyleProperty(compiled.statements[statementIndexForOffset(compiled, token.from)]));
   const tokens = parameterOccurrences?.tokens ?? authoredGeometryOccurrences?.tokens ?? geometryArrayOccurrences?.tokens ??
-    (receiverOccurrences ? [...index.tokens, ...receiverOccurrences.tokens] : index.tokens);
+    (selectorReceivers?.length ? [...index.tokens, ...selectorReceivers] : index.tokens);
   for (const token of tokens) {
     if (moduleSemanticTargetKey(token.target) !== targetKey) continue;
     const statementIndex = statementIndexForOffset(compiled, token.from);

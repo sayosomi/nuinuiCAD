@@ -1,3 +1,4 @@
+import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { isContainerElementType } from "../model/containers";
 import { elementTypesWithoutOwnDrawableGeometry } from "../model/elementActivity";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
@@ -33,7 +34,7 @@ import { isCompilableDslStatement, isInUnloweredModuleSubtree, type DslStatement
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { createNameIndex, resolveAnchor as resolveAnchorFromDsl, resolveId, type NameIndex } from "./dslReferences";
 import { formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget, parseDslSourceReference, parseDslSourceReferenceAt, type DslSourceReference } from "./dslReferenceTokens";
-import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourceOutputLayerPath, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourceOutputLayerPath, resolveSourcePublicLayer, resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver, sourcePublicLayerSelectionIdentity, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import type {
   CompileDslContext,
   CompileDslResult,
@@ -43,7 +44,7 @@ import type {
   DslSpan,
   DslStatement
 } from "./dslTypes";
-import { modifierConstExpectedType, modifierConstReference, parseModifierConstLiteral } from "./dslModifierAuthoring";
+import { modifierConstExpectedType, modifierConstReference, modifierPublicColorReference, parseModifierConstLiteral } from "./dslModifierAuthoring";
 import { scalarTypeOfDslValueType } from "./dslValueTypes";
 import { unquoteDslString } from "./dslTokens";
 import type { DslMajorVersion } from "./dslVersion";
@@ -129,7 +130,9 @@ const modifierDefinitionsFromStatements = (
   statements: readonly DslStatement[],
   sourceNamespace: SourceLexicalNamespaceIndex | undefined,
   diagnostics: DslDiagnostic[],
-  documentId?: string
+  documentId?: DocumentId,
+  moduleAnalysis?: CompileDslContext["moduleSemanticAnalysis"],
+  runtime?: CompileDslContext["moduleRuntimeContext"]
 ): DrawingModifierDefinition[] => {
   let propertyIndices: Map<DslModifierProperty, number> | undefined;
   const declarations = new Map(sourceNamespace?.styleDeclarations.map(declaration => [declaration.statementIndex, declaration]));
@@ -145,7 +148,8 @@ const modifierDefinitionsFromStatements = (
     for (const property of statement.properties) {
       if (seen.has(property.key)) continue;
       seen.add(property.key);
-      const name = modifierConstReference(property.key, property.value);
+      const publicColor = modifierPublicColorReference(property.key, property.value, true);
+      const name = publicColor ? property.value.trim() : modifierConstReference(property.key, property.value);
       if (!name) continue;
       propertyIndices ??= new Map(statements.flatMap((candidate, index) =>
         candidate.kind === "modifierProperty" ? [[candidate.property, index] as const] : []
@@ -153,13 +157,39 @@ const modifierDefinitionsFromStatements = (
       const useIndex = propertyIndices.get(property);
       if (useIndex === undefined) continue;
       const use = statements[useIndex]!;
-      const report = (code: string, message: string) => diagnostics.push({
-        ...diagnostic(use.line, message, code, { name, property: property.key }),
-        statementIndex: useIndex,
-        logicalSpan: property.valueSpan
-      });
-      const match = resolveSourceLexicalDeclaration(sourceNamespace, ownerIndex, name);
-      const declaration = match.kind === "resolved" ? match.declaration.statement : undefined;
+      const report = (code: string, message: string) => {
+        const presentationCode = code === "style-public-color-reference-unavailable" ? "style-const-unresolved" : code;
+        const base = { ...diagnostic(use.line, message, presentationCode, { name, property: property.key }), code };
+        if (!publicColor) {
+          diagnostics.push({ ...base, statementIndex: useIndex, logicalSpan: property.valueSpan });
+          return;
+        }
+        const span = use.payloadPhysicalSpans?.value;
+        const owner = runtime?.documentFor(documentId);
+        if (owner?.sourceIdentity.kind === "dependency-saved") {
+          // Keep the saved owner and exact token without letting a root editor
+          // interpret offsets from a different source.
+          const range = span?.segments.length === 1 ? span.segments[0] : undefined;
+          diagnostics.push({ ...base, exactSpanOnly: true,
+            ...(range ? { location: { source: owner.sourceIdentity, range } } : {}) });
+          return;
+        }
+        diagnostics.push({ ...base, exactSpanOnly: true,
+          ...(span ? { physicalSpan: span, sourceRevision: span.sourceRevision } : {}) });
+      };
+      if (publicColor && !moduleAnalysis) {
+        report("style-public-color-reference-unavailable", `style の公開定数「${name}」をこのスコープで解決できません。`);
+        continue;
+      }
+      const palette = publicColor && moduleAnalysis && resolveSourceStylePaletteReceiver(
+        sourceNamespace, ownerIndex, publicColor.receiver.path, moduleAnalysis, runtime
+      );
+      const declaration = publicColor
+        ? palette && resolveSourcePublicStyleColorConst(sourceNamespace, palette, publicColor.member.name)?.backing.statement
+        : (() => {
+          const match = resolveSourceLexicalDeclaration(sourceNamespace, ownerIndex, name);
+          return match.kind === "resolved" ? match.declaration.statement : undefined;
+        })();
       if (!declaration) {
         report("style-const-unresolved", `style の定数「${name}」をこのスコープで解決できません。`);
         continue;
@@ -1965,7 +1995,8 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     : buildSourceOutputModel;
   const sourceNamespace = context.sourceLexicalResolution?.sourceNamespace;
   const rootDocumentId = context.moduleRuntimeContext?.rootDocumentId;
-  const modifiers = modifierDefinitionsFromStatements(parsed.statements, sourceNamespace, diagnostics, rootDocumentId);
+  const modifiers = modifierDefinitionsFromStatements(parsed.statements, sourceNamespace, diagnostics, rootDocumentId,
+    context.moduleSemanticAnalysis, context.moduleRuntimeContext);
   // Same missing-attribute-value carve-out as dslDocument.ts's fatal gates:
   // an intentionally-blank `key:` value must not prevent every other
   // statement in the document from compiling into elements.
@@ -2051,7 +2082,8 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     ));
     for (const documentId of materializedDocuments) {
       const owner = context.moduleRuntimeContext?.documentFor(documentId);
-      if (owner) modifiers.push(...modifierDefinitionsFromStatements(owner.statements, owner.sourceLexicalNamespace, diagnostics, documentId));
+      if (owner) modifiers.push(...modifierDefinitionsFromStatements(owner.statements, owner.sourceLexicalNamespace, diagnostics, documentId,
+        owner.moduleSemanticAnalysis, context.moduleRuntimeContext));
     }
     const materialized = compileMaterializedExecution({
       statements: parsed.statements,

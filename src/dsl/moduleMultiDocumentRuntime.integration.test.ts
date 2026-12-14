@@ -3544,3 +3544,232 @@ it("#2320 carries authored endpoint recipes through a saved Module graph without
   expect(legacyAgain.semantics.diagnostics).toContainEqual(invalid);
   expect(legacyAgain.compiled.diagnostics).toEqual(previous.compiled.diagnostics);
 });
+
+it("#2391 shares a saved public palette across two consumer Modules, with Canvas and real SVG/PDF paint", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Expected immutable Rust stdio fixture");
+  const path = realpathSync(binary);
+  const mode = statSync(path).mode;
+  if ((mode & 0o111) === 0 || (mode & 0o222) !== 0) throw new Error("Expected read-only executable");
+  const exchange = (input: Record<string, unknown>) => {
+    const response = JSON.parse(execFileSync(path, [], {
+      input: JSON.stringify({ id: 2391, ...input }) + "\n", encoding: "utf8", timeout: 10_000
+    }).trim()) as { id: number; payload: unknown; error?: string };
+    expect(response.id).toBe(2391);
+    expect(response.error).toBeUndefined();
+    return response.payload;
+  };
+  const rootId = "file:///palette-2391/main.nui";
+  const paletteId = "file:///palette-2391/palette.nui";
+  const consumerId = "file:///palette-2391/consumer.nui";
+  const consumer = (kind: string, origin: number, exported = false) => [
+    `${exported ? "export " : ""}module ${kind}() {`, "  instance Palette = paletteLib::ThreadPalette()",
+    "  const DMC14: string = \"#001122\"",
+    "  style Hair {", "    width: 0px,", "    fill: Palette.DMC14,", "  }",
+    "  style Edge {", "    width: 2px,", "    color: Palette.DMC300,", "  }",
+    `  line Closed[Hair] = polyline(points: [(${origin},0),(${origin+10},0),(${origin+10},10)], closed: true)`,
+    `  line Stroke[Edge] = segment(start: (${origin},0), end: (${origin+10},0))`, "}"
+  ];
+  const savedConsumer = ["nui 1", 'import "./palette.nui" as paletteLib', ...consumer("ExpressionColor", 22, true)].join("\n");
+  const source = ["nui 1", 'import "./palette.nui" as paletteLib', 'import "./consumer.nui" as savedFace',
+    ...consumer("FaceColor", 0),
+    "module IndependentPalette() {", '  const Same: string = "#124578"',
+    "  export { DMC14: Same }", "}",
+    "instance Independent = IndependentPalette()",
+    "style OtherPaint {", "  width: 0px,", "  fill: Independent.DMC14,", "}",
+    "style DirectPaint {", "  width: 0px,", "  fill: #a81747,", "}",
+    "group Printed {", "  instance Face = FaceColor()", "  instance Expression = savedFace::ExpressionColor()",
+    "  line Other[OtherPaint] = polyline(points: [(42,0),(52,0),(52,10)], closed: true)",
+    "  line Direct[DirectPaint] = polyline(points: [(62,0),(72,0),(72,10)], closed: true)", "}",
+    "layout Sheet {", "  place Printed(at: (0, 0))", "}",
+    "svg Vector(layout: Sheet, layers: [default], margin: 0)",
+    "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)"
+  ].join("\n");
+  const palette = (fill: string) => ["nui 1", "export module ThreadPalette() {",
+    `  const Bright: string = "${fill}"`, '  const Dark: string = "#6F2F00"',
+    "  export { DMC14: Bright, DMC300: Dark }", "}"
+  ].join("\n");
+  const cache = new SavedDocumentArtifactCache();
+  const out = mkdtempSync(join(tmpdir(), "nui-2391-color-"));
+  const dependencyMap = (savedPalette: DependencySavedSourceSnapshot) => new Map([
+    [rootId + "|./palette.nui", savedPalette],
+    [consumerId + "|./palette.nui", savedPalette],
+    [rootId + "|./consumer.nui", savedSource(consumerId, "consumer-v1", savedConsumer)]
+  ]);
+  const original = savedSource(paletteId, "palette-1", palette("#d0fbb2"));
+  const changed = savedSource(paletteId, "palette-2", palette("#fe9821"));
+  try {
+    for (const [savedPalette, fill, rgb, revision] of [
+      [original, "#d0fbb2", [208, 251, 178], 1],
+      [changed, "#fe9821", [254, 152, 33], 2]
+    ] as const) {
+      const { graph, compiled } = await compileImported(
+        { ...rootSource(rootId, source), sourceRevision: revision },
+        dependencyMap(savedPalette),
+        cache, undefined, true
+      );
+      expect(graph.nodes.get(savedPalette.documentId)?.artifact.source).toEqual(savedPalette);
+      expect(graph.diagnostics).toEqual([]);
+      expect(compiled.diagnostics).toEqual([]);
+      if (!isLastGoodDslDocument(compiled)) throw new Error("Expected current saved palette graph");
+      const { elements } = compiled.document;
+      const strokes = elements.filter(element => element.name === "Stroke");
+      const closed = elements.filter(element => element.name === "Closed");
+      expect(strokes).toHaveLength(2);
+      expect(closed).toHaveLength(2);
+      const ts = evaluateCompiled(compiled);
+      const prepared = prepareRustEvaluation(elements, buildEvaluationOptions({
+        compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+      }));
+      expect(prepared.rustEligible).toBe(true);
+      const rust = await evaluatePreparedRust(prepared, async input => exchange({ input }) as EvaluationPayload);
+      const previewPlans = new Map<OutputPlan["kind"], OutputPlan>();
+      for (const evaluation of [ts, rust]) {
+        const canvasStrokes: unknown[] = [];
+        const canvas = {
+          lineWidth: 0, strokeStyle: "", clearRect: () => {}, fillRect: () => {}, beginPath: () => {},
+          moveTo: () => {}, lineTo: () => {}, setLineDash: () => {},
+          stroke: () => canvasStrokes.push([canvas.strokeStyle, canvas.lineWidth])
+        };
+        const lines = strokes.map(stroke => evaluation.computedGeometry.get(stroke.id)).filter(shape => shape?.kind === "line");
+        const polylines = elements.filter(element => ["Closed", "Other", "Direct"].includes(element.name ?? ""))
+          .map(element => evaluation.computedGeometry.get(element.id)).filter(shape => shape?.kind === "polyline");
+        expect(lines).toHaveLength(2);
+        expect(polylines).toHaveLength(4);
+        const visibleElementIds = new Set(evaluation.effectiveVisibleElementIds);
+        expect(polylines.every(item => item.closed && visibleElementIds.has(item.elementId))).toBe(true);
+        const renderWith = (effectiveDrawingModifierStrokes: typeof evaluation.effectiveDrawingModifierStrokes) => renderCanvasGeometry({
+          ctx: canvas as unknown as CanvasRenderingContext2D,
+          size: { width: 100, height: 100 }, viewport: { panX: 0, panY: 0, zoom: 1 },
+          lines, arcs: [], curves: [], offsetLines: [], points: [], polylines,
+          visibleElementIds, selectedElementIdSet: new Set(), selectedElementId: null,
+          ...(effectiveDrawingModifierStrokes ? { effectiveDrawingModifierStrokes } : {}),
+          canvasGridSettings: { enabled: false, spacingMm: 10, majorEvery: 5, snapEnabled: false },
+          showCanvasPoints: false, isPointPickActive: false, isLinePickActive: false, isNumericReferencePickActive: false
+        });
+        renderWith(evaluation.effectiveDrawingModifierStrokes);
+        expect(canvasStrokes).toEqual([["#6f2f00", 2], ["#6f2f00", 2]]);
+        // Prove the same path is actually traversed by the renderer: forcing a
+        // single ordinary outline produces one extra stroke on that geometry.
+        const pathId = closed[0]!.id;
+        const stroke = evaluation.effectiveDrawingModifierStrokes?.get(pathId);
+        if (!stroke) throw new Error("Expected the evaluated suppressed stroke");
+        const enabled = new Map(evaluation.effectiveDrawingModifierStrokes);
+        enabled.set(pathId, { ...stroke, widthPx: 3, color: { kind: "fixed", hex: "#137137" } });
+        canvasStrokes.length = 0;
+        renderWith(enabled);
+        expect(canvasStrokes).toHaveLength(3);
+        expect(canvasStrokes).toContainEqual(["#137137", 3]);
+        expect(evaluation.errors).toEqual([]);
+        const resolutions = effectiveDrawingModifierResolutionsFromResult(evaluation);
+        for (const item of closed) expect(resolutions.get(item.id)).toMatchObject({
+          widthPx: { value: 0 }, fill: { value: { kind: "fixed", hex: fill } }
+        });
+        for (const item of strokes) expect(evaluation.effectiveDrawingModifierStrokes?.get(item.id)).toMatchObject({
+          widthPx: 2, color: { kind: "fixed", hex: "#6f2f00" }
+        });
+        for (const output of [...compiled.document.svgOutputs, ...compiled.document.printOutputs]) {
+          const plan = buildOutputPlan({ compiledDocument: compiled, evaluation, output });
+          expect(plan.drawables.filter(item => item.name === "Closed")).toMatchObject([
+            { stroke: { widthMm: 0 }, fill: { colorHex: fill } },
+            { stroke: { widthMm: 0 }, fill: { colorHex: fill } }
+          ]);
+          expect(plan.drawables.filter(item => item.name === "Stroke")).toMatchObject([
+            { stroke: { colorHex: "#6f2f00" } }, { stroke: { colorHex: "#6f2f00" } }
+          ]);
+          for (const [name, colorHex] of [["Other", "#124578"], ["Direct", "#a81747"]]) {
+            expect(plan.drawables.filter(item => item.name === name)).toMatchObject([{ stroke: { widthMm: 0 }, fill: { colorHex } }]);
+          }
+          if (evaluation !== rust) continue;
+          previewPlans.set(plan.kind, plan);
+          const destination = join(out, `palette-${revision}.${plan.kind === "svg" ? "svg" : "pdf"}`);
+          expect(exchange({ exportOutput: { path: destination, payload: plan.rustPayload } })).toEqual({ exported: true });
+          if (plan.kind === "svg") {
+            const svg = new DOMParser().parseFromString(readFileSync(destination, "utf8"), "image/svg+xml");
+            expect(svg.querySelector("parsererror")).toBeNull();
+            expect(svg.querySelectorAll(`path[fill="${fill}"][stroke="none"]`)).toHaveLength(2);
+            expect(svg.querySelectorAll('path[stroke="#6f2f00"]')).toHaveLength(2);
+            expect(svg.querySelectorAll('path[fill="#124578"][stroke="none"]')).toHaveLength(1);
+            expect(svg.querySelectorAll('path[fill="#a81747"][stroke="none"]')).toHaveLength(1);
+          } else {
+            const pdf = parsePdf(readFileSync(destination));
+            expect(pdf.pages).toHaveLength(1);
+            const ops = pdf.pages[0]!.ops;
+            const assertPaint = (paint: "rg" | "RG", channels: readonly number[], count = 2) => {
+              const colors = ops.filter(op => op.op === paint && channels.every((value, i) =>
+                Math.abs(Number(op.args[i]) - value / 255) < 0.001));
+              expect(colors).toHaveLength(count);
+            };
+            assertPaint("rg", rgb);
+            assertPaint("RG", [111, 47, 0]);
+            assertPaint("rg", [18, 69, 120], 1);
+            assertPaint("rg", [168, 23, 71], 1);
+            expect(ops.filter(op => op.op === "f")).toHaveLength(4);
+          }
+        }
+      }
+      const requests: Extract<VscodeToExtensionMessage, { type: "outputPreviewPlanRequest" }>[] = [];
+      const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+      const view = render(createElement(OutputPreviewApp, { api: { postMessage: message => {
+        if (message.type === "outputPreviewPlanRequest") requests.push(message);
+      } } }));
+      const post = (data: unknown) => act(() => {
+        window.dispatchEvent(new MessageEvent("message", { data: JSON.parse(JSON.stringify(data)) }));
+      });
+      try {
+        post({ type: "replaceTextDocument", sourceText: source, documentVersion: revision, hostDocumentUri: rootId });
+        post({
+          type: "multiDocumentGraphPublication", status: "current", hostDocumentUri: rootId, documentVersion: revision,
+          graph: vscodeMultiDocumentGraphSnapshot(graph, revision),
+          canvasRuntime: projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: revision }),
+          outputPreview: { sequence: revision, sourceEditing: serializeSourceEditingDocument(compiled) }
+        });
+        for (const kind of ["print", "svg"] as const) {
+          const output = kind === "print" ? compiled.document.printOutputs[0]! : compiled.document.svgOutputs[0]!;
+          const outputKey = `${kind}:${output.id}`;
+          fireEvent.change(view.getByRole("combobox"), { target: { value: outputKey } });
+          const request = await waitFor(() => {
+            const match = requests.filter(item => item.outputKey === outputKey).at(-1);
+            if (!match) throw new Error(`Expected exact preview request for ${outputKey}`);
+            return match;
+          });
+          post({ type: "outputPreviewPlanResult", requestId: request.requestId,
+            graphAuthority: request.graphAuthority, plan: previewPlans.get(kind) });
+          await waitFor(() => {
+            const plane = view.getByLabelText("Output preview");
+            expect(plane.querySelectorAll(`path[data-output-preview-layer="geometry"][fill="${fill}"]`)).toHaveLength(2);
+            expect(plane.querySelectorAll('path[data-output-preview-layer="geometry"][stroke="#6f2f00"]')).toHaveLength(2);
+          });
+        }
+      } finally {
+        view.unmount();
+        bounds.mockRestore();
+      }
+    }
+    for (const [fingerprint, savedText, code] of [
+      ["palette-invalid", palette("#nothex"), "style-const-invalid-color"],
+      ["palette-deleted", palette("#fe9821").replace("DMC14: Bright, ", ""), "style-const-unresolved"]
+    ] as const) {
+      const failure = await compileImported(
+        { ...rootSource(rootId, source), sourceRevision: 3 },
+        dependencyMap(savedSource(paletteId, fingerprint, savedText)), cache, undefined, true
+      );
+      const savedFrom = savedConsumer.indexOf("Palette.DMC14");
+      expect(failure.graph.valid).toBe(true);
+      expect(failure.compiled.document).toBeNull();
+      expect(failure.compiled.diagnostics.filter(item => item.severity === "error")).toHaveLength(2);
+      const imported = failure.compiled.diagnostics.find(item => item.location?.source.documentId === consumerId);
+      expect(imported).toMatchObject({ code, exactSpanOnly: true, location: {
+        source: { kind: "dependency-saved", documentId: consumerId, savedSourceFingerprint: "consumer-v1" },
+        range: { from: savedFrom, to: savedFrom + "Palette.DMC14".length }
+      } });
+      expect(imported?.physicalSpan).toBeUndefined();
+      const rootFrom = source.indexOf("Palette.DMC14");
+      expect(failure.compiled.diagnostics.find(item => item.physicalSpan)).toMatchObject({
+        code, physicalSpan: { sourceRevision: 3, segments: [{ from: rootFrom, to: rootFrom + "Palette.DMC14".length }] }
+      });
+    }
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+}, 30_000);

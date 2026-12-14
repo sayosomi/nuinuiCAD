@@ -5302,6 +5302,38 @@ describe("VS Code multi-document host lifecycle", () => {
     }
   });
 
+  it("#2391 uses disk palette values rather than an open dirty palette before and after save", async () => {
+    const rootPath = "/workspace/palette-2391/root.nui";
+    const libraryPath = "/workspace/palette-2391/palette.nui";
+    const root = documentFor(rootPath, [
+      "nui 1", 'import "./palette.nui" as lib', "instance Palette = lib::Catalog()", "style Ink {",
+      "  width: 0px,", "  fill: Palette.Shade,", "}",
+      "line Shape[Ink] = polyline(points: [(0,0),(10,0),(10,10)], closed: true)"
+    ].join("\n"));
+    const palette = (value: string) => [
+      "nui 1", "export module Catalog() {", `  const Light: string = "${value}"`, "  export { Shade: Light }", "}"
+    ].join("\n");
+    const dirty = documentFor(libraryPath, palette("#aa1122"), { dirty: true });
+    mocks.files.set(libraryPath, encoder.encode(palette("#d0fbb2")));
+    mocks.textDocuments = [root, dirty];
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    host.start();
+    const expectFill = async (hex: string) => vi.waitFor(async () => {
+      const snapshot = await host.languageSemanticSnapshotFor(asTextDocument(root));
+      expect(snapshot?.compiled.document?.modifiers).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "Ink", widthPx: 0, fill: { kind: "fixed", hex } })
+      ]));
+    });
+    try {
+      await expectFill("#d0fbb2");
+      expect(dirty.getText()).toContain("#aa1122");
+      mocks.files.set(libraryPath, encoder.encode(palette("#fe9821")));
+      mocks.watcherChangeListeners[0]?.(dirty.uri);
+      await expectFill("#fe9821");
+      expect(dirty.getText()).toContain("#aa1122");
+    } finally { host.dispose(); }
+  });
+
   it("keeps imported Module documentation disk-authoritative when a dependency is dirty", async () => {
     const rootPath = "/workspace/root.nui";
     const dependencyPath = "/workspace/library.nui";
