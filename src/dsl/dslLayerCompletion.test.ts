@@ -434,8 +434,16 @@ it("#2310 offers only Boolean literals and the canonical visible binding in all 
 
 it("#2310 offers Module Boolean parameters and body bindings without a root capture", () => {
   const source = [
-    "nui 1", "const Global: boolean = true", "module M(gate: boolean, size: number) {",
+    "nui 1", "const Global: boolean = true", "module M(gate: boolean, maybe: boolean?, size: number) {",
     "  const Local: boolean = false", "  layer Ink(visible: |)", "}"
   ].join("\n");
-  expect(names(source)?.sort()).toEqual(["Local", "false", "gate", "true"]);
+  const { result, source: blank } = query(source);
+  expect(result?.candidates.map(candidate => candidate.label).sort()).toEqual(["Local", "false", "gate", "true"]);
+  for (const candidate of result!.candidates) {
+    const range = result!.replacementRange;
+    const edited = blank.slice(0, range.from) + candidate.label + blank.slice(range.to);
+    expect(compile(edited).diagnostics).toEqual([]);
+  }
+  expect(compile(source.replace("|", "maybe")).diagnostics.map(diagnostic => diagnostic.code))
+    .toContain("layer-visibility-value-not-boolean");
 });

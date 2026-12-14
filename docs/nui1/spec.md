@@ -1546,8 +1546,11 @@ on the value occurrence and do not allocate a drawable identity.
 
 Canvas visibility grouping uses Layers. The legacy declarations `role`, `view`,
 and `activeView`, and the old `roles:` assignment, are not valid nui1 syntax.
-Canvas Layer toggles do not change evaluation or the explicit Layer selection
-of `print` and `svg` outputs.
+A Layer-only visibility change directly affects only the Canvas. It does not
+change computation or the explicit Layer selection of `print` and `svg`
+outputs. When a Canvas control edits a shared Source Boolean, other
+expressions that use it are evaluated normally and can change geometry or
+the resulting output without changing the output's Layer selection.
 
 `group` combines four roles:
 

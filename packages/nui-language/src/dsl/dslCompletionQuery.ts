@@ -1656,7 +1656,7 @@ const queryCandidates = (
         })()
         : resolveSourceLexicalPath(namespace, statementIndex, token.reference.path);
       if (!lookup) return [];
-      if (lookup.kind === "parameter") return lookup.parameter.value.type?.kind === "boolean"
+      if (lookup.kind === "parameter") return lookup.parameter.value.valueType?.kind === "boolean"
         ? [{ kind: "binding", label, identity: `module-parameter:${ownerDeclaration!.statementId}:${lookup.parameter.index}` }] : [];
       if (lookup.kind !== "resolved" || lookup.declaration.kind !== "typedDeclaration" ||
           lookup.declaration.statement.kind !== "typedDeclaration" || lookup.declaration.statement.valueType?.kind !== "boolean") return [];
