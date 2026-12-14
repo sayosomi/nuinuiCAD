@@ -1760,6 +1760,13 @@ export const lowerExpression = (
       continue;
     }
     if (property.target.kind === "geometryValueForBinder") {
+      if (property.target.binderId === `binding:iteration:${property.target.statementId}` && geometryPropertyForTarget) {
+        const runtime = geometryPropertyForTarget(property.target);
+        geometryPropertyReferences.set(property.span.start, runtime?.kind === "binder"
+          ? geometryPropertyReferenceForRuntimeTarget(property.target, runtime, property.type)
+          : null);
+        continue;
+      }
       geometryPropertyReferences.set(property.span.start, {
         kind: "geometryValueForBinder",
         binderId: property.target.binderId,
@@ -6376,6 +6383,18 @@ export const compileModuleScalarRuntime = ({
     context: InstanceContext,
     useStatementIndex?: number
   ): ModuleGeometryPropertyRuntimeTarget | undefined => {
+    if (target.kind === "geometryValueForBinder" && target.binderId === `binding:iteration:${target.statementId}`) {
+      // Join the authored loop owner to the same exact per-instance binding
+      // used by the scheduler. Map expression binders are already concrete.
+      const iteration = context.iterations.get(target.statementId);
+      if (!iteration || iteration.statementIndex !== target.statementIndex) return undefined;
+      return {
+        kind: "binder", binderId: iteration.id, property: target.property,
+        ...(target.pointKey ? { pointKey: target.pointKey } : {}),
+        ...(target.stagePath ? { stagePath: target.stagePath } : {}),
+        targetSourceOrder: -1
+      };
+    }
     if (moduleGeometryRuntime) {
       const lowered = moduleGeometryRuntime.resolvePropertyTarget(target, context.path, new Map(elements.map((element) => [element.id, element])));
       if (!lowered) return undefined;

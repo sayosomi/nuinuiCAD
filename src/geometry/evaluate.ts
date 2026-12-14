@@ -871,8 +871,19 @@ export const evaluateElements = (
     return undefined;
   };
 
-  let activeGeometryMapBinder: Exclude<GeometryInputTarget, { kind: "collectionIndex" | "geometryValueMap" }> | null = null;
-  let activeStatementForGeometryBinder: Exclude<GeometryInputTarget, { kind: "collectionIndex" | "collectionValue" | "geometryValueMap" }> | null = null;
+  type BoundGeometryMember = Exclude<GeometryInputTarget, { kind: "collectionIndex" | "geometryValueMap" }>;
+  const activeGeometryMembersByBinderId = new Map<BindingId, BoundGeometryMember>();
+  const withGeometryBinder = <T>(id: BindingId, member: BoundGeometryMember | undefined, evaluate: () => T): T => {
+    const previous = activeGeometryMembersByBinderId.get(id);
+    if (member) activeGeometryMembersByBinderId.set(id, member);
+    else activeGeometryMembersByBinderId.delete(id);
+    try {
+      return evaluate();
+    } finally {
+      if (previous) activeGeometryMembersByBinderId.set(id, previous);
+      else activeGeometryMembersByBinderId.delete(id);
+    }
+  };
   // Generated forGroup geometry is addressed by its authored template in the
   // typed program. During a body evaluation this map supplies the current
   // occurrence without creating a second geometry-reference model.
@@ -944,8 +955,9 @@ export const evaluateElements = (
         statementIndex: -1
       }, sourceOrder);
     }
-    if (target.kind === "geometryValueForBinder" && (activeStatementForGeometryBinder || activeGeometryMapBinder)) {
-      const source = activeStatementForGeometryBinder ?? activeGeometryMapBinder!;
+    if (target.kind === "geometryValueForBinder") {
+      const source = activeGeometryMembersByBinderId.get(target.binderId);
+      if (!source) return undefined;
       if (source.kind === "drawable") {
         return resolveDocumentGeometryTarget(geometryRuntime, {
           kind: "drawable",
@@ -1046,8 +1058,12 @@ export const evaluateElements = (
     if (reference.elementId && activeForGroupElementIdMap.has(reference.elementId)) {
       reference = { ...reference, elementId: activeForGroupElementIdMap.get(reference.elementId)! };
     }
-    if (reference.geometryValueBinderId && (activeStatementForGeometryBinder || activeGeometryMapBinder)) {
-      const source = activeStatementForGeometryBinder ?? activeGeometryMapBinder!;
+    if (reference.geometryValueBinderId !== undefined) {
+      const source = activeGeometryMembersByBinderId.get(reference.geometryValueBinderId);
+      const unavailable = (): ScalarEvaluation => ({
+        status: "error", type: reference.type ?? { kind: "number" }, issueCode: "evaluation-geometry-property-unavailable"
+      });
+      if (!source) return unavailable();
       const rest = { ...reference, geometryValueBinderId: undefined };
       if (source.kind === "drawable") {
         return resolveDocumentGeometryProperty(geometryRuntime, { ...rest, elementId: source.elementId, geometryValueOccurrence: undefined }, sourceOrder, scalarBindingResolver?.resolveGeometryCollectionLength, (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding), undefined, scalarBindingResolver?.resolveGeometryCollectionEndpoint);
@@ -1060,8 +1076,9 @@ export const evaluateElements = (
         const value = source.anchor[reference.property];
         return typeof value === "number"
           ? { status: "ok" as const, type: referenceType, value: { kind: "number" as const, value } }
-          : { status: "error" as const, type: referenceType, issueCode: "evaluation-geometry-property-unavailable" };
+          : unavailable();
       }
+      return unavailable();
     }
     return resolveDocumentGeometryProperty(geometryRuntime, reference, sourceOrder, scalarBindingResolver?.resolveGeometryCollectionLength, (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding), activeForGroupElementIdMap, scalarBindingResolver?.resolveGeometryCollectionEndpoint);
   };
@@ -1071,8 +1088,6 @@ export const evaluateElements = (
     schedulerSourceOrder?: number,
     skipLinearAdvance = false
   ): Extract<GeometryInputTarget, { kind: "geometryValue" }> => {
-    const previousBinder = activeGeometryMapBinder;
-    activeGeometryMapBinder = target.source;
     const entry: import("@nuinuicad/nui-language").GeometryValueProgramEntry = {
       sourceStatementId: target.occurrence.sourceStatementId,
       sourceStatementIndex: target.executionPosition,
@@ -1081,11 +1096,7 @@ export const evaluateElements = (
       executionPosition: target.executionPosition,
       construction: target.program
     };
-    try {
-      evaluateGeometryValueEntry(entry, schedulerSourceOrder, skipLinearAdvance);
-    } finally {
-      activeGeometryMapBinder = previousBinder;
-    }
+    withGeometryBinder(target.binderId, target.source, () => evaluateGeometryValueEntry(entry, schedulerSourceOrder, skipLinearAdvance));
     return {
       kind: "geometryValue",
       occurrence: target.occurrence,
@@ -3173,14 +3184,10 @@ export const evaluateElements = (
                 }
                 generatedInputValues.set(JSON.stringify([element.id, context.iterationIndex]), values);
               }
-              const previousStatementForGeometryBinder = activeStatementForGeometryBinder;
-              activeStatementForGeometryBinder = iterationGeometryMembersForLoop?.[context.iterationIndex] ?? null;
-              try {
+              return withGeometryBinder(iterationBindingId, iterationGeometryMembersForLoop?.[context.iterationIndex], () => {
                 commitGeometryCollectionCarries();
                 return commitGeometryCarries(incomingBindings);
-              } finally {
-                activeStatementForGeometryBinder = previousStatementForGeometryBinder;
-              }
+              });
             }
           } : {})
         }, (statement, context) => {
@@ -3224,17 +3231,16 @@ export const evaluateElements = (
           runtimeElements.push(generatedElement);
           runtimeElementsById.set(generatedElement.id, generatedElement);
           pushGeneratedVisibilityState(generatedElement, templateElement, effectiveShowGenerated, element);
-          const previousStatementForGeometryBinder = activeStatementForGeometryBinder;
-          activeStatementForGeometryBinder = iterationGeometryMembersForLoop?.[context.iterationIndex] ?? null;
-          evaluateRuntimeElement(
-            generatedElement,
-            templateElement,
-            childAncestorIterationVariables,
-            childAncestorElementIdMap,
-            childAncestorOccurrencePath
-          );
-          evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
-          activeStatementForGeometryBinder = previousStatementForGeometryBinder;
+          withGeometryBinder(iterationBindingId, iterationGeometryMembersForLoop?.[context.iterationIndex], () => {
+            evaluateRuntimeElement(
+              generatedElement,
+              templateElement,
+              childAncestorIterationVariables,
+              childAncestorElementIdMap,
+              childAncestorOccurrencePath
+            );
+            evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
+          });
           return "completed";
         });
         if (outcome === "stopped") return;
@@ -3267,26 +3273,28 @@ export const evaluateElements = (
         for (const row of rows) {
           if (ownedTemplateIds.has(row.templateElementId)) forGroupGeneratedRows.push(row);
         }
-        for (const generatedElement of generatedElements) {
-          const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
-          if (!templateElementId || !ownedTemplateIds.has(templateElementId)) continue;
-          const templateElement = elementsById.get(templateElementId);
-          runtimeElements.push(generatedElement);
-          runtimeElementsById.set(generatedElement.id, generatedElement);
-          if (templateElement) {
-            pushGeneratedVisibilityState(generatedElement, templateElement, effectiveShowGenerated, element);
+        withGeometryBinder(iterationBindingId, iterationGeometryMembersForLoop?.[iterationIndex], () => {
+          for (const generatedElement of generatedElements) {
+            const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
+            if (!templateElementId || !ownedTemplateIds.has(templateElementId)) continue;
+            const templateElement = elementsById.get(templateElementId);
+            runtimeElements.push(generatedElement);
+            runtimeElementsById.set(generatedElement.id, generatedElement);
+            if (templateElement) {
+              pushGeneratedVisibilityState(generatedElement, templateElement, effectiveShowGenerated, element);
+            }
+            evaluateRuntimeElement(
+              generatedElement,
+              templateElement,
+              childAncestorIterationVariables,
+              childAncestorElementIdMap,
+              occurrencePath
+            );
+            evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
           }
-          evaluateRuntimeElement(
-            generatedElement,
-            templateElement,
-            childAncestorIterationVariables,
-            childAncestorElementIdMap,
-            occurrencePath
-          );
-          evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
-        }
-        commitGeometryCollectionCarries();
-        commitGeometryCarries();
+          commitGeometryCollectionCarries();
+          commitGeometryCarries();
+        });
       }
       return;
     }

@@ -47,6 +47,8 @@ import { isRootNumericConstructionInputBinding } from "../dsl/rootNumericConstru
 import { scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsInput } from "./builtinGeometryArgumentResolution";
 import { resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceIndex";
+import { resolveModuleLexicalDeclaration } from "../dsl/moduleLexicalResolution";
+import { scopeChain } from "./lexicalScopeIndex";
 import { parseDslReferenceToken } from "../dsl/dslReferenceTokens";
 import { isGeometryDeclarationCategory } from "../dsl/dslConstructions";
 
@@ -809,6 +811,32 @@ export const compileNumericBindings = ({
                   const declaration = resolveAuthoredSourceGeometryDeclaration(sourceNamespace, candidate.statementIndex,
                     parseDslReferenceToken(receiver.name), member?.name);
                   return declaration ? elementIdByStatementIndex.get(declaration.statementIndex) ?? null : null;
+                }
+              : undefined,
+            resolveAuthoredPointIterationProperty: stagedRootScalarReferenceRoles && sourceNamespace
+              ? (receiver, property) => {
+                  const path = parseDslReferenceToken(receiver.name);
+                  if (path.absolute || path.segments.length !== 1) return undefined;
+                  const scopeIndex = sourceNamespace.scopeIndex;
+                  const scope = scopeIndex.scopeOfStatement.get(candidate.statementIndex);
+                  if (!scope) return undefined;
+                  const name = path.segments[0]!;
+                  // The same canonical loop element supplies the ordinary
+                  // execution binding ID. Do not resolve an unmaterialized slot.
+                  const activeSlot = scopeChain(scopeIndex, scope)
+                    .map(id => scopeIndex.forGroupIterationSlots.get(id))
+                    .find(slot => slot?.name === name);
+                  if (!activeSlot) return undefined;
+                  if (!elementIdByStatementIndex.has(activeSlot.statementIndex)) return null;
+                  const lookup = resolveModuleLexicalDeclaration({
+                    sourceNamespace, stableStatementIdByIndex: elementIdByStatementIndex
+                  }, candidate.statementIndex, name);
+                  if (lookup.kind !== "iteration") return undefined;
+                  if (lookup.valueType?.kind !== "point") return null;
+                  return {
+                    kind: "geometryValueForBinder", binderId: `binding:iteration:${lookup.statementId}`,
+                    property, targetSourceOrder: lookup.statementIndex, type: { kind: "number" }
+                  };
                 }
               : undefined,
             skipPropertySpanStarts: new Set([

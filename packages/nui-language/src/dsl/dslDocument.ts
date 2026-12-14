@@ -6393,26 +6393,6 @@ export const compileDslDocument = (
       immutableForGroups.set(ownerStatementId, { ...plan, geometryCollectionCarries });
     }
   }
-  if (geometryCollectionNodesByValueId.size > 0) {
-    compiled = {
-      ...compiled,
-      moduleGeometryRuntime: {
-        ...(compiled.moduleGeometryRuntime ?? {
-          diagnostics: [],
-          resolversByRuntimeElementId: new Map(),
-          geometryInputTargetsByRuntimeElementId: new Map(),
-          geometryInputTargetSourcesByRuntimeElementId: new Map(),
-          resolvePropertyTarget: () => undefined,
-          resolveBuiltinTarget: () => undefined,
-          resolvePointReferenceList: () => null,
-          resolveGeometryCollectionIndexPoint: () => null,
-          resolveGeometryCollectionIndexLine: () => null,
-          coordinateForReference: () => undefined
-        }),
-        geometryCollectionNodesByValueId
-      }
-    };
-  }
   const moduleForGroupExecutionOwnersByStatementId = new Map<string, Extract<import("../scalars/bindingVersions").BindingControlOwner, { kind: "forGroup" }>>();
   for (const owner of moduleScalarCompilation?.forGroupMutationOwnerByElementId.values() ?? []) {
     moduleForGroupExecutionOwnersByStatementId.set(owner.ownerStatementId, {
@@ -6468,6 +6448,12 @@ export const compileDslDocument = (
         : declaration.statementId;
       const elementType = scalarExpressionTypeOfDslValueType(valueType.elementType);
       if (!collectionValueIds.has(valueId)) return element;
+      if (declaration.kind === "typedDeclaration" && valueType.elementType.kind === "point" &&
+          parsedSource.reference.occurrenceIndex === null) {
+        // The loop is itself a consumer of the resolved point collection.
+        // Register the same node as direct indexing before final publication.
+        geometryCollectionNodeForValueId(valueId);
+      }
       const iterationRecordProjection = element.carries?.length && literalCollectionValueIds.has(valueId)
         ? iterationRecordProjections.get(element.id)
         : undefined;
@@ -6482,6 +6468,26 @@ export const compileDslDocument = (
         ...(elementType ? { iterationElementType: elementType } : {})
       };
     });
+  }
+  if (geometryCollectionNodesByValueId.size > 0) {
+    compiled = {
+      ...compiled,
+      moduleGeometryRuntime: {
+        ...(compiled.moduleGeometryRuntime ?? {
+          diagnostics: [],
+          resolversByRuntimeElementId: new Map(),
+          geometryInputTargetsByRuntimeElementId: new Map(),
+          geometryInputTargetSourcesByRuntimeElementId: new Map(),
+          resolvePropertyTarget: () => undefined,
+          resolveBuiltinTarget: () => undefined,
+          resolvePointReferenceList: () => null,
+          resolveGeometryCollectionIndexPoint: () => null,
+          resolveGeometryCollectionIndexLine: () => null,
+          coordinateForReference: () => undefined
+        }),
+        geometryCollectionNodesByValueId
+      }
+    };
   }
   // This is intentionally built before the final diagnostic gate. It is a
   // current-source analysis record, not part of the last-good geometry model.
