@@ -1062,7 +1062,7 @@ it.each([
     const replacement = absolute ? bare : `::${bare}`;
     const stableCompilerProof = (candidate: typeof compiled) => {
       const index = candidate.statements.findIndex(statement => statement.name === "out");
-      const id = candidate.statementMap.statementIdByStatementIndex?.get(index);
+      const id = candidate.statementMap?.statementIdByStatementIndex?.get(index);
       if (!id) throw new Error("Missing fixed authored array identity");
       const values = candidate.typedDependencyGraph?.scalarCollectionOccurrences;
       const condition = values?.get(id);
