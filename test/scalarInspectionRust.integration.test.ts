@@ -3213,3 +3213,56 @@ it.each([false, true])("#2367 S4 reads eight exact authored construction publica
     }
   } finally { await rust.dispose(); }
 }, 60_000);
+
+it.each([false, true])("#2367 S4 keeps exact callee results across visibility, failure and real evaluation limits (Group=%s)", async grouped => {
+  const declarations = [
+    ["Hidden", "point Hidden = coordinate(x: 3, y: 4, visible: false)"],
+    ["Failed", "point Failed = coordinate(x: 1 / Zero, y: 8)"],
+    ["Healthy", "point Healthy = coordinate(x: 11, y: 12)"]
+  ] as const;
+  const body = declarations.map(([, declaration]) => declaration);
+  const lines = ["nui 1", "const Zero: number = 0",
+    ...(grouped ? ["group G {", ...body.map(row => "  " + row), "}"] : body)];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const doc = fixture.compiled!.doc;
+  const [hidden, failed, healthy] = declarations.map(([name, declaration]) => {
+    const line = lines.findIndex(row => row.trim() === declaration);
+    const target = queryDslDirectConstructionEvaluationResult(doc, { line, character: lines[line]!.indexOf("coordinate(") });
+    const nameTarget = queryDslDrawableEvaluationResult(doc, { line, character: lines[line]!.indexOf(name) });
+    if (!target || !nameTarget) throw new Error("missing exact authored target for " + name);
+    expect(target).toMatchObject({ elementId: nameTarget.elementId, allowedKinds: ["point"] });
+    return target;
+  });
+  expect(new Set([hidden!.elementId, failed!.elementId, healthy!.elementId]).size).toBe(3);
+  const cutoff = fixture.elements.findIndex(element => element.id === failed!.elementId);
+  expect(cutoff).toBeGreaterThan(0);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const pointRows = (x: number, y: number) => [
+    { field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }
+  ];
+  try {
+    for (const limit of [0, cutoff, undefined]) {
+      const options = { ...optionsFor(fixture), evaluationLimitIndex: limit };
+      expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+      const wire = buildRustEvaluationInput(fixture.elements, options);
+      expect(wire).not.toHaveProperty("inspectionSelector");
+      expect(wire.elements.slice(0, cutoff).map(element => element.id)).toContain(hidden!.elementId);
+      expect(wire.elements.slice(0, cutoff).map(element => element.id)).not.toContain(healthy!.elementId);
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(wire)]) {
+        const evaluated = evaluationPayloadToResult(payload);
+        expect(evaluated.evaluationLimitIndex).toBe(limit ?? fixture.elements.length);
+        expect(evaluated.errors.map(error => error.elementId)).toEqual(limit === undefined ? [failed!.elementId] : []);
+        expect(evaluated.effectiveVisibleElementIds?.has(hidden!.elementId)).toBe(false);
+        expect(evaluated.evaluatedElementIds.has(hidden!.elementId)).toBe(limit !== 0);
+        expect(evaluated.evaluatedElementIds.has(healthy!.elementId)).toBe(limit === undefined);
+        expect(evaluated.preMutationGeometry?.has(failed!.elementId)).toBe(false);
+        expect(directConstructionEvaluationResultRows(evaluated, failed!)).toBeNull();
+        expect(directConstructionEvaluationResultRows(evaluated, hidden!)).toEqual(limit === 0 ? null : pointRows(3, 4));
+        expect(directConstructionEvaluationResultRows(evaluated, healthy!)).toEqual(limit === undefined ? pointRows(11, 12) : null);
+      }
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
