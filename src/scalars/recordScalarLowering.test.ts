@@ -333,3 +333,58 @@ describe("record scalar lowering planner", () => {
     expect(plan.unresolvedValueStatementIds).toEqual(["stable-3"]);
   });
 });
+
+it("#2154 prepares each additional record property dependency once, retaining distinct authored occurrences", () => {
+  const { records, sourceNamespace } = analyze([
+    "nui 1",
+    "record Config(amount: number)",
+    "const cfg: Config = Config(amount: 12)",
+    "const use: number = cfg.amount + cfg.amount"
+  ].join("\n"));
+  const plan = planRecordScalarLowering({ analysis: records, sourceNamespace });
+  const field = records.definitionsByStatementId.get("stable-1")!.fields[0]!.identity;
+  const id = recordScalarBindingIdFor("stable-2", field);
+  const prepared = prepareRecordScalarExpression({
+    ast: expression("cfg.amount + cfg.amount"),
+    statementIndex: 3,
+    analysis: records,
+    sourceNamespace,
+    plan,
+    referenceResolutions: [],
+    additionalPropertyResolver: node => ({
+      resolution: { kind: "resolvedType", bindingId: id, type: { kind: "number" } },
+      dependency: { bindingId: id, name: "cfg.amount", span: node.span }
+    })
+  });
+  expect(prepared.references).toEqual([
+    { kind: "resolvedType", bindingId: id, type: { kind: "number" } },
+    { kind: "resolvedType", bindingId: id, type: { kind: "number" } }
+  ]);
+  expect(prepared.dependencies).toEqual([
+    { bindingId: id, name: "cfg.amount", span: { start: 0, end: 10 } },
+    { bindingId: id, name: "cfg.amount", span: { start: 13, end: 23 } }
+  ]);
+});
+
+it("#2154 retains an additional dependency first discovered by rewrite", () => {
+  const { records, sourceNamespace } = analyze([
+    "nui 1", "record Config(amount: number)", "const cfg: Config = Config(amount: 12)",
+    "const use: number = cfg.amount + cfg.amount"
+  ].join("\n"));
+  const field = records.definitionsByStatementId.get("stable-1")!.fields[0]!.identity;
+  const id = recordScalarBindingIdFor("stable-2", field);
+  const prepared = prepareRecordScalarExpression({
+    ast: expression("cfg.amount + cfg.amount"), statementIndex: 3, analysis: records, sourceNamespace,
+    plan: planRecordScalarLowering({ analysis: records, sourceNamespace }), referenceResolutions: [],
+    skipPropertySpanStarts: new Set([13]),
+    additionalPropertyResolver: node => ({
+      resolution: { kind: "resolvedType", bindingId: id, type: { kind: "number" } },
+      dependency: { bindingId: id, name: "cfg.amount", span: node.span }
+    })
+  });
+  expect(prepared.dependencies).toEqual([
+    { bindingId: id, name: "cfg.amount", span: { start: 0, end: 10 } },
+    { bindingId: id, name: "cfg.amount", span: { start: 13, end: 23 } }
+  ]);
+  expect(prepared.references).toHaveLength(2);
+});

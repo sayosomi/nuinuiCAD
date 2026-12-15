@@ -1480,6 +1480,12 @@ export const prepareRecordScalarExpression = ({
   skipPropertySpanStarts?: ReadonlySet<number>;
   additionalPropertyResolver?: (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => AdditionalRecordScalarPropertyResolution | null;
 }): PreparedRecordScalarExpression => {
+  type PropertyNode = Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
+  // The initial property walk already emits dependencies for these exact
+  // authored nodes. Rewriting the same node reuses that resolution rather
+  // than treating it as a second occurrence (even if neighboring reads
+  // resolve to the same binding). Rewrite-only nodes retain their own edge.
+  const scannedAdditionalProperties = new WeakMap<PropertyNode, AdditionalRecordScalarPropertyResolution>();
   const propertyResolution = resolveRecordScalarProperties({
     ast,
     statementIndex,
@@ -1487,10 +1493,16 @@ export const prepareRecordScalarExpression = ({
     sourceNamespace,
     plan,
     ...(skipPropertySpanStarts ? { skipPropertySpanStarts } : {}),
-    additionalPropertyResolver
+    additionalPropertyResolver: additionalPropertyResolver ? node => {
+      const resolved = additionalPropertyResolver(node);
+      if (resolved) scannedAdditionalProperties.set(node, resolved);
+      return resolved;
+    } : undefined
   });
   const additionalPropertiesBySpanStart = new Map<number, AdditionalRecordScalarPropertyResolution>();
-  const resolveAdditionalProperty = (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => {
+  const resolveAdditionalProperty = (node: PropertyNode) => {
+    const scanned = scannedAdditionalProperties.get(node);
+    if (scanned) return scanned;
     const existing = additionalPropertiesBySpanStart.get(node.span.start);
     if (existing) return existing;
     const resolved = additionalPropertyResolver?.(node) ?? null;

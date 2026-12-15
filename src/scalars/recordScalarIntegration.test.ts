@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { emptyDocument } from "@nuinuicad/nui-language";
-import { propertyBindingOccurrenceKey } from "@nuinuicad/nui-language";
+import { propertyBindingOccurrenceKey, recordScalarBindingIdFor } from "@nuinuicad/nui-language";
 import { evaluateScalarProgram } from "./declarationEvaluator";
 import { buildRecordImport } from "../../test/issue1439Support";
 
@@ -378,4 +378,58 @@ describe("SAY-128 record scalar integration", () => {
     expect(result.diagnostics.some((diagnostic) => diagnostic.code?.startsWith("record-field-"))).toBe(true);
     expect(result.diagnostics.some((diagnostic) => diagnostic.code === "geometry-property-invalid")).toBe(false);
   });
+});
+
+it("#2154 emits one initializer dependency for each authored required Record field occurrence", () => {
+  const source = [
+    "nui 1", "record Config(amount: number, fee: number)",
+    "const cfg: Config = Config(amount: 12, fee: 2)",
+    "const twin: Config = Config(amount: 12, fee: 2)",
+    "const plain: number = 1",
+    "const direct: number = cfg.amount",
+    "const combined: number = cfg.amount + cfg.amount + twin.amount + cfg.fee + plain",
+    "group Front {",
+    "  const cfg: Config = Config(amount: 19, fee: 8)",
+    "  const scoped: number = cfg.amount + plain",
+    "}"
+  ].join("\n");
+  const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source, { stagedRootScalarReferenceRoles: true });
+  expect(result.status, JSON.stringify(result.diagnostics)).not.toBe("fatal");
+  expect(result.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  const doc = result.doc;
+  const analysis = doc.bindingAnalysis!;
+  const field = (ownerLine: number, fieldIndex: number) => {
+    const statementId = (line: number) => doc.statementMap.statementIdByStatementIndex!.get(line)!;
+    return recordScalarBindingIdFor(statementId(ownerLine), {
+      recordStatementId: statementId(1), fieldIndex
+    });
+  };
+  const plain = analysis.catalog.bindings.find(binding => binding.name === "plain")!.id;
+  const cases = [
+    { name: "direct", terms: [["cfg.amount", field(2, 0)]] },
+    { name: "combined", terms: [["cfg.amount", field(2, 0)], ["cfg.amount", field(2, 0)],
+      ["twin.amount", field(3, 0)], ["cfg.fee", field(2, 1)], ["plain", plain]] },
+    { name: "scoped", terms: [["cfg.amount", field(8, 0)], ["plain", plain]] }
+  ] as const;
+  for (const {name, terms} of cases) {
+    const binding = analysis.catalog.bindings.find(candidate => candidate.name === name)!;
+    const text = source.split("\n")[binding.statementIndex]!.trimStart();
+    let cursor = text.indexOf(" = ") + 3;
+    const expected = terms.map(([authored, target]) => {
+      const start = text.indexOf(authored, cursor);
+      const end = cursor = start + authored.length;
+      return { target, span: { start, end } };
+    });
+    const refs = analysis.initializerReferences.filter(ref => ref.fromBindingId === binding.id).map(ref => ({
+      target: ref.resolution.kind === "resolved" ? ref.resolution.binding.id : ref.resolution.kind, span: ref.span
+    }));
+    const edges = analysis.graph.edgesByFromBindingId.get(binding.id)?.map(edge => ({
+      target: edge.toBindingId, span: edge.reference.span
+    }));
+    const typed = doc.typedDependencyGraph?.edges.filter(edge => edge.kind === "initializer" && edge.from.id === binding.id)
+      .map(edge => edge.to.id);
+    expect.soft(typed, `${name} existing aggregated graph`).toEqual([...new Set(expected.map(edge => edge.target))]);
+    expect.soft(refs, `${name} initializer occurrences`).toEqual(expected);
+    expect.soft(edges, `${name} dependency graph occurrences`).toEqual(expected);
+  }
 });
