@@ -66,7 +66,8 @@ describe("Canvas panel UI state", () => {
   });
 
   it("fills only the absent fill flag from defaults, retaining other saved display state", () => {
-    const {showCanvasFills: _missing, ...legacyDisplay} = snapshot;
+    const legacyDisplay: Partial<typeof snapshot> = { ...snapshot };
+    delete legacyDisplay.showCanvasFills;
     const panel = nativePanel(legacyDisplay);
     stop = bindCanvasPanelUiState(panel, { ...initial, showCanvasFills: false });
     expect(useCadUiStore.getState()).toMatchObject({ ...changedDisplay, showCanvasFills: false });
