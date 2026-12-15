@@ -2598,7 +2598,9 @@ export const queryDslLoopEvaluationResult = (
   const ownerStatementId = statementMap.statementIdByStatementIndex?.get(headerIndex);
   const ownerElementId = statementMap.elementIdByStatementIndex.get(headerIndex);
   const loop = compiled.sourceElementsByStatementIndex.get(headerIndex);
-  if (!ownerStatementId || !ownerElementId || loop?.type !== "forGroup" || loop.id !== ownerElementId) return null;
+  if (!ownerStatementId || !ownerElementId || loop?.type !== "forGroup" || loop.id !== ownerElementId ||
+      statementMap.statementIndexByStatementId?.get(ownerStatementId) !== headerIndex ||
+      statementMap.byElementId.get(ownerElementId)?.statementIndex !== headerIndex) return null;
   const scopeId = `for:${ownerStatementId}`;
   const scope = catalog.scopeIndex.scopes.get(scopeId);
   const slot = catalog.scopeIndex.forGroupIterationSlots.get(scopeId);
@@ -2617,7 +2619,8 @@ export const queryDslLoopEvaluationResult = (
     const body = statements[index];
     const statementId = statementMap.statementIdByStatementIndex?.get(index);
     if (body?.kind !== "typedDeclaration" || body.bindingKind !== "const" ||
-        !primitive(body.valueType?.kind) || !statementId) return undefined;
+        !primitive(body.valueType?.kind) || !statementId ||
+        statementMap.statementIndexByStatementId?.get(statementId) !== index) return undefined;
     const bindingId = bindingIdForStableStatementId(statementId);
     const declaration = catalog.bindingsById.get(bindingId);
     const version = bindingVersions.versionsById.get(statementId);
@@ -2644,6 +2647,7 @@ export const queryDslLoopEvaluationResult = (
       const elementId = statementMap.elementIdByStatementIndex.get(i);
       const element = compiled.sourceElementsByStatementIndex.get(i);
       if (!elementId || elementId !== element?.id || element.parentGroupId !== ownerElementId ||
+          statementMap.byElementId.get(elementId)?.statementIndex !== i ||
           (element.type !== "freePoint" && element.type !== "line")) return null;
       templateSequence.push({ elementId, sourceOrder: compiled.scalarExecutionPositionByRuntimeElementId?.get(elementId) ?? i });
     } else return null;

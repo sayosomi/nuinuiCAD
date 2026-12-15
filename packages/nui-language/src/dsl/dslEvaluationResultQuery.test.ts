@@ -7,7 +7,7 @@ import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, doc
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot } from "./dslParser";
 import { parseDslCallStatement } from "./dslCallParser";
-import { queryDslDirectConstructionEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
+import { queryDslDirectConstructionEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, queryDslLoopEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
@@ -2116,4 +2116,31 @@ it("#1946 S0 locates exact disjoint same-name binder and const source carriers w
   }
   expect(occurrences.size).toBe(4);
   expect(queryDslEvaluationResult(doc, {line: 1, character: lines[1]!.indexOf("outside")})).toMatchObject({expression: "12"});
+});
+
+
+it("#1946 refuses missing or mismatched reverse Source carriers for the admitted loop target", () => {
+  const doc = compiled(["nui 1", "for idx in range(min: 5, max: 5, step: 1) {",
+    "  const v: number = idx + 12", "  point P = coordinate(x: v, y: 0)", "}"].join("\n"));
+  const statementMap = doc.statementMap!;
+  const binder = { line: 1, character: 4 };
+  const name = { line: 2, character: 8 };
+  const binderResult = queryDslLoopEvaluationResult(doc, binder);
+  const nameResult = queryDslLoopEvaluationResult(doc, name);
+  expect(binderResult?.selector.kind).toBe("loop-binder");
+  expect(nameResult?.selector.kind).toBe("loop-const-name");
+  const ownerStatementId = binderResult!.selector.ownerStatementId;
+  const ownerElementId = binderResult!.selector.ownerElementId;
+  const selected = nameResult!.selector;
+  if (selected.kind === "loop-binder") throw new Error("Expected const selector");
+  const byStatement = new Map(statementMap.statementIndexByStatementId);
+  byStatement.delete(ownerStatementId);
+  expect(queryDslLoopEvaluationResult({ ...doc, statementMap: { ...statementMap,
+    statementIndexByStatementId: byStatement } }, binder)).toBeNull();
+  const byElementId = new Map(statementMap.byElementId);
+  byElementId.set(ownerElementId, { ...byElementId.get(ownerElementId)!, statementIndex: 3 });
+  expect(queryDslLoopEvaluationResult({ ...doc, statementMap: { ...statementMap, byElementId } }, binder)).toBeNull();
+  const wrongSelected = new Map(statementMap.statementIndexByStatementId).set(selected.statementId, 3);
+  expect(queryDslLoopEvaluationResult({ ...doc, statementMap: { ...statementMap,
+    statementIndexByStatementId: wrongSelected } }, name)).toBeNull();
 });

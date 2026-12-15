@@ -184,6 +184,8 @@ pub(crate) trait ScalarDocumentBindingResolver {
         None
     }
 
+    fn retire_iteration_inspection(&self) {}
+
     fn resolve_generic_record_fields(
         &self,
         _owner: &str,
@@ -671,7 +673,7 @@ impl<'a> ScalarBindingResolver<'a> {
                             .as_ref()
                             .and_then(|iteration| iteration.inspection.as_ref())
                         {
-                            probe.settle(capture, &evaluation);
+                            probe.stage(capture);
                         } else {
                             *self.inspection.borrow_mut() = Some(capture);
                         }
@@ -1631,6 +1633,17 @@ impl ScalarDocumentBindingResolver for ScalarBindingResolver<'_> {
                 inspection,
             }),
         )))
+    }
+
+    fn retire_iteration_inspection(&self) {
+        if let Some(probe) = self
+            .iteration
+            .as_ref()
+            .and_then(|iteration| iteration.inspection.as_ref())
+        {
+            let stable = self.cache.borrow();
+            probe.retire(stable.get(probe.binding_id()));
+        }
     }
 
     fn resolve_binding(&self, binding_id: &str, state: &EvaluationState) -> ScalarEvaluation {

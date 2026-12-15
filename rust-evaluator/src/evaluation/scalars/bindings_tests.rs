@@ -165,9 +165,8 @@ fn deferred_dependencies_do_not_activate_inactive_branches() {
     assert!(resolver.peak_native_depth.get() <= 2);
 }
 
-#[test]
-fn deferred_transient_geometry_is_retryable_after_state_progress() {
-    let geometry = TypedScalarExpression::GeometryProperty {
+fn length_of_a() -> TypedScalarExpression {
+    TypedScalarExpression::GeometryProperty {
         span: SPAN,
         element_name_span: SPAN,
         property_span: SPAN,
@@ -188,9 +187,13 @@ fn deferred_transient_geometry_is_retryable_after_state_progress() {
         property: "length".to_owned(),
         target_source_order: 0.0,
         r#type: ScalarType::Number,
-    };
+    }
+}
+
+#[test]
+fn deferred_transient_geometry_is_retryable_after_state_progress() {
     let program = program(vec![
-        declare("length", 0, geometry),
+        declare("length", 0, length_of_a()),
         declare("sink", 1, reference("length", "length")),
     ]);
     let resolver = ScalarBindingResolver::new(&program);
@@ -213,28 +216,6 @@ fn deferred_transient_geometry_is_retryable_after_state_progress() {
 #[test]
 fn selected_inspection_retries_transient_dependency_and_publishes_only_stable_frame() {
     use super::inspection::{take_test_counts, InspectionSelector};
-    let geometry = TypedScalarExpression::GeometryProperty {
-        span: SPAN,
-        element_name_span: SPAN,
-        property_span: SPAN,
-        element_name: "A".to_owned(),
-        element_id: "A".to_owned(),
-        collection_value_id: None,
-        collection_length: None,
-        stage_path: None,
-        geometry_value_occurrence: None,
-        geometry_value_binder_id: None,
-        for_group_template_element_id: None,
-        for_group_target_source_order: None,
-        for_group_index: None,
-        geometry_value_point_key: None,
-        geometry_collection_property_argument: None,
-        geometry_collection_declared_member_type: None,
-        geometry_collection_point_key: None,
-        property: "length".to_owned(),
-        target_source_order: 0.0,
-        r#type: ScalarType::Number,
-    };
     let span = ScalarSpan { start: 8, end: 14 };
     let sink = TypedScalarExpression::Reference {
         span,
@@ -244,7 +225,7 @@ fn selected_inspection_retries_transient_dependency_and_publishes_only_stable_fr
         r#type: Some(ScalarType::Number),
     };
     let program = program(vec![
-        declare("length", 0, geometry),
+        declare("length", 0, length_of_a()),
         declare("sink", 1, sink),
         declare("other", 2, number_literal(41.0)),
     ]);
@@ -407,7 +388,7 @@ fn iteration_declarations_are_admitted_by_scope_and_never_cached_in_the_document
     ));
 }
 
-fn empty_state() -> EvaluationState {
+pub(super) fn empty_state() -> EvaluationState {
     EvaluationState {
         effective_style: Default::default(),
         completed_transformation_recipe_indices: std::collections::HashSet::new(),
@@ -770,4 +751,79 @@ fn scalar_evaluation_json_round_trips_geometry_builtin_target_context() {
         super::scalar_payload::decode_scalar_evaluation(&payload).unwrap(),
         evaluation
     );
+}
+
+#[test]
+fn generic_loop_probe_reads_only_the_retired_stable_cache() {
+    use super::inspection::{InspectionMode, LoopInspectionSelector};
+    use serde_json::json;
+    const BINDING: &str = "binding:local";
+    const ITERATION: &str = "binding:iteration:loop";
+    let span = ScalarSpan { start: 8, end: 14 };
+    let initializer = TypedScalarExpression::Reference {
+        span,
+        name_span: span,
+        name: "length".into(),
+        binding_id: Some("length".into()),
+        r#type: Some(ScalarType::Number),
+    };
+    let mut selected = declare(BINDING, 2, initializer);
+    selected.scope_id = "for:loop".into();
+    let mut dependency = declare("length", 1, length_of_a());
+    dependency.scope_id = "for:loop".into();
+    let program = program(vec![dependency, selected]);
+    let document = ScalarBindingResolver::new(&program);
+    let selector = LoopInspectionSelector::parse(&json!({
+        "kind":"loop-const-name","mode":"ordinary","route":"generic","ownerStatementId":"loop","ownerElementId":"loop",
+        "scopeId":"for:loop","iterationBindingId":ITERATION,"bindingId":BINDING,"statementId":"local","sourceOrder":2,
+        "rootSpan":{"start":8,"end":14},"targetSpan":{"start":8,"end":14},"targetPath":[]
+    })).expect("closed selector");
+    for lane in [
+        "unreached",
+        "transient",
+        "fresh-retry",
+        "suspended-continuation",
+    ] {
+        let mut state = empty_state();
+        let mut capture = selector
+            .generic_loop_capture(InspectionMode::Ordinary)
+            .unwrap();
+        assert!(capture.begin_root("loop", "loop", ITERATION));
+        let probe = capture.begin_iteration(0, 5.0).unwrap();
+        let resolver = document
+            .iteration_declaration_resolver(
+                ["for:loop".into()].into_iter().collect(),
+                HashMap::new(),
+                Some(probe),
+            )
+            .expect("fresh actual scoped resolver");
+        if matches!(lane, "transient" | "fresh-retry") {
+            let failed = scalar_evaluation_json(&resolver.resolve_binding(BINDING, &state));
+            assert_eq!(
+                failed["issueCode"],
+                "evaluation-geometry-property-unavailable"
+            );
+        }
+        if matches!(lane, "fresh-retry" | "suspended-continuation") {
+            state.computed_geometry.insert(
+                "A".into(),
+                json!({
+                    "kind":"line", "start":{"x":0,"y":0}, "end":{"x":17,"y":0}, "length":17
+                }),
+            );
+            let stable = scalar_evaluation_json(&resolver.resolve_binding(BINDING, &state));
+            assert_eq!(stable["value"]["value"], 17.0);
+        }
+        resolver.retire_iteration_inspection();
+        capture.complete_root();
+        let proved = capture.result();
+        if lane == "suspended-continuation" {
+            let proved =
+                proved.expect("first producer resumes after reaching its uncached dependency");
+            assert_eq!(proved["witness"]["producer"]["starts"], 1);
+            assert_eq!(proved["ownerRoot"]["value"], 17.0);
+        } else {
+            assert!(proved.is_none(), "{lane} must not publish");
+        }
+    }
 }

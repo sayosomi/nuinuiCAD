@@ -210,6 +210,7 @@ impl<'a> GenericForGroupRuntime<'a> {
             }
             // The resolver is owned by this actual iteration, including
             // shadowing binder identities and all of its lazy results.
+            let has_probe = probe.is_some();
             let iteration_resolver = self.active_scalar_binding_resolver.map(|resolver| {
                 IterationScalarBindingResolver::new(
                     resolver,
@@ -240,6 +241,11 @@ impl<'a> GenericForGroupRuntime<'a> {
                     active_resolver,
                     state,
                 );
+            }
+            if has_probe {
+                if let Some(resolver) = iteration_resolver.as_ref() {
+                    resolver.retire_inspection();
+                }
             }
             state.geometry_value_binders.remove(&iteration_binding_id);
         }

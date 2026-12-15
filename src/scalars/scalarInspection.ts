@@ -197,7 +197,8 @@ export type ScalarInspectionCapture = {
 
 export const createScalarInspectionCapture = (
   selector: ScalarInspectionSelector,
-  elements?: ReadonlyMap<string, CadElement>
+  elements?: ReadonlyMap<string, CadElement>,
+  loopRetentionShell?: number
 ): ScalarInspectionCapture => {
   let accepted: ScalarInspectionFrame | undefined;
   let drawableAttempts = 0;
@@ -264,7 +265,8 @@ export const createScalarInspectionCapture = (
       }
       if (!sameSpan(target.span, selector.targetSpan)) return undefined;
       const values = new Map<TypedScalarExpression, Value>();
-      let retained = 0;
+      let retained = loopRetentionShell ?? 0;
+      if (retained > MAX_BYTES) return undefined;
       let invalid = false;
       return {
         observe: (node, evaluation) => {
@@ -284,7 +286,9 @@ export const createScalarInspectionCapture = (
           }
           const value = valueFor(evaluation, node);
           if (!value || !childrenByNode.has(node) || values.has(node)) { invalid = true; return; }
-          retained += valueBytes(value) + (values.size ? 1 : 2);
+          const bytes = valueBytes(value);
+          retained += (loopRetentionShell === undefined ? bytes : rowBytes(2, value) + (node === root ? bytes : 0)) +
+            (values.size ? 1 : 2);
           if (retained > MAX_BYTES) { invalid = true; return; }
           values.set(node, value);
         },
@@ -555,10 +559,10 @@ const loopWitnessBudget = (witness: LoopWireWitness, producer: LoopWireProducer 
   ]);
 
 export const loopConstResultShellBytes = (
-  selector: LoopScalarInspectionSelector, witness: LoopWireWitness, producer: LoopWireProducer, ownerRoot: Value
+  selector: LoopScalarInspectionSelector, witness: LoopWireWitness, producer: LoopWireProducer, ownerRoot?: Value
 ): number => jsonObjectBytes([
   ["selector", loopSelectorBudget(selector)], ["status", jsonStringBytes("ok")],
-  ["witness", loopWitnessBudget(witness, producer)], ["ownerRoot", valueBytes(ownerRoot)], ["nodes", 2]
+  ["witness", loopWitnessBudget(witness, producer)], ["ownerRoot", ownerRoot ? valueBytes(ownerRoot) : 0], ["nodes", 2]
 ]);
 
 const loopWitnessMatches = (value: unknown, selector: LoopScalarInspectionSelector): value is LoopWireWitness => {

@@ -2332,12 +2332,14 @@ it("#1946 shows one row for the actual root binder and const expression, copying
   const source = ["nui 1", "for i in range(min: 5, max: 5, step: 1) {",
     "  const v: number = i + 12", "  point P = coordinate(x: v, y: 0)", "}"].join("\n");
   const { fixture, run, request, pickers } = setup(source);
-  for (const [line, character, copy] of [[1, 4, "5"], [2, 8, "17"], [2, 22, "17"], [2, 20, "5"], [2, 24, "12"]] as const) {
+  for (const [line, character, copy, expression] of [
+    [1, 4, "5", "i"], [2, 8, "17", "i + 12"], [2, 22, "17", "i + 12"],
+    [2, 20, "5", "i"], [2, 24, "12", "12"]
+  ] as const) {
     fixture.editor.selection.active = { line, character };
     await run();
     const picker = pickers.at(-1)!;
-    expect(picker.items).toHaveLength(1);
-    expect(picker.items[0]?.copy).toBe(copy);
+    expect(picker.items).toEqual([{ label: copy, description: `= ${expression}`, copy }]);
     picker.select(0);
     picker.accept();
     expect(mocks.clipboard).toHaveBeenLastCalledWith(copy);
@@ -2370,12 +2372,14 @@ it("#1946 ordered const inspection is independent of a failing drawable and pres
     '  const label: string = ""',
     "}"
   ].join("\n"));
-  for (const [line, character, copy] of [[4, 4, "5"], [7, 8, "34"], [7, 22, "34"], [8, 8, "false"], [9, 8, ""]] as const) {
+  for (const [line, character, copy, expression, label] of [
+    [4, 4, "5", "i", "5"], [7, 8, "34", "a * 2", "34"], [7, 22, "34", "a * 2", "34"],
+    [8, 8, "false", "false", "false"], [9, 8, "", '""', '""']
+  ] as const) {
     fixture.editor.selection.active = { line, character };
     await run();
     const picker = pickers.at(-1)!;
-    expect(picker.items).toHaveLength(1);
-    expect(picker.items[0]?.copy).toBe(copy);
+    expect(picker.items).toEqual([{ label, description: `= ${expression}`, copy }]);
     expect(request.mock.calls.at(-1)?.[0].inspectionSelector).toMatchObject({ mode: "ordered", route: "ordered" });
     picker.esc();
   }

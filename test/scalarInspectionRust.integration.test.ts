@@ -7,7 +7,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
-import { queryDslDirectConstructionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslDirectConstructionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslLoopEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../src/geometry/evaluate";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -4822,6 +4822,56 @@ it.each([
           nodes: [{ path: [], span: version.initializer.span, value }] };
         expect(await rust.request({ ...input, inspectionSelector: name })).toEqual({ ...baseline, inspectionResult: expected });
         expect(evaluateElements(fixture.elements, { ...options, loopInspectionSelector: name }).loopInspectionResult).toEqual(expected);
+      }
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it("#1946 loop requests reject failed and unreached producers but retain reached sibling values", async () => {
+  const lines = [
+    "nui 1", "for i in range(min: 5, max: 5, step: 1) {",
+    "  const bad: number = 1 / (i - i)",
+    "  const downstream: number = bad + 1",
+    "  const seed: number = i + 12",
+    "  const good: number = seed",
+    "  const guard: boolean = i < 0 and i > 1",
+    "  point Bad = coordinate(x: downstream, y: 0)",
+    "  point Good = coordinate(x: good, y: if (guard) { 1 } else { 2 })",
+    "}"
+  ];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  const compiled = fixture.compiled!.doc;
+  const options = optionsFor(fixture);
+  const normalTs = evaluateElements(fixture.elements, options);
+  expect(normalTs.errors.length).toBeGreaterThan(0);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio snapshot");
+  const rust = new RustEvaluationProcess(binary);
+  const input = buildRustEvaluationInput(fixture.elements, options);
+  try {
+    const normalRust = await rust.request(input);
+    if (!normalRust || typeof normalRust !== "object" || Array.isArray(normalRust)) throw new Error("Missing native baseline");
+    expect(normalRust).not.toHaveProperty("inspectionResult");
+    for (const [line, token, wanted] of [[2, "bad", undefined], [3, "downstream", undefined], [5, "good", 17],
+      [6, ">", undefined], [6, "<", false]] as const) {
+      const target = queryDslLoopEvaluationResult(compiled, { line, character: lines[line]!.indexOf(token) });
+      if (!target) throw new Error(`Missing Source target: ${token}`);
+      const { selector } = target;
+      const { loopInspectionResult, ...ordinary } = evaluateElements(fixture.elements, { ...options, loopInspectionSelector: selector });
+      const selectedRust = await rust.request(buildRustEvaluationInput(fixture.elements, { ...options, loopInspectionSelector: selector }));
+      if (!selectedRust || typeof selectedRust !== "object" || Array.isArray(selectedRust)) throw new Error("Missing selected payload");
+      const { inspectionResult, ...ordinaryRust } = selectedRust as Record<string, unknown>;
+      expect(ordinary).toEqual(normalTs);
+      expect(ordinaryRust).toEqual(normalRust);
+      expect(inspectionResult).toEqual(loopInspectionResult);
+      if (wanted === undefined) expect(loopInspectionResult).toEqual({ selector, status: "unavailable", reason: "not-provable" });
+      else {
+        expect(loopInspectionResult).toMatchObject({ selector, status: "ok",
+          witness: { producer: { starts: 1, outcome: "stable" } } });
+        if (!loopInspectionResult || !("nodes" in loopInspectionResult)) throw new Error("Missing proved rows");
+        expect(loopInspectionResult.nodes.map(row => row.value.value)).toEqual(
+          token === "good" ? [17] : [false, 5, 0]
+        );
       }
     }
   } finally { await rust.dispose(); }

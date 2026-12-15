@@ -666,6 +666,7 @@ impl GenericLoopCapture {
         let probe = Rc::new(GenericLoopConstProbe {
             loop_selector: self.selector.clone(),
             starts: Cell::new(0),
+            pending: RefCell::new(None),
             settled: RefCell::new(None),
         });
         self.producer = Some(Rc::clone(&probe));
@@ -733,6 +734,7 @@ impl GenericLoopCapture {
 pub(crate) struct GenericLoopConstProbe {
     loop_selector: LoopInspectionSelector,
     starts: Cell<u8>,
+    pending: RefCell<Option<InspectionFrame>>,
     settled: RefCell<Option<(InspectionFrame, Value)>>,
 }
 
@@ -751,27 +753,39 @@ impl GenericLoopConstProbe {
             return None;
         }
         self.starts.set((self.starts.get() + 1).min(2));
+        self.pending.borrow_mut().take();
         self.settled.borrow_mut().take();
         if self.starts.get() != 1 || Primitive::from(&statement.declared_type).is_none() {
             return None;
         }
-        InspectionFrame::with_address(
-            selector.root_span?,
-            selector.target_path.as_ref()?,
-            selector.target_span?,
+        InspectionFrame::with_loop_address(
+            selector,
             statement.initializer.as_ref().ok()?,
-            drawable_provenance(state),
+            state,
             InspectionLane::Ordinary,
         )
     }
 
-    pub(crate) fn settle(&self, frame: InspectionFrame, evaluation: &ScalarEvaluation) {
-        let ScalarEvaluation::Ok { r#type, value } = evaluation else {
+    pub(crate) fn stage(&self, frame: InspectionFrame) {
+        if self.starts.get() == 1 && !frame.rejected {
+            *self.pending.borrow_mut() = Some(frame);
+        }
+    }
+
+    pub(crate) fn binding_id(&self) -> &str {
+        &self.loop_selector.binding_id
+    }
+
+    /// Called at retirement of the exact resolver used by the generated
+    /// body. The caller peeks its stable cache; it never invokes resolve.
+    pub(crate) fn retire(&self, evaluation: Option<&ScalarEvaluation>) {
+        self.settled.borrow_mut().take();
+        let Some(frame) = self.pending.borrow_mut().take() else {
             return;
         };
-        if self.starts.get() != 1 || !value_bound(value).is_some_and(|bound| bound <= MAX_BYTES) {
+        let Some(evaluation @ ScalarEvaluation::Ok { r#type, value }) = evaluation else {
             return;
-        }
+        };
         let Some(kind) = Primitive::from(r#type).and_then(|primitive| {
             primitive.value(evaluation)?;
             Some(match primitive {
@@ -782,6 +796,9 @@ impl GenericLoopConstProbe {
         }) else {
             return;
         };
+        if self.starts.get() != 1 || !frame.matches_retired_root(value) {
+            return;
+        }
         let owner = json!({"status": "ok", "type": {"kind": kind}, "value": value_json(value)});
         *self.settled.borrow_mut() = Some((frame, owner));
     }
@@ -927,18 +944,16 @@ impl OrderedLoopCapture {
         if self.producer_starts != 1 || Primitive::from(&version.declared_type).is_none() {
             return None;
         }
-        InspectionFrame::with_address(
-            selector.root_span?,
-            selector.target_path.as_ref()?,
-            selector.target_span?,
+        InspectionFrame::with_loop_address(
+            selector,
             initializer,
-            drawable_provenance(state),
+            state,
             InspectionLane::OrderedLocal,
         )
     }
 
     pub(crate) fn commit_version(&mut self, frame: InspectionFrame, value: Value) {
-        if self.producer_starts == 1 {
+        if self.producer_starts == 1 && !frame.rejected {
             self.captured = Some((frame, value));
         }
     }
@@ -1689,6 +1704,7 @@ pub(crate) struct InspectionFrame {
     control_witnesses: HashMap<usize, Option<ControlWitness>>,
     enclosing_optional: Vec<(usize, usize, usize)>,
     retained: usize,
+    loop_budget: bool,
     rejected: bool,
 }
 
@@ -1753,6 +1769,103 @@ impl InspectionFrame {
             drawable_provenance(state),
             InspectionLane::Drawable,
         )
+    }
+
+    fn with_loop_address(
+        selector: &LoopInspectionSelector,
+        root: &Node,
+        state: &EvaluationState,
+        lane: InspectionLane,
+    ) -> Option<Self> {
+        let route = match selector.route {
+            LoopSelectorRoute::Generic => "generic",
+            LoopSelectorRoute::Ordered => "ordered",
+        };
+        let mut producer_fields = vec![
+            ("bindingId", string_bound(&selector.binding_id)?),
+            ("scopeId", string_bound(&selector.scope_id)?),
+            ("sourceOrder", NUMBER_BOUND),
+            ("starts", NUMBER_BOUND),
+            (
+                "outcome",
+                string_bound(if selector.route == LoopSelectorRoute::Ordered {
+                    "committed"
+                } else {
+                    "stable"
+                })?,
+            ),
+        ];
+        if selector.route == LoopSelectorRoute::Ordered {
+            producer_fields.push((
+                "statementId",
+                string_bound(selector.statement_id.as_deref()?)?,
+            ));
+            producer_fields.push(("versionId", string_bound(selector.version_id.as_deref()?)?));
+        }
+        let witness = object_bound(&[
+            ("route", string_bound(route)?),
+            ("ownerElementId", string_bound(&selector.owner_element_id)?),
+            (
+                "instanceElementId",
+                string_bound(&selector.owner_element_id)?,
+            ),
+            ("scopeId", string_bound(&selector.scope_id)?),
+            (
+                "iterationBindingId",
+                string_bound(&selector.iteration_binding_id)?,
+            ),
+            ("iterationIndex", NUMBER_BOUND),
+            ("rootInvocations", NUMBER_BOUND),
+            ("iterationStarts", NUMBER_BOUND),
+            ("terminal", string_bound("completed")?),
+            ("producer", object_bound(&producer_fields)?),
+        ])?;
+        let shell = object_bound(&[
+            ("selector", selector.wire_bound),
+            ("status", string_bound("ok")?),
+            ("ownerRoot", 0),
+            ("nodes", 2),
+            ("witness", witness),
+        ])?;
+        if shell > MAX_BYTES {
+            return None;
+        }
+        let mut frame = Self::with_address(
+            selector.root_span?,
+            selector.target_path.as_ref()?,
+            selector.target_span?,
+            root,
+            drawable_provenance(state),
+            lane,
+        )?;
+        frame.retained = frame.retained.checked_add(shell)?;
+        frame.loop_budget = true;
+        (frame.retained <= MAX_BYTES).then_some(frame)
+    }
+
+    pub(crate) fn bounded_committed_value(&self, entry: &Value) -> Option<Value> {
+        if self.rejected {
+            return None;
+        }
+        bounded_published_value(entry.pointer("/evaluation/value")?)
+    }
+
+    fn matches_retired_root(&self, value: &ScalarValue) -> bool {
+        if self.rejected {
+            return false;
+        }
+        match (
+            self.nodes
+                .get(&self.root)
+                .and_then(|node| node.value.as_ref()),
+            value,
+        ) {
+            (Some(ScalarValue::Number(observed)), ScalarValue::Number(actual)) => {
+                observed.to_bits() == actual.to_bits()
+            }
+            (Some(observed), actual) => observed == actual,
+            (None, _) => false,
+        }
     }
 
     fn with_address(
@@ -1900,6 +2013,7 @@ impl InspectionFrame {
             control_witnesses,
             enclosing_optional,
             retained: static_bytes,
+            loop_budget: false,
             rejected: false,
         })
     }
@@ -1952,13 +2066,29 @@ impl InspectionFrame {
                 return None;
             }
             let value = proof.ty.value(evaluation)?;
-            self.retained = self
+            let bound = value_bound(value)?;
+            let mut bytes = self
                 .retained
-                .checked_add(if self.retained == 0 { 2 } else { 1 })?
-                .checked_add(value_bound(value)?)?;
-            if self.retained > MAX_BYTES {
+                .checked_add(if self.retained == 0 { 2 } else { 1 })?;
+            if self.loop_budget {
+                // Reserve the full loop envelope before retaining values, and
+                // count the root once as a row and again as the owner value.
+                // Full target-relative paths are charged before materialization.
+                bytes = bytes.checked_add(object_bound(&[
+                    ("path", 2),
+                    ("span", span_bound()?),
+                    ("value", bound),
+                ])?)?;
+                if identity(node) == self.root {
+                    bytes = bytes.checked_add(bound)?;
+                }
+            } else {
+                bytes = bytes.checked_add(bound)?;
+            }
+            if bytes > MAX_BYTES {
                 return None;
             }
+            self.retained = bytes;
             proof.value = Some(value.clone());
             Some(())
         };
@@ -2138,5 +2268,50 @@ impl InspectionFrame {
                 .insert("witness".to_owned(), witness);
         }
         (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn loop_capture_rejects_combined_shell_and_repeated_root_before_retention() {
+    let selector = LoopInspectionSelector::parse(&json!({
+        "kind":"loop-const-name", "mode":"ordinary", "route":"generic",
+        "ownerStatementId":"loop", "ownerElementId":"loop", "scopeId":"for:loop",
+        "iterationBindingId":"binding:iteration:loop", "bindingId":"binding:local",
+        "statementId":"local", "sourceOrder":1, "rootSpan":{"start":0,"end":1},
+        "targetSpan":{"start":0,"end":1}, "targetPath":[]
+    }))
+    .unwrap();
+    for (chars, rejected) in [(100, false), (90_000, true)] {
+        let root = Node::StringLiteral {
+            span: ScalarSpan { start: 0, end: 1 },
+            value: "a".repeat(chars),
+            r#type: ScalarType::String,
+        };
+        let result = ScalarEvaluation::Ok {
+            r#type: ScalarType::String,
+            value: ScalarValue::String("a".repeat(chars)),
+        };
+        let ScalarEvaluation::Ok { value, .. } = &result else {
+            unreachable!()
+        };
+        assert!(
+            value_bound(value).unwrap() < MAX_BYTES,
+            "one retained primitive fits alone"
+        );
+        let mut frame = InspectionFrame::with_loop_address(
+            &selector,
+            &root,
+            &super::bindings_tests::empty_state(),
+            InspectionLane::Ordinary,
+        )
+        .unwrap();
+        frame.observe(&root, &result);
+        assert_eq!(frame.rejected, rejected);
+        assert_eq!(
+            frame.nodes[&frame.root].value.is_none(),
+            rejected,
+            "refuse the cloned root before retention"
+        );
     }
 }

@@ -1108,8 +1108,7 @@ impl ScalarMutationResolver<'_> {
         let proof = captured
             .as_ref()
             .filter(|_| matches!(evaluation, ScalarEvaluation::Ok { .. }))
-            .and_then(|_| entry.pointer("/evaluation/value"))
-            .and_then(super::super::inspection::bounded_published_value);
+            .and_then(|frame| frame.bounded_committed_value(&entry));
         self.record_history(entry);
         if let (Some(probe), Some(frame), Some(value)) = (inspection, captured, proof) {
             probe.commit_version(frame, value);

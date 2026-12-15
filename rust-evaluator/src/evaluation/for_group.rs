@@ -280,6 +280,12 @@ impl<'a> IterationScalarBindingResolver<'a> {
         self
     }
 
+    pub(crate) fn retire_inspection(&self) {
+        if let Some(resolver) = self.declarations.as_deref() {
+            resolver.retire_iteration_inspection();
+        }
+    }
+
     fn declaration_resolver(&self) -> &dyn ScalarDocumentBindingResolver {
         self.declarations.as_deref().unwrap_or(self.base)
     }

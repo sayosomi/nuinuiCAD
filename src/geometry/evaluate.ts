@@ -3356,7 +3356,10 @@ export const evaluateElements = (
           commitGeometryCollectionCarries();
           commitGeometryCarries();
         });
-        if (inspection) selectedLoopFrame = undefined;
+        if (inspection) {
+          inspection.retire();
+          selectedLoopFrame = undefined;
+        }
       }
       if (observeLoop) loopInspection?.completeRoot();
       return;

@@ -10,6 +10,8 @@ import {
 } from "./scalarInspection";
 
 export type IterationScalarInspection = {
+  bindStableCache(peek: (bindingId: string) => ScalarEvaluation | undefined): void;
+  retire(): void;
   begin(statement: ScalarProgramStatement): {
     observe: ScalarInspectionFrame["observe"];
     finish(evaluation: ScalarEvaluation, stable: boolean): void;
@@ -45,27 +47,40 @@ export const createGenericLoopInspectionCapture = (selector: LoopScalarInspectio
         rootInvocations: 1, iterationStarts: 1, terminal: "completed" };
       const producer: LoopWireProducer = { scopeId: selector.scopeId, bindingId: selector.bindingId,
         sourceOrder: selector.sourceOrder, starts: 1, outcome: "stable" };
+      let peekStable: ((bindingId: string) => ScalarEvaluation | undefined) | undefined;
+      let candidate: { frame: ScalarInspectionFrame; evaluation: ScalarEvaluation } | undefined;
       return {
+        bindStableCache(peek) { peekStable = peek; },
+        retire() {
+          const stable = candidate && peekStable?.(selector.bindingId);
+          if (candidate && stable === candidate.evaluation && producerStarts === 1) {
+            const result = candidate.frame.finish(stable, owner => loopConstResultShellBytes(selector, witness, producer, owner));
+            selected = result?.status === "ok" ? result : undefined;
+          }
+          peekStable = undefined;
+          candidate = undefined;
+        },
         begin(statement) {
           if (statement.bindingId !== selector.bindingId || statement.scopeId !== selector.scopeId ||
               statement.sourceOrder !== selector.sourceOrder ||
               statement.bindingId !== bindingIdForStableStatementId(selector.statementId)) return undefined;
           producerStarts = Math.min(2, producerStarts + 1);
           selected = undefined;
+          candidate = undefined;
           if (producerStarts !== 1 || !["number", "boolean", "string"].includes(statement.declaration.declaredType.kind)) {
             return undefined;
           }
           const capture = createScalarInspectionCapture({ mode: "ordinary", bindingId: selector.bindingId,
             sourceOrder: selector.sourceOrder, rootSpan: selector.rootSpan,
-            targetSpan: selector.targetSpan, targetPath: selector.targetPath });
+            targetSpan: selector.targetSpan, targetPath: selector.targetPath }, undefined,
+            loopConstResultShellBytes(selector, witness, producer));
           const frame = capture.frame(statement, statement.declaration.initializer);
           if (!frame) return undefined;
           return {
             observe: frame.observe,
             finish(evaluation, stable) {
               if (!stable || producerStarts !== 1) return;
-              const result = frame.finish(evaluation, owner => loopConstResultShellBytes(selector, witness, producer, owner));
-              selected = result?.status === "ok" ? result : undefined;
+              candidate = { frame, evaluation };
             }
           };
         }
@@ -130,9 +145,15 @@ export const createOrderedLoopInspectionCapture = (selector: LoopScalarInspectio
       accepted = undefined;
       if (producerStarts !== 1 || !version.initializer ||
           !["number", "boolean", "string"].includes(version.declaredType.kind)) return undefined;
+      const witness: LoopWireWitness = { route: "ordered", ownerElementId: selector.ownerElementId,
+        instanceElementId: selector.ownerElementId, scopeId: selector.scopeId, iterationBindingId: selector.iterationBindingId,
+        iterationIndex: 0, rootInvocations: 1, iterationStarts: 1, terminal: "completed" };
+      const producer: LoopWireProducer = { bindingId: version.bindingId, scopeId: selector.scopeId,
+        sourceOrder: version.sourceOrder, starts: 1, outcome: "committed", statementId, versionId: version.id };
       const capture = createScalarInspectionCapture({ mode: "ordered", bindingId: version.bindingId,
         versionId: version.id, statementId, sourceOrder: version.sourceOrder,
-        rootSpan: selector.rootSpan, targetSpan: selector.targetSpan, targetPath: selector.targetPath })
+        rootSpan: selector.rootSpan, targetSpan: selector.targetSpan, targetPath: selector.targetPath }, undefined,
+        loopConstResultShellBytes(selector, witness, producer))
         .frame({ ...version, versionId: version.id, statementId }, version.initializer);
       return capture ? {
         observe: capture.observe,

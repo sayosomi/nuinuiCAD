@@ -654,6 +654,7 @@ export const createLazyScalarProgramEvaluator = (
     new Map(program.statements.map(statement => [statement.bindingId, statement]));
 
   const cache = new Map<BindingId, ScalarEvaluation>();
+  iteration?.inspection?.bindStableCache(bindingId => cache.get(bindingId));
   // Defense-in-depth only (see module comment): a compiled program is already
   // proven acyclic before it reaches this module. Guards against this new
   // on-demand resolution ever silently looping forever if that upstream
