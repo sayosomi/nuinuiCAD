@@ -861,6 +861,114 @@ const collectionMapSpellingAt = (
   return bindingProof ? { declaration, reference, range: selected.span, bindingProof } : null;
 };
 
+const indexedRecordFieldSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  caret: number, expression: ModuleScalarExpressionSemantic, ast: TypedScalarExpression, offset = 0
+) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const records = namespace?.recordSemanticAnalysis;
+  const arrays = namespace?.geometryArraySemanticAnalysis;
+  const map = compiled.statementMap;
+  const collections = compiled.typedDependencyGraph?.scalarCollectionOccurrences;
+  if (!namespace || !records || !arrays || !map || !collections) return null;
+  const sites = expression.geometryProperties.flatMap(property => {
+    if (!property.authoredOrdinaryMember || property.resolution !== "resolved" || property.target?.kind !== "recordField" ||
+        property.target.record.kind !== "recordCollectionIndex") return [];
+    const origin = exactPhysicalSpan(compiled.spans, use, property.elementNameSpan);
+    return origin?.sourceRevision === source.sourceRevision && origin.segments.length === 1
+      ? [{ property, span: origin.segments[0]! }] : [];
+  });
+  const hit = selectDslCaretTarget(sites, caret, source.normalizedSource.length);
+  const selectedField = hit?.property.target;
+  if (!hit || selectedField?.kind !== "recordField" || !selectedField.type ||
+      selectedField.record.kind !== "recordCollectionIndex" || selectedField.collectionFieldPath ||
+      selectedField.property !== undefined || selectedField.collectionIndex !== undefined) return null;
+  const { property, span: range } = hit;
+  const indexed = selectedField.record;
+  const sourceTarget = indexed.collectionTarget;
+  if (sourceTarget.kind !== "collectionValue" || !sameSpan(indexed.nameSpan, property.elementNameSpan) ||
+      source.normalizedSource.slice(range.from, range.to) !== indexed.source || indexed.source !== property.geometryName ||
+      indexed.index.type?.kind !== "number") return null;
+  const parsed = parseDslSourceReference(indexed.source);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== indexed.source) return null;
+  const reference = parsed.reference;
+  const lexical = resolveSourceLexicalPath(namespace, useIndex, reference.path);
+  if (lexical.kind !== "resolved") return null;
+  const { declaration } = lexical;
+  const { statementId, statementIndex } = declaration;
+  const sourceValue = arrays.genericValuesByStatementIndex.get(statementIndex);
+  if (declaration.kind !== "typedDeclaration" || !sourceValue?.value ||
+      sourceValue.statementId !== statementId || sourceValue.ownerModuleDefinitionStatementIndex !== null ||
+      sourceTarget.statementId !== statementId || sourceTarget.statementIndex !== statementIndex ||
+      indexed.collectionValueId !== statementId ||
+      map.statementIdByStatementIndex?.get(statementIndex) !== statementId ||
+      map.statementIndexByStatementId?.get(statementId) !== statementIndex) return null;
+  const element = sourceValue.valueType.elementType;
+  if (element.kind !== "record" || element.identity !== indexed.typeIdentity) return null;
+  const path = selectedField.fieldPath ?? [selectedField.field];
+  const leaf = path.at(-1);
+  if (!leaf || leaf.recordStatementId !== selectedField.field.recordStatementId ||
+      leaf.fieldIndex !== selectedField.field.fieldIndex) return null;
+  const names: string[] = [];
+  let currentDefinition = indexed.typeIdentity;
+  for (const [i, identity] of path.entries()) {
+    const definition = records.definitionsByStatementId.get(currentDefinition);
+    if (!definition || identity.recordStatementId !== definition.statementId) return null;
+    const field = readableRecordFields(definition).find(field => field.fieldIndex === identity.fieldIndex);
+    if (!field) return null;
+    names.push(field.name);
+    if (i < path.length - 1) {
+      if (field.type.kind !== "record" || !field.type.identity) return null;
+      currentDefinition = field.type.identity;
+    } else if (field.name !== selectedField.fieldName || field.type.kind !== selectedField.valueType.kind) return null;
+  }
+  if (property.property !== names.join(".")) return null;
+
+  const projectedId = recordFieldCollectionValueIdFor(statementId, selectedField.field, path);
+  const projection = collections.get(projectedId);
+  if (projection?.kind !== "recordField" || projection.sourceValueId !== statementId ||
+      projection.field.recordStatementId !== leaf.recordStatementId || projection.field.fieldIndex !== leaf.fieldIndex) return null;
+  const projectedPath = projection.field.fieldPath ?? [projection.field];
+  if (projectedPath.length !== path.length || projectedPath.some((field, i) =>
+    field.recordStatementId !== path[i]?.recordStatementId || field.fieldIndex !== path[i]?.fieldIndex)) return null;
+  const local = (span: DslSpan) => ({ start: span.start - offset, end: span.end - offset });
+  const token = local(property.span);
+  const find = (node: TypedScalarExpression, binder: LocalBinder | null):
+    { node: TypedScalarCollectionIndexNode; binder: LocalBinder | null } | null => {
+    if (node.span.start > token.start || node.span.end < token.end) return null;
+    switch (node.kind) {
+      case "collectionIndex": return sameSpan(node.span, token) ? { node, binder } : find(node.index, binder);
+      case "group": return node[inheritedCallLocalArgument] ? null : find(node.expression, binder);
+      case "unary": return find(node.operand, binder);
+      case "binary": return find(node.left, binder) ?? find(node.right, binder);
+      case "call":
+        for (const arg of node.args) {
+          if (arg.kind !== "scalar") continue;
+          const result = find(arg.expression, binder);
+          if (result) return result;
+        }
+        return null;
+      case "valueIf": return find(node.condition, binder) ?? find(node.thenBranch, binder) ?? find(node.elseBranch, binder);
+      case "valueMatch": {
+        const result = find(node.scrutinee, binder);
+        if (result) return result;
+        for (const arm of node.arms) {
+          const result = find(arm.expression, arm.binder && arm.binderId ? { name: arm.binder, parent: binder } : binder);
+          if (result) return result;
+        }
+        return null;
+      }
+      default: return null;
+    }
+  };
+  const actual = find(ast, null);
+  if (!actual || actual.node.name !== indexed.source || actual.node.collectionValueId !== projectedId ||
+      actual.node.collectionLength !== indexed.collectionLength || actual.node.index.type?.kind !== "number" ||
+      !sameSpan(actual.node.index.span, local(indexed.index.ast.span)) ||
+      JSON.stringify(actual.node.type) !== JSON.stringify(projection.field.type)) return null;
+  return { declaration, reference, range, bindingProof: (candidate: string) => !shadows(actual.binder, candidate) };
+};
+
 const rootRecordSpellingSite = (compiled: CompiledDslDocument, useIndex: number, statementId: string) => {
   const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const records = compiled.sourceLexicalNamespace?.recordSemanticAnalysis;
@@ -1192,7 +1300,8 @@ export const typedReferenceSpellingSiteAt = (
         collectionMapSpellingAt(source, compiled, use, useIndex, statementId, caret);
     } else {
       const selected = scalarSite(source, compiled, useIndex, caret, useVersion.initializer);
-      if (!selected) return optionalRecordSpellingAt(source, compiled, use, useIndex, caret, site.expression, useVersion.initializer) ??
+      if (!selected) return indexedRecordFieldSpellingAt(source, compiled, use, useIndex, caret, site.expression, useVersion.initializer) ??
+        optionalRecordSpellingAt(source, compiled, use, useIndex, caret, site.expression, useVersion.initializer) ??
         geometryBuiltinSpellingAt(source, compiled, use, useIndex, caret, site.expression, useVersion.initializer);
       occurrence = { selected, nameSpan: nameAndSpan(selected.node).nameSpan, sourceExpression: site.expression,
         resolutionSite: { scopeId: owner.effectiveScopeId, statementIndex: useIndex },
@@ -1221,7 +1330,8 @@ export const typedReferenceSpellingSiteAt = (
       const numeric = site?.parameterKey
         ? compiled.numericBindings?.get(propertyBindingOccurrenceKey(useIndex, site.parameterKey)) : undefined;
       if (site && numeric?.typedExpression && numeric.parameterKey === site.parameterKey) {
-        const result = optionalRecordSpellingAt(source, compiled, use, useIndex, caret, site.expression, numeric.typedExpression, site.span.start) ??
+        const result = indexedRecordFieldSpellingAt(source, compiled, use, useIndex, caret, site.expression, numeric.typedExpression, site.span.start) ??
+          optionalRecordSpellingAt(source, compiled, use, useIndex, caret, site.expression, numeric.typedExpression, site.span.start) ??
           geometryBuiltinSpellingAt(source, compiled, use, useIndex, caret, site.expression, numeric.typedExpression, site.span.start);
         const id = map.elementIdByStatementIndex.get(useIndex);
         if (result && id && map.byElementId.get(id)?.statementIndex === useIndex &&

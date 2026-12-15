@@ -670,3 +670,28 @@ it("preserves the different source owners of a drawable alias and the const that
   expect(queryDslReferenceSpellingEdits(source, compiled, probe).expand?.newText).toBe("::p");
   expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: undefined }, q + 1)).toEqual({});
 });
+
+it("spells only the collection base or the index in a nominal record collection field", () => {
+  const text = [
+    "record Pair(x: number)",
+    "const pairs: Pair[] = [Pair(x: 7), Pair(x: 9)]",
+    "const i: number = 0",
+    "const result: number = ::pairs[::i].x"
+  ].join("\n");
+  const { source, compiled } = fixture(text);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const token of ["::pairs", "::i"]) {
+    const from = source.normalizedSource.lastIndexOf(token);
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten)
+      .toEqual({ from, to: from + token.length, expectedText: token, newText: token.slice(2) });
+  }
+  expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.lastIndexOf(".x") + 1)).toEqual({});
+  const rewritten = fixture(text.replace("::pairs[::i].x", "pairs[i].x")).compiled;
+  expect(rewritten.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const candidate of [compiled, rewritten]) {
+    expect(candidate.bindingVersions?.versionsById.get("typed-spelling:4")?.initializer).toMatchObject({
+      kind: "collectionIndex", collectionValueId: 'record-field-collection:["typed-spelling:2","typed-spelling:1",0]',
+      index: { kind: "reference", bindingId: "binding:typed-spelling:3" }
+    });
+  }
+});
