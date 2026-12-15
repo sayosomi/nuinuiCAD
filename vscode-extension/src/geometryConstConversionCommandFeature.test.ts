@@ -44,8 +44,11 @@ const setup = (initial = "nui 1\r\npoint Subject = coordinate(x: 3, y: 4)\r\nlin
   };
   const caret = options.caret ?? raw.indexOf("Subject");
   const selection = { active: caret, anchor: caret };
+  const replace = vi.fn(({ start, end }: Range, replacement: string) => {
+    raw = raw.slice(0, start) + replacement + raw.slice(end);
+  });
   const edit = vi.fn(async (apply: (builder: { replace: (range: Range, text: string) => void }) => void) => {
-    apply({ replace: ({start, end}, replacement) => { raw = raw.slice(0, start) + replacement + raw.slice(end); } });
+    apply({ replace });
     document.version++;
     return true;
   });
@@ -58,7 +61,7 @@ const setup = (initial = "nui 1\r\npoint Subject = coordinate(x: 3, y: 4)\r\nlin
     displayLanguageFor: () => options.locale ?? "en" });
   const execute = (ticket?: ReturnType<typeof conversionTicketFor>) =>
     mocks.commands.get(geometryConstConversionCommands[options.direction ?? "to-const"])!(...(ticket ? [ticket as never] : []));
-  return { document, editor, edit, transport, readAuthority, savedDependenciesAreCurrent, feature, execute };
+  return { document, editor, edit, replace, transport, readAuthority, savedDependenciesAreCurrent, feature, execute };
 };
 
 beforeEach(() => {
@@ -217,4 +220,52 @@ it.each([
     expect(mocks.proof).toHaveBeenCalledOnce();
     expect(mocks.information).not.toHaveBeenCalled();
   } finally { state.feature.dispose(); }
+});
+
+it.each([
+  ["to-const", "point Subject", "const Subject: point"],
+  ["to-drawable", "const Subject: point", "point Subject"]
+] as const)("#2387 preserves exact CRLF Style and Layer bytes through the registered %s command", async (direction, header, replacement) => {
+  const raw = ["nui 1", "// 🧵", "layer Ink", "style Guide {", "  width: 2px,", "}",
+    "style Accent {", "  color: #386A96,", "}", header + "[ Guide,",
+    "  Accent ] in Ink = coordinate(x: 3, y: 4) // keep"].join("\r\n");
+  for (const mode of ["success", "stale", "mismatch", "cancel", "runtime", "invalid"] as const) {
+    const original = mode === "invalid" ? raw.replace("Accent ]", "Missing ]") : raw;
+    const state = setup(original, { direction });
+    try {
+      const ticket = conversionTicketFor(state.editor);
+      expect(mocks.proof).not.toHaveBeenCalled();
+      if (mode === "stale") state.savedDependenciesAreCurrent.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      if (mode === "mismatch") {
+        const getText = state.document.getText;
+        state.document.getText = range => range ? "wrong expectedText" : getText();
+      }
+      if (mode === "cancel") mocks.proof.mockImplementationOnce(async () => {
+        mocks.token.isCancellationRequested = true;
+        return { status: "proven" };
+      });
+      if (mode === "runtime") mocks.proof.mockResolvedValueOnce({ status: "rejected", reason: "runtime-proof-failed" });
+      await state.execute(ticket);
+      if (mode === "success") {
+        expect(state.document.getText()).toBe(original.replace(header, replacement));
+        expect(state.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+        const rawOffset = original.indexOf(header);
+        expect(state.replace).toHaveBeenCalledExactlyOnceWith({ start: rawOffset, end: rawOffset + header.length }, replacement);
+        const offset = original.replace(/\r\n/g, "\n").indexOf(header);
+        expect(mocks.proof).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          header: expect.objectContaining({ from: offset, to: offset + header.length, expectedText: header, newText: replacement })
+        }), state.transport, expect.any(Function));
+      } else {
+        expect(state.document.getText()).toBe(original);
+        expect(state.edit).not.toHaveBeenCalled();
+        expect(state.replace).not.toHaveBeenCalled();
+        if (mode === "invalid") expect(mocks.proof).not.toHaveBeenCalled();
+        else expect(mocks.proof).toHaveBeenCalledOnce();
+      }
+    } finally {
+      state.feature.dispose();
+      mocks.token.isCancellationRequested = false;
+      mocks.proof.mockReset().mockResolvedValue({ status: "proven" });
+    }
+  }
 });
