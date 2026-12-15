@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { geometryValueOccurrenceKey, transformationStageKey } from "@nuinuicad/nui-language";
-import { drawableEvaluationResultRows, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, pointEvaluationResultRows } from "./geometryEvaluationResultPresentation";
+import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, pointEvaluationResultRows } from "./geometryEvaluationResultPresentation";
 import type { ComputedGeometry, ComputedGeometryValuePolyline, ComputedLine, ComputedPoint, ComputedPolyline, EvaluationResult } from "./evaluationTypes";
 
 const point: ComputedPoint = { kind: "point", elementId: "id", name: "Same", x: -0, y: -2.125 };
@@ -287,4 +287,24 @@ describe("#2367 S2 bounded exact linear construction projection", () => {
     expect(read({ ...evaluation, geometryValueErrors: [{ occurrence: other, message: "unrelated occurrence" }] }, subject)).toEqual(rows);
     expect(read({ ...evaluation, geometryValueErrors: [{ occurrence, message: "exact failure" }] }, subject)).toBeNull();
   });
+});
+
+it("#2367 S4 requires the exact construction snapshot and a successfully evaluated owner", () => {
+  const target = { elementId: "id", destinationStatementId: "stmt", statementIndex: 1, sourceRevision: 1,
+    token: { from: 5, to: 15 }, offset: 6, allowedKinds: ["point"] as const };
+  const read = (result: EvaluationResult) => directConstructionEvaluationResultRows(result, target);
+  expect(read(published())).toEqual([
+    { field: "coordinates", value: [100, 100] }, { field: "x", value: 100 }, { field: "y", value: 100 }
+  ]);
+  expect(drawableEvaluationResultRows(published(), "id", ["point"])?.[0]?.value).toEqual([-0, -2.125]);
+  for (const result of [
+    { ...published(), preMutationGeometry: undefined },
+    { ...published(), preMutationGeometry: new Map([["id", { ...point, elementId: "other" }]]) },
+    { ...published(), preMutationGeometry: new Map([["id", { ...point, y: NaN }]]) },
+    { ...published(), evaluatedElementIds: new Set(["other"]) },
+    { ...published(), effectiveEnabledElementIds: new Set(["other"]) },
+    { ...published(), conditionInactiveElementIds: new Set(["id"]) },
+    { ...published(), errors: [errorFor("id")] }
+  ]) expect(read(result)).toBeNull();
+  expect(directConstructionEvaluationResultRows(published(), { ...target, allowedKinds: ["line"] })).toBeNull();
 });

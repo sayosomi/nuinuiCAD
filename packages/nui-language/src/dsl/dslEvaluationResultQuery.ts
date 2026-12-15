@@ -871,8 +871,8 @@ const provenOrdinaryScope = (compiled: CompiledDslDocument, index: number, sourc
   return null;
 };
 
-const proveMaterializedDrawableOwner = (compiled: CompiledDslDocument, index: number,
-  category: "point" | "line" | "path", sourceRevision: number) => {
+const proveOrdinaryDrawableOwner = (compiled: CompiledDslDocument, index: number,
+  category: string, sourceRevision: number, construction = "from") => {
   const mapping = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   const scope = namespace?.scopeIndex.scopeOfStatement.get(index);
@@ -888,7 +888,7 @@ const proveMaterializedDrawableOwner = (compiled: CompiledDslDocument, index: nu
   const statementId = mapping.statementIdByStatementIndex?.get(index);
   const info = mapping.byElementId.get(id);
   if (!compiled.document || statement.category !== category ||
-      statement.construction !== "from" || statement.sourceRevision !== sourceRevision ||
+      statement.construction !== construction || statement.sourceRevision !== sourceRevision ||
       !namespace || !scope || !statementId || !info || !statement.nameSpan ||
       declaration.statementIndex !== index || declaration.statementId !== statementId ||
       element.id !== id || element.type !== statement.type || info.statementIndex !== index ||
@@ -947,7 +947,7 @@ const queryDslNamedDrawable = (
       ? ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"]
       : [category];
     if (pointOnly && category !== "point") return null;
-    if (!proveMaterializedDrawableOwner(compiled, index, category, map.sourceRevision)) return null;
+    if (!proveOrdinaryDrawableOwner(compiled, index, category, map.sourceRevision)) return null;
     return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset, allowedKinds };
   }
   const allowedKinds = drawablePublicationKinds(element);
@@ -1118,7 +1118,7 @@ const queryMaterializedOperand = (
   const hit = selectDslCaretTarget(hits, offset, map.source.length);
   if (!hit) return null;
   const { index, role, span: token, keySpan, valueSpan, sourceName, category } = hit;
-  const owner = proveMaterializedDrawableOwner(compiled, index, category, revision);
+  const owner = proveOrdinaryDrawableOwner(compiled, index, category, revision);
   if (!owner) return null;
   const sourceAttributes = owner.statement.attrs.filter(attr => attr.key === "source");
   const attr = sourceAttributes[0];
@@ -1197,6 +1197,71 @@ export const queryDslMaterializedPointOperandEvaluationResult = (
 export const queryDslMaterializedGeometryOperandEvaluationResult = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
 ): MaterializedOperandTarget | null => queryMaterializedOperand(compiled, caret, true);
+
+const directConstructionKinds = [
+  ["point", "coordinate", "freePoint", "point"],
+  ["line", "segment", "line", "line"],
+  ["line", "polar", "angleLengthLine", "line"],
+  ["arc", "arc", "arcLine", "arcLine"],
+  ["curve", "bezier", "bezierCurve", "bezierCurve"],
+  ["line", "polyline", "polyline", "polyline"],
+  ["line", "offset", "offsetLine", "offsetLine"],
+  ["line", "join", "joinedPath", "joinedPath"]
+] as const satisfies readonly (readonly [string, string, CadElement["type"], DslDrawableEvaluationPublicationKind])[];
+
+export type DslDirectConstructionEvaluationResultTarget = DslPointEvaluationResultTarget & {
+  destinationStatementId: string;
+  allowedKinds: readonly [DirectConstructionPublicationKind];
+};
+
+type DirectConstructionPublicationKind = typeof directConstructionKinds[number][3];
+
+/** A direct callee owns the geometry published immediately after its construction. */
+export const queryDslDirectConstructionEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslDirectConstructionEvaluationResultTarget | null => {
+  if (compiled.moduleRuntimeContext) return null;
+  const site = locateCaret(compiled, caret);
+  if (!site) return null;
+  const { logical, map, offset, start, end } = site;
+  const revision = map.sourceRevision;
+  if (logical.range.sourceRevision !== revision || logical.logicalText.length > 1_048_576 ||
+      end - start > maxInspectionNodes) return null;
+  const hits: Array<{ index: number; span: DslPointEvaluationResultTarget["token"]; category: string;
+    callee: string; kind: DirectConstructionPublicationKind }> = [];
+  for (let index = start; index < end; index++) {
+    const statement = compiled.statements[index];
+    if (statement?.kind !== "element" || statement.exported || statement.extractPart || statement.opensBlock ||
+        !statement.name || statement.name.includes("::") || !statement.nameSpan ||
+        compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical) continue;
+    const entry = directConstructionKinds.find(([category, callee, elementType]) =>
+      statement.category === category && statement.construction === callee && statement.type === elementType);
+    if (!entry) continue;
+    const [category, callee, elementType, kind] = entry;
+    const begin = statement.keywordSpan.start;
+    const { statement: call, diagnostics } = parseDslCallStatement(logical.logicalText.slice(begin));
+    if (!call?.constructionSpan || !call.nameSpan || diagnostics.length || call.category !== category ||
+        call.construction !== callee || call.elementType !== elementType || call.name !== statement.name ||
+        !sameSpan({ start: begin + call.nameSpan.start, end: begin + call.nameSpan.end }, statement.nameSpan)) continue;
+    const physical = physicalSpanForLogicalRange(map, logical, {
+      start: begin + call.constructionSpan.start, end: begin + call.constructionSpan.end
+    });
+    if (physical?.sourceRevision !== revision || physical.segments.length !== 1) continue;
+    const span = physical.segments[0]!;
+    if (map.source.slice(span.from, span.to) === callee) hits.push({ index, span, category, callee, kind });
+  }
+  const hit = selectDslCaretTarget(hits, offset, map.source.length);
+  if (!hit) return null;
+  const namespace = compiled.sourceLexicalNamespace;
+  const rootDeclarations = namespace?.declarationsByScope.get(namespace.scopeIndex.rootScopeId);
+  if (!rootDeclarations || rootDeclarations.length > maxInspectionNodes ||
+      rootDeclarations.some(declaration => declaration.kind === "import")) return null;
+  const owner = proveOrdinaryDrawableOwner(compiled, hit.index, hit.category, revision, hit.callee);
+  return owner ? {
+    elementId: owner.elementId, destinationStatementId: owner.statementId, statementIndex: hit.index,
+    sourceRevision: revision, token: hit.span, offset, allowedKinds: [hit.kind]
+  } : null;
+};
 
 /** Apply authored precedence to every competing result, including exact ties. */
 export const selectDslEvaluationResultCandidate = <T extends { value: { token: { from: number; to: number } } }>(

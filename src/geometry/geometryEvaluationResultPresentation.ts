@@ -1,4 +1,4 @@
-import type { DslMaterializedLinearOperandEvaluationResultTarget, DslMaterializedPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
+import type { DslDirectConstructionEvaluationResultTarget, DslMaterializedLinearOperandEvaluationResultTarget, DslMaterializedPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
 import { geometryValueOccurrenceKey, transformationStageKey, type GeometryValueOccurrence, type DslDrawableEvaluationPublicationKind } from "@nuinuicad/nui-language";
 import { computedReferencePathValue } from "./numericExpressionsRuntime";
 import type { ComputedGeometry, ComputedGeometryValueArcLine, ComputedGeometryValuePolyline, EvaluationResult } from "./evaluationTypes";
@@ -141,16 +141,29 @@ const currentDrawable = (
     ? geometry : null;
 };
 
-export const drawableEvaluationResultRows = (
-  evaluation: EvaluationResult, elementId: string, allowedKinds: readonly DslDrawableEvaluationPublicationKind[]
-): readonly DrawableResultRow[] | null => {
-  const geometry = currentDrawable(evaluation, elementId, allowedKinds);
-  if (!geometry) return null;
+const rowsForDrawablePublication = (geometry: ComputedGeometry): readonly DrawableResultRow[] | null => {
   if (geometry.kind === "point") {
     return Number.isFinite(geometry.x) && Number.isFinite(geometry.y) ? pointRows(geometry.x, geometry.y) : null;
   }
   const fields = projectionFor(geometry);
   return fields ? validatedRows(fields) : null;
+};
+
+export const drawableEvaluationResultRows = (
+  evaluation: EvaluationResult, elementId: string, allowedKinds: readonly DslDrawableEvaluationPublicationKind[]
+): readonly DrawableResultRow[] | null => {
+  const geometry = currentDrawable(evaluation, elementId, allowedKinds);
+  return geometry ? rowsForDrawablePublication(geometry) : null;
+};
+
+export const directConstructionEvaluationResultRows = (
+  evaluation: EvaluationResult, target: DslDirectConstructionEvaluationResultTarget
+): readonly DrawableResultRow[] | null => {
+  const { elementId, allowedKinds } = target;
+  if (!currentDrawable(evaluation, elementId, allowedKinds)) return null;
+  const construction = evaluation.preMutationGeometry?.get(elementId);
+  return construction?.elementId === elementId && allowedKinds.some(kind => kind === construction.kind)
+    ? rowsForDrawablePublication(construction) : null;
 };
 
 /** Only the current canonical publication can answer a point-declaration request. */

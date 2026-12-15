@@ -6,14 +6,14 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
-import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslDirectConstructionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import { computedReferencePathValue } from "../src/geometry/numericExpressionsRuntime";
 import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
-import { drawableEvaluationResultRows, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, pointEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
+import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, pointEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 
 describe("#2167 explicit scalar inspection through a real saved Module graph", () => {
@@ -3155,3 +3155,114 @@ describe("#2367 S3 ordinary scope and concrete publication matrix in actual TS/R
     } finally { await rust.dispose(); }
   }, 90_000);
 });
+
+it.each([false, true])("#2367 S4 reads eight exact authored construction publications through both engines (Group=%s)", async grouped => {
+  const declarations = [
+    ["A", "coordinate", "point", "point A = coordinate(x: 3, y: 4)", [[3, 4], 3, 4]],
+    ["L", "segment", "line", "line L = segment(start: (0,0), end: (10,0))", [10, [0, 0], [10, 0], 0, 180]],
+    ["P", "polar", "line", "line P = polar(start: (0,0), angle: 0, length: 10)", [10, [0, 0], [10, 0], 0, 180]],
+    ["R", "arc", "arcLine", "arc R = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+      [Math.PI * 5, 10, [0, 0], [10, 0], [0, 10], 90, 0, 90, 0, 90]],
+    ["B", "bezier", "bezierCurve", "curve B = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
+      [10, [0, 0], [10, 0], 0, 180]],
+    ["Q", "polyline", "polyline", "line Q = polyline(points: [(0,0),(0,0),(4,0),(4,3)], closed: false)",
+      [7, [0, 0], [4, 3], false, 0, 270]],
+    ["O", "offset", "offsetLine", "line O = offset(sources: [L], distance: 2, side: @right, closed: false)",
+      [10, [0, -2], [10, -2], false, 0, 180]],
+    ["J", "join", "joinedPath", "line J = join(paths: [L, N], closed: false)", [20, [0, 0], [10, 10], false, 0, 270]]
+  ] as const;
+  const body = [...declarations.slice(0, -1).map(row => row[3]), "line N = segment(start: (10,0), end: (10,10))",
+    declarations[7][3], "move L(from: (0,0), to: (20,30))", "move R(from: (0,0), to: (20,30))"];
+  const lines = ["nui 1", ...(grouped ? ["group G {", ...body.map(text => "  " + text), "}"] : body)];
+  const fixture = fixtureFromSource(lines.join("\r\n"), true);
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const doc = fixture.compiled!.doc;
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const wire = buildRustEvaluationInput(fixture.elements, options);
+  expect(wire).not.toHaveProperty("inspectionSelector");
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(wire)]) {
+      expect(payload.errors).toEqual([]);
+      expect(payload).not.toHaveProperty("inspectionResult");
+      const evaluation = evaluationPayloadToResult(payload);
+      for (const [name, callee, kind, declaration, expected] of declarations) {
+        const line = lines.findIndex(text => text.trim() === declaration);
+        const target = queryDslDirectConstructionEvaluationResult(doc, { line, character: lines[line]!.indexOf(callee + "(") })!;
+        const named = queryDslDrawableEvaluationResult(doc, { line, character: lines[line]!.indexOf(" " + name + " ") + 1 })!;
+        expect(target).toMatchObject({ elementId: named.elementId, allowedKinds: [kind] });
+        expect(doc.spans.sourceMap.source.slice(target.token.from, target.token.to)).toBe(callee);
+        const rows = directConstructionEvaluationResultRows(evaluation, target);
+        expect(rows).toHaveLength(expected.length);
+        expected.forEach((value, index) => {
+          const actual = rows![index]!.value;
+          if (Array.isArray(value)) {
+            expect(actual).toHaveLength(2);
+            value.forEach((axis, i) => expect((actual as readonly number[])[i]).toBeCloseTo(axis, 8));
+          } else if (typeof value === "number") expect(actual).toBeCloseTo(value, 8);
+          else expect(actual).toBe(value);
+        });
+        if (name === "L" || name === "R") {
+          expect(drawableEvaluationResultRows(evaluation, named.elementId, named.allowedKinds)
+            ?.find(row => row.field === (name === "L" ? "start" : "center"))?.value).toEqual([20, 30]);
+        }
+      }
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it.each([false, true])("#2367 S4 keeps exact callee results across visibility, failure and real evaluation limits (Group=%s)", async grouped => {
+  const declarations = [
+    ["Hidden", "point Hidden = coordinate(x: 3, y: 4, visible: false)"],
+    ["Failed", "point Failed = coordinate(x: 1 / Zero, y: 8)"],
+    ["Healthy", "point Healthy = coordinate(x: 11, y: 12)"]
+  ] as const;
+  const body = declarations.map(([, declaration]) => declaration);
+  const lines = ["nui 1", "const Zero: number = 0",
+    ...(grouped ? ["group G {", ...body.map(row => "  " + row), "}"] : body)];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const doc = fixture.compiled!.doc;
+  const [hidden, failed, healthy] = declarations.map(([name, declaration]) => {
+    const line = lines.findIndex(row => row.trim() === declaration);
+    const target = queryDslDirectConstructionEvaluationResult(doc, { line, character: lines[line]!.indexOf("coordinate(") });
+    const nameTarget = queryDslDrawableEvaluationResult(doc, { line, character: lines[line]!.indexOf(name) });
+    if (!target || !nameTarget) throw new Error("missing exact authored target for " + name);
+    expect(target).toMatchObject({ elementId: nameTarget.elementId, allowedKinds: ["point"] });
+    return target;
+  });
+  expect(new Set([hidden!.elementId, failed!.elementId, healthy!.elementId]).size).toBe(3);
+  const cutoff = fixture.elements.findIndex(element => element.id === failed!.elementId);
+  expect(cutoff).toBeGreaterThan(0);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const pointRows = (x: number, y: number) => [
+    { field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }
+  ];
+  try {
+    for (const limit of [0, cutoff, undefined]) {
+      const options = { ...optionsFor(fixture), evaluationLimitIndex: limit };
+      expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+      const wire = buildRustEvaluationInput(fixture.elements, options);
+      expect(wire).not.toHaveProperty("inspectionSelector");
+      expect(wire.elements.slice(0, cutoff).map(element => element.id)).toContain(hidden!.elementId);
+      expect(wire.elements.slice(0, cutoff).map(element => element.id)).not.toContain(healthy!.elementId);
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(wire)]) {
+        const evaluated = evaluationPayloadToResult(payload);
+        expect(evaluated.evaluationLimitIndex).toBe(limit ?? fixture.elements.length);
+        expect(evaluated.errors.map(error => error.elementId)).toEqual(limit === undefined ? [failed!.elementId] : []);
+        expect(evaluated.effectiveVisibleElementIds?.has(hidden!.elementId)).toBe(false);
+        expect(evaluated.evaluatedElementIds.has(hidden!.elementId)).toBe(limit !== 0);
+        expect(evaluated.evaluatedElementIds.has(healthy!.elementId)).toBe(limit === undefined);
+        expect(evaluated.preMutationGeometry?.has(failed!.elementId)).toBe(false);
+        expect(directConstructionEvaluationResultRows(evaluated, failed!)).toBeNull();
+        expect(directConstructionEvaluationResultRows(evaluated, hidden!)).toEqual(limit === 0 ? null : pointRows(3, 4));
+        expect(directConstructionEvaluationResultRows(evaluated, healthy!)).toEqual(limit === undefined ? pointRows(11, 12) : null);
+      }
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);

@@ -2246,3 +2246,77 @@ it.each([
   expect(request.mock.calls.every(([input]) => input.inspectionSelector === undefined)).toBe(true);
   expect(mocks.clipboard).not.toHaveBeenCalled();
 });
+
+it.each(["en", "ja"] as const)("#2367 S4 publishes every direct construction through the native result command (%s)", async language => {
+  const cases = [
+    ["coordinate", "point A = coordinate(x: 3, y: 4)", ["(3, 4)", "3", "4"], "point"],
+    ["segment", "line L = segment(start: (0,0), end: (10,0))", ["10", "(0, 0)", "(10, 0)", "0", "180"], "line"],
+    ["polar", "line P = polar(start: (0,0), angle: 0, length: 10)", ["10", "(0, 0)", "(10, 0)", "0", "180"], "line"],
+    ["arc", "arc R = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+      [String(Math.PI * 5), "10", "(0, 0)", "(10, 0)", `(${Math.cos(Math.PI / 2) * 10}, 10)`, "90", "0", "90", "0", "90"], "arc"],
+    ["bezier", "curve B = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
+      ["10", "(0, 0)", "(10, 0)", "0", "180"], "curve"],
+    ["polyline", "line Q = polyline(points: [(0,0),(0,0),(4,0),(4,3)], closed: false)",
+      ["7", "(0, 0)", "(4, 3)", "false", "0", "270"], "path"],
+    ["offset", "line O = offset(sources: [L], distance: 2, side: @right, closed: false)",
+      ["10", "(0, -2)", "(10, -2)", "false", "0", "180"], "path"],
+    ["join", "line J = join(paths: [L, N], closed: false)", ["20", "(0, 0)", "(10, 10)", "false", "0", "270"], "path"]
+  ] as const;
+  const lines = ["nui 1", "group G {", "  line N = segment(start: (10,0), end: (10,10))",
+    ...cases.map(([, text]) => "  " + text), "  move L(from: (0,0), to: (20,30))", "}"];
+  const { fixture, run, request, pickers } = setup(lines.join("\r\n"), language, true);
+  const ja = language === "ja";
+  const endpoints = ja ? ["始点", "終点", "始点角度", "終点角度"] : ["Start point", "End point", "Start angle", "End angle"];
+  const length = ja ? { line: "直線の長さ", arc: "円弧の長さ", curve: "曲線の長さ", path: "パスの長さ" }
+    : { line: "Line length", arc: "Arc length", curve: "Curve length", path: "Path length" };
+  const arc = ja ? ["半径", "中心点", ...endpoints, "回転角", "始点半径角度", "終点半径角度"]
+    : ["Radius", "Center point", ...endpoints, "Sweep angle", "Start radius angle", "End radius angle"];
+  expect(request).not.toHaveBeenCalled();
+  let count = 0;
+  for (const [i, [callee, , raw, kind]] of cases.entries()) {
+    const line = i + 3;
+    const format = kind === "point" ? [ja ? "座標" : "Coordinates", "x", "y"]
+      : [length[kind], ...(kind === "arc" ? arc : kind === "path"
+        ? [endpoints[0], endpoints[1], ja ? "閉じているか" : "Closed", endpoints[2], endpoints[3]] : endpoints)];
+    for (const [selected, value] of raw.entries()) {
+      const offset = [0, 1, callee.length][selected % 3]!;
+      fixture.editor.selection.active = { line, character: lines[line]!.indexOf(callee + "(") + offset };
+      await run();
+      expect(request).toHaveBeenCalledTimes(++count);
+      expect(request.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
+      const picker = pickers.at(-1)!;
+      expect(picker.items.map(item => [item.label, item.description])).toEqual(raw.map((row, index) =>
+        [kind !== "point" && index === 0 ? row + " mm" : row, "= " + format[index]]));
+      picker.select(selected);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenCalledTimes(count);
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+    }
+  }
+  const selectSegment = () => {
+    fixture.editor.selection.active = { line: 4, character: lines[4]!.indexOf("segment(") };
+  };
+  fixture.editor.selection.active = { line: 4, character: lines[4]!.indexOf("start:") };
+  await run();
+  expect(request).toHaveBeenCalledTimes(count);
+  expect(pickers.at(-1)!.items.map(item => item.label)).toEqual([ja ? "閉じる" : "Close"]);
+  selectSegment();
+  request.mockRejectedValueOnce(new Error("unavailable production evaluation"));
+  await run();
+  expect(request).toHaveBeenCalledTimes(count + 1);
+  expect(pickers.at(-1)!.items.map(item => item.label)).toEqual([ja ? "閉じる" : "Close"]);
+  await run();
+  expect(request).toHaveBeenCalledTimes(count + 2);
+  const cancelled = pickers.at(-1)!;
+  cancelled.select(1);
+  cancelled.esc();
+  cancelled.accept();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(count);
+  await run();
+  expect(request).toHaveBeenCalledTimes(count + 3);
+  const stale = pickers.at(-1)!;
+  stale.select(1);
+  fixture.generation++;
+  stale.accept();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(count);
+});
