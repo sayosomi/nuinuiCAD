@@ -4430,3 +4430,136 @@ it.each(["nested shadow", "ordered standalone true", "ordered standalone false"]
       }
     } finally { await rust.dispose(); }
   }, 60_000);
+
+describe("#1946 S1a initial range carrier admission through actual TS and Rust", () => {
+  const cases = ([false, true] as const).flatMap(ordered => ([false, true] as const).flatMap(stride =>
+    (["binder", "const and point", "scalar only"] as const).map(body => ({ ordered, stride, body }))));
+
+  it.each(cases)("document ordering=$ordered stride=$stride, $body", async ({ ordered, stride, body }) => {
+    const lines = [
+      "nui 1",
+      ...(ordered ? ["for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+        "  next total = total + 1", "}"] : []),
+      `for i in range(min: 5, max: ${stride ? 6 : 5}, step: ${stride ? 2 : 1}, showGenerated: true) {`,
+      ...(body === "binder" ? ["  point P = coordinate(x: i, y: 0)"] : ["  const v: number = i + 12"]),
+      ...(body === "const and point" ? ["  point P = coordinate(x: v, y: 0)"] : []),
+      "}"
+    ];
+    const source = lines.join("\n");
+    const fixture = fixtureFromSource(source, true);
+    expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const map = doc.statementMap;
+    const index = lines.findIndex(line => line.startsWith("for i "));
+    const authored = map.statementIdByStatementIndex?.get(index);
+    const loopElementId = map.elementIdByStatementIndex.get(index);
+    const loopTemplate = doc.sourceElementsByStatementIndex.get(index);
+    if (!authored || !loopElementId || !loopTemplate || loopTemplate.type !== "forGroup") throw new Error("Missing loop source carrier");
+    expect(loopTemplate.id).toBe(loopElementId);
+    expect(map.statementIndexByStatementId?.get(authored)).toBe(index);
+    expect(map.byElementId.get(loopElementId)?.statementIndex).toBe(index);
+    const scopeId = `for:${authored}`;
+    const catalog = doc.bindingAnalysis!.catalog;
+    const scope = catalog.scopeIndex.scopes.get(scopeId);
+    const slot = catalog.scopeIndex.forGroupIterationSlots.get(scopeId);
+    const binderId = `binding:iteration:${authored}`;
+    const binder = catalog.bindingsById.get(binderId);
+    expect(slot).toMatchObject({ scopeId, statementIndex: index, name: "i" });
+    expect(binder).toMatchObject({ kind: "iteration", effectiveScopeId: scopeId, statementIndex: index, name: "i" });
+    expect(binder?.nameSpan).toEqual(slot?.nameSpan);
+    expect(scope).toMatchObject({ kind: "forGroup", parentId: catalog.scopeIndex.rootScopeId, openingStatementIndex: index, exitStatementIndex: lines.length - 1 });
+    const sourceLine = doc.spans.sourceMap.statements.find(site => site.range.startLine === index + 1)!;
+    const physical = physicalSpanForLogicalRange(doc.spans.sourceMap, sourceLine, slot!.nameSpan!);
+    const binderOffset = source.indexOf("for i ") + 4;
+    expect(physical?.segments).toEqual([{ from: binderOffset, to: binderOffset + 1 }]);
+
+    const options = optionsFor(fixture);
+    expect(options.bindingVersions?.requiresExecutionOrdering ?? false).toBe(ordered);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    expect(input).not.toHaveProperty("inspectionSelector");
+    const owner = options.forGroupMutationOwnerByElementId?.get(loopElementId);
+    expect(Boolean(owner)).toBe(body !== "binder");
+    if (owner) expect(owner).toMatchObject({ elementId: loopElementId, ownerStatementId: authored, scopeId });
+    // A document can have an owner descriptor without selecting the ordered evaluator.
+    const orderedRoute = ordered && owner !== undefined;
+    const localStatementId = body === "binder" ? undefined : map.statementIdByStatementIndex?.get(index + 1);
+    const localBindingId = localStatementId ? `binding:${localStatementId}` : undefined;
+    if (body !== "binder") {
+      expect(localStatementId).toBeTruthy();
+      expect(catalog.bindingsById.get(localBindingId!)).toMatchObject({ name: "v", kind: "typed", effectiveScopeId: scopeId, statementIndex: index + 1 });
+    }
+    const pIndex = lines.findIndex(line => line.startsWith("  point P"));
+    const pTemplateId = pIndex < 0 ? undefined : map.elementIdByStatementIndex.get(pIndex);
+    if (pIndex >= 0) {
+      expect(pTemplateId).toBeTruthy();
+      const readBindingId = body === "binder" ? binderId : localBindingId;
+      const numeric = options.numericBindingEntries?.find(entry => entry.elementId === pTemplateId && entry.parameterKey === "x");
+      expect(numeric?.references).toContainEqual(expect.objectContaining({ bindingId: readBindingId }));
+    }
+    if (orderedRoute && owner) {
+      const version = input.bindingVersions?.versions.find(entry => entry.bindingId === localBindingId);
+      expect(version).toMatchObject({
+        versionId: localStatementId,
+        statementId: localStatementId,
+        control: { scopeId, ownerChain: [{ kind: "forGroup", ownerStatementId: authored, scopeId, exitSourceOrder: owner.exitSourceOrder }] },
+        initializer: { kind: "binary", left: { kind: "reference", bindingId: binderId } }
+      });
+      expect(input.bindingVersions?.forGroupOwners.filter(entry => entry.elementId === loopElementId)).toEqual([{
+        elementId: loopElementId, ownerStatementId: authored, iterationBindingId: binderId, scopeId, exitSourceOrder: owner.exitSourceOrder
+      }]);
+      const order = input.bindingVersions?.elementSourceOrders.find(entry => entry.elementId === loopElementId)?.sourceOrder;
+      expect(version!.sourceOrder).toBeGreaterThan(order!);
+      if (pTemplateId) {
+        const pointOrder = input.bindingVersions?.elementSourceOrders.find(entry => entry.elementId === pTemplateId)?.sourceOrder;
+        expect(pointOrder).toBeGreaterThan(version!.sourceOrder);
+        expect(owner.exitSourceOrder).toBeGreaterThan(pointOrder!);
+      } else expect(owner.exitSourceOrder).toBeGreaterThan(version!.sourceOrder);
+    } else {
+      // The actual fallback ID in TS / Rust is derived from this template, not from a document-mode flag.
+      const templateBinderId = `binding:iteration:${loopTemplate.id}`;
+      expect.soft(templateBinderId, "Rust generic template-derived binder vs authored Source binder").toBe(binderId);
+      expect.soft(owner?.iterationBindingId ?? templateBinderId, "TS generic owner or template binder vs authored Source binder").toBe(binderId);
+      if (localBindingId) {
+        const scalar = input.scalarProgram?.statements.find(entry => entry.bindingId === localBindingId);
+        expect(scalar).toMatchObject({ scopeId, sourceOrder: index + 1, declaration: {
+          initializer: { kind: "binary", left: { kind: "reference", bindingId: binderId, type: { kind: "number" } } }
+        } });
+        const localSourceLine = doc.spans.sourceMap.statements.find(site => site.range.startLine === index + 2)!;
+        const initializer = scalar!.declaration.initializer.span;
+        const expectedStart = source.indexOf("i + 12");
+        expect(physicalSpanForLogicalRange(doc.spans.sourceMap, localSourceLine, initializer)?.segments)
+          .toEqual([{ from: expectedStart, to: expectedStart + "i + 12".length }]);
+      } else {
+        expect(input.scalarProgram?.statements ?? []).toEqual([]);
+        expect(input.bindingVersions?.forGroupOwners.some(entry => entry.elementId === loopElementId) ?? false).toBe(false);
+      }
+    }
+
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio snapshot");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      for (const [engine, payload] of [
+        ["TS reference", evaluateElementsReferencePayload(fixture.elements, options)],
+        ["Rust stdio", await rust.evaluateInput(input)]
+      ] as const) {
+        expect(payload.errors ?? [], engine).toEqual([]);
+        expect(payload, engine).not.toHaveProperty("inspectionResult");
+        const rows = payload.forGroupGeneratedRows ?? [];
+        if (pTemplateId) {
+          expect(rows, engine).toMatchObject([{ templateElementId: pTemplateId, variableName: "i", variableValue: 5,
+            occurrencePath: [{ templateForGroupId: loopElementId, iterationIndex: 0 }] }]);
+          expect(evaluationPayloadToResult(payload).computedGeometry.get(rows[0]!.generatedElementId), engine)
+            .toMatchObject({ kind: "point", x: body === "binder" ? 5 : 17, y: 0 });
+        } else expect(rows, engine).toEqual([]);
+        if (orderedRoute) expect(payload.computedScalarBindingVersions, engine).toMatchObject([{
+          statementId: localStatementId, versionId: localStatementId, bindingId: localBindingId, status: "executed",
+          evaluation: { status: "ok", value: { kind: "number", value: 17 } }
+        }]);
+        else if (body === "scalar only") expect(payload.computedScalarBindings?.some(row => row.bindingId === localBindingId) ?? false, engine).toBe(false);
+        // No public carrier proves producer start/retry or frame retirement; document output is not that evidence.
+      }
+    } finally { rust.dispose(); }
+  }, 60_000);
+});
