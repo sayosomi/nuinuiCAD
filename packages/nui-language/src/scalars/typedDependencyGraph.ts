@@ -1803,12 +1803,17 @@ export const buildTypedDependencyGraph = ({
       kind: "geometry-value",
       id: key,
       name: entry.sourceStatementId,
-      statementIndex: entry.sourceStatementIndex,
-      ...(entry.occurrence.instancePath.length === 0 && entry.occurrence.mappedMemberIndex === undefined &&
-        entry.sourceExecutionPosition !== undefined ? {
-          sourceExecutionPosition: entry.sourceExecutionPosition, rootConstruction: entry.construction
-        } : {})
+      statementIndex: entry.sourceStatementIndex
     };
+    if (entry.occurrence.instancePath.length === 0 && entry.occurrence.mappedMemberIndex === undefined &&
+        entry.sourceExecutionPosition !== undefined) {
+      // This evidence belongs to authored occurrence queries, not endpoint
+      // identity. Existing semantic comparisons serialize endpoint keys.
+      Object.defineProperties(endpoint, {
+        sourceExecutionPosition: { value: entry.sourceExecutionPosition },
+        rootConstruction: { value: entry.construction }
+      });
+    }
     geometryValueEndpointsByOccurrence.set(key, endpoint);
     endpointById.set(endpointId(endpoint), endpoint);
   }
