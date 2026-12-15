@@ -8,13 +8,13 @@ describe("#2161 shared command classification", () => {
     "Container creation": "addGroup addConditionalGroup addForGroup",
     "Creation": "addBezierIntermediatePoint deleteBezierIntermediatePoint",
     "Pick/measurement": "applyNumericExpressionReference insertNumericExpressionSnippet setMeasurementInsertMode startMeasurementFunctionInsert startMeasurementPointPick startMeasurementLinePick insertSelectedMeasurement startNumericReferencePick startNumericReferenceInsertPick setNumericReferencePickProperty applyPickedNumericReference finishPickMode applySelectedPickCandidate startPointPick startLineEndpointPairPick startEndpointPairPick startEndpointAndPointPick applyPickedPoint startLinePick startLineAndPointPick applyPickedLine finishLinePick finishPointPick cancelNumericReferencePick cancelPickMode selectNextPickCandidate selectPreviousPickCandidate selectNextPickOption selectPreviousPickOption cancelPointPick cancelLinePick",
-    "View/history": "undo redo zoomInCanvas zoomOutCanvas resetCanvasView fitDrawing toggleCanvasPointNames toggleCanvasGeometryNames toggleCanvasElementNames toggleCanvasPoints toggleCanvasDirectionArrows toggleCanvasFills focusCanvas focusSourceEditor",
+    "View/history": "undo redo zoomInCanvas zoomOutCanvas resetCanvasView fitDrawing toggleCanvasPointNames toggleCanvasGeometryNames toggleCanvasElementNames toggleCanvasPoints toggleCanvasDirectionArrows toggleCanvasFills toggleCanvasDraggableTargets focusCanvas focusSourceEditor",
     "Snapshot": "duplicateAsSnapshot",
   };
   it("classifies every registered shared command exactly once", () => {
     const classified = Object.values(inventory).flatMap(ids => ids.split(" "));
-    expect(classified).toHaveLength(86);
-    expect(new Set(classified).size).toBe(86);
+    expect(classified).toHaveLength(87);
+    expect(new Set(classified).size).toBe(87);
     expect(Object.keys(commands).sort()).toEqual(classified.sort());
   });
 });
