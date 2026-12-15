@@ -222,7 +222,9 @@ describe("native surface feedback projection and incarnation lifetime", () => {
     const feedback = new SurfaceFeedbackDiagnostics();
     feedback.setSourceLocationResolver((session) => ({
       kind: "fallback",
-      reason: `No current Source location for ${session.surface}.`
+      reasonKey: session.surface === "canvas"
+        ? "surfaceFeedback.fallbackReason.canvasSourceMapUnavailable"
+        : "surfaceFeedback.fallbackReason.outputNoExactSource"
     }));
     const firstUri = "file:///patterns/first/skirt.nui";
     const secondUri = "file:///patterns/second/skirt.nui";
