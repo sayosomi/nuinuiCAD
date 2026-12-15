@@ -2321,3 +2321,39 @@ it.each(["en", "ja"] as const)("#2367 S4 publishes every direct construction thr
   stale.accept();
   expect(mocks.clipboard).toHaveBeenCalledTimes(count);
 });
+
+it("#2154 shows one record-field row and copies only its value on the registered Source command", async () => {
+  const lines = ["nui 1", "record Config(amount: number, flag: boolean, label: string, fallback: number = 99)",
+    'const cfg: Config = Config(amount: 12, flag: false, label: "")', "const direct: number = cfg.amount",
+    "const compound: number = cfg.amount + 1", "const flag: boolean = cfg.flag", "const text: string = cfg.label",
+    "const unsupported: number = cfg.fallback"];
+  const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true);
+  for (const [line, token, expression, value] of [
+    [3, "amount", "cfg.amount", "12"], [4, "amount", "cfg.amount", "12"],
+    [4, "+", "cfg.amount + 1", "13"], [4, "1", "1", "1"],
+    [5, "flag", "cfg.flag", "false"], [6, "label", "cfg.label", ""]
+  ] as const) {
+    fixture.editor.selection.active = { line, character: lines[line]!.lastIndexOf(token) };
+    await run();
+    const picker = pickers.at(-1)!;
+    expect(picker.items).toEqual([{ label: value === "" ? '""' : value, description: "= " + expression, copy: value }]);
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+  }
+  for (const [line, token] of [[3, "cfg"], [7, "fallback"]] as const) {
+    fixture.editor.selection.active = { line, character: lines[line]!.indexOf(token) };
+    await run();
+  }
+  expect(request).toHaveBeenCalledTimes(6);
+  fixture.editor.selection.active = { line: 3, character: lines[3]!.indexOf("amount") };
+  await run();
+  pickers.at(-1)!.esc();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(6);
+  await run();
+  const stale = pickers.at(-1)!;
+  stale.select(0);
+  fixture.doc.version += 1;
+  stale.accept();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(6);
+});

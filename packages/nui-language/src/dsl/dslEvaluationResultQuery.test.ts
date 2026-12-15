@@ -2058,3 +2058,53 @@ it("#2367 S4 selects only the exact ordinary direct callee, including CRLF Unico
   wrongElement.sourceElementsByStatementIndex.set(expected.statementIndex, doc.sourceElementsByStatementIndex.get(at(1, "coordinate")!.statementIndex)!);
   expect(queryDslDirectConstructionEvaluationResult(wrongElement, { line: 3, character: lines[3]!.indexOf("coordinate") })).toBeNull();
 });
+
+it("#2154 selects only a proven authored required scalar field token", () => {
+  const lines = [
+    "nui 1", "record Config(amount: number, label: string, inherited: number = 8)",
+    'const cfg: Config = Config(amount: 12, label: "")',
+    "const alias: Config = cfg", "const direct: number = cfg.amount",
+    "const mixed: number = cfg.amount + 1", "const unsupported: number = cfg.inherited",
+    "const aliasRead: number = alias.amount", "group Front {",
+    '  const cfg: Config = Config(amount: 19, label: "ok")',
+    "  const sameName: number = cfg.amount", "}"
+  ];
+  const result = compileFreshCanonicalText(lines.join("\r\n"));
+  if (result.status === "fatal") throw Error("record fixture did not compile");
+  expect(result.diagnostics).toEqual([]);
+  const doc = result.doc;
+  const at = (line: number, token: string) => queryDslEvaluationResult(doc, { line, character: lines[line]!.indexOf(token) });
+  const direct = at(4, "amount");
+  expect(direct?.expression).toBe("cfg.amount");
+  expect(doc.spans.sourceMap.source.slice(direct!.token.from, direct!.token.to)).toBe("amount");
+  expect(direct?.reference?.type).toBe("number");
+  expect(direct?.reference?.versionId).toBe(direct?.reference?.statementId);
+  expect(direct?.owner.statementId).not.toBe(direct?.reference?.statementId);
+  expect(direct?.selector?.targetPath).toEqual([]);
+
+  const analysis = doc.bindingAnalysis!;
+  const graph = analysis.graph;
+  const edges = graph.edgesByFromBindingId.get(direct!.owner.bindingId)!;
+  const duplicates = new Map(graph.edgesByFromBindingId).set(direct!.owner.bindingId, [edges[0]!, ...edges]);
+  const caret = { line: 4, character: lines[4]!.indexOf("amount") };
+  expect(queryDslEvaluationResult({ ...doc, bindingAnalysis: { ...analysis, graph: {
+    ...graph, edgesByFromBindingId: duplicates
+  } } }, caret)).toBeNull();
+  const missing = new Map(graph.edgesByFromBindingId);
+  missing.delete(direct!.owner.bindingId);
+  expect(queryDslEvaluationResult({ ...doc, bindingAnalysis: { ...analysis, graph: {
+    ...graph, edgesByFromBindingId: missing
+  } } }, caret)).toBeNull();
+
+  const nested = at(5, "amount");
+  expect(nested?.selector?.targetPath).toEqual([{ role: "left" }]);
+  expect(nested?.expression).toBe("cfg.amount");
+  expect(at(5, "+")?.selector?.targetPath).toEqual([]);
+  expect(at(5, "1")?.expression).toBe("1");
+  const inside = at(10, "amount");
+  expect(inside?.reference?.bindingId).toBeTruthy();
+  expect(inside?.reference?.bindingId).not.toBe(direct?.reference?.bindingId);
+  for (const [line, token] of [[4, "cfg"], [6, "inherited"], [7, "amount"]] as const) {
+    expect(at(line, token)).toBeNull();
+  }
+});
