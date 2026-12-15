@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const definitionProviderMocks = vi.hoisted(() => ({
   multiDocumentHost: null as null | {
-    provideDefinition: (document: unknown, position: unknown) => Promise<{ handled: boolean; value?: unknown }>
+    provideDefinition: (document: vscode.TextDocument, position: vscode.Position) => Promise<{ handled: boolean; value?: unknown }>
   },
   textDocuments: [] as Array<unknown>
 }));

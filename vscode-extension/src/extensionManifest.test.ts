@@ -1328,9 +1328,9 @@ describe("VS Code extension manifest keybindings", () => {
       command !== "nuinuiCAD.zoomInCanvas" && command !== "nuinuiCAD.zoomOutCanvas"
     );
     expect(denseLetterBindings.every(({ key, mac }) =>
-      key.split("+").length === 4 && mac.split("+").length === 3
+      key.split("+").length === 4 && typeof mac === "string" && mac.split("+").length === 3
     )).toBe(true);
-    expect(denseLetterBindings.some(({ mac }) => /^shift\+alt\+[a-z]$/.test(mac))).toBe(false);
+    expect(denseLetterBindings.some(({ mac }) => typeof mac === "string" && /^shift\+alt\+[a-z]$/.test(mac))).toBe(false);
     expect(keybindings.some(({ command }) => command.includes("toggle"))).toBe(false);
     expect(denseLetterBindings.filter(({ when }) => when.includes("activeWebviewPanelId"))
       .every(({ when }) => when.includes("!inputFocus") && when.includes("!nuinuiCAD.webviewEditableFocus"))).toBe(true);

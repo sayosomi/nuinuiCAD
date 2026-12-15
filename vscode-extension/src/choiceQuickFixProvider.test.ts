@@ -262,7 +262,10 @@ describe("VS Code choice Quick Fix provider", () => {
     expect(japanese.actions.map((action) => payloadFor(action).descriptor)).toEqual(
       english.map((action) => payloadFor(action).descriptor)
     );
-    expect(japanese.actions.map((action) => payloadFor(action).descriptor.action.insert)).toEqual(["left", "right"]);
+    expect(japanese.actions.map((action) => payloadFor(action).descriptor)).toMatchObject([
+      { action: { insert: "left" } },
+      { action: { insert: "right" } }
+    ]);
 
     const { apply } = providerFor(document, "ja");
     await apply(payloadFor(japanese.actions[0]!));
