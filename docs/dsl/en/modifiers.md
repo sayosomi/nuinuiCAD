@@ -175,7 +175,7 @@ element. Only paint set by a Style assigned directly to the mirror declaration
 overrides it, including explicit `fill: none` or `width: 0px`. A source-less
 path value falls back to the mirror owner's effective Style. The Canvas Fill
 toggle hides ordinary and reflected fills together without changing the
-effective Style or output. Reflection interiors remain non-selectable.
+effective Style, output or relative drawing order. Reflection interiors remain non-selectable.
 See the [mirrorCopy reference](constructions.md#mirrorcopy).
 
 

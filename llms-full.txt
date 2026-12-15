@@ -2245,6 +2245,8 @@ a directly assigned mirror Style overrides a specific property. Source-less
 paths use the owner's effective Style. Semantically closed, non-intersecting
 paths can fill in the construction Canvas, Output Preview, SVG, and PDF.
 The Canvas Display ribbon can hide fills without changing Source or output.
+Normal Canvas paint follows the same authored occurrence order as output,
+including reflection previews at the position of their declaration.
 Semantic visibility of the owner and source still applies; Canvas filters do
 not affect output. The old pure `const X: path = mirrorCopy(...)` form is rejected.
 
@@ -3329,7 +3331,7 @@ element. Only paint set by a Style assigned directly to the mirror declaration
 overrides it, including explicit `fill: none` or `width: 0px`. A source-less
 path value falls back to the mirror owner's effective Style. The Canvas Fill
 toggle hides ordinary and reflected fills together without changing the
-effective Style or output. Reflection interiors remain non-selectable.
+effective Style, output or relative drawing order. Reflection interiors remain non-selectable.
 See the [mirrorCopy reference](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/constructions.md#mirrorcopy).
 
 

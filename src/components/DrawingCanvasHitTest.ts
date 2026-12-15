@@ -11,7 +11,7 @@ import type {
 import type { NumericMeasurementKey } from "../geometry/numericExpressions";
 import { resolveLogicalTextLayout, rotatedTextBlockOffsets, rotateTextLayoutOffset } from "../geometry/textLayout";
 import {
-  compareCanvasBaseDrawOrder,
+  compareCanvasAuxiliaryHitOrder,
   type CanvasIdentityKind
 } from "./canvasDrawOrder";
 
@@ -248,6 +248,7 @@ type CanvasGeometryHitTestInput = {
   texts?: Array<{ text: { elementId: ElementId; name?: string; text: string; angleDeg?: number }; screen: ScreenPoint; fontSizePx: number }>;
   points: Array<{ point: ComputedPoint; screen: ScreenPoint }>;
   isFilledInterior?: (elementId: ElementId, screen: ScreenPoint) => boolean;
+  paintRank?: ReadonlyMap<ElementId, number>;
 };
 
 export const hitTestCanvasGeometryAll = ({
@@ -261,10 +262,13 @@ export const hitTestCanvasGeometryAll = ({
   images = [],
   texts = [],
   points,
-  isFilledInterior
+  isFilledInterior,
+  paintRank
 }: CanvasGeometryHitTestInput): CanvasGeometryHitCandidate[] => {
   const candidates: Array<CanvasGeometryHitCandidate & { arrayIndex: number }> = [];
+  const ordinary = (kind: CanvasIdentityKind) => kind !== "point" && kind !== "image";
   const add = (candidate: CanvasGeometryHitCandidate, arrayIndex: number) => {
+    if (paintRank && ordinary(candidate.kind) && !paintRank.has(candidate.elementId)) return;
     candidates.push({ ...candidate, arrayIndex });
   };
 
@@ -322,7 +326,9 @@ export const hitTestCanvasGeometryAll = ({
       add({ elementId: item.image.elementId, kind: "image", name: item.image.name ?? "" }, index);
     }
   }
-  candidates.sort(compareCanvasBaseDrawOrder);
+  candidates.sort((a, b) => paintRank && ordinary(a.kind) && ordinary(b.kind)
+    ? paintRank.get(b.elementId)! - paintRank.get(a.elementId)!
+    : compareCanvasAuxiliaryHitOrder(a, b));
   const seen = new Set<ElementId>();
   return candidates.filter((candidate) => {
     if (seen.has(candidate.elementId)) return false;

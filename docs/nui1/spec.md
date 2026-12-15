@@ -1755,8 +1755,14 @@ paths remain unfilled according to the existing evaluation diagnostics. The
 construction Canvas also shows eligible fills underneath each path's stroke.
 Canvas fills are on by default and can be hidden independently on each Canvas.
 Visible fill interiors participate in normal click and hover selection; Reference
-Pick and measurement keep their existing target rules. Canvas keeps its own shape
-order, so overlapping fills need not match the output order.
+Pick and measurement keep their existing target rules. For visible normal
+drawables, Canvas follows the same authored and expanded occurrence order as
+output: later items cover earlier ones, regardless of geometry kind or
+evaluation order. Text and display-only reflections use that order, including
+when Canvas fills are hidden. Normal click and hover consider those items from
+front to back. Reference images remain beneath the drawing; control points,
+selection and other editing overlays remain separate. Canvas and output can
+still include different visible items.
 
 ## Conditional and iteration control
 
