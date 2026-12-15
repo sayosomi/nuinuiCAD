@@ -67,6 +67,11 @@ const documentFor = (
   }
 });
 
+const token: vscode.CancellationToken = {
+  isCancellationRequested: false,
+  onCancellationRequested: () => ({ dispose: () => undefined })
+};
+
 const defaultOptions = { tabSize: 2, insertSpaces: true };
 
 describe("VS Code native .nui formatting providers", () => {
@@ -77,21 +82,22 @@ describe("VS Code native .nui formatting providers", () => {
     vi.mocked(vscode.workspace.onDidSaveTextDocument).mockClear();
   });
 
-  it("provides document edits and preserves CRLF line endings", () => {
+  it("provides document edits and preserves CRLF line endings", async () => {
     const source = "group G {\r\npoint P = coordinate(x:0,y:0)\r\n}";
     const provider = createNuiDocumentFormattingProvider();
-    const edits = provider.provideDocumentFormattingEdits(
+    const edits = await provider.provideDocumentFormattingEdits(
       documentFor(source, { eol: vscode.EndOfLine.CRLF }) as unknown as vscode.TextDocument,
-      defaultOptions
+      defaultOptions, token
     );
 
+    if (!edits) throw new Error("Expected format edits");
     expect(edits).toHaveLength(1);
     expect(edits[0]!.range.start).toMatchObject({ line: 1, character: 0 });
     expect(edits[0]!.newText).toContain("\r\n");
     expect(edits[0]!.newText).toContain("\r\n    x: 0,");
   });
 
-  it("formats only the exact requested selection through the range provider", () => {
+  it("formats only the exact requested selection through the range provider", async () => {
     const source = [
       "point before = coordinate(x:0,y:0)",
       "point selected = coordinate(x:0,y:0)",
@@ -104,12 +110,13 @@ describe("VS Code native .nui formatting providers", () => {
       new vscode.Position(1, end - start)
     );
     const provider = createNuiDocumentRangeFormattingProvider();
-    const edits = provider.provideDocumentRangeFormattingEdits(
+    const edits = await provider.provideDocumentRangeFormattingEdits(
       documentFor(source) as unknown as vscode.TextDocument,
       range,
-      defaultOptions
+      defaultOptions, token
     );
 
+    if (!edits) throw new Error("Expected format edits");
     expect(edits).toHaveLength(1);
     expect(edits[0]!.range).toMatchObject({
       start: { line: 1, character: 0 },
@@ -142,15 +149,15 @@ describe("VS Code native .nui formatting providers", () => {
     expect(vscode.workspace.getConfiguration).not.toHaveBeenCalled();
   });
 
-  it("ignores non-file and non-.nui documents", () => {
+  it("ignores non-file and non-.nui documents", async () => {
     const provider = createNuiDocumentFormattingProvider();
-    expect(provider.provideDocumentFormattingEdits(
+    expect(await provider.provideDocumentFormattingEdits(
       documentFor("point P", { fileName: "/tmp/pattern.txt" }) as unknown as vscode.TextDocument,
-      defaultOptions
+      defaultOptions, token
     )).toEqual([]);
-    expect(provider.provideDocumentFormattingEdits(
+    expect(await provider.provideDocumentFormattingEdits(
       documentFor("point P", { scheme: "untitled" }) as unknown as vscode.TextDocument,
-      defaultOptions
+      defaultOptions, token
     )).toEqual([]);
   });
 });

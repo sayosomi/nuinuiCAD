@@ -18,11 +18,12 @@ import { createHash } from "node:crypto";
 import { Session as InspectorSession } from "node:inspector/promises";
 import { runInNewContext } from "node:vm";
 import * as vscode from "vscode";
+import { sourceTestPanel, sourceTestPosition } from "./sourceEditorTestFixture";
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, inject, it, vi } from "vitest";
-import { AutomationDocument } from "@nuinuicad/nui-language/document";
+import { afterEach, describe, expect, inject, it, vi, type Mock } from "vitest";
+import { AutomationDocument, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   compileDslDocument,
   createModuleRuntimeContext,
@@ -108,7 +109,7 @@ type TestDocument = {
   languageId?: string;
   version: number;
   readonly lineCount: number;
-  uri: { scheme: string; fsPath: string; toString: () => string };
+  uri: vscode.Uri;
   isDirty?: boolean;
   getText: () => string;
   offsetAt: (position: { line: number; character: number }) => number;
@@ -136,8 +137,8 @@ type TestEditor = {
   selection: MockSelection;
   selections: MockSelection[];
   edit: ReturnType<typeof vi.fn>;
-  editBuilder: { replace: ReturnType<typeof vi.fn>; insert: ReturnType<typeof vi.fn> };
-  revealRange?: ReturnType<typeof vi.fn>;
+  editBuilder: { replace: Mock<(range: vscode.Range, value: string) => void>; insert: ReturnType<typeof vi.fn> };
+  revealRange: Mock<vscode.TextEditor["revealRange"]>;
 };
 
 type TestPanel = {
@@ -156,7 +157,7 @@ type TestPanel = {
     onDidReceiveMessage: ReturnType<typeof vi.fn>;
   };
   reveal: ReturnType<typeof vi.fn>;
-  dispose: ReturnType<typeof vi.fn>;
+  dispose: Mock<() => void>;
   onDidDispose: ReturnType<typeof vi.fn>;
   onDidChangeViewState: ReturnType<typeof vi.fn>;
 };
@@ -171,7 +172,7 @@ type TestDiagnosticCollection = {
   name: string;
   entries: Map<string, readonly unknown[]>;
   set: ReturnType<typeof vi.fn>;
-  delete: ReturnType<typeof vi.fn>;
+  delete: Mock<(uri: vscode.Uri) => unknown>;
   clear: ReturnType<typeof vi.fn>;
   dispose: ReturnType<typeof vi.fn>;
 };
@@ -184,6 +185,18 @@ type TestStatusBarItem = {
   hide: ReturnType<typeof vi.fn>;
   dispose: ReturnType<typeof vi.fn>;
 };
+
+const testUri = vi.hoisted(() => (value: string, fsPath: string, scheme: string): vscode.Uri => ({
+  scheme,
+  authority: "",
+  path: fsPath,
+  fsPath,
+  query: "",
+  fragment: "",
+  with: () => { throw new Error("Unexpected mutation of a URI in the extension fixture."); },
+  toString: () => value,
+  toJSON: () => ({ scheme, authority: "", path: fsPath, query: "", fragment: "" })
+}));
 
 const mocks = vi.hoisted(() => ({
   writeReferenceClipboard: vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined),
@@ -369,10 +382,9 @@ vi.mock("./languageAnalysisSession", async (importOriginal) => {
 });
 
 const extractModuleHosts = vi.hoisted(() => ({
-  hosts: [] as Array<{
-    activeCanvasEndpoint: () => unknown;
-    navigateCanvasToSourceOffset: (endpoint: unknown, normalizedSourceOffset: number) => unknown;
-  }>
+  hosts: [] as Array<Pick<Parameters<
+    typeof import("./extractModuleCommandFeature").registerVscodeExtractModuleCommandFeature
+  >[0], "activeCanvasEndpoint" | "navigateCanvasToSourceOffset">>
 }));
 
 const mockTabGroup = vi.hoisted(() => {
@@ -594,12 +606,10 @@ vi.mock("vscode", () => {
     },
     Uri: {
       joinPath: vi.fn((...parts: unknown[]) => parts.join("/")),
-      file: vi.fn((fsPath: string) => ({ scheme: "file", fsPath, toString: () => `file://${fsPath}` })),
-      parse: vi.fn((value: string) => ({
-        scheme: value.split(":", 1)[0] ?? "",
-        fsPath: value.replace(/^file:\/\//, ""),
-        toString: () => value
-      }))
+      file: vi.fn((fsPath: string) => testUri(`file://${fsPath}`, fsPath, "file")),
+      parse: vi.fn((value: string) => testUri(
+        value, value.replace(/^file:\/\//, ""), value.split(":", 1)[0] ?? ""
+      ))
     },
     ViewColumn: { Beside: 2 },
     ExtensionMode: { Production: 1, Development: 2, Test: 3 },
@@ -774,7 +784,7 @@ const documentFor = (
     fileName,
     version: 1,
     get lineCount() { return lineStartsFor().length; },
-    uri: { scheme: uri.startsWith("file:") ? "file" : "untitled", fsPath: fileName, toString: () => uri },
+    uri: testUri(uri, fileName, uri.startsWith("file:") ? "file" : "untitled"),
     isDirty: false,
     getText: () => {
       document.onGetText?.();
@@ -913,7 +923,7 @@ const h3Source = [
 ].join("\n");
 
 const editorFor = (document = documentFor()): TestEditor => {
-  const editBuilder = { replace: vi.fn(), insert: vi.fn() };
+  const editBuilder = { replace: vi.fn<(range: vscode.Range, value: string) => void>(), insert: vi.fn() };
   const editor = {
     document,
     selection: {
@@ -1012,8 +1022,8 @@ const enforceNativePanelLifetime = (panel: TestPanel) => {
 // Copy now presents canonical identity as a static group heading. Resolve the
 // exact visible row within that group; clipboard assertions stay canonical.
 const findCopyReferenceLeaf = async (popup: HTMLElement, identity: string, label: "start" | "Body") => {
-  const group = await within(popup).findByRole("group", { name: identity, exact: true });
-  const leaf = await within(group).findByRole("treeitem", { name: label, exact: true });
+  const group = await within(popup).findByRole("group", { name: identity });
+  const leaf = await within(group).findByRole("treeitem", { name: label });
   expect(leaf).not.toHaveAttribute("aria-expanded");
   return leaf;
 };
@@ -2605,7 +2615,7 @@ describe("VS Code production document lifecycle", () => {
       expect(builds).toHaveBeenCalledTimes(0);
 
       const selection = document.positionAt(source.indexOf("probe::Probe") + "probe::".length);
-      const explicit = await host.provideDefinition(document as unknown as vscode.TextDocument, selection);
+      const explicit = await host.provideDefinition(document as unknown as vscode.TextDocument, sourceTestPosition(selection));
       expect(explicit).toMatchObject({ handled: true, value: [{ targetUri: { fsPath: join(directory, "probe.nui") } }] });
       expect(builds).toHaveBeenCalledTimes(1);
     } finally {
@@ -3025,6 +3035,7 @@ describe("VS Code production document lifecycle", () => {
       expect(doc.getText()).toBe(writes[0]!.sourceText);
       const compiled = compileDslDocument(doc.getText(), { stagedRootScalarReferenceRoles: derived ? true : undefined });
       expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      if (!isLastGoodDslDocument(compiled)) throw new Error("Expected valid authored geometry");
       const target = compiled.document.elements.find(element => element.name === targetName)!;
       const geometry = evaluateElementsReference(compiled.document.elements,
         buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })).computedGeometry.get(target.id);
@@ -3647,12 +3658,12 @@ describe("VS Code production document lifecycle", () => {
           [[5, -20], lastMixed, "[RailA, Mark[1]]"]
         ] as const) {
           const beforeSelection = batchWork().length;
-          await click(...first); // The pre-existing single-selection path may publish its own proof.
+          await click(first[0], first[1]); // The pre-existing single-selection path may publish its own proof.
           const queriesAfterSingle = queried();
-          await click(...last, true);
+          await click(last[0], last[1], true);
           await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanExplainMultiCopy")).toBe(true));
           expect(latestContextValueFor("nuinuiCAD.canvasCanExplainEmptyCopy")).toBe(false);
-          const cursor = pointer(...last);
+          const cursor = pointer(last[0], last[1]);
           fireEvent.contextMenu(viewport, { clientX: cursor.x, clientY: cursor.y });
           const menu = JSON.parse(viewport.dataset.vscodeContext!);
           expect(menu).toMatchObject({ webviewSection: "element", "nuinuiCAD.canvasCanExplainMultiCopy": true });
@@ -5116,7 +5127,7 @@ describe("VS Code production document lifecycle", () => {
           let replacedGeneration: number | undefined;
           alterLocalProof = message => {
             if (message.type !== "canvasReferenceCopyProof" || message.identity?.runtimeElementId !== last.id ||
-                !message.identity.generated || !message.localLeaves || message.identity.graph) return message;
+                !message.identity.generated || !("localLeaves" in message) || !message.localLeaves || message.identity.graph) return message;
             replacedGeneration = message.generation;
             if (wrongReference === "ordinal") return { ...message, localLeaves: substituteLeaves, identity: {
               ...message.identity, generated: { ...message.identity.generated, ordinal: 1 }
@@ -5324,7 +5335,7 @@ describe("VS Code production document lifecycle", () => {
             const refreshedGraph = await vi.waitFor(() => {
               const next = toView.slice(afterEditViewOffset).findLast(message => message.type === "multiDocumentGraphPublication" &&
                 message.status === "current" && message.documentVersion === document.version);
-              if (!next || next.status !== "current") throw new Error("Missing current graph after edit");
+              if (next?.type !== "multiDocumentGraphPublication" || next.status !== "current") throw new Error("Missing current graph after edit");
               return next;
             });
             await vi.waitFor(() => expect(toHost.slice(afterEditHostOffset)).toContainEqual(expect.objectContaining({
@@ -6400,7 +6411,7 @@ describe("VS Code production document lifecycle", () => {
       const waitForPublication = (differentFrom?: number) => vi.waitFor(() => {
         const current = messages().findLast(m => m.type === "multiDocumentGraphPublication" &&
           m.status === "current" && m.graph.revision !== differentFrom);
-        if (!current || current.status !== "current" || !current.canvasRuntime) throw new Error("Missing imported graph");
+        if (current?.type !== "multiDocumentGraphPublication" || current.status !== "current" || !current.canvasRuntime) throw new Error("Missing imported graph");
         return { publication: current, input: current.canvasRuntime.preparedRustEvaluation.input };
       });
       const requestCanvas = async (id: number, { publication, input }: Awaited<ReturnType<typeof waitForPublication>>) => {
@@ -6646,6 +6657,7 @@ describe("VS Code production document lifecycle", () => {
       expect(lines).toHaveLength(3);
       const state = graphHost.diagnosticsStateFor(document as unknown as vscode.TextDocument);
       if (state?.status !== "current" || state.owner !== "multi-document") throw new Error("Missing current graph compiler");
+      if (!state.snapshot.compiled) throw new Error("Missing current graph compile");
       const origins = state.snapshot.compiled.moduleMaterialization!.originByRuntimeElementId;
       const item = lines.find(geometry => geometry.kind === "line" && geometry.start.y === 40)!;
       const origin = origins.get(item.elementId)!;
@@ -7217,7 +7229,8 @@ describe("VS Code production document lifecycle", () => {
           if (race !== "error payload") return payload;
           // The real old response still contains usable geometry, but a
           // returned Rust evaluation failure must not lend it any authority.
-          return { ...payload, errors: [{ elementId: element.id, message: "controlled old evaluation failure" }] };
+          return { ...payload, errors: [{ elementId: element.id, elementName: element.name ?? element.id,
+            missingDependencyId: "controlled-missing-dependency", message: "controlled old evaluation failure" }] };
         });
         const late = handle({ type: "rustEvaluationRequest", id: 43, input, canvasStaleGraphIdentity: envelope });
         await vi.waitFor(() => expect(evaluate).toHaveBeenCalledTimes(6));
@@ -7230,7 +7243,7 @@ describe("VS Code production document lifecycle", () => {
           await writeFile(libraryPath, issue1743MiniLib.replace("dx: 10", "dx: 11"));
           const watcher = mocks.savedFileWatchers[0]?.change;
           expect(watcher).toBeDefined();
-          watcher?.({ scheme: "file", fsPath: libraryPath, toString: () => `file://${libraryPath}` });
+          watcher?.(testUri(`file://${libraryPath}`, libraryPath, "file"));
         }
         finishLate();
         await late;
@@ -7444,7 +7457,7 @@ describe("VS Code production document lifecycle", () => {
       await writeFile(libraryPath, issue1743MiniLib);
       const watcher = mocks.savedFileWatchers[0]?.change;
       if (!watcher) throw Error("missing real saved dependency watcher");
-      await act(async () => { watcher({ scheme: "file", fsPath: libraryPath, toString: () => `file://${libraryPath}` }); });
+      await act(async () => { watcher(testUri(`file://${libraryPath}`, libraryPath, "file")); });
       const restored = await vi.waitFor(async () => {
         const graph = await publicationFor(true);
         expect(graph.graph.revision).toBeGreaterThan(changed.graph.revision);
@@ -7818,9 +7831,10 @@ describe("VS Code production document lifecycle", () => {
           releasePublicationProof?.();
           partialAuthorityAfterGraphSettled = await pendingAuthority;
           await forgedCommit;
-          forgedCommitStatus = panel.webview.postMessage.mock.calls
+          const forgedCommitResult = panel.webview.postMessage.mock.calls
             .map(([message]) => message as ExtensionToVscodeMessage)
-            .find(message => message.type === "canvasCommitResult" && message.operationId === -1742)?.status ?? null;
+            .find(message => message.type === "canvasCommitResult" && message.operationId === -1742);
+          forgedCommitStatus = forgedCommitResult?.type === "canvasCommitResult" ? forgedCommitResult.status : null;
         }
         await vi.waitFor(() => expect(latest()?.documentVersion).toBe(document.version));
         await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
@@ -8649,7 +8663,7 @@ describe("VS Code production document lifecycle", () => {
         status: "current", owner: "multi-document", snapshot: { diagnostics: [] }
       }));
       const tip = document.positionAt(source.indexOf("M.Tip") + "M.".length);
-      expect(await host.provideDefinition(textDocument, tip)).toMatchObject({
+      expect(await host.provideDefinition(textDocument, sourceTestPosition(tip))).toMatchObject({
         handled: true, value: [{ targetUri: { fsPath: library } }]
       });
       await runOnCurrent(marker);
@@ -8657,7 +8671,7 @@ describe("VS Code production document lifecycle", () => {
       const changed = marker.replace("module Marker", "module DifferentMarker");
       await writeFile(library, changed);
       expect(mocks.savedFileWatchers[0]?.change).toBeDefined();
-      mocks.savedFileWatchers[0]?.change?.({ scheme: "file", fsPath: library, toString: () => `file://${library}` });
+      mocks.savedFileWatchers[0]?.change?.(testUri(`file://${library}`, library, "file"));
       await vi.waitFor(() => expect(host.diagnosticsStateFor(textDocument)).toMatchObject({
         status: "current", owner: "multi-document",
         snapshot: { diagnostics: expect.arrayContaining([expect.objectContaining({ severity: "error" })]) }
@@ -8938,11 +8952,13 @@ describe("VS Code production document lifecycle", () => {
     setup(false, editor, [document]);
     const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled: semantic.compiled, graphRevision: semantic.graphRevision });
     if (!runtime) throw new Error("current imported Canvas runtime was not projected");
-    const importedElementId = [...semantic.compiled.moduleMaterialization!.originByRuntimeElementId.keys()].find((id) =>
-      sourceOwnerForRuntimeElementId(semantic.compiled, id)?.sourceDocumentId === "file:///tmp/probe.nui"
+    const compiled = semantic.compiled;
+    if (!isLastGoodDslDocument(compiled)) throw new Error("Expected an authoritative imported compile");
+    const importedElementId = [...compiled.moduleMaterialization!.originByRuntimeElementId.keys()].find((id) =>
+      sourceOwnerForRuntimeElementId(compiled, id)?.sourceDocumentId === "file:///tmp/probe.nui"
     );
     if (!importedElementId) throw new Error("current imported Canvas element has no authoritative Source owner");
-    const owner = sourceOwnerForRuntimeElementId(semantic.compiled, importedElementId)!;
+    const owner = sourceOwnerForRuntimeElementId(compiled, importedElementId)!;
     expect(owner.sourceLocation?.source.documentId).toBe("file:///tmp/probe.nui");
 
     const panel = openPanelFor(editor);
@@ -9146,6 +9162,7 @@ describe("VS Code production document lifecycle", () => {
     const sourceDiagnostic = (sourceCollection.entries.get(editor.document.uri.toString()) as Array<{
       severity: number;
       message: string;
+      code?: string;
       range: { start: { line: number; character: number }; end: { line: number; character: number } };
     }>).find((diagnostic) => diagnostic.severity === 0);
     if (!sourceDiagnostic) throw new Error("expected a current Source compiler diagnostic");
@@ -9453,8 +9470,10 @@ describe("VS Code production document lifecycle", () => {
     });
     const recreatedA = mountOutputPreviewProducerFor(panelA);
     await waitForWarning(recreatedA, documentA);
-    await waitFor(() => expect(panelA.incarnationId).not.toBe(firstA.rendererMessages
-      .filter((message) => message.type === "webviewReady").at(-1)?.incarnationId));
+    await waitFor(() => {
+      const ready = firstA.rendererMessages.filter((message) => message.type === "webviewReady").at(-1);
+      expect(panelA.incarnationId).not.toBe(ready && "incarnationId" in ready ? ready.incarnationId : undefined);
+    });
     trace.push(transitionFor("hidden-edit-and-fresh-incarnation-replay", documentA, panelA, recreatedA));
 
     const aAfterReplay = trace.at(-1)!;
@@ -9915,6 +9934,7 @@ describe("VS Code production document lifecycle", () => {
     if (!selectedDiagnostic || selectedDiagnostic.location.source.kind !== "root-current") {
       throw new Error("missing selected current root graph error");
     }
+    const diagnosticSourceRevision = selectedDiagnostic.location.source.sourceRevision;
     const sourceCollection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
     await vi.waitFor(() => expect(sourceCollection.entries.get(document.uri.toString())).toEqual(
       expect.arrayContaining([expect.objectContaining({ code: selectedDiagnostic.code, severity: 0 })])
@@ -9942,7 +9962,7 @@ describe("VS Code production document lifecycle", () => {
 
     const hostGraphMessage = () => panel.webview.postMessage.mock.calls
       .map(([message]) => message as ExtensionToVscodeMessage)
-      .filter((message): message is Extract<ExtensionToVscodeMessage, { type: "multiDocumentGraphPublication" }> =>
+      .filter((message): message is Extract<VscodeMultiDocumentGraphPublication, { status: "current" }> =>
         message.type === "multiDocumentGraphPublication" && message.status === "current" &&
         message.documentVersion === document.version && message.graph.rootDocumentId === document.uri.toString()
       )
@@ -9957,7 +9977,7 @@ describe("VS Code production document lifecycle", () => {
             source: expect.objectContaining({
               kind: "root-current",
               documentId: document.uri.toString(),
-              sourceRevision: selectedDiagnostic.location.source.sourceRevision
+              sourceRevision: diagnosticSourceRevision
             }),
             range: selectedDiagnostic.location.range
           })
@@ -9966,18 +9986,18 @@ describe("VS Code production document lifecycle", () => {
     });
     expect(hostGraphMessage()?.outputPreview?.errorSourceProvenance).toMatchObject({
       documentUri: document.uri.toString(),
-      sourceRevision: selectedDiagnostic.location.source.sourceRevision,
+      sourceRevision: diagnosticSourceRevision,
       range: selectedDiagnostic.location.range,
       diagnosticIdentity: outputPreviewSourceDiagnosticIdentityFor(
         document.uri.toString(),
-        selectedDiagnostic.location.source.sourceRevision,
+        diagnosticSourceRevision,
         selectedDiagnostic
       ),
       severity: "error",
       graphAuthority: {
         hostDocumentUri: document.uri.toString(),
         documentVersion: document.version,
-        rootSourceRevision: selectedDiagnostic.location.source.sourceRevision
+        rootSourceRevision: diagnosticSourceRevision
       }
     });
 
@@ -9989,11 +10009,11 @@ describe("VS Code production document lifecycle", () => {
       .find((diagnostic) => diagnostic.id === "output-preview-unavailable");
     await waitFor(() => expect(outputFailure()?.sourceProvenance).toMatchObject({
       documentUri: document.uri.toString(),
-      sourceRevision: selectedDiagnostic.location.source.sourceRevision,
+      sourceRevision: diagnosticSourceRevision,
       kind: "diagnostic",
       diagnosticIdentity: outputPreviewSourceDiagnosticIdentityFor(
         document.uri.toString(),
-        selectedDiagnostic.location.source.sourceRevision,
+        diagnosticSourceRevision,
         selectedDiagnostic
       )
     }));
@@ -10006,7 +10026,7 @@ describe("VS Code production document lifecycle", () => {
       expect.arrayContaining([expect.objectContaining({ code: selectedDiagnostic.code, severity: 0 })])
     );
     expect(sourceCollection.entries.get(document.uri.toString())?.filter((diagnostic) =>
-      diagnostic.severity === 0
+      !!diagnostic && typeof diagnostic === "object" && "severity" in diagnostic && diagnostic.severity === 0
     )).toHaveLength(1);
     expect(bridgeErrors).toEqual([]);
     await Promise.all([...pending]);
@@ -10061,6 +10081,7 @@ describe("VS Code production document lifecycle", () => {
       if (!selectedDiagnostic || selectedDiagnostic.location.source.kind !== "root-current") {
         throw new Error("missing current root compiler error in the Host diagnostic snapshot");
       }
+      const diagnosticSourceRevision = selectedDiagnostic.location.source.sourceRevision;
       expect(selectedDiagnostic.code ?? selectedDiagnostic.presentation).toBeDefined();
       for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
 
@@ -10107,7 +10128,7 @@ describe("VS Code production document lifecycle", () => {
 
       const hostGraphMessage = () => panel.webview.postMessage.mock.calls
         .map(([message]) => message as ExtensionToVscodeMessage)
-        .filter((message): message is Extract<ExtensionToVscodeMessage, { type: "multiDocumentGraphPublication" }> =>
+        .filter((message): message is Extract<VscodeMultiDocumentGraphPublication, { status: "current" }> =>
           message.type === "multiDocumentGraphPublication" && message.status === "current" &&
           message.documentVersion === document.version && message.graph.rootDocumentId === document.uri.toString()
         )
@@ -10119,7 +10140,7 @@ describe("VS Code production document lifecycle", () => {
       });
       expect(hostGraphMessage()?.outputPreview?.errorSourceProvenance).toMatchObject({
         documentUri: document.uri.toString(),
-        sourceRevision: selectedDiagnostic.location.source.sourceRevision,
+        sourceRevision: diagnosticSourceRevision,
         range: selectedDiagnostic.location.range,
         diagnostic: {
           message: selectedDiagnostic.message,
@@ -10128,7 +10149,7 @@ describe("VS Code production document lifecycle", () => {
         },
         diagnosticIdentity: outputPreviewSourceDiagnosticIdentityFor(
           document.uri.toString(),
-          selectedDiagnostic.location.source.sourceRevision,
+          diagnosticSourceRevision,
           selectedDiagnostic
         ),
         severity: "error",
@@ -10136,7 +10157,7 @@ describe("VS Code production document lifecycle", () => {
           hostDocumentUri: document.uri.toString(),
           documentVersion: document.version,
           graphRevision: hostGraphMessage()?.graph.revision,
-          rootSourceRevision: selectedDiagnostic.location.source.sourceRevision
+          rootSourceRevision: diagnosticSourceRevision
         }
       });
 
@@ -10148,11 +10169,11 @@ describe("VS Code production document lifecycle", () => {
         .find((diagnostic) => diagnostic.id === "output-preview-unavailable");
       await waitFor(() => expect(outputFailure()?.sourceProvenance).toMatchObject({
         documentUri: document.uri.toString(),
-        sourceRevision: selectedDiagnostic.location.source.sourceRevision,
+        sourceRevision: diagnosticSourceRevision,
         kind: "diagnostic",
         diagnosticIdentity: outputPreviewSourceDiagnosticIdentityFor(
           document.uri.toString(),
-          selectedDiagnostic.location.source.sourceRevision,
+          diagnosticSourceRevision,
           selectedDiagnostic
         )
       }));
@@ -10249,7 +10270,7 @@ describe("VS Code production document lifecycle", () => {
     mocks.multiDocumentHost = {
       diagnosticsStateFor: vi.fn(() => diagnosticsState),
       isSavedGraphSnapshotCurrent: vi.fn(async (_document, snapshot) =>
-        diagnosticsState.status === "current" && diagnosticsState.snapshot === snapshot),
+        diagnosticsState.status === "current" && "snapshot" in diagnosticsState && diagnosticsState.snapshot === snapshot),
       languageSemanticSnapshotFor: vi.fn(async () => currentSemantic),
       onDiagnosticsChanged: vi.fn()
     };
@@ -13235,6 +13256,7 @@ describe("VS Code production document lifecycle", () => {
 
       const compiledOutput = compileDslDocument(["nui 1", ...model].join("\n"));
       expect(compiledOutput.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+      if (!isLastGoodDslDocument(compiledOutput)) throw new Error("Expected a valid formal Output compile");
       const outputOracle = () => {
         const result = evaluateElementsReference(compiledOutput.document.elements,
           buildEvaluationOptions({ compiledDocument: compiledOutput, evaluationLimitIndex: compiledOutput.document.evaluationLimitIndex }));
@@ -16154,7 +16176,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     ["LF", "\n", "current"], ["CRLF", "\r\n", "current"],
     ["original editor hidden", "\n", "hidden"], ["source version changed", "\n", "drift"],
     ["occupied default name, comment and EOF caret", "\r\n", "current", true]
-  ] as const)("#1956 handles the Source caret after actual Canvas extraction (%s)", async (_, newline, state, collision = false) => {
+  ] as const)("#1956 handles the Source caret after actual Canvas extraction (%s)", async (_, newline, state, collision: boolean = false) => {
     const expectedInstance = collision ? "Extracted2" : "Extracted";
     const expectedModule = collision ? "Extracted2Module" : "ExtractedModule";
     const declaration = `instance ${expectedInstance} = ${expectedModule}()`;
@@ -16352,8 +16374,8 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
         panel.dispose();
       } else if (condition === "panel") {
         invalidEndpoint = {
-          ...(endpoint as Record<string, unknown>),
-          panel: panelFor()
+          ...endpoint,
+          panel: sourceTestPanel(vi.fn(), vi.fn())
         };
       } else {
         mocks.textDocuments = [];
@@ -17627,7 +17649,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
       };
       const invoke = async (runtimeElementId: string) => {
         const state = await settled();
-        await publishSingleNativeDefinitionSelection(panel!, doc, runtimeElementId, state.graph.revision);
+        await publishSingleNativeDefinitionSelection(panel!, doc, runtimeElementId, state.graphRevision);
         await commandHandlerFor("nuinuiCAD.goToSourceDefinition")!();
         const request = panel!.webview.postMessage.mock.calls.map(([message]) => message)
           .findLast(message => message.type === "canvasSourceDefinitionRequest");
@@ -19299,7 +19321,8 @@ it.each([
             [vscode.CodeActionTriggerKind.Automatic, "refactor"], [99, "refactor"],
             [vscode.CodeActionTriggerKind.Invoke, "quickfix"]
           ] as const) {
-            expect(actions(trigger, only).filter(action => /nuinuiCAD\.(shorten|expand)Reference/.test(action.command?.command ?? ""))).toEqual([]);
+            // 99 is intentionally outside the declared native enum; exercise the runtime refusal.
+            expect(actions(trigger as vscode.CodeActionTriggerKind, only).filter(action => /nuinuiCAD\.(shorten|expand)Reference/.test(action.command?.command ?? ""))).toEqual([]);
           }
         })).toEqual(observe.empty());
         // The ordinary Host may do its own work. Only new spelling work
@@ -20065,7 +20088,7 @@ it.each([
     })));
     await vi.waitFor(() => expect(progress()).toBe(false));
     expect(emissions.filter(message => message.type === "runtimeDiagnosticsPublication" && message.documentVersion === 2)
-      .flatMap(message => message.type === "runtimeDiagnosticsPublication" ? message.diagnostics : []))
+      .flatMap(message => message.type === "runtimeDiagnosticsPublication" && "diagnostics" in message ? message.diagnostics : []))
       .not.toContainEqual(expect.objectContaining({ code: "poisoned-binding" }));
     expect(mandatory()).toEqual(beforeCommand);
     const progressBeforeCommand = progress();
@@ -20571,7 +20594,7 @@ it.each([false, true])("#1918 publishes only explicit current warnings and prese
       registration.providedCodeActionKinds.includes("quickfix"))!.provider as vscode.CodeActionProvider;
     const position = new vscode.Position(1, 6);
     await quickFix.provideCodeActions(native, new vscode.Range(position, position), {
-      diagnostics: [], triggerKind: 2
+      diagnostics: [], triggerKind: 2, only: undefined
     }, { isCancellationRequested: false } as vscode.CancellationToken);
     expect(dslLintCallsForTest(normalized)).toEqual([0, 0]);
     expect(lint()).toEqual([]);
@@ -20720,7 +20743,7 @@ it("#1918 rejects superseded inspections and removes warnings when saved graph a
     await writeFile(library, dependency.replace("Public", "Renamed"));
     const watcher = mocks.savedFileWatchers[0]?.change;
     expect(watcher).toBeDefined();
-    watcher!({ scheme: "file", fsPath: library, toString: () => `file://${library}` });
+    watcher!(testUri(`file://${library}`, library, "file"));
     await vi.waitFor(() => expect(readState()).toMatchObject({
       status: "current", owner: "multi-document",
       snapshot: { diagnostics: expect.arrayContaining([expect.objectContaining({ severity: "error" })]) }
@@ -20735,7 +20758,7 @@ it("#1918 rejects superseded inspections and removes warnings when saved graph a
     // Restore the valid saved revision, then change disk bytes without a
     // watcher event as soon as the first saved proof has completed.
     await writeFile(library, dependency);
-    watcher!({ scheme: "file", fsPath: library, toString: () => `file://${library}` });
+    watcher!(testUri(`file://${library}`, library, "file"));
     await vi.waitFor(() => expect(readState()).toMatchObject({
       status: "current", owner: "multi-document", snapshot: { diagnostics: [] }
     }));
@@ -21053,7 +21076,7 @@ it.each(["A→B→A", "close/reopen", "another Source", "disposal", "unchanged r
       if (transition === "unchanged reinspection") {
         const native = docA as unknown as vscode.TextDocument;
         const before = host.diagnosticsStateFor(native);
-        expect(before.owner).toBe("multi-document");
+        if (!("snapshot" in before) || before.owner !== "multi-document") throw new Error("Missing current graph snapshot");
         const writes = collection.set.mock.calls.length;
         // An ordinary native diagnostics refresh with no document edit.
         emitDocumentChange(docA, undefined, []);
@@ -21061,7 +21084,7 @@ it.each(["A→B→A", "close/reopen", "another Source", "disposal", "unchanged r
           uri.toString() === docA.uri.toString())).toBe(true);
         const after = host.diagnosticsStateFor(native);
         expect(after.rootGeneration).toBe(before.rootGeneration);
-        if (before.owner === "multi-document" && after.owner === "multi-document") {
+        if ("snapshot" in after && after.owner === "multi-document") {
           expect(after.snapshot).toBe(before.snapshot);
         }
         expect(warningsFor(docA)).toEqual([originalWarning]);
@@ -21514,7 +21537,7 @@ it.each([
         for (const registration of mocks.codeActionRegistrations) {
           const provider = registration.provider as vscode.CodeActionProvider;
           await provider.provideCodeActions(nativeDoc, new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 0)),
-            { diagnostics: [], triggerKind }, { isCancellationRequested: false } as vscode.CancellationToken);
+            { diagnostics: [], triggerKind, only: undefined }, { isCancellationRequested: false } as vscode.CancellationToken);
         }
       }
       // Palette/menu expose a manifest condition, not a command call. Native
@@ -22657,7 +22680,7 @@ it.each((["unchanged", "changed", "superseded", "pending-reopen", "settled-reope
       const writeAtPending = collection.set.mock.calls.length;
       if (mode === "changed") await writeFile(normalPath, changed);
       const watcher = mocks.savedFileWatchers[0]!.change!;
-      const eventUri = { scheme: "file", fsPath: normalPath, toString: () => normalUri };
+      const eventUri = testUri(normalUri, normalPath, "file");
       watcher(eventUri);
       expect(processObservation).toHaveBeenCalledTimes(1);
       pendingEvent = processObservation.mock.results[0]!.value;
@@ -23173,7 +23196,7 @@ it("#2350 Problems authority preserves ordinary and explicit rows during automat
     const expensiveProof = vi.spyOn(host, "isSavedGraphSnapshotCurrent");
     const ordinaryAuthority = vi.spyOn(host, "diagnosticsStateFor");
     const fromWrite = collection.set.mock.calls.length;
-    const uri = { scheme: "file", fsPath: leafPath, toString: () => leafUri };
+    const uri = testUri(leafUri, leafPath, "file");
     mocks.savedFileWatchers[0]!.change!(uri);
     observation = changes.mock.results[0]!.value;
     await bytesObserved;

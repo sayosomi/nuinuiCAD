@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import type * as vscode from "vscode";
+import { sourceEditorTestFixture, sourceTestPosition, sourceTestSelection } from "./sourceEditorTestFixture";
+import { sourcePositionTestDocument } from "./sourcePositionTestDocument";
 import { compileDslDocument, createModuleRuntimeContext, queryDslOutputPreviewRevealSourceTarget } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics,
@@ -17,20 +20,15 @@ const mocks = vi.hoisted(() => ({
   showErrorMessage: vi.fn(),
   createWebviewPanel: vi.fn(),
   activeEditor: undefined as TestEditor | undefined,
-  statusItems: [] as Array<{ text: string; tooltip: unknown; show: ReturnType<typeof vi.fn>; hide: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> }>,
+  statusItems: [] as Array<{ text: string; tooltip: unknown; show: ReturnType<typeof vi.fn>; hide: ReturnType<typeof vi.fn>; dispose: Mock<() => void> }>,
   diagnosticCollections: [] as Array<{ set: ReturnType<typeof vi.fn>; delete: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> }>,
   contentProviders: new Map<string, { provideTextDocumentContent: (uri: { toString: () => string }) => string }>(),
   nextIncarnationId: 1,
   documentChangeListeners: [] as Array<(event: { document: TestDocument; contentChanges: readonly unknown[]; reason?: number }) => void>
 }));
 
-type TestDocument = {
-  version: number;
-  fileName: string;
-  uri: { scheme: string; toString: () => string };
-  getText: () => string;
-};
-type TestEditor = { document: TestDocument };
+type TestDocument = vscode.TextDocument & { version: number };
+type TestEditor = vscode.TextEditor & { document: TestDocument };
 
 const disposableFor = (dispose: () => void = () => undefined) => ({ dispose });
 const removeListener = <T,>(listeners: T[], listener: T) => {
@@ -170,13 +168,12 @@ const register = (displayLanguage = "en", graph?: {
   let currentSource = graph?.source ?? source;
   let revealOffset = resolvedTarget.normalizedSourceOffset;
   const revalidateGraphAuthority = vi.fn(async () => Boolean(graph));
-  const document: TestDocument = {
-    version: 4,
-    fileName: "/tmp/reveal.nui",
-    uri: { scheme: "file", toString: () => "file:///tmp/reveal.nui" },
+  const document = {
+    ...sourcePositionTestDocument(4, currentSource, "/tmp/reveal.nui"),
     getText: () => currentSource
   };
-  const editor: TestEditor = { document };
+  const position = sourceTestPosition({ line: 0, character: 0 });
+  const editor = sourceEditorTestFixture(document, sourceTestSelection(position, position, position));
   mocks.activeEditor = editor;
   const { panel, messageListeners, disposeListeners, viewStateListeners } = createPanel();
   mocks.createWebviewPanel.mockReturnValue(panel);
@@ -190,7 +187,7 @@ const register = (displayLanguage = "en", graph?: {
       values: () => [...sessions.values()],
       replayGraph: vi.fn()
     },
-    extensionUri: {},
+    extensionUri: sourcePositionTestDocument(1, "", "/tmp/extension").uri,
     webviewHtml: () => "<html />",
     postAuthoritativeDocument: (targetPanel, targetDocument) => {
       void targetPanel.webview.postMessage({
@@ -440,6 +437,7 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
       const session = state.sessions.get(uri)!;
       const canvasRuntime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: 41 });
       expect(canvasRuntime?.preparedRustEvaluation.rustEligible).toBe(true);
+      if (!session.receiveMultiDocumentGraphPublication) throw new Error("Missing test panel graph receiver");
       session.receiveMultiDocumentGraphPublication({
         type: "multiDocumentGraphPublication", status: "current", documentVersion: 4, hostDocumentUri: uri,
         graph: graphTransport.vscodeMultiDocumentGraphSnapshot(graph, 41), canvasRuntime

@@ -12,13 +12,17 @@ vi.mock("vscode", () => {
     constructor(public readonly value: string) {}
   }
   class Hover {
-    constructor(public readonly contents: MarkdownString, public readonly range?: Range) {}
+    readonly contents: MarkdownString[];
+    constructor(contents: MarkdownString, public readonly range?: Range) {
+      this.contents = [contents];
+    }
   }
   return { Position, Range, MarkdownString, Hover };
 // @ts-expect-error Vitest's runtime supports the virtual-module options used here.
 }, { virtual: true });
 
 import * as vscode from "vscode";
+import { sourcePositionTestDocument } from "./sourcePositionTestDocument";
 import type { EvaluationResult } from "../../src/types/geometry";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import {
@@ -32,14 +36,16 @@ import {
 } from "./hoverProvider";
 import type { NuiRuntimeEvaluationSnapshot } from "./runtimeEvaluationService";
 
-type TestDocument = {
-  fileName: string;
+type TestDocument = vscode.TextDocument & {
   version: number;
-  uri: { scheme: string; toString: () => string };
-  getText: () => string;
-  offsetAt: (position: vscode.Position) => number;
-  positionAt: (offset: number) => vscode.Position;
   setSource: (source: string) => void;
+};
+
+const hoverMarkdownFor = (hover: vscode.Hover | null | undefined): vscode.MarkdownString => {
+  expect(hover?.contents).toHaveLength(1);
+  const content = hover?.contents[0];
+  if (!(content instanceof vscode.MarkdownString)) throw new Error("Expected one Hover MarkdownString");
+  return content;
 };
 
 const documentFor = (
@@ -65,10 +71,18 @@ const documentFor = (
     return offset + Math.min(Math.max(position.character, 0), lines[line]!.length);
   };
 
+  const base = sourcePositionTestDocument(1, initialSource, fileName);
   const document: TestDocument = {
+    ...base,
     fileName,
     version: 1,
-    uri: { scheme, toString: () => `${scheme}://${fileName}` },
+    uri: {
+      ...base.uri,
+      scheme,
+      with: base.uri.with,
+      toString: () => `${scheme}://${fileName}`,
+      toJSON: () => ({ scheme, authority: "", path: fileName, query: "", fragment: "" })
+    },
     getText: () => source,
     offsetAt,
     positionAt,
@@ -148,12 +162,12 @@ describe("VS Code native nui Hover provider", () => {
     const from = line.lastIndexOf(".startLength") + 1;
     const to = from + 11;
     for (const caret of [from, from + 2, to]) {
-      const hover = await provider.provideHover(document as vscode.TextDocument, new vscode.Position(2, caret), tokenFor());
+      const hover = await provider.provideHover(document, new vscode.Position(2, caret), tokenFor());
       expect(hover?.range).toMatchObject({ start: { line: 2, character: from }, end: { line: 2, character: to } });
-      expect((hover?.contents as unknown as vscode.MarkdownString).value).toContain('`number`');
+      expect(hoverMarkdownFor(hover).value).toContain('`number`');
     }
     for (const caret of [from - 1, to + 1]) {
-      expect(await provider.provideHover(document as vscode.TextDocument, new vscode.Position(2, caret), tokenFor())).toBeUndefined();
+      expect(await provider.provideHover(document, new vscode.Position(2, caret), tokenFor())).toBeUndefined();
     }
     expect(evaluateCurrent).not.toHaveBeenCalled();
   });
@@ -172,7 +186,7 @@ describe("VS Code native nui Hover provider", () => {
     const evaluateCurrent = vi.fn(async () => snapshot);
     const provider = createNuiHoverProvider(() => session, { evaluateCurrent } as NuiHoverRuntimeEvaluationService);
     const hoverAt = (line: number, character: number) =>
-      provider.provideHover(document as vscode.TextDocument, new vscode.Position(line, character), tokenFor());
+      provider.provideHover(document, new vscode.Position(line, character), tokenFor());
 
     for (const [line, character] of [
       [1, "style ".length], [4, "layer ".length], [5, "point A[".length],
@@ -184,7 +198,7 @@ describe("VS Code native nui Hover provider", () => {
     const character = lines[6].indexOf("from: A") + "from: ".length;
     const hover = await hoverAt(6, character) as vscode.Hover | undefined;
     expect(hover?.range).toMatchObject({ start: { line: 6, character }, end: { line: 6, character: character + 1 } });
-    expect((hover?.contents as vscode.MarkdownString | undefined)?.value).toContain("A · free point");
+    expect(hoverMarkdownFor(hover).value).toContain("A · free point");
     expect(evaluateCurrent).toHaveBeenCalledTimes(1);
   });
 
@@ -210,7 +224,7 @@ describe("VS Code native nui Hover provider", () => {
     const referenceStart = line.indexOf("from: A") + "from: ".length;
 
     const hover = await provider.provideHover(
-      document as vscode.TextDocument,
+      document,
       new vscode.Position(2, referenceStart),
       tokenFor()
     ) as vscode.Hover | undefined;
@@ -220,7 +234,7 @@ describe("VS Code native nui Hover provider", () => {
       start: { line: 2, character: referenceStart },
       end: { line: 2, character: referenceStart + 1 }
     });
-    const markdown = hover?.contents as vscode.MarkdownString | undefined;
+    const markdown = hoverMarkdownFor(hover);
     expect(markdown?.value).toContain("A · free point");
     expect(markdown?.value).toContain("**座標:** \\(1, 2\\)");
     expect(markdown?.isTrusted).toEqual({
@@ -244,10 +258,10 @@ describe("VS Code native nui Hover provider", () => {
 
     expect(commandUri.startsWith(`command:${nuiHoverRevealSourceReferenceCommand}?`)).toBe(true);
     expect(JSON.parse(decodeURIComponent(encodedArgs))).toEqual([args]);
-    expect(currentNuiHoverReferenceRange(document as vscode.TextDocument, args)).not.toBeNull();
+    expect(currentNuiHoverReferenceRange(document, args)).not.toBeNull();
 
     document.setSource(source.replace("Base", "Changed"));
-    expect(currentNuiHoverReferenceRange(document as vscode.TextDocument, args)).toBeNull();
+    expect(currentNuiHoverReferenceRange(document, args)).toBeNull();
   });
 
   it("does not start runtime evaluation outside a geometry semantic target", async () => {
@@ -261,7 +275,7 @@ describe("VS Code native nui Hover provider", () => {
     );
 
     const hover = await provider.provideHover(
-      document as vscode.TextDocument,
+      document,
       new vscode.Position(1, 1),
       tokenFor()
     );
@@ -286,21 +300,21 @@ describe("VS Code native nui Hover provider", () => {
     );
     const start = source.lastIndexOf("dx");
     const hover = await provider.provideHover(
-      document as unknown as vscode.TextDocument,
+      document,
       document.positionAt(start + 1),
       tokenFor()
     ) as vscode.Hover | undefined;
     expect(hover?.range).toMatchObject({ start: document.positionAt(start), end: document.positionAt(start + 2) });
-    expect((hover?.contents as unknown as vscode.MarkdownString).value).toContain("dx: 2 + 3");
+    expect(hoverMarkdownFor(hover).value).toContain("dx: 2 + 3");
     expect(evaluateCurrent).not.toHaveBeenCalled();
 
     document.setSource(source.replace("dx: 2 + 3", "dx: 7"));
     const updated = await provider.provideHover(
-      document as unknown as vscode.TextDocument,
+      document,
       document.positionAt(document.getText().lastIndexOf("dx") + 1),
       tokenFor()
     ) as vscode.Hover | undefined;
-    expect((updated?.contents as unknown as vscode.MarkdownString).value).toContain("dx: 7");
+    expect(hoverMarkdownFor(updated).value).toContain("dx: 7");
     expect(evaluateCurrent).not.toHaveBeenCalled();
   });
 
@@ -317,13 +331,13 @@ describe("VS Code native nui Hover provider", () => {
     const position = document.positionAt(offset);
 
     const hover = await provider.provideHover(
-      document as vscode.TextDocument,
+      document,
       position,
       tokenFor()
     ) as vscode.Hover | undefined;
 
-    expect((hover?.contents as vscode.MarkdownString).value).toContain("ordinary side followed by mirrored side");
-    expect((hover?.contents as vscode.MarkdownString).value).toContain("labels appear only on the ordinary side");
+    expect(hoverMarkdownFor(hover).value).toContain("ordinary side followed by mirrored side");
+    expect(hoverMarkdownFor(hover).value).toContain("labels appear only on the ordinary side");
     expect(evaluateCurrent).not.toHaveBeenCalled();
   });
 
@@ -339,12 +353,12 @@ describe("VS Code native nui Hover provider", () => {
     const start = source.indexOf("accent");
 
     const hover = await provider.provideHover(
-      document as vscode.TextDocument,
+      document,
       new vscode.Position(2, start - source.lastIndexOf("\n", start) - 1),
       tokenFor()
     ) as vscode.Hover | undefined;
 
-    expect((hover?.contents as vscode.MarkdownString).value).toBe(
+    expect(hoverMarkdownFor(hover).value).toBe(
       "Theme role: accent\n\nFollows the current Canvas theme. Choosing a color in the color picker converts this role to a fixed #RRGGBB color."
     );
     expect(hover?.range).toMatchObject({
@@ -393,7 +407,7 @@ describe("VS Code native nui Hover provider", () => {
       const line = before.split("\n").length - 1;
       const character = offset - (before.lastIndexOf("\n") + 1);
       const hover = await provider.provideHover(
-        document as vscode.TextDocument,
+        document,
         new vscode.Position(line, character),
         tokenFor()
       );
@@ -402,7 +416,7 @@ describe("VS Code native nui Hover provider", () => {
 
     const roleBefore = source.slice(0, roleStart);
     const roleHover = await provider.provideHover(
-      document as vscode.TextDocument,
+      document,
       new vscode.Position(
         roleBefore.split("\n").length - 1,
         roleStart - (roleBefore.lastIndexOf("\n") + 1)
@@ -423,12 +437,12 @@ describe("VS Code native nui Hover provider", () => {
     );
 
     const hover = await provider.provideHover(
-      document as vscode.TextDocument,
+      document,
       new vscode.Position(1, "point ".length),
       tokenFor()
     ) as vscode.Hover | undefined;
 
-    const markdown = hover?.contents as vscode.MarkdownString | undefined;
+    const markdown = hoverMarkdownFor(hover);
     expect(markdown?.value).toContain("A · free point");
     expect(markdown?.value).toContain("Geometry unavailable");
   });
@@ -445,7 +459,7 @@ describe("VS Code native nui Hover provider", () => {
     );
 
     const result = provider.provideHover(
-      document as vscode.TextDocument,
+      document,
       new vscode.Position(1, "point ".length),
       tokenFor(cancellation)
     );
@@ -466,7 +480,7 @@ describe("VS Code native nui Hover provider", () => {
     );
 
     const result = provider.provideHover(
-      document as vscode.TextDocument,
+      document,
       new vscode.Position(1, "point ".length),
       tokenFor()
     );
@@ -495,7 +509,7 @@ describe("VS Code native nui Hover provider", () => {
     const start = line.indexOf("前身頃");
 
     const hover = await provider.provideHover(
-      document as vscode.TextDocument,
+      document,
       new vscode.Position(2, start + 1),
       tokenFor()
     ) as vscode.Hover | undefined;

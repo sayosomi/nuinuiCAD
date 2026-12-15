@@ -311,7 +311,7 @@ type DocumentSession = VscodeWebviewSessionBase & {
   pendingCanvasFocus: { requestId: number } | null;
   pendingSourceDefinitionRequest: {
     requestId: number;
-    generated?: CanvasGeneratedSelectionProof;
+    generated: CanvasGeneratedSelectionProof | null;
     focus?: ReturnType<typeof generatedDefinitionFocusFor>;
     noticeIsCurrent?: (runtimeElementId: string, documentVersion: number) => boolean;
     ordinaryNoticeGraph?: VscodeMultiDocumentDiagnosticSnapshot["graph"];
@@ -1702,7 +1702,8 @@ export const activate = (
     documentUri: string;
     diagnostic: unknown;
   }[] {
-    const documentUri = String(canonicalVscodeDocumentId(document.uri));
+    const documentId = canonicalVscodeDocumentId(document.uri);
+    const documentUri = String(documentId);
     const analysis = openDocumentAnalysis.peek(document);
     const local = analysis?.getSource() === document.getText()
       ? [
@@ -1721,7 +1722,7 @@ export const activate = (
         .filter((diagnostic) => diagnostic.location.source.kind === "root-current" &&
           String(diagnostic.location.source.documentId) === documentUri)
         .map((diagnostic) => ({ documentUri, diagnostic })),
-      ...(graph?.graph.nodes.get(documentUri)?.sourceDiagnostics ?? [])
+      ...(graph?.graph.nodes.get(documentId)?.sourceDiagnostics ?? [])
         .map((diagnostic) => ({ documentUri, diagnostic })),
       ...(graph?.compiled?.diagnostics ?? []).map((diagnostic) => ({ documentUri, diagnostic })),
       ...(graph?.compiled?.bindingIssueDiagnostics ?? []).map((diagnostic) => ({ documentUri, diagnostic }))
@@ -1768,7 +1769,8 @@ export const activate = (
       };
     }
     const range = diagnostic.range;
-    if (!range || typeof range !== "object" || !Number.isSafeInteger(currentSourceRevision)) return null;
+    if (!range || typeof range !== "object" || currentSourceRevision === undefined ||
+        !Number.isSafeInteger(currentSourceRevision)) return null;
     const positions = range as {
       start?: { line?: unknown; character?: unknown };
       end?: { line?: unknown; character?: unknown };
@@ -1836,7 +1838,12 @@ export const activate = (
           compiled.spans.sourceMap.sourceRevision !== snapshot.graph.rootSource.sourceRevision) {
         return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.canvasSourceMapUnavailable" };
       }
-      const owner = sourceOwnerForRuntimeElementId(compiled, diagnostic.elementId);
+      const owner = sourceOwnerForRuntimeElementId({
+        statementMap: compiled.statementMap,
+        statements: compiled.statements,
+        moduleMaterialization: compiled.moduleMaterialization,
+        moduleRuntimeContext: compiled.moduleRuntimeContext
+      }, diagnostic.elementId);
       if (!owner) {
         return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.canvasElementOwnerMissing" };
       }
@@ -1969,7 +1976,7 @@ export const activate = (
             ? (hostDiagnostic as Record<string, unknown>).severity
             : undefined;
           return hostSeverity === "error" &&
-            sourceSpan?.sourceRevision === currentHostSourceRevision &&
+            sourceSpan !== null && sourceSpan.sourceRevision === currentHostSourceRevision &&
             sourceDocumentUri === provenance.documentUri &&
             sourceSpan.from === range.from && sourceSpan.to === range.to &&
             outputPreviewSourceDiagnosticIdentityMatchesFor(
@@ -3007,7 +3014,7 @@ export const activate = (
         }
       }
       if (session.surfaceKind === "canvas") postCanvasCompilerFailure(session);
-      else {
+      else if (session.surfaceFeedbackSession) {
         const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
         if (!incarnationId) continue;
         void session.panel.webview.postMessage({
@@ -3070,6 +3077,7 @@ export const activate = (
       return;
     }
 
+    if (publication.status !== "current") return;
     session.canvasGraphUpdateDocumentVersion = undefined;
     const graphIdentity: VscodeCanvasFeedbackGraphIdentity = {
       hostDocumentUri: publication.graph.rootDocumentId,
@@ -6273,24 +6281,23 @@ export const activate = (
       if (!session) return;
 
       const requestId = nextNavigationRequestId++;
+      const baseRequest = {
+        type: "canvasNavigationRequest" as const,
+        requestId,
+        documentVersion: target.documentVersion,
+        normalizedSourceOffset: target.normalizedSourceOffset
+      };
       session.pendingCanvasNavigation = {
         sourceAnchor: { editor, rawSource: editor.document.getText() },
-        request: {
-          type: "canvasNavigationRequest",
-          requestId,
-          documentVersion: target.documentVersion,
-          normalizedSourceOffset: target.normalizedSourceOffset,
-          ...(target.graphRevision === null
-            ? {}
-            : {
-                sourceTarget: target.target,
-                sourceRevision: target.sourceRevision,
-                graphRevision: target.graphRevision,
-                ...(target.runtimeProjection === undefined
-                  ? {}
-                  : { runtimeProjection: target.runtimeProjection })
-              })
-        }
+        request: target.graphRevision === null
+          ? baseRequest
+          : {
+              ...baseRequest,
+              sourceTarget: target.target,
+              sourceRevision: target.sourceRevision,
+              graphRevision: target.graphRevision,
+              ...(target.runtimeProjection === undefined ? {} : { runtimeProjection: target.runtimeProjection })
+            }
       };
       session.pendingCanvasFocus = null;
       session.inFlightCanvasNavigation = null;

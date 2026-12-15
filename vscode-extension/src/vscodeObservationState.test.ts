@@ -50,7 +50,8 @@ const hostFactsFor = (document: VscodeObservationHostDocument) => {
 const accept = (
   state: VscodeObservationState,
   snapshot = runtimeSnapshot(),
-  overrides: Partial<Parameters<VscodeObservationState["acceptCanvasPublication"]>[0]> = {}
+  overrides: Partial<Pick<Parameters<VscodeObservationState["acceptCanvasPublication"]>[0],
+    "sessionDocumentUri" | "sessionSurfaceKind" | "sessionIsCurrent" | "currentDocumentVersion">> = {}
 ) => state.acceptCanvasPublication({
   sessionDocumentUri: "file:///tmp/pattern.nui",
   sessionSurfaceKind: "canvas",

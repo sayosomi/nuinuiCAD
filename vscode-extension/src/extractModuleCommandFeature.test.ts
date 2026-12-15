@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   registerCommand: vi.fn(),
   writable: true,
-  executeCommand: vi.fn(() => Promise.resolve()),
+  executeCommand: vi.fn<(command: string, ...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
   showInputBox: vi.fn(),
   showQuickPick: vi.fn(),
   showErrorMessage: vi.fn(),
@@ -189,7 +189,7 @@ const commandFeatureFor = (input: {
     activeSourceEditor: () => input.editor as never,
     sourceEditorForDocument: () => (input.canvasEditor ?? input.editor) as never,
     activeCanvasEndpoint: () => input.endpoint ?? null,
-    navigateCanvasToSourceOffset: input.navigate ?? vi.fn(() => ({ accepted: true })),
+    navigateCanvasToSourceOffset: input.navigate ?? vi.fn((): CanvasNavigationHandoffResult => ({ accepted: true })),
     applySourceLineSplices: input.apply ?? (async () => true),
     displayLanguageFor: () => input.displayLanguage ?? "en"
   });
@@ -1021,7 +1021,7 @@ describe("VS Code Extract Module command feature", () => {
       activeSourceEditor: () => sourceActive ? sourceEditor as never : undefined,
       sourceEditorForDocument: () => canvasEditor as never,
       activeCanvasEndpoint: () => canvasActive ? endpoint : null,
-      navigateCanvasToSourceOffset: vi.fn(() => ({ accepted: true })),
+      navigateCanvasToSourceOffset: vi.fn((): CanvasNavigationHandoffResult => ({ accepted: true })),
       applySourceLineSplices: async () => true
     });
 

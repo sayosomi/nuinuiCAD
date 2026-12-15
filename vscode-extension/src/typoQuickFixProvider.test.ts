@@ -334,7 +334,7 @@ it.each(["edited", "closed/reopened", "different session", "new search"] as cons
     const apply = createNuiTypoQuickFixApplyHandler(() => session);
     const diagnostic = diagnosticFor(doc, "undefined-binding");
     const result = provider.provideCodeActions(doc as unknown as vscode.TextDocument,
-      diagnostic.range, { diagnostics: [diagnostic], triggerKind: 1 },
+      diagnostic.range, { diagnostics: [diagnostic], triggerKind: 1, only: undefined },
       { isCancellationRequested: false } as vscode.CancellationToken) as vscode.CodeAction[];
     const payload = payloadFor(result[0]!);
     let finish!: () => void;

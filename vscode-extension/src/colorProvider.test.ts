@@ -39,6 +39,11 @@ import { LEGACY_CANVAS_THEME } from "../../src/components/canvasTheme";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import { createNuiColorProvider } from "./colorProvider";
 
+const token: vscode.CancellationToken = {
+  isCancellationRequested: false,
+  onCancellationRequested: () => ({ dispose: () => undefined })
+};
+
 const documentFor = (initialSource: string, fileName = "/tmp/guide.nui") => {
   let source = initialSource;
   const positionAt = (offset: number) => {
@@ -83,20 +88,20 @@ describe("VS Code fixed-color provider", () => {
     const document = documentFor(source);
     const session = createLanguageAnalysisSession(source);
     const provider = createNuiColorProvider(() => session);
-    const colors = provider.provideDocumentColors(document) as vscode.ColorInformation[];
+    const colors = provider.provideDocumentColors(document, token) as vscode.ColorInformation[];
     expect(colors.map(({ range, color }) => [
       source.slice(document.offsetAt(range.start), document.offsetAt(range.end)), color.red, color.green, color.blue, color.alpha
     ])).toEqual([["#D0FBB2", 208 / 255, 251 / 255, 178 / 255, 1], ["#6f2F00", 111 / 255, 47 / 255, 0, 1]]);
     const presentations = provider.provideColorPresentations(new vscode.Color(0, 128 / 255, 1, 0.25), {
       document, range: colors[0]!.range
-    } as vscode.ColorPresentationContext) as vscode.ColorPresentation[];
+    }, token) as vscode.ColorPresentation[];
     expect(presentations.map(presentation => presentation.label)).toEqual(["#0080ff"]);
     const edit = presentations[0]!.textEdit!;
     const updated = source.slice(0, document.offsetAt(edit.range.start)) + edit.newText +
       source.slice(document.offsetAt(edit.range.end));
     expect(updated).toBe(source.replace('"#D0FBB2"', '"#0080ff"'));
     document.setSourceText(updated);
-    const next = provider.provideDocumentColors(document) as vscode.ColorInformation[];
+    const next = provider.provideDocumentColors(document, token) as vscode.ColorInformation[];
     expect(next.map(({ range, color }) => ({
       hex: updated.slice(document.offsetAt(range.start), document.offsetAt(range.end)),
       color
@@ -123,7 +128,7 @@ describe("VS Code fixed-color provider", () => {
     const session = createLanguageAnalysisSession(source);
     const provider = createNuiColorProvider(() => session);
 
-    const colors = provider.provideDocumentColors(documentFor(source)) as vscode.ColorInformation[];
+    const colors = provider.provideDocumentColors(documentFor(source), token) as vscode.ColorInformation[];
 
     expect(colors).toHaveLength(2);
     expect(colors[0]).toMatchObject({
@@ -170,7 +175,7 @@ describe("VS Code fixed-color provider", () => {
     const document = documentFor(source);
     const session = createLanguageAnalysisSession(source);
     const withoutTheme = createNuiColorProvider(() => session, () => null);
-    expect(withoutTheme.provideDocumentColors(document)).toHaveLength(1);
+    expect(withoutTheme.provideDocumentColors(document, token)).toHaveLength(1);
 
     const theme = {
       ...LEGACY_CANVAS_THEME,
@@ -182,7 +187,7 @@ describe("VS Code fixed-color provider", () => {
       error: "#404142"
     };
     const withTheme = createNuiColorProvider(() => session, () => theme);
-    const colors = withTheme.provideDocumentColors(document) as vscode.ColorInformation[];
+    const colors = withTheme.provideDocumentColors(document, token) as vscode.ColorInformation[];
 
     expect(colors).toHaveLength(7);
     expect(colors.slice(1).map((entry) => entry.color)).toEqual([
@@ -213,7 +218,7 @@ describe("VS Code fixed-color provider", () => {
     const presentations = provider.provideColorPresentations(new vscode.Color(0x12 / 255, 0x34 / 255, 0x56 / 255, 1), {
       document,
       range
-    } as vscode.ColorPresentationContext);
+    }, token);
 
     expect(presentations).toEqual([expect.objectContaining({
       label: "#123456",
@@ -228,10 +233,10 @@ describe("VS Code fixed-color provider", () => {
     const provider = createNuiColorProvider(() => session);
     const start = source.indexOf("accent");
     const range = new vscode.Range(document.positionAt(start), document.positionAt(start + "accent".length));
-    const context = { document, range } as vscode.ColorPresentationContext;
+    const context = { document, range };
 
-    const first = provider.provideColorPresentations(new vscode.Color(1, 0, 0, 1), context);
-    const second = provider.provideColorPresentations(new vscode.Color(0, 1, 0, 1), context);
+    const first = provider.provideColorPresentations(new vscode.Color(1, 0, 0, 1), context, token);
+    const second = provider.provideColorPresentations(new vscode.Color(0, 1, 0, 1), context, token);
 
     expect(first).toEqual([expect.objectContaining({
       label: "#ff0000",
@@ -251,11 +256,11 @@ describe("VS Code fixed-color provider", () => {
     const provider = createNuiColorProvider(() => session);
     const start = source.indexOf("accent");
     const range = new vscode.Range(document.positionAt(start), document.positionAt(start + "accent".length));
-    const context = { document, range } as vscode.ColorPresentationContext;
+    const context = { document, range };
 
     const presentations = provider.provideColorPresentations(
       new vscode.Color(18 / 255, 52 / 255, 86 / 255, 0.5),
-      context
+      context, token
     );
 
     expect(presentations).toEqual([expect.objectContaining({
@@ -276,13 +281,13 @@ describe("VS Code fixed-color provider", () => {
     expect(provider.provideColorPresentations(new vscode.Color(1, 0, 0, 1), {
       document,
       range
-    } as vscode.ColorPresentationContext)).toEqual([expect.objectContaining({ label: "#ff0000" })]);
+    }, token)).toEqual([expect.objectContaining({ label: "#ff0000" })]);
     theme = LEGACY_CANVAS_THEME;
     const staleRange = new vscode.Range(document.positionAt(start - 1), document.positionAt(start + "accent".length));
     expect(provider.provideColorPresentations(new vscode.Color(1, 0, 0, 1), {
       document,
       range: staleRange
-    } as vscode.ColorPresentationContext)).toEqual([]);
+    }, token)).toEqual([]);
 
     const originalSnapshot = session.themeRoleColors.bind(session);
     vi.spyOn(session, "themeRoleColors").mockImplementation(() => {
@@ -292,7 +297,7 @@ describe("VS Code fixed-color provider", () => {
     expect(provider.provideColorPresentations(new vscode.Color(1, 0, 0, 1), {
       document,
       range
-    } as vscode.ColorPresentationContext)).toEqual([]);
+    }, token)).toEqual([]);
   });
 
   it("offers one canonical token-only edit after revalidating the exact current range", () => {
@@ -304,7 +309,7 @@ describe("VS Code fixed-color provider", () => {
 
     const presentations = provider.provideColorPresentations(
       new vscode.Color(1.2, 0.5, -0.1, 0.25),
-      { document, range } as vscode.ColorPresentationContext
+      { document, range }, token
     );
 
     expect(presentations).toEqual([expect.objectContaining({
@@ -325,7 +330,7 @@ describe("VS Code fixed-color provider", () => {
     expect(provider.provideColorPresentations(new vscode.Color(1, 0, 0, 1), {
       document,
       range: staleRange
-    } as vscode.ColorPresentationContext)).toEqual([]);
+    }, token)).toEqual([]);
 
     const originalSnapshot = session.sourceColorSwatches.bind(session);
     vi.spyOn(session, "sourceColorSwatches").mockImplementation(() => {
@@ -335,13 +340,13 @@ describe("VS Code fixed-color provider", () => {
     expect(provider.provideColorPresentations(new vscode.Color(1, 0, 0, 1), {
       document,
       range
-    } as vscode.ColorPresentationContext)).toEqual([]);
+    }, token)).toEqual([]);
 
     const unsupported = documentFor(source, "/tmp/guide.txt");
-    expect(provider.provideDocumentColors(unsupported)).toEqual([]);
+    expect(provider.provideDocumentColors(unsupported, token)).toEqual([]);
     expect(provider.provideColorPresentations(new vscode.Color(1, 0, 0, 1), {
       document: unsupported,
       range
-    } as vscode.ColorPresentationContext)).toEqual([]);
+    }, token)).toEqual([]);
   });
 });

@@ -40,7 +40,7 @@ const world = (initial: string) => {
     if (!state) return undefined;
     const { compiled } = state;
     const evaluation = evaluateElementsReference(compiled.document.elements,
-      buildEvaluationOptions({ compiledDocument: compiled }));
+      buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
     return {
       compiled, evaluation, source: "reference" as const, rustEligible: false,
       proof: {
@@ -166,7 +166,7 @@ describe("full authored Source validity for Output Preview export", () => {
     expect(graph.valid).toBe(true);
     if (!isLastGoodDslDocument(compiled)) throw new Error(JSON.stringify(compiled.diagnostics));
     const authoringResult = evaluateElementsReference(compiled.document.elements,
-      buildEvaluationOptions({ compiledDocument: compiled }));
+      buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
     // Deliberately make the formal projection unusable as an authoring proof.
     const snapshot = { graph, compiled, documentVersion: 1, graphRevision: 2, rootGeneration: 3, diagnostics: [] };
     const state: VscodeMultiDocumentDiagnosticsState = {

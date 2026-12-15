@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { sourcePositionTestDocument } from "./sourcePositionTestDocument";
 
 const mocks = vi.hoisted(() => ({
   selectionListeners: [] as Array<(event: { textEditor: TestEditor; kind?: number }) => void>,
@@ -6,12 +7,7 @@ const mocks = vi.hoisted(() => ({
   closeListeners: [] as Array<(document: TestDocument) => void>
 }));
 
-type TestDocument = {
-  uri: { scheme: string; toString: () => string };
-  fileName: string;
-  languageId: string;
-  version: number;
-};
+type TestDocument = ReturnType<typeof sourcePositionTestDocument>;
 
 type TestEditor = {
   document: TestDocument;
@@ -49,12 +45,7 @@ vi.mock("vscode", () => ({
 
 import { registerVscodeSourceAuthoringPositionFeature } from "./sourceAuthoringPositionFeature";
 
-const documentFor = (version = 1): TestDocument => ({
-  uri: { scheme: "file", toString: () => "file:///pattern.nui" },
-  fileName: "/pattern.nui",
-  languageId: "nui",
-  version
-});
+const documentFor = sourcePositionTestDocument;
 
 beforeEach(() => {
   mocks.selectionListeners.length = 0;
