@@ -711,3 +711,22 @@ it("preserves whole-array aliases and selects just the authored scalar literal m
     expect(queryDslReferenceSpellingEdits(source, compiled, from + 1)[direction]?.newText).toBe(replacement);
   }
 });
+
+it("keeps a drawable's geometry collection and its independently selected typed index distinct", () => {
+  const { source, compiled } = fixture([
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 10, y: 10)",
+    "const points: point[] = [A, B]",
+    "const idx: number = 0",
+    "line Probe = segment(start: ::points[::idx], end: B)"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const token of ["::points", "::idx"]) {
+    const from = source.normalizedSource.lastIndexOf(token);
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten).toEqual({
+      from, to: from + token.length, expectedText: token, newText: token.slice(2)
+    });
+    const stale = { ...compiled, moduleGeometryRuntime: undefined };
+    expect(queryDslReferenceSpellingEdits(source, stale, from + 1)).toEqual({});
+  }
+});
