@@ -487,6 +487,44 @@ fn resolve_direct_activity(
     resolved
 }
 
+/// Closed type schema for the five authored Style reads.
+pub(crate) fn effective_style_read_type(property: &str) -> Option<super::scalars::ScalarType> {
+    use super::scalars::ScalarType;
+    Some(match property {
+        "style.color" => ScalarType::String,
+        "style.fill" => ScalarType::Optional {
+            value_type: Box::new(ScalarType::String),
+        },
+        "style.width" | "style.fillOpacity" => ScalarType::Number,
+        "style.lineType" => ScalarType::Choice {
+            options: ["solid", "dashed", "dotted"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        },
+        _ => return None,
+    })
+}
+
+pub(crate) fn style_origin_value_selector(property: &str) -> Option<&str> {
+    let key = property.strip_prefix("style-origin:")?;
+    matches!(
+        key,
+        "style.color" | "style.fill" | "style.width" | "style.lineType" | "style.fillOpacity"
+    )
+    .then_some(key)
+}
+
+pub(crate) fn effective_style_wire_type(property: &str) -> Option<super::scalars::ScalarType> {
+    use super::scalars::ScalarType;
+    if style_origin_value_selector(property).is_some() {
+        return Some(ScalarType::Optional {
+            value_type: Box::new(ScalarType::String),
+        });
+    }
+    effective_style_read_type(property)
+}
+
 #[cfg(test)]
 mod provenance_tests {
     use super::*;
@@ -624,42 +662,4 @@ mod provenance_tests {
         );
         assert!(runtime["plain"].resolution["widthPx"]["winner"].is_null());
     }
-}
-
-/// Closed type schema for the five authored Style reads.
-pub(crate) fn effective_style_read_type(property: &str) -> Option<super::scalars::ScalarType> {
-    use super::scalars::ScalarType;
-    Some(match property {
-        "style.color" => ScalarType::String,
-        "style.fill" => ScalarType::Optional {
-            value_type: Box::new(ScalarType::String),
-        },
-        "style.width" | "style.fillOpacity" => ScalarType::Number,
-        "style.lineType" => ScalarType::Choice {
-            options: ["solid", "dashed", "dotted"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-        },
-        _ => return None,
-    })
-}
-
-pub(crate) fn style_origin_value_selector(property: &str) -> Option<&str> {
-    let key = property.strip_prefix("style-origin:")?;
-    matches!(
-        key,
-        "style.color" | "style.fill" | "style.width" | "style.lineType" | "style.fillOpacity"
-    )
-    .then_some(key)
-}
-
-pub(crate) fn effective_style_wire_type(property: &str) -> Option<super::scalars::ScalarType> {
-    use super::scalars::ScalarType;
-    if style_origin_value_selector(property).is_some() {
-        return Some(ScalarType::Optional {
-            value_type: Box::new(ScalarType::String),
-        });
-    }
-    effective_style_read_type(property)
 }
