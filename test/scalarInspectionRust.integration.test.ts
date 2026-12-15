@@ -4076,7 +4076,7 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
     "const angle: number = Edge#startAngleDeg", "const length: number = Edge#length",
     "const startX: number = Edge#start#x", "const startY: number = Edge#start#y",
     "const endX: number = Edge#end#x", "const endY: number = Edge#end#y"];
-  const plain = ["nui 1", "line AB = segment(start: (0, 0), end: (3, 4))",
+  const plain = [...lineRead(0, 1, 1).slice(0, 4), "line AB = segment(start: (0, 0), end: (3, 4))",
     "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 3, y: 4)",
     "const scalar: number = 3 + 4", "const geometry: number = AB#length",
     "const builtin: number = distance(A, B)"];
@@ -4088,6 +4088,11 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
       values: [["first", 30, "H", 0], ["second", 50, "H", 1], ["expressionIndex", 50, "H", 1], ["dynamic", 50, "H", 1]] },
     { label: "actual generated endpoint vs authored copy", lines: staged, kind: "generated",
       values: [["baseline", 35, "L_base", 1], ["finalAngle", 65, "L", 1], ["selected", 35, "L_base", 1], ["ordinary", 35]] },
+    { label: "failed first generated row does not fall back to its live sibling", kind: "generated",
+      lines: ["nui 1", "for i in range(min: 0, max: 1, step: 1) {",
+        "  line H = segment(start: (0, 0), end: (10 / i, 0))", "}",
+        "const failed: number = H[0]#length", "const surviving: number = H[1]#length"],
+      values: [["failed", null, "H", 0], ["surviving", 10, "H", 1]] },
     { label: "nested generated path plus same-value sibling", lines: nested, kind: "generated",
       values: [["first", 0, "P", 0], ["last", 11, "P", 3], ["sameValue", 0, "Q", 0]] },
     { label: "plain ordinary route", lines: plain, kind: "plain",
@@ -4145,6 +4150,51 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
         expect(carryPlans).toHaveLength(lines.some(line => line.startsWith("group Local")) ? 2 : 1);
       }
       const carryByConsumer = new Map<string, string>();
+      const checkCarry = (consumer: string, bindingId: string, sourceOrder: number) => {
+        carryByConsumer.set(consumer, bindingId);
+        const parents = wire.bindingVersions?.immutableForGroups?.filter(plan =>
+          plan.geometryCarries?.some(carry => carry.bindingId === bindingId));
+        expect(parents).toHaveLength(1);
+        const plan = parents![0]!;
+        const ownerMeta = wire.bindingVersions?.forGroupOwners.find(x => x.ownerStatementId === plan.ownerStatementId);
+        expect(ownerMeta).toBeDefined();
+        expect(ownerMeta!.exitSourceOrder).toBeLessThanOrEqual(sourceOrder);
+        const ownerElement = fixture.elements.find(element => element.id === ownerMeta!.elementId);
+        const sourcePlan = compiled.bindingVersions?.immutableForGroups?.get(plan.ownerStatementId);
+        expect(sourcePlan?.geometryCarries?.map(carry => carry.bindingId)).toContain(bindingId);
+        const carry = plan.geometryCarries?.find(x => x.bindingId === bindingId);
+        if (!carry) throw new Error("missing exact owning carry");
+        expect(carry.nextSourceOrder).toBe(sourcePlan?.geometryCarries?.find(x => x.bindingId === bindingId)?.nextSourceOrder);
+        const zeroIteration = lines.includes("const empty: number[] = []");
+        const seedName = zeroIteration ? "seed" : consumer === "inner" ? "Curve40" : "Curve25";
+        expect(ownerElement).toMatchObject({ type: "forGroup", carries: expect.arrayContaining([
+          expect.objectContaining({ name: "Edge", initializer: seedName })
+        ]) });
+        if (zeroIteration) {
+          const seedIndex = compiled.statements.findIndex(statement => statement.kind === "typedDeclaration" &&
+            statement.name === "seed");
+          const seedId = compiled.statementMap?.statementIdByStatementIndex?.get(seedIndex);
+          expect(seedId).toBeTruthy();
+          expect(carry.initializerTarget).toMatchObject({ kind: "geometryValue", statementId: seedId,
+            occurrence: { sourceStatementId: seedId, instancePath: [] } });
+          expect(carry.nextTarget).toMatchObject({ kind: "geometryCarry", bindingId });
+        } else {
+          const nextName = consumer === "inner" ? "Curve25" : lines.find(line => line.startsWith("  next Edge = "))!.split(" = ")[1]!;
+          const sourceId = (name: string) => fixture.elements.find(element => element.name === name)?.id;
+          expect(sourceId(seedName)).toBeTruthy();
+          expect(sourceId(nextName)).toBeTruthy();
+          expect(carry.initializerTarget).toMatchObject({ statementId: sourceId(seedName), stagePath: ["final"] });
+          expect(carry.nextTarget).toMatchObject({ statementId: sourceId(nextName), stagePath: ["final"] });
+        }
+      };
+      const checkBrackets = (logical: string, span: { start: number; end: number } | undefined,
+        range: { start: number; end: number } | undefined) => {
+        if (!span || !range) throw new Error("missing authored occurrence delimiters");
+        expect(logical[range.start]).toBe("[");
+        expect(logical[range.end - 1]).toBe("]");
+        expect(range.start).toBeLessThan(span.start);
+        expect(range.end).toBeGreaterThan(span.end);
+      };
       for (const [name, expected, templateName, ordinal] of values) {
         const line = lines.findIndex(text => text.trimStart().startsWith(`const ${name}:`));
         const declaration = queryDslEvaluationResult(compiled, { line, character: lines[line]!.indexOf(`const ${name}`) + 6 });
@@ -4155,6 +4205,9 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
         const root = version?.initializer;
         const semantic = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)
           ?.rootScalarExpressionsByStatementId.get(owner.statementId)?.expression;
+        const statementIndex = compiled.statementMap?.statementIndexByStatementId?.get(owner.statementId);
+        const statement = statementIndex === undefined ? undefined : compiled.statements[statementIndex];
+        const logical = statement && compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from)?.logicalText;
         const baselineNegative = templateName !== undefined || kind === "carry";
         let templateId: string | undefined;
         if (baselineNegative) {
@@ -4173,6 +4226,12 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
               expect(semantic?.geometryProperties).toContainEqual(expect.objectContaining({ resolution: "resolved",
                 span: root.span, target: expect.objectContaining({ kind: "forGroupOccurrenceProperty",
                   statementId: templateId, occurrenceIndexSpan: root.forGroupOccurrenceIndex?.span }) }));
+              const authored = semantic?.geometryProperties.find(site => site.span.start === root.span.start);
+              const target = authored?.target;
+              if (!logical || target?.kind !== "forGroupOccurrenceProperty") throw new Error("missing authored indexed property");
+              checkBrackets(logical, target.occurrenceIndexSpan, target.occurrenceRange);
+              expect(root.forGroupOccurrencePointKey).toBeUndefined();
+              expect(root.stagePath).toBeUndefined();
             } else if (root.kind === "call") {
               const endpoint = root.args[0];
               expect(endpoint).toMatchObject({ kind: "geometryEndpoint", endpointKey: "start",
@@ -4185,6 +4244,16 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
                   target: expect.objectContaining({ kind: "forGroupOccurrence", statementId: templateId,
                     occurrenceIndexSpan: endpoint.target.index?.span }) })
               }));
+              const target = semantic?.geometryBuiltinArguments.find(arg => arg.argumentIndex === 0)?.reference.target;
+              if (!logical || target?.kind !== "forGroupOccurrence") throw new Error("missing authored indexed endpoint");
+              checkBrackets(logical, target.occurrenceIndexSpan, target.occurrenceRange);
+              expect(endpoint.endpointKey).toBe("start");
+              if (templateName === "L") {
+                const move = compiled.runtimeTransformationRecipes?.find(recipe =>
+                  recipe.construction === "move" && recipe.targets.some(target => target.ownerId === templateId));
+                expect(move?.stageName).toBeTruthy();
+                expect(endpoint.target.stagePath).toEqual([move!.stageName]);
+              } else expect(endpoint.target.stagePath).toBeUndefined();
             } else throw new Error("unexpected generated carrier");
           } else if (root.kind === "call") {
             const endpoint = root.args[0];
@@ -4192,8 +4261,7 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
               throw new Error("missing escaped carry endpoint");
             }
             const { bindingId } = endpoint.target;
-            carryByConsumer.set(name, bindingId);
-            expect(carryPlans?.filter(plan => plan.bindingId === bindingId)).toHaveLength(1);
+            checkCarry(name, bindingId, version.sourceOrder);
             expect(semantic?.geometryBuiltinArguments).toContainEqual(expect.objectContaining({
               argumentIndex: 0, reference: expect.objectContaining({ resolution: "resolved",
                 target: expect.objectContaining({ kind: "geometryCarry", bindingId }) })
@@ -4201,8 +4269,7 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
           } else {
             if (root.kind !== "geometryProperty" || !root.geometryCarryBindingId) throw new Error("missing escaped carry property");
             const bindingId = root.geometryCarryBindingId;
-            carryByConsumer.set(name, bindingId);
-            expect(carryPlans?.filter(plan => plan.bindingId === bindingId)).toHaveLength(1);
+            checkCarry(name, bindingId, version.sourceOrder);
             expect(semantic?.geometryProperties).toContainEqual(expect.objectContaining({
               span: root.span, resolution: "resolved", target: expect.objectContaining({ kind: "geometryCarry", bindingId })
             }));
@@ -4254,12 +4321,17 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
             const selected = generated?.[ordinal!];
             expect(selected?.templateElementId).toBe(templateId);
             const geometry = result.computedGeometry.get(selected!.generatedElementId);
-            expect(geometry).toBeDefined();
+            const paths = generated?.map(row => row.occurrencePath.map(step => step.iterationIndex));
             if (templateName === "P" || templateName === "Q") {
-              expect(generated?.map(row => row.occurrencePath.map(step => step.iterationIndex))).toEqual([
-                [0, 0], [0, 1], [1, 0], [1, 1]
-              ]);
+              expect(paths).toEqual([[0, 0], [0, 1], [1, 0], [1, 1]]);
+              const xs = generated?.map(row => result.computedGeometry.get(row.generatedElementId));
+              expect(xs).toEqual([0, 1, 10, 11].map(x => expect.objectContaining({ kind: "point", x, y: 5 })));
               expect(geometry).toMatchObject({ kind: "point", x: expected, y: 5 });
+            } else {
+              expect(paths).toEqual([[0], [1]]);
+              if (expected === null) expect(geometry).toBeUndefined();
+              else if (templateName === "H") expect(geometry).toMatchObject({ kind: "line", length: expected });
+              else expect(geometry).toMatchObject({ kind: "line", startAngleDeg: expected });
             }
           }
         }
@@ -4270,4 +4342,35 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
       }
     } finally { await rust.dispose(); }
   });
+  it("keeps same-named generated siblings distinct and refuses the ambiguous outside read", async () => {
+    const lines = ["nui 1", "group Left {", "  for i in range(min: 0, max: 0, step: 1) {",
+      "    line H = segment(start: (0, 0), end: (10, 0))", "  }", "}", "group Right {",
+      "  for j in range(min: 0, max: 0, step: 1) {", "    line H = segment(start: (0, 0), end: (10, 0))", "  }", "}"];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+    const templates = fixture.elements.filter(element => element.name === "H");
+    expect(templates).toHaveLength(2);
+    expect(templates[0]!.id).not.toBe(templates[1]!.id);
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const options = optionsFor(fixture);
+      expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluate(fixture.elements, options)]) {
+        const evaluated = evaluationPayloadToResult(payload);
+        expect(evaluated.errors).toEqual([]);
+        const siblings = templates.map(template => evaluated.forGroupGeneratedRows?.find(row => row.templateElementId === template.id));
+        expect(siblings.every(Boolean)).toBe(true);
+        expect(siblings[0]!.forGroupId).not.toBe(siblings[1]!.forGroupId);
+        expect(siblings[0]!.generatedElementId).not.toBe(siblings[1]!.generatedElementId);
+        expect(siblings.map(row => evaluated.computedGeometry.get(row!.generatedElementId))).toEqual([
+          expect.objectContaining({ kind: "line", length: 10 }), expect.objectContaining({ kind: "line", length: 10 })
+        ]);
+      }
+      const ambiguous = compileFreshCanonicalText([...lines, "const read: number = H[0]#length"].join("\n"));
+      expect(ambiguous.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", code: "geometry-property-invalid" }));
+    } finally { await rust.dispose(); }
+  });
+
 });
