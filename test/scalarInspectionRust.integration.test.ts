@@ -4027,6 +4027,26 @@ it.each([
   if (ordered) {
     expect(input.bindingVersions?.versions.map(version => version.bindingId)).toEqual(scalarOnly ? [localBindingId] : []);
     expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    const binderId = `binding:iteration:${groupStatementId}`;
+    const scope = doc.bindingAnalysis!.catalog.scopeIndex.scopes.get(`for:${groupStatementId}`);
+    expect(scope).toMatchObject({kind: "forGroup", openingStatementIndex: forIndex, exitStatementIndex: forIndex + 2});
+    expect(doc.bindingAnalysis!.catalog.bindingsById.get(binderId)).toMatchObject({
+      kind: "iteration", name: "i", statementIndex: forIndex, effectiveScopeId: scope!.id
+    });
+    const selectedOwner = input.bindingVersions?.forGroupOwners.filter(owner =>
+      owner.elementId === groupId || owner.ownerStatementId === groupStatementId);
+    expect(input.bindingVersions?.forGroupOwners).toEqual(expect.any(Array));
+    if (scalarOnly) {
+      const owner = options.forGroupMutationOwnerByElementId?.get(groupId);
+      expect(owner).toMatchObject({elementId: groupId, ownerStatementId: groupStatementId, scopeId: scope!.id});
+      expect(selectedOwner).toEqual([{
+        ownerStatementId: groupStatementId, elementId: groupId, scopeId: scope!.id,
+        exitSourceOrder: owner!.exitSourceOrder, iterationBindingId: binderId
+      }]);
+    } else {
+      expect(options.forGroupMutationOwnerByElementId?.has(groupId) ?? false).toBe(false);
+      expect(selectedOwner).toEqual([]);
+    }
   } else {
     expect(input.bindingVersions).toBeUndefined();
   }
@@ -4118,6 +4138,26 @@ it.each([
   const names = drawableCount === 0 ? [] : drawableCount === 1 ? ["A"] : ["A", "B", "AB"];
   const selectedTemplates = names.map(name => doc.statementMap.elementIdByStatementIndex.get(
     source.findIndex(line => line.startsWith(`  point ${name} =`) || line.startsWith(`  line ${name} =`)))!);
+  const control = doc.bindingAnalysis!.catalog.scopeIndex.scopes.get(`for:${owner}`);
+  expect(control).toMatchObject({kind: "forGroup", openingStatementIndex: ownerIndex, exitStatementIndex: source.length - 1});
+  const joined = wire.bindingVersions!.forGroupOwners.filter(entry =>
+    entry.ownerStatementId === owner || entry.elementId === groupId);
+  const actualOwner = options.forGroupMutationOwnerByElementId!.get(groupId)!;
+  expect(joined).toEqual([{
+    ownerStatementId: owner, elementId: groupId, scopeId: control!.id, iterationBindingId: binderId,
+    exitSourceOrder: actualOwner.exitSourceOrder
+  }]);
+  const pointOrder = (id: string) => wire.bindingVersions!.elementSourceOrders.find(entry => entry.elementId === id)!.sourceOrder;
+  const authoredOrder = [
+    pointOrder(groupId), locals[0]!.sourceOrder,
+    ...(drawableCount > 0 ? [pointOrder(selectedTemplates[0]!)] : []),
+    locals[1]!.sourceOrder, ...selectedTemplates.slice(1).map(pointOrder), locals[2]!.sourceOrder,
+    joined[0]!.exitSourceOrder
+  ];
+  expect(authoredOrder.every(Number.isFinite)).toBe(true);
+  for (let index = 1; index < authoredOrder.length; index++) {
+    expect(authoredOrder[index]!).toBeGreaterThan(authoredOrder[index - 1]!);
+  }
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio snapshot");
   const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath: binary});
@@ -4273,3 +4313,120 @@ it("#1946 S0 keeps equal-valued iterations and two consumers distinct", async ()
     }
   } finally { await rust.dispose(); }
 }, 60_000);
+
+it.each([false, true])("#1946 S0 rejects a document selector aimed at a loop local (ordered=%s)", async ordered => {
+  const source = [
+    "nui 1",
+    ...(ordered ? ["for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"] : []),
+    "for i in range(min: 5, max: 6, step: 1, showGenerated: true) {",
+    "  const v: number = i + 12",
+    "  point A = coordinate(x: v, y: 0)",
+    "}"
+  ];
+  const fixture = fixtureFromSource(source.join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  const index = source.findIndex(line => line.startsWith("  const v:"));
+  const statementId = doc.statementMap.statementIdByStatementIndex?.get(index);
+  if (!statementId) throw new Error("missing loop declaration");
+  const bindingId = `binding:${statementId}`;
+  expect(queryDslEvaluationResult(doc, {line: index, character: "  const ".length})).toBeNull();
+  const options = optionsFor(fixture);
+  const version = options.bindingVersions?.versionsById.get(statementId);
+  const ordinary = options.scalarProgram?.statements.find(item => item.bindingId === bindingId);
+  const initializer = ordered ? version?.initializer : ordinary?.declaration.initializer;
+  const sourceOrder = ordered ? version?.sourceOrder : ordinary?.sourceOrder;
+  if (!initializer || sourceOrder === undefined) throw new Error("missing canonical loop initializer");
+  const selector: ScalarInspectionSelector = {
+    bindingId, sourceOrder, rootSpan: initializer.span, targetSpan: initializer.span, targetPath: [],
+    ...(ordered ? {mode: "ordered", versionId: version!.id, statementId} : {mode: "ordinary"})
+  };
+  const wrongOptions = {...options, inspectionSelector: selector};
+  const baseInput = buildRustEvaluationInput(fixture.elements, options);
+  const wrongInput = buildRustEvaluationInput(fixture.elements, wrongOptions);
+  expect(wrongInput.inspectionSelector).toEqual(selector);
+  expect(canUseRustEvaluationForElements(fixture.elements, wrongOptions)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio snapshot");
+  const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath: binary});
+  try {
+    for (const [engine, baseline, invalid] of [
+      ["TS reference", evaluateElementsReferencePayload(fixture.elements, options),
+        evaluateElementsReferencePayload(fixture.elements, wrongOptions)],
+      ["Rust stdio", await rust.evaluateInput(baseInput), await rust.evaluateInput(wrongInput)]
+    ] as const) {
+      expect(baseline.errors, engine).toEqual([]);
+      expect(baseline.computedGeometry.filter(g => g.kind === "point").map(g => g.x), engine).toEqual([17, 18]);
+      const {inspectionResult, ...ordinaryResult} = invalid;
+      expect(inspectionResult, engine).toEqual({selector, status: "unavailable", reason: "not-provable"});
+      expect(ordinaryResult, engine).toEqual(baseline);
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it.each(["nested shadow", "ordered standalone true", "ordered standalone false"] as const)(
+  "#1946 S0 records the runtime control without an inspection selector (%s)", async scenario => {
+    const nested = scenario === "nested shadow";
+    const active = scenario === "ordered standalone true";
+    const lines = nested ? [
+      "nui 1", "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "  for i in range(min: 5, max: 5, step: 1, showGenerated: true) {",
+      "    const v: number = i + 12", "    point P = coordinate(x: v, y: 0)",
+      "  }", "}"
+    ] : [
+      "nui 1", "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}", `if (${active}) {`, "  const v: number = 12",
+      "  point P = coordinate(x: v, y: 0)", "}"
+    ];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const map = doc.statementMap;
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    expect(options.bindingVersions?.requiresExecutionOrdering ?? false).toBe(!nested);
+    const owner = map.elementIdByStatementIndex.get(nested ? 1 : 4)!;
+    const template = map.elementIdByStatementIndex.get(nested ? 4 : 6)!;
+    const inner = nested ? map.elementIdByStatementIndex.get(2)! : undefined;
+    if (nested) {
+      const innerStatement = map.statementIdByStatementIndex!.get(2)!;
+      const outerStatement = map.statementIdByStatementIndex!.get(1)!;
+      const local = `binding:${map.statementIdByStatementIndex!.get(3)}`;
+      expect(doc.bindingAnalysis!.catalog.bindingsById.get(`binding:iteration:${outerStatement}`))
+        .toMatchObject({kind: "iteration", name: "i", statementIndex: 1});
+      expect(doc.bindingAnalysis!.catalog.bindingsById.get(`binding:iteration:${innerStatement}`))
+        .toMatchObject({kind: "iteration", name: "i", statementIndex: 2});
+      expect(input.scalarProgram?.statements.find(statement => statement.bindingId === local))
+        .toMatchObject({declaration: {initializer: {kind: "binary", left: {bindingId: `binding:iteration:${innerStatement}`}}}});
+    }
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio snapshot");
+    const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath: binary});
+    try {
+      for (const [engine, payload] of [
+        ["TS reference", evaluateElementsReferencePayload(fixture.elements, options)],
+        ["Rust stdio", await rust.evaluateInput(input)]
+      ] as const) {
+        expect(payload.errors, engine).toEqual([]);
+        const output = evaluationPayloadToResult(payload).computedGeometry;
+        if (nested) {
+          const rows = payload.forGroupGeneratedRows?.filter(row => row.templateElementId === template) ?? [];
+          expect(rows.map(row => row.occurrencePath), engine).toEqual([0, 1].map(iterationIndex => [
+            {templateForGroupId: owner, iterationIndex}, {templateForGroupId: inner, iterationIndex: 0}
+          ]));
+          expect(rows.map(row => output.get(row.generatedElementId)), engine).toEqual([0, 1].map(() =>
+            expect.objectContaining({kind: "point", x: 17, y: 0})));
+        } else {
+          expect(payload.conditionEvaluationTraces?.find(trace => trace.elementId === owner)?.trace.finalEvaluation, engine)
+            .toMatchObject({status: "ok", value: {kind: "boolean", value: active}});
+          if (active) {
+            expect(output.get(template), engine).toMatchObject({kind: "point", x: 12, y: 0});
+          } else {
+            expect(output.get(template), engine).toBeUndefined();
+            expect(payload.conditionInactiveElementIds, engine).toContain(template);
+          }
+        }
+      }
+    } finally { await rust.dispose(); }
+  }, 60_000);
