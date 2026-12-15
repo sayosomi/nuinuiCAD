@@ -2,7 +2,7 @@ import type {
   CadElement, ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
   ScalarInspectionSelector, ScalarValue, TypedScalarExpression
 } from "@nuinuicad/nui-language";
-import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isCanonicalTransformationInspectionSlot, isDrawableNumericInspectionKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, sameTransformationInspectionAddress, isStaticDrawableNumericInspectionNode, isStaticTransformationNumericInspectionNode, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
+import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isCanonicalTransformationInspectionSlot, isDrawableNumericInspectionKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, sameTransformationInspectionAddress, isStaticDrawableNumericInspectionNode, isStaticTransformationNumericInspectionNode, isTransformationInspectionTargetCount, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
 
 const MAX_NODES = 20_000;
 const MAX_BYTES = 1_048_576;
@@ -97,13 +97,18 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
         !natural(wire.sourceStatementIndex) || wire.sourceOrder !== wire.sourceStatementIndex ||
         wire.stageName !== `$prefix:${wire.sourceStatementIndex}` ||
         !isCanonicalTransformationInspectionSlot(wire.construction, wire.parameterPath, wire.parameterKey) ||
-        !Array.isArray(wire.targets) || wire.targets.length !== (wire.construction === "edge" ? 2 : 1)) return false;
+        typeof wire.construction !== "string" || !Array.isArray(wire.targets) ||
+        !isTransformationInspectionTargetCount(wire.construction, wire.targets.length) ||
+        wire.targetPath.length + wire.targets.length >= MAX_NODES) return false;
     const endpoint = wire.construction === "extend" || wire.construction === "edge";
     const owners = new Set<string>();
+    let targetBytes = 2;
     for (const target of wire.targets as unknown[]) {
       if (!keys(target, endpoint ? ["ownerId", "stagePath", "endpointKey"] : ["ownerId", "stagePath"]) ||
           typeof target.ownerId !== "string" || !target.ownerId || !Array.isArray(target.stagePath) || target.stagePath.length ||
           endpoint && target.endpointKey !== "start" && target.endpointKey !== "end" || owners.has(target.ownerId)) return false;
+      targetBytes += 96 + 6 * target.ownerId.length;
+      if (targetBytes > MAX_BYTES) return false;
       owners.add(target.ownerId);
     }
   } else if (drawable) {
@@ -271,13 +276,14 @@ export const createScalarInspectionCapture = (
 
       // Index only this owner. Parent paths are not copied during discovery.
       const allowOptional = selector.ownerKind === undefined && isLocalOptionalInspectionAddress(selector);
+      const nodeBudget = selector.mode === "transformation" ? MAX_NODES - selector.targets.length : MAX_NODES;
       const childrenByNode = new Map<TypedScalarExpression, readonly Child[]>();
       const pending = [root];
       const proveDrawable = root.type?.kind === "number" ? runtimeDrawableProof(elements) : undefined;
       const controlWitnesses = new Map<TypedScalarExpression, { present: boolean } | { choice: string } | null>();
       while (pending.length) {
         const node = pending.pop()!;
-        if (childrenByNode.size + controlWitnesses.size >= MAX_NODES || childrenByNode.has(node) || controlWitnesses.has(node) || !spanValid(node.span) ||
+        if (childrenByNode.size + controlWitnesses.size >= nodeBudget || childrenByNode.has(node) || controlWitnesses.has(node) || !spanValid(node.span) ||
             node.span.start < root.span.start || node.span.end > root.span.end) return undefined;
         if (selector.ownerKind === "drawableNumeric" && !isStaticDrawableNumericInspectionNode(node) ||
             selector.mode === "transformation" && !isStaticTransformationNumericInspectionNode(node)) return undefined;
@@ -292,7 +298,7 @@ export const createScalarInspectionCapture = (
           controlWitnesses.set(witness, null);
         }
         childrenByNode.set(node, children);
-        if (childrenByNode.size + controlWitnesses.size + pending.length + children.length > MAX_NODES) return undefined;
+        if (childrenByNode.size + controlWitnesses.size + pending.length + children.length > nodeBudget) return undefined;
         for (const child of children) pending.push(child.node);
       }
       let target = root;
@@ -347,7 +353,7 @@ export const createScalarInspectionCapture = (
           while (work.length) {
             const row = work.pop()!;
             const value = values.get(row.node);
-            if (!value || rows.length >= MAX_NODES) return null;
+            if (!value || rows.length >= nodeBudget) return null;
             bytes += (rows.length ? 1 : 0) + rowBytes(row.pathBytes, value);
             if (bytes > MAX_BYTES) return null;
             const path: ScalarInspectionRole[] = [];
@@ -453,7 +459,8 @@ export const parseScalarInspectionResult = (value: unknown): ScalarInspectionRes
   const { selector, status, ownerRoot, nodes } = value;
   if (status !== "ok" || !isScalarInspectionSelector(selector) || !valueValid(ownerRoot) ||
       (selector.ownerKind !== undefined && ownerRoot.kind !== "number") ||
-      !Array.isArray(nodes) || !nodes.length || nodes.length > MAX_NODES) return undefined;
+      !Array.isArray(nodes) || !nodes.length || nodes.length +
+        (selector.mode === "transformation" ? selector.targets.length : 0) > MAX_NODES) return undefined;
   let bytes = resultShellBytes(selector, ownerRoot);
   const seen = new Set<string>();
   const retained: ScalarInspectionNode[] = [];

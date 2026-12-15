@@ -196,8 +196,8 @@ use point_evaluators::{
 };
 use property_binding_runtime::{apply_gate_bindings, apply_property_bindings};
 use scalars::inspection::{
-    bounded_published_value, DrawableNumericInspectionSelector, InspectionFrame, InspectionMode,
-    InspectionSelector, TransformationNumericInspectionSelector,
+    bounded_published_value, drawable_provenance, DrawableNumericInspectionSelector,
+    InspectionFrame, InspectionMode, InspectionSelector, TransformationNumericInspectionSelector,
 };
 use scalars::{
     validate_binding_versions_payload, validate_condition_expressions_payload,
@@ -2686,24 +2686,19 @@ struct TransformationInspection {
 struct CommittedTransformationInspection {
     frame: InspectionFrame,
     value: f64,
-    checkpoints: Vec<(String, Value)>,
+    checkpoints: Vec<String>,
 }
 
 impl TransformationInspection {
-    fn result(self, state: &EvaluationState) -> Option<Value> {
+    fn result(self, state: &EvaluationState, all_targets_published: bool) -> Option<Value> {
         let selector = &self.selector;
         let committed = self.committed.filter(|candidate| {
             self.attempts == 1
-                && selector.targets.iter().all(|target| {
-                    state
-                        .computed_geometry
-                        .get(&target.owner_id)
-                        .and_then(|geometry| geometry.get("kind"))
-                        .and_then(Value::as_str)
-                        == Some("line")
-                })
-                && candidate.checkpoints.iter().all(|(key, geometry)| {
-                    state.transformation_stage_geometry.get(key) == Some(geometry)
+                && all_targets_published
+                && candidate.checkpoints.iter().all(|key| {
+                    offset_paths::is_line_like_geometry(
+                        state.transformation_stage_geometry.get(key),
+                    )
                 })
         });
         committed
@@ -2728,10 +2723,10 @@ fn record_transformation_checkpoint(
     state: &mut EvaluationState,
     key: String,
     geometry: Value,
-    observed_checkpoints: &mut Option<Vec<(String, Value)>>,
+    observed_checkpoints: &mut Option<Vec<String>>,
 ) {
     if let Some(checkpoints) = observed_checkpoints.as_mut() {
-        checkpoints.push((key.clone(), geometry.clone()));
+        checkpoints.push(key.clone());
     }
     state.transformation_stage_geometry.insert(key, geometry);
 }
@@ -2821,6 +2816,7 @@ fn execute_transformation_invocation(
         let Some(source_targets) = recipe.get("targets").and_then(Value::as_array) else {
             return false;
         };
+        let mut authored = drawable_provenance(state);
         recipe.get("construction").and_then(Value::as_str) == Some(selector.construction.as_str())
             && recipe.pointer("/operation/kind").and_then(Value::as_str)
                 == Some(selector.construction.as_str())
@@ -2857,12 +2853,8 @@ fn execute_transformation_invocation(
                         && target.runtime_owner_id == owner
                         && target.stage_path.is_empty()
                         && target.endpoint_key == requested.endpoint_key
-                        && state
-                            .elements_by_id
-                            .get(owner)
-                            .and_then(|index| state.elements.get(*index))
-                            .and_then(element_type)
-                            == Some("line")
+                        && authored(owner)
+                        && offset_paths::is_line_like_geometry(state.computed_geometry.get(owner))
                 })
     });
     let mut observed = None;
@@ -3007,8 +2999,7 @@ fn execute_transformation_invocation(
                 output.clone(),
                 &mut observed_checkpoints,
             );
-            if observed_checkpoints.is_some()
-                && output.get("kind").and_then(Value::as_str) == Some("line")
+            if observed_checkpoints.is_some() && offset_paths::is_line_like_geometry(Some(&output))
             {
                 terminal_targets += 1;
             }
@@ -6257,9 +6248,7 @@ fn evaluate_document_input_with_scalar_program(
         });
     }
 
-    let inspection_result = if let Some(request) = transformation_inspection {
-        request.result(&state)
-    } else if let Some(selector) = drawable_inspection_selector.as_ref() {
+    let mut inspection_result = if let Some(selector) = drawable_inspection_selector.as_ref() {
         if coordinate_attempts == 1 && selector.is_literal() {
             inspected_literal_coordinate
                 .and_then(|value| selector.literal_result(value))
@@ -6566,6 +6555,37 @@ fn evaluate_document_input_with_scalar_program(
         }
     }
 
+    let computed_geometry = if let Some(request) = transformation_inspection {
+        // Receipt the exact existing output stream, rather than treating a
+        // kernel map entry that's absent from publication order as a result.
+        let mut unconfirmed: HashSet<&str> = request
+            .selector
+            .targets
+            .iter()
+            .map(|target| target.owner_id.as_str())
+            .collect();
+        let geometry = state
+            .computed_geometry_order
+            .iter()
+            .filter_map(|id| {
+                let geometry = state.computed_geometry.get(id)?;
+                if offset_paths::is_line_like_geometry(Some(geometry)) {
+                    unconfirmed.remove(id.as_str());
+                }
+                Some(geometry.clone())
+            })
+            .collect();
+        let all_targets_published = unconfirmed.is_empty();
+        inspection_result = request.result(&state, all_targets_published);
+        geometry
+    } else {
+        state
+            .computed_geometry_order
+            .iter()
+            .filter_map(|id| state.computed_geometry.get(id).cloned())
+            .collect()
+    };
+
     let mut transformation_stage_geometry = state
         .transformation_stage_geometry
         .iter()
@@ -6594,11 +6614,7 @@ fn evaluate_document_input_with_scalar_program(
     );
 
     EvaluationPayload {
-        computed_geometry: state
-            .computed_geometry_order
-            .iter()
-            .filter_map(|id| state.computed_geometry.get(id).cloned())
-            .collect(),
+        computed_geometry,
         mirror_copy_previews: state
             .mirror_copy_preview_order
             .iter()

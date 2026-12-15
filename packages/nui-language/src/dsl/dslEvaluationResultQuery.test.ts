@@ -89,11 +89,28 @@ describe("#1943 initial authored move selection", () => {
     }
   });
 
-  it("does not admit disabled, multi-target or geometry-dependent initial moves", () => {
+  it("rejects duplicate and over-budget target tuples before Source dispatch", () => {
+    const multi = clause.replace("move L", "move [L, M]");
+    const lines = [...rows.slice(0, -1), "line M = segment(start: (2, 0), end: (4, 0))", multi];
+    const doc = compiled(lines.join("\n"), true);
+    const recipe = doc.transformationRecipes![0]!;
+    const caret = { line: 4, character: multi.indexOf("factor") };
+    expect(queryDslTransformationNumericEvaluationResult(doc, caret)?.selector.targets).toHaveLength(2);
+    for (const targets of [
+      [recipe.targets[0]!, recipe.targets[0]!],
+      [{ ...recipe.targets[0]!, ownerId: "x".repeat(180_000) }],
+      Array.from({ length: 20_000 }, (_, index) => ({ ...recipe.targets[0]!, ownerId: `target${index}` }))
+    ]) {
+      const recipes = [{ ...recipe, targets }];
+      const changed = { ...doc, transformationRecipes: recipes, runtimeTransformationRecipes: recipes,
+        document: { ...doc.document!, transformationRecipes: recipes } };
+      expect(queryDslTransformationNumericEvaluationResult(changed, caret)).toBeNull();
+    }
+  });
+
+  it("does not admit disabled or geometry-dependent moves", () => {
     const sources = [
       [...rows.slice(0, -1), clause.replace("factor + 1", "factor, enabled: false")],
-      [...rows.slice(0, -1), "line M = segment(start: (2, 0), end: (4, 0))",
-        clause.replace("move L", "move [L, M]")],
       [...rows.slice(0, -1), "line M = segment(start: (2, 0), end: (4, 0))",
         clause.replace("factor + 1", "M#length + factor")]
     ];

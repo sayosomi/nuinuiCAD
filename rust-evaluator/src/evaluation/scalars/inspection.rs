@@ -164,14 +164,27 @@ impl TransformationNumericInspectionSelector {
             return None;
         }
         let targets = input.get("targets")?.as_array()?;
-        let paired = input.get("construction")?.as_str()? == "edge";
-        let endpoint = paired || input.get("construction")?.as_str()? == "extend";
-        if targets.len() != if paired { 2 } else { 1 } {
+        let construction = input.get("construction")?.as_str()?;
+        let endpoint = matches!(construction, "edge" | "extend");
+        let allowed = match construction {
+            "edge" => targets.len() == 2,
+            "extend" => targets.len() == 1,
+            "move" | "mirrorMove" => !targets.is_empty(),
+            _ => false,
+        };
+        if !allowed || targets.len().checked_add(route.len())? >= MAX_NODES {
             return None;
         }
+        let mut target_bytes = 2usize;
         let mut owners = HashSet::with_capacity(targets.len());
         for target in targets {
             let owner = target.get("ownerId")?.as_str()?;
+            target_bytes = target_bytes
+                .checked_add(96)?
+                .checked_add(owner.len().checked_mul(6)?)?;
+            if target_bytes > MAX_BYTES {
+                return None;
+            }
             if owner.is_empty()
                 || owner.len() > MAX_BYTES
                 || !owners.insert(owner)
@@ -738,7 +751,7 @@ fn ordinary_geometry_call(name: BuiltinFunctionName, args: &[TypedBuiltinArgumen
         })
 }
 
-fn drawable_provenance<'state>(
+pub(crate) fn drawable_provenance<'state>(
     state: &'state EvaluationState,
 ) -> impl FnMut(&str) -> bool + 'state {
     let mut checked = HashMap::new();
@@ -1236,6 +1249,7 @@ impl InspectionFrame {
             root,
             prove_drawable,
             lane,
+            MAX_NODES,
         )
     }
 
@@ -1256,6 +1270,7 @@ impl InspectionFrame {
             root,
             drawable_provenance(state),
             InspectionLane::Drawable,
+            MAX_NODES,
         )
     }
 
@@ -1273,6 +1288,7 @@ impl InspectionFrame {
             root,
             |_| false,
             InspectionLane::Transformation,
+            MAX_NODES.checked_sub(selector.targets.len())?,
         )
     }
 
@@ -1283,6 +1299,7 @@ impl InspectionFrame {
         root: &Node,
         mut prove_drawable: impl FnMut(&str) -> bool,
         lane: InspectionLane,
+        node_budget: usize,
     ) -> Option<Self> {
         let static_drawable_only = matches!(lane, InspectionLane::Drawable);
         let allow_collection =
@@ -1319,7 +1336,7 @@ impl InspectionFrame {
                     && !geometry_provenance(node, &mut prove_drawable)
                 || control_witnesses.contains_key(&identity(node))
                 || nodes.len() + control_witnesses.len() + pending.len() + children.len()
-                    >= MAX_NODES
+                    >= node_budget
             {
                 return None;
             }

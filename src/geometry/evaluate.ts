@@ -20,6 +20,7 @@ import type { ArcDirection } from "../types/geometry";
 import {
   isConditionalGroupElement,
   isForGroupElement,
+  isLineLikeElement,
   isContainerElement,
   elementTypesWithoutOwnDrawableGeometry,
   moduleRecordCollectionBinderFieldIdForPath,
@@ -99,7 +100,7 @@ import type {
 } from "./evaluationTypes";
 import { arcGeometryKernel, bezierBulgePointGeometryKernel, bezierExtremePointGeometryKernel, bezierGeometryKernel, commonTangentGeometryKernel, coordinateGeometryKernel, divisionPointGeometryKernel, offsetLineGeometryValueKernel, offsetPointGeometryKernel, polarLineGeometryKernel, polarPointGeometryKernel, polylineGeometryKernel, segmentGeometryKernel, tangentOffsetPointGeometryKernel, throughArcGeometryKernel, type StructuralPoint } from "./geometryValueKernels";
 import { buildOffsetLineGeometry } from "./offsetPaths";
-import { isFillEligibleClosedPath, isLineLikeGeometryInput, pointAtDistanceFromEndpoint } from "./linePaths";
+import { isFillEligibleClosedPath, isLineLikeGeometry, isLineLikeGeometryInput, pointAtDistanceFromEndpoint } from "./linePaths";
 import { copyPathGeometry } from "./copyPathGeometry";
 import { sourceSegmentsForGeometry } from "./offsetSourceSegments";
 import { joinedPathGeometryValueKernel } from "./joinedPathGeometryValue";
@@ -3658,11 +3659,13 @@ export const evaluateElements = (
       !options.moduleMaterialization && selected.targets.every(({ ownerId, endpointKey }, index) => {
         const actual = targets[index];
         const source = recipe.targets[index];
+        const authored = elementsById.get(ownerId);
+        const runtime = runtimeElementsById.get(ownerId);
         return !!actual && !!source && actual.ownerId === ownerId && actual.runtimeOwnerId === ownerId && source.ownerId === ownerId &&
           actual.endpointKey === endpointKey && source.endpointKey === endpointKey &&
           actual.stagePath.length === 0 && source.stagePath.length === 0 &&
           actual.occurrenceIndex === undefined && source.occurrenceIndex === undefined && !generatedOwnerIds.has(ownerId) &&
-          runtimeElementsById.get(ownerId)?.type === "line" && elementsById.get(ownerId)?.type === "line";
+          !!authored && !!runtime && isLineLikeElement(authored) && isLineLikeElement(runtime);
       });
     const selectedEntry = admitsInspection && recipeEntries && recipeEntries.length <= (selected.construction === "edge" ? 1 : 6)
       ? recipeEntries.filter(entry => entry.parameterPath === selected.parameterPath || entry.parameterKey === selected.parameterKey)
@@ -3771,7 +3774,7 @@ export const evaluateElements = (
         const finalKey = transformationStageKey(target.runtimeOwnerId, undefined, [...target.stagePath, recipe.stageName, "final"]);
         const final = structuredClone(output);
         transformationStageGeometry.set(finalKey, final);
-        if (checkpoints && output.kind === "line") {
+        if (checkpoints && isLineLikeGeometry(output)) {
           checkpoints.push({ key: finalKey, geometry: final });
           terminalTargets++;
         }
@@ -4490,7 +4493,7 @@ export const evaluateElements = (
   let inspectionResult;
   if (inspection && transformationInspection) {
     const committed = committedTransformationInspection;
-    const survived = committed && committed.targets.every(target => computedGeometry.get(target.ownerId)?.kind === "line") &&
+    const survived = committed && committed.targets.every(target => isLineLikeGeometry(computedGeometry.get(target.ownerId))) &&
       committed.checkpoints.every(({ key, geometry }) => transformationStageGeometry.get(key) === geometry);
     inspectionResult = inspection.result(survived ? committed.value : undefined);
   } else if (inspection && inspectionSelector?.ownerKind !== undefined) {

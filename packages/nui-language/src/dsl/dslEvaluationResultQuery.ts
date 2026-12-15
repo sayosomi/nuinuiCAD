@@ -14,7 +14,7 @@ import { resolveTransformationStageSelection, transformationPrefixName } from ".
 import { attributeValueSpan, transformationNumericInputs } from "../scalars/numericBindingCompiler";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { isNumericExpression } from "../geometry/numericExpressions";
-import { isPointElement } from "../model/pointAnchors";
+import { isLineLikeElement, isPointElement } from "../model/pointAnchors";
 import { argNameForParameter, isGeometryDeclarationCategory } from "./dslConstructions";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
@@ -744,7 +744,8 @@ const selectionForInitializer = (
   selection: number | { caret: number; labelSpan: DslSpan },
   proveDrawable?: DrawableProof, staticDrawableOnly = false, admitsNode?: (node: TypedScalarExpression) => boolean,
   moduleReferenceAt?: (node: Extract<TypedScalarExpression, { kind: "reference" }>) => ModuleScalarReference | null | undefined,
-  proveCollection?: CollectionInspectionProof, proveOptional?: OptionalInspectionProof, recordFieldAt?: RecordFieldReadProofFor
+  proveCollection?: CollectionInspectionProof, proveOptional?: OptionalInspectionProof, recordFieldAt?: RecordFieldReadProofFor,
+  nodeBudget = maxInspectionNodes
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
   const length = logicalText.length;
   const local = typeof selection === "number" ? selection : selection.caret;
@@ -810,14 +811,14 @@ const selectionForInitializer = (
   while (stack.length) {
     const visit = stack.pop()!;
     const { node } = visit;
-    if (visited.size >= maxInspectionNodes || visited.has(node) ||
+    if (visited.size >= nodeBudget || visited.has(node) ||
         node.span.start < root.span.start || node.span.start >= node.span.end || node.span.end > root.span.end) return null;
     visited.add(node);
     if (staticDrawableOnly && !isStaticDrawableNumericInspectionNode(node) || admitsNode && !admitsNode(node)) return null;
     const array = node.kind === "collectionIndex" && proveCollection ? collectionTokens(node) : null;
     if (node.kind === "collectionIndex" && !array) return null;
     const children = inspectionChildren(node, proveDrawable, proveCollection, proveOptional);
-    if (!children || visited.size + stack.length + children.length > maxInspectionNodes) return null;
+    if (!children || visited.size + stack.length + children.length > nodeBudget) return null;
     for (const child of children) {
       if (child.node.span.start < node.span.start || child.node.span.end > node.span.end) return null;
       stack.push({ ...child, parent: visit });
@@ -2209,6 +2210,10 @@ const transformationInspectionSlotLimits = { move: 6, extend: 2, mirrorMove: 4, 
 const isInspectedTransformation = (value: unknown): value is InspectedTransformation =>
   typeof value === "string" && Object.hasOwn(transformationInspectionSlotLimits, value);
 
+export const isTransformationInspectionTargetCount = (construction: string, count: number): boolean =>
+  construction === "edge" ? count === 2 : construction === "extend" ? count === 1 :
+    (construction === "move" || construction === "mirrorMove") && count > 0 && count < maxInspectionNodes;
+
 export const isCanonicalTransformationInspectionSlot = (construction: unknown, path: unknown, key: unknown): boolean => {
   if (construction === "move" && (path === "scale" || path === "angleDeg")) return key === path;
   if (construction === "edge") return path === "intersectionIndex" && key === path;
@@ -2285,10 +2290,11 @@ const currentTransformationNumericSlots = (compiled: CompiledDslDocument, index:
       recipe.operation.kind !== statement.construction ||
       !recipe.enabled || recipe.runtimeInstancePath !== undefined || recipe.recipeOwnerPath.length !== 0 ||
       recipe.stageName !== transformationPrefixName(index) ||
-      recipe.targets.length !== (statement.construction === "edge" ? 2 : 1)) return null;
+      !isTransformationInspectionTargetCount(statement.construction, recipe.targets.length)) return null;
   const sourceOrder = recipe.runtimeSourceOrder ?? index;
   if (sourceOrder !== index) return null;
   const seenTargets = new Set<string>();
+  let targetBytes = 2;
   const targets: TransformationNumericInspectionSelector["targets"][number][] = [];
   for (const target of recipe.targets) {
     const endpoint = statement.construction === "extend" || statement.construction === "edge";
@@ -2300,7 +2306,12 @@ const currentTransformationNumericSlots = (compiled: CompiledDslDocument, index:
         compiled.statementMap?.elementIdByStatementIndex.get(owner.statementIndex) !== target.ownerId ||
         !provenOrdinaryScope(compiled, owner.statementIndex, revision)) return null;
     const line = compiled.sourceElementsByStatementIndex.get(owner.statementIndex);
-    if (line?.id !== target.ownerId || line.type !== "line" || compiled.statements[owner.statementIndex]?.kind !== "element") return null;
+    if (!line || line.id !== target.ownerId || !isLineLikeElement(line) || compiled.statements[owner.statementIndex]?.kind !== "element") return null;
+    // Bound even hostile compiler artefacts before retaining an owner or
+    // copying its address into the result. Six UTF-8 bytes per unit safely
+    // includes JSON escaping; the constant covers the closed target shape.
+    targetBytes += 96 + 6 * target.ownerId.length;
+    if (targetBytes > maxInspectionBytes) return null;
     seenTargets.add(target.ownerId);
     targets.push({ ownerId: target.ownerId, stagePath: [], ...(target.endpointKey ? { endpointKey: target.endpointKey } : {}) });
   }
@@ -2372,7 +2383,7 @@ export const isCurrentTransformationNumericInspectionSelector = (
 ): boolean => {
   const admitted = currentTransformationNumericSlots(compiled, selector.sourceStatementIndex);
   const slot = admitted?.slots.find(entry => sameTransformationOwner(entry.base, selector));
-  if (!slot || selector.targetPath.length >= maxInspectionNodes) return false;
+  if (!slot || selector.targetPath.length + selector.targets.length >= maxInspectionNodes) return false;
   let current = slot.root;
   for (const role of selector.targetPath) {
     if (!isStaticTransformationNumericInspectionNode(current)) return false;
@@ -2395,8 +2406,9 @@ export const queryDslTransformationNumericEvaluationResult = (
   for (const { base, value, root } of admitted.slots) {
     const authored = site.logical.logicalText.slice(value.start, value.end);
     const selected = selectionForInitializer(compiled, authored, { start: 0, end: authored.length }, root,
-      site.local - value.start, undefined, false, isStaticTransformationNumericInspectionNode);
-    if (!selected || !primitive(selected.node.type?.kind)) continue;
+      site.local - value.start, undefined, false, isStaticTransformationNumericInspectionNode,
+      undefined, undefined, undefined, undefined, maxInspectionNodes - base.targets.length);
+    if (!selected || !primitive(selected.node.type?.kind) || selected.path.length + base.targets.length >= maxInspectionNodes) continue;
     const physical = physicalSpanForLogicalRange(site.map, site.logical, {
       start: value.start + selected.tokenSpan.start, end: value.start + selected.tokenSpan.end
     });
@@ -2422,7 +2434,7 @@ export const readDslTransformationNumericInspection = (
   if (authored?.compiled !== compiled || result?.status !== "ok" || result.selector.mode !== "transformation" ||
       !sameTransformationInspectionAddress(owner, result.selector) ||
       result.ownerRoot.kind !== "number" || !Number.isFinite(result.ownerRoot.value) ||
-      !result.nodes.length || result.nodes.length > maxInspectionNodes) return null;
+      !result.nodes.length || result.nodes.length + owner.targets.length > maxInspectionNodes) return null;
 
   // Producers serialize reached nodes in pre-order. Match each child against
   // its already proven parent by a single role step; skipped branches cannot

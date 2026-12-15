@@ -872,6 +872,38 @@ it.each([["factor", "2", "factor"], ["+", "3", "factor + 1"], ["1", "1", "1"]])(
   }
 );
 
+it.each(["reversed echo", "unproved selected span", "caret change"])(
+  "#1943 refuses to copy a transformation result after %s", async reason => {
+    const clause = "move [A, B](from: (0, 0), to: (dx + 1, 0))";
+    const source = ["nui 1", "const dx: number = 3", "line A = segment(start: (0, 0), end: (2, 0))",
+      "line B = segment(start: (0, 1), end: (2, 1))", clause].join("\n");
+    const { fixture, run, pickers, request, payload } = setup(source, "en", true);
+    fixture.editor.selection.active = { line: 4, character: clause.indexOf("dx") };
+    request.mockImplementationOnce(async input => {
+      const actual = payload(input);
+      const result = actual.inspectionResult;
+      if (result?.status !== "ok" || result.selector.mode !== "transformation") throw new Error("missing actual selected result");
+      if (reason === "caret change") {
+        fixture.editor.selection.active = { line: 4, character: clause.indexOf("+") };
+        return actual;
+      }
+      if (reason === "reversed echo") {
+        return { ...actual, inspectionResult: { ...result, selector: { ...result.selector, targets: [...result.selector.targets].reverse() } } };
+      }
+      return { ...actual, inspectionResult: { ...result,
+        nodes: [{ ...result.nodes[0]!, span: { start: 1, end: 2 } }] } };
+    });
+    await run();
+    expect(request).toHaveBeenCalledOnce();
+    expect(pickers[0]!.items.every(row => row.copy === undefined)).toBe(true);
+    if (pickers[0]!.items.length) {
+      pickers[0]!.select(0);
+      pickers[0]!.accept();
+    }
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  }
+);
+
 it.each([false, true])("#2148 shows authored coordinate expression rows and copies only the selected value (ordered=%s)", async ordered => {
   const point = "point P = coordinate(x: n + 3, y: n * 4)";
   const lines = ["nui 1", "const n: number = 2", ...(ordered
