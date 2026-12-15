@@ -236,3 +236,34 @@ it("preserves the distinct immutable point occurrence in a property access", () 
     });
   }
 });
+
+it.each(["+", "-"])("keeps both scalar component identities in an inline %s point offset", operator => {
+  const text = [
+    "point Origin = coordinate(x: 100, y: 50)",
+    "const horizontal: number = 5", "const vertical: number = 5",
+    `text Tag = label(text: "close", anchor: Origin ${operator} (::horizontal, vertical), size: 3)`
+  ].join("\n");
+  const { source, compiled } = fixture(text);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const [name, alternate, direction, declaration] of [
+    ["::horizontal", "horizontal", "shorten", "typed-spelling:2"],
+    ["vertical", "::vertical", "expand", "typed-spelling:3"]
+  ] as const) {
+    const from = source.normalizedSource.lastIndexOf(name);
+    const caret = from + 1;
+    const edit = queryDslReferenceSpellingEdits(source, compiled, caret)[direction];
+    expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: alternate });
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: undefined }, caret)).toEqual({});
+    const result = source.normalizedSource.slice(0, from) + alternate + source.normalizedSource.slice(from + name.length);
+    expect(result).toContain(operator + " (" + (direction === "shorten" ? "horizontal, vertical" : "::horizontal, ::vertical") + ")");
+    const after = fixture(result.slice("nui 1\n".length)).compiled;
+    expect(after.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    for (const candidate of [compiled, after]) {
+      const root = candidate.geometryValueProgram?.find(value => value.sourceStatementIndex === 4);
+      if (root?.construction.kind !== "offsetPoint") throw new Error("missing typed point offset");
+      const component = direction === "shorten" ? root.construction.dx : root.construction.dy;
+      const binding = component.kind === "unary" ? component.operand : component;
+      expect(binding).toMatchObject({ kind: "reference", bindingId: "binding:" + declaration });
+    }
+  }
+});

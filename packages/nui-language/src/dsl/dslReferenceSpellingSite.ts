@@ -14,7 +14,7 @@ import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } fro
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement, type ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
-import type { ModuleGeometryReferenceSemantic, ModuleGeometryValueExpressionSemantic, ModuleGeometryValueSemantic } from "./moduleSemanticTypes";
+import type { ModuleGeometryConstructionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryValueExpressionSemantic, ModuleGeometryValueSemantic } from "./moduleSemanticTypes";
 import { resolveSourceGeneratedPart, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 
 type ListMembers = { readonly authored: readonly string[]; readonly projected: readonly unknown[] };
@@ -237,10 +237,13 @@ const namedOperands = (
   return [...groups.values()];
 };
 
-const offsetBaseAt = (
+type OffsetConstruction = Extract<ModuleGeometryConstructionSemantic, { kind: "offsetPoint" }>;
+type OffsetSite = { construction: OffsetConstruction; valueId: string; parameterKey: string | null };
+
+export const pointOffsetSpellingSiteAt = (
   compiled: CompiledDslDocument, use: DslStatement, useIndex: number, statementId: string,
   caret: number, rootDocumentId: DocumentId | undefined
-): Operand | null => {
+): OffsetSite | null => {
   const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   if (!semantic?.stagedRootScalarReferenceRoles) return null;
   const exact = (span: DslSpan) => {
@@ -248,34 +251,35 @@ const offsetBaseAt = (
     return projection?.sourceRevision === use.sourceRevision && projection.segments.some(segment =>
       classifyDslCaretHit(segment, caret, compiled.spans.sourceMap.source.length) !== "none");
   };
-  const proof = (value: ModuleGeometryValueSemantic, from: ModuleGeometryReferenceSemantic): Operand | null => {
+  const proof = (value: ModuleGeometryValueSemantic, construction: OffsetConstruction, parameterKey: string | null): OffsetSite | null => {
+    const { from } = construction;
     if (value.statementIndex !== useIndex || value.ownerModuleDefinitionStatementId !== null ||
         value.ownerModuleDefinitionStatementIndex !== null || value.declaredInterfaceType !== "point" ||
         (value.identity && (value.identity.localIdentity !== value.statementId || value.identity.documentId !== rootDocumentId)) ||
         from.role !== "pointReference" || from.expectedGeometryKind !== "point" ||
-        !from.nameSpan || !exact(from.nameSpan)) return null;
-    return { span: from.span, slot: { role: "offsetBase", key: null, expected: "point", semantic: from, valueId: value.statementId } };
+        !exact(construction.span)) return null;
+    return { construction, valueId: value.statementId, parameterKey };
   };
   if (use.kind === "typedDeclaration" && use.valueType?.kind === "point") {
     const value = semantic.geometryValuesByStatementIndex.get(useIndex);
     if (!value || value.statementId !== statementId || value.inlinePointOffset ||
         semantic.geometryValuesByStatementId.get(statementId) !== value) return null;
-    const find = (expression: ModuleGeometryValueExpressionSemantic | null): Operand | null => {
+    const find = (expression: ModuleGeometryValueExpressionSemantic | null): OffsetSite | null => {
       if (!expression || !exact(expression.span)) return null;
       if (expression.kind === "construction") return expression.construction.kind === "offsetPoint"
-        ? proof(value, expression.construction.from) : null;
+        ? proof(value, expression.construction, null) : null;
       if (expression.kind === "coalesce") return find(expression.left) ?? find(expression.right);
       if (expression.kind === "if") return find(expression.thenBranch) ?? find(expression.elseBranch);
       // Match arms may introduce local geometry binders. Their candidate
       // capture proof belongs to the selected arm's overlay, not this route.
       return null;
     };
-    return value.construction?.kind === "offsetPoint" ? proof(value, value.construction.from) : find(value.valueExpression);
+    return value.construction?.kind === "offsetPoint" ? proof(value, value.construction, null) : find(value.valueExpression);
   }
   if (use.kind !== "element" || use.extractPart) return null;
   const sites = semantic.rootGeometryReferencesByStatementId.get(statementId);
   if (!sites) return null;
-  const hits: Operand[] = [];
+  const hits: OffsetSite[] = [];
   for (const site of sites) {
     const target = site.reference.target;
     if (site.runtimeOnly || !site.parameterKey || !exact(site.span) || site.reference.resolution !== "resolved" ||
@@ -285,7 +289,7 @@ const offsetBaseAt = (
     const value = semantic.geometryValuesByStatementId.get(target.statementId);
     if (!value?.inlinePointOffset || value.statementId !== target.statementId || value.construction?.kind !== "offsetPoint" ||
         !sameSpan(value.construction.span, site.span) || !sameSpan(site.reference.span, site.span)) continue;
-    const operand = proof(value, value.construction.from);
+    const operand = proof(value, value.construction, site.parameterKey);
     if (operand) hits.push(operand);
   }
   return hits.length === 1 ? hits[0]! : null;
@@ -308,12 +312,14 @@ export const ordinaryReferenceSpellingSiteAt = (
   const statementId = map.statementIdByStatementIndex?.get(useIndex);
   if (statementId !== undefined && map.statementIndexByStatementId?.get(statementId) !== useIndex) return null;
   const useId = map.elementIdByStatementIndex.get(useIndex);
-  const offsetOperand = statementId ? offsetBaseAt(compiled, use, useIndex, statementId, caret, rootDocumentId) : null;
+  const offset = statementId ? pointOffsetSpellingSiteAt(compiled, use, useIndex, statementId, caret, rootDocumentId) : null;
   let operands: Operand[];
-  if (offsetOperand) {
+  if (offset) {
     if (use.kind === "element" && (!useId || compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== useId ||
         map.byElementId.get(useId)?.statementIndex !== useIndex)) return null;
-    operands = [offsetOperand];
+    operands = [{ span: offset.construction.from.span, slot: {
+      role: "offsetBase", key: null, expected: "point", semantic: offset.construction.from, valueId: offset.valueId
+    } }];
   } else if (use.kind === "element" && !use.extractPart) {
     const element = compiled.sourceElementsByStatementIndex.get(useIndex);
     if (!useId || element?.id !== useId || map.byElementId.get(useId)?.statementIndex !== useIndex) return null;
