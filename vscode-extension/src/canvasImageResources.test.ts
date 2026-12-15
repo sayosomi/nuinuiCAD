@@ -302,6 +302,7 @@ describe("Canvas host image authority", () => {
     const render = (overlayImages = result.current.overlayImages) => renderCanvasGeometry({
       ctx: ctx as unknown as CanvasRenderingContext2D,
       size: { width: 200, height: 100 }, viewport, images: overlayImages,
+      drawingOrder: { ids: [], rankById: new Map() },
       lines: [], arcs: [], curves: [], offsetLines: [], points: [],
       visibleElementIds: result.current.visibleElementIds,
       selectedElementIdSet: new Set(), selectedElementId: null,

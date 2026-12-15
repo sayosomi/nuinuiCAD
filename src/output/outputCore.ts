@@ -7,6 +7,7 @@ import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "../sc
 import { generatedOccurrenceRowFor, resolveDocumentGeometryProperty } from "../geometry/scalarProgramEvaluation";
 import type { ScalarEvaluation } from "@nuinuicad/nui-language";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { authoredDrawingOrderById, compareAuthoredDrawingOrder, type AuthoredDrawingOrder } from "../geometry/authoredDrawingOrder";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { evaluateNumericValue, computedReferencePathValue } from "../geometry/numericExpressions";
 import { resolveDerivedPoint } from "../model/pointAnchors";
@@ -1116,25 +1117,10 @@ const resolvedPlacement = (
   const targetIds = descendants(targetElements, placement.groupId);
   const templateByGeneratedId = new Map((evaluation.forGroupGeneratedRows ?? []).map((row) => [row.generatedElementId, row.templateElementId]));
   const sourceElementsById = new Map(targetElements.map((element) => [element.id, element]));
-  const sourceOrderById = new Map(targetElements.map((element, index) => [element.id, index]));
-  const drawingOrderById = new Map<ElementId, number[]>(targetElements.map((element, index) => [element.id, [index]]));
-  for (const row of evaluation.forGroupGeneratedRows ?? []) {
-    drawingOrderById.set(row.generatedElementId, [
-      ...row.occurrencePath.flatMap((step) => [sourceOrderById.get(step.templateForGroupId) ?? Infinity, step.iterationIndex]),
-      sourceOrderById.get(row.templateElementId) ?? Infinity
-    ]);
-  }
-  // Dependency evaluation order is not presentation order. Keep each generated
-  // occurrence at its authored loop position, with source order inside the row.
-  const compareDrawingOrder = (left: readonly number[], right: readonly number[]) => {
-    for (let index = 0; index < Math.min(left.length, right.length); index += 1) {
-      if (left[index] !== right[index]) return left[index] - right[index];
-    }
-    return left.length - right.length;
-  };
+  const drawingOrderById = authoredDrawingOrderById(targetElements, evaluation.forGroupGeneratedRows ?? []);
   const orderedItems: Array<
-    | { kind: "geometry"; order: number[]; geometry: ComputedGeometry }
-    | { kind: "mirrorCopy"; order: number[]; ownerId: ElementId; ownerSourceId: ElementId; preview: MirrorCopyPreview }
+    | { kind: "geometry"; order: AuthoredDrawingOrder; geometry: ComputedGeometry }
+    | { kind: "mirrorCopy"; order: AuthoredDrawingOrder; ownerId: ElementId; ownerSourceId: ElementId; preview: MirrorCopyPreview }
   > = [...evaluation.computedGeometry.values()].map((geometry) => ({
     kind: "geometry",
     order: drawingOrderById.get(geometry.elementId) ?? [Infinity],
@@ -1147,7 +1133,7 @@ const resolvedPlacement = (
     if (!order) throw new OutputPlanError(`MirrorCopy owner ${ownerId} has unresolved drawing-order provenance.`);
     orderedItems.push({ kind: "mirrorCopy", order, ownerId, ownerSourceId, preview });
   }
-  orderedItems.sort((left, right) => compareDrawingOrder(left.order, right.order));
+  orderedItems.sort((left, right) => compareAuthoredDrawingOrder(left.order, right.order));
   const eligibleItems: Array<
     | { kind: "geometry"; geometry: ComputedGeometry; name: string; stroke: OutputStroke; fill: OutputFill | undefined }
     | { kind: "mirrorCopy"; ownerId: ElementId; name: string; stroke: OutputStroke; fill?: OutputFill; segments: OutputPathSegment[] }

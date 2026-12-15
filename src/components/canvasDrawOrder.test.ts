@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
-  CANVAS_BASE_DRAW_ORDER,
-  canvasBaseDrawRank,
-  compareCanvasBaseDrawOrder
+  CANVAS_AUXILIARY_HIT_ORDER,
+  canvasAuxiliaryHitRank,
+  compareCanvasAuxiliaryHitOrder
 } from "./canvasDrawOrder";
 
-describe("Canvas base draw order", () => {
-  it("keeps the shared base category order and ranks later categories in front", () => {
-    expect(CANVAS_BASE_DRAW_ORDER).toEqual([
+describe("Auxiliary Canvas hit order", () => {
+  it("keeps the existing auxiliary category order and ranks later categories in front", () => {
+    expect(CANVAS_AUXILIARY_HIT_ORDER).toEqual([
       "image",
       "line",
       "polyline",
@@ -18,8 +18,8 @@ describe("Canvas base draw order", () => {
       "text",
       "point"
     ]);
-    expect(canvasBaseDrawRank("point")).toBeGreaterThan(canvasBaseDrawRank("line"));
-    expect(canvasBaseDrawRank("line")).toBeGreaterThan(canvasBaseDrawRank("image"));
+    expect(canvasAuxiliaryHitRank("point")).toBeGreaterThan(canvasAuxiliaryHitRank("line"));
+    expect(canvasAuxiliaryHitRank("line")).toBeGreaterThan(canvasAuxiliaryHitRank("image"));
   });
 
   it("sorts front-to-back by category, then by later array item", () => {
@@ -28,7 +28,7 @@ describe("Canvas base draw order", () => {
       { kind: "point" as const, arrayIndex: 0 },
       { kind: "point" as const, arrayIndex: 1 },
       { kind: "image" as const, arrayIndex: 4 }
-    ].sort(compareCanvasBaseDrawOrder)).toEqual([
+    ].sort(compareCanvasAuxiliaryHitOrder)).toEqual([
       { kind: "point", arrayIndex: 1 },
       { kind: "point", arrayIndex: 0 },
       { kind: "line", arrayIndex: 0 },

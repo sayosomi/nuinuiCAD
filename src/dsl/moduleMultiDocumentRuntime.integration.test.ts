@@ -21,7 +21,7 @@ import { evaluateElements } from "../geometry/evaluate";
 import { buildOutputPlan, evaluateOutputPlan, PX_TO_MM, type OutputPlan } from "../output/outputCore";
 import { evaluatePreparedRust, prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { RustEvaluationProcess } from "../node/rustEvaluationProcess";
-import { renderCanvasGeometry } from "../components/canvasRenderer";
+import { renderCanvasGeometryFixture as renderCanvasGeometry } from "../../test/canvasRendererFixture";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import {
   analyzeMultiDocumentSource,

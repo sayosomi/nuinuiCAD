@@ -81,7 +81,9 @@ const canvas = vi.hoisted(() => ({
     evaluationStatus?: string;
     evaluationIsStale?: boolean;
   } | null,
+  readProductionFrameText: null as (() => string[]) | null,
   productionFrames: [] as Array<{
+    paintedText?: string[];
     drawablePrimitiveCount: number;
     isCurrentDraw: boolean;
     isProjectedDraw: boolean;
@@ -291,7 +293,8 @@ vi.mock("../src/vscode/VSCodeDrawingCanvas", async () => {
               }),
               hostRootDocumentId: typeof props.hostRootDocumentId === "string" ? props.hostRootDocumentId : null,
               hostDocumentEpoch: props.hostDocumentEpoch,
-              documentVersion: props.documentVersion ?? null
+              documentVersion: props.documentVersion ?? null,
+              paintedText: canvas.readProductionFrameText?.()
             });
             props.onProductionDrawCompleted?.(draw);
           }
@@ -5866,7 +5869,14 @@ line Joined = join(paths: ${paths}, closed: false)`;
     useCadUiStore.setState(initialCadUiState());
     canvas.productionFrames = [];
     const drawCalls: string[] = [];
-    const restore = await installActualCanvasPipeline(key => drawCalls.push(String(key)));
+    const textPaint: string[] = [];
+    const restore = await installActualCanvasPipeline((key, args) => {
+      drawCalls.push(String(key));
+      // The production renderer clears the geometry canvas before each paint.
+      if (key === "clearRect") textPaint.length = 0;
+      if (key === "fillText" && typeof args[0] === "string") textPaint.push(args[0]);
+    });
+    canvas.readProductionFrameText = () => [...textPaint];
     const original = "nui 1\nexport module NaturalLabel() {\n  line Baseline = segment(start: (4, 10), end: (18, 10))\n  text Caption = label(text: \"iiii llll 1111 mmmm wwww\\n日本語の型紙 ABC123\\n縫い代 10mm\\nWWWWWWWWWW\\n\\n  A  B & < \\r\\né が\\r  end  \", anchor: (20, 52), size: 5)\n  text Second = label(text: \" l1 \", anchor: (8, 20), size: 5)\n}\nexample {\n  instance Trial = NaturalLabel()\n}\n";
     const line = "line Baseline = segment(start: (4, 10), end: (18, 10))";
     const initial = kind === "original" ? original : kind === "reduced"
@@ -5941,6 +5951,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       await waitFor(() => expect(feedback.confirmedIncarnationId(session)).toBeTruthy());
       for (const version of [1, 2]) {
         const startDrawCount = drawCalls.length;
+        const startFrame = canvas.productionFrames.length;
         const endX = version === 1 ? 18 : 24;
         sourceText = initial.replace("end: (18, 10)", "end: (" + endX + ", 10)");
         document.version = version;
@@ -5977,12 +5988,18 @@ line Joined = join(paths: ${paths}, closed: false)`;
           holdRust = false;
           heldResponses.shift()!();
         }
-        await waitFor(() => expect(canvas.productionFrames).toContainEqual(expect.objectContaining({
-          documentVersion: version, drawablePrimitiveCount: expect.any(Number),
-          geometry: expect.arrayContaining([expect.objectContaining({
-            name: "Baseline", kind: "line", start: { x: 4, y: 10 }, end: { x: endX, y: 10 }
-          })])
-        })));
+        const settledFrame = await waitFor(() => {
+          const frame = canvas.productionFrames.slice(startFrame).filter(frame =>
+            frame.documentVersion === version && frame.hostRootDocumentId === uri.toString() &&
+            frame.isCurrentDraw && !frame.isProjectedDraw && !frame.evaluationIsStale &&
+            frame.geometry.some(primitive => primitive.name === "Baseline" && primitive.kind === "line" &&
+              primitive.start?.x === 4 && primitive.start.y === 10 && primitive.end?.x === endX && primitive.end.y === 10)
+          ).at(-1);
+          expect(frame).toEqual(expect.objectContaining({ drawablePrimitiveCount: expect.any(Number) }));
+          expect(accepted.some(item => item.message.type === "canvasFrameDrawn" &&
+            item.message.documentVersion === version && item.accepted)).toBe(true);
+          return frame;
+        });
         expect(drawCalls.slice(startDrawCount)).toContain("stroke");
         expect(canvas.evaluation?.errors).toEqual([]);
         const activeState = canvas.props?.evaluationState as Record<string, unknown> | undefined;
@@ -5993,9 +6010,11 @@ line Joined = join(paths: ${paths}, closed: false)`;
             expect.objectContaining({ name: "Caption", kind: "text", anchor: expect.objectContaining({ x: 20, y: 52 }), fontSize: 5 }),
             expect.objectContaining({ name: "Second", kind: "text", anchor: expect.objectContaining({ x: 8, y: 20 }), fontSize: 5 })
           ]));
-          const overlays = [...app.container.querySelectorAll(".overlay-text, .overlay-selected-text")];
-          expect(overlays.some(node => node.textContent?.includes("ABC123"))).toBe(true);
-          expect(overlays.some(node => node.textContent?.trim() === "l1")).toBe(true);
+          // Read only the glyph draws latched by this completed production
+          // frame, not calls pooled from stale or projected draws.
+          expect(settledFrame?.paintedText).toEqual(expect.arrayContaining([
+            "日本語の型紙 ABC123", "  A  B & < ", "é が", "  end  ", " l1 "
+          ]));
         } else if (kind === "ordinary") {
           expect(activeState).toMatchObject({ status: "ready", source: "rust", rustEligible: true, isStale: false });
         }
@@ -6025,6 +6044,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       host.dispose();
       registry.clear();
       feedback.dispose();
+      canvas.readProductionFrameText = null;
       restore();
     }
   }, 30000);
