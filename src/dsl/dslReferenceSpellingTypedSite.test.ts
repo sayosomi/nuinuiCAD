@@ -151,7 +151,7 @@ describe("typed reference spelling: ordinary element expressions", () => {
 });
 
 describe("typed reference spelling: direct drawable properties", () => {
-  it("edits the receiver only, not its property or a co-located immutable alias", () => {
+  it("edits each authored receiver without substituting its backing drawable", () => {
     const { source, compiled } = fixture([
       "point P = coordinate(x: 100, y: 50)",
       "const p: point = P",
@@ -163,7 +163,8 @@ describe("typed reference spelling: direct drawable properties", () => {
     expect(queryDslReferenceSpellingEdits(source, compiled, drawable + 1).shorten)
       .toEqual({ from: drawable, to: drawable + 3, expectedText: "::P", newText: "P" });
     expect(queryDslReferenceSpellingEdits(source, compiled, drawable + 4)).toEqual({});
-    expect(queryDslReferenceSpellingEdits(source, compiled, alias + 1)).toEqual({});
+    expect(queryDslReferenceSpellingEdits(source, compiled, alias + 1).shorten)
+      .toEqual({ from: alias, to: alias + 3, expectedText: "::p", newText: "p" });
   });
 
   it("does not shorten to a closer drawable with the same geometry", () => {
@@ -266,4 +267,14 @@ it.each(["+", "-"])("keeps both scalar component identities in an inline %s poin
       expect(binding).toMatchObject({ kind: "reference", bindingId: "binding:" + declaration });
     }
   }
+});
+
+it("refuses a nearer immutable alias even when it has the very same backing drawable", () => {
+  const { compiled, edit } = use([
+    "point Origin = coordinate(x: 100, y: 50)",
+    "const p: point = Origin", "group Scope {",
+    "  const p: point = Origin", "  const sample: number = ::p#x", "}"
+  ].join("\n"), "::p");
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(edit).toEqual({});
 });

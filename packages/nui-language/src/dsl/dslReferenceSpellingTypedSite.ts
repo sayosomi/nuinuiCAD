@@ -387,24 +387,41 @@ export const typedReferenceSpellingSiteAt = (
         map.statementIndexByStatementId?.get(declaration.statementId) !== targetIndex ||
         node.collectionValueId !== undefined || node.geometryCarryBindingId || node.geometryValueBinderId ||
         node.geometryCollectionPropertyArgument || node.forGroupOccurrenceTemplateElementId) return null;
-    const immutable = declaration.kind === "typedDeclaration";
-    if (immutable) {
+    const drawableMatches = (index: number, statementId: string) => {
+      const id = map.elementIdByStatementIndex.get(index);
+      return Boolean(id && id === node.elementId && !node.geometryValueOccurrence &&
+        map.statementIdByStatementIndex?.get(index) === statementId &&
+        map.statementIndexByStatementId?.get(statementId) === index &&
+        map.byElementId.get(id)?.statementIndex === index &&
+        compiled.sourceElementsByStatementIndex.get(index)?.id === id);
+    };
+    let runtimeTarget = { kind: "sourceGeometryProperty" as "sourceGeometryProperty" | "geometryValueProperty",
+      statementId: declaration.statementId, statementIndex: targetIndex };
+    if (declaration.kind === "typedDeclaration") {
       const value = semantic.geometryValuesByStatementIndex.get(targetIndex);
-      const occurrence = node.geometryValueOccurrence;
-      if (!value || value.inlinePointOffset || value.backingTarget ||
-          value.statementId !== declaration.statementId || value.statementIndex !== targetIndex ||
-          semantic.geometryValuesByStatementId.get(declaration.statementId) !== value ||
+      if (!value || value.inlinePointOffset || value.statementId !== declaration.statementId ||
+          value.statementIndex !== targetIndex || semantic.geometryValuesByStatementId.get(declaration.statementId) !== value ||
           value.ownerModuleDefinitionStatementId !== null || value.ownerModuleDefinitionStatementIndex !== null ||
-          (value.identity && (value.identity.documentId !== documentId || value.identity.localIdentity !== declaration.statementId)) ||
-          node.elementId !== null || occurrence?.sourceStatementId !== declaration.statementId ||
-          occurrence.instancePath.length !== 0 || occurrence.mappedMemberIndex !== undefined ||
-          occurrence.runtimeGeneration !== undefined) return null;
-    } else {
-      const targetId = map.elementIdByStatementIndex.get(targetIndex);
-      if (declaration.kind !== "geometry" || !targetId || node.elementId !== targetId || node.geometryValueOccurrence ||
-          map.byElementId.get(targetId)?.statementIndex !== targetIndex ||
-          compiled.sourceElementsByStatementIndex.get(targetIndex)?.id !== targetId) return null;
-    }
+          (value.identity && (value.identity.documentId !== documentId || value.identity.localIdentity !== declaration.statementId))) return null;
+      const backing = value.backingTarget;
+      if (backing) {
+        // The lexical candidate must still be the immutable alias, not this
+        // drawable: distinct aliases of the same geometry are distinct sites.
+        if (backing.kind !== "sourceGeometry" || value.initializer?.resolution !== "resolved" ||
+            value.initializer.target?.kind !== "sourceGeometry" ||
+            value.initializer.target.statementId !== backing.statementId ||
+            value.initializer.target.statementIndex !== backing.statementIndex ||
+            (backing.identity && (backing.identity.documentId !== documentId || backing.identity.localIdentity !== backing.statementId)) ||
+            !drawableMatches(backing.statementIndex, backing.statementId)) return null;
+        runtimeTarget = { kind: "sourceGeometryProperty", statementId: backing.statementId, statementIndex: backing.statementIndex };
+      } else {
+        const occurrence = node.geometryValueOccurrence;
+        if (node.elementId !== null || occurrence?.sourceStatementId !== declaration.statementId ||
+            occurrence.instancePath.length !== 0 || occurrence.mappedMemberIndex !== undefined ||
+            occurrence.runtimeGeneration !== undefined) return null;
+        runtimeTarget = { kind: "geometryValueProperty", statementId: declaration.statementId, statementIndex: targetIndex };
+      }
+    } else if (declaration.kind !== "geometry" || !drawableMatches(targetIndex, declaration.statementId)) return null;
 
     const offset = nameSpan.start - node.elementNameSpan.start;
     const useLogical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
@@ -416,9 +433,10 @@ export const typedReferenceSpellingSiteAt = (
       const ref = props.length === 1 ? props[0] : undefined;
       const target = ref?.target;
       if (ref?.resolution !== "resolved" || !target ||
-          target.kind !== (immutable ? "geometryValueProperty" : "sourceGeometryProperty") ||
-          target.statementId !== declaration.statementId || target.statementIndex !== declaration.statementIndex ||
-          (target.identity && target.identity.documentId !== documentId) || target.property !== node.property ||
+          target.kind !== runtimeTarget.kind || target.statementId !== runtimeTarget.statementId ||
+          target.statementIndex !== runtimeTarget.statementIndex ||
+          (target.identity && (target.identity.documentId !== documentId ||
+            target.identity.localIdentity !== runtimeTarget.statementId)) || target.property !== node.property ||
           JSON.stringify(target.stagePath ?? []) !== JSON.stringify(node.stagePath ?? [])) return null;
     }
     const bindingProof = (candidate: string) => !shadows(binder, candidate);
