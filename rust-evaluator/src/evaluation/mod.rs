@@ -3454,11 +3454,12 @@ fn evaluate_document_input_with_scalar_program(
         .and_then(|materialization| materialization.extract_failure_isolation.as_ref());
     let evaluated_ids: HashSet<ElementId> =
         evaluated_elements.iter().filter_map(element_id).collect();
-    let mut source_effective_drawing_modifier_runtime =
+    let source_effective_drawing_modifier_runtime =
         effective_drawing_modifier_runtime_by_element_id(&input.elements, Some(&drawing_modifiers));
     let activities = effective_activity_by_runtime(&source_effective_drawing_modifier_runtime);
     let group_states = group_state_by_element_id(&input.elements, &activities);
     let mut state = EvaluationState {
+        effective_style: source_effective_drawing_modifier_runtime,
         lazy_geometry_value_programs: input
             .geometry_value_program
             .as_ref()
@@ -4009,12 +4010,12 @@ fn evaluate_document_input_with_scalar_program(
 
     // Rebuild direct/ancestor activity after the gate pass. This keeps the
     // production Rust path aligned with the TypeScript reference evaluator.
-    source_effective_drawing_modifier_runtime = effective_drawing_modifier_runtime_by_element_id(
+    state.effective_style = effective_drawing_modifier_runtime_by_element_id(
         &state.elements,
         Some(&state.drawing_modifiers),
     );
     let gated_activities =
-        effective_activity_by_runtime(&source_effective_drawing_modifier_runtime);
+        effective_activity_by_runtime(&state.effective_style);
     state.group_states = group_state_by_element_id(&state.elements, &gated_activities);
     let mut effective_visible_element_ids =
         effective_element_ids(&state.elements, &gated_activities, true)
@@ -4028,10 +4029,10 @@ fn evaluate_document_input_with_scalar_program(
             .collect();
     let original_elements = state.elements.clone();
     let source_effective_drawing_modifier_strokes =
-        effective_drawing_modifier_stroke_by_runtime(&source_effective_drawing_modifier_runtime);
+        effective_drawing_modifier_stroke_by_runtime(&state.effective_style);
     let mut source_effective_drawing_modifier_resolutions =
         effective_drawing_modifier_resolution_by_runtime(
-            &source_effective_drawing_modifier_runtime,
+            &state.effective_style,
         );
 
     let mut evaluated_geometry_value_entries = vec![false; geometry_value_program.len()];

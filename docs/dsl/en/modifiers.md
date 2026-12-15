@@ -183,3 +183,13 @@ the example. Start with the muted theme color, then apply the header Styles
 left to right, then the ordinary Group and drawable Styles. Each property
 overrides only that property. Geometry authored inside a Module definition
 does not inherit the example header or muted default.
+
+
+## Reading effective Style
+
+Use `Edge#style#color` to read the drawable's effective color. The other
+available keys are `fill` (optional), `width` (pixels), `lineType` (choice),
+and `fillOpacity`. A fill can have a configured value even when an open path
+cannot render a fill. Paint strings are normalized hex colors or semantic
+theme roles. For a specific generated drawable or exported Module drawable,
+use the same selector after `Edge[0]` or `Instance.Edge` respectively.

@@ -2604,6 +2604,7 @@ mod tests {
 
     fn empty_evaluation_state() -> EvaluationState {
         EvaluationState {
+            effective_style: Default::default(),
             elements: Vec::new(),
             elements_by_id: HashMap::new(),
             drawing_modifiers: Value::Null,

@@ -20,7 +20,7 @@ import type { ScalarExpressionResolvedGeometryTarget, ScalarExpressionResolvedOp
 import { evaluateBuiltinFunction } from "@nuinuicad/nui-language";
 import { atan2Degrees360 } from "@nuinuicad/nui-language";
 import { scalarTypesEqual, scalarValueMatchesType, type ScalarEvaluation, type ScalarExpressionType, type ScalarType, type ScalarValue } from "@nuinuicad/nui-language";
-import { isScalarExpressionTypeAssignable, scalarExpressionTypesEqual } from "@nuinuicad/nui-language";
+import { isScalarExpressionTypeAssignable, scalarExpressionTypesEqual, styleReadPropertyType } from "@nuinuicad/nui-language";
 import { isDslOptionalValueType } from "@nuinuicad/nui-language";
 import type { ComputedGeometry } from "../types/geometry";
 import type { ComputedGeometryValue } from "../geometry/evaluationTypes";
@@ -264,7 +264,9 @@ function* evaluateGeometryProperty(
   environment: ScalarEvaluationEnvironment
 ): ScalarEvaluationSteps {
   if (node.type === null) return staticTypeNullError();
-  if (isDslOptionalValueType(node.type)) return { status: "error", type: node.type, issueCode: "evaluation-geometry-property-unavailable" };
+  const styleType = styleReadPropertyType(node.property);
+  const isStyleRead = styleType !== null && scalarExpressionTypesEqual(node.type, styleType);
+  if (!isStyleRead && isDslOptionalValueType(node.type)) return { status: "error", type: node.type, issueCode: "evaluation-geometry-property-unavailable" };
   if (node.forGroupInputBindingId !== undefined && !indexedConstructionInputTarget(node)) {
     return { status: "error", type: node.type, issueCode: "evaluation-collection-index-unavailable" };
   }
@@ -282,7 +284,7 @@ function* evaluateGeometryProperty(
     }
     return { status: "ok", type: node.type, value: { kind: "number", value: length } };
   }
-  if (node.type.kind !== "number" && node.type.kind !== "choice") {
+  if (!isStyleRead && node.type.kind !== "number" && node.type.kind !== "choice") {
     return { status: "error", type: node.type, issueCode: "evaluation-geometry-property-unavailable" };
   }
   if ((!node.elementId && !node.geometryValueOccurrence && !node.geometryValueBinderId && !node.forGroupOccurrenceTemplateElementId && !node.geometryCarryBindingId && !node.geometryCollectionPropertyArgument) || node.targetSourceOrder === null || !environment.lookupGeometryProperty) {

@@ -689,7 +689,24 @@ pub(crate) fn decode_geometry_property<'a>(
         ),
     };
     let scalar_type = decode_scalar_type(require_field(object, "type", "geometryProperty node")?)?;
-    if !matches!(scalar_type, ScalarType::Number | ScalarType::Choice { .. }) {
+    if let Some(style_type) = super::super::activity::effective_style_read_type(&property) {
+        if scalar_type != style_type
+            || element_id.is_empty() == for_group_template_element_id.is_none()
+            || collection_value_id.is_some()
+            || geometry_value_occurrence.is_some()
+            || geometry_value_binder_id.is_some()
+            || geometry_value_point_key.is_some()
+            || for_group_input_binding_id.is_some()
+            || collection_argument.is_some()
+        {
+            return Err(issue(
+                Code::LiteralTypeMismatch,
+                "Style read requires its exact declared type and drawable target",
+            ));
+        }
+    } else if property.starts_with("style.")
+        || !matches!(scalar_type, ScalarType::Number | ScalarType::Choice { .. })
+    {
         return Err(issue(
             Code::LiteralTypeMismatch,
             "geometryProperty node \"type\" must be a number or choice type",

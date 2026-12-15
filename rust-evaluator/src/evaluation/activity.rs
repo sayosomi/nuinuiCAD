@@ -595,3 +595,18 @@ mod provenance_tests {
         assert!(runtime["plain"].resolution["widthPx"]["winner"].is_null());
     }
 }
+
+
+/// Closed type schema for the five authored Style reads.
+pub(crate) fn effective_style_read_type(property: &str) -> Option<super::scalars::ScalarType> {
+    use super::scalars::ScalarType;
+    Some(match property {
+        "style.color" => ScalarType::String,
+        "style.fill" => ScalarType::Optional { value_type: Box::new(ScalarType::String) },
+        "style.width" | "style.fillOpacity" => ScalarType::Number,
+        "style.lineType" => ScalarType::Choice {
+            options: ["solid", "dashed", "dotted"].into_iter().map(str::to_owned).collect(),
+        },
+        _ => return None,
+    })
+}

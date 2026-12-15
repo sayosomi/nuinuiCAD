@@ -1,3 +1,4 @@
+import { styleReadPropertyType } from "../model/drawingModifierInspection";
 // AST/diagnostic types for typed scalar expressions used by declaration
 // initializers, `next` RHS values, and conditions. This module defines the
 // shared shape only, with no name resolution, typecheck, || evaluation logic
@@ -219,13 +220,15 @@ export const projectAuthoredIndexedGeometryProperty = (node: ScalarReferenceAcce
   if (index?.kind !== "index" || property?.kind !== "geometry" || property.optional) return null;
   const endpoint = selectors.length === 3 && axis?.kind === "geometry" && !axis.optional &&
     (property.name === "start" || property.name === "end") && (axis.name === "x" || axis.name === "y");
-  if (selectors.length !== 2 && !endpoint) return null;
+  const styleRead = selectors.length === 3 && property.name === "style" && axis?.kind === "geometry" &&
+    !axis.optional && styleReadPropertyType(`style.${axis.name}`) !== null;
+  if (selectors.length !== 2 && !endpoint && !styleRead) return null;
   const { name, nameSpan } = node.receiver;
   return {
     kind: "geometryProperty", span: node.span, elementName: member ? `${name}.${member.name}` : name,
     elementNameSpan: member ? { start: nameSpan.start, end: member.nameRange.end } : nameSpan,
-    property: endpoint ? `${property.name}.${axis.name}` : property.name,
-    propertySpan: { start: property.nameRange.start, end: endpoint ? axis.nameRange.end : property.nameRange.end },
+    property: endpoint || styleRead ? `${property.name}.${axis.name}` : property.name,
+    propertySpan: { start: property.nameRange.start, end: endpoint || styleRead ? axis.nameRange.end : property.nameRange.end },
     authoredIndexed: true, occurrenceIndex: index.index, occurrenceIndexSpan: index.index.span, occurrenceRange: index.range,
     ...(member ? { authoredCollectionMember: { receiver: { name, nameSpan }, member: { name: member.name, nameRange: member.nameRange } } } : {})
   };
@@ -283,6 +286,7 @@ export interface ScalarCollectionIndexNode {
 /** A nui 1 `@Element.property` reference.  Resolution to a stable element
  * identity happens with the compiled document, not in the syntax parser. */
 export interface ScalarGeometryPropertyReferenceNode {
+  readonly authoredStyle?: true;
   readonly kind: "geometryProperty";
   readonly authoredIndexed?: true;
   readonly authoredCollectionMember?: ScalarCollectionIndexNode["authoredMember"];

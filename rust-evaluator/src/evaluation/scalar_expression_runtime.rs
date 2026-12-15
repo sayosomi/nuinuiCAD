@@ -737,6 +737,45 @@ pub(crate) fn lookup_geometry_property_at_stage(
             path.join(".")
         )),
     };
+    if let Some(style_type) = super::activity::effective_style_read_type(property) {
+        if property_type != &style_type || geometry.is_none() {
+            return unavailable_geometry_property(property_type);
+        }
+        let style = state.effective_style.get(element_id).or_else(|| {
+            let row = state.for_group_generated_rows.iter()
+                .find(|row| row.generated_element_id == element_id)?;
+            state.effective_style.get(&row.template_element_id)
+        });
+        let Some(style) = style.filter(|style| super::activity::activity_allows_evaluation(style.activity.activity)) else {
+            return unavailable_geometry_property(property_type);
+        };
+        let slot = match property {
+            "style.width" => "widthPx",
+            "style.fillOpacity" => "fillOpacity",
+            "style.color" => "color",
+            "style.fill" => "fill",
+            "style.lineType" => "lineType",
+            _ => return unavailable_geometry_property(property_type),
+        };
+        let raw = &style.resolution[slot]["value"];
+        let value = match property_type {
+            ScalarType::Number => raw.as_f64().map(ScalarValue::Number),
+            ScalarType::Choice { options } => raw.as_str()
+                .filter(|value| options.iter().any(|option| option == value))
+                .map(|value| ScalarValue::Choice { value: value.to_owned(), options: options.clone() }),
+            ScalarType::String | ScalarType::Optional { .. } => {
+                match raw["kind"].as_str() {
+                    Some("themeRole") => raw["role"].as_str().map(|value| ScalarValue::String(value.to_owned())),
+                    Some("fixed") => raw["hex"].as_str().map(|value| ScalarValue::String(value.to_owned())),
+                    Some("none") | None if property == "style.fill" && (raw.is_null() || raw["kind"] == "none") => Some(ScalarValue::None),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        return value.map(|value| ScalarEvaluation::Ok { r#type: style_type, value })
+            .unwrap_or_else(|| unavailable_geometry_property(property_type));
+    }
     match property_type {
         ScalarType::Number => geometry
             .and_then(|geometry| computed_reference_value(geometry, property))

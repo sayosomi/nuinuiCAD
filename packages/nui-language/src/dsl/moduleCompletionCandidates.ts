@@ -371,6 +371,16 @@ export const moduleAuthoredGeometryMemberEndpointCandidates = (
   return moduleExportedEndpointCandidates(compiled, definition, exported, occurrenceIndex);
 };
 
+/** Reuse the public export table; pure geometry values have no drawable category. */
+export const moduleAuthoredStyleDrawableIdentity = (
+  compiled: CompiledDslDocument, statementIndex: number, receiver: string, member: string
+): string | undefined => {
+  const definition = moduleDefinitionForAuthoredReceiver(compiled, statementIndex, receiver);
+  const exported = definition?.exports.find(entry => entry.kind === "geometry" && entry.name === member);
+  return definition && exported?.kind === "geometry" && exported.category
+    ? exportIdentityForCandidate(compiled, definition, exported) : undefined;
+};
+
 /** Numeric property catalog for one exact authored public geometry member. */
 export const moduleAuthoredGeometryMemberNumericProperties = (
   compiled: CompiledDslDocument, statementIndex: number, receiver: string, member: string

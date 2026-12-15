@@ -374,6 +374,30 @@ but unsupported keys, and omitted numeric input values are distinct errors.
 An `input` member is not a computed geometry property: `Point#input#dx` does
 not define `Point#dx`.
 
+### Effective Style reads
+
+`Geometry#style#property`, `Geometry[index]#style#property`, and
+`Instance.PublicGeometry#style#property` read the effective Style of the
+resolved drawable. `#style` without a property is incomplete. The closed
+property set and defaults are:
+
+| Property | Type | Default |
+| --- | --- | --- |
+| `color` | `string` | `"foreground"` |
+| `fill` | `string?` | `none` |
+| `width` | `number` (px) | `1` |
+| `lineType` | `choice(solid, dashed, dotted)` | `@solid` |
+| `fillOpacity` | `number` | `1` |
+
+The existing drawable Style cascade resolves each property separately.
+Paint reads return the normalized fixed hex string or the semantic theme
+role, not a theme-dependent RGB result. An explicitly cleared fill is
+`none`; an open path still exposes its configured fill. Hiding a drawable
+or turning its Layer off does not change these values. An unavailable or
+disabled drawable, inaccessible public name, ambiguous occurrence, or pure
+geometry value is not a valid Style owner. No visibility property is exposed.
+These reads do not add new expressions to Style declarations.
+
 ### Scalar geometry-property reads
 
 A resolved geometry property may be used as a scalar expression when its
@@ -381,7 +405,8 @@ property is either a known numeric computed property or a public `choice`
 parameter in the target element's parameter schema. Choice reads use the exact
 `choice(...)` type supplied by that schema, including option identity and order;
 there is no choice subtyping or implicit conversion. String, boolean, and other
-schema properties are not scalar geometry-property reads.
+schema properties are not ordinary scalar geometry-property reads; the
+separate `#style#property` namespace has the types listed above.
 
 ```text
 arc A = arc(center: (0, 0), radius: 20, start: 0, end: 90, direction: @clockwise)

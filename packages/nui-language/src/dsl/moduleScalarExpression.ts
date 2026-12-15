@@ -41,6 +41,7 @@ export type ModuleGeometryPropertyReferenceInput = {
   occurrenceIndexSpan?: DslSpan;
   occurrenceRange?: DslSpan;
   authoredIndexed?: true;
+  authoredStyle?: true;
   authoredCollectionMember?: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>["authoredCollectionMember"];
   /** Optional chaining may traverse the one general optional wrapper while
    * ordinary `.` access remains non-unwrapping. */

@@ -1,3 +1,4 @@
+import type { ScalarExpressionType } from "../scalars/types";
 import type {
   DrawingModifierFill,
   DrawingModifierStrokeColor,
@@ -38,3 +39,20 @@ export type EffectiveDrawingModifierResolution = {
   fill: DrawingModifierPropertyResolution<DrawingModifierFill | null>;
   fillOpacity: DrawingModifierPropertyResolution<number>;
 };
+
+/** The authored Style read schema, independent of rendering and paint eligibility. */
+const styleReadPropertyTypes = {
+  "style.color": { kind: "string" },
+  "style.fill": { kind: "optional", valueType: { kind: "string" } },
+  "style.width": { kind: "number" },
+  "style.lineType": { kind: "choice", options: ["solid", "dashed", "dotted"] },
+  "style.fillOpacity": { kind: "number" }
+} as const satisfies Record<string, ScalarExpressionType>;
+
+export const styleReadProperties = () => Object.entries(styleReadPropertyTypes)
+  .map(([property, type]) => ({ name: property.slice("style.".length), type }));
+
+export const styleReadPropertyType = (property: string): ScalarExpressionType | null =>
+  Object.hasOwn(styleReadPropertyTypes, property)
+    ? styleReadPropertyTypes[property as keyof typeof styleReadPropertyTypes]
+    : null;

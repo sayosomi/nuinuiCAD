@@ -35,9 +35,9 @@ import {
   type GeometryCollectionEndpointLookupResult,
   type ScalarEvaluationEnvironment
 } from "../scalars/expressionEvaluator";
-import type { EffectiveElementActivity } from "@nuinuicad/nui-language";
+import type { EffectiveDrawingModifierResolution, EffectiveElementActivity } from "@nuinuicad/nui-language";
 import type { GeometryInputCollectionNode, GeometryInputTarget } from "../types/geometry";
-import { transformationStageKey } from "@nuinuicad/nui-language";
+import { scalarExpressionTypesEqual, styleReadPropertyType, transformationStageKey } from "@nuinuicad/nui-language";
 
 /**
  * A scalar-program binding resolver for one compiled nui 1 document.
@@ -118,6 +118,7 @@ export type DocumentGeometryRuntime = {
   geometryCollectionNodesByValueId?: ReadonlyMap<string, GeometryInputCollectionNode>;
   elementsById: ReadonlyMap<ElementId, CadElement>;
   activities: ReadonlyMap<ElementId, EffectiveElementActivity>;
+  resolveEffectiveStyle?: (elementId: ElementId) => EffectiveDrawingModifierResolution | undefined;
   generatedInputValues?: ReadonlyMap<string, ReadonlyMap<BindingId, ScalarEvaluation>>;
   forGroupGeneratedRows?: readonly import("./evaluationTypes").ForGroupGeneratedRow[];
   /** Expected total occurrences for a source/template drawable once the
@@ -186,6 +187,43 @@ export const resolveDocumentGeometryProperty = (
 ): ScalarEvaluation => {
   if (reference.type === null) {
     return { status: "error", type: { kind: "number" }, issueCode: "evaluation-static-type-null" };
+  }
+  const styleType = styleReadPropertyType(reference.property);
+  if (styleType) {
+    const unavailable = (): ScalarEvaluation => ({
+      status: "error", type: styleType, issueCode: "evaluation-geometry-property-unavailable"
+    });
+    if (!scalarExpressionTypesEqual(reference.type, styleType) || reference.targetSourceOrder === null ||
+        reference.collectionValueId !== undefined || reference.forGroupInputBindingId !== undefined ||
+        reference.geometryValueOccurrence || reference.geometryValueBinderId || reference.geometryCarryBindingId ||
+        reference.geometryCollectionPropertyArgument) return unavailable();
+    const templateId = reference.forGroupOccurrenceTemplateElementId;
+    if (templateId && reference.elementId) return unavailable();
+    const elementId = templateId
+      ? (reference.forGroupOccurrenceIndex == null ? currentFrameElementIds?.get(templateId) : undefined) ??
+        generatedOccurrenceRowFor(geometry, templateId, reference.forGroupOccurrenceIndex ?? null,
+          sourceOrder, resolveOccurrenceIndex)?.generatedElementId
+      : reference.elementId;
+    if (!elementId || geometry.activities.get(elementId)?.activity === "disabled" ||
+        !geometrySnapshotFor(geometry, elementId, reference.stagePath)) return unavailable();
+    // The exact generated row above proves which authored template supplies
+    // fixed Style; no string decoding or post-evaluation inspection involved.
+    const style = geometry.resolveEffectiveStyle?.(templateId ?? elementId);
+    if (!style) return unavailable();
+    const paint = (color: EffectiveDrawingModifierResolution["fill"]["value"]) =>
+      color === null || color.kind === "none" ? { kind: "none" as const }
+        : { kind: "string" as const, value: color.kind === "themeRole" ? color.role : color.hex };
+    switch (reference.property) {
+      case "style.color": return { status: "ok", type: styleType, value: paint(style.color.value) };
+      case "style.fill": return { status: "ok", type: styleType, value: paint(style.fill.value) };
+      case "style.width": return { status: "ok", type: styleType, value: { kind: "number", value: style.widthPx.value } };
+      case "style.fillOpacity": return { status: "ok", type: styleType, value: { kind: "number", value: style.fillOpacity.value } };
+      case "style.lineType":
+        return styleType.kind === "choice"
+          ? { status: "ok", type: styleType, value: { kind: "choice", value: style.lineType.value, options: styleType.options } }
+          : unavailable();
+      default: return unavailable();
+    }
   }
   if (reference.type.kind !== "number" && reference.type.kind !== "choice") {
     return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };

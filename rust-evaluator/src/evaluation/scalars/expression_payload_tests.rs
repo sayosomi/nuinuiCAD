@@ -564,6 +564,41 @@ fn geometry_property_payload_rejects_string_and_boolean_types_in_this_slice() {
 }
 
 #[test]
+fn style_read_payload_requires_exact_schema_and_drawable_target() {
+    let mut color = geometry_property_with_type(json!({"kind": "string"}));
+    color["property"] = json!("style.color");
+    assert!(validate_typed_expression_payload(&color).is_ok());
+
+    let mut fill = color.clone();
+    fill["property"] = json!("style.fill");
+    fill["type"] = json!({"kind": "optional", "valueType": {"kind": "string"}});
+    assert!(validate_typed_expression_payload(&fill).is_ok());
+
+    let mut indexed = fill.clone();
+    indexed["elementId"] = Value::Null;
+    indexed["forGroupOccurrenceTemplateElementId"] = json!("element:line-template");
+    indexed["forGroupOccurrenceIndex"] = number_literal();
+    assert!(validate_typed_expression_payload(&indexed).is_ok());
+
+    let mut wrong_type = color.clone();
+    wrong_type["type"] = json!({"kind": "number"});
+    let mut unknown = color.clone();
+    unknown["property"] = json!("style.visible");
+    let mut no_drawable = color.clone();
+    no_drawable["elementId"] = Value::Null;
+    let mut mixed = indexed.clone();
+    mixed["elementId"] = json!("element:line");
+    let mut binder = color;
+    binder["geometryValueBinderId"] = json!("binder:unrelated");
+    for invalid in [wrong_type, unknown, no_drawable, mixed, binder] {
+        assert_eq!(
+            validate_typed_expression_payload(&invalid).unwrap_err().code,
+            Code::LiteralTypeMismatch
+        );
+    }
+}
+
+#[test]
 fn decodes_scalar_wrapper_arguments() {
     let decoded =
         validate_typed_expression_payload(&builtin_call("abs", vec![number_literal()])).unwrap();
