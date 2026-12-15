@@ -186,3 +186,35 @@ it("preserves a drawable property's slot in a typed text hole without const decl
   const relative = source.normalizedSource.lastIndexOf("P#y");
   expect(queryDslReferenceSpellingEdits(source, compiled, relative).expand?.newText).toBe("::P");
 });
+
+it("shortens only the drawable operand of declared and inline point offsets", () => {
+  const { source, compiled } = fixture([
+    "point Origin = coordinate(x: 100, y: 50)",
+    "const Shift: number = 5",
+    "const P: point = ::Origin + (Shift, -10)",
+    'text Tag = label(text: "close", anchor: ::Origin - (Shift, -10), size: 3)'
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const targets = [...source.normalizedSource.matchAll(/::Origin/g)].map(match => match.index);
+  expect(targets).toHaveLength(2);
+  for (const from of targets) {
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten)
+      .toEqual({ from, to: from + 8, expectedText: "::Origin", newText: "Origin" });
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: undefined }, from + 1))
+      .toEqual({});
+  }
+});
+
+it("accepts ordinary scalar references in the condition but not in the controlled body", () => {
+  const { source, compiled } = fixture([
+    "const enabled: boolean = true",
+    "if (::enabled && enabled) {",
+    "  const other: boolean = ::enabled",
+    "}"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const condition = source.normalizedSource.indexOf("::enabled");
+  expect(queryDslReferenceSpellingEdits(source, compiled, condition + 3).shorten?.newText).toBe("enabled");
+  const body = source.normalizedSource.lastIndexOf("::enabled");
+  expect(queryDslReferenceSpellingEdits(source, compiled, body + 3)).toEqual({});
+});

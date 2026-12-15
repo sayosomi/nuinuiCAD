@@ -126,6 +126,16 @@ const elementOccurrence = (
   const resolutionSite = { scopeId, statementIndex: useIndex };
   const ownerSite = { kind: "ownerless" } as const;
 
+  if (use.type === "conditionalGroup") {
+    const condition = compiled.conditionalGroupConditions?.get(propertyBindingOccurrenceKey(useIndex, "condition"));
+    const slot = use.payloadSpans.condition;
+    if (!condition || condition.type?.kind !== "boolean" || !slot ||
+        condition.span.start < slot.start || condition.span.end > slot.end) return null;
+    const selected = scalarSite(source, compiled, useIndex, caret, condition);
+    if (!selected || compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== elementId) return null;
+    return { selected, nameSpan: nameAndSpan(selected.node).nameSpan, resolutionSite, ownerSite, sourceOrder };
+  }
+
   const templates = compiled.textTemplates?.get(propertyBindingOccurrenceKey(useIndex, "text"));
   if (templates) {
     const hole = slotAt(templates.segments, compiled, use, caret);

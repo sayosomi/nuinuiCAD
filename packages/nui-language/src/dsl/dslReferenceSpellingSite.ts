@@ -1,3 +1,4 @@
+import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { CadElement, LineEndpointReference, PointAnchor } from "../types/geometry";
 import { isDerivedPointKeyForGeometryCategory, isLineEndpointPointKey, isLineLikeElement, isPointElement } from "../model/pointAnchors";
@@ -5,7 +6,7 @@ import { getParameterValue, getPointAnchor } from "../parameters/parameterAccess
 import { dslValueTypeForParameterDefinition, getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { constructionFor } from "./dslConstructions";
 import { parseBezierKnots } from "./dslBezierKnots";
-import { selectDslCaretTarget } from "./dslCaretTarget";
+import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
@@ -13,7 +14,7 @@ import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } fro
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement, type ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
-import type { ModuleGeometryReferenceSemantic } from "./moduleSemanticTypes";
+import type { ModuleGeometryReferenceSemantic, ModuleGeometryValueExpressionSemantic, ModuleGeometryValueSemantic } from "./moduleSemanticTypes";
 import { resolveSourceGeneratedPart, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 
 type ListMembers = { readonly authored: readonly string[]; readonly projected: readonly unknown[] };
@@ -23,6 +24,7 @@ type Slot =
   | { role: "endpoint"; key: string; endpoint: LineEndpointReference | null }
   | { role: "path"; key: string; id: unknown; ordinal?: number; count?: number; members?: ListMembers }
   | { role: "materialized"; key: "source"; expected: ModuleGeometryInterfaceType }
+  | { role: "offsetBase"; key: null; expected: "point"; semantic: ModuleGeometryReferenceSemantic; valueId: string }
   | { role: "initializer"; key: null; expected: ModuleGeometryInterfaceType; semantic: ModuleGeometryReferenceSemantic }
   | { role: "named"; key: null; expected: "point" | "path"; proofs: ModuleGeometryReferenceSemantic[] };
 type Operand = { span: DslSpan; slot: Slot };
@@ -235,6 +237,60 @@ const namedOperands = (
   return [...groups.values()];
 };
 
+const offsetBaseAt = (
+  compiled: CompiledDslDocument, use: DslStatement, useIndex: number, statementId: string,
+  caret: number, rootDocumentId: DocumentId | undefined
+): Operand | null => {
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (!semantic?.stagedRootScalarReferenceRoles) return null;
+  const exact = (span: DslSpan) => {
+    const projection = exactPhysicalSpan(compiled.spans, use, span);
+    return projection?.sourceRevision === use.sourceRevision && projection.segments.some(segment =>
+      classifyDslCaretHit(segment, caret, compiled.spans.sourceMap.source.length) !== "none");
+  };
+  const proof = (value: ModuleGeometryValueSemantic, from: ModuleGeometryReferenceSemantic): Operand | null => {
+    if (value.statementIndex !== useIndex || value.ownerModuleDefinitionStatementId !== null ||
+        value.ownerModuleDefinitionStatementIndex !== null || value.declaredInterfaceType !== "point" ||
+        (value.identity && (value.identity.localIdentity !== value.statementId || value.identity.documentId !== rootDocumentId)) ||
+        from.role !== "pointReference" || from.expectedGeometryKind !== "point" ||
+        !from.nameSpan || !exact(from.nameSpan)) return null;
+    return { span: from.span, slot: { role: "offsetBase", key: null, expected: "point", semantic: from, valueId: value.statementId } };
+  };
+  if (use.kind === "typedDeclaration" && use.valueType?.kind === "point") {
+    const value = semantic.geometryValuesByStatementIndex.get(useIndex);
+    if (!value || value.statementId !== statementId || value.inlinePointOffset ||
+        semantic.geometryValuesByStatementId.get(statementId) !== value) return null;
+    const find = (expression: ModuleGeometryValueExpressionSemantic | null): Operand | null => {
+      if (!expression || !exact(expression.span)) return null;
+      if (expression.kind === "construction") return expression.construction.kind === "offsetPoint"
+        ? proof(value, expression.construction.from) : null;
+      if (expression.kind === "coalesce") return find(expression.left) ?? find(expression.right);
+      if (expression.kind === "if") return find(expression.thenBranch) ?? find(expression.elseBranch);
+      // Match arms may introduce local geometry binders. Their candidate
+      // capture proof belongs to the selected arm's overlay, not this route.
+      return null;
+    };
+    return value.construction?.kind === "offsetPoint" ? proof(value, value.construction.from) : find(value.valueExpression);
+  }
+  if (use.kind !== "element" || use.extractPart) return null;
+  const sites = semantic.rootGeometryReferencesByStatementId.get(statementId);
+  if (!sites) return null;
+  const hits: Operand[] = [];
+  for (const site of sites) {
+    const target = site.reference.target;
+    if (site.runtimeOnly || !site.parameterKey || !exact(site.span) || site.reference.resolution !== "resolved" ||
+        site.reference.role !== "pointReference" || target?.kind !== "geometryValue" ||
+        target.statementIndex !== useIndex || target.declaredInterfaceType !== "point" ||
+        target.ownerModuleDefinitionStatementId !== null) continue;
+    const value = semantic.geometryValuesByStatementId.get(target.statementId);
+    if (!value?.inlinePointOffset || value.statementId !== target.statementId || value.construction?.kind !== "offsetPoint" ||
+        !sameSpan(value.construction.span, site.span) || !sameSpan(site.reference.span, site.span)) continue;
+    const operand = proof(value, value.construction.from);
+    if (operand) hits.push(operand);
+  }
+  return hits.length === 1 ? hits[0]! : null;
+};
+
 export const ordinaryReferenceSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
@@ -252,8 +308,13 @@ export const ordinaryReferenceSpellingSiteAt = (
   const statementId = map.statementIdByStatementIndex?.get(useIndex);
   if (statementId !== undefined && map.statementIndexByStatementId?.get(statementId) !== useIndex) return null;
   const useId = map.elementIdByStatementIndex.get(useIndex);
+  const offsetOperand = statementId ? offsetBaseAt(compiled, use, useIndex, statementId, caret, rootDocumentId) : null;
   let operands: Operand[];
-  if (use.kind === "element" && !use.extractPart) {
+  if (offsetOperand) {
+    if (use.kind === "element" && (!useId || compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== useId ||
+        map.byElementId.get(useId)?.statementIndex !== useIndex)) return null;
+    operands = [offsetOperand];
+  } else if (use.kind === "element" && !use.extractPart) {
     const element = compiled.sourceElementsByStatementIndex.get(useIndex);
     if (!useId || element?.id !== useId || map.byElementId.get(useId)?.statementIndex !== useIndex) return null;
     operands = elementOperands(use, element, text);
@@ -338,6 +399,14 @@ export const ordinaryReferenceSpellingSiteAt = (
   if (slot.role === "path" && (property !== null || shape === "point" || slot.id !== targetId)) return null;
   if (slot.role === "materialized" && (!isModuleGeometryInterfaceAssignable(shape, slot.expected) || exactSites.length !== 1))
     return null;
+  if (slot.role === "offsetBase") {
+    if (shape !== "point" || !semanticIs(slot.semantic, declaration.statementIndex, declaration.statementId, property, rootDocumentId)) return null;
+    const occurrence = geometryValueOccurrenceKey({ sourceStatementId: slot.valueId, instancePath: [] });
+    const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`geometry-value:${occurrence}`);
+    if (!edges?.some(edge => !edge.reason && edge.kind === "geometry" && edge.from.kind === "geometry-value" &&
+        edge.from.id === occurrence && edge.from.statementIndex === useIndex &&
+        edge.to.kind === "geometry-stage" && edge.to.ownerId === targetId && finalStage(edge.to.stagePath))) return null;
+  }
   if (slot.role === "initializer" && (!isModuleGeometryInterfaceAssignable(shape, slot.expected) ||
       !semanticIs(slot.semantic, declaration.statementIndex, declaration.statementId, property, rootDocumentId))) return null;
   if (slot.role === "named" && (!isModuleGeometryInterfaceAssignable(shape, slot.expected) ||
