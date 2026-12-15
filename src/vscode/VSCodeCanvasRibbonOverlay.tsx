@@ -53,6 +53,7 @@ const ribbonItemPresentationFor = (
     toggleCanvasPointNames: presentation?.text("canvas.ribbon.pointNames", "Point Names") ?? "Point Names",
     toggleCanvasGeometryNames: presentation?.text("canvas.ribbon.geometryNames", "Geometry Names") ?? "Geometry Names",
     toggleCanvasFills: presentation?.text("canvas.ribbon.command.toggleCanvasFills.label", "Fill") ?? "Fill",
+    toggleCanvasDraggableTargets: presentation?.text("canvas.ribbon.command.toggleCanvasDraggableTargets.label", "Draggable Targets") ?? "Draggable Targets",
     toggleCanvasDirectionArrows: presentation?.text(
       "canvas.ribbon.command.toggleCanvasDirectionArrows.label",
       "Direction"

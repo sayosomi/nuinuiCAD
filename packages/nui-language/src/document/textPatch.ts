@@ -21,7 +21,7 @@ import { DSL_INDENT } from "../dsl/dslTokens";
 import { mergeStatementComments, preserveDslLineComments } from "./statementCommentMerge";
 import type { CadElement, ElementId } from "../types/geometry";
 import { getParameterValue } from "../parameters/parameterAccess";
-import { getParameterDefinitions } from "../parameters/parameterDefinitions";
+import { findParameterDefinition, getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { numericLiteralSourceProjection } from "../scalars/expressionTokenizer";
 import { findNumericExpressionLiteralSpans } from "../geometry/numericExpressionLiteralSpan";
 import { isScalarExpressionCandidateSource } from "../scalars/expressionParser";
@@ -416,6 +416,41 @@ const preserveUnchangedAuthoredValues = (
 
 // ==== 要素セクション ====
 
+// The ordinary writer replaces the canonical statement block. Unlike the
+// module writer, it does not require a single editable physical argument span.
+// 文の実際の旧終端行(ヘッダ自身のendLineと、旧文書が次行単独 `{` を
+// 使っていた場合のopenBraceLineの大きい方)。v2正準出力はヘッダ行自身に
+// `{` を書くため、次行単独 `{` はこの文が消費する最後の物理行として扱う
+// (別行として残すと、無変更時にbyte同一性が壊れたり、変更時に取り残されて
+// 二重 `{` の原因になる)。
+const effectiveElementStatementEndLine = (info: StatementInfo) => Math.max(info.endLine, info.openBraceLine ?? 0);
+const rootElementTextPatchSite = (old: CompiledDslDocument, elementId: ElementId) => {
+  const info = old.statementMap?.byElementId.get(elementId);
+  if (!info) return null;
+  const statement = old.statements[info.statementIndex];
+  if (!statement || !isElementDslStatement(statement)) return null;
+  return { info, statement, endLine: effectiveElementStatementEndLine(info) };
+};
+
+/** Prove that an unchanged element identity has a current canonical statement
+ * and numeric fields the same root model writer can serialize. Pure, with no
+ * serialization, layout computation, or candidate document construction. */
+export const rootGeometryDragSourceProofFor = (old: CompiledDslDocument) => {
+  const revision = old.spans.sourceMap.sourceRevision;
+  const elementsById = new Map(old.document?.elements.map(element => [element.id, element] as const));
+  return (element: CadElement, parameterKeys: readonly string[]) => {
+    if (!parameterKeys.length || old.statementMap?.sourceRevision !== revision) return false;
+    const authored = elementsById.get(element.id);
+    if (!authored || authored.type !== element.type || authored.type === "moduleInstance") return false;
+    const site = rootElementTextPatchSite(old, authored.id);
+    return !!site && site.statement.kind === "element" && site.info.sourceRevision === revision &&
+      site.statement.sourceRevision === revision && site.info.line >= 1 && site.info.line <= site.endLine &&
+      site.endLine <= old.spans.sourceMap.lexicalLines.length &&
+      old.statementMap.elementIdByStatementIndex.get(site.info.statementIndex) === authored.id &&
+      parameterKeys.every(key => findParameterDefinition(authored, key)?.kind === "number");
+  };
+};
+
 const patchElements = (input: TextPatchInput, ops: PatchOps) => {
   const { old, newDocument } = input;
   const oldDocument = old.document!;
@@ -432,13 +467,6 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
   const refsNew = documentDslRefs(newDocument.elements, undefined, sourceLayerMemberships, undefined, authoredEndpoints);
   const layout = layoutElementTree(newDocument.elements, refsNew, newDocument.evaluationLimitIndex);
   const updates = elementUpdateSet(oldDocument, newDocument, refsNew, authoredEndpoints);
-
-  // 文の実際の旧終端行(ヘッダ自身のendLineと、旧文書が次行単独 `{` を
-  // 使っていた場合のopenBraceLineの大きい方)。v2正準出力はヘッダ行自身に
-  // `{` を書くため、次行単独 `{` はこの文が消費する最後の物理行として扱う
-  // (別行として残すと、無変更時にbyte同一性が壊れたり、変更時に取り残されて
-  // 二重 `{` の原因になる)。
-  const effectiveEndLine = (info: StatementInfo) => Math.max(info.endLine, info.openBraceLine ?? 0);
 
   // 旧テキストの「要素系」行(要素文・そのブロック枠)。
   type OldElemLine = {
@@ -471,7 +499,7 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
       if (id === undefined) continue;
       oldElemLines.push({
         line: info.line,
-        endLine: effectiveEndLine(info),
+        endLine: effectiveElementStatementEndLine(info),
         role: "statement",
         elementId: id,
         statementIndex: info.statementIndex
@@ -493,7 +521,7 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
   const candidateEndLines = layout.map((line, index): number | undefined => {
     if (line.role !== "statement") return candidates[index];
     const info = line.elementId !== undefined ? statementMap.byElementId.get(line.elementId) : undefined;
-    return info ? effectiveEndLine(info) : undefined;
+    return info ? effectiveElementStatementEndLine(info) : undefined;
   });
 
   // 旧行番号が狭義増加になる最大部分列だけをマッチとする(順序が壊れた候補=
@@ -547,8 +575,9 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
 
     if (layoutLine.role === "statement") {
       const elementId = layoutLine.elementId!;
-      const info = statementMap.byElementId.get(elementId)!;
-      const oldStatement = old.statements[info.statementIndex];
+      const site = rootElementTextPatchSite(old, elementId);
+      if (!site) throw new UnappliedTextPatchError(`No current element statement for ${elementId}.`);
+      const { info, statement: oldStatement, endLine } = site;
       const newElement = newById.get(elementId)!;
       const oldFallback = oldStatement.attrs.some((attr) => attr.key === "parent");
       const newOpens = !layoutLine.fallback && isContainer(newElement);
@@ -558,7 +587,6 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
         oldStatement.opensBlock !== newOpens;
       if (updates.has(elementId) || structureChanged) {
         const indent = DSL_INDENT.repeat(layoutLine.depth);
-        const endLine = effectiveEndLine(info);
         const oldLines = old.sourceLines.slice(info.line - 1, endLine);
         // next はP5の未加工構造化出力(header/args/close)を直接使う。
         // layoutLine.lines(物理行化・インデント・brace装飾済みの表示用出力)

@@ -1988,6 +1988,14 @@ textarea {
   stroke: transparent;
 }
 
+.drawing-overlay .overlay-draggable-target-ring {
+  fill: none;
+  stroke: var(--canvas-accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
+  pointer-events: none;
+}
+
 .drawing-overlay .overlay-draggable-point {
   cursor: grab;
   pointer-events: all;

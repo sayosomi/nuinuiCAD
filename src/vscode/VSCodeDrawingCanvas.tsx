@@ -65,7 +65,7 @@ import {
   type VscodeCanvasFrameIdentity
 } from "./surfaceFeedbackProtocol";
 import { useRevisionCoherentCanvasPresentation } from "../components/canvasRevisionPresentation";
-import { buildModuleModelPatch, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildModuleModelPatch, geometryDragSourceProofFor, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { projectIncompleteReferencePickCandidate, projectIndependentReferencePickBrowseCandidate } from "./referencePickCandidateProjection";
 import { referencePickCanvasEvaluationFor } from "./referencePickCanvasSession";
 import { VscodeDragPreviewScheduler } from "./vscodeDragPreviewScheduler";
@@ -365,6 +365,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const showCanvasPoints = useCadUiStore((state) => state.showCanvasPoints);
     const showCanvasDirectionArrows = useCadUiStore((state) => state.showCanvasDirectionArrows);
     const showCanvasFills = useCadUiStore((state) => state.showCanvasFills);
+    const showCanvasDraggableTargets = useCadUiStore(state => state.showCanvasDraggableTargets);
+    const draggableTargetReadOnlyIds = useCadUiStore(state =>
+      state.showCanvasDraggableTargets ? state.canvasReadOnlyElementIds : null);
     const hiddenCanvasLayerIds = useCadUiStore((state) => state.hiddenCanvasLayerIds);
     const surfaceFeedbackPresentationIdRef = useRef(0);
     const activePointPickTarget = useCadUiStore((state) => state.activePointPickTarget);
@@ -1957,12 +1960,28 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       }, elementId).eligible);
     }, [canvasPresentation.renderEvaluation, canvasPresentation.renderEvaluationState, compiledDocumentRevision, selectedElementIds, selectionContainsReadOnly]);
 
+    const draggableSourceProof = useMemo(() => {
+      if (!showCanvasDraggableTargets || canvasModalMode || usableLayerSourceRevision === undefined ||
+          suppressUnverifiedGeometry || !canvasPresentation.hasCoherentSnapshot) return undefined;
+      const graph = runtimePresentation ? graphSourceEditing : undefined;
+      if (runtimePresentation && !graph) return undefined;
+      const compiled = graph?.compiled ?? canvasPresentation.compiledDocument;
+      if (!compiled || compiled.spans.sourceMap.sourceRevision !== usableLayerSourceRevision) return undefined;
+      const proof = geometryDragSourceProofFor(compiled, graph || compiled.moduleMaterialization ? "module" : "root");
+      return (element: CadElement, parameterKeys: readonly string[]) =>
+        !runtimeOnlyElementIds.has(element.id) && !draggableTargetReadOnlyIds?.has(element.id) &&
+        proof(element, parameterKeys);
+    }, [canvasModalMode, canvasPresentation.compiledDocument, canvasPresentation.hasCoherentSnapshot,
+      draggableTargetReadOnlyIds, graphSourceEditing, runtimeOnlyElementIds, runtimePresentation, showCanvasDraggableTargets,
+      suppressUnverifiedGeometry, usableLayerSourceRevision]);
+
     const ribbonCommandContext = useMemo(() => ({
       showCanvasPointNames,
       showCanvasGeometryNames,
       showCanvasPoints,
       showCanvasDirectionArrows,
       showCanvasFills,
+      showCanvasDraggableTargets,
       canvasGridEnabled: canvasGridSettings.enabled,
       canvasGridSpacingMm: canvasGridSettings.spacingMm,
       canvasGridMajorEvery: canvasGridSettings.majorEvery,
@@ -1970,7 +1989,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasGridSnapAvailable: true,
       pickModeActive: effectivePickModeActive,
       canvasModalMode
-    }), [canvasGridSettings.enabled, canvasGridSettings.majorEvery, canvasGridSettings.spacingMm, canvasGridSettings.snapEnabled, canvasModalMode, effectivePickModeActive, showCanvasDirectionArrows, showCanvasFills, showCanvasGeometryNames, showCanvasPointNames, showCanvasPoints]);
+    }), [canvasGridSettings.enabled, canvasGridSettings.majorEvery, canvasGridSettings.spacingMm, canvasGridSettings.snapEnabled, canvasModalMode, effectivePickModeActive, showCanvasDirectionArrows, showCanvasDraggableTargets, showCanvasFills, showCanvasGeometryNames, showCanvasPointNames, showCanvasPoints]);
 
     const dispatchSharedCanvasCommand = useCallback((commandId: CommandId) => {
       drawingCanvasRef.current?.finalizeCanvasInteraction();
@@ -2014,6 +2033,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         showCanvasPoints: currentUiState.showCanvasPoints,
         showCanvasDirectionArrows: currentUiState.showCanvasDirectionArrows,
         showCanvasFills: currentUiState.showCanvasFills,
+        showCanvasDraggableTargets: currentUiState.showCanvasDraggableTargets,
         canvasGridEnabled: canvasGridSettings.enabled,
         canvasGridSpacingMm: canvasGridSettings.spacingMm,
         canvasGridMajorEvery: canvasGridSettings.majorEvery,
@@ -2022,8 +2042,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         pickModeActive: canvasModalMode !== null,
         canvasModalMode
       })) return;
-      if (definition.sharedCommandId === "toggleCanvasFills") {
-        dispatchCommand("toggleCanvasFills");
+      if (definition.sharedCommandId === "toggleCanvasFills" || definition.sharedCommandId === "toggleCanvasDraggableTargets") {
+        dispatchCommand(definition.sharedCommandId);
         return;
       }
       drawingCanvasRef.current?.finalizeCanvasInteraction();
@@ -2340,6 +2360,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       showCanvasPoints,
       showCanvasDirectionArrows,
       showCanvasFills,
+      showCanvasDraggableTargets,
+      draggableSourceProof,
+      hideCanvasDraggableTargets: () => useCadUiStore.getState().setShowCanvasDraggableTargets(false),
       spacePrimaryPanEnabled: true,
       renderFixedCanvasChrome: false,
       activePointPickTarget,
@@ -2357,7 +2380,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           showCanvasGeometryNames,
           showCanvasPoints,
           showCanvasDirectionArrows,
-      showCanvasFills,
+          showCanvasFills,
+          showCanvasDraggableTargets,
           canvasGridEnabled: canvasGridSettings.enabled,
           canvasGridSnapEnabled: canvasGridSettings.snapEnabled
         }
@@ -2460,6 +2484,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             showCanvasPoints: currentSelection.showCanvasPoints,
             showCanvasDirectionArrows: currentSelection.showCanvasDirectionArrows,
             showCanvasFills: currentSelection.showCanvasFills,
+            showCanvasDraggableTargets: currentSelection.showCanvasDraggableTargets,
             canvasGridEnabled: canvasGridSettings.enabled,
             canvasGridSnapEnabled: canvasGridSettings.snapEnabled
           },
@@ -2851,6 +2876,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       showCanvasGeometryNames,
       showCanvasPoints,
       showCanvasDirectionArrows,
+      showCanvasDraggableTargets,
+      draggableSourceProof,
       showCanvasFills,
       hiddenCanvasLayerIds,
       postLayerVisibilityEdit,

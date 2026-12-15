@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import { AutomationDocument } from "@nuinuicad/nui-language/document";
 import { applyLineSplices } from "@nuinuicad/nui-language/document";
 import { buildModuleOwnerElementPatch } from "@nuinuicad/nui-language/document";
-import { buildModuleModelPatch } from "@nuinuicad/nui-language/document";
+import { buildModuleModelPatch, geometryDragSourceProofFor } from "@nuinuicad/nui-language/document";
 import { sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import { buildIssue1651ImportedModuleCanvasEditFixture } from "../vscode/testSupport/issue1651ImportedModuleCanvasEditFixture";
-import { moveBezierHandleByDeltaInElements, movePointElementByDeltaInElements } from "../model/elementDragTransforms";
+import { elementDragParameterChoicesFor, moveBezierHandleByDeltaInElements, movePointElementByDeltaInElements } from "../model/elementDragTransforms";
 import type { CadElement } from "../types/geometry";
+import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 
 const ownerFixture = (source: string, name: string) => {
   const document = AutomationDocument.fromSource(source);
@@ -40,6 +42,9 @@ describe("Module source owner patch", () => {
     if (instance?.type !== "moduleInstance" || point?.type !== "freePoint") return;
     expect(sourceOwnerForRuntimeElementId(transportedCompiled, instance.id)).toBeNull();
     expect(sourceOwnerForRuntimeElementId(transportedCompiled, point.id)?.kind).toBe("ordinary");
+    const proof = geometryDragSourceProofFor(transportedCompiled, "module");
+    expect(proof(point, ["x"])).toBe(true);
+    expect(proof(instance, ["x"])).toBe(false);
 
     const movedElements = movePointElementByDeltaInElements(
       fixture.runtimePresentation.elements,
@@ -188,6 +193,7 @@ describe("Module source owner patch", () => {
   it("#1831 module-model point edits preserve the literal-specific suffix and its neighbor", () => {
     const source = "nui 1\npoint P = coordinate(x: 1(step: 0.25), y: 2(min: 0)) // retain";
     const fixture = ownerFixture(source, "P");
+    expect(geometryDragSourceProofFor(fixture.state.doc, "module")(fixture.element, ["x"])).toBe(true);
     const afterElements = movePointElementByDeltaInElements(fixture.state.doc.document.elements, fixture.element.id, { dx: 2, dy: 0 });
     const after = afterElements!.find(element => element.id === fixture.element.id)!;
     const patch = buildModuleOwnerElementPatch(fixture.state, fixture.owner, fixture.element, after);
@@ -248,6 +254,9 @@ describe("Module source owner patch", () => {
     ].join("\n");
     const fixture = ownerFixture(source, "P");
     const after = { ...fixture.element, x: 2 } as CadElement;
+    const proof = geometryDragSourceProofFor(fixture.state.doc, "module");
+    expect(proof(fixture.element, ["x"])).toBe(false);
+    expect(proof(fixture.element, ["y"])).toBe(true);
     const unsupported = buildModuleOwnerElementPatch(fixture.state, fixture.owner, fixture.element, after);
     expect(unsupported.status).toBe("unapplied");
     expect(fixture.document.getSource()).toBe(source);
@@ -261,4 +270,87 @@ describe("Module source owner patch", () => {
     expect(stale.status).toBe("unapplied");
     expect(fixture.document.getSource()).toBe(source);
   });
+});
+
+it("#2401 proves root expression offsets but not module expression rewrites before computing a patch", async () => {
+  const { compileFreshCanonicalText, commitModelBridge } = await import("@nuinuicad/nui-language/document");
+  const root = compileFreshCanonicalText([
+    "nui 1", "const X: number = 10", "point P = coordinate(",
+    "  x: X, // keep x", "  y: 20, // keep y", ")", ""
+  ].join("\n"));
+  expect(root.status).toBe("valid");
+  const point = root.doc.document.elements[0]!;
+  expect(geometryDragSourceProofFor(root.doc, "root")(point, ["x", "y"])).toBe(true);
+  expect(geometryDragSourceProofFor(root.doc, "module")(point, ["x", "y"])).toBe(false);
+  expect(geometryDragSourceProofFor(root.doc, "module")(point, ["y"])).toBe(true);
+  const moved = movePointElementByDeltaInElements(root.doc.document.elements, point.id, { dx: 5 });
+  expect(moved).not.toBeNull();
+  const commit = commitModelBridge(root, { ...root.doc.document, elements: moved! });
+  expect(commit.status).toBe("committed");
+  if (commit.status !== "committed") throw new Error("Expected exact root source commit");
+  expect(commit.value.sourceText).toContain("const X: number = 10");
+  expect(commit.value.sourceText).toMatch(/x: \(?X\)? \+ 5/);
+  expect(commit.value.sourceText).toContain("// keep x");
+  expect(commit.value.sourceText).toContain("// keep y");
+
+  const lib = await buildIssue1651ImportedModuleCanvasEditFixture(true);
+  const imported = lib.compiled.document.elements.find(element => element.name === "Imported");
+  const caller = lib.compiled.document.elements.find(element => element.name === "A");
+  expect(imported).toBeDefined();
+  expect(caller).toBeDefined();
+  const moduleProof = geometryDragSourceProofFor(lib.compiled, "module");
+  expect(moduleProof(imported!, ["x", "y"])).toBe(false);
+  expect(moduleProof(caller!, ["x", "y"])).toBe(true);
+});
+
+it("#2401 excludes unreachable Module drag write sets and proves the existing Shift handle path", () => {
+  const source = [
+    "nui 1", "const Fixed: number = 20", "const Direction: number = 0",
+    "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 100, y: 0)",
+    "point Polar = polar(from: A, angle: 90, distance: Fixed)",
+    "curve Blocked = bezier(start: A, end: B, startAngle: 0, startLength: Fixed, endAngle: 0, endLength: 30)",
+    "curve Shiftable = bezier(start: A, end: B, startAngle: Direction, startLength: 20, endAngle: 0, endLength: 30)"
+  ].join("\n");
+  const blocked = ownerFixture(source, "Blocked");
+  const shiftable = ownerFixture(source, "Shiftable");
+  const polar = ownerFixture(source, "Polar");
+  for (const fixture of [blocked, shiftable, polar]) {
+    expect(fixture.state.diagnostics).toEqual([]);
+  }
+  const forFixture = (fixture: ReturnType<typeof ownerFixture>) => {
+    const elements = fixture.state.doc.document.elements;
+    const evaluation = evaluateElements(elements, buildEvaluationOptions({
+      compiledDocument: fixture.state.doc, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const choices = elementDragParameterChoicesFor(elements, evaluation);
+    const proof = geometryDragSourceProofFor(fixture.state.doc, "module");
+    const write = (next: CadElement[] | null) => {
+      expect(next).not.toBeNull();
+      const after = next!.find(element => element.id === fixture.element.id)!;
+      return buildModuleOwnerElementPatch(fixture.state, fixture.owner, fixture.element, after);
+    };
+    return { elements, evaluation, choices, proof, write };
+  };
+  const b = forFixture(blocked);
+  const start = (element: CadElement) => ({ kind: "bezier" as const, role: "start" as const, elementId: element.id });
+  expect(b.proof(blocked.element, ["startHandleAngleDeg"])).toBe(true);
+  expect(b.choices(start(blocked.element)).some(keys => b.proof(blocked.element, keys))).toBe(false);
+  for (const angleLocked of [false, true]) {
+    expect(b.write(moveBezierHandleByDeltaInElements(b.elements, blocked.element.id, {
+      dx: 7, dy: 5, role: "start", angleLocked, distanceLocked: false, baseEvaluation: b.evaluation
+    })).status).toBe("unapplied");
+  }
+  const h = forFixture(shiftable);
+  expect(h.choices(start(shiftable.element)).some(keys => h.proof(shiftable.element, keys))).toBe(true);
+  const shift = h.write(moveBezierHandleByDeltaInElements(h.elements, shiftable.element.id, {
+    dx: 7, dy: 5, role: "start", angleLocked: true, distanceLocked: false, baseEvaluation: h.evaluation
+  }));
+  if (shift.status !== "ready") throw new Error(JSON.stringify(shift));
+  expect(applyLineSplices(source, shift.splices)).toBe(source.replace("startAngle: Direction, startLength: 20", "startAngle: Direction, startLength: 27"));
+  const p = forFixture(polar);
+  expect(p.choices({ kind: "point", elementId: polar.element.id }).some(keys => p.proof(polar.element, keys))).toBe(false);
+  expect(p.write(movePointElementByDeltaInElements(p.elements, polar.element.id, {
+    dx: 5, dy: 7, angleLocked: false, distanceLocked: false, baseEvaluation: p.evaluation
+  })).status).toBe("unapplied");
 });

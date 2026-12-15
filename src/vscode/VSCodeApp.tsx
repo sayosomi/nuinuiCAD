@@ -359,6 +359,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const [multiDocumentGraphPublication, setMultiDocumentGraphPublication] = useState<VscodeMultiDocumentGraphPublication | null>(null);
   const [latestHostDocumentVersion, setLatestHostDocumentVersion] = useState<number | null>(null);
   const [latestHostDocumentUri, setLatestHostDocumentUri] = useState<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    useCadUiStore.getState().setShowCanvasDraggableTargets(false);
+  }, [latestHostDocumentUri]);
   const [surfaceCompilerFailure, setSurfaceCompilerFailure] = useState<VscodeSurfaceCompilerFailure | null>(null);
   const [coordinatePointCreationActive, setCoordinatePointCreationActive] = useState(false);
   const coordinatePointCreationModeRunRef = useRef<CoordinatePointCreationModeRun | null>(null);

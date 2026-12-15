@@ -118,3 +118,18 @@ describe("Canvas panel UI state", () => {
     expect(useCadUiStore.getState().canvasViewport).toEqual(viewport);
   });
 });
+
+it("#2401 restores a new Canvas renderer with draggable display off and never persists it", () => {
+  const panel = nativePanel({ ...snapshot, showCanvasDraggableTargets: true });
+  const release = bindCanvasPanelUiState(panel);
+  try {
+    expect(useCadUiStore.getState().showCanvasDraggableTargets).toBe(false);
+    useCadUiStore.getState().setShowCanvasDraggableTargets(true);
+    expect(panel.setState).not.toHaveBeenCalled();
+    useCadUiStore.getState().panCanvasViewport(10, 0);
+    expect(panel.setState).toHaveBeenCalledOnce();
+    expect(panel.getState()).not.toHaveProperty("showCanvasDraggableTargets");
+  } finally {
+    release();
+  }
+});

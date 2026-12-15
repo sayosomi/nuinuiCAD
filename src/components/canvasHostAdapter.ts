@@ -250,6 +250,9 @@ export type CanvasHostAdapter = {
   toggleCanvasGeometryNames?: () => unknown;
   toggleCanvasDirectionArrows?: () => unknown;
   toggleCanvasFills?: () => unknown;
+  showCanvasDraggableTargets?: boolean;
+  draggableSourceProof?: (element: CadElement, parameterKeys: readonly string[]) => boolean;
+  hideCanvasDraggableTargets?: () => void;
   toggleCanvasPoints: () => unknown;
   resolveImageSourceUrl: (sourcePath: string, elementId?: ElementId) => string;
   /** Shared Canvas mode status row rendered above the clipped world-space layer. */
