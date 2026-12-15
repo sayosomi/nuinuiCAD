@@ -5,6 +5,7 @@ import {
   queryDslDrawableNumericLiteralEvaluationResult,
   queryDslEvaluationResult,
   queryDslDrawableEvaluationResult,
+  queryDslDirectConstructionEvaluationResult,
   queryDslMaterializedGeometryOperandEvaluationResult,
   queryDslLocalImmutablePointEvaluationResult,
   selectDslEvaluationResultCandidate,
@@ -18,7 +19,7 @@ import {
   type NuiEvaluableDocumentSnapshot,
   type NuiLanguageSession
 } from "@nuinuicad/nui-language";
-import { drawableEvaluationResultRows, geometryLengthKindFor, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, type DrawableResultRow, type GeometryLengthKind } from "../../src/geometry/geometryEvaluationResultPresentation";
+import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, geometryLengthKindFor, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, type DrawableResultRow, type GeometryLengthKind } from "../../src/geometry/geometryEvaluationResultPresentation";
 import { sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import { nativeCreateQuickPick } from "./nativeQuickInput";
 import { createNuiRuntimeEvaluationService, sameSelectedModuleInstances, type NuiRuntimeEvaluationServiceDependencies,
@@ -387,15 +388,17 @@ export const registerVscodeShowEvaluationResultFeature = ({
     // Only the current local diagnostics owner can supply standalone Source.
     const immutable = graph ? null : queryDslLocalImmutablePointEvaluationResult(semantic, caret);
     const materialized = graph ? null : queryDslMaterializedGeometryOperandEvaluationResult(semantic, caret);
-    const geometryOffset = namedDrawable?.offset ?? immutable?.offset ?? materialized?.offset;
+    const directConstruction = graph ? null : queryDslDirectConstructionEvaluationResult(semantic, caret);
+    const geometryOffset = namedDrawable?.offset ?? immutable?.offset ?? materialized?.offset ?? directConstruction?.offset;
     const target = geometryOffset === undefined ? scalarTarget : selectDslEvaluationResultCandidate([
       ...(namedDrawable ? [{ kind: "namedDrawable" as const, value: namedDrawable }] : []),
       ...(immutable ? [{ kind: "immutablePoint" as const, value: immutable }] : []),
       ...(materialized ? [{ kind: "materializedOperand" as const, value: materialized }] : []),
+      ...(directConstruction ? [{ kind: "directConstruction" as const, value: directConstruction }] : []),
       ...(scalarTarget ? [scalarTarget] : [])
     ], geometryOffset, proof.semantic.sourceText.length);
     if (!target) return setReason(text.unsupported);
-    const geometryTarget = target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand";
+    const geometryTarget = target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction";
     const allowRustFallback = !graph && !geometryTarget;
     const selector = geometryTarget ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
@@ -416,11 +419,13 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     if (!evaluated || !snapshotMatches(proof, evaluated)) return setReason(text.noValue);
-    if (target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand") {
+    if (target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction") {
       const rows = target.kind === "namedDrawable"
         ? drawableEvaluationResultRows(evaluated.evaluation, target.value.elementId, target.value.allowedKinds)
         : target.kind === "immutablePoint"
           ? immutablePointEvaluationResultRows(evaluated.evaluation, target.value.occurrence)
+          : target.kind === "directConstruction"
+            ? directConstructionEvaluationResultRows(evaluated.evaluation, target.value)
           : "source" in target.value
             ? materializedLinearOperandEvaluationResultRows(evaluated.evaluation, target.value)
             : materializedPointOperandEvaluationResultRows(evaluated.evaluation, target.value);

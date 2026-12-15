@@ -7,7 +7,7 @@ import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, doc
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot } from "./dslParser";
 import { parseDslCallStatement } from "./dslCallParser";
-import { queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
+import { queryDslDirectConstructionEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
@@ -2030,4 +2030,31 @@ it("#2367 S3 admits a same-Group direct arc construction without opening cross-s
     }
   }
   expect(queryDslMaterializedGeometryOperandEvaluationResult(doc, {line: 5, character: rows[5]!.indexOf("source")})).toBeNull();
+});
+
+it("#2367 S4 selects only the exact ordinary direct callee, including CRLF Unicode shadowing", () => {
+  const lines = ["nui 1", "point 針 = coordinate(x: 30, y: 40)", "group G {",
+    "  point 針 = coordinate(", "    x: 3, y: 4)", "}", "const Seed: point = coordinate(x: 3, y: 4)",
+    "point Copy = from(source: Seed)", 'text Text = label(text: "coordinate", anchor: (0,0), size: 4)',
+    "for i in range(min: 0, max: 1, step: 1) {", "  point Loop = coordinate(x: i, y: 0)", "}",
+    "if (true) {", "  point Conditional = coordinate(x: 1, y: 0)", "}"];
+  const doc = compiled(lines.join("\r\n"), true);
+  const at = (line: number, token: string, delta = 0) =>
+    queryDslDirectConstructionEvaluationResult(doc, { line, character: lines[line]!.indexOf(token) + delta });
+  const expected = at(3, "coordinate")!;
+  expect(expected.allowedKinds).toEqual(["point"]);
+  expect(doc.spans.sourceMap.source.slice(expected.token.from, expected.token.to)).toBe("coordinate");
+  expect(expected.elementId).not.toBe(at(1, "coordinate")?.elementId);
+  expect(at(3, "coordinate", 1)?.elementId).toBe(expected.elementId);
+  expect(at(3, "coordinate", "coordinate".length)?.elementId).toBe(expected.elementId);
+  expect(expected.destinationStatementId).toBe(doc.statementMap?.statementIdByStatementIndex?.get(expected.statementIndex));
+  for (const [line, token] of [[3, "針"], [4, "x"], [4, "3"], [6, "coordinate"], [7, "from"],
+    [8, "label"], [8, "coordinate"], [10, "coordinate"], [13, "coordinate"]] as const) {
+    expect(at(line, token), `${line}:${token}`).toBeNull();
+  }
+  const changed = { ...doc, statementMap: { ...doc.statementMap!, sourceRevision: doc.statementMap!.sourceRevision + 1 } };
+  expect(queryDslDirectConstructionEvaluationResult(changed, { line: 3, character: lines[3]!.indexOf("coordinate") })).toBeNull();
+  const wrongElement = { ...doc, sourceElementsByStatementIndex: new Map(doc.sourceElementsByStatementIndex) };
+  wrongElement.sourceElementsByStatementIndex.set(expected.statementIndex, doc.sourceElementsByStatementIndex.get(at(1, "coordinate")!.statementIndex)!);
+  expect(queryDslDirectConstructionEvaluationResult(wrongElement, { line: 3, character: lines[3]!.indexOf("coordinate") })).toBeNull();
 });
