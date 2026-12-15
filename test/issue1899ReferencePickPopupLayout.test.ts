@@ -1594,6 +1594,7 @@ describe("Issue #1899 actual-browser popup layout", () => {
     const fixture = compileCombinedFixture();
     const { page } = await mountCanvas(320, 400);
     try {
+      await page.evaluate(() => document.body.classList.add("vscode-canvas-webview"));
       await page.setViewportSize({ width: 320, height: 400 });
       await page.evaluate(payload => window.issue1899Fixture.installLegalFixture(payload), browserPayloadFor(fixture));
       await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalBrowse']") !== null);

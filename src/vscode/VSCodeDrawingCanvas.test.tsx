@@ -1514,7 +1514,10 @@ instance N = probe::Probe(x: 10)
     expect(ribbons[0]?.querySelector("[data-command-id='zoomInCanvas']")).toBeInTheDocument();
     expect(ribbons[0]?.querySelector("[data-command-id='resetCanvasView']")).toBeInTheDocument();
     expect(ribbons[0]?.querySelector("[data-command-id='fitDrawing']")).toBeInTheDocument();
-    expect(ribbons[0]?.querySelector("[role='status']")).toHaveTextContent("ZOOM100%");
+    const status = ribbons[0]?.querySelector("[role='status']");
+    expect(status).toHaveAccessibleName("Canvas status: 100%, X: —, Y: —");
+    expect([...status!.querySelectorAll("output")].map(output => output.textContent)).toEqual(["100%", "—", "—"]);
+    expect(status).not.toHaveTextContent("ZOOM");
     expect(view.container.querySelector("[data-canvas-viewport-controls]")).toBeNull();
     expect(ribbons[0]?.parentElement).toHaveStyle({ top: "60px", left: "8px" });
     fireEvent.click(ribbons[0]?.querySelector("[data-command-id='zoomOutCanvas']") as HTMLElement);
