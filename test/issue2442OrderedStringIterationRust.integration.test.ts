@@ -109,6 +109,11 @@ it("#2442 isolates same-named active generic string binders from their peers and
         );
       }
       expect(r.computedGeometry.get(outside.id)).toMatchObject({ kind: "text", text: "outer" });
+      const carry = input.bindingVersions?.immutableForGroups?.[0]?.carries[0];
+      if (!carry) throw new Error("missing independent carry");
+      expect(r.computedScalarBindings?.get(carry.bindingId)).toMatchObject({
+        status: "ok", value: { kind: "number", value: 1 }
+      });
     }
   } finally { await rust.dispose(); }
 });
@@ -179,6 +184,60 @@ it("#2442 does not treat a real ordered owner as a generic supplemental binder",
         { ...entry, bindingId: owner.iterationBindingId } : entry);
       const only = { ...input, propertyBindings: undefined, textPropertyBindings: undefined, [channel]: entries };
       await expect(rust.evaluateInput(only)).rejects.toThrow(/scalar-payload-invalid-binding-id/);
+    }
+  } finally { await rust.dispose(); }
+});
+
+it("#2442 ordered native wire proves the collection producer in both decoder channels", async () => {
+  const f = fixtureFromSource(["nui 1", ...prefix, 'const Word: string = "alpha"', "const Number: number = 7",
+    "const Items: string[] = [Word]", "for item in Items {", "  text T = label(text: item, anchor: (0, 0))", "}"
+  ].join("\n"), true);
+  const options = optionsFor(f), input = buildRustEvaluationInput(f.elements, options);
+  expect(f.compiled?.diagnostics).toEqual([]);
+  expect(isRustEligibleFixture(f)).toBe(true);
+  const loop = input.elements.find(element => element.type === "forGroup" && element.variableName === "item");
+  const template = input.elements.find(element => element.name === "T");
+  const versions = input.bindingVersions;
+  const catalog = f.compiled!.doc.bindingAnalysis!.catalog;
+  const word = catalog.bindings.find(binding => binding.name === "Word");
+  const number = catalog.bindings.find(binding => binding.name === "Number");
+  if (loop?.type !== "forGroup" || !loop.iterationSourceValueId || !template || !versions || !word || !number) {
+    throw new Error("missing exact producer identities");
+  }
+  const valueId = loop.iterationSourceValueId;
+  const collection = versions.collectionValues?.find(candidate => candidate.valueId === valueId);
+  if (collection?.kind !== "literal") throw new Error("missing actual literal producer");
+  expect(collection.members).toEqual([{ kind: "binding", bindingId: word.id, type: { kind: "string" } }]);
+  expect(versions.versions).toContainEqual(expect.objectContaining({ bindingId: number.id, declaredType: { kind: "number" } }));
+  expect(versions.versions).toContainEqual(expect.objectContaining({ bindingId: word.id, declaredType: { kind: "string" } }));
+  const rust = native();
+  try {
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(f.elements, options));
+    const tsRow = ts.forGroupGeneratedRows?.find(row => row.templateElementId === template.id);
+    expect(ts.computedGeometry.get(tsRow!.generatedElementId)).toMatchObject({ kind: "text", text: "alpha" });
+    for (const channel of ["propertyBindings", "textPropertyBindings"] as const) {
+      const only = { ...input, propertyBindings: undefined, textPropertyBindings: undefined, [channel]: input[channel] };
+      const result = evaluationPayloadToResult(await rust.evaluateInput(only));
+      const row = result.forGroupGeneratedRows?.find(occurrence => occurrence.templateElementId === template.id);
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(row!.generatedElementId)).toMatchObject({ kind: "text", text: "alpha" });
+      const otherCollections = versions.collectionValues!.filter(candidate => candidate.valueId !== valueId);
+      const alias = { valueId, kind: "alias" as const, targetValueId: "source:typed" };
+      const validAlias = { ...only, bindingVersions: { ...versions, collectionValues: [
+        ...otherCollections, alias, { ...collection, valueId: alias.targetValueId }
+      ] } };
+      const aliased = evaluationPayloadToResult(await rust.evaluateInput(validAlias));
+      const aliasRow = aliased.forGroupGeneratedRows?.find(occurrence => occurrence.templateElementId === template.id);
+      expect(aliased.computedGeometry.get(aliasRow!.generatedElementId)).toMatchObject({ kind: "text", text: "alpha" });
+      for (const replacement of [
+        [alias],
+        [alias, { valueId: alias.targetValueId, kind: "alias" as const, targetValueId: valueId }],
+        [{ ...collection, members: [{ kind: "literal" as const, type: { kind: "number" as const }, value: { kind: "number" as const, value: 7 } }] }],
+        [{ ...collection, members: [{ kind: "binding" as const, type: { kind: "string" as const }, bindingId: number.id }] }]
+      ]) {
+        const invalid = { ...only, bindingVersions: { ...versions, collectionValues: [...otherCollections, ...replacement] } };
+        await expect(rust.evaluateInput(invalid)).rejects.toThrow(/scalar-payload-invalid-binding-id/);
+      }
     }
   } finally { await rust.dispose(); }
 });
