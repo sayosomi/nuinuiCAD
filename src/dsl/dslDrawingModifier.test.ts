@@ -3,7 +3,7 @@ import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
-import { compileDslDocument, serializeDocumentToDsl } from "@nuinuicad/nui-language";
+import { compileDslDocument, modifierStylePaintRead, serializeDocumentToDsl } from "@nuinuicad/nui-language";
 import { parseDsl, queryDslDefinition, queryDslReferences } from "@nuinuicad/nui-language";
 
 const sourceLines = (...lines: string[]) => lines.join("\n");
@@ -929,5 +929,37 @@ it("example Style references use a real document Style declaration and preserve 
   });
   expect(all.get(byName("Nested").id)?.color).toMatchObject({
     value: { kind: "themeRole", role: "foreground" }, winner: { modifierName: "Other", ownerElementId: byName("Scoped").id }
+  });
+});
+
+
+describe("#2418 dependent Style paint syntax", () => {
+  it.each([
+    ["color", "Edge#style#color", "Edge", "color", undefined],
+    ["fill", "Part.Public#style#fill", "Part", "fill", undefined],
+    ["color", '  Group::Edge[1]#style#fill ?? "#AABBCC"  ', "Group::Edge", "fill", "#aabbcc"],
+    ["fill", 'Part.Public#style#fill ?? "#112233"', "Part", "fill", "#112233"]
+  ])("recognizes only the authored paint selector and literal fallback: %s %s", (key, value, path, property, hex) => {
+    const result = modifierStylePaintRead(key, value);
+    expect(result?.reference.pathText).toBe(path);
+    expect(result?.property).toBe(property);
+    expect(result?.fallback?.color.hex).toBe(hex);
+    if (result?.fallback) expect(value.slice(result.fallback.span.start, result.fallback.span.end)).toMatch(/^"#[0-9A-Fa-f]{6}"$/);
+  });
+
+  it.each([
+    ["width", "Edge#style#color"],
+    ["color", "Edge#style#fill"],
+    ["color", 'Edge#style#color ?? "#112233"'],
+    ["color", 'Edge#style#fill ?? "foreground"'],
+    ["color", "Edge#style#fill ?? Palette"],
+    ["color", 'Edge#style#fill ?? ("#112233")'],
+    ["color", 'Edge#style#fill ?? "#112233" ?? "#000000"'],
+    ["fill", "Edge?#style#fill"],
+    ["fill", "Part?.Public#style#fill"],
+    ["fill", "Edge#style#opacity"],
+    ["fill", "Edge#style#fill.extra"]
+  ])("rejects out-of-scope value %s %s", (key, value) => {
+    expect(modifierStylePaintRead(key, value)).toBeNull();
   });
 });

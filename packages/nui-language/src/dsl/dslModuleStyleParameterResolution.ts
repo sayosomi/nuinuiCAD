@@ -3,8 +3,8 @@ import { scopeChain } from "../scalars/lexicalScopeIndex";
 import { encodeIdentityTuple } from "../document/identityTuple";
 import type { StatementIdentity } from "../document/statementIdentity";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
-import type { DrawingModifierDefinition } from "../model/cadDocumentTypes";
-import { modifierPublicColorReference, parseModifierConstLiteral } from "./dslModifierAuthoring";
+import type { DrawingModifierDefinition, DrawingModifierScalarSource } from "../model/cadDocumentTypes";
+import { modifierConstScalarSource, modifierPublicColorReference, modifierPublicScalarSource, parseModifierConstLiteral } from "./dslModifierAuthoring";
 import type { MaterializedExecutionStatement } from "./moduleMaterialization";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import type { DslDiagnostic, DslModifierProperty, DslStatement } from "./dslTypes";
@@ -132,9 +132,9 @@ export const projectModuleStylePaints = (
     return { instance, caller, definition };
   };
   type RefusalReason = "style-const-invalid-color" | "style-const-not-literal" | "style-const-unresolved";
-  const fixedColor = (key: ColorProperty, text: string, refuse: (reason: RefusalReason) => void) => {
+  const fixedColor = (key: ColorProperty, text: string, refuse: (reason: RefusalReason) => void, source?: DrawingModifierScalarSource) => {
     const parsed = parseModifierConstLiteral(key, text);
-    if (parsed.kind === "fixed") return parsed.color;
+    if (parsed.kind === "fixed") return { color: parsed.color, source };
     refuse(parsed.kind === "error" && parsed.code === "style-const-invalid-color"
       ? "style-const-invalid-color" : "style-const-not-literal");
     return null;
@@ -204,7 +204,8 @@ export const projectModuleStylePaints = (
               target.identity.documentId !== owner.analysis.documentId)) ||
             declaration?.kind !== "typedDeclaration" || declaration.bindingKind !== "const" ||
             isDslOptionalValueType(declaration.valueType) || scalarTypeOfDslValueType(declaration.valueType)?.kind !== "string") return null;
-        return fixedColor(key, declaration.initializer, recordReason);
+        return fixedColor(key, declaration.initializer, recordReason,
+          modifierConstScalarSource(owner.analysis.documentId, target.statementId, declaration.name));
       }
       if (target.kind !== "deferredModuleScalarExport" || target.declaredType.kind !== "string") return null;
       const authoredPublic = modifierPublicColorReference(key, authored, true);
@@ -219,7 +220,8 @@ export const projectModuleStylePaints = (
         slotProof.slot.targetStatementIndex === target.exportedStatementIndex &&
         (!target.exportedIdentity || (target.exportedIdentity.documentId === scope.documentId &&
           target.exportedIdentity.localIdentity === target.exportedStatementId))
-        ? fixedColor(key, slotProof.backing.statement.initializer, recordReason) : null;
+        ? fixedColor(key, slotProof.backing.statement.initializer, recordReason,
+          modifierPublicScalarSource(slotProof.documentId, slotProof.slot.blockStatementId, slotProof.slot.entryIndex, slotProof.slot.name)) : null;
     }
   };
 
@@ -243,7 +245,11 @@ export const projectModuleStylePaints = (
         const refusal: { site?: RefusalSite; reason: RefusalReason } = { reason: "style-const-unresolved" };
         const color = prove(entry, item.slot, item.key,
           current => { refusal.site = current; }, value => { refusal.reason = value; });
-        if (color) { paint[item.key] = color; continue; }
+        if (color) {
+          paint[item.key] = color.color;
+          if (color.source) paint.scalarSources = { ...paint.scalarSources, [item.key]: color.source };
+          continue;
+        }
         const {site, reason} = refusal;
         valid = false;
         const owner = runtime?.documentFor(site ? site.documentId : style.documentId);

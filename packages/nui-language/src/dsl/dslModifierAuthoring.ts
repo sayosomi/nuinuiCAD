@@ -4,7 +4,9 @@ import type {
   DrawingModifierStrokeStyle
 } from "../types/geometry";
 import type { DslSpan } from "./dslTypes";
-import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { encodeIdentityTuple } from "../document/identityTuple";
+import { parseScalarExpression } from "../scalars/expressionParser";
+import { parseDslSourceReferenceAt, type DslSourceReference } from "./dslReferenceTokens";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { IDENTIFIER_PATTERN, scanScalarSourceLiteral } from "../scalars/literalScanner";
 import { choiceAfterStep, stepDslNumericLiteral, type DslValueStepDirection } from "./dslValueStep";
@@ -98,6 +100,59 @@ export const modifierPublicColorReference = (key: string, value: string, allowIn
   const [member] = read.reference.postfix ?? [];
   return read.reference.postfix?.length === 1 && member?.kind === "member" && !member.optional
     ? { receiver: read.reference, member }
+    : null;
+};
+
+/** Call only with an already-proven authored declaration or public slot. */
+export const modifierConstScalarSource = (documentId: string | undefined, statementId: string, name: string) => ({
+  identity: encodeIdentityTuple(["style-source-const", documentId ?? "", statementId]),
+  name
+});
+
+export const modifierPublicScalarSource = (documentId: string | undefined, blockId: string, entryIndex: number, name: string) => ({
+  identity: encodeIdentityTuple(["style-source-public-slot", documentId ?? "", blockId, String(entryIndex)]),
+  name
+});
+
+export type ModifierStylePaintRead = {
+  readonly reference: DslSourceReference;
+  readonly property: "color" | "fill";
+  readonly fallback?: {
+    readonly color: Extract<DrawingModifierStrokeColor, { kind: "fixed" }>;
+    readonly span: DslSpan;
+  };
+};
+
+/** Closed syntax for a dependent paint. This recognizes a spelling only;
+ * canonical drawable/instance ownership and dependencies are resolved later. */
+export const modifierStylePaintRead = (key: string, value: string): ModifierStylePaintRead | null => {
+  if ((key !== "color" && key !== "fill") || !value.includes("#style#")) return null;
+  const { ast } = parseScalarExpression(value, { start: 0, end: value.length }, { rolePostfix: true });
+  if (!ast) return null;
+  const coalesce = ast.kind === "binary" && ast.operator === "??" ? ast : null;
+  const operand = coalesce ? coalesce.left : ast;
+  if (operand.kind !== "referenceAccess" || operand.receiver.kind !== "reference" ||
+      operand.receiver.localArgumentDotSpan) return null;
+  const parsed = parseDslSourceReferenceAt(value, operand.span.start, operand.span.end, { rolePostfix: true });
+  if (parsed.kind !== "valid" || parsed.end !== operand.span.end) return null;
+  const parts = parsed.reference.postfix ?? [];
+  const namespaceAt = parts.length - 2;
+  if (namespaceAt < 0 || namespaceAt > 2) return null;
+  const members = parts.slice(0, namespaceAt);
+  if (members.length === 2 && !(members[0]?.kind === "member" && members[1]?.kind === "index")) return null;
+  if (members.some(part => part.kind === "geometry" || (part.kind === "member" && part.optional))) return null;
+  const namespace = parts[namespaceAt];
+  const property = parts[namespaceAt + 1];
+  if (namespace?.kind !== "geometry" || namespace.optional || namespace.name !== "style" ||
+      property?.kind !== "geometry" || property.optional || (property.name !== "color" && property.name !== "fill")) return null;
+  if (!coalesce) return key === "color" && property.name === "fill" ? null : { reference: parsed.reference, property: property.name };
+  if (property.name !== "fill" || coalesce.right.kind !== "stringLiteral") return null;
+  const { start, end } = coalesce.right.span;
+  const literal = scanScalarSourceLiteral(value.slice(start, end));
+  if (literal?.kind !== "string") return null;
+  const paint = parseModifierColorValue(literal.cooked);
+  return "value" in paint && paint.value.kind === "fixed"
+    ? { reference: parsed.reference, property: property.name, fallback: { color: paint.value, span: { start, end } } }
     : null;
 };
 

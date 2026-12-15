@@ -4,6 +4,7 @@ import type {
   DrawingModifierDefinition,
   DrawingModifierFill,
   DrawingModifierProperties,
+  DrawingModifierScalarSources,
   DrawingModifierStroke,
   ElementId
 } from "../types/geometry";
@@ -37,6 +38,7 @@ export type EffectiveElementActivity = {
 
 export type EffectiveDrawingModifierRuntime = {
   resolution: EffectiveDrawingModifierResolution;
+  scalarSources: DrawingModifierScalarSources;
   activity: EffectiveElementActivity;
   hasModifier: boolean;
 };
@@ -169,6 +171,7 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
     let fillWinner: DrawingModifierPropertyWinner | null = null;
     let fillOpacity = 1;
     let fillOpacityWinner: DrawingModifierPropertyWinner | null = null;
+    const scalarSources: DrawingModifierScalarSources = {};
 
     const apply = (modifier: DrawingModifierDefinition, winner: DrawingModifierPropertyWinner) => {
       hasModifier = true;
@@ -180,6 +183,9 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
       if (contribution.widthPx) {
         widthPx = contribution.widthPx.value;
         widthPxWinner = winner;
+        const scalarSource = modifier.scalarSources?.widthPx;
+        if (scalarSource) scalarSources.widthPx = scalarSource;
+        else delete scalarSources.widthPx;
       }
       if (contribution.lineType) {
         style = contribution.lineType.value;
@@ -188,14 +194,23 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
       if (contribution.color) {
         color = { ...contribution.color.value };
         colorWinner = winner;
+        const scalarSource = modifier.scalarSources?.color;
+        if (scalarSource) scalarSources.color = scalarSource;
+        else delete scalarSources.color;
       }
       if (contribution.fill) {
         fill = contribution.fill.value ? { ...contribution.fill.value } : null;
         fillWinner = winner;
+        const scalarSource = modifier.scalarSources?.fill;
+        if (scalarSource) scalarSources.fill = scalarSource;
+        else delete scalarSources.fill;
       }
       if (contribution.fillOpacity) {
         fillOpacity = contribution.fillOpacity.value;
         fillOpacityWinner = winner;
+        const scalarSource = modifier.scalarSources?.fillOpacity;
+        if (scalarSource) scalarSources.fillOpacity = scalarSource;
+        else delete scalarSources.fillOpacity;
       }
     };
 
@@ -220,6 +235,7 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
     const effectiveVisible = styleCanWinVisibility ? styleVisible : false;
 
     runtime.set(element.id, {
+      scalarSources,
       hasModifier,
       activity,
       resolution: {

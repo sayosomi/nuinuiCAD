@@ -20,7 +20,7 @@ import type { ScalarExpressionResolvedGeometryTarget, ScalarExpressionResolvedOp
 import { evaluateBuiltinFunction } from "@nuinuicad/nui-language";
 import { atan2Degrees360 } from "@nuinuicad/nui-language";
 import { scalarTypesEqual, scalarValueMatchesType, type ScalarEvaluation, type ScalarExpressionType, type ScalarType, type ScalarValue } from "@nuinuicad/nui-language";
-import { isScalarExpressionTypeAssignable, scalarExpressionTypesEqual, styleReadPropertyType } from "@nuinuicad/nui-language";
+import { isScalarExpressionTypeAssignable, scalarExpressionTypesEqual, styleRuntimePropertyType } from "@nuinuicad/nui-language";
 import { isDslOptionalValueType } from "@nuinuicad/nui-language";
 import type { ComputedGeometry } from "../types/geometry";
 import type { ComputedGeometryValue } from "../geometry/evaluationTypes";
@@ -264,7 +264,7 @@ function* evaluateGeometryProperty(
   environment: ScalarEvaluationEnvironment
 ): ScalarEvaluationSteps {
   if (node.type === null) return staticTypeNullError();
-  const styleType = styleReadPropertyType(node.property);
+  const styleType = styleRuntimePropertyType(node.property);
   const isStyleRead = styleType !== null && scalarExpressionTypesEqual(node.type, styleType);
   if (!isStyleRead && isDslOptionalValueType(node.type)) return { status: "error", type: node.type, issueCode: "evaluation-geometry-property-unavailable" };
   if (node.forGroupInputBindingId !== undefined && !indexedConstructionInputTarget(node)) {

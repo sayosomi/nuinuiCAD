@@ -438,7 +438,7 @@ export const evaluateElements = (
     geometryCarryValues,
     elementsById: runtimeElementsById,
     get activities() { return activities; },
-    resolveEffectiveStyle: (elementId: ElementId) => drawingModifierRuntime.get(elementId)?.resolution,
+    resolveEffectiveStyle: (elementId: ElementId) => drawingModifierRuntime.get(elementId),
     forGroupGeneratedRows,
     forGroupExpectedOccurrenceCountByTemplateId,
     generatedInputValues,

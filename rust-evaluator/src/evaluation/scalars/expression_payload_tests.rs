@@ -592,7 +592,9 @@ fn style_read_payload_requires_exact_schema_and_drawable_target() {
     binder["geometryValueBinderId"] = json!("binder:unrelated");
     for invalid in [wrong_type, unknown, no_drawable, mixed, binder] {
         assert_eq!(
-            validate_typed_expression_payload(&invalid).unwrap_err().code,
+            validate_typed_expression_payload(&invalid)
+                .unwrap_err()
+                .code,
             Code::LiteralTypeMismatch
         );
     }

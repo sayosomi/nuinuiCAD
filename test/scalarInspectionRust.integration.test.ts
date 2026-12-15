@@ -3690,3 +3690,77 @@ it("#2418 S1 reads example and Group overrides without changing the effective St
     }
   } finally { await rust.dispose(); }
 }, 60_000);
+
+it("#2418 S2 reports exact Style suppliers rather than matching equal values", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    'const First: string = "#6F2F00"',
+    'const Second: string = "#6F2F00"',
+    "const Size: number = 0",
+    "const Opacity: number = 0.5",
+    "style Base {", "  color: First,", "  fill: First,", "  width: Size,", "  fillOpacity: Opacity,", "}",
+    "style Override {", "  color: Second,", "  fill: none,", "}",
+    "line Edge[Base, Override] = segment(start: (0, 0), end: (20, 0))",
+    "line Other[Base] = segment(start: (0, 1), end: (20, 1))",
+    'const ColorName: string = sourceName(Edge#style#color) ?? "-"',
+    'const FillName: string = sourceName(Edge#style#fill) ?? "-"',
+    'const WidthName: string = sourceName(Edge#style#width) ?? "-"',
+    'const OpacityName: string = sourceName(Edge#style#fillOpacity) ?? "-"',
+    'const OtherName: string = sourceName(Other#style#color) ?? "-"',
+    'text Tag = label(text: "${ColorName}/${FillName}/${WidthName}/${OpacityName}/${OtherName}", anchor: (2, 3), size: 2)'
+  ].join("\n"), true);
+  const label = fixture.elements.find(element => element.name === "Tag")!;
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect(evaluated.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: "Second/-/Size/Opacity/First" });
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it("#2418 S2 preserves the public slot and exact forwarded supplier across Module instances", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    'const Named: string = "#6F2F00"',
+    "module Palette() {", '  const Private: string = "#6F2F00"', "  export { Public: Private }", "}",
+    "instance Swatches = Palette()",
+    'module Leaf(tone: string = "#6F2F00") {',
+    "  style Ink {", "    color: tone,", "  }",
+    "  line Body[Ink] = segment(start: (0, 0), end: (20, 0))",
+    "  export { Edge: Body }", "}",
+    "module Wrapper(tone: string) {",
+    "  instance Child = Leaf(tone: tone)",
+    "  text Inner = label(text: sourceName(Child.Edge#style#color) ?? \"-\", anchor: (2, 3), size: 2)",
+    "}",
+    "instance Default = Leaf()",
+    "instance PublicRead = Leaf(tone: Swatches.Public)",
+    "instance Forwarded = Wrapper(tone: Named)",
+    'const DefaultName: string = sourceName(Default.Edge#style#color) ?? "-"',
+    'const PublicName: string = sourceName(PublicRead.Edge#style#color) ?? "-"',
+    'text Tag = label(text: "${DefaultName}/${PublicName}", anchor: (2, 3), size: 2)'
+  ].join("\n"), true);
+  const ids = ["Tag", "Inner"].map(name => fixture.elements.find(element => element.name === name)!.id);
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect(ids.map(id => evaluated.computedGeometry.get(id))).toEqual([
+        expect.objectContaining({ kind: "text", text: "-/Public" }),
+        expect.objectContaining({ kind: "text", text: "Named" })
+      ]);
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);

@@ -689,7 +689,7 @@ pub(crate) fn decode_geometry_property<'a>(
         ),
     };
     let scalar_type = decode_scalar_type(require_field(object, "type", "geometryProperty node")?)?;
-    if let Some(style_type) = super::super::activity::effective_style_read_type(&property) {
+    if let Some(style_type) = super::super::activity::effective_style_wire_type(&property) {
         if scalar_type != style_type
             || element_id.is_empty() == for_group_template_element_id.is_none()
             || collection_value_id.is_some()
@@ -704,7 +704,7 @@ pub(crate) fn decode_geometry_property<'a>(
                 "Style read requires its exact declared type and drawable target",
             ));
         }
-    } else if property.starts_with("style.")
+    } else if (property.starts_with("style.") || property.starts_with("style-origin:"))
         || !matches!(scalar_type, ScalarType::Number | ScalarType::Choice { .. })
     {
         return Err(issue(

@@ -737,19 +737,24 @@ pub(crate) fn lookup_geometry_property_at_stage(
             path.join(".")
         )),
     };
-    if let Some(style_type) = super::activity::effective_style_read_type(property) {
+    if let Some(style_type) = super::activity::effective_style_wire_type(property) {
         if property_type != &style_type || geometry.is_none() {
             return unavailable_geometry_property(property_type);
         }
         let style = state.effective_style.get(element_id).or_else(|| {
-            let row = state.for_group_generated_rows.iter()
+            let row = state
+                .for_group_generated_rows
+                .iter()
                 .find(|row| row.generated_element_id == element_id)?;
             state.effective_style.get(&row.template_element_id)
         });
-        let Some(style) = style.filter(|style| super::activity::activity_allows_evaluation(style.activity.activity)) else {
+        let Some(style) = style
+            .filter(|style| super::activity::activity_allows_evaluation(style.activity.activity))
+        else {
             return unavailable_geometry_property(property_type);
         };
-        let slot = match property {
+        let origin = super::activity::style_origin_value_selector(property);
+        let slot = match origin.unwrap_or(property) {
             "style.width" => "widthPx",
             "style.fillOpacity" => "fillOpacity",
             "style.color" => "color",
@@ -758,22 +763,49 @@ pub(crate) fn lookup_geometry_property_at_stage(
             _ => return unavailable_geometry_property(property_type),
         };
         let raw = &style.resolution[slot]["value"];
+        if origin.is_some() {
+            let source_name = if slot == "fill" && (raw.is_null() || raw["kind"] == "none") {
+                None
+            } else {
+                style.scalar_source_names.get(slot)
+            };
+            return ScalarEvaluation::Ok {
+                r#type: style_type,
+                value: source_name
+                    .map(|name| ScalarValue::String(name.clone()))
+                    .unwrap_or(ScalarValue::None),
+            };
+        }
         let value = match property_type {
             ScalarType::Number => raw.as_f64().map(ScalarValue::Number),
-            ScalarType::Choice { options } => raw.as_str()
+            ScalarType::Choice { options } => raw
+                .as_str()
                 .filter(|value| options.iter().any(|option| option == value))
-                .map(|value| ScalarValue::Choice { value: value.to_owned(), options: options.clone() }),
-            ScalarType::String | ScalarType::Optional { .. } => {
-                match raw["kind"].as_str() {
-                    Some("themeRole") => raw["role"].as_str().map(|value| ScalarValue::String(value.to_owned())),
-                    Some("fixed") => raw["hex"].as_str().map(|value| ScalarValue::String(value.to_owned())),
-                    Some("none") | None if property == "style.fill" && (raw.is_null() || raw["kind"] == "none") => Some(ScalarValue::None),
-                    _ => None,
+                .map(|value| ScalarValue::Choice {
+                    value: value.to_owned(),
+                    options: options.clone(),
+                }),
+            ScalarType::String | ScalarType::Optional { .. } => match raw["kind"].as_str() {
+                Some("themeRole") => raw["role"]
+                    .as_str()
+                    .map(|value| ScalarValue::String(value.to_owned())),
+                Some("fixed") => raw["hex"]
+                    .as_str()
+                    .map(|value| ScalarValue::String(value.to_owned())),
+                Some("none") | None
+                    if property == "style.fill" && (raw.is_null() || raw["kind"] == "none") =>
+                {
+                    Some(ScalarValue::None)
                 }
-            }
+                _ => None,
+            },
             _ => None,
         };
-        return value.map(|value| ScalarEvaluation::Ok { r#type: style_type, value })
+        return value
+            .map(|value| ScalarEvaluation::Ok {
+                r#type: style_type,
+                value,
+            })
             .unwrap_or_else(|| unavailable_geometry_property(property_type));
     }
     match property_type {

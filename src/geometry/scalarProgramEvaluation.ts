@@ -35,9 +35,9 @@ import {
   type GeometryCollectionEndpointLookupResult,
   type ScalarEvaluationEnvironment
 } from "../scalars/expressionEvaluator";
-import type { EffectiveDrawingModifierResolution, EffectiveElementActivity } from "@nuinuicad/nui-language";
+import type { EffectiveDrawingModifierResolution, EffectiveDrawingModifierRuntime, EffectiveElementActivity } from "@nuinuicad/nui-language";
 import type { GeometryInputCollectionNode, GeometryInputTarget } from "../types/geometry";
-import { scalarExpressionTypesEqual, styleReadPropertyType, transformationStageKey } from "@nuinuicad/nui-language";
+import { scalarExpressionTypesEqual, styleOriginValueSelector, styleRuntimePropertyType, transformationStageKey } from "@nuinuicad/nui-language";
 
 /**
  * A scalar-program binding resolver for one compiled nui 1 document.
@@ -118,7 +118,7 @@ export type DocumentGeometryRuntime = {
   geometryCollectionNodesByValueId?: ReadonlyMap<string, GeometryInputCollectionNode>;
   elementsById: ReadonlyMap<ElementId, CadElement>;
   activities: ReadonlyMap<ElementId, EffectiveElementActivity>;
-  resolveEffectiveStyle?: (elementId: ElementId) => EffectiveDrawingModifierResolution | undefined;
+  resolveEffectiveStyle?: (elementId: ElementId) => EffectiveDrawingModifierRuntime | undefined;
   generatedInputValues?: ReadonlyMap<string, ReadonlyMap<BindingId, ScalarEvaluation>>;
   forGroupGeneratedRows?: readonly import("./evaluationTypes").ForGroupGeneratedRow[];
   /** Expected total occurrences for a source/template drawable once the
@@ -188,7 +188,7 @@ export const resolveDocumentGeometryProperty = (
   if (reference.type === null) {
     return { status: "error", type: { kind: "number" }, issueCode: "evaluation-static-type-null" };
   }
-  const styleType = styleReadPropertyType(reference.property);
+  const styleType = styleRuntimePropertyType(reference.property);
   if (styleType) {
     const unavailable = (): ScalarEvaluation => ({
       status: "error", type: styleType, issueCode: "evaluation-geometry-property-unavailable"
@@ -208,8 +208,20 @@ export const resolveDocumentGeometryProperty = (
         !geometrySnapshotFor(geometry, elementId, reference.stagePath)) return unavailable();
     // The exact generated row above proves which authored template supplies
     // fixed Style; no string decoding or post-evaluation inspection involved.
-    const style = geometry.resolveEffectiveStyle?.(templateId ?? elementId);
-    if (!style) return unavailable();
+    const runtime = geometry.resolveEffectiveStyle?.(templateId ?? elementId);
+    if (!runtime || runtime.activity.activity === "disabled") return unavailable();
+    const style = runtime.resolution;
+    const originProperty = styleOriginValueSelector(reference.property);
+    if (originProperty) {
+      const key = originProperty === "style.width" ? "widthPx" :
+        originProperty === "style.color" ? "color" :
+        originProperty === "style.fill" ? "fill" :
+        originProperty === "style.fillOpacity" ? "fillOpacity" : undefined;
+      const fill = style.fill.value;
+      const origin = key && (key !== "fill" || (fill && fill.kind !== "none")) ? runtime.scalarSources[key] : undefined;
+      return { status: "ok", type: styleType, value: origin
+        ? { kind: "string", value: origin.name } : { kind: "none" } };
+    }
     const paint = (color: EffectiveDrawingModifierResolution["fill"]["value"]) =>
       color === null || color.kind === "none" ? { kind: "none" as const }
         : { kind: "string" as const, value: color.kind === "themeRole" ? color.role : color.hex };

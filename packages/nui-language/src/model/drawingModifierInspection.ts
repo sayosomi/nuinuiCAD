@@ -56,3 +56,17 @@ export const styleReadPropertyType = (property: string): ScalarExpressionType | 
   Object.hasOwn(styleReadPropertyTypes, property)
     ? styleReadPropertyTypes[property as keyof typeof styleReadPropertyTypes]
     : null;
+
+/** Internal typed wire selector. The authored grammar never admits it. */
+const styleOriginPrefix = "style-origin:";
+export const styleOriginSelector = (valueProperty: string): string | null =>
+  styleReadPropertyType(valueProperty) ? styleOriginPrefix + valueProperty : null;
+
+export const styleOriginValueSelector = (property: string): string | null => {
+  if (!property.startsWith(styleOriginPrefix)) return null;
+  const key = property.slice(styleOriginPrefix.length);
+  return styleReadPropertyType(key) ? key : null;
+};
+
+export const styleRuntimePropertyType = (property: string): ScalarExpressionType | null =>
+  styleOriginValueSelector(property) ? { kind: "optional", valueType: { kind: "string" } } : styleReadPropertyType(property);

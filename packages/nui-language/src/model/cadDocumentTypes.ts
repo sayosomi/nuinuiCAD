@@ -47,10 +47,21 @@ export type DrawingModifierProperties = {
   fillOpacity?: number;
 };
 
+/** The proven authored supplier, distinct from the winning Style declaration. */
+export type DrawingModifierScalarSource = {
+  identity: string;
+  name: string;
+};
+
+export type DrawingModifierScalarSources = Partial<Record<
+  "color" | "fill" | "widthPx" | "fillOpacity", DrawingModifierScalarSource
+>>;
+
 export type DrawingModifierDefinition = {
   name: string;
   /** Canonical source identity; absent only in presentation-only model input. */
   sourceIdentity?: string;
+  scalarSources?: DrawingModifierScalarSources;
 } & DrawingModifierProperties;
 
 export type ExampleDrawingStyleContext = {

@@ -1,3 +1,4 @@
+import { isScalarExpressionTypeAssignable } from "../scalars/scalarAssignability";
 import { styleReadProperties } from "../model/drawingModifierInspection";
 import { resolveLocalReferenceNameDeclaration } from "./dslReferenceNameSemantics";
 import { resolveStyleModuleParameter } from "./dslModuleStyleParameterResolution";
@@ -880,7 +881,7 @@ const authoredStyleCompletionCandidates = (
     identity = declaration.statementId;
   }
   const expected = context.expectedScalarType;
-  const keys = styleReadProperties().filter(({ type }) => !expected || expected.kind === type.kind);
+  const keys = styleReadProperties().filter(({ type }) => !expected || isScalarExpressionTypeAssignable(type, expected));
   if (!keys.length) return [];
   return members ? keys.filter(({ name }) => name.startsWith(prefix)).map(({ name, type }) => ({
     kind: "property" as const, label: name, detail: type.kind === "optional" ? "string?" : type.kind,

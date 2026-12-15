@@ -44,6 +44,7 @@ struct DrawingModifierPropertyWinner {
 #[derive(Clone, Debug)]
 struct ModifierPropertyContribution {
     value: Value,
+    scalar_source_name: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +62,7 @@ struct DrawingModifierContribution<'a> {
 #[derive(Clone, Debug)]
 pub(crate) struct EffectiveDrawingModifierRuntime {
     pub(crate) resolution: Value,
+    pub(crate) scalar_source_names: HashMap<&'static str, String>,
     pub(crate) activity: EffectiveElementActivity,
     pub(crate) has_modifier: bool,
     pub(crate) stroke: Value,
@@ -109,7 +111,22 @@ fn property_contribution(modifier: &Value, key: &str) -> Option<ModifierProperty
     modifier
         .get(key)
         .cloned()
-        .map(|value| ModifierPropertyContribution { value })
+        .map(|value| ModifierPropertyContribution {
+            value,
+            scalar_source_name: modifier
+                .get("scalarSources")
+                .and_then(|sources| sources.get(key))
+                .filter(|source| {
+                    source
+                        .get("identity")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.is_empty())
+                })
+                .and_then(|source| source.get("name"))
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
+        })
 }
 
 fn drawing_modifier_contributions(
@@ -219,6 +236,14 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
         let mut fill_winner: Option<DrawingModifierPropertyWinner> = None;
         let mut fill_opacity = Value::from(1.0);
         let mut fill_opacity_winner: Option<DrawingModifierPropertyWinner> = None;
+        let mut scalar_source_names = HashMap::new();
+        let mut apply_origin = |key, property: &ModifierPropertyContribution| {
+            if let Some(name) = property.scalar_source_name.as_ref() {
+                scalar_source_names.insert(key, name.clone());
+            } else {
+                scalar_source_names.remove(key);
+            }
+        };
 
         let mut apply = |contribution: &DrawingModifierContribution<'_>,
                          winner: DrawingModifierPropertyWinner| {
@@ -232,6 +257,7 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
             if let Some(property) = contribution.width_px.as_ref() {
                 width = property.value.clone();
                 width_winner = Some(winner.clone());
+                apply_origin("widthPx", property);
             }
             if let Some(property) = contribution.line_type.as_ref() {
                 style = property.value.clone();
@@ -240,14 +266,17 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
             if let Some(property) = contribution.color.as_ref() {
                 color = property.value.clone();
                 color_winner = Some(winner.clone());
+                apply_origin("color", property);
             }
             if let Some(property) = contribution.fill.as_ref() {
                 fill = property.value.clone();
                 fill_winner = Some(winner.clone());
+                apply_origin("fill", property);
             }
             if let Some(property) = contribution.fill_opacity.as_ref() {
                 fill_opacity = property.value.clone();
                 fill_opacity_winner = Some(winner.clone());
+                apply_origin("fillOpacity", property);
             }
         };
         if let Some((source_identity, bindings)) = example_style {
@@ -349,6 +378,7 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
             id,
             EffectiveDrawingModifierRuntime {
                 resolution,
+                scalar_source_names,
                 activity,
                 has_modifier,
                 stroke,
@@ -596,17 +626,40 @@ mod provenance_tests {
     }
 }
 
-
 /// Closed type schema for the five authored Style reads.
 pub(crate) fn effective_style_read_type(property: &str) -> Option<super::scalars::ScalarType> {
     use super::scalars::ScalarType;
     Some(match property {
         "style.color" => ScalarType::String,
-        "style.fill" => ScalarType::Optional { value_type: Box::new(ScalarType::String) },
+        "style.fill" => ScalarType::Optional {
+            value_type: Box::new(ScalarType::String),
+        },
         "style.width" | "style.fillOpacity" => ScalarType::Number,
         "style.lineType" => ScalarType::Choice {
-            options: ["solid", "dashed", "dotted"].into_iter().map(str::to_owned).collect(),
+            options: ["solid", "dashed", "dotted"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
         },
         _ => return None,
     })
+}
+
+pub(crate) fn style_origin_value_selector(property: &str) -> Option<&str> {
+    let key = property.strip_prefix("style-origin:")?;
+    matches!(
+        key,
+        "style.color" | "style.fill" | "style.width" | "style.lineType" | "style.fillOpacity"
+    )
+    .then_some(key)
+}
+
+pub(crate) fn effective_style_wire_type(property: &str) -> Option<super::scalars::ScalarType> {
+    use super::scalars::ScalarType;
+    if style_origin_value_selector(property).is_some() {
+        return Some(ScalarType::Optional {
+            value_type: Box::new(ScalarType::String),
+        });
+    }
+    effective_style_read_type(property)
 }
