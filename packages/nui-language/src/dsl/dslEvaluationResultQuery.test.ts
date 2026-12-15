@@ -2058,3 +2058,62 @@ it("#2367 S4 selects only the exact ordinary direct callee, including CRLF Unico
   wrongElement.sourceElementsByStatementIndex.set(expected.statementIndex, doc.sourceElementsByStatementIndex.get(at(1, "coordinate")!.statementIndex)!);
   expect(queryDslDirectConstructionEvaluationResult(wrongElement, { line: 3, character: lines[3]!.indexOf("coordinate") })).toBeNull();
 });
+
+it("#1946 S0 locates exact disjoint same-name binder and const source carriers without admitting an inspection target", () => {
+  const lines = [
+    "nui 1", "const outside: number = 12",
+    "for index in range(min: 0, max: 0, step: 1) {",
+    "  const value: number = index + 12",
+    "  point P = coordinate(x: value, y: 0)",
+    "}",
+    "for index in range(min: 5, max: 5, step: 1) {",
+    "  const value: number = index + 7",
+    "  point P = coordinate(x: value, y: 0)",
+    "}"
+  ];
+  const doc = compiled(lines.join("\r\n"), true);
+  const map = doc.statementMap!;
+  const catalog = doc.bindingAnalysis!.catalog;
+  const lookup = catalog.scopeIndex;
+  const occurrences = new Set<string>();
+  for (const index of [2, 6]) {
+    const loop = map.statementIdByStatementIndex!.get(index)!;
+    const scopeId = `for:${loop}`;
+    const element = map.elementIdByStatementIndex.get(index)!;
+    const binderId = `binding:iteration:${loop}`;
+    const binder = catalog.bindingsById.get(binderId);
+    const slot = lookup.forGroupIterationSlots.get(scopeId);
+    expect(loop).toBeTruthy();
+    expect(element).toBeTruthy();
+    expect(map.byElementId.get(element)?.statementIndex).toBe(index);
+    expect(map.statementIndexByStatementId!.get(loop)).toBe(index);
+    expect(lookup.scopes.get(scopeId)).toMatchObject({
+      kind: "forGroup", parentId: lookup.rootScopeId, openingStatementIndex: index,
+      entryStatementIndex: index + 1, exitStatementIndex: index + 3
+    });
+    expect(slot).toMatchObject({scopeId, statementIndex: index, name: "index"});
+    expect(binder).toMatchObject({kind: "iteration", statementIndex: index, name: "index", effectiveScopeId: scopeId});
+    expect(slot?.nameSpan).toEqual(binder?.nameSpan);
+    const sourceLine = doc.spans.sourceMap.statements.find(site => site.range.startLine === index + 1)!;
+    const start = lines[index]!.indexOf("index");
+    const from = lines.slice(0, index).join("\n").length + 1 + start;
+    const span = physicalSpanForLogicalRange(doc.spans.sourceMap, sourceLine, slot!.nameSpan!);
+    expect(span?.segments).toEqual([{from, to: from + "index".length}]);
+    for (const character of [start - 1, start, start + 2, start + "index".length, start + "index".length + 1]) {
+      expect(queryDslEvaluationResult(doc, {line: index, character})).toBeNull();
+    }
+
+    const valueIndex = index + 1;
+    const statementId = map.statementIdByStatementIndex!.get(valueIndex)!;
+    const bindingId = `binding:${statementId}`;
+    expect(map.statementIndexByStatementId!.get(statementId)).toBe(valueIndex);
+    expect(catalog.bindingsById.get(bindingId)).toMatchObject({kind: "typed", mutability: "const",
+      name: "value", statementIndex: valueIndex, effectiveScopeId: scopeId});
+    expect(queryDslEvaluationResult(doc, {line: valueIndex, character: lines[valueIndex]!.indexOf("value")})).toBeNull();
+    expect(occurrences.has(binderId) || occurrences.has(bindingId)).toBe(false);
+    occurrences.add(binderId);
+    occurrences.add(bindingId);
+  }
+  expect(occurrences.size).toBe(4);
+  expect(queryDslEvaluationResult(doc, {line: 1, character: lines[1]!.indexOf("outside")})).toMatchObject({expression: "12"});
+});
