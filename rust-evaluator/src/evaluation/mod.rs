@@ -5404,7 +5404,7 @@ fn evaluate_document_input_with_scalar_program(
                     outcome,
                     ordered_loop_capture
                         .as_mut()
-                        .filter(|capture| capture.is_selected_template(&id)),
+                        .filter(|capture| capture.is_publication_root(&id)),
                 );
                 if outcome == ForGroupExecutionRunOutcome::Stopped {
                     completed_element_ids.insert(id.clone());

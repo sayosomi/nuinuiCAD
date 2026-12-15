@@ -3112,7 +3112,7 @@ export const evaluateElements = (
       };
       initializeGeometryCarries();
       initializeGeometryCollectionCarries();
-      const inspectionSource = loopInspectionSelector?.ownerElementId === forGroupElement.id ? (() => {
+      const inspectionSource = loopInspectionSelector?.ownerElementId === (sourceElement ?? element).id ? (() => {
         if (iterationRecordFieldOverrides || iterationGeometryMembersForLoop) return undefined;
         const { iterationSource, iterationSourceValueId: valueId, iterationSourceOrder: sourceOrder,
           iterationElementValueType, iterationElementType } = forGroupElement;
@@ -3126,6 +3126,12 @@ export const evaluateElements = (
         const collection: LoopCollectionIdentity = { valueId, sourceOrder, elementType };
         return sameLoopCollectionIdentity(collection, loopInspectionSelector.collection) ? { collection } : undefined;
       })() : undefined;
+      const localLoopRoot = !!loopInspectionSelector && !sourceElement && !ancestorOccurrencePath.length && !ancestorIterationVariables.length &&
+        forGroupElement.parentGroupId == null;
+      const selectedNestedLoop = loopInspectionSelector?.ancestor && sourceElement?.id === loopInspectionSelector.ownerElementId &&
+        ancestorIterationVariables.length === 1 &&
+        ancestorIterationVariables[0]?.bindingId === loopInspectionSelector.ancestor.iterationBindingId &&
+        forGroupElement.parentGroupId === loopInspectionSelector.ancestor.ownerElementId;
       if (linearMutationResolver && mutationOwner) {
         if (!options.statementInfoByElementId) {
           throw new Error("evaluateElements: forGroup mutation requires compiled generated statement mapping");
@@ -3142,16 +3148,24 @@ export const evaluateElements = (
           kind: "exit",
           sourceOrder: immutableForGroupPlan?.executionOwner?.exitSourceOrder ?? mutationOwner.exitSourceOrder
         });
+        const observeOrderedAncestor = loopInspectionSelector?.ancestor?.ownerElementId === element.id && localLoopRoot &&
+          iterationValueOverrides === undefined && iterationRecordFieldOverrides === undefined &&
+          iterationGeometryMembersForLoop === undefined && forGroupElement.iterationSource === undefined &&
+          !moduleMutationOwner && !immutableForGroupPlan?.carries.length && !immutableForGroupPlan?.geometryCarries?.length &&
+          !immutableForGroupPlan?.collectionCarries?.length && !immutableForGroupPlan?.geometryCollectionCarries?.length &&
+          templates.length === 1 && templates[0]?.id === loopInspectionSelector.ownerElementId &&
+          templates[0]?.type === "forGroup" &&
+          orderedLoopInspection?.ancestorCapture?.begin(element.id, element.id, iterationBindingId);
         const observeOrderedLoop = loopInspectionSelector?.ownerElementId === (sourceElement ?? element).id &&
-          !sourceElement && !ancestorOccurrencePath.length && !ancestorIterationVariables.length &&
-          forGroupElement.parentGroupId == null &&
+          (loopInspectionSelector.ancestor ? selectedNestedLoop : localLoopRoot) &&
           inspectionSource !== undefined &&
           !moduleMutationOwner && !immutableForGroupPlan?.carries.length &&
           !immutableForGroupPlan?.geometryCarries?.length && !immutableForGroupPlan?.collectionCarries?.length &&
           !immutableForGroupPlan?.geometryCollectionCarries?.length &&
           templates.every(template => template.type === "freePoint" || template.type === "line") &&
-          orderedLoopInspection?.beginRoot(mutationOwner.ownerStatementId, forGroupElement.id,
-            element.id, mutationOwner.scopeId, iterationBindingId, statements, inspectionSource.collection);
+          orderedLoopInspection?.beginRoot(mutationOwner.ownerStatementId, (sourceElement ?? element).id,
+            element.id, mutationOwner.scopeId, iterationBindingId, statements, inspectionSource.collection,
+            ancestorOccurrencePath);
         let expandedIteration = -1;
         let generatedByTemplateId = new Map<ElementId, CadElement>();
         let rowByTemplateId = new Map<ElementId, ForGroupGeneratedRow>();
@@ -3239,8 +3253,12 @@ export const evaluateElements = (
             }
           } : {})
         }, (statement, context) => {
-          if (statement.kind === "exit") return "completed";
+          if (statement.kind === "exit") {
+            if (observeOrderedAncestor) orderedLoopInspection?.ancestorCapture?.exit();
+            return "completed";
+          }
           if (expandedIteration !== context.iterationIndex) {
+            if (observeOrderedAncestor) orderedLoopInspection?.ancestorCapture?.start(context.iterationIndex);
             expandedIteration = context.iterationIndex;
             generatedByTemplateId = new Map();
             rowByTemplateId = new Map();
@@ -3293,25 +3311,33 @@ export const evaluateElements = (
         });
         if (outcome === "stopped") return;
         if (observeOrderedLoop) orderedLoopInspection?.completeRoot();
+        if (observeOrderedAncestor) orderedLoopInspection?.ancestorCapture?.complete();
         return;
       }
 
       const ownerId = (sourceElement ?? element).id;
       const ownedTemplates = forGroupOwnedTemplateElements(elements, ownerId);
       const ownedTemplateIds = new Set(ownedTemplates.map((templateElement) => templateElement.id));
+      const observeAncestor = loopInspectionSelector?.ancestor?.ownerElementId === ownerId && localLoopRoot &&
+        iterationValueOverrides === undefined && iterationRecordFieldOverrides === undefined &&
+        iterationGeometryMembersForLoop === undefined && forGroupElement.iterationSource === undefined &&
+        !moduleMutationOwner && !immutableForGroupPlan && ownedTemplates.length === 1 &&
+        ownedTemplates[0]?.id === loopInspectionSelector.ownerElementId && ownedTemplates[0]?.type === "forGroup" &&
+        loopInspection?.ancestorCapture?.begin(ownerId, forGroupElement.id, iterationBindingId);
       const observeLoop = loopInspectionSelector?.ownerElementId === ownerId &&
         loopInspectionSelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
-        !sourceElement && !ancestorOccurrencePath.length && !ancestorIterationVariables.length &&
-        forGroupElement.parentGroupId == null &&
+        (loopInspectionSelector.ancestor ? selectedNestedLoop : localLoopRoot) &&
         inspectionSource !== undefined &&
         !moduleMutationOwner && !immutableForGroupPlan &&
         ownedTemplates.every(template => template.type === "freePoint" || template.type === "line") &&
-        loopInspection?.beginRoot(ownerId, forGroupElement.id, iterationBindingId, inspectionSource.collection);
+        loopInspection?.beginRoot(ownerId, forGroupElement.id, iterationBindingId, inspectionSource.collection,
+          ancestorOccurrencePath);
 
       const numericRecordFieldIds = forGroupElement.iterationRecordProjection
         ? new Set(forGroupElement.iterationRecordProjection.fields.filter((field) => field.type.kind === "number").map((field) => field.bindingId))
         : undefined;
       for (const [iterationIndex, variableValue] of iterationValues.entries()) {
+        if (observeAncestor) loopInspection?.ancestorCapture?.start(iterationIndex);
         const { generatedElements, rows, templateElementIdByGeneratedId, iterationVariable, occurrencePath } = expandForGroupIteration({
           elements,
           forGroup: element,
@@ -3371,6 +3397,7 @@ export const evaluateElements = (
         }
       }
       if (observeLoop) loopInspection?.completeRoot();
+      if (observeAncestor) loopInspection?.ancestorCapture?.complete();
       return;
     }
 

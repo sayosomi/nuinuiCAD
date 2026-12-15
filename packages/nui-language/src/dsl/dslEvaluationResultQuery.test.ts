@@ -2212,3 +2212,40 @@ describe("#1946 S2a primitive collection Source admission", () => {
     }
   });
 });
+
+it.each([false, true])("#1946 S3a selects only the direct inner number owner with its actual parent (ordered=%s)", ordered => {
+  const lines = ["nui 1", ...(ordered ? [
+    "for j in range(min: 0, max: 0, step: 1) carry unrelated: number = 0 {",
+    "  next unrelated = unrelated + 1", "}"
+  ] : []),
+  "for outer in range(min: 10, max: 10, step: 1) {",
+  "  for inner in range(min: 5, max: 5, step: 1) {",
+  "    const local: number = outer + inner",
+  "    point P = coordinate(x: local, y: 1)",
+  "  }", "}"];
+  const doc = compiled(lines.join("\n"), true);
+  const map = doc.statementMap!;
+  const outer = lines.findIndex(line => line.startsWith("for outer"));
+  const inner = outer + 1;
+  const outerId = map.statementIdByStatementIndex!.get(outer)!;
+  const innerId = map.statementIdByStatementIndex!.get(inner)!;
+  const binder = { line: inner, character: lines[inner]!.indexOf("inner") };
+  const name = { line: inner + 1, character: lines[inner + 1]!.indexOf("local") };
+  const plus = { line: inner + 1, character: lines[inner + 1]!.indexOf("+") };
+  const outerIdentity = {
+    ownerStatementId: outerId, ownerElementId: map.elementIdByStatementIndex.get(outer),
+    scopeId: `for:${outerId}`, iterationBindingId: `binding:iteration:${outerId}`
+  };
+  for (const [caret, kind] of [[binder, "loop-binder"], [name, "loop-const-name"], [plus, "loop-const-expression"]] as const) {
+    const target = queryDslLoopEvaluationResult(doc, caret);
+    expect(target?.selector).toMatchObject({
+      kind, route: ordered ? "ordered" : "generic", ownerStatementId: innerId, ancestor: outerIdentity
+    });
+    expect(target?.ownerType).toBe("number");
+  }
+  const wrongOuterIndex = new Map(map.statementIndexByStatementId).set(outerId, inner);
+  expect(queryDslLoopEvaluationResult({ ...doc, statementMap: {
+    ...map, statementIndexByStatementId: wrongOuterIndex
+  } }, binder)).toBeNull();
+  expect(queryDslLoopEvaluationResult(doc, { line: outer, character: 4 })).toBeNull();
+});

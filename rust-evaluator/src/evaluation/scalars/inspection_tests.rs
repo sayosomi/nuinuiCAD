@@ -652,3 +652,31 @@ fn loop_selector_has_separate_closed_routes_without_changing_the_declaration_par
         );
     }
 }
+
+#[test]
+fn nested_range_selector_has_a_closed_distinct_parent_identity() {
+    use super::inspection::LoopInspectionSelector;
+    let input = json!({
+        "kind": "loop-binder", "mode": "ordinary", "route": "generic",
+        "ownerStatementId": "inner", "ownerElementId": "inner", "scopeId": "for:inner",
+        "iterationBindingId": "binding:iteration:inner", "bindingId": "binding:iteration:inner",
+        "ancestor": {
+            "ownerStatementId": "outer", "ownerElementId": "outer", "scopeId": "for:outer",
+            "iterationBindingId": "binding:iteration:outer"
+        }
+    });
+    let parsed = LoopInspectionSelector::parse(&input).expect("closed nested selector");
+    assert_eq!(serde_json::to_value(parsed).unwrap(), input);
+    for (key, value) in [
+        ("ownerElementId", json!("inner")),
+        ("scopeId", Value::Null),
+        ("unknown", json!(1)),
+    ] {
+        let mut invalid = input.clone();
+        invalid["ancestor"][key] = value;
+        assert!(LoopInspectionSelector::parse(&invalid).is_none());
+    }
+    let mut collection = input.clone();
+    collection["collection"] = json!({"valueId":"list","sourceOrder":0,"elementType":"number"});
+    assert!(LoopInspectionSelector::parse(&collection).is_none());
+}

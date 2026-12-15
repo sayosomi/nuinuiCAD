@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
+import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, queryDslLoopEvaluationResult, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
+import { evaluateElements } from "../geometry/evaluate";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { evaluationResultToPayload } from "../geometry/evaluationPayload";
 import { createLazyScalarProgramEvaluator } from "./declarationEvaluator";
@@ -671,4 +672,79 @@ describe("#1946 initial local direct-body loop wire", () => {
       ...selectedExpression, sourceOrder: selectedExpression.exitSourceOrder
     })).toBe(false);
   });
+});
+
+it("#1946 S3a refuses publication without the matching completed parent occurrence", () => {
+  const ancestor = {
+    ownerStatementId: "outer", ownerElementId: "outer", scopeId: "for:outer",
+    iterationBindingId: "binding:iteration:outer"
+  } as const;
+  const selector = {
+    kind: "loop-binder", route: "generic", mode: "ordinary", ownerStatementId: "inner",
+    ownerElementId: "inner", scopeId: "for:inner", iterationBindingId: "binding:iteration:inner",
+    bindingId: "binding:iteration:inner", ancestor
+  } as const;
+  const witness = {
+    route: "generic", ownerElementId: "inner", instanceElementId: "inner@outer:0", scopeId: "for:inner",
+    iterationBindingId: "binding:iteration:inner", rootInvocations: 1, iterationStarts: 1, iterationIndex: 0,
+    terminal: "completed", ancestor: {
+      ...ancestor, instanceElementId: "outer", invocations: 1, iterationStarts: 1, iterationIndex: 0, terminal: "completed"
+    }
+  } as const;
+  const result = { selector, status: "ok", witness, value: { kind: "number", value: 5 } } as const;
+  expect(inspection.isLoopScalarInspectionSelector(selector)).toBe(true);
+  expect(inspection.parseLoopScalarInspectionResult(result)).toEqual(result);
+  expect(inspection.parseLoopScalarInspectionResult({ ...result, witness: { ...witness, ancestor: undefined } })).toBeUndefined();
+  expect(inspection.parseLoopScalarInspectionResult({ ...result, witness: { ...witness, instanceElementId: "inner@outer:1" } }))
+    .toBeUndefined();
+  for (const parent of [
+    { ...witness.ancestor, iterationStarts: 2 }, { ...witness.ancestor, invocations: 2 },
+    { ...witness.ancestor, terminal: "stopped" }, { ...witness.ancestor, ownerStatementId: "wrong" }
+  ]) {
+    expect(inspection.parseLoopScalarInspectionResult({ ...result, witness: { ...witness, ancestor: parent } })).toBeUndefined();
+  }
+  expect(inspection.isLoopScalarInspectionSelector({ ...selector, ancestor: {
+    ...ancestor, ownerElementId: "inner"
+  } })).toBe(false);
+  expect(inspection.isLoopScalarInspectionSelector({ ...selector, collection: {
+    valueId: "list", elementType: "number", sourceOrder: 0
+  } })).toBe(false);
+});
+
+it.each([false, true])("#1946 S3a TypeScript observes the actual selected inner frame (ordered=%s)", ordered => {
+  for (const scenario of [
+    { outerLast: 10, innerLast: 5, value: 15, source: "outer + inner" },
+    { outerLast: 11, innerLast: 5, value: undefined, source: "inner + 0" }, // identical values, distinct outer frames
+    { outerLast: 10, innerLast: 6, value: undefined, source: "outer + inner" },
+    { outerLast: 10, innerLast: 4, value: undefined, source: "outer + inner" }
+  ]) {
+    const lines = ["nui 1", ...(ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry unrelated: number = 0 {",
+      "  next unrelated = unrelated + 1", "}"
+    ] : []),
+    `for outer in range(min: 10, max: ${scenario.outerLast}, step: 1) {`,
+    `  for inner in range(min: 5, max: ${scenario.innerLast}, step: 1) {`,
+    `    const local: number = ${scenario.source}`, "    point P = coordinate(x: local, y: 1)", "  }", "}"];
+    const f = fixtureFromSource(lines.join("\n"), true);
+    const doc = f.compiled!.doc;
+    const options = optionsFor(f);
+    const baseline = evaluateElements(f.elements, options);
+    expect(baseline.loopInspectionResult).toBeUndefined();
+    for (const token of ["inner", "local", "+"]) {
+      const line = lines.findIndex(text => text.includes(token === "inner" ? "for inner" : "const local"));
+      const target = queryDslLoopEvaluationResult(doc, { line, character: lines[line]!.indexOf(token) });
+      if (!target) throw new Error(`Missing actual Source selector for ${token}`);
+      expect(target.selector.route).toBe(ordered ? "ordered" : "generic");
+      const { loopInspectionResult: result, ...ordinary } =
+        evaluateElements(f.elements, { ...options, loopInspectionSelector: target.selector });
+      expect(ordinary).toEqual(baseline);
+      if (scenario.value === undefined) {
+        expect(result).toEqual({ selector: target.selector, status: "unavailable", reason: "not-provable" });
+      } else if (token === "inner") {
+        expect(result).toMatchObject({ status: "ok", value: { kind: "number", value: 5 } });
+      } else {
+        expect(result).toMatchObject({ status: "ok", ownerRoot: { kind: "number", value: 15 } });
+      }
+    }
+  }
 });

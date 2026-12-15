@@ -124,13 +124,53 @@ impl<'a> GenericForGroupRuntime<'a> {
             .is_some_and(|id| self.effective_visible_element_ids.contains(id));
 
         let iteration_binding_id = format!("binding:iteration:{template_for_group_id}");
+        let local_root = self.loop_capture.is_some()
+            && ancestor_occurrence_path.is_empty()
+            && ancestor_iteration_variables.is_empty()
+            && !template_for_group
+                .get("parentGroupId")
+                .is_some_and(|value| !value.is_null());
+        let observe_ancestor = self.loop_capture.as_mut().is_some_and(|capture| {
+            let Some((outer, _, inner)) = capture.selected_ancestor() else {
+                return false;
+            };
+            if !local_root
+                || outer != template_for_group_id
+                || owned_template_ids.len() != 1
+                || !owned_template_ids.contains(inner)
+                || geometry_members.iter().any(Option::is_some)
+                || iteration_value_overrides.iter().any(Option::is_some)
+                || [
+                    "iterationSource",
+                    "iterationSourceValueId",
+                    "iterationRecordProjection",
+                ]
+                .iter()
+                .any(|key| {
+                    template_for_group
+                        .get(key)
+                        .is_some_and(|value| !value.is_null())
+                })
+            {
+                return false;
+            }
+            loop_id.as_deref().is_some_and(|instance| {
+                capture.begin_ancestor(&template_for_group_id, instance, &iteration_binding_id)
+            })
+        });
         let observe_loop = self.loop_capture.as_mut().is_some_and(|capture| {
+            let eligible_path = if let Some((outer, binder, _)) = capture.selected_ancestor() {
+                ancestor_iteration_binding_ids.len() == 1
+                    && ancestor_iteration_binding_ids[0] == binder
+                    && instance_for_group
+                        .get("parentGroupId")
+                        .and_then(Value::as_str)
+                        == Some(outer)
+            } else {
+                local_root
+            };
             if !capture.is_selected_template(&template_for_group_id)
-                || !ancestor_occurrence_path.is_empty()
-                || !ancestor_iteration_variables.is_empty()
-                || template_for_group
-                    .get("parentGroupId")
-                    .is_some_and(|value| !value.is_null())
+                || !eligible_path
                 || !capture.matches_iteration_source(
                     template_for_group,
                     iteration_value_overrides.iter().any(Option::is_some),
@@ -144,12 +184,22 @@ impl<'a> GenericForGroupRuntime<'a> {
                 return false;
             }
             loop_id.as_deref().is_some_and(|instance| {
-                capture.begin_root(&template_for_group_id, instance, &iteration_binding_id)
+                capture.begin_loop(
+                    &template_for_group_id,
+                    instance,
+                    &iteration_binding_id,
+                    ancestor_occurrence_path,
+                )
             })
         });
         let previous_geometry_binder = state.geometry_value_binders.remove(&iteration_binding_id);
         let ancestor_record_field_count = self.record_fields.len();
         for (iteration_index, variable_value) in iteration_values.iter().copied().enumerate() {
+            if observe_ancestor {
+                if let Some(capture) = self.loop_capture.as_mut() {
+                    capture.ancestor_iteration(iteration_index);
+                }
+            }
             let probe = if observe_loop {
                 self.loop_capture.as_mut().and_then(|capture| {
                     capture.begin_iteration(
@@ -266,6 +316,11 @@ impl<'a> GenericForGroupRuntime<'a> {
         if observe_loop {
             if let Some(capture) = self.loop_capture.as_mut() {
                 capture.complete_root();
+            }
+        }
+        if observe_ancestor {
+            if let Some(capture) = self.loop_capture.as_mut() {
+                capture.complete_ancestor();
             }
         }
     }

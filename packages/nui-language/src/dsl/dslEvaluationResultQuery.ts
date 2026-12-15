@@ -96,7 +96,16 @@ export type LoopCollectionIdentity = {
   elementType: Primitive;
 };
 
+export type LoopRangeAncestorIdentity = {
+  ownerStatementId: string;
+  ownerElementId: string;
+  scopeId: string;
+  iterationBindingId: string;
+};
+
 type LoopWireIdentity = {
+  /** Present only for the directly nested numeric-range case. */
+  ancestor?: LoopRangeAncestorIdentity;
   /** Absent for the existing numeric-range wire variant. */
   collection?: LoopCollectionIdentity;
   ownerStatementId: string;
@@ -124,8 +133,17 @@ type LoopConstSelector = LoopWireIdentity & LoopWireAddress & { kind: "loop-cons
   (GenericLoopWire | (OrderedLoopWire & { versionId: string }));
 export type LoopScalarInspectionSelector = LoopBinderSelector | LoopConstSelector;
 
+export type LoopRangeAncestorWitness = LoopRangeAncestorIdentity & {
+  instanceElementId: string;
+  iterationIndex: 0;
+  invocations: 1;
+  iterationStarts: 1;
+  terminal: "completed";
+};
+
 export type LoopWireWitness = {
   collection?: LoopCollectionIdentity;
+  ancestor?: LoopRangeAncestorWitness;
   route: "generic" | "ordered";
   ownerElementId: string;
   instanceElementId: string;
@@ -2572,9 +2590,15 @@ export const sameLoopCollectionIdentity = (
 ): boolean => a === undefined ? b === undefined :
   b !== undefined && a.valueId === b.valueId && a.sourceOrder === b.sourceOrder && a.elementType === b.elementType;
 
+export const sameLoopRangeAncestor = (
+  a: LoopRangeAncestorIdentity | undefined, b: LoopRangeAncestorIdentity | undefined
+): boolean => a === undefined ? b === undefined : b !== undefined &&
+  a.ownerStatementId === b.ownerStatementId && a.ownerElementId === b.ownerElementId &&
+  a.scopeId === b.scopeId && a.iterationBindingId === b.iterationBindingId;
+
 export const sameLoopScalarInspectionSelector = (a: LoopScalarInspectionSelector, b: LoopScalarInspectionSelector): boolean =>
   a.kind === b.kind && a.mode === b.mode && a.route === b.route &&
-  sameLoopCollectionIdentity(a.collection, b.collection) && (a.ownerStatementId === b.ownerStatementId && a.ownerElementId === b.ownerElementId &&
+  sameLoopCollectionIdentity(a.collection, b.collection) && sameLoopRangeAncestor(a.ancestor, b.ancestor) && (a.ownerStatementId === b.ownerStatementId && a.ownerElementId === b.ownerElementId &&
     a.scopeId === b.scopeId && a.iterationBindingId === b.iterationBindingId && a.bindingId === b.bindingId) &&
   (a.route !== "ordered" || (b.route === "ordered" && a.exitSourceOrder === b.exitSourceOrder &&
     a.templateSequence.length === b.templateSequence.length && a.templateSequence.every((entry, index) =>
@@ -2608,8 +2632,7 @@ export const queryDslLoopEvaluationResult = (
   const headerIndex = isBinder ? site.start : statement.enclosing?.statementIndex;
   const header = headerIndex === undefined ? undefined : statements[headerIndex];
   if (headerIndex === undefined || header?.kind !== "element" || header.type !== "forGroup" ||
-      header.category !== "for" || header.enclosing ||
-      header.forCarries?.length || !header.opensBlock) return null;
+      header.category !== "for" || header.forCarries?.length || !header.opensBlock) return null;
   const ownerStatementId = statementMap.statementIdByStatementIndex?.get(headerIndex);
   const ownerElementId = statementMap.elementIdByStatementIndex.get(headerIndex);
   const loop = compiled.sourceElementsByStatementIndex.get(headerIndex);
@@ -2641,7 +2664,38 @@ export const queryDslLoopEvaluationResult = (
   const slot = catalog.scopeIndex.forGroupIterationSlots.get(scopeId);
   const iterationBindingId = `binding:iteration:${ownerStatementId}`;
   const binder = catalog.bindingsById.get(iterationBindingId);
-  if (scope?.kind !== "forGroup" || scope.parentId !== catalog.scopeIndex.rootScopeId ||
+  let ancestor: LoopRangeAncestorIdentity | undefined;
+  if (header.enclosing) {
+    const outerIndex = header.enclosing.statementIndex;
+    const outer = statements[outerIndex];
+    const outerStatementId = statementMap.statementIdByStatementIndex?.get(outerIndex);
+    const outerElementId = statementMap.elementIdByStatementIndex.get(outerIndex);
+    const outerElement = compiled.sourceElementsByStatementIndex.get(outerIndex);
+    if (collection || outer?.kind !== "element" || outer.type !== "forGroup" ||
+        outer.category !== "for" || outer.enclosing || !outer.opensBlock || outer.forSource !== undefined ||
+        outer.forCarries?.length || outerIndex !== headerIndex - 1 || !outerStatementId || !outerElementId ||
+        outerElement?.type !== "forGroup" || outerElement.id !== outerElementId ||
+        outerElement.parentGroupId != null || outerElement.iterationSource !== undefined ||
+        loop.parentGroupId !== outerElementId ||
+        statementMap.statementIndexByStatementId?.get(outerStatementId) !== outerIndex ||
+        statementMap.byElementId.get(outerElementId)?.statementIndex !== outerIndex) return null;
+    const outerScopeId = `for:${outerStatementId}`;
+    const outerBinderId = `binding:iteration:${outerStatementId}`;
+    const outerScope = catalog.scopeIndex.scopes.get(outerScopeId);
+    const outerSlot = catalog.scopeIndex.forGroupIterationSlots.get(outerScopeId);
+    const outerBinder = catalog.bindingsById.get(outerBinderId);
+    if (outerScope?.kind !== "forGroup" || outerScope.parentId !== catalog.scopeIndex.rootScopeId ||
+        outerScope.openingStatementIndex !== outerIndex || scope?.exitStatementIndex === undefined ||
+        outerScope.exitStatementIndex !== scope.exitStatementIndex + 1 ||
+        outerScope.exitStatementIndex - outerIndex > maxInspectionNodes ||
+        outerSlot?.statementIndex !== outerIndex || !outerSlot.nameSpan ||
+        outerBinder?.kind !== "iteration" || outerBinder.effectiveScopeId !== outerScopeId ||
+        outerBinder.declaredType?.kind !== "number" || outerBinder.name !== outerSlot.name ||
+        !outerBinder.nameSpan || !sameSpan(outerBinder.nameSpan, outerSlot.nameSpan)) return null;
+    ancestor = { ownerStatementId: outerStatementId, ownerElementId: outerElementId, scopeId: outerScopeId,
+      iterationBindingId: outerBinderId };
+  }
+  if (scope?.kind !== "forGroup" || scope.parentId !== (ancestor?.scopeId ?? catalog.scopeIndex.rootScopeId) ||
       scope.openingStatementIndex !== headerIndex || scope.exitStatementIndex === undefined ||
       scope.exitStatementIndex - headerIndex > maxInspectionNodes ||
       slot?.statementIndex !== headerIndex || !slot.nameSpan || binder?.kind !== "iteration" ||
@@ -2654,7 +2708,7 @@ export const queryDslLoopEvaluationResult = (
     const body = statements[index];
     const statementId = statementMap.statementIdByStatementIndex?.get(index);
     if (body?.kind !== "typedDeclaration" || body.bindingKind !== "const" ||
-        !primitive(body.valueType?.kind) || !statementId ||
+        !primitive(body.valueType?.kind) || (ancestor && body.valueType.kind !== "number") || !statementId ||
         statementMap.statementIndexByStatementId?.get(statementId) !== index) return undefined;
     const bindingId = bindingIdForStableStatementId(statementId);
     const declaration = catalog.bindingsById.get(bindingId);
@@ -2663,8 +2717,14 @@ export const queryDslLoopEvaluationResult = (
         declaration.effectiveScopeId !== scopeId || declaration.statementIndex !== index ||
         declaration.declaredType?.kind !== body.valueType?.kind ||
         version?.bindingId !== bindingId || version.kind !== "declare" || version.scopeId !== scopeId ||
-        version.control.ownerChain.length !== 1) return undefined;
-    const owner = version.control.ownerChain[0];
+        version.control.ownerChain.length !== (ancestor ? 2 : 1)) return undefined;
+    if (ancestor) {
+      const outerOwner = version.control.ownerChain[0];
+      if (outerOwner?.kind !== "forGroup" || outerOwner.ownerStatementId !== ancestor.ownerStatementId ||
+          outerOwner.scopeId !== ancestor.scopeId || (outerOwner.iterationBindingId !== undefined &&
+            outerOwner.iterationBindingId !== ancestor.iterationBindingId)) return undefined;
+    }
+    const owner = version.control.ownerChain.at(-1);
     if (owner?.kind !== "forGroup" || owner.ownerStatementId !== ownerStatementId || owner.scopeId !== scopeId ||
         (owner.iterationBindingId !== undefined && owner.iterationBindingId !== iterationBindingId)) return undefined;
     return { version, declaration, owner };
@@ -2693,7 +2753,8 @@ export const queryDslLoopEvaluationResult = (
   const route = orderedDocument && executionOwner
     ? { mode: "ordered" as const, route: "ordered" as const, templateSequence, exitSourceOrder: executionOwner.exitSourceOrder }
     : { mode: orderedDocument ? "ordered" as const : "ordinary" as const, route: "generic" as const };
-  const identity = { ownerStatementId, ownerElementId, scopeId, iterationBindingId, ...(collection ? { collection } : {}) };
+  const identity = { ownerStatementId, ownerElementId, scopeId, iterationBindingId, ...(collection ? { collection } : {}),
+    ...(ancestor ? { ancestor } : {}) };
   const tokenFor = (span: DslSpan) => {
     const physical = physicalSpanForLogicalRange(site.map, site.logical, span);
     return physical?.segments.length === 1 ? physical.segments[0]! : undefined;
@@ -2741,7 +2802,8 @@ export const readDslLoopEvaluationResult = (
 ): ScalarInspectionPresentationRow | null => {
   if (result?.status !== "ok" || target.sourceRevision !== compiled.spans.sourceMap.sourceRevision) return null;
   const selector = target.selector;
-  if (!sameLoopScalarInspectionSelector(selector, result.selector)) return null;
+  if (!sameLoopScalarInspectionSelector(selector, result.selector) ||
+      !sameLoopRangeAncestor(selector.ancestor, result.witness.ancestor)) return null;
   if ("value" in result) {
     const { value, witness } = result;
     if (selector.kind !== "loop-binder" || value.kind !== target.ownerType ||

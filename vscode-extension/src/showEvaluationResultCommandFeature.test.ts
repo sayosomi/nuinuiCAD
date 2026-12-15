@@ -2431,3 +2431,25 @@ it.each([
   }
   expect(request).toHaveBeenCalledTimes(2);
 });
+
+it.each([10, 11])("#1946 S3a registered Source command only copies a uniquely executed nested value (outer end=%s)", async end => {
+  const lines = ["nui 1", `for outer in range(min: 10, max: ${end}, step: 1) {`,
+    "  for inner in range(min: 5, max: 5, step: 1) {", "    const local: number = inner + 0",
+    "    point P = coordinate(x: local, y: 1)", "  }", "}"];
+  const { fixture, run, request, pickers } = setup(lines.join("\n"));
+  fixture.editor.selection.active = { line: 3, character: lines[3]!.indexOf("+") };
+  await run();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
+    kind: "loop-const-expression",
+    ancestor: { ownerStatementId: expect.any(String), iterationBindingId: expect.any(String) }
+  });
+  const picker = pickers.at(-1)!;
+  expect(picker.items).toEqual(end === 10
+    ? [{ label: "5", description: "= inner + 0", copy: "5" }]
+    : [{ label: "Close", detail: "No current evaluated value is available." }]);
+  picker.select(0);
+  picker.accept();
+  if (end === 10) expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("5");
+  else expect(mocks.clipboard).not.toHaveBeenCalled();
+});

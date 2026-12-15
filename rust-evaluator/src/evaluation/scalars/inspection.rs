@@ -9,7 +9,10 @@ use super::types::{
     ScalarExpressionResolvedOptionalMemberTarget, ScalarSpan, ScalarType, ScalarValue,
     TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression,
 };
-use crate::evaluation::types::{element_type, EvaluationState, GeometryValueOccurrence};
+use crate::evaluation::for_group::generated_for_element_id;
+use crate::evaluation::types::{
+    element_type, EvaluationState, ForGroupGeneratedOccurrenceStep, GeometryValueOccurrence,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
@@ -457,7 +460,34 @@ fn loop_iteration_value(
     }
 }
 
-fn attach_loop_collection_witness(
+fn ancestor_witness_extra(selector: &LoopInspectionSelector) -> Option<usize> {
+    let Some(ancestor) = &selector.ancestor else {
+        return Some(0);
+    };
+    let ancestor_size = object_bound(&[
+        (
+            "ownerStatementId",
+            string_bound(&ancestor.owner_statement_id)?,
+        ),
+        ("ownerElementId", string_bound(&ancestor.owner_element_id)?),
+        ("scopeId", string_bound(&ancestor.scope_id)?),
+        (
+            "iterationBindingId",
+            string_bound(&ancestor.iteration_binding_id)?,
+        ),
+        (
+            "instanceElementId",
+            string_bound(&ancestor.owner_element_id)?,
+        ),
+        ("iterationIndex", NUMBER_BOUND),
+        ("invocations", NUMBER_BOUND),
+        ("iterationStarts", NUMBER_BOUND),
+        ("terminal", string_bound("completed")?),
+    ])?;
+    object_bound(&[("ancestor", ancestor_size)])?.checked_sub(1)
+}
+
+fn attach_loop_identity_witness(
     selector: &LoopInspectionSelector,
     witness: &mut Value,
     bytes: usize,
@@ -466,10 +496,31 @@ fn attach_loop_collection_witness(
         witness
             .as_object_mut()?
             .insert("collection".to_owned(), json!(collection));
-        bytes.checked_add(object_bound(&[("collection", collection.bound()?)])?.checked_sub(1)?)
-    } else {
-        Some(bytes)
+        return bytes
+            .checked_add(object_bound(&[("collection", collection.bound()?)])?.checked_sub(1)?);
     }
+    let bytes = bytes.checked_add(ancestor_witness_extra(selector)?)?;
+    if bytes > MAX_BYTES {
+        return None;
+    }
+    if let Some(ancestor) = &selector.ancestor {
+        witness.as_object_mut()?.insert("ancestor".to_owned(), json!({
+            "ownerStatementId": ancestor.owner_statement_id, "ownerElementId": ancestor.owner_element_id,
+            "scopeId": ancestor.scope_id, "iterationBindingId": ancestor.iteration_binding_id,
+            "instanceElementId": ancestor.owner_element_id, "iterationIndex": 0, "invocations": 1,
+            "iterationStarts": 1, "terminal": "completed"
+        }));
+    }
+    Some(bytes)
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct LoopRangeAncestorIdentity {
+    owner_statement_id: String,
+    owner_element_id: String,
+    scope_id: String,
+    iteration_binding_id: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -480,6 +531,8 @@ pub(crate) struct LoopInspectionSelector {
     route: LoopSelectorRoute,
     #[serde(skip_serializing_if = "Option::is_none")]
     collection: Option<LoopCollectionIdentity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ancestor: Option<LoopRangeAncestorIdentity>,
     owner_statement_id: String,
     owner_element_id: String,
     scope_id: String,
@@ -550,6 +603,27 @@ impl LoopInspectionSelector {
         if let Some(raw) = fields.get("collection") {
             let collection = LoopCollectionIdentity::deserialize(raw).ok()?;
             bounds.push(("collection", collection.bound()?));
+        }
+        if let Some(raw) = fields.get("ancestor") {
+            let parent = raw.as_object()?;
+            let keys = [
+                "ownerStatementId",
+                "ownerElementId",
+                "scopeId",
+                "iterationBindingId",
+            ];
+            if fields.contains_key("collection") || parent.len() != keys.len() {
+                return None;
+            }
+            let mut ancestor_bounds = Vec::with_capacity(keys.len());
+            for key in keys {
+                let value = parent.get(key)?.as_str()?;
+                if value.is_empty() || value == id(key)? {
+                    return None;
+                }
+                ancestor_bounds.push((key, string_bound(value)?));
+            }
+            bounds.push(("ancestor", object_bound(&ancestor_bounds)?));
         }
         let mut exit = None;
         if ordered {
@@ -674,10 +748,66 @@ impl LoopInspectionSelector {
     }
 }
 
-/// Request-owned observer for the existing native generic numeric root.
+#[derive(Default)]
+struct LoopAncestorLifecycle {
+    invocations: u8,
+    starts: u8,
+    completed: bool,
+}
+
+impl LoopAncestorLifecycle {
+    fn begin(
+        &mut self,
+        expected: &LoopRangeAncestorIdentity,
+        template: &str,
+        instance: &str,
+        binder: &str,
+    ) -> bool {
+        if template != expected.owner_statement_id
+            || template != expected.owner_element_id
+            || instance != template
+            || binder != expected.iteration_binding_id
+            || format!("for:{template}") != expected.scope_id
+        {
+            return false;
+        }
+        self.invocations = (self.invocations + 1).min(2);
+        true
+    }
+
+    fn start(&mut self, ordinal: usize) {
+        self.starts = if ordinal == 0 && self.starts == 0 {
+            1
+        } else {
+            2
+        };
+    }
+
+    fn matches_child(
+        &self,
+        expected: &LoopRangeAncestorIdentity,
+        inner_template: &str,
+        inner_instance: &str,
+        path: &[ForGroupGeneratedOccurrenceStep],
+    ) -> bool {
+        !self.completed
+            && self.invocations == 1
+            && self.starts == 1
+            && matches!(path, [parent] if parent.template_for_group_id == expected.owner_element_id && parent.iteration_index == 0)
+            && inner_instance
+                == generated_for_element_id(&expected.owner_element_id, inner_template, 0)
+    }
+
+    fn is_complete(&self) -> bool {
+        self.completed && self.invocations == 1 && self.starts == 1
+    }
+}
+
+/// Request-owned observer for the existing native generic loop.
 /// No selector or a different route leaves the runtime without an observer.
 pub(crate) struct GenericLoopCapture {
     selector: LoopInspectionSelector,
+    ancestor: LoopAncestorLifecycle,
     root_invocations: u8,
     iteration_starts: u8,
     observed: Option<GenericBinderFrame>,
@@ -701,6 +831,7 @@ impl LoopInspectionSelector {
         (self.route == LoopSelectorRoute::Generic && self.mode == document_mode).then(|| {
             GenericLoopCapture {
                 selector: self.clone(),
+                ancestor: LoopAncestorLifecycle::default(),
                 root_invocations: 0,
                 iteration_starts: 0,
                 observed: None,
@@ -725,17 +856,54 @@ impl GenericLoopCapture {
         id == self.selector.owner_element_id
     }
 
-    pub(crate) fn begin_root(
+    pub(crate) fn selected_ancestor(&self) -> Option<(&str, &str, &str)> {
+        self.selector.ancestor.as_ref().map(|ancestor| {
+            (
+                ancestor.owner_element_id.as_str(),
+                ancestor.iteration_binding_id.as_str(),
+                self.selector.owner_element_id.as_str(),
+            )
+        })
+    }
+
+    pub(crate) fn begin_ancestor(&mut self, template: &str, instance: &str, binder: &str) -> bool {
+        self.selector
+            .ancestor
+            .as_ref()
+            .is_some_and(|expected| self.ancestor.begin(expected, template, instance, binder))
+    }
+
+    pub(crate) fn ancestor_iteration(&mut self, ordinal: usize) {
+        self.ancestor.start(ordinal);
+    }
+
+    pub(crate) fn complete_ancestor(&mut self) {
+        self.ancestor.completed = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin_root(&mut self, owner: &str, instance: &str, binder: &str) -> bool {
+        self.begin_loop(owner, instance, binder, &[])
+    }
+
+    pub(crate) fn begin_loop(
         &mut self,
         owner_element_id: &str,
         instance_element_id: &str,
         iteration_binding_id: &str,
+        path: &[ForGroupGeneratedOccurrenceStep],
     ) -> bool {
         // The native generic frame is keyed by the original template id;
         // S1a proved the compiler join for this admitted local root shape.
+        let correct_occurrence = if let Some(expected) = &self.selector.ancestor {
+            self.ancestor
+                .matches_child(expected, owner_element_id, instance_element_id, path)
+        } else {
+            path.is_empty() && instance_element_id == owner_element_id
+        };
         if !self.is_selected_template(owner_element_id)
             || owner_element_id != self.selector.owner_statement_id
-            || instance_element_id != owner_element_id
+            || !correct_occurrence
             || iteration_binding_id != self.selector.iteration_binding_id
         {
             return false;
@@ -789,7 +957,11 @@ impl GenericLoopCapture {
     }
 
     pub(crate) fn result(&self) -> Option<Value> {
-        if self.root_invocations != 1 || self.iteration_starts != 1 || !self.completed {
+        if self.root_invocations != 1
+            || self.iteration_starts != 1
+            || !self.completed
+            || (self.selector.ancestor.is_some() && !self.ancestor.is_complete())
+        {
             return None;
         }
         let frame = self.observed.as_ref()?;
@@ -822,7 +994,7 @@ impl GenericLoopCapture {
             "terminal": "completed",
         });
         let witness_bound =
-            attach_loop_collection_witness(&self.selector, &mut witness, witness_bound)?;
+            attach_loop_identity_witness(&self.selector, &mut witness, witness_bound)?;
         if object_bound(&[
             ("selector", self.selector.wire_bound),
             ("status", string_bound("ok")?),
@@ -865,7 +1037,11 @@ impl GenericLoopConstProbe {
         self.starts.set((self.starts.get() + 1).min(2));
         self.pending.borrow_mut().take();
         self.settled.borrow_mut().take();
-        if self.starts.get() != 1 || Primitive::from(&statement.declared_type).is_none() {
+        let primitive = Primitive::from(&statement.declared_type);
+        if self.starts.get() != 1
+            || primitive.is_none()
+            || (selector.ancestor.is_some() && !matches!(primitive, Some(Primitive::Number)))
+        {
             return None;
         }
         InspectionFrame::with_loop_address(
@@ -946,7 +1122,7 @@ impl GenericLoopConstProbe {
             "producer": {"bindingId": selector.binding_id, "scopeId": actual.scope_id,
                 "sourceOrder": selector.source_order?, "starts": 1, "outcome": "stable"}
         });
-        let witness_bound = attach_loop_collection_witness(selector, &mut witness, witness_bound)?;
+        let witness_bound = attach_loop_identity_witness(selector, &mut witness, witness_bound)?;
         frame.result_for(
             selector,
             selector.wire_bound,
@@ -960,6 +1136,11 @@ impl GenericLoopConstProbe {
 /// and the completed root after frame retirement and outer commit.
 pub(crate) struct OrderedLoopCapture {
     selector: LoopInspectionSelector,
+    ancestor: LoopAncestorLifecycle,
+    ancestor_exits: u8,
+    nested_completed: bool,
+    staged_instance: Option<String>,
+    instance: Option<String>,
     roots: u8,
     starts: u8,
     exits: u8,
@@ -973,6 +1154,11 @@ impl LoopInspectionSelector {
     pub(crate) fn ordered_capture(&self) -> Option<OrderedLoopCapture> {
         (self.route == LoopSelectorRoute::Ordered).then(|| OrderedLoopCapture {
             selector: self.clone(),
+            ancestor: LoopAncestorLifecycle::default(),
+            ancestor_exits: 0,
+            nested_completed: false,
+            staged_instance: None,
+            instance: None,
             roots: 0,
             starts: 0,
             exits: 0,
@@ -998,6 +1184,59 @@ impl OrderedLoopCapture {
         id == self.selector.owner_element_id
     }
 
+    pub(crate) fn selected_ancestor(&self) -> Option<(&str, &str)> {
+        self.selector.ancestor.as_ref().map(|parent| {
+            (
+                parent.owner_element_id.as_str(),
+                self.selector.owner_element_id.as_str(),
+            )
+        })
+    }
+
+    pub(crate) fn is_publication_root(&self, id: &str) -> bool {
+        self.selector.ancestor.as_ref().map_or_else(
+            || self.is_selected_template(id),
+            |parent| parent.owner_element_id == id,
+        )
+    }
+
+    pub(crate) fn begin_ancestor(&mut self, template: &str, instance: &str, binder: &str) -> bool {
+        self.selector
+            .ancestor
+            .as_ref()
+            .is_some_and(|expected| self.ancestor.begin(expected, template, instance, binder))
+    }
+
+    pub(crate) fn ancestor_iteration(&mut self, ordinal: usize) {
+        self.ancestor.start(ordinal);
+    }
+    pub(crate) fn ancestor_exit(&mut self) {
+        self.ancestor_exits = (self.ancestor_exits + 1).min(2);
+    }
+
+    pub(crate) fn stage_nested(
+        &mut self,
+        template: &str,
+        instance: &str,
+        path: &[ForGroupGeneratedOccurrenceStep],
+    ) -> bool {
+        self.staged_instance = None;
+        if !self.is_selected_template(template)
+            || !self.selector.ancestor.as_ref().is_some_and(|expected| {
+                self.ancestor
+                    .matches_child(expected, template, instance, path)
+            })
+        {
+            return false;
+        }
+        self.staged_instance = Some(instance.to_owned());
+        true
+    }
+
+    pub(crate) fn complete_nested(&mut self) {
+        self.nested_completed = self.roots == 1;
+    }
+
     pub(crate) fn begin_root(
         &mut self,
         owner: &ValidatedForGroupOwner,
@@ -1008,7 +1247,12 @@ impl OrderedLoopCapture {
         let Some(sequence) = selector.template_sequence.as_ref() else {
             return false;
         };
-        if !self.is_selected_template(element_id) || owner.owner_statement_id != selector.owner_statement_id
+        let actual_instance = if selector.ancestor.is_some() {
+            self.staged_instance.take()
+        } else {
+            Some(element_id.to_owned())
+        };
+        if actual_instance.is_none() || !self.is_selected_template(element_id) || owner.owner_statement_id != selector.owner_statement_id
             || owner.scope_id != selector.scope_id || owner.iteration_binding_id != selector.iteration_binding_id
             || Some(owner.exit_source_order) != selector.exit_source_order || owner.record_projection.is_some()
             || statements.len() != sequence.len() + 1
@@ -1021,6 +1265,9 @@ impl OrderedLoopCapture {
             return false;
         }
         self.roots = (self.roots + 1).min(2);
+        if self.roots == 1 {
+            self.instance = actual_instance;
+        }
         self.roots == 1
     }
 
@@ -1054,15 +1301,27 @@ impl OrderedLoopCapture {
             return None;
         }
         let chain = version.control.get("ownerChain")?.as_array()?;
-        if chain.len() != 1
-            || chain[0].get("kind")?.as_str()? != "forGroup"
-            || chain[0].get("ownerStatementId")?.as_str()? != selector.owner_statement_id
+        let own = chain.last()?;
+        if chain.len() != if selector.ancestor.is_some() { 2 } else { 1 }
+            || own.get("kind")?.as_str()? != "forGroup"
+            || own.get("ownerStatementId")?.as_str()? != selector.owner_statement_id
+            || selector.ancestor.as_ref().is_some_and(|expected| {
+                chain[0].get("kind").and_then(Value::as_str) != Some("forGroup")
+                    || chain[0].get("ownerStatementId").and_then(Value::as_str)
+                        != Some(expected.owner_statement_id.as_str())
+                    || chain[0].get("scopeId").and_then(Value::as_str)
+                        != Some(expected.scope_id.as_str())
+            })
         {
             return None;
         }
         self.producer_starts = (self.producer_starts + 1).min(2);
         self.captured = None;
-        if self.producer_starts != 1 || Primitive::from(&version.declared_type).is_none() {
+        let primitive = Primitive::from(&version.declared_type);
+        if self.producer_starts != 1
+            || primitive.is_none()
+            || (selector.ancestor.is_some() && !matches!(primitive, Some(Primitive::Number)))
+        {
             return None;
         }
         InspectionFrame::with_loop_address(
@@ -1084,26 +1343,35 @@ impl OrderedLoopCapture {
     }
     pub(crate) fn complete_root(&mut self) {
         self.completed = true;
+        if self.selector.ancestor.is_some() {
+            self.ancestor.completed = true;
+        }
     }
 
     pub(crate) fn result(&self, history: Option<&[Value]>) -> Option<Value> {
-        if self.roots != 1 || self.starts != 1 || self.exits != 1 || !self.completed {
+        if self.roots != 1
+            || self.starts != 1
+            || self.exits != 1
+            || !self.completed
+            || (self.selector.ancestor.is_some()
+                && (!self.ancestor.is_complete()
+                    || self.ancestor_exits != 1
+                    || !self.nested_completed))
+        {
             return None;
         }
         let value = self.value.as_ref()?;
+        let instance = self.instance.as_deref()?;
         let selector = &self.selector;
         let mut witness = json!({
-            "route": "ordered", "ownerElementId": selector.owner_element_id, "instanceElementId": selector.owner_element_id,
+            "route": "ordered", "ownerElementId": selector.owner_element_id, "instanceElementId": instance,
             "scopeId": selector.scope_id, "iterationBindingId": selector.iteration_binding_id,
             "iterationIndex": 0, "rootInvocations": self.roots, "iterationStarts": self.starts, "terminal": "completed"
         });
         let mut witness_bound = object_bound(&[
             ("route", string_bound("ordered")?),
             ("ownerElementId", string_bound(&selector.owner_element_id)?),
-            (
-                "instanceElementId",
-                string_bound(&selector.owner_element_id)?,
-            ),
+            ("instanceElementId", string_bound(instance)?),
             ("scopeId", string_bound(&selector.scope_id)?),
             (
                 "iterationBindingId",
@@ -1114,7 +1382,7 @@ impl OrderedLoopCapture {
             ("iterationStarts", NUMBER_BOUND),
             ("terminal", string_bound("completed")?),
         ])?;
-        witness_bound = attach_loop_collection_witness(selector, &mut witness, witness_bound)?;
+        witness_bound = attach_loop_identity_witness(selector, &mut witness, witness_bound)?;
         if selector.kind == LoopSelectorKind::Binder {
             if object_bound(&[
                 ("selector", selector.wire_bound),
@@ -1931,12 +2199,15 @@ impl InspectionFrame {
             ));
             producer_fields.push(("versionId", string_bound(selector.version_id.as_deref()?)?));
         }
+        let instance_id = selector.ancestor.as_ref().map(|ancestor| {
+            generated_for_element_id(&ancestor.owner_element_id, &selector.owner_element_id, 0)
+        });
         let witness = object_bound(&[
             ("route", string_bound(route)?),
             ("ownerElementId", string_bound(&selector.owner_element_id)?),
             (
                 "instanceElementId",
-                string_bound(&selector.owner_element_id)?,
+                string_bound(instance_id.as_deref().unwrap_or(&selector.owner_element_id))?,
             ),
             ("scopeId", string_bound(&selector.scope_id)?),
             (
@@ -1948,7 +2219,8 @@ impl InspectionFrame {
             ("iterationStarts", NUMBER_BOUND),
             ("terminal", string_bound("completed")?),
             ("producer", object_bound(&producer_fields)?),
-        ])?;
+        ])?
+        .checked_add(ancestor_witness_extra(selector)?)?;
         let shell = object_bound(&[
             ("selector", selector.wire_bound),
             ("status", string_bound("ok")?),

@@ -129,31 +129,47 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             .is_some_and(|id| self.effective_visible_element_ids.contains(id));
         let input_binding_ids =
             resolver.generated_input_binding_ids_for_group(&template_for_group_id);
-        let inspection = inspection.filter(|capture| {
-            capture.is_selected_template(&template_for_group_id)
-                && loop_id.as_deref() == Some(template_for_group_id.as_str())
-                && ancestor_iteration_variables.is_empty()
-                && ancestor_occurrence_path.is_empty()
-                && !template_for_group
-                    .get("parentGroupId")
-                    .is_some_and(|value| !value.is_null())
-                && capture.matches_iteration_source(
-                    template_for_group,
-                    prepared_iterations
-                        .iteration_value_overrides
-                        .iter()
-                        .any(Option::is_some),
-                )
-                && statements.len() == owned_template_ids.len() + 1
-                && self
-                    .original_elements
-                    .iter()
-                    .filter(|template| {
-                        template.get("parentGroupId").and_then(Value::as_str)
-                            == Some(template_for_group_id.as_str())
-                    })
-                    .all(|template| matches!(element_type(template), Some("freePoint" | "line")))
-        });
+        let local_root = inspection.is_some()
+            && loop_id.as_deref() == Some(template_for_group_id.as_str())
+            && ancestor_iteration_variables.is_empty()
+            && ancestor_occurrence_path.is_empty()
+            && !template_for_group
+                .get("parentGroupId")
+                .is_some_and(|value| !value.is_null());
+        let typed_slot = prepared_iterations
+            .iteration_value_overrides
+            .iter()
+            .any(Option::is_some);
+        let (inspection, mut descendant) = if let Some(capture) = inspection {
+            if capture.selected_ancestor().is_some_and(|(outer, inner)|
+                local_root && outer == template_for_group_id && owned_template_ids.len() == 1 &&
+                owned_template_ids.contains(inner) && matches!(statements.as_slice(),
+                    [ForGroupExecutionStatement::Element { template_element_id, .. }, ForGroupExecutionStatement::Exit { .. }]
+                    if template_element_id == inner)) {
+                let admissible = !typed_slot && !prepared_iterations.geometry_members.iter().any(Option::is_some) &&
+                    ["iterationSource", "iterationSourceValueId", "iterationRecordProjection"].iter()
+                        .all(|key| !template_for_group.get(key).is_some_and(|value| !value.is_null())) &&
+                    resolver.for_group_inspection_binder(&template_for_group_id).is_some_and(|binder|
+                        capture.begin_ancestor(&template_for_group_id, &template_for_group_id, binder));
+                (None, admissible.then_some(capture))
+            } else {
+                let actual_parent = instance_for_group.get("parentGroupId").and_then(Value::as_str);
+                let eligible_path = if let Some((outer, _)) = capture.selected_ancestor() {
+                    actual_parent == Some(outer) && ancestor_iteration_variables.len() == 1 &&
+                        loop_id.as_deref().is_some_and(|instance| capture.stage_nested(
+                            &template_for_group_id, instance, ancestor_occurrence_path))
+                } else { local_root };
+                let eligible = eligible_path && capture.is_selected_template(&template_for_group_id) &&
+                    capture.matches_iteration_source(template_for_group, typed_slot) &&
+                    statements.len() == owned_template_ids.len() + 1 &&
+                    self.original_elements.iter().filter(|template|
+                        template.get("parentGroupId").and_then(Value::as_str) == Some(template_for_group_id.as_str()))
+                        .all(|template| matches!(element_type(template), Some("freePoint" | "line")));
+                (eligible.then_some(capture), None)
+            }
+        } else {
+            (None, None)
+        };
         resolver.run_for_group(
             &template_for_group_id,
             environment,
@@ -169,6 +185,9 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     ..
                 } = context.statement
                 else {
+                    if let Some(capture) = descendant.as_deref_mut() {
+                        capture.ancestor_exit();
+                    }
                     // Snapshot resolved authored input slots before leaving this frame.
                     // The frame identity is the generated loop instance plus its ordinal.
                     if let Some(loop_id) =
@@ -189,6 +208,9 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     return Ok(ForGroupExecutionRunOutcome::Completed);
                 };
                 if expanded_iteration != Some(context.iteration_index) {
+                    if let Some(capture) = descendant.as_deref_mut() {
+                        capture.ancestor_iteration(context.iteration_index);
+                    }
                     expanded_iteration = Some(context.iteration_index);
                     let expanded = expand_for_group_iteration_from_template(
                         self.original_elements,
@@ -227,6 +249,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     &current_iteration_variable,
                     &current_occurrence_path,
                     state,
+                    descendant.as_deref_mut(),
                 )?;
                 let loop_resolver = resolver.for_group_binding_resolver(environment);
                 execute_transformation_recipes_through(
@@ -261,6 +284,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         current_iteration_variable: &Value,
         current_occurrence_path: &[types::ForGroupGeneratedOccurrenceStep],
         state: &mut EvaluationState,
+        mut inspection: Option<&mut scalars::inspection::OrderedLoopCapture>,
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError> {
         let Some((mut generated_element, template_id)) = generated
             .iter()
@@ -391,7 +415,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             );
             let mut child_ancestor_iteration_variables = ancestor_iteration_variables.to_vec();
             child_ancestor_iteration_variables.push(current_iteration_variable.clone());
-            return self.run(
+            let outcome = self.run(
                 resolver,
                 environment,
                 template_for_group,
@@ -402,8 +426,14 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 ancestor_element_id_map,
                 current_occurrence_path,
                 state,
-                None,
-            );
+                inspection.as_deref_mut(),
+            )?;
+            if outcome == ForGroupExecutionRunOutcome::Completed {
+                if let Some(capture) = inspection {
+                    capture.complete_nested();
+                }
+            }
+            return Ok(outcome);
         }
 
         match self.entries_by_element_id.get(&template_id) {

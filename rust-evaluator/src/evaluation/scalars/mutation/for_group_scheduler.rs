@@ -74,6 +74,28 @@ impl ScalarMutationResolver<'_> {
             .map(|owner| owner.exit_source_order)
     }
 
+    pub(crate) fn for_group_inspection_binder(&self, element_id: &str) -> Option<&str> {
+        let owner = self
+            .program
+            .for_group_owners_by_element_id
+            .get(element_id)?;
+        if owner.record_projection.is_some()
+            || self
+                .program
+                .immutable_for_groups
+                .get(&owner.owner_statement_id)
+                .is_some_and(|plan| {
+                    !plan.carries.is_empty()
+                        || !plan.geometry_carries.is_empty()
+                        || !plan.collection_carries.is_empty()
+                        || !plan.geometry_collection_carries.is_empty()
+                })
+        {
+            return None;
+        }
+        Some(owner.iteration_binding_id.as_str())
+    }
+
     pub(crate) fn for_group_owner_statement_id(&self, element_id: &str) -> Option<&str> {
         self.program
             .for_group_owners_by_element_id

@@ -5155,3 +5155,67 @@ it.each(collectionRefusalCases)("#1946 S2b withholds ambiguous/incorrect collect
     }
   } finally { await rust.dispose(); }
 }, 60_000);
+
+it.each([false, true])("#1946 S3a observes actual nested range identity through canonical Rust stdio and Source rows (ordered=%s)", async ordered => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const cases = [
+    { outerEnd: 10, innerEnd: 5, expression: "outer + inner", succeeds: true },
+    { outerEnd: 11, innerEnd: 5, expression: "inner + 0", succeeds: false },
+    { outerEnd: 10, innerEnd: 6, expression: "outer + inner", succeeds: false },
+    { outerEnd: 10, innerEnd: 4, expression: "outer + inner", succeeds: false },
+    { outerEnd: 10, innerEnd: 5, expression: "1 / (outer - 10)", succeeds: false }
+  ];
+  try {
+    for (const scenario of cases) {
+      const prefix = ["nui 1", ...(ordered ? [
+        "for j in range(min: 0, max: 0, step: 1) carry unrelated: number = 0 {",
+        "  next unrelated = unrelated + 1", "}"
+      ] : [])];
+      const inner = "  for inner in range(min: 5, max: " + scenario.innerEnd + ", step: 1) {";
+      const constant = "    const local: number = " + scenario.expression;
+      const f = fixtureFromSource([...prefix, "for outer in range(min: 10, max: " + scenario.outerEnd + ", step: 1) {",
+        inner, constant, "    point P = coordinate(x: local, y: 1)", "  }", "}"].join("\n"), true);
+      const options = optionsFor(f);
+      const compiled = f.compiled!.doc;
+      const baseline = await rust.evaluateInput(buildRustEvaluationInput(f.elements, options));
+      expect(baseline.inspectionResult).toBeUndefined();
+      for (const [line, character, value] of [
+        [prefix.length + 1, inner.indexOf("inner"), 5],
+        [prefix.length + 2, constant.indexOf("local"), 15],
+        [prefix.length + 2, constant.indexOf(scenario.expression.includes("/") ? "/" : "+"), 15]
+      ]) {
+        const target = queryDslLoopEvaluationResult(compiled, { line, character });
+        if (!target?.selector.ancestor) throw new Error("missing canonical nested Source target");
+        expect(target.selector.route).toBe(ordered ? "ordered" : "generic");
+        const loopInspectionSelector = target.selector;
+        const input = buildRustEvaluationInput(f.elements, { ...options, loopInspectionSelector });
+        expect(input.inspectionSelector).toEqual(loopInspectionSelector);
+        const native = await rust.evaluateInput(input);
+        const { inspectionResult, ...ordinary } = native;
+        expect(ordinary).toEqual(baseline);
+        const result = evaluationPayloadToResult(native).loopInspectionResult;
+        const reference = evaluateElements(f.elements, { ...options, loopInspectionSelector }).loopInspectionResult;
+        expect(result).toEqual(reference);
+        if (scenario.succeeds || (scenario.expression.includes("/") && line === prefix.length + 1)) {
+          expect(readDslLoopEvaluationResult(compiled, target, result)).toMatchObject({
+            value: { kind: "number", value }
+          });
+          const forged = { ...loopInspectionSelector, ancestor: {
+            ...loopInspectionSelector.ancestor, scopeId: "for:wrong"
+          } };
+          const mismatched = await rust.evaluateInput(buildRustEvaluationInput(f.elements, {
+            ...options, loopInspectionSelector: forged
+          }));
+          const { inspectionResult: rejected, ...forgedOrdinary } = mismatched;
+          expect(forgedOrdinary).toEqual(baseline);
+          expect(rejected).toEqual({ selector: forged, status: "unavailable", reason: "not-provable" });
+        } else {
+          expect(inspectionResult).toEqual({ selector: loopInspectionSelector, status: "unavailable", reason: "not-provable" });
+          expect(readDslLoopEvaluationResult(compiled, target, result)).toBeNull();
+        }
+      }
+    }
+  } finally { await rust.dispose(); }
+}, 30_000);

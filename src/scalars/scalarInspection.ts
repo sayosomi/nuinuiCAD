@@ -1,4 +1,5 @@
-import { sameLoopCollectionIdentity, type LoopCollectionIdentity, type LoopScalarInspectionSelector, type LoopScalarInspectionResult, type LoopWireWitness, type LoopWireProducer } from "@nuinuicad/nui-language";
+import { forGroupGeneratedElementId } from "../geometry/forGroupExpansion";
+import { sameLoopCollectionIdentity, type LoopCollectionIdentity, type LoopRangeAncestorIdentity, type LoopScalarInspectionSelector, type LoopScalarInspectionResult, type LoopWireWitness, type LoopWireProducer } from "@nuinuicad/nui-language";
 import type {
   CadElement, ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
   ScalarInspectionSelector, ScalarValue, TypedScalarExpression
@@ -486,6 +487,13 @@ const collectionIdentityBudget = (identity: LoopCollectionIdentity): number => j
   ["elementType", jsonStringBytes(identity.elementType)]
 ]);
 
+const ancestorIdentityKeys = ["ownerStatementId", "ownerElementId", "scopeId", "iterationBindingId"] as const;
+const ancestorIdentityStrings = (value: Record<string, unknown>): boolean =>
+  ancestorIdentityKeys.every(key => nonEmptyString(value[key]));
+
+const ancestorIdentityBudget = (ancestor: LoopRangeAncestorIdentity) =>
+  ancestorIdentityKeys.map(key => [key, jsonStringBytes(ancestor[key])] as const);
+
 const loopSelectorBudget = (selector: LoopScalarInspectionSelector): number => {
   let sequenceBytes = 2;
   if (selector.route === "ordered") {
@@ -500,6 +508,7 @@ const loopSelectorBudget = (selector: LoopScalarInspectionSelector): number => {
     ["kind", jsonStringBytes(selector.kind)], ["mode", jsonStringBytes(selector.mode)], ["route", jsonStringBytes(selector.route)],
     ...loopIdentityKeys.map(key => [key, jsonStringBytes(selector[key])] as const),
     ...(selector.collection ? [["collection", collectionIdentityBudget(selector.collection)]] as const : []),
+    ...(selector.ancestor ? [["ancestor", jsonObjectBytes(ancestorIdentityBudget(selector.ancestor))]] as const : []),
     ...(selector.kind === "loop-binder" ? [] : [
       ["statementId", jsonStringBytes(selector.statementId)], ["sourceOrder", jsonNumberBytes],
       ["rootSpan", spanBytes], ["targetSpan", spanBytes], ["targetPath", pathBytes]
@@ -518,6 +527,7 @@ export const isLoopScalarInspectionSelector = (value: unknown): value is LoopSca
   if (!keys(value, [
     "kind", "mode", "route", ...loopIdentityKeys, ...(binder ? [] : loopAddressKeys),
     ...("collection" in value ? ["collection"] : []),
+    ...("ancestor" in value ? ["ancestor"] : []),
     ...(ordered ? ["templateSequence", "exitSourceOrder", ...(binder ? [] : ["versionId"])] : [])
   ])) return false;
   const wire = value as Record<string, unknown>;
@@ -525,6 +535,11 @@ export const isLoopScalarInspectionSelector = (value: unknown): value is LoopSca
       !loopIdentityKeys.every(key => nonEmptyString(wire[key]))) return false;
   if (("collection" in wire && !collectionIdentityValid(wire.collection)) ||
       (binder ? wire.bindingId !== wire.iterationBindingId : wire.bindingId === wire.iterationBindingId)) return false;
+  if ("ancestor" in wire) {
+    const ancestor = wire.ancestor;
+    if ("collection" in wire || !keys(ancestor, ancestorIdentityKeys) || !ancestorIdentityStrings(ancestor) ||
+        ancestorIdentityKeys.some(key => ancestor[key] === wire[key])) return false;
+  }
   if (ordered) {
     if (!natural(wire.exitSourceOrder) || !Array.isArray(wire.templateSequence) ||
         wire.templateSequence.length > MAX_NODES || (!binder && !nonEmptyString(wire.versionId))) return false;
@@ -563,6 +578,11 @@ const loopWitnessBudget = (witness: LoopWireWitness, producer: LoopWireProducer 
     ["iterationBindingId", jsonStringBytes(witness.iterationBindingId)], ["iterationIndex", jsonNumberBytes],
     ["rootInvocations", jsonNumberBytes], ["iterationStarts", jsonNumberBytes], ["terminal", jsonStringBytes(witness.terminal)],
     ...(witness.collection ? [["collection", collectionIdentityBudget(witness.collection)]] as const : []),
+    ...(witness.ancestor ? [["ancestor", jsonObjectBytes([
+      ...ancestorIdentityBudget(witness.ancestor), ["instanceElementId", jsonStringBytes(witness.ancestor.instanceElementId)],
+      ["iterationIndex", jsonNumberBytes], ["invocations", jsonNumberBytes], ["iterationStarts", jsonNumberBytes],
+      ["terminal", jsonStringBytes(witness.ancestor.terminal)]
+    ])]] as const : []),
     ...(producer ? [["producer", jsonObjectBytes([
       ["bindingId", jsonStringBytes(producer.bindingId)], ["scopeId", jsonStringBytes(producer.scopeId)],
       ["sourceOrder", jsonNumberBytes], ["starts", jsonNumberBytes], ["outcome", jsonStringBytes(producer.outcome)],
@@ -581,13 +601,24 @@ export const loopConstResultShellBytes = (
 
 const loopWitnessMatches = (value: unknown, selector: LoopScalarInspectionSelector): value is LoopWireWitness => {
   if (!keys(value, [...loopWitnessKeys, ...(selector.collection ? ["collection"] : []),
-      ...(selector.kind === "loop-binder" ? [] : ["producer"])]) ||
+      ...(selector.ancestor ? ["ancestor"] : []), ...(selector.kind === "loop-binder" ? [] : ["producer"])]) ||
       (selector.collection && (!collectionIdentityValid(value.collection) ||
         !sameLoopCollectionIdentity(value.collection, selector.collection))) ||
       value.route !== selector.route || value.ownerElementId !== selector.ownerElementId ||
-      value.instanceElementId !== selector.ownerElementId || value.scopeId !== selector.scopeId ||
+      value.scopeId !== selector.scopeId ||
       value.iterationBindingId !== selector.iterationBindingId || value.iterationIndex !== 0 ||
       value.rootInvocations !== 1 || value.iterationStarts !== 1 || value.terminal !== "completed") return false;
+  if (selector.ancestor) {
+    const ancestor = value.ancestor;
+    if (!keys(ancestor, [...ancestorIdentityKeys, "instanceElementId", "iterationIndex", "invocations",
+      "iterationStarts", "terminal"]) ||
+        ancestorIdentityKeys.some(key => ancestor[key] !== selector.ancestor?.[key]) ||
+        ancestor.instanceElementId !== selector.ancestor.ownerElementId || ancestor.iterationIndex !== 0 ||
+        ancestor.invocations !== 1 || ancestor.iterationStarts !== 1 || ancestor.terminal !== "completed" ||
+        value.instanceElementId !== forGroupGeneratedElementId({
+          forGroupId: selector.ancestor.ownerElementId, templateElementId: selector.ownerElementId, iterationIndex: 0
+        })) return false;
+  } else if (value.instanceElementId !== selector.ownerElementId) return false;
   if (selector.kind === "loop-binder") return true;
   const producer = value.producer;
   return keys(producer, selector.route === "ordered" ? [...loopProducerKeys, "statementId", "versionId"] : loopProducerKeys) &&
@@ -620,6 +651,7 @@ export const parseLoopScalarInspectionResult = (value: unknown): LoopScalarInspe
   }
   if (!exactKeys(["selector", "status", "witness", "ownerRoot", "nodes"]) || wire.status !== "ok" ||
       !loopWitnessMatches(wire.witness, selector) || !valueValid(wire.ownerRoot) ||
+      (selector.ancestor && wire.ownerRoot.kind !== "number") ||
       !Array.isArray(wire.nodes) || !wire.nodes.length || wire.nodes.length > MAX_NODES) return undefined;
   const witness = wire.witness as LoopWireWitness & { producer: LoopWireProducer };
   let bytes = loopConstResultShellBytes(selector, witness, witness.producer, wire.ownerRoot);
