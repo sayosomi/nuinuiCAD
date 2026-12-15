@@ -58,14 +58,14 @@ describe("geometry const conversion header proposal", () => {
   });
 
   it.each([
-    ["const A: point", "point A", "to-drawable", "[Guide]", ["Guide"]],
-    ["point A", "const A: point", "to-const", "[Guide]", ["Guide"]],
-    ["const A: point", "point A", "to-drawable", "[ Guide,\n  Accent ]", ["Guide", "Accent"]],
-    ["point A", "const A: point", "to-const", "[ Guide,\n  Accent ]", ["Guide", "Accent"]]
-  ] as const)("#2387 preserves exact authored Style when converting %s (%s, %s, %s)", (header, other, direction, list, names) => {
+    ["const A: point", "point A", "to-drawable", "[Guide]", ["Guide"], "Ink"],
+    ["point A", "const A: point", "to-const", "[Guide]", ["Guide"], "Ink"],
+    ["const A: point", "point A", "to-drawable", "[ Guide,\n  Accent ]", ["Guide", "Accent"], "default"],
+    ["point A", "const A: point", "to-const", "[ Guide,\n  Accent ]", ["Guide", "Accent"], "default"]
+  ] as const)("#2387 preserves exact authored Style when converting %s (%s, %s, %s)", (header, other, direction, list, names, layer) => {
     const prefix = ["nui 1", "layer Ink", "layer Guide", ""].join("\n");
     const tail = ["", "style Guide {", "  width: 2px,", "}", "style Accent {", "  color: #386A96,", "}"].join("\n");
-    const suffix = list + " in Ink = coordinate(x: 3, y: 4) // keep" + tail;
+    const suffix = list + ` in ${layer} = coordinate(x: 3, y: 4) // keep` + tail;
     const text = prefix + header + suffix;
     const expected = prefix + other + suffix;
     const input = compile(text, 1);
@@ -78,6 +78,10 @@ describe("geometry const conversion header proposal", () => {
     expect(change.change.proposedSource).toBe(expected);
     const { header: target, candidate } = change.change;
     const rows = candidate.sourceLexicalNamespace!.styleSelectorsByStatementIndex.get(target.statementIndex);
+    expect(candidate.sourceLexicalNamespace!.layerMembershipsByStatementIndex.get(target.statementIndex)).toMatchObject({
+      explicit: true, layerName: layer,
+      layerIdentity: layer === "default" ? DEFAULT_SOURCE_LAYER_ID : "proof:1"
+    });
     expect(rows).toEqual(names.map((name, slot) => {
       const from = prefix.length + other.length + list.indexOf(name);
       const declaration = input.compiled.statements.findIndex(s => s.name === name && s.kind === "modifierDefinition");
@@ -537,6 +541,19 @@ describe("#2387 Style selector authority", () => {
     const result = verifyGeometryConstConversionSemantics(source, compiled, text.indexOf(header), direction);
     if (result.status !== "candidate") throw new Error(result.reason);
     expect(result.change.candidate.bindingIssueDiagnostics?.map(d => d.code)).toEqual(compiled.bindingIssueDiagnostics?.map(d => d.code));
+  });
+
+  it.each([
+    ["const A: number[Guide] = 1", "to-drawable"],
+    ["const A: point?[Guide] = coordinate(x: 3, y: 4)", "to-drawable"],
+    ["const A: point[][Guide] = [coordinate(x: 3, y: 4)]", "to-drawable"],
+    ["const A: point[Guide] = coordinate(x: 3, bogus: 4)", "to-drawable"],
+    ["point A[Guide] = coordinate(x: 3, bogus: 4)", "to-const"]
+  ] as const)("refuses an ineligible styled declaration: %s", (declaration, direction) => {
+    const text = ["nui 1", ...stroke("Guide", 2), declaration].join("\n");
+    const { source, compiled } = compile(text, 1);
+    expect(verifyGeometryConstConversionSemantics(source, compiled, text.indexOf(declaration) + declaration.indexOf(" A") + 1, direction))
+      .toMatchObject({ status: "rejected" });
   });
 
   it("keeps Group, Module instance and extract selectors while converting an inherited-only member", () => {

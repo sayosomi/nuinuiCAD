@@ -683,19 +683,23 @@ it.each([[true, true], [false, true], [true, false], [false, false]] as const)(
 );
 
 it.each([
-  ["point", "point", "coordinate(x: 3, y: 4)", "segment(start: (0, 0), end: Subject)", point(3, 4), "[First, Last]"],
-  ["line", "line", "segment(start: (0, 0), end: (3, 4))", "segment(start: (0, 0), end: Subject#end)", line(0, 0, 3, 4), "[First, Last]"],
-  ["line", "path", "join(paths: [Base], closed: false)", "segment(start: (0, 0), end: (3, 4))",
+  ["point", "point", "coordinate(x: 3, y: 4)", "segment(start: (1, 2), end: Subject)", point(3, 4), "[First, Last]"],
+  ["line", "line", "segment(start: (0, 0), end: (3, 4))", "segment(start: (1, 2), end: Subject#end)", line(0, 0, 3, 4), "[First, Last]"],
+  ["line", "path", "join(paths: [Base], closed: false)", "segment(start: (1, 2), end: Subject#end)",
+    { kind: "joinedPath", start: xy(0, 0), end: xy(3, 4), length: 5 }, "[First, Last]"],
+  ["line", "path", "join(paths: [Base], closed: false)", "segment(start: (1, 2), end: Subject#end)",
     { kind: "joinedPath", start: xy(0, 0), end: xy(3, 4), length: 5 }, ""]
 ] as const)("#2387 preserves %s %s values, authored vs inherited paint and selected output through actual Rust", async (category, type, initializer, consumer, expected, selectors) => {
   const original = [
     "nui 1", "style First {", "  color: #AF2311,", "  width: 5px,", "}",
     "style Last {", "  color: #3A729B,", "  width: 2px,", "}",
     "style Wrapper {", "  color: #572C83,", "  width: 4px,", "}",
+    "style Own {", "  color: #1A682B,", "  width: 1px,", "}",
     "layer Ink", "group Pattern[Wrapper] {",
     "  line Base in Ink = segment(start: (0, 0), end: (3, 4))",
+    "  line Frame in Ink = segment(start: (0, 0), end: (20, 20))",
     `  ${category} Subject${selectors} in Ink = ${initializer}`,
-    `  line Consumer in Ink = ${consumer}`,
+    `  line Consumer[Own] in Ink = ${consumer}`,
     "}", "layout L {", "  place Pattern(at: (10, 20))", "}",
     "print Print(layout: L, layers: [Ink], paper: a4, overlap: 0)",
     "svg Vector(layout: L, layers: [Ink], margin: 0)"
@@ -714,6 +718,23 @@ it.each([
   if (typeof binary !== "string") throw new Error("expected a provisioned Rust executable");
   const exporter = new RustEvaluationProcess(binary);
   const directory = mkdtempSync(join(tmpdir(), "n2387-"));
+  const controls = [
+    { name: "Base", from: [0, 0], to: [3, 4], hex: "#572c83", px: 4 },
+    { name: "Consumer", from: [1, 2], to: [3, 4], hex: "#1a682b", px: 1 },
+    { name: "Frame", from: [0, 0], to: [20, 20], hex: "#572c83", px: 4 }
+  ] as const;
+  // Frame guarantees the same 20×20 mm geometry bounds and stroke padding
+  // in all three exports; placement and SVG's inverted Y are independent.
+  const mm = 25.4 / 96;
+  const pad = 2 * mm;
+  const svgRecord = ({ from, to, hex, px }: (typeof controls)[number] | {
+    from: readonly [number, number]; to: readonly [number, number]; hex: string; px: number;
+  }) => {
+    const round = (n: number) => String(Math.round(n * 1000) / 1000);
+    const pair = ([x, y]: readonly [number, number]) => `${round(x + pad)} ${round(20 + pad - y)}`;
+    return [`M ${pair(from)} L ${pair(to)}`, hex, round(px * mm)].join("|");
+  };
+  const expectedControls = controls.map(svgRecord).sort();
   try {
     for (const [artifact, payload, drawn, stage] of [
       [forward.before, before, true, "before"], [forward.candidate, constant, false, "constant"],
@@ -724,7 +745,7 @@ it.each([
       const options = buildEvaluationOptions({ compiledDocument: artifact, evaluationLimitIndex: artifact.document.evaluationLimitIndex });
       for (const engine of [payload, evaluateElementsReferencePayload(artifact.document.elements, options)]) {
         checkPayload(engine, id, drawn, expected);
-        expect(engine.computedGeometry.filter(e => e.name === "Consumer" || e.name === "Base")).toHaveLength(2);
+
         const result = evaluationPayloadToResult(engine);
         const ink = artifact.sourceLexicalNamespace!.layerDeclarations.find(d => d.name === "Ink")!;
         expect(artifact.document.sourceLayerMembershipsByElementId?.has(id)).toBe(drawn);
@@ -733,18 +754,18 @@ it.each([
         });
         const visible = canvasLayerVisibleElementIds(new Set(engine.effectiveVisibleElementIds), presentation);
         const names = engine.computedGeometry.filter(e => visible.has(e.elementId)).map(e => e.name).sort();
-        expect(names).toEqual(drawn ? ["Base", "Consumer", "Subject"] : ["Base", "Consumer"]);
+        expect(names).toEqual(drawn ? ["Base", "Consumer", "Frame", "Subject"] : ["Base", "Consumer", "Frame"]);
         if (drawn) {
           expect(artifact.document.sourceLayerMembershipsByElementId?.get(id)).toMatchObject({ layerIdentity: ink.statementId });
           expect(result.effectiveDrawingModifierStrokes?.get(id)).toMatchObject({
             widthPx: selectors ? 2 : 4, color: { kind: "fixed", hex: color }
           });
         } else expect(result.effectiveDrawingModifierStrokes?.get(id)).toBeUndefined();
-        for (const name of ["Base", "Consumer"]) {
+        for (const { name, from, to, px, hex } of controls) {
           const geometry = engine.computedGeometry.find(e => e.name === name)!;
-          expect(geometry).toMatchObject(line(0, 0, 3, 4));
+          expect(geometry).toMatchObject(line(from[0], from[1], to[0], to[1]));
           expect(result.effectiveDrawingModifierStrokes?.get(geometry.elementId)).toMatchObject({
-            widthPx: 4, color: { kind: "fixed", hex: "#572c83" }
+            widthPx: px, color: { kind: "fixed", hex }
           });
         }
       }
@@ -758,21 +779,31 @@ it.each([
         } });
         const printable = drawn && category !== "point";
         expect(plan.placements[0]).toMatchObject({ at: { x: 10, y: 20 }, scale: 1, angleDeg: 0 });
-        expect(plan.drawables.map(d => d.name).sort()).toEqual(printable ? ["Base", "Consumer", "Subject"] : ["Base", "Consumer"]);
-        for (const name of ["Base", "Consumer"]) {
+        expect(plan.drawables.map(d => d.name).sort()).toEqual(printable ? ["Base", "Consumer", "Frame", "Subject"] : ["Base", "Consumer", "Frame"]);
+        for (const { name, from, to, hex, px } of controls) {
           expect(plan.drawables.find(d => d.name === name)).toMatchObject({
-            start: xy(10, 20), end: xy(13, 24), stroke: { colorHex: "#572c83" }
+            start: xy(10 + from[0], 20 + from[1]), end: xy(10 + to[0], 20 + to[1]),
+            stroke: { colorHex: hex, widthMm: expect.closeTo(mm * px, 9) }
           });
         }
         if (printable) expect(plan.drawables.find(d => d.name === "Subject")).toMatchObject({ stroke: { colorHex: color } });
         if (plan.kind === "svg") {
           const file = join(directory, `${stage}.svg`);
           expect(await exporter.exportOutput({ path: file, payload: plan.rustPayload })).toEqual({ exported: true });
-          const emitted = readFileSync(file, "utf8").toLowerCase();
-          expect(emitted.match(/<(?:line|path) /g)).toHaveLength(printable ? 3 : 2);
-          expect(emitted.match(/stroke="#572c83"/g)).toHaveLength(printable && !selectors ? 3 : 2);
-          expect(emitted.includes('stroke="#3a729b"')).toBe(printable && !!selectors);
-          expect(emitted).not.toContain('stroke="#af2311"');
+          const emitted = readFileSync(file, "utf8");
+          const extent = 20 + 2 * pad;
+          const size = /width="([0-9.]+)mm" height="([0-9.]+)mm" viewBox="0 0 ([0-9.]+) ([0-9.]+)"/.exec(emitted);
+          expect(size?.slice(1).map(Number)).toEqual(Array.from({ length: 4 }, () => expect.closeTo(extent, 3)));
+          const tags = [...emitted.matchAll(/<(?:path|line) [^>]*>/g)];
+          const records = tags.map(([tag]) => {
+            expect(tag).toMatch(/fill="none"/);
+            const attributes = ["d", "stroke", "stroke-width"].map(attribute =>
+              new RegExp(` ${attribute}="([^"]+)"`).exec(tag)?.[1]);
+            expect(attributes.every(Boolean)).toBe(true);
+            return attributes.join("|");
+          }).sort();
+          const subjects = printable ? [svgRecord({ from: [0, 0], to: [3, 4], hex: color, px: selectors ? 2 : 4 })] : [];
+          expect(records).toEqual([...expectedControls, ...subjects].sort());
         }
       }
     }
