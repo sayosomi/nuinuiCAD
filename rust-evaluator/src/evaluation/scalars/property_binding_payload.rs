@@ -10,8 +10,10 @@ use serde_json::Value;
 use super::expression_payload::validate_typed_expression_payload;
 use super::issue::{ScalarPayloadIssue, ScalarPayloadIssueCode as Code};
 use super::json_helpers::{as_object, issue, reject_unexpected_fields, require_field};
+use super::mutation_payload::ValidatedBindingVersions;
 use super::program_payload::{
-    ValidatedScalarProgram, ValidatedScalarProgramCollectionMember as Member,
+    ValidatedScalarProgram, ValidatedScalarProgramCollection,
+    ValidatedScalarProgramCollectionMember as Member,
     ValidatedScalarProgramCollectionValue as Collection, ValidatedScalarProgramRecordFieldIdentity,
 };
 use super::scalar_payload::decode_scalar_type;
@@ -257,65 +259,80 @@ fn collection_proof(
     })
 }
 
+/// Prove types from decoded producers, not raw loop metadata. Unresolved
+/// sources, cycles, and incompatible dependencies cannot seed proofs.
+fn string_collection_value_ids<'a>(
+    collections: &'a [ValidatedScalarProgramCollection],
+    declared_types: &HashMap<&str, &ScalarType>,
+) -> HashSet<&'a str> {
+    let values: HashMap<_, _> = collections
+        .iter()
+        .map(|collection| (collection.value_id.as_str(), &collection.value))
+        .collect();
+    let mut ready = VecDeque::new();
+    let mut dependents = HashMap::<&str, Vec<&str>>::new();
+    let mut remaining = HashMap::<&str, usize>::new();
+    for (&id, &value) in &values {
+        let sources = match value {
+            Collection::Map {
+                source_value_id, ..
+            }
+            | Collection::RecordMap {
+                source_value_id, ..
+            }
+            | Collection::RecordField {
+                source_value_id, ..
+            } => vec![source_value_id.as_str()],
+            other => collection_branches(other).unwrap_or_default(),
+        };
+        if sources.is_empty() {
+            ready.push_back(id);
+        } else {
+            remaining.insert(id, sources.len());
+            for source in sources {
+                dependents.entry(source).or_default().push(id);
+            }
+        }
+    }
+    let mut proofs = HashMap::new();
+    while let Some(id) = ready.pop_front() {
+        let Some(proof) = collection_proof(values[id], &proofs, declared_types) else {
+            continue;
+        };
+        proofs.insert(id, proof);
+        for dependent in dependents.remove(id).into_iter().flatten() {
+            let count = remaining.get_mut(dependent).expect("registered dependent");
+            *count -= 1;
+            if *count == 0 {
+                ready.push_back(dependent);
+            }
+        }
+    }
+    proofs
+        .into_iter()
+        .filter_map(|(id, proof)| proof.scalar_matches(&ScalarType::String).then_some(id))
+        .collect()
+}
+
 impl ValidatedScalarProgram {
-    /// Prove types from decoded producers, not raw loop metadata. A producer
-    /// is checked only after all its input collections have been proven. An
-    /// unresolved source, cycle, or incompatible dependency cannot seed
-    /// downstream proofs. No runtime expression is executed here.
     pub(crate) fn string_collection_value_ids(&self) -> HashSet<&str> {
-        let declared_types: HashMap<_, _> = self
+        let declared_types = self
             .statements
             .iter()
             .map(|statement| (statement.binding_id.as_str(), &statement.declared_type))
             .collect();
-        let values: HashMap<_, _> = self
-            .collection_values
+        string_collection_value_ids(&self.collection_values, &declared_types)
+    }
+}
+
+impl ValidatedBindingVersions {
+    pub(crate) fn string_collection_value_ids(&self) -> HashSet<&str> {
+        let declared_types = self
+            .declared_types
             .iter()
-            .map(|collection| (collection.value_id.as_str(), &collection.value))
+            .map(|(binding_id, declared_type)| (binding_id.as_str(), declared_type))
             .collect();
-        let mut ready = VecDeque::new();
-        let mut dependents = HashMap::<&str, Vec<&str>>::new();
-        let mut remaining = HashMap::<&str, usize>::new();
-        for (&id, &value) in &values {
-            let sources = match value {
-                Collection::Map {
-                    source_value_id, ..
-                }
-                | Collection::RecordMap {
-                    source_value_id, ..
-                }
-                | Collection::RecordField {
-                    source_value_id, ..
-                } => vec![source_value_id.as_str()],
-                other => collection_branches(other).unwrap_or_default(),
-            };
-            if sources.is_empty() {
-                ready.push_back(id);
-            } else {
-                remaining.insert(id, sources.len());
-                for source in sources {
-                    dependents.entry(source).or_default().push(id);
-                }
-            }
-        }
-        let mut proofs = HashMap::new();
-        while let Some(id) = ready.pop_front() {
-            let Some(proof) = collection_proof(values[id], &proofs, &declared_types) else {
-                continue;
-            };
-            proofs.insert(id, proof);
-            for dependent in dependents.remove(id).into_iter().flatten() {
-                let count = remaining.get_mut(dependent).expect("registered dependent");
-                *count -= 1;
-                if *count == 0 {
-                    ready.push_back(dependent);
-                }
-            }
-        }
-        proofs
-            .into_iter()
-            .filter_map(|(id, proof)| proof.scalar_matches(&ScalarType::String).then_some(id))
-            .collect()
+        string_collection_value_ids(&self.collection_values, &declared_types)
     }
 }
 
