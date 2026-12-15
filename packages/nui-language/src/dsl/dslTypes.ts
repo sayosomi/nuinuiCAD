@@ -311,6 +311,7 @@ export type DslModuleExportEntry = {
 export type DslLayerConfiguration =
   | { kind: "default" }
   | { kind: "public"; reference: string }
+  | { kind: "name" }
   | { kind: "invalid" };
 
 export type DslStatement =

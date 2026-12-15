@@ -10,9 +10,11 @@ import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 import { compileDslLayerVisibilityValues, findDslLayerBooleanControl, moduleLayerVisibilityControl, readDslPublicLayerVisibilityTarget, type DslPublicLayerVisibilityConfiguration, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
 import { physicalSpanForLogicalRange, type DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { scanDslNesting } from "./dslArgScanner";
+import { isBareDslIdentifierChar } from "./dslTokens";
 
 export type DslLayerVisibilityEditTarget =
   | { kind: "default" }
+  | { kind: "name"; name: string }
   | { kind: "declaration"; statementId: string; sourceNameRange?: { from: number; to: number } }
   | { kind: "public"; reference: string; layerStatementId: string; definitionDocumentId?: string; instancePath: readonly string[] };
 
@@ -203,6 +205,39 @@ const planVisibilityEdit = ({
     return terminal && span && map.source.slice(span.from, span.to) === terminal.statement.initializer
       ? makeEdit(span.from, span.to, String(visible)) : null;
   };
+  const removeSetting = (statement: CompiledDslDocument["statements"][number]) => {
+    // Only the settings syntax is removed; keep any author comment or EOL.
+    const span = statement.physicalSpan;
+    if (!span?.segments.length || span.sourceRevision !== sourceRevision) return null;
+    const [first, ...rest] = span.segments;
+    let previous = first!;
+    let preserved = "";
+    for (const segment of rest) {
+      if (segment.from < previous.to) return null;
+      const from = rawOffsetFor(sourceText, previous.to), to = rawOffsetFor(sourceText, segment.from);
+      if (from < 0 || to < from) return null;
+      // Continuation separators, indentation and comments belong to the
+      // intervening Source, not to the projected statement syntax.
+      preserved += sourceText.slice(from, to);
+      previous = segment;
+    }
+    return makeEdit(first!.from, previous.to, preserved);
+  };
+  if (target.kind === "name") {
+    if (!target.name || target.name === "default" || target.name.includes(".") ||
+        [...target.name].some(character => !isBareDslIdentifierChar(character))) return null;
+    const authored = compiled.statements.filter(statement => statement.kind === "layerDeclaration" &&
+      statement.payloadSpans.layerNameQualifier !== undefined && statement.name === target.name);
+    const setting = compiled.document.sourceNamedLayerVisibilitySettings?.find(candidate => candidate.name === target.name);
+    if (!setting) return resetToDefault || authored.length !== 0 ? null : appendSetting(`all ${target.name}`);
+    const statement = compiled.statements[setting.statementIndex];
+    if (authored.length !== 1 || statement !== authored[0] || statement?.kind !== "layerDeclaration" ||
+        statement.configuration?.kind !== "name" || statement.enclosing !== null) return null;
+    if (resetToDefault) return removeSetting(statement);
+    const span = singleSegment(statement.payloadPhysicalSpans?.visible, sourceRevision);
+    return span && map.source.slice(span.from, span.to) === String(setting.visibility)
+      ? makeEdit(span.from, span.to, String(visible)) : null;
+  }
   if (resetToDefault && target.kind !== "public") return null;
   let statementIndex: number | undefined;
   if (target.kind === "public") {
@@ -284,24 +319,7 @@ const planVisibilityEdit = ({
       (target.kind === "declaration" && statement.configuration) ||
       (target.kind === "default" && statement.configuration?.kind !== "default") ||
       (target.kind === "public" && statement.configuration?.kind !== "public")) return null;
-  if (resetToDefault) {
-    // Only the settings syntax is removed; keep any author comment or EOL.
-    const span = statement.physicalSpan;
-    if (!span?.segments.length || span.sourceRevision !== sourceRevision) return null;
-    const [first, ...rest] = span.segments;
-    let previous = first!;
-    let preserved = "";
-    for (const segment of rest) {
-      if (segment.from < previous.to) return null;
-      const from = rawOffsetFor(sourceText, previous.to), to = rawOffsetFor(sourceText, segment.from);
-      if (from < 0 || to < from) return null;
-      // Continuation separators, indentation and comments belong to the
-      // intervening Source, not to the projected statement syntax.
-      preserved += sourceText.slice(from, to);
-      previous = segment;
-    }
-    return makeEdit(first!.from, previous.to, preserved);
-  }
+  if (resetToDefault) return removeSetting(statement);
   const value = compiled.document.sourceLayerVisibilityValues?.get(statementIndex);
   if (value?.kind === "binding") return bindingEdit(value.bindingId);
   if (!value && statement.attrs.length === 0 && target.kind === "declaration") {
@@ -339,7 +357,7 @@ export const planDslLayerVisibilityOperation = (input: {
   operation: DslLayerVisibilityOperation;
 }): { edits: readonly DslLayerVisibilitySourceEdit[]; sourceText: string } | null => {
   const { targets, visible, resetToDefault } = input.operation;
-  if (!targets.length) return null;
+  if (!targets.length || targets.length !== 1 && targets.some(target => target.kind === "name")) return null;
   const byRange = new Map<string, PlannedVisibilityEdit>();
   for (const target of targets) {
     const edit = planVisibilityEdit({ ...input, target, visible, resetToDefault });
@@ -439,10 +457,14 @@ export const compileDslLayerVisibilityCandidate = async (
   }
   if (!candidate.document || candidate.diagnostics.some(item => item.severity === "error")) return null;
   const nextIds = candidate.statementMap?.statementIndexByStatementId;
+  const namedTarget = expected.operation.targets[0]?.kind === "name" ? expected.operation.targets[0] : undefined;
+  const namedBefore = new Map((before.document.sourceNamedLayerVisibilitySettings ?? []).map(setting => [setting.name, setting] as const));
+  const namedAfter = new Map((candidate.document.sourceNamedLayerVisibilitySettings ?? []).map(setting => [setting.name, setting] as const));
+  const removedNameIndex = namedTarget && expected.operation.resetToDefault ? namedBefore.get(namedTarget.name)?.statementIndex : undefined;
   for (const [index, id] of previous.statementIdByStatementIndex ?? []) {
     const old = before.statements[index];
     if (!old || old.kind === "version" || old.kind === "blockEnd" || old.kind === "blockElse" ||
-        (old.kind === "layerDeclaration" && old.configuration?.kind === "public")) continue;
+        (old.kind === "layerDeclaration" && old.configuration?.kind === "public") || index === removedNameIndex) continue;
     const nextIndex = nextIds?.get(id);
     const current = nextIndex === undefined ? undefined : candidate.statements[nextIndex];
     if (!current || old.kind !== current.kind || old.name !== current.name) return null;
@@ -459,6 +481,18 @@ export const compileDslLayerVisibilityCandidate = async (
   }
   for (const key of configuredAfter.keys()) {
     if (!configuredBefore.has(key) && !requestedPublic.has(key)) return null;
+  }
+
+  for (const [name, setting] of namedBefore) {
+    if (name !== namedTarget?.name && namedAfter.get(name)?.visibility !== setting.visibility) return null;
+  }
+  for (const name of namedAfter.keys()) {
+    if (!namedBefore.has(name) && name !== namedTarget?.name) return null;
+  }
+  if (namedTarget) {
+    if (expected.operation.resetToDefault) {
+      if (removedNameIndex === undefined || namedAfter.has(namedTarget.name)) return null;
+    } else if (namedAfter.get(namedTarget.name)?.visibility !== expected.operation.visible) return null;
   }
 
   let shift = 0;
@@ -478,7 +512,10 @@ export const compileDslLayerVisibilityCandidate = async (
         continue;
       }
     }
-    if (expected.operation.resetToDefault) return null;
+    if (expected.operation.resetToDefault) {
+      if (target.kind === "name") continue;
+      return null;
+    }
     let candidateTarget = target;
     if (target.kind === "declaration") {
       const beforeIndex = previous.statementIndexByStatementId?.get(target.statementId) ??

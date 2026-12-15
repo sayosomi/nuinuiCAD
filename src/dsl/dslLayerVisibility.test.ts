@@ -1,9 +1,49 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, parseDsl } from "@nuinuicad/nui-language";
+import { compileDslDocument, compileDslLayerVisibilityCandidate, createModuleRuntimeContext, parseDsl } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost
 } from "@nuinuicad/nui-language/workspace";
+
+describe("#2403 root name settings are not Layer declarations", () => {
+  it.each(["\n", "\r\n"])("keeps name scope and existing all distinct (%j)", eol => {
+    const rows = ["nui 1", "layer Seam(visible: true)", "layer all(visible: false)",
+      "layer default(visible: true)", "line A in Seam = segment(start: (0, 0), end: (2, 0))",
+      "module Piece() {", "  layer Seam(visible: false)", "  line B in Seam = segment(start: (0, 1), end: (2, 1))", "}",
+      "instance P = Piece()", "layer all Seam(visible: false)", "layer all seam(visible: true)",
+      "layer all Future(visible: true)", "layer all all(visible: true)"];
+    const source = rows.join(eol);
+    const compiled = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
+    expect(compiled.diagnostics).toEqual([]);
+    expect(compiled.document?.sourceNamedLayerVisibilitySettings).toMatchObject([
+      { name: "Seam", visibility: false }, { name: "seam", visibility: true },
+      { name: "Future", visibility: true }, { name: "all", visibility: true }
+    ]);
+    expect(compiled.sourceLexicalNamespace?.layerDeclarations.map(entry => entry.name)).toEqual(["Seam", "all", "Seam"]);
+    expect(compiled.document?.sourceDefaultLayerVisibilityLiteral).toBe(true);
+    const parsed = compiled.statements.find(statement => statement.kind === "layerDeclaration" && statement.configuration?.kind === "name")!;
+    expect(parsed).toMatchObject({ kind: "layerDeclaration", name: "Seam", configuration: { kind: "name" } });
+    const physical = parsed.namePhysicalSpan?.segments[0];
+    expect(physical).toBeDefined();
+    expect(rows.join("\n").slice(physical!.from, physical!.to)).toBe("Seam");
+    expect(parsed.attrs).toMatchObject([{ key: "visible", value: "false" }]);
+  });
+
+  it.each([
+    ["layer all default(visible: true)", "layer-name-setting-default"],
+    ["layer all A.Private(visible: true)", "layer-name-setting-invalid-name"],
+    ['layer all "Seam"(visible: true)', "layer-name-setting-invalid-name"],
+    ["layer all A[1](visible: true)", "layer-name-setting-invalid-name"],
+    ["layer all Seam", "layer-invalid-visibility-options"],
+    ["const Flag: boolean = true\nlayer all Seam(visible: Flag)", "layer-name-setting-literal-only"],
+    ["layer all Seam(visible: true)\nlayer all Seam(visible: false)", "layer-name-setting-duplicate"],
+    ["group G {\n  layer all Seam(visible: true)\n}", "layer-name-setting-root-only"]
+  ])("diagnoses %s and publishes no setting", (tail, code) => {
+    const compiled = compileDslDocument("nui 1\n" + tail, { stagedRootScalarReferenceRoles: true });
+    expect(compiled.diagnostics.map(diagnostic => diagnostic.code)).toContain(code);
+    expect(compiled.document?.sourceNamedLayerVisibilitySettings ?? []).toEqual([]);
+  });
+});
 
 describe("#2310 authored Layer visibility grammar", () => {
   it("accepts a literal, a binding and a plain Layer without swallowing the following declaration", () => {
@@ -173,7 +213,7 @@ it("resolves a caller setting to an imported public Layer on the exact saved dep
   const library = [
     "nui 1", "export module Piece() {", "  layer Seam(visible: true)", "  layer Private",
     "  line Edge in Seam = segment(start: (0, 0), end: (20, 0))",
-    "  export { layer Public: layer Seam }", "}"
+    "  export { layer Public: layer Seam }", "}", "layer all DependencyOnly(visible: false)", "layer all Seam(visible: false)"
   ].join("\n");
   const rootText = [
     "nui 1", 'import "./piece.nui" as lib', "instance A = lib::Piece()", "instance B = lib::Piece()",
@@ -204,6 +244,16 @@ it("resolves a caller setting to an imported public Layer on the exact saved dep
   expect(result.document?.sourceLayerVisibilityValues?.get(5)).toEqual({ kind: "literal", value: false });
   expect(result.document?.sourceLayerVisibilityValues?.get(6)).toEqual({ kind: "literal", value: true });
   expect(result.moduleRuntimeContext?.documentFor(libraryId)?.source.normalizedSource).toBe(library);
+  const namedOperation = { targets: [{ kind: "name", name: "Seam" } as const], visible: true };
+  const namedResult = await compileDslLayerVisibilityCandidate(rootText + "\nlayer all Seam(visible: true)\n",
+    result, { priorSourceText: rootText, operation: namedOperation });
+  expect(namedResult?.moduleRuntimeContext?.graph.dependencyFingerprints).toEqual(
+    result.moduleRuntimeContext?.graph.dependencyFingerprints);
+  expect(namedResult?.diagnostics).toEqual([]);
+  expect(namedResult?.document?.sourceNamedLayerVisibilitySettings).toMatchObject([{ name: "Seam", visibility: true }]);
+  expect(namedResult?.document?.sourceLayerMembershipsByElementId).toEqual(result.document?.sourceLayerMembershipsByElementId);
+  expect(namedResult?.document?.sourcePublicLayerVisibilitySlots).toEqual(result.document?.sourcePublicLayerVisibilitySlots);
+  expect(namedResult?.document?.sourcePublicLayerVisibilityConfigurations).toEqual(result.document?.sourcePublicLayerVisibilityConfigurations);
   const refusal = await run(rootText.replace("layer A.Public(", "layer A.Private("));
   expect(refusal.diagnostics).toContainEqual(expect.objectContaining({ code: "layer-visibility-public-target-unresolved", line: 6 }));
   expect(refusal.document).toBeNull();

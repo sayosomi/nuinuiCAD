@@ -160,6 +160,47 @@ export type DslLayerVisibilityValue =
   | { kind: "moduleLocal"; definitionStatementId: string; statementId: string; bindingId: BindingId }
   | { kind: "moduleParameter"; slot: ModuleParameterSlot };
 
+export type DslNamedLayerVisibilitySetting = { name: string; statementIndex: number; visibility: boolean };
+
+/** Name settings are a root-only Canvas configuration. They are not lexical
+ * declarations, public slots, or scalar binding requests. */
+export const compileDslNamedLayerVisibilitySettings = (statements: readonly DslStatement[]) => {
+  const byName = new Map<string, DslNamedLayerVisibilitySetting>();
+  const seen = new Set<string>();
+  const diagnostics: DslDiagnostic[] = [];
+  statements.forEach((statement, statementIndex) => {
+    if (statement.kind !== "layerDeclaration" || statement.configuration?.kind !== "name") return;
+    const report = (code: string, message: string, value = false) => {
+      const logicalSpan = value ? statement.payloadSpans.visible : statement.nameSpan;
+      const physicalSpan = value ? statement.payloadPhysicalSpans?.visible : statement.namePhysicalSpan;
+      diagnostics.push({
+        code, message, severity: "error", line: statement.line, column: (logicalSpan?.start ?? 0) + 1,
+        statementIndex, sourceRevision: statement.sourceRevision, exactSpanOnly: true,
+        ...(logicalSpan ? { logicalSpan } : {}),
+        ...(physicalSpan ? { physicalSpan, navigationTarget: { kind: "sourceSpan", physicalSpan } as const } : {})
+      });
+    };
+    if (statement.enclosing !== null) {
+      report("layer-name-setting-root-only", "layer all は文書ルートでのみ設定できます。");
+      return;
+    }
+    if (seen.has(statement.name)) {
+      byName.delete(statement.name);
+      report("layer-name-setting-duplicate", `layer all ${statement.name} は一度だけ設定できます。`);
+      return;
+    }
+    seen.add(statement.name);
+    const attr = statement.attrs.find(candidate => candidate.key === "visible");
+    if (!attr) return; // The parser already reported missing or malformed options.
+    if (attr.value !== "true" && attr.value !== "false") {
+      report("layer-name-setting-literal-only", "layer all の visible には true または false を指定してください。", true);
+      return;
+    }
+    byName.set(statement.name, { name: statement.name, statementIndex, visibility: attr.value === "true" });
+  });
+  return { settings: [...byName.values()], diagnostics };
+};
+
 export const compileDslLayerVisibilityValues = (
   statements: readonly DslStatement[],
   namespace: SourceLexicalNamespaceIndex | undefined,
@@ -184,7 +225,8 @@ export const compileDslLayerVisibilityValues = (
   };
 
   statements.forEach((statement, statementIndex) => {
-    if (statement.kind !== "layerDeclaration" || statement.configuration?.kind === "invalid") return;
+    if (statement.kind !== "layerDeclaration" || statement.configuration?.kind === "invalid" ||
+        statement.configuration?.kind === "name") return;
     const attribute = statement.attrs.find(candidate => candidate.key === "visible");
     if (!attribute) return;
     if (attribute.value === "true" || attribute.value === "false") {

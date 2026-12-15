@@ -1270,6 +1270,19 @@ A public selector must resolve through the existing public Layer namespace:
 private and unknown Layers, indexed and nested selectors, duplicate settings,
 and non-Boolean values are not accepted.
 
+At document root, `layer all Seam(visible: false)` sets one Canvas visibility
+gate for Layers whose declaration name is exactly `Seam`. It matches the
+case-sensitive declaration name, not a public alias or a qualified reference.
+It is not a Layer declaration, does not assign membership, and does not expose
+private Layers. A saved dependency's root settings do not transfer to the
+caller. The named setting takes precedence over individual Layer settings and
+public overrides; removing it restores those settings. It does not bypass
+other Canvas safety or availability checks. The setting accepts only a Boolean
+literal and one bare Layer name other than `default`. An unused name is valid;
+a second setting for the same name in one document is not. The name `all`
+itself remains an ordinary Layer name in `layer all` and
+`layer all(visible: false)`.
+
 Canvas visibility does not change Layer membership, geometry evaluation, or
 which items formal Output Preview, SVG, and PDF include. The Canvas edits
 the authoritative Source when toggled; it does not persist a separate list of
