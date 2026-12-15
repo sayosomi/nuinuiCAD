@@ -7567,7 +7567,7 @@ export const compileModuleScalarRuntime = ({
     const statementIndex = statementIndexByIdentity.get(statementId);
     if (statementIndex === undefined) continue;
     const loweredSites = sites.flatMap(site => {
-      if (moduleRuntimeContext && !site.publicReferenceName) return [];
+      if (moduleRuntimeContext && !site.publicReferenceName && !site.indexedRecordField) return [];
       const lowered = lowerExpression(site.expression,
         target => rootBindingForTarget(target, statementIndex), bindingsById,
         rootGeometryPropertyFor, rootCollectionLengthFor, resolvedGeometryBuiltinForRoot,

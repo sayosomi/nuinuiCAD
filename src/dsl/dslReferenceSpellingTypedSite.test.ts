@@ -1,0 +1,1065 @@
+import { describe, expect, it } from "vitest";
+import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
+
+import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+  moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
+
+const fixture = (text: string) => {
+  const source = { normalizedSource: ["nui 1", text].join("\n"), sourceRevision: 5 };
+  const preparsed = parseDslSnapshot(source, true);
+  const compiled = compileDslDocument(source.normalizedSource, { preparsed,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `typed-spelling:${index}`])) });
+  return { source, compiled };
+};
+
+const use = (text: string, name: string) => {
+  const { source, compiled } = fixture(text);
+  const from = source.normalizedSource.lastIndexOf(name);
+  expect(from).toBeGreaterThan(0);
+  const edit = queryDslReferenceSpellingEdits(source, compiled, from + 1);
+  return { source, compiled, from, edit, caret: from + 1 };
+};
+
+describe("typed reference spelling: declaration initializer", () => {
+  it.each([
+    ["::Section::width", "shorten", "width"],
+    ["width", "expand", "::Section::width"]
+  ] as const)("rewrites only %s and preserves the authored binding/version", (name, direction, replacement) => {
+    const text = ["group Section {", "  const width: number = 7", `  const sample: number = sqrt(${name}) + 1`, "}"].join("\n");
+    const { compiled, from, edit } = use(text, name);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(edit[direction]).toEqual({ from, to: from + name.length, expectedText: name, newText: replacement });
+    const changed = fixture(text.replace(`sqrt(${name})`, `sqrt(${replacement})`)).compiled;
+    for (const candidate of [compiled, changed]) {
+      expect(candidate.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const semantic = candidate.moduleSemanticAnalysis ?? candidate.sourceSemanticAnalysis;
+      expect(semantic?.rootScalarExpressionsByStatementId.get("typed-spelling:3")?.expression.references).toMatchObject([
+        { target: { kind: "documentBinding", statementId: "typed-spelling:2", bindingId: "binding:typed-spelling:2" } }
+      ]);
+      expect(candidate.bindingVersions?.versionIdsByBindingId.get("binding:typed-spelling:2")).toEqual(["typed-spelling:2"]);
+    }
+  });
+
+  it("never shortens to the distinct same-value const in the inner Group", () => {
+    const { edit, compiled } = use([
+      "const width: number = 7", "group Section {", "  const width: number = 7",
+      "  const sample: number = ::width + 1", "}"
+    ].join("\n"), "::width");
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(edit).toEqual({});
+  });
+
+  it("permits a Group-qualified suffix but not a colliding bare name", () => {
+    const { edit } = use([
+      "group Section {", "  const width: number = 7", "}", "group Inner {", "  const width: number = 7",
+      "  const sample: number = ::Section::width + 1", "}"
+    ].join("\n"), "::Section::width");
+    expect(edit.shorten?.newText).toBe("Section::width");
+  });
+
+  it("does not choose a nearer Module instance sharing the rooted Group name", () => {
+    const { edit, compiled } = use([
+      "group Section {", "  const metric: number = 7", "}",
+      "module Maker() {", "  const metric: number = 99", "  export { metric }", "}",
+      "group Inner {", "  instance Section = Maker()", "  const sample: number = ::Section::metric", "}"
+    ].join("\n"), "::Section::metric");
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(edit).toEqual({});
+  });
+
+  it("refuses stale source, compiler identity disagreement and a poisoned owner", () => {
+    const { source, compiled, caret } = use("const width: number = 7\nconst sample: number = ::width", "::width");
+    expect(queryDslReferenceSpellingEdits(source, compiled, caret).shorten?.newText).toBe("width");
+    expect(queryDslReferenceSpellingEdits({ ...source, sourceRevision: 6 }, compiled, caret)).toEqual({});
+    const graph = compiled.bindingVersions!;
+    const versions = new Map(graph.versionsById);
+    const owner = versions.get("typed-spelling:2")!;
+    versions.set(owner.id, { ...owner, initialState: { kind: "poisoned", reason: "invalid-declaration" } });
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, bindingVersions: { ...graph, versionsById: versions } }, caret)).toEqual({});
+    versions.set(owner.id, { ...owner, initializer: owner.initializer?.kind === "reference"
+      ? { ...owner.initializer, bindingId: owner.bindingId } : undefined });
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, bindingVersions: { ...graph, versionsById: versions } }, caret)).toEqual({});
+  });
+
+  it("uses exact named fallback buckets rather than enumerating the catalog", () => {
+    const { source, compiled, caret } = use("const width: number = 7\nconst sample: number = ::width", "::width");
+    const analysis = compiled.bindingAnalysis!;
+    const catalog = analysis.catalog;
+    const bounded = { ...catalog, sourceNamespaceBindingResolver: undefined, get bindings(): never {
+      throw new Error("single candidate walked global bindings");
+    } };
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, bindingAnalysis: { ...analysis, catalog: bounded } }, caret)
+      .shorten?.newText).toBe("width");
+  });
+
+  it("does not let optional-arm binders capture a rooted scalar", () => {
+    const text = "const width: number = 7\nconst maybe: number? = 1\nconst sample: number = match maybe { none => ::width some width => ::width + width }";
+    const { source, compiled, edit, from } = use(text, "::width");
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(edit).toEqual({});
+    const first = source.normalizedSource.indexOf("::width");
+    expect(queryDslReferenceSpellingEdits(source, compiled, first + 1).shorten?.newText).toBe("width");
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + "::width + ".length + 1)).toEqual({});
+  });
+});
+
+describe("typed reference spelling: ordinary element expressions", () => {
+  it("proves selected numeric slots and typed text holes separately", () => {
+    const { source, compiled } = fixture([
+      "const width: number = 7",
+      "point P = coordinate(x: ::width, y: width + 1)",
+      'text Tag = label(text: "${::width} ${sqrt(width)}", anchor: none)'
+    ].join("\n"));
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const starts = [...source.normalizedSource.matchAll(/(?:::)?width/g)].map(match => match.index);
+    for (const [i, from] of starts.slice(1).entries()) {
+      const rooted = i % 2 === 0;
+      const expectedText = rooted ? "::width" : "width";
+      const direction = rooted ? "shorten" : "expand";
+      const edit = queryDslReferenceSpellingEdits(source, compiled, from + 1)[direction];
+      expect(edit).toEqual({ from, to: from + expectedText.length, expectedText, newText: rooted ? "width" : "::width" });
+    }
+    const atBuiltin = source.normalizedSource.indexOf("sqrt");
+    expect(queryDslReferenceSpellingEdits(source, compiled, atBuiltin + 1)).toEqual({});
+  });
+
+  it("uses the exact continuation token, not its comment or neighboring coordinate", () => {
+    const { source, compiled } = fixture([
+      "const width: number = 7",
+      "point P = coordinate(",
+      "  x: ::width, // ::width here is not a reference",
+      "  y: 3",
+      ")"
+    ].join("\n"));
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const name = source.normalizedSource.indexOf("::width");
+    expect(queryDslReferenceSpellingEdits(source, compiled, name + 2).shorten?.newText).toBe("width");
+    const comment = source.normalizedSource.lastIndexOf("::width");
+    expect(queryDslReferenceSpellingEdits(source, compiled, comment + 2)).toEqual({});
+  });
+
+  it("does not mistake an inherited Bezier dependency for an authored occurrence", () => {
+    const { source, compiled } = fixture([
+      "const len: number = 6",
+      "curve Probe = bezier(start: (0, 0), end: (100, 0), startLength: ::len, endLength: .startLength * 0.8 + len)"
+    ].join("\n"));
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const root = source.normalizedSource.indexOf("::len");
+    const local = source.normalizedSource.indexOf(".startLength");
+    const later = source.normalizedSource.lastIndexOf("len");
+    expect(queryDslReferenceSpellingEdits(source, compiled, root + 1).shorten?.newText).toBe("len");
+    expect(queryDslReferenceSpellingEdits(source, compiled, local + 1)).toEqual({});
+    expect(queryDslReferenceSpellingEdits(source, compiled, later + 1).expand?.newText).toBe("::len");
+  });
+});
+
+describe("typed reference spelling: direct drawable properties", () => {
+  it("edits each authored receiver without substituting its backing drawable", () => {
+    const { source, compiled } = fixture([
+      "point P = coordinate(x: 100, y: 50)",
+      "const p: point = P",
+      "const sample: number = ::P#x + ::p#y"
+    ].join("\n"));
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const drawable = source.normalizedSource.indexOf("::P#x");
+    const alias = source.normalizedSource.indexOf("::p#y");
+    expect(queryDslReferenceSpellingEdits(source, compiled, drawable + 1).shorten)
+      .toEqual({ from: drawable, to: drawable + 3, expectedText: "::P", newText: "P" });
+    expect(queryDslReferenceSpellingEdits(source, compiled, drawable + 4)).toEqual({});
+    expect(queryDslReferenceSpellingEdits(source, compiled, alias + 1).shorten)
+      .toEqual({ from: alias, to: alias + 3, expectedText: "::p", newText: "p" });
+  });
+
+  it("does not shorten to a closer drawable with the same geometry", () => {
+    const { edit, compiled } = use([
+      "point P = coordinate(x: 100, y: 50)", "group Inner {",
+      "  point P = coordinate(x: 100, y: 50)", "  const sample: number = ::P#x", "}"
+    ].join("\n"), "::P");
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(edit).toEqual({});
+  });
+});
+
+it("preserves a drawable property's slot in a typed text hole without const declarations", () => {
+  const { source, compiled, from, edit } = use([
+    "point P = coordinate(x: 100, y: 50)",
+    'text Tag = label(text: "${::P#x} ${P#y}", anchor: none)'
+  ].join("\n"), "::P");
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(edit.shorten).toEqual({ from, to: from + 3, expectedText: "::P", newText: "P" });
+  const relative = source.normalizedSource.lastIndexOf("P#y");
+  expect(queryDslReferenceSpellingEdits(source, compiled, relative).expand?.newText).toBe("::P");
+});
+
+it("shortens only the drawable operand of declared and inline point offsets", () => {
+  const { source, compiled } = fixture([
+    "point Origin = coordinate(x: 100, y: 50)",
+    "const Shift: number = 5",
+    "const P: point = ::Origin + (Shift, -10)",
+    'text Tag = label(text: "close", anchor: ::Origin - (Shift, -10), size: 3)'
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const targets = [...source.normalizedSource.matchAll(/::Origin/g)].map(match => match.index);
+  expect(targets).toHaveLength(2);
+  for (const from of targets) {
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten)
+      .toEqual({ from, to: from + 8, expectedText: "::Origin", newText: "Origin" });
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: undefined }, from + 1))
+      .toEqual({});
+  }
+});
+
+it("accepts ordinary scalar references in the condition but not in the controlled body", () => {
+  const { source, compiled } = fixture([
+    "const enabled: boolean = true",
+    "if (::enabled && enabled) {",
+    "  const other: boolean = ::enabled",
+    "}"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const condition = source.normalizedSource.indexOf("::enabled");
+  expect(queryDslReferenceSpellingEdits(source, compiled, condition + 3).shorten?.newText).toBe("enabled");
+  const body = source.normalizedSource.lastIndexOf("::enabled");
+  expect(queryDslReferenceSpellingEdits(source, compiled, body + 3)).toEqual({});
+});
+
+it("preserves the distinct immutable point occurrence in a property access", () => {
+  const text = [
+    "point P = coordinate(x: 100, y: 50)",
+    "const p: point = coordinate(x: 100, y: 50)",
+    "const sample: number = ::p#y"
+  ].join("\n");
+  const { compiled, from, edit } = use(text, "::p");
+  const after = fixture(text.replace("::p#y", "p#y")).compiled;
+  expect(edit.shorten).toEqual({ from, to: from + 3, expectedText: "::p", newText: "p" });
+  for (const candidate of [compiled, after]) {
+    expect(candidate.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(candidate.bindingVersions?.versionsById.get("typed-spelling:3")?.initializer).toMatchObject({
+      kind: "geometryProperty", property: "y", elementId: null,
+      geometryValueOccurrence: { sourceStatementId: "typed-spelling:2", instancePath: [] }
+    });
+  }
+});
+
+it.each(["+", "-"])("keeps both scalar component identities in an inline %s point offset", operator => {
+  const text = [
+    "point Origin = coordinate(x: 100, y: 50)",
+    "const horizontal: number = 5", "const vertical: number = 5",
+    `text Tag = label(text: "close", anchor: Origin ${operator} (::horizontal, vertical), size: 3)`
+  ].join("\n");
+  const { source, compiled } = fixture(text);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const [name, alternate, direction, declaration] of [
+    ["::horizontal", "horizontal", "shorten", "typed-spelling:2"],
+    ["vertical", "::vertical", "expand", "typed-spelling:3"]
+  ] as const) {
+    const from = source.normalizedSource.lastIndexOf(name);
+    const caret = from + 1;
+    const edit = queryDslReferenceSpellingEdits(source, compiled, caret)[direction];
+    expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: alternate });
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: undefined }, caret)).toEqual({});
+    const result = source.normalizedSource.slice(0, from) + alternate + source.normalizedSource.slice(from + name.length);
+    expect(result).toContain(operator + " (" + (direction === "shorten" ? "horizontal, vertical" : "::horizontal, ::vertical") + ")");
+    const after = fixture(result.slice("nui 1\n".length)).compiled;
+    expect(after.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    for (const candidate of [compiled, after]) {
+      const root = candidate.geometryValueProgram?.find(value => value.sourceStatementIndex === 4);
+      if (root?.construction.kind !== "offsetPoint") throw new Error("missing typed point offset");
+      const component = direction === "shorten" ? root.construction.dx : root.construction.dy;
+      const binding = component.kind === "unary" ? component.operand : component;
+      expect(binding).toMatchObject({ kind: "reference", bindingId: "binding:" + declaration });
+    }
+  }
+});
+
+it("refuses a nearer immutable alias even when it has the very same backing drawable", () => {
+  const { compiled, edit } = use([
+    "point Origin = coordinate(x: 100, y: 50)",
+    "const p: point = Origin", "group Scope {",
+    "  const p: point = Origin", "  const sample: number = ::p#x", "}"
+  ].join("\n"), "::p");
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(edit).toEqual({});
+});
+
+it("uses a declared point offset's scalar clock, not its geometry rank or authored statement index", () => {
+  const { source, compiled } = fixture([
+    "point Origin = coordinate(x: 100, y: 50)",
+    "const horizontal: number = 5", "const vertical: number = 6",
+    "const moved: point = Origin - (::horizontal, vertical)",
+    'text Tag = label(text: "close", anchor: moved, size: 3)'
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const from = source.normalizedSource.lastIndexOf("::horizontal");
+  expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten?.newText).toBe("horizontal");
+  const second = source.normalizedSource.lastIndexOf("vertical");
+  expect(queryDslReferenceSpellingEdits(source, compiled, second + 1).expand?.newText).toBe("::vertical");
+  const entry = compiled.geometryValueProgram?.find(value => value.sourceStatementIndex === 4);
+  expect(entry?.sourceExecutionPosition).toBeDefined();
+  expect(entry?.sourceExecutionPosition).not.toBe(entry?.sourceStatementIndex);
+  expect(entry?.sourceExecutionPosition).not.toBe(entry?.executionPosition);
+  const rewritten = fixture(source.normalizedSource.slice("nui 1\n".length).replace(
+    "(::horizontal, vertical)", "(horizontal, ::vertical)")).compiled;
+  expect(rewritten.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(rewritten.geometryValueProgram?.find(value => value.sourceStatementIndex === 4)?.construction).toMatchObject({
+    kind: "offsetPoint",
+    dx: { kind: "unary", operand: { bindingId: "binding:typed-spelling:2" } },
+    dy: { kind: "unary", operand: { bindingId: "binding:typed-spelling:3" } }
+  });
+  const graph = compiled.typedDependencyGraph!;
+  const dependencies = new Map(graph.directByEndpointId);
+  for (const [owner, edges] of dependencies) {
+    dependencies.set(owner, edges.map(edge => edge.from.kind === "geometry-value"
+      ? { ...edge, from: { ...edge.from, sourceExecutionPosition: 0 } } : edge));
+  }
+  expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: { ...graph, directByEndpointId: dependencies } },
+    from + 1)).toEqual({});
+});
+
+it("spells ordinary consts in pure geometry construction slots without editing inherited Bezier arguments", () => {
+  const { source, compiled } = fixture([
+    "const len: number = 6",
+    "const P: point = coordinate(x: ::len, y: len)",
+    "const Curve: path = bezier(start: (0, 0), end: (100, 0), startLength: ::len, endLength: .startLength * 0.8 + len)",
+    "const length: number = Curve#length"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const references = [...source.normalizedSource.matchAll(/(?:::)?\blen\b/g)].slice(1);
+  expect(references).toHaveLength(4);
+  for (const { 0: expectedText, index: caret } of references) {
+    const edits = queryDslReferenceSpellingEdits(source, compiled, caret + 1);
+    expect(expectedText === "::len" ? edits.shorten?.newText : edits.expand?.newText)
+      .toBe(expectedText === "::len" ? "len" : "::len");
+  }
+  expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.indexOf(".startLength") + 1)).toEqual({});
+});
+
+it("uses the selected authored branch of a point offset, without evaluating the condition", () => {
+  const { source, compiled } = fixture([
+    "point Origin = coordinate(x: 100, y: 50)",
+    "const width: number = 7", "const takeLeft: boolean = false",
+    "const P: point = if (takeLeft) { Origin + (::width, 0) } else { Origin - (::width, 0) }",
+    'text Tag = label(text: "guard", anchor: P, size: 3)'
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const positions = [...source.normalizedSource.matchAll(/::width/g)].map(match => match.index);
+  for (const caret of positions) {
+    expect(queryDslReferenceSpellingEdits(source, compiled, caret + 1).shorten?.newText).toBe("width");
+  }
+  const graph = compiled.typedDependencyGraph!;
+  const directByEndpointId = new Map(graph.directByEndpointId);
+  for (const [key, edges] of directByEndpointId) {
+    directByEndpointId.set(key, edges.map(edge => edge.from.kind === "geometry-value"
+      ? { ...edge, from: { ...edge.from, rootConstruction: undefined } } : edge));
+  }
+  expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: { ...graph, directByEndpointId } },
+    positions[0]! + 1)).toEqual({});
+});
+
+it("spells builtin geometry operands without changing endpoint keys or the selected immutable occurrence", () => {
+  const text = [
+    "point P = coordinate(x: 100, y: 50)",
+    "line Axis = segment(start: P, end: (200, 50))",
+    "const Other: point = coordinate(x: 100, y: 50)",
+    "const length: number = distance(::Axis#end, ::Other) + lineAngle(::Axis#start, Axis#end)"
+  ].join("\n");
+  const { source, compiled } = fixture(text);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const [operand, name, alternate, direction] of [
+    ["::Axis#end", "::Axis", "Axis", "shorten"],
+    ["::Other", "::Other", "Other", "shorten"],
+    ["::Axis#start", "::Axis", "Axis", "shorten"],
+    ["Axis#end)", "Axis", "::Axis", "expand"]
+  ] as const) {
+    const from = source.normalizedSource.lastIndexOf(operand);
+    const edit = queryDslReferenceSpellingEdits(source, compiled, from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: alternate });
+    if (operand.includes("#"))
+      expect(queryDslReferenceSpellingEdits(source, compiled, from + name.length + 1)).toEqual({});
+  }
+});
+
+it("keeps a const point operand distinct from both a co-located point and a materialized from drawable", () => {
+  const { source, compiled } = fixture([
+    "point Origin = coordinate(x: 100, y: 50)",
+    "const p: point = coordinate(x: 100, y: 50)",
+    "line L = segment(start: ::p, end: Origin)",
+    "point Materialized = from(source: ::p)"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const positions = [...source.normalizedSource.matchAll(/::p\b/g)].map(match => match.index);
+  for (const from of positions) {
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten)
+      .toEqual({ from, to: from + 3, expectedText: "::p", newText: "p" });
+    expect(queryDslReferenceSpellingEdits(source, {
+      ...compiled, geometryInputTargetsByElementId: undefined, moduleGeometryRuntime: undefined
+    }, from + 1)).toEqual({});
+  }
+});
+
+it("spells a builtin geometry operand inside a drawable numeric argument", () => {
+  const { compiled, edit } = use([
+    "point P = coordinate(x: 100, y: 50)",
+    "point Q = coordinate(x: 200, y: 50)",
+    "point Output = coordinate(x: distance(::P, Q), y: 0)"
+  ].join("\n"), "::P");
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(edit.shorten?.newText).toBe("P");
+});
+
+it("spells typed string and boolean properties without changing the selected property slot", () => {
+  const text = [
+    'const title: string = "Draft"',
+    "const extend: boolean = true",
+    "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
+    "point C = coordinate(x: 0, y: 10)", "point D = coordinate(x: 10, y: 10)",
+    "line AB = segment(start: A, end: B)", "line CD = segment(start: C, end: D)",
+    "point X = intersection(line1: AB, line2: CD, extensions: ::extend)",
+    "text Tag = label(text: ::title, anchor: none, size: 3)"
+  ].join("\n");
+  const { source, compiled } = fixture(text);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const [token, value] of [["::extend", "extend"], ["::title", "title"]] as const) {
+    const caret = source.normalizedSource.lastIndexOf(token);
+    expect(queryDslReferenceSpellingEdits(source, compiled, caret + 1).shorten?.newText).toBe(value);
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, propertyBindings: undefined }, caret + 1)).toEqual({});
+  }
+});
+
+it("spells an external const in unused record definition templates without touching self", () => {
+  const text = [
+    "const allowance: number = 5",
+    "record Seam(wide: number = ::allowance) {",
+    "  const notch: number = self.wide + ::allowance",
+    "}"
+  ].join("\n");
+  const { source, compiled } = fixture(text);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const names = [...source.normalizedSource.matchAll(/::allowance/g)];
+  expect(compiled.recordDefinitionScalarTemplates?.size).toBe(2);
+  for (const { index: from } of names) {
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten)
+      .toEqual({ from, to: from + 11, expectedText: "::allowance", newText: "allowance" });
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, recordDefinitionScalarTemplates: undefined }, from + 1)).toEqual({});
+    expect(queryDslReferenceSpellingEdits({ ...source, sourceRevision: 6 }, compiled, from + 1)).toEqual({});
+  }
+  expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.indexOf("self.wide") + 2)).toEqual({});
+});
+
+it("uses only the fresh root's record template even when an ordinary saved import is present", async () => {
+  const dependency = {
+    kind: "dependency-saved" as const, documentId: documentIdFromHost("file:///typed-spelling/lib.nui"),
+    savedSourceFingerprint: savedSourceFingerprintFromHost("record-template-library"),
+    normalizedSource: "nui 1\nexport module Shape() {\n  point A = coordinate(x: 3, y: 4)\n  export { A: A }\n}"
+  };
+  const build = async (revision: number, name: string) => {
+    const source = { sourceRevision: revision, normalizedSource: [
+      "nui 1", 'import "./lib.nui" as lib', `const ${name}: number = 5`,
+      "record Seam(wide: number) {", `  const notch: number = self.wide + ::${name}`, "}"
+    ].join("\n") };
+    const root = { ...source, kind: "root-current" as const, documentId: documentIdFromHost("file:///typed-spelling/root.nui") };
+    const graph = await buildMultiDocumentImportGraph({
+      root, declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: true,
+      loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: dependency }) }
+    });
+    const artifact = graph.nodes.get(root.documentId)!.artifact;
+    const runtime = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }));
+    expect(runtime.valid).toBe(true);
+    const compiled = compileDslDocument(source.normalizedSource, {
+      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+      sourceRevision: source.sourceRevision, moduleRuntimeContext: runtime
+    });
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    return { source, compiled };
+  };
+  const first = await build(10, "allowance");
+  const second = await build(11, "margin");
+  const caret = second.source.normalizedSource.lastIndexOf("::margin") + 1;
+  expect(queryDslReferenceSpellingEdits(second.source, second.compiled, caret).shorten?.newText).toBe("margin");
+  expect(queryDslReferenceSpellingEdits(second.source, first.compiled, caret)).toEqual({});
+  expect(second.compiled.recordDefinitionScalarTemplates).not.toBe(first.compiled.recordDefinitionScalarTemplates);
+  expect(queryDslReferenceSpellingEdits(second.source, {
+    ...second.compiled, recordDefinitionScalarTemplates: first.compiled.recordDefinitionScalarTemplates
+  }, caret)).toEqual({});
+});
+
+it("spells only the authored nominal record receiver, even when aliases share a scalar backing", () => {
+  const text = [
+    "record Pair(width: number)",
+    "const original: Pair = Pair(width: 5)",
+    "const alias: Pair = original",
+    "const alternate: Pair = original",
+    "const sample: number = ::alias.width + alternate.width"
+  ].join("\n");
+  const { source, compiled, from, edit } = use(text, "::alias");
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(edit.shorten).toEqual({ from, to: from + 7, expectedText: "::alias", newText: "alias" });
+  expect(queryDslReferenceSpellingEdits(source, compiled, from + "::alias.".length + 1)).toEqual({});
+  const relative = source.normalizedSource.lastIndexOf("alternate.width");
+  expect(queryDslReferenceSpellingEdits(source, compiled, relative + 1).expand?.newText).toBe("::alternate");
+  const after = fixture(text.replace("::alias.width", "alias.width")).compiled;
+  expect(after.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const candidate of [compiled, after]) {
+    const typed = candidate.bindingVersions?.versionsById.get("typed-spelling:5")?.initializer;
+    expect(typed).toMatchObject({ kind: "binary", left: { kind: "reference" }, right: { kind: "reference" } });
+    if (typed?.kind !== "binary" || typed.left.kind !== "reference" || typed.right.kind !== "reference") throw new Error("missing field slots");
+    expect(typed.left.bindingId).toEqual(typed.right.bindingId);
+  }
+});
+
+it.each(["base", "::base"])("keeps the exact standalone whole-record alias and runtime field identity when spelling %s", name => {
+  const text = [
+    "record Pair(width: number)",
+    "const base: Pair = Pair(width: 5)",
+    "const other: Pair = Pair(width: 5)",
+    `const alias: Pair = ${name}`,
+    "const sample: number = alias.width"
+  ].join("\n");
+  const { source, compiled } = fixture(text);
+  const from = source.normalizedSource.indexOf(name, source.normalizedSource.indexOf("const alias"));
+  const edit = queryDslReferenceSpellingEdits(source, compiled, from + 1)[name === "base" ? "expand" : "shorten"];
+  expect(edit?.newText).toBe(name === "base" ? "::base" : "base");
+  const after = fixture(text.replace("= " + name, "= " + edit!.newText)).compiled;
+  for (const candidate of [compiled, after]) {
+    expect(candidate.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const sem = candidate.moduleSemanticAnalysis ?? candidate.sourceSemanticAnalysis;
+    expect(sem?.rootRecordValuesByStatementId.get("typed-spelling:4")?.valueExpression).toMatchObject({
+      kind: "reference", reference: { target: { kind: "recordValue", statementId: "typed-spelling:2" } }
+    });
+    expect(candidate.bindingVersions?.versionsById.get("typed-spelling:5")?.initializer).toMatchObject({
+      kind: "reference", bindingId: "record-field-binding:16:typed-spelling:216:typed-spelling:11:0"
+    });
+  }
+});
+
+it("offers an edit at the authored scalar constructor value, not its field label or omitted default", () => {
+  const { source, compiled, from, edit } = use([
+    "const size: number = 3",
+    "record Pair(width: number, height: number = 4)",
+    "const p: Pair = Pair(width: ::size)",
+    "const sample: number = p.width"
+  ].join("\n"), "::size");
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(edit.shorten).toEqual({ from, to: from + 6, expectedText: "::size", newText: "size" });
+  expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.lastIndexOf("width:") + 1)).toEqual({});
+});
+
+it("does not shorten a whole-record reference to a distinct same-type record in the nearer Group", () => {
+  const { compiled, edit } = use([
+    "record Pair(width: number)",
+    "const base: Pair = Pair(width: 5)",
+    "group G {",
+    "  const base: Pair = Pair(width: 5)",
+    "  const alias: Pair = ::base",
+    "  const sample: number = alias.width",
+    "}"
+  ].join("\n"), "::base");
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(edit).toEqual({});
+});
+
+it("spells a collection alias, its index binding, and its length as separate sites in expressions and holes", () => {
+  const { source, compiled } = fixture([
+    "const elements: number[] = [10, 20, 30]",
+    "const alias: number[] = elements",
+    "const i: number = 0",
+    "const result: number = ::alias[::i + 1] + ::alias.length",
+    'text Tag = label(text: "${::alias[::i + 1]} ${::alias.length}", anchor: none)'
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const expected of ["::alias", "::i"]) {
+    const positions = [...source.normalizedSource.matchAll(new RegExp(expected, "g"))].map(match => match.index);
+    expect(positions.length).toBe(expected === "::alias" ? 4 : 2);
+    for (const from of positions)
+      expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten).toEqual({
+        from, to: from + expected.length, expectedText: expected, newText: expected.slice(2)
+      });
+  }
+  const length = source.normalizedSource.lastIndexOf("length");
+  expect(queryDslReferenceSpellingEdits(source, compiled, length + 1)).toEqual({});
+});
+
+it.each(["inner", "none"])("changes only the root base of an optional record path (%s)", initializer => {
+  const { source, compiled } = fixture([
+    "record Inner(x: number)",
+    "record Box(inner: Inner?)",
+    "const inner: Inner = Inner(x: 7)",
+    `const aliased: Box = Box(inner: ${initializer})`,
+    "const measure: number = ::aliased.inner?.x ?? 0",
+    'text Tag = label(text: "${::aliased.inner?.x ?? 0}", anchor: none)'
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const receivers = [...source.normalizedSource.matchAll(/::aliased/g)].map(match => match.index);
+  for (const from of receivers) {
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten).toEqual({
+      from, to: from + "::aliased".length, expectedText: "::aliased", newText: "aliased"
+    });
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + "::aliased.inner?".length)).toEqual({});
+  }
+});
+
+it.each(["total", "::total"])("spells the escaped post-loop scalar carry, not the per-iteration read or next target (%s)", name => {
+  const text = [
+    "for i in range(min: 0, max: 2, step: 1) carry total: number = 0 {",
+    "  next total = total + i",
+    "}",
+    `const result: number = ${name}`
+  ].join("\n");
+  const { source, compiled, edit } = use(text, name);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect((name === "total" ? edit.expand : edit.shorten)?.newText).toBe(name === "total" ? "::total" : "total");
+  for (const token of ["next total", "total + i"]) {
+    const caret = source.normalizedSource.indexOf(token) + (token === "next total" ? 6 : 1);
+    expect(queryDslReferenceSpellingEdits(source, compiled, caret)).toEqual({});
+  }
+});
+
+it("spells the selected value-for source, refuses binder capture in its body, and spells a different external name", () => {
+  const { source, compiled } = fixture([
+    "const item: number = 7",
+    "const increment: number = 2",
+    "const input: number[] = [1, 2]",
+    "const mapped: number[] = for item in ::input { ::item + item + ::increment }",
+    "const destination: number = mapped[0]"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const result = (token: string) => queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.indexOf(token) + 1);
+  expect(result("::input").shorten?.newText).toBe("input");
+  expect(result("::item")).toEqual({});
+  expect(result("::increment").shorten?.newText).toBe("increment");
+});
+
+it("matches each authored map to its own finalized runtime slot across siblings and coalesce", () => {
+  const { source, compiled } = fixture([
+    "const item: number = 70",
+    "const addend: number = 2",
+    "const input: number[] = [1, 2]",
+    "const gate: boolean = true",
+    "const maybe: number[]? = none",
+    "const branched: number[] = if (gate) { for item in input { ::item + item + ::addend } } else { for other in input { ::item + other + ::addend } }",
+    "const folded: number[] = maybe ?? for item in input { item + ::addend }"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const roots = [...source.normalizedSource.matchAll(/::item/g)].map(match => match.index);
+  expect(roots).toHaveLength(2);
+  expect(queryDslReferenceSpellingEdits(source, compiled, roots[0]! + 1)).toEqual({});
+  expect(queryDslReferenceSpellingEdits(source, compiled, roots[1]! + 1).shorten?.newText).toBe("item");
+  const addends = [...source.normalizedSource.matchAll(/::addend/g)].map(match => match.index);
+  expect(addends).toHaveLength(3);
+  const graph = compiled.typedDependencyGraph!;
+  expect(graph.scalarCollectionOccurrences).toBeDefined();
+  expect(Object.keys(graph)).not.toContain("scalarCollectionOccurrences");
+  for (const from of addends) {
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten?.newText).toBe("addend");
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: { ...graph } }, from + 1)).toEqual({});
+  }
+});
+
+it("preserves the different source owners of a drawable alias and the const that references it", () => {
+  const { source, compiled } = fixture([
+    "point A = coordinate(x: 0, y: 0)",
+    "const p: point = A",
+    "const q: point = ::p",
+    "point Probe = from(source: p)"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const q = source.normalizedSource.indexOf("::p");
+  const probe = source.normalizedSource.lastIndexOf("p)");
+  expect(queryDslReferenceSpellingEdits(source, compiled, q + 1).shorten)
+    .toEqual({ from: q, to: q + 3, expectedText: "::p", newText: "p" });
+  expect(queryDslReferenceSpellingEdits(source, compiled, probe).expand?.newText).toBe("::p");
+  expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: undefined }, q + 1)).toEqual({});
+});
+
+it("spells only the collection base or the index in a nominal record collection field", () => {
+  const text = [
+    "record Pair(x: number)",
+    "const pairs: Pair[] = [Pair(x: 7), Pair(x: 9)]",
+    "const i: number = 0",
+    "const result: number = ::pairs[::i].x"
+  ].join("\n");
+  const { source, compiled } = fixture(text);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const token of ["::pairs", "::i"]) {
+    const from = source.normalizedSource.lastIndexOf(token);
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten)
+      .toEqual({ from, to: from + token.length, expectedText: token, newText: token.slice(2) });
+  }
+  expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.lastIndexOf(".x") + 1)).toEqual({});
+  const rewritten = fixture(text.replace("::pairs[::i].x", "pairs[i].x")).compiled;
+  expect(rewritten.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const candidate of [compiled, rewritten]) {
+    expect(candidate.bindingVersions?.versionsById.get("typed-spelling:4")?.initializer).toMatchObject({
+      kind: "collectionIndex", collectionValueId: 'record-field-collection:["typed-spelling:2","typed-spelling:1",0]',
+      index: { kind: "reference", bindingId: "binding:typed-spelling:3" }
+    });
+  }
+});
+
+it("preserves whole-array aliases and selects just the authored scalar literal member", () => {
+  const { source, compiled } = fixture([
+    "const width: number = 7",
+    "const items: number[] = [::width, width + 2]",
+    "const alias: number[] = ::items",
+    "const result: number = alias[0]"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const [token, replacement, direction] of [
+    ["::width", "width", "shorten"], ["width + 2", "::width", "expand"], ["::items", "items", "shorten"]
+  ] as const) {
+    const from = source.normalizedSource.indexOf(token);
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1)[direction]?.newText).toBe(replacement);
+  }
+});
+
+it("keeps a drawable's geometry collection and its independently selected typed index distinct", () => {
+  const { source, compiled } = fixture([
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 10, y: 10)",
+    "const points: point[] = [A, B]",
+    "const idx: number = 0",
+    "line Probe = segment(start: ::points[::idx], end: B)"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const token of ["::points", "::idx"]) {
+    const from = source.normalizedSource.lastIndexOf(token);
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten).toEqual({
+      from, to: from + token.length, expectedText: token, newText: token.slice(2)
+    });
+    const stale = { ...compiled, moduleGeometryRuntime: undefined };
+    expect(queryDslReferenceSpellingEdits(source, stale, from + 1)).toEqual({});
+  }
+});
+
+it("selects the authored base of a catalog-backed plain record field in a standalone text hole", () => {
+  const { source, compiled } = fixture([
+    "record Pair(x: number)",
+    "const first: Pair = Pair(x: 7)",
+    "const second: Pair = Pair(x: 7)",
+    'text Tag = label(text: "${::first.x} ${second.x}", anchor: none)'
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const first = source.normalizedSource.indexOf("::first");
+  const second = source.normalizedSource.indexOf("second.x");
+  expect(queryDslReferenceSpellingEdits(source, compiled, first + 1).shorten).toEqual({
+    from: first, to: first + 7, expectedText: "::first", newText: "first"
+  });
+  expect(queryDslReferenceSpellingEdits(source, compiled, second + 1).expand?.newText).toBe("::second");
+  expect(queryDslReferenceSpellingEdits(source, compiled, first + "::first.".length)).toEqual({});
+});
+
+it.each([false, true])("spells the indexed record field hole with ordinary saved import = %s", async imported => {
+  const lines = [
+    "nui 1", ...(imported ? ['import "./lib.nui" as lib'] : []),
+    "record Pair(x: number)",
+    "const pairs: Pair[] = [Pair(x: 7), Pair(x: 9)]",
+    "const idx: number = 1",
+    'text Tag = label(text: "${::pairs[::idx].x}", anchor: none)'
+  ];
+  const source = { normalizedSource: lines.join("\n"), sourceRevision: 4 };
+  const root = { ...source, kind: "root-current" as const, documentId: documentIdFromHost("file:///indexed-record-hole/root.nui") };
+  const graph = imported ? await buildMultiDocumentImportGraph({
+    root, declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: true,
+    loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+      kind: "dependency-saved", documentId: documentIdFromHost("file:///indexed-record-hole/lib.nui"),
+      savedSourceFingerprint: savedSourceFingerprintFromHost("indexed-root-hole-library"),
+      normalizedSource: "nui 1\nexport module Shape() {\n  point A = coordinate(x: 3, y: 4)\n  export { A: A }\n}"
+    } }) }
+  }) : undefined;
+  const runtime = graph && createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }));
+  if (runtime) expect(runtime.valid).toBe(true);
+  const artifact = graph?.nodes.get(root.documentId)?.artifact;
+  const preparsed = artifact?.parsed ?? parseDslSnapshot(source, true);
+  const compiled = compileDslDocument(source.normalizedSource, {
+    preparsed, assignedStatementIds: artifact?.statementIdByStatementIndex ??
+      new Map(preparsed.statements.map((_, index) => [index, `typed-spelling:${index}`])),
+    sourceRevision: source.sourceRevision, moduleRuntimeContext: runtime
+  });
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const token of ["::pairs", "::idx"]) {
+    const from = source.normalizedSource.lastIndexOf(token);
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten?.newText).toBe(token.slice(2));
+  }
+});
+
+it("proves the base and both distinct indexes of a record-field collection in a const and a text hole", () => {
+  const { source, compiled } = fixture([
+    "record Row(xs: number[])",
+    "const rows: Row[] = [Row(xs: [7, 8]), Row(xs: [9, 10])]",
+    "const outer: number = 1",
+    "const inner: number = 0",
+    "const result: number = ::rows[::outer].xs[::inner]",
+    'text Tag = label(text: "${::rows[::outer].xs[::inner]}", anchor: none)'
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const token of ["::rows", "::outer", "::inner"]) {
+    const matches = [...source.normalizedSource.matchAll(new RegExp(token, "g"))];
+    expect(matches).toHaveLength(2);
+    for (const { index: from } of matches)
+      expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten).toEqual({
+        from, to: from + token.length, expectedText: token, newText: token.slice(2)
+      });
+  }
+});
+
+it.each([
+  ["p", "::p", ["p"]],
+  ["A", "::A", ["A"]],
+  ["points[idx]", "::points[::idx]", ["points", "idx"]]
+] as const)("keeps the selected pure geometry branch distinct for %s", (relative, rooted, tokens) => {
+  const text = (body: string) => [
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 0, y: 0)",
+    "const p: point = A",
+    "const other: point = B",
+    "const points: point[] = [A, B]",
+    "const idx: number = 0",
+    `const selected: point = if (true) { ${body} } else { other }`
+  ].join("\n");
+  for (const absolute of [false, true]) {
+    const body = absolute ? rooted : relative;
+    const { source, compiled } = fixture(text(body));
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+    const sites = semantic?.rootGeometryReferencesByStatementId.get("typed-spelling:7");
+    const expectedTarget = relative === "p"
+      ? { kind: "geometryValue", statementId: "typed-spelling:3", declaredInterfaceType: "point" }
+      : relative === "A" ? { kind: "sourceGeometry", statementId: "typed-spelling:1", geometryKind: "point" }
+        : { kind: "collectionIndex", collectionValueId: "typed-spelling:5", elementInterfaceType: "point",
+            index: { references: [{ target: { bindingId: "binding:typed-spelling:6" } }] } };
+    expect(sites).toMatchObject([
+      { parameterKey: "value:then", reference: { role: "pointReference", target: expectedTarget } },
+      { parameterKey: "value:else", reference: { role: "pointReference", target: { kind: "geometryValue", statementId: "typed-spelling:4" } } }
+    ]);
+    expect(compiled.geometryValueProgram?.find(entry => entry.occurrence.sourceStatementId === "typed-spelling:7")?.construction)
+      .toMatchObject({ kind: "if", thenBranch: { kind: "reference", target: relative === "points[idx]"
+        ? { kind: "geometryInputTarget", target: { collectionValueId: "typed-spelling:5",
+            index: { bindingId: "binding:typed-spelling:6" } } } : { statementId: "typed-spelling:1" } },
+        elseBranch: { kind: "reference", target: { statementId: "typed-spelling:2" } } });
+    const fromBody = source.normalizedSource.lastIndexOf(body);
+    for (const name of tokens) {
+      const token = absolute ? `::${name}` : name;
+      const from = fromBody + body.indexOf(token);
+      expect(queryDslReferenceSpellingEdits(source, compiled, from + 1)[absolute ? "shorten" : "expand"]).toEqual({
+        from, to: from + token.length, expectedText: token, newText: absolute ? name : `::${name}`
+      });
+      expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: undefined }, from + 1)).toEqual({});
+    }
+  }
+});
+
+it.each([
+  ["drawable alias", "point", "coordinate(x: 1, y: 2)", "const probe: point = %", "point"],
+  ["drawable property", "line", "segment(start: (0, 0), end: (3, 4))", "const probe: number = %#length", "line"],
+  ["numeric operand", "number", "7", "point Probe = coordinate(x: %, y: 0)", "const"],
+  ["text hole", "number", "7", 'text Label = label(text: "${%}", anchor: none)', "const"],
+  ["scalar collection length", "number[]", "[7, 8]", "const probe: number = %.length", "const"],
+  ["geometry collection input", "point[]", "[Anchor]", "const probe: point = %[idx]", "const"],
+  ["scalar collection", "number[]", "[7, 8]", "const probe: number = %[0]", "const"],
+  ["whole collection", "number[]", "[7, 8]", "const probe: number[] = %", "const"],
+  ["record value", "Pair", "Pair(x: 7)", "const probe: Pair = %", "const"],
+  ["record field", "Pair", "Pair(x: 7)", "const probe: number = %.x", "const"],
+  ["record optional field", "Box", "Box(inner: Pair(x: 7))", "const probe: number = %.inner?.x ?? 0", "const"],
+  ["indexed record field", "Pair[]", "[Pair(x: 7)]", "const probe: number = %[idx].x", "const"],
+] as const)("root Group vs nearer instance at each authored dispatch: %s", (_kind, type, initializer, useLine, declaration) => {
+  const absolute = "::Section::target";
+  const target = declaration === "const" ? `const target: ${type} = ${initializer}` : `${declaration} target = ${initializer}`;
+  const extras = type === "point[]" ? ["  point Anchor = coordinate(x: 1, y: 2)"] : [];
+  const text = (name: string, shadow: boolean) => [
+    "record Pair(x: number)", "record Box(inner: Pair?)", "const idx: number = 0",
+    "group Section {", ...extras, `  ${target}`, "}",
+    "module Maker() {", ...extras, `  ${target}`, "  export { target: target }", "}",
+    "group Inner {", ...(shadow ? ["  instance Section = Maker()"] : []),
+    `  ${useLine.replace("%", name)}`, "}"
+  ].join("\n");
+  const relative = "Section::target";
+  for (const shadow of [false, true]) {
+    const hit = use(text(absolute, shadow), absolute);
+    expect(hit.compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(hit.edit).toEqual(shadow ? {} : {
+      shorten: { from: hit.from, to: hit.from + absolute.length, expectedText: absolute, newText: relative }
+    });
+  }
+  const reversed = use(text(relative, false), relative);
+  expect(reversed.compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(reversed.edit).toEqual({
+    expand: { from: reversed.from, to: reversed.from + relative.length, expectedText: relative, newText: absolute }
+  });
+});
+
+it.each([false, true])("selects a collection's base and index inside a point offset (inline=%s)", inline => {
+  const operand = "::points[::idx] + (3, 4)";
+  const { source, compiled } = fixture([
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 10, y: 10)",
+    "const points: point[] = [A, B]",
+    "const idx: number = 1",
+    inline ? `text Tag = label(text: "close", anchor: ${operand})` : `const selected: point = ${operand}`
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const token of ["::points", "::idx"]) {
+    const from = source.normalizedSource.lastIndexOf(token);
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten).toEqual({
+      from, to: from + token.length, expectedText: token, newText: token.slice(2)
+    });
+  }
+});
+
+it.each([false, true])("spells exact ordinary collection branch, scrutinee and literal slots (rooted=%s)", absolute => {
+  const name = (bare: string) => absolute ? `::${bare}` : bare;
+  const { source, compiled } = fixture([
+    "const gate: boolean = true",
+    "const input: number[] = [7]",
+    "const maybe: number[]? = [7]",
+    "const n: number = 7",
+    `const a: number[] = if (${name("gate")}) { ${name("input")} } else { [${name("n")}] }`,
+    `const b: number[] = match ${name("maybe")} { none => input some values => ${name("maybe")} ?? values }`,
+    `const c: number[] = ${name("maybe")} ?? input`,
+    "point Probe = coordinate(x: a[0] + b[0], y: c[0])"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const program = compiled.typedDependencyGraph?.scalarCollectionOccurrences;
+  expect(program?.get("typed-spelling:5")).toMatchObject({kind: "if", condition: {bindingId: "binding:typed-spelling:1"},
+    thenValueId: "typed-spelling:5:then", elseValueId: "typed-spelling:5:else"});
+  expect(program?.get("typed-spelling:5:then")).toMatchObject({kind: "alias", targetValueId: "typed-spelling:2"});
+  expect(program?.get("typed-spelling:5:else")).toMatchObject({kind: "literal",
+    members: [{kind: "binding", bindingId: "binding:typed-spelling:4"}]});
+  expect(program?.get("typed-spelling:6")).toMatchObject({kind: "match",
+    scrutinee: {kind: "optionalMember", member: "length", target: {kind: "collectionLength", collectionValueId: "typed-spelling:3"}},
+    arms: [{label: "none"}, {label: "some", collectionBinderId: expect.any(String)}]});
+  const match = program?.get("typed-spelling:6");
+  if (match?.kind !== "match" || !match.arms[1]?.collectionBinderId) throw new Error("missing typed optional-match binder");
+  expect(program?.get("typed-spelling:6:arm:none")).toMatchObject({kind: "alias", targetValueId: "typed-spelling:2"});
+  expect(program?.get("typed-spelling:6:arm:some:left")).toMatchObject({kind: "alias", targetValueId: "typed-spelling:3"});
+  expect(program?.get("typed-spelling:6:arm:some:right")).toMatchObject({kind: "alias", targetValueId: match.arms[1].collectionBinderId});
+  expect(program?.get("typed-spelling:7:left")).toMatchObject({kind: "alias", targetValueId: "typed-spelling:3"});
+  expect(program?.get("typed-spelling:7:right")).toMatchObject({kind: "alias", targetValueId: "typed-spelling:2"});
+  const offset = source.normalizedSource.indexOf("const a:");
+  const tail = source.normalizedSource.slice(offset);
+  for (const [pattern, bare] of [
+    [/if \((?:::)?gate\)/, "gate"], [/\{ (?:::)?input \}/, "input"], [/\[(?:::)?n\]/, "n"],
+    [/match (?:::)?maybe/, "maybe"], [/=> (?:::)?maybe \?\? values/, "maybe"], [/= (?:::)?maybe \?\? input/, "maybe"]
+  ] as const) {
+    const hit = tail.match(pattern);
+    if (hit?.index === undefined) throw new Error(`fixture missing ${bare}`);
+    const token = name(bare);
+    const from = offset + hit.index + hit[0].indexOf(token);
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1)[absolute ? "shorten" : "expand"]).toEqual({
+      from, to: from + token.length, expectedText: token, newText: absolute ? bare : `::${bare}`
+    });
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: undefined }, from + 1)).toEqual({});
+  }
+});
+
+it("refuses binder capture when shortening a match arm's rooted collection reference", () => {
+  const { source, compiled } = fixture([
+    "const input: number[]? = [7]",
+    "const separate: number[]? = [7]",
+    "const selected: number[] = match separate { none => [0] some input => ::input ?? input }",
+    "point Probe = coordinate(x: selected[0], y: 0)"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const program = compiled.typedDependencyGraph?.scalarCollectionOccurrences;
+  const match = program?.get("typed-spelling:3");
+  if (match?.kind !== "match" || !match.arms[1]?.collectionBinderId) throw new Error("missing binder");
+  expect(program?.get("typed-spelling:3:arm:some:left")).toMatchObject({kind: "alias", targetValueId: "typed-spelling:1"});
+  expect(program?.get("typed-spelling:3:arm:some:right")).toMatchObject({kind: "alias", targetValueId: match.arms[1].collectionBinderId});
+  for (const from of [source.normalizedSource.indexOf("::input"), source.normalizedSource.lastIndexOf("input")]) {
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1)).toEqual({});
+  }
+});
+
+it.each([false, true])("proves ordinary collection and index reads inside a condition and literal expression (rooted=%s)", absolute => {
+  const name = (name: string) => absolute ? `::${name}` : name;
+  const { source, compiled } = fixture([
+    "const input: number[] = [7]",
+    "const idx: number = 0",
+    `const r: number[] = if (${name("input")}[${name("idx")}] > 0) { [${name("input")}[${name("idx")}] + 1] } else { [0] }`,
+    "point Probe = coordinate(x: r[0], y: 0)"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const program = compiled.typedDependencyGraph?.scalarCollectionOccurrences;
+  const read = {kind: "collectionIndex", collectionValueId: "typed-spelling:1", collectionLength: 1,
+    index: {kind: "reference", bindingId: "binding:typed-spelling:2"}};
+  expect(program?.get("typed-spelling:3")).toMatchObject({kind: "if", condition: {kind: "binary", left: read}});
+  expect(program?.get("typed-spelling:3:then")).toMatchObject({kind: "map", body: {kind: "binary", left: read}});
+  const body = source.normalizedSource.slice(source.normalizedSource.indexOf("const r:"));
+  for (const [index, bare] of ["input", "idx"].entries()) {
+    const token = name(bare);
+    const start = source.normalizedSource.length - body.length;
+    const occurrences = [...body.matchAll(new RegExp(index === 0 ? `${token}\\[` : `${token}\\]`, "g"))];
+    expect(occurrences).toHaveLength(2);
+    for (const occurrence of occurrences) {
+      const from = start + occurrence.index;
+      expect(queryDslReferenceSpellingEdits(source, compiled, from + 1)[absolute ? "shorten" : "expand"]).toEqual({
+        from, to: from + token.length, expectedText: token, newText: absolute ? bare : `::${bare}`
+      });
+    }
+  }
+});
+
+it.each([false, true])("spells a branch alias even without an execution consumer (rooted=%s)", absolute => {
+  const name = absolute ? "::input" : "input";
+  const { compiled, edit, from } = use([
+    "const input: number[]? = [7]", "const separate: number[] = [7]",
+    `const out: number[] = ${name} ?? separate`
+  ].join("\n"), name);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(compiled.typedDependencyGraph?.scalarCollectionOccurrences?.get("typed-spelling:3")).toBeUndefined();
+  expect(compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.genericValuesByStatementId.get("typed-spelling:3")?.value)
+    .toMatchObject({kind: "coalesce", left: {kind: "alias", targetValueId: "typed-spelling:1"},
+      right: {kind: "alias", targetValueId: "typed-spelling:2"}});
+  expect(edit[absolute ? "shorten" : "expand"]).toEqual({
+    from, to: from + name.length, expectedText: name, newText: absolute ? "input" : "::input"
+  });
+});
+
+it("shares collection-index proof in a value-for body without mistaking its binder for a declaration", () => {
+  const { source, compiled } = fixture([
+    "const input: number[] = [7]",
+    "const idx: number = 0",
+    "const out: number[] = for input in input { ::input[::idx] + input }",
+    "point Probe = coordinate(x: out[0], y: 0)"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(compiled.typedDependencyGraph?.scalarCollectionOccurrences?.get("typed-spelling:3")).toMatchObject({
+    kind: "map", body: {kind: "binary", left: {kind: "collectionIndex", collectionValueId: "typed-spelling:1",
+      index: {kind: "reference", bindingId: "binding:typed-spelling:2"}}}
+  });
+  const rooted = source.normalizedSource.indexOf("::input");
+  const idx = source.normalizedSource.indexOf("::idx");
+  expect(queryDslReferenceSpellingEdits(source, compiled, rooted + 1)).toEqual({});
+  expect(queryDslReferenceSpellingEdits(source, compiled, idx + 1).shorten?.newText).toBe("idx");
+  expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.lastIndexOf("input") + 1)).toEqual({});
+});
+
+it.each([
+  ["drawable", "Origin", "#x"], ["immutable", "Anchor", "#x"],
+  ["record", "pair", ".x"], ["optional record", "maybe", ".inner?.x ?? 0"],
+  ["ordinary collection length", "xs", ".length"], ["geometry builtin", "Origin", ""]
+] as const)("shares the %s receiver proof across collection control and literal slots", (kind, bare, suffix) => {
+  for (const absolute of [false, true]) {
+    const token = absolute ? `::${bare}` : bare;
+    const value = kind === "geometry builtin" ? `distance(${token}, Anchor)` : token + suffix;
+    const conditionOwnsReceiver = kind === "drawable" || kind === "ordinary collection length";
+    const conditionText = conditionOwnsReceiver ? `(${value}) > 0` : "true";
+    const { source, compiled } = fixture([
+      "point Origin = coordinate(x: 7, y: 0)",
+      "const Anchor: point = coordinate(x: 7, y: 1)",
+      "record Pair(x: number)", "record Box(inner: Pair?)",
+      "const pair: Pair = Pair(x: 7)", "const maybe: Box = Box(inner: pair)",
+      "const xs: number[] = [7]",
+      `const out: number[] = if (${conditionText}) { [(${value}) + 1] } else { xs }`,
+      "point Probe = coordinate(x: out[0], y: 0)"
+    ].join("\n"));
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const declaration = source.normalizedSource.indexOf("const out:");
+    const first = source.normalizedSource.indexOf(token, declaration);
+    const ranges = conditionOwnsReceiver ? [first, source.normalizedSource.indexOf(token, first + token.length)] : [first];
+    for (const from of ranges) {
+      expect(queryDslReferenceSpellingEdits(source, compiled, from + 1)[absolute ? "shorten" : "expand"]).toEqual({
+        from, to: from + token.length, expectedText: token, newText: absolute ? bare : `::${bare}`
+      });
+    }
+  }
+});

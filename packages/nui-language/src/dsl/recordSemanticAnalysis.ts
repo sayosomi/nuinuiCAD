@@ -648,7 +648,8 @@ const analyzeRecordValueLeaf = ({
     const parsedReference = parseDslSourceReference(initializer);
     if (
       parsedReference.kind !== "valid" ||
-      parsedReference.reference.path.absolute ||
+      (parsedReference.reference.path.absolute &&
+        (!input.stagedAuthoredEndpoint || moduleOwnerIndexOf(statements, statementIndex) !== null)) ||
       parsedReference.reference.path.segments.length === 0 ||
       parsedReference.reference.property !== null
     ) {
@@ -658,10 +659,11 @@ const analyzeRecordValueLeaf = ({
     const name = parsedReference.reference.pathText;
     let targetTypeIdentity: RecordTypeIdentity | null = null;
     let targetValueType: DslValueType | undefined;
-    const lookup = parsedReference.reference.path.segments.length === 1
+    const absolute = parsedReference.reference.path.absolute;
+    const lookup = absolute || parsedReference.reference.path.segments.length === 1
       ? input.resolveDeclaration(statementIndex, name)
       : null;
-    const parameterSemantic = lookup === null || lookup.kind === "resolved" || lookup.kind === "ambiguous"
+    const parameterSemantic = absolute || lookup === null || lookup.kind === "resolved" || lookup.kind === "ambiguous"
       ? null
       : recordModuleParameterAt(
           statements,

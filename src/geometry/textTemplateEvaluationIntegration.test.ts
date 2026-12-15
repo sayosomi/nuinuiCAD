@@ -628,3 +628,75 @@ describe("#2240 root typed label holes use canonical values without a const cons
   });
 
 });
+
+it.each(["", "::"])("lowers a direct nominal record collection field hole in both evaluators (%s)", prefix => {
+  const source = [
+    "nui 1",
+    "record Pair(x: number)",
+    "const pairs: Pair[] = [Pair(x: 7), Pair(x: 9)]",
+    "const idx: number = 1",
+    `text T = label(text: "\${${prefix}pairs[${prefix}idx].x}", anchor: none, size: 3)`
+  ].join("\n");
+  const snapshot = compileFreshCanonicalText(source);
+  expect(snapshot.diagnostics).toEqual([]);
+  expect(snapshot.doc).not.toBeNull();
+  const { doc } = snapshot;
+  const hole = doc.textTemplates?.values().next().value?.segments[0];
+  expect(hole).toMatchObject({
+    kind: "hole", holeKind: "number", canonicalRootValue: true,
+    expression: { kind: "collectionIndex", type: { kind: "number" },
+      index: { kind: "reference", type: { kind: "number" } } }
+  });
+  if (hole?.kind !== "hole" || hole.holeKind !== "number" || hole.expression.kind !== "collectionIndex")
+    throw new Error("missing runtime nominal field projection");
+  const projectedId = hole.expression.collectionValueId;
+  const descriptor = doc.scalarProgram?.collectionValues?.find(value => value.valueId === projectedId);
+  expect(descriptor).toMatchObject({ kind: "recordField",
+    sourceValueId: doc.statementMap.statementIdByStatementIndex?.get(2),
+    field: { recordStatementId: doc.statementMap.statementIdByStatementIndex?.get(1), fieldIndex: 0 } });
+  const elements = doc.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+  const elementId = elements.find(element => element.name === "T")!.id;
+  const ts = evaluateElements(elements, options);
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements, options));
+  for (const result of [ts, rust]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(elementId)).toMatchObject({ kind: "text", text: "9" });
+  }
+});
+
+it("keeps the two independent indexes of a nominal record-field collection in a direct typed hole", () => {
+  const source = [
+    "nui 1",
+    "record Row(xs: number[])",
+    "const rows: Row[] = [Row(xs: [7, 8]), Row(xs: [9, 10])]",
+    "const outer: number = 1",
+    "const inner: number = 1",
+    'text T = label(text: "${::rows[::outer].xs[::inner]}", anchor: none, size: 3)'
+  ].join("\n");
+  const snapshot = compileFreshCanonicalText(source);
+  expect(snapshot.diagnostics).toEqual([]);
+  expect(snapshot.doc).not.toBeNull();
+  const { doc } = snapshot;
+  const template = doc.textTemplates?.values().next().value;
+  const hole = template?.segments[0];
+  if (hole?.kind !== "hole" || hole.holeKind !== "number" || hole.expression.kind !== "collectionIndex")
+    throw new Error("missing field collection index");
+  expect(hole.canonicalRootValue).toBe(true);
+  const fieldProjection = hole.expression.collectionValueId;
+  const ids = doc.statementMap.statementIdByStatementIndex;
+  expect(hole.expression.index).toMatchObject({ kind: "reference", bindingId: "binding:" + ids?.get(4) });
+  expect(doc.scalarProgram?.collectionValues?.find(value => value.valueId === fieldProjection)).toMatchObject({
+    kind: "if", condition: { kind: "binary", left: { kind: "reference", bindingId: "binding:" + ids?.get(3) } }
+  });
+  const elements = doc.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+  const elementId = elements.find(element => element.name === "T")!.id;
+  for (const result of [
+    evaluateElements(elements, options),
+    evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))
+  ]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(elementId)).toMatchObject({ kind: "text", text: "10" });
+  }
+});

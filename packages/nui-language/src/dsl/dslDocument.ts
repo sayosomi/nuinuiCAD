@@ -29,7 +29,7 @@ import {
   remapTypedExpressionSourceOrders,
   remapGeometryInputTargetSourceOrders
 } from "../scalars/scalarProgram";
-import { analyzeTypedDeclarations } from "../scalars/typedDeclarationAnalysis";
+import { analyzeTypedDeclarations, type TypedDeclarationAnalysis } from "../scalars/typedDeclarationAnalysis";
 import { resolveReferencesAtSites } from "../scalars/bindingResolution";
 import { bindingIssuesToDiagnostics } from "../scalars/bindingIssueDiagnostics";
 import { optionalCollectionMatchPresenceProjection } from "../scalars/expressionTypecheck";
@@ -286,6 +286,8 @@ export type CompiledDslDocument = {
   scalarProgram?: ScalarProgram;
   bindingAnalysis?: BindingAnalysis;
   scalarProgramPositionMap?: ScalarProgramPositionMap;
+  /** Borrowed exact-current validation templates; never a runtime catalog. */
+  recordDefinitionScalarTemplates?: TypedDeclarationAnalysis["recordDefaults"];
   /** Task 22 compiled property binding sources, keyed by propertyBindingOccurrenceKey. */
   propertyBindings?: ReadonlyMap<string, ScalarValueSource>;
   /** Task 48: Task 22's property binding sources grouped by bindingId - see
@@ -6765,6 +6767,8 @@ export const compileDslDocument = (
       ...(scalarProgram ? { scalarProgram } : {}),
       ...(scalarAnalysis ? { bindingAnalysis: scalarAnalysis.bindingAnalysis } : {}),
       ...(documentScalarAnalysis ? { scalarProgramPositionMap: documentScalarAnalysis.positionMap } : {}),
+      ...(documentScalarAnalysis?.recordDefaults
+        ? { recordDefinitionScalarTemplates: documentScalarAnalysis.recordDefaults } : {}),
       ...(documentScalarAnalysis?.staticNameReferencesByStatementIndex
         ? { staticNameReferencesByStatementIndex: documentScalarAnalysis.staticNameReferencesByStatementIndex } : {}),
       ...(geometryInputTargetsByElementId.size ? { geometryInputTargetsByElementId } : {}),
@@ -6994,6 +6998,8 @@ export const compileDslDocument = (
     ...(scalarProgram ? { scalarProgram } : {}),
     ...(scalarAnalysis ? { bindingAnalysis: scalarAnalysis.bindingAnalysis } : {}),
     ...(documentScalarAnalysis ? { scalarProgramPositionMap: documentScalarAnalysis.positionMap } : {}),
+    ...(documentScalarAnalysis?.recordDefaults
+      ? { recordDefinitionScalarTemplates: documentScalarAnalysis.recordDefaults } : {}),
     ...(documentScalarAnalysis?.staticNameReferencesByStatementIndex
       ? { staticNameReferencesByStatementIndex: documentScalarAnalysis.staticNameReferencesByStatementIndex } : {}),
     ...(geometryInputTargetsByElementId.size ? { geometryInputTargetsByElementId } : {}),

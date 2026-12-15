@@ -1002,6 +1002,25 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       });
   };
 
+  // An exact absolute path through an ordinary root namespace is not the
+  // legacy relative Module receiver. Only callers that can prove their own
+  // declaration family bypass the speculative legacy probe.
+  const ordinaryAbsoluteGroupDeclaration = (
+    statementIndex: number, ownerIndex: number | null, path: ReturnType<typeof parseDslReferenceToken>
+  ) => {
+    if (!input.stagedRootScalarReferenceRoles || ownerIndex !== null || !path.absolute || path.segments.length < 2) return null;
+    const lookup = resolveSourceLexicalPath(sourceNamespace, statementIndex, path);
+    return lookup.kind === "resolved" ? lookup.declaration : null;
+  };
+
+  const hasOrdinaryAbsoluteCollection = (
+    statementIndex: number, ownerIndex: number | null, path: ReturnType<typeof parseDslReferenceToken>
+  ): boolean => {
+    const declaration = ordinaryAbsoluteGroupDeclaration(statementIndex, ownerIndex, path);
+    return declaration?.kind === "typedDeclaration" && declaration.statement.kind === "typedDeclaration" &&
+      isDslArrayValueType(dslRequiredValueTypeOf(declaration.statement.valueType));
+  };
+
   const resolveSourceScalar = (
     statementIndex: number,
     ownerIndex: number | null,
@@ -1016,7 +1035,19 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // editor consumers can use them without reconstructing `instance::member`.
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const referenceTextStart = referenceSpan.end - referenceSpan.start === name.length + 1 ? 1 : 0;
-    const qualified = authoredExport ?? resolveQualifiedModuleExport(lookupIndex, ownerIndex, name, referenceSpan, referenceTextStart);
+    const path = parseDslReferenceToken(name);
+    // An absolute ordinary scalar path is rooted, even if a nearer
+    // same-name Module instance exists. Keep actual Module exports on
+    // their existing explicit-member path.
+    const rooted = !authoredExport && input.stagedRootScalarReferenceRoles && ownerIndex === null &&
+      path.absolute && path.segments.length > 1
+      ? resolveModuleLexicalPath(lookupIndex, ownerIndex, path) : null;
+    const rootedScalar = rooted?.kind === "resolved" && rooted.declaration.kind === "typedDeclaration" &&
+      rooted.declaration.statement.kind === "typedDeclaration" &&
+      scalarExpressionTypeOfDslValueType(rooted.declaration.statement.valueType)
+      ? rooted : null;
+    const qualified = authoredExport ?? (rootedScalar ? null :
+      resolveQualifiedModuleExport(lookupIndex, ownerIndex, name, referenceSpan, referenceTextStart));
     if (qualified?.kind === "deferred") {
       const scalarExport = qualifiedScalarExportFor(qualified);
       if (scalarExport?.kind === "scalar") {
@@ -1118,8 +1149,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         })
       };
     }
-    const record = recordSourceLookup(lookupIndex, ownerIndex, name, referenceSpan);
-    if (record.kind === "record") {
+    const record = rootedScalar ? null : recordSourceLookup(lookupIndex, ownerIndex, name, referenceSpan);
+    if (record?.kind === "record") {
       return {
         target: null,
         type: null,
@@ -1132,13 +1163,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         )
       };
     }
-    if (record.kind === "blocked") {
+    if (record?.kind === "blocked") {
       return { target: null, type: null, resolution: record.resolution === "outerCapture" ? "outerCapture" : record.resolution === "ambiguous" ? "invalid" : record.resolution, diagnostic: record.diagnostic };
     }
-    const path = parseDslReferenceToken(name);
-    const lookup = path.absolute || path.segments.length > 1
+    const lookup = rootedScalar ?? (path.absolute || path.segments.length > 1
       ? resolveModuleLexicalPath(lookupIndex, ownerIndex, path)
-      : resolveModuleLexicalDeclaration(lookupIndex, ownerIndex, name);
+      : resolveModuleLexicalDeclaration(lookupIndex, ownerIndex, name));
     if (lookup.kind === "parameter") {
       if (lookup.parameter.parameter.recordTypeIdentity) {
         return {
@@ -1393,7 +1423,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (authored && !explicit) {
       return invalid(null, "invalid", "module-undefined-instance-reference", "公開 collection の Module instance を解決できません。", authored.receiver.nameSpan);
     }
-    const qualified = explicit ?? (path.segments.length > 1
+    const qualified = explicit ?? (path.segments.length > 1 && !hasOrdinaryAbsoluteCollection(statementIndex, ownerIndex, path)
       ? resolveQualifiedModuleExport(statementIndex, ownerIndex, reference.name, reference.span, reference.span.end - reference.span.start === reference.name.length + 1 ? 1 : 0)
       : null);
     if (qualified?.kind === "deferred") {
@@ -2473,7 +2503,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
     }
     const path = parseDslReferenceToken(base);
-    const qualified = authoredExport ?? (path.segments.length > 1
+    const qualified = authoredExport ?? (path.segments.length > 1 &&
+      ordinaryAbsoluteGroupDeclaration(statementIndex, ownerIndex, path)?.kind !== "recordValue"
       ? resolveQualifiedModuleExport(statementIndex, ownerIndex, base, span)
       : null);
     if (qualified?.kind === "deferred") {
@@ -2891,7 +2922,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         ? resolveAuthoredInstanceExport(lookupIndex, ownerIndex,
           { name: member.receiver.name, nameSpan: physicalSpan(member.receiver.nameSpan) },
           { name: member.member.name, nameRange: physicalSpan(member.member.nameRange) })
-        : path.segments.length > 1 && !indexedEndpoint
+        : path.segments.length > 1 && !indexedEndpoint && !hasOrdinaryAbsoluteCollection(lookupIndex, ownerIndex, path)
           ? resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, baseSpan) : null;
       if (member && !qualified) {
         const capture = authoredInstanceOuterCapture(
@@ -5574,7 +5605,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // property fallback gets a chance to report a misleading element error.
     if (reference.occurrenceIndex && collectionAnalysis) {
       const collectionPath = parseDslReferenceToken(reference.elementName);
-      const qualified = authoredCollectionExport ?? (collectionPath.segments.length > 1
+      const qualified = authoredCollectionExport ?? (collectionPath.segments.length > 1 &&
+        !hasOrdinaryAbsoluteCollection(lookupIndex, ownerIndex, collectionPath)
         ? resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan)
         : null);
       const qualifiedCollection = qualified?.kind === "deferred" ? qualifiedCollectionExportFor(qualified) : null;
@@ -5616,7 +5648,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             indexedSource,
             indexedSpan,
             elementType.identity,
-            indexedOptionalRecord
+            indexedOptionalRecord,
+            [],
+            collectionValue && hasOrdinaryAbsoluteCollection(lookupIndex, ownerIndex, collectionPath)
+              ? { name: reference.elementName, statementId: collectionValue.statementId } : undefined
           );
           if (recordReference.target?.kind === "recordCollectionIndex") {
             const definition = recordDefinitionFor(elementType.identity);
@@ -6420,7 +6455,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     span: DslSpan,
     expectedTypeIdentity: RecordTypeIdentity | null,
     allowOptionalReference = false,
-    localBindings: readonly CollectionControlFlowBinding[] = []
+    localBindings: readonly CollectionControlFlowBinding[] = [],
+    selectedOrdinaryCollection?: { name: string; statementId: StatementIdentity }
   ): ModuleRecordReferenceSemantic => {
     const invalid = (
       resolution: ModuleRecordReferenceSemantic["resolution"],
@@ -6460,10 +6496,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const path = parseDslReferenceToken(base);
       const physicalSpan = (range: DslSpan) => logicalSource ? range : { start: span.start + range.start, end: span.start + range.end };
       const authored = node.authoredMember;
+      const sameOrdinaryCollection = selectedOrdinaryCollection?.name === base &&
+        ordinaryAbsoluteGroupDeclaration(statementIndex, ownerIndex, path)?.statementId === selectedOrdinaryCollection.statementId;
       const qualified = authored ? resolveAuthoredInstanceExport(statementIndex, ownerIndex,
         { name: authored.receiver.name, nameSpan: physicalSpan(authored.receiver.nameSpan) },
         { name: authored.member.name, nameRange: physicalSpan(authored.member.nameRange) })
-        : path.segments.length > 1 ? resolveQualifiedModuleExport(statementIndex, ownerIndex, base, baseSpan) : null;
+        : path.segments.length > 1 && !sameOrdinaryCollection
+          ? resolveQualifiedModuleExport(statementIndex, ownerIndex, base, baseSpan) : null;
       const deferredQualified = qualified?.kind === "deferred" ? qualified : null;
       if ((authored && !deferredQualified) || (input.stagedRootScalarReferenceRoles && deferredQualified && !authored)) {
         return invalid("invalid", "公開 Record collection の member を . で指定してください。", baseSpan);
@@ -8769,7 +8808,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (hole.kind !== "hole") continue;
       const raw = source.slice(hole.contentSpan.start, hole.contentSpan.end);
       const nameCall = /\b(?:nameOf|sourceName)\s*\(/u.test(raw);
-      if (!nameCall && (!raw.includes("?.") || statement.enclosing)) continue;
+      const possibleIndexedRecord = raw.includes("[") && raw.includes("]") && raw.includes(".") &&
+        (!statement.enclosing || statements[statement.enclosing.statementIndex]?.kind === "group");
+      if (!nameCall && !possibleIndexedRecord && (!raw.includes("?.") || statement.enclosing)) continue;
       const before = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;
       const expression = analyzeExpression(statementIndex, null, raw, hole.contentSpan,
         hole.stringOperand ? { kind: "string" } : null,
@@ -8783,12 +8824,22 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (!expression || newDiagnostics.length) continue;
       const publicReferenceName = nameCall && (expression.staticNames?.some(name => name.target.kind === "public") ||
         expression.references.some(reference => reference.target?.kind === "deferredModuleScalarExport" && reference.resolution === "resolved"));
-      if (!publicReferenceName && (!expression.optionalMembers?.length ||
+      const indexedRecordField = possibleIndexedRecord && (
+        expression.geometryProperties.some(site =>
+          site.resolution === "resolved" && site.authoredOrdinaryMember && site.target?.kind === "recordField" &&
+          site.target.record.kind === "recordCollectionIndex" && site.target.record.collectionTarget.kind === "collectionValue") ||
+        expression.references.some(site =>
+          site.resolution === "resolved" && site.collectionElementType && site.target?.kind === "recordField" &&
+          site.target.valueType.kind === "array" && site.target.record.kind === "recordCollectionIndex" &&
+          site.target.record.collectionTarget.kind === "collectionValue")
+      );
+      if (!publicReferenceName && !indexedRecordField && (!expression.optionalMembers?.length ||
           expression.optionalMembers.some(member => member.resolution !== "resolved" || member.target?.kind !== "recordField"))) continue;
       const statementId = statementIdAt(stableStatementIdByIndex, statementIndex);
       const sites = rootOptionalTextHolesByStatementId.get(statementId) ?? [];
       sites.push({ span: hole.span, contentSpan: hole.contentSpan, expression,
-        ...(publicReferenceName ? { publicReferenceName: true } : {}) });
+        ...(publicReferenceName ? { publicReferenceName: true } : {}),
+        ...(indexedRecordField ? { indexedRecordField: true } : {}) });
       rootOptionalTextHolesByStatementId.set(statementId, sites);
     }
   }

@@ -82,7 +82,13 @@ export type TypedDependencyEndpoint =
       statementIndex: number;
     }
   | { kind: "module-occurrence"; id: string; name: string; statementIndex: number }
-  | { kind: "geometry-value"; id: string; name: string; statementIndex: number }
+  | {
+      kind: "geometry-value"; id: string; name: string; statementIndex: number;
+      /** Scalar event clock of this occurrence, not its dependency rank. */
+      readonly sourceExecutionPosition?: number;
+      /** Borrowed from the same snapshot; dependency edges deduplicate spans. */
+      readonly rootConstruction?: GeometryValueProgramNode;
+    }
   | { kind: "style-property"; id: string; ownerId: ElementId; name: string; statementIndex: number }
   | { kind: "missing"; id: string; name: string; statementIndex: number };
 
@@ -137,6 +143,8 @@ export type TypedDependencyGraph = {
   /** Compiler-owned baseline endpoint rank for each immutable geometry value.
    * Runtime conditional activation projects the selected rank from this graph. */
   geometryValueExecutionPositionByOccurrence: ReadonlyMap<string, number>;
+  /** The graph's existing final-program index, borrowed for exact source-slot queries. */
+  readonly scalarCollectionOccurrences?: ReadonlyMap<string, ScalarProgramCollection>;
 };
 
 export type TypedDependencyBranchSelection = ReadonlyMap<string, string>;
@@ -1799,6 +1807,15 @@ export const buildTypedDependencyGraph = ({
       name: entry.sourceStatementId,
       statementIndex: entry.sourceStatementIndex
     };
+    if (entry.occurrence.instancePath.length === 0 && entry.occurrence.mappedMemberIndex === undefined &&
+        entry.sourceExecutionPosition !== undefined) {
+      // This evidence belongs to authored occurrence queries, not endpoint
+      // identity. Existing semantic comparisons serialize endpoint keys.
+      Object.defineProperties(endpoint, {
+        sourceExecutionPosition: { value: entry.sourceExecutionPosition },
+        rootConstruction: { value: entry.construction }
+      });
+    }
     geometryValueEndpointsByOccurrence.set(key, endpoint);
     endpointById.set(endpointId(endpoint), endpoint);
   }
@@ -3006,7 +3023,7 @@ export const buildTypedDependencyGraph = ({
     const position = dependencyPositionByEndpointId.get(endpointId(endpoint));
     if (position !== undefined) geometryValueExecutionPositionByOccurrence.set(occurrenceKey, position);
   }
-  return {
+  const result: TypedDependencyGraph = {
     edges,
     directByEndpointId,
     reverseByEndpointId,
@@ -3015,6 +3032,9 @@ export const buildTypedDependencyGraph = ({
     transformationPlans,
     geometryValueExecutionPositionByOccurrence
   };
+  if (scalarCollectionsById.size)
+    Object.defineProperty(result, "scalarCollectionOccurrences", { value: scalarCollectionsById });
+  return result;
 };
 
 export const typedDependencyEndpointId = endpointId;

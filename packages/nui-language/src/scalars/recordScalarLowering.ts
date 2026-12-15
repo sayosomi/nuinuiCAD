@@ -811,7 +811,10 @@ export const planRecordScalarLowering = ({
     }
 
     if (value.reference?.targetTypeIdentity === value.typeIdentity) {
-      const lookup = resolveSourceLexicalDeclaration(sourceNamespace, value.statementIndex, value.reference.name);
+      const path = parseDslReferenceToken(value.reference.name);
+      const lookup = path.absolute
+        ? resolveSourceLexicalPath(sourceNamespace, value.statementIndex, path)
+        : resolveSourceLexicalDeclaration(sourceNamespace, value.statementIndex, value.reference.name);
       if (lookup.kind === "resolved" && lookup.declaration.kind === "recordValue") {
         const target = analysis.valuesByStatementIndex.get(lookup.declaration.statementIndex);
         const targetBindings = target ? fieldBindingIdsByValueStatementId.get(target.statementId) : undefined;

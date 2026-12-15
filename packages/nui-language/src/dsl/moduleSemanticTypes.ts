@@ -1034,6 +1034,8 @@ export type ModuleScalarExpressionSite = {
 export type ModuleTextTemplateHoleSite = {
   span: DslSpan;
   publicReferenceName?: true;
+  /** An ordinary root-owned nominal field read from an indexed record collection. */
+  indexedRecordField?: true;
   contentSpan: DslSpan;
   expression: ModuleScalarExpressionSemantic;
 };
