@@ -695,3 +695,19 @@ it("spells only the collection base or the index in a nominal record collection 
     });
   }
 });
+
+it("preserves whole-array aliases and selects just the authored scalar literal member", () => {
+  const { source, compiled } = fixture([
+    "const width: number = 7",
+    "const items: number[] = [::width, width + 2]",
+    "const alias: number[] = ::items",
+    "const result: number = alias[0]"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const [token, replacement, direction] of [
+    ["::width", "width", "shorten"], ["width + 2", "::width", "expand"], ["::items", "items", "shorten"]
+  ] as const) {
+    const from = source.normalizedSource.indexOf(token);
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1)[direction]?.newText).toBe(replacement);
+  }
+});

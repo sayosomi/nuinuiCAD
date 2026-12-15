@@ -795,6 +795,79 @@ const collectionMapSpellingAt = (
   };
   const program = compiled.typedDependencyGraph?.scalarCollectionOccurrences;
   if (!program) return null;
+  const current = program.get(statementId);
+  if (value.value.kind === "alias" && current?.kind === "alias") {
+    const sourceSpan = value.value.sourceSpan;
+    const physical = exactPhysicalSpan(compiled.spans, use, sourceSpan);
+    const range = physical?.segments[0];
+    if (!range || !hitsSpan(sourceSpan) || physical?.sourceRevision !== source.sourceRevision ||
+        physical.segments.length !== 1 || current.targetValueId !== value.value.targetValueId) return null;
+    const raw = source.normalizedSource.slice(range.from, range.to);
+    const parsed = parseDslSourceReference(raw);
+    if (parsed.kind !== "valid" || parsed.reference.pathText !== raw) return null;
+    const reference = parsed.reference;
+    const lookup = resolveSourceLexicalPath(namespace, useIndex, reference.path);
+    if (lookup.kind !== "resolved") return null;
+    const { declaration } = lookup;
+    const target = collectionValueSemanticForStatement(analysis, declaration.statementIndex);
+    if (declaration.kind !== "typedDeclaration" || declaration.statementId !== current.targetValueId ||
+        target?.statementId !== declaration.statementId || target.statementIndex !== declaration.statementIndex ||
+        !target.value || target.ownerModuleDefinitionStatementIndex !== null ||
+        map.statementIdByStatementIndex?.get(declaration.statementIndex) !== declaration.statementId ||
+        map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex ||
+        JSON.stringify(dslRequiredValueTypeOf(target.declaredValueType)) !== JSON.stringify(value.valueType)) return null;
+    return { declaration, reference, range, bindingProof: () => true };
+  }
+  if (value.value.kind === "literal" && current?.kind === "map") {
+    // Lowered scalar-expression members use the canonical ordinal
+    // selector. Follow just the path to the authored member (no evaluation).
+    const members = value.value.members;
+    let low = 0;
+    let high = members.length;
+    while (low < high) {
+      const mid = low + Math.floor((high - low) / 2);
+      const start = exactPhysicalSpan(compiled.spans, use, members[mid]!.sourceSpan)?.segments[0]?.from;
+      if (start === undefined) return null;
+      if (start <= caret) low = mid + 1;
+      else high = mid;
+    }
+    const ordinal = low - 1;
+    const member = members[ordinal];
+    const ordinals = program.get(current.sourceValueId);
+    if (ordinal < 0 || !member?.expression || !hitsSpan(member.sourceSpan) || !Number.isFinite(current.sourceOrder) ||
+        ordinals?.kind !== "literal" || ordinals.members.length !== members.length) return null;
+    const selector = ordinals.members[ordinal];
+    if (selector?.kind !== "literal" || selector.value.kind !== "number" || selector.value.value !== ordinal) return null;
+    let ast = current.body;
+    for (let lane = 0; lane < members.length - 1; lane++) {
+      if (ast.kind !== "valueIf" || ast.condition.kind !== "binary" || ast.condition.operator !== "==" ||
+          ast.condition.left.kind !== "reference" || ast.condition.left.bindingId !== current.binderId ||
+          ast.condition.right.kind !== "numberLiteral" || ast.condition.right.value !== lane) return null;
+      if (lane === ordinal) {
+        ast = ast.thenBranch;
+        break;
+      }
+      ast = ast.elseBranch;
+    }
+    if (!sameSpan(ast.span, member.sourceSpan)) return null;
+    const selected = scalarSite(source, compiled, useIndex, caret, ast);
+    if (selected?.node.kind !== "reference" || !selected.node.bindingId || !selected.node.type ||
+        selected.node.bindingId === current.binderId) return null;
+    const { name, bindingId, nameSpan } = selected.node;
+    const parsed = parseDslSourceReference(name);
+    if (parsed.kind !== "valid" || parsed.reference.pathText !== name) return null;
+    const reference = parsed.reference;
+    const lookup = resolveSourceLexicalPath(namespace, useIndex, reference.path);
+    if (lookup.kind !== "resolved") return null;
+    const { declaration } = lookup;
+    const scopeId = catalog.scopeIndex.scopeOfStatement.get(useIndex);
+    const doc = compiled.moduleRuntimeContext?.rootDocumentId ??
+      (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.documentId;
+    if (scopeId === undefined || !originalBindingMatches(member.expression, name, nameSpan, declaration, bindingId, doc)) return null;
+    const bindingProof = boundedConstProof(compiled, declaration, bindingId, current.sourceOrder, selected.binder,
+      { statementIndex: useIndex, scopeId }, { kind: "ownerless" });
+    return bindingProof ? { declaration, reference, range: selected.span, bindingProof } : null;
+  }
   const find = <T>(node: DslArraySemanticValue<T>, runtime: ScalarProgramCollection | undefined, binder: LocalBinder | null):
     { mapped: Extract<DslArraySemanticValue<T>, { kind: "map" }>; actual: Extract<ScalarProgramCollection, { kind: "map" }>;
       binder: LocalBinder | null } | null => {
@@ -816,7 +889,7 @@ const collectionMapSpellingAt = (
     }
     return null;
   };
-  const selectedMap = find(value.value, program.get(statementId), null);
+  const selectedMap = find(value.value, current, null);
   if (!selectedMap) return null;
   const { mapped, actual, binder } = selectedMap;
   if (hitsSpan(mapped.sourceSpan)) {
