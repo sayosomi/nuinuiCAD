@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import { sourceEditorTestFixture, sourceTestPanel, sourceTestPosition, sourceTestSelection } from "./sourceEditorTestFixture";
+import { sourcePositionTestDocument } from "./sourcePositionTestDocument";
 
 const mocks = vi.hoisted(() => ({
   registerCommand: vi.fn(),
   writable: true,
-  executeCommand: vi.fn(() => Promise.resolve()),
+  executeCommand: vi.fn<(command: string, ...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
   getConfiguration: vi.fn(),
   showErrorMessage: vi.fn(),
   showWarningMessage: vi.fn(),
@@ -54,7 +56,8 @@ import {
   inlineModulePolicyForSettings,
   reproveInlineModuleCanvasTargets,
   registerVscodeInlineModuleCommandFeature,
-  VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID
+  VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID,
+  type InlineModuleCommandFeatureHost
 } from "./inlineModuleCommandFeature";
 import {
   createLanguageAnalysisSession,
@@ -79,10 +82,10 @@ const source = [
   "point Ordinary = coordinate(x: 1, y: 1)"
 ].join("\n");
 
-const positionAtOffset = (text: string, offset: number): { line: number; character: number } => {
+const positionAtOffset = (text: string, offset: number) => {
   const prefix = text.slice(0, offset);
   const line = prefix.split("\n").length - 1;
-  return { line, character: offset - (prefix.lastIndexOf("\n") + 1) };
+  return sourceTestPosition({ line, character: offset - (prefix.lastIndexOf("\n") + 1) });
 };
 
 const editorFor = (
@@ -90,24 +93,17 @@ const editorFor = (
   selection: { start: number; end: number; active: number }
 ) => {
   const document = {
-    uri: { scheme: "file", toString: () => "file:///inline.nui" },
-    languageId: "nui",
-    fileName: "/inline.nui",
-    version: 1,
-    getText: () => documentSource,
+    ...sourcePositionTestDocument(1, documentSource, "/inline.nui"),
     offsetAt: (position: { line: number; character: number }) => {
       const lines = documentSource.split("\n");
       return lines.slice(0, position.line).reduce((total, line) => total + line.length + 1, 0) + position.character;
     }
   };
-  return {
-    document,
-    selection: {
-      start: positionAtOffset(documentSource, selection.start),
-      end: positionAtOffset(documentSource, selection.end),
-      active: positionAtOffset(documentSource, selection.active)
-    }
-  };
+  return sourceEditorTestFixture(document, sourceTestSelection(
+    positionAtOffset(documentSource, selection.start),
+    positionAtOffset(documentSource, selection.end),
+    positionAtOffset(documentSource, selection.active)
+  ));
 };
 
 const sessionFor = (() => {
@@ -118,12 +114,11 @@ const sessionFor = (() => {
 const canvasFixtureFor = (canvasSource: string) => {
   let currentSource = canvasSource;
   const document = {
-    uri: { scheme: "file", toString: () => "file:///canvas-inline.nui" },
-    fileName: "/canvas-inline.nui",
-    version: 1,
+    ...sourcePositionTestDocument(1, currentSource, "/canvas-inline.nui"),
     getText: () => currentSource
   };
-  const editor = { document };
+  const position = positionAtOffset(currentSource, 0);
+  const editor = sourceEditorTestFixture(document, sourceTestSelection(position, position, position));
   const producerSession = createLanguageAnalysisSession(canvasSource);
   const producerSourceSnapshot = {
     normalizedSource: canvasSource,
@@ -145,10 +140,10 @@ const canvasFixtureFor = (canvasSource: string) => {
     selectedElementIds: [runtimeEntry.runtimeElementId],
     moduleMaterialization: producerCompiled.moduleMaterialization
   });
-  const postMessage = vi.fn(() => Promise.resolve(true));
+  const postMessage = vi.fn<(message: unknown) => Promise<boolean>>(() => Promise.resolve(true));
   const endpoint = {
     document,
-    panel: { webview: { postMessage } },
+    panel: sourceTestPanel(postMessage, vi.fn()),
     isAuthoritativeReady: () => true
   };
   const apply = vi.fn(async (
@@ -630,7 +625,7 @@ describe("VS Code Inline Module command feature", () => {
 
     const request = fixture.postMessage.mock.calls
       .map(([message]) => message)
-      .find((message) => message?.type === "inlineModuleSelectionRequest");
+      .find((message) => !!message && typeof message === "object" && "type" in message && message.type === "inlineModuleSelectionRequest");
     expect(request).toMatchObject({
       type: "inlineModuleSelectionRequest",
       documentVersion: fixture.document.version,
@@ -853,7 +848,7 @@ describe("VS Code Inline Module command feature", () => {
 
     let currentSource = source;
     const staleDocument = {
-      uri: { scheme: "file", toString: () => "file:///stale-inline.nui" },
+      ...sourcePositionTestDocument(1, currentSource, "/stale-inline.nui"),
       languageId: "nui",
       fileName: "/stale-inline.nui",
       version: 1,
@@ -864,14 +859,8 @@ describe("VS Code Inline Module command feature", () => {
       }
     };
     const topOffset = source.indexOf("instance Top");
-    const staleEditor = {
-      document: staleDocument,
-      selection: {
-        start: positionAtOffset(source, topOffset),
-        end: positionAtOffset(source, topOffset),
-        active: positionAtOffset(source, topOffset)
-      }
-    };
+    const offset = positionAtOffset(source, topOffset);
+    const staleEditor = sourceEditorTestFixture(staleDocument, sourceTestSelection(offset, offset, offset));
     const staleSession = createLanguageAnalysisSession(source);
     const staleApply = vi.fn(async () => true);
     let changedDuringSettings = false;
@@ -964,7 +953,7 @@ describe("VS Code Inline Module command feature", () => {
     try {
       const start = positionAtOffset(text, text.indexOf("instance Copy"));
       const end = positionAtOffset(text, text.indexOf(" // keep instance note"));
-      editor.selection = { start, end, active: end };
+      editor.selection = sourceTestSelection(start, end, end);
       await mocks.commandHandler?.();
       await vi.waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
       const [targetEditor, version, original, splices] = apply.mock.calls[0]!;
@@ -1002,7 +991,7 @@ describe("VS Code Inline Module command feature", () => {
       end: source.indexOf("instance Top"),
       active: source.indexOf("instance Top")
     });
-    const apply = vi.fn(async () => true);
+    const apply = vi.fn<InlineModuleCommandFeatureHost["applySourceLineSplices"]>(async () => true);
     const session = createLanguageAnalysisSession(source);
     const activeSourceEditor = vi.fn(() => editor);
     mocks.registerCommand.mockImplementation((id: string, handler: () => unknown) => {

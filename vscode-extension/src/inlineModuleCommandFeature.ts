@@ -349,7 +349,7 @@ const generatedGroupProofsFor = (
   return proofs;
 };
 
-export const inlineModulePolicyForSettings = (): InlineModulePolicy => {
+export const inlineModulePolicyForSettings = (): InlineModulePolicy & { emitOmittedBranchComments: boolean } => {
   const configuration = vscode.workspace.getConfiguration("nuinuiCAD");
   return {
     emitOmittedBranchComments: configuration.get<boolean>("inlineModule.emitOmittedBranchComments", true),
