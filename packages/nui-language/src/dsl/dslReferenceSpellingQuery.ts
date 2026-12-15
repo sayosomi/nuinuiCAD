@@ -1,3 +1,4 @@
+import { typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
 import { ordinaryReferenceSpellingSiteAt } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -49,7 +50,7 @@ const spell = (path: DslReferencePath): string | null => {
   }
 };
 
-/** Prove alternate spellings of one authored geometry operand from a borrowed current
+/** Prove alternate spellings of one authored reference from a borrowed current
  * compiler product. No compile, evaluation, graph acquisition or index build. */
 export const queryDslReferenceSpellingEdits = (
   source: SourceSnapshot,
@@ -65,10 +66,13 @@ export const queryDslReferenceSpellingEdits = (
   if (compiled.majorVersion !== 1 || !map || !namespace) return {};
   const useIndex = extractOperandLookupIndex(compiled.statements, statementIndexAt(compiled, caret));
   if (groupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex)) === null) return {};
-  const site = ordinaryReferenceSpellingSiteAt(source, compiled, useIndex, caret);
+  const typed = typedReferenceSpellingSiteAt(source, compiled, useIndex, caret);
+  const geometry = typed ? null : ordinaryReferenceSpellingSiteAt(source, compiled, useIndex, caret);
+  const site = typed ?? geometry;
   if (!site) return {};
-  const { reference, range, declaration, targetId, generatedMember, receiver } = site;
-  const pathOwner = generatedMember ? receiver : declaration;
+  const { reference, range, declaration } = site;
+  const generatedMember = geometry?.generatedMember;
+  const pathOwner = generatedMember && geometry ? geometry.receiver : declaration;
   const groups = groupPath(compiled, namespace, pathOwner.scopeId);
   if (!groups) return {};
   const segments = [...groups, pathOwner.name];
@@ -81,9 +85,9 @@ export const queryDslReferenceSpellingEdits = (
         (generatedMember && candidateReceiver.declaration.statementId !== pathOwner.statementId)) return undefined;
     const lookup = generatedMember
       ? resolveSourceGeneratedPart(namespace, candidateReceiver.declaration, generatedMember) : candidateReceiver;
-    if (lookup.kind !== "resolved" ||
-        lookup.declaration.statementId !== declaration.statementId ||
-        map.elementIdByStatementIndex.get(lookup.declaration.statementIndex) !== targetId) return undefined;
+    if (lookup.kind !== "resolved" || lookup.declaration.statementId !== declaration.statementId) return undefined;
+    if (typed ? lookup.declaration.kind !== declaration.kind || !typed.bindingProof(newText)
+      : map.elementIdByStatementIndex.get(lookup.declaration.statementIndex) !== geometry?.targetId) return undefined;
     return { ...range, expectedText: reference.pathText, newText };
   };
   const expand = provenEdit({ absolute: true, segments });

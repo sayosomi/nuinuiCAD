@@ -134,7 +134,8 @@ const canonicalize = (catalog: BindingCatalog, requests: readonly InitializerRes
 const resolutionFor = (
   catalog: BindingCatalog,
   request: SweepRequest,
-  observer?: LookupObserver
+  observer?: LookupObserver,
+  indexedCandidates?: (scopeId: ScopeId, name: string) => readonly Binding[]
 ): BindingResolution | null => {
   const { name, site } = request;
   if (request.owner?.initializerLocalBinder === "valueFor" &&
@@ -200,7 +201,7 @@ const resolutionFor = (
 
   for (const scopeId of scopeChain(catalog.scopeIndex, site.scopeId)) {
     if (observer) observer.siteTraversalCount += 1;
-    const candidates = catalog.bindings.filter((binding) =>
+    const candidates = indexedCandidates?.(scopeId, name) ?? catalog.bindings.filter((binding) =>
       binding.effectiveScopeId === scopeId &&
       binding.name === name &&
       binding.resolutionMode !== "preResolvedOnly"
@@ -212,6 +213,21 @@ const resolutionFor = (
     return { kind: "resolved", binding: candidates[0] };
   }
   return null;
+};
+
+/** Single lookup for an exact-current compiler catalog, whose scope/name index
+ * describes the same bindings as bindingsById. Do not use with virtual Rename
+ * catalogs. Initializer callers must supply the actual consuming owner. */
+export const resolveCurrentBindingReference = (
+  catalog: BindingCatalog,
+  name: string,
+  site: BindingReferenceSite,
+  ownerSite: { kind: "initializer"; bindingId: BindingId } | { kind: "ownerless" }
+): BindingResolution | null => {
+  const owner = ownerSite.kind === "initializer" ? validatedOwner(catalog, ownerSite.bindingId, site.statementIndex) : null;
+  return resolutionFor(catalog, { name, site, key: "single", owner }, undefined, (scope, candidate) =>
+    catalog.bindingsByEffectiveScopeAndName.get(scope)?.get(candidate)
+      ?.filter(binding => binding.resolutionMode !== "preResolvedOnly") ?? []);
 };
 
 /** Shared declarative binding lookup. `owner` on each request is the sole
@@ -233,7 +249,7 @@ const runSweep = (
 };
 
 /**
- * The only production-facing resolver. Every request is a real initializer
+ * Batch initializer resolver. Every request is a real initializer
  * reference: `fromBindingId` must name a typed binding whose own
  * declaration statement is `site.statementIndex` (validated, fail-fast).
  * Canonicalizes shuffled requests by binding rank/occurrence index before

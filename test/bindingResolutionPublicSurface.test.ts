@@ -1,12 +1,7 @@
-// Locks the production-facing surface of the Language Core binding resolver:
-// only resolveInitializerReferences (initializer-owner-bound) &&
-// visibleBindingsAt (bulk visibility) may be used outside tests.
-// resolveBindingReferenceForTests exposes exact duplicate/forward/undefined
-// resolution detail that neither production API returns, && is exported
-// solely so tests can assert it directly. Production expression parsing and
-// typechecking must use the production-facing resolution surface instead.
+// Locks test-only binding resolution helpers out of production. The bounded
+// current-catalog query is a separate production route, not the test oracle.
 //
-// This file lives under test/, not Language Core, following this repo's existing
+//// This file lives under test/, not Language Core, following this repo's existing
 // pattern for vitest-only files that use Node built-ins (see
 // commandIdMap.test.ts, evaluationParity.test.ts): tsc -b's project
 // references only type-check src/, so a src/-included file importing
