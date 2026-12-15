@@ -2662,8 +2662,8 @@ export const evaluateElements = (
       // no scalar version in the linear mutation graph. Its branch state still
       // controls descendant evaluation, but it has no mutation frame to
       // register.
-      if (ownerStatementId && knownConditionalMutationOwnerIds.has(ownerStatementId)) {
-        linearMutationResolver!.registerConditionalResult(ownerStatementId, activeBranch);
+      if (linearMutationResolver && ownerStatementId && knownConditionalMutationOwnerIds.has(ownerStatementId)) {
+        linearMutationResolver.registerConditionalResult(ownerStatementId, activeBranch);
       }
       return;
     }
