@@ -83,7 +83,7 @@ export const isPreflightStyleModuleParameter = (
 export const stylePaintIdentity = (authoredStyleId: string, path: readonly string[]) =>
   `module-style-paint:${encodeIdentityTuple([authoredStyleId, ...path])}`;
 
-type ColorProperty = "color" | "fill";
+type ColorProperty = import("./dslModifierAuthoring").ModifierColorProperty;
 type DependentColor = { key: ColorProperty; property: DslModifierProperty; slot: StyleModuleParameter };
 export type DependentStylePaint = {
   base: DrawingModifierDefinition;

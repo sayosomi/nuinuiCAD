@@ -642,11 +642,10 @@ fn push_drawable(
             rotation_deg,
             mirror_x,
             color_hex,
+            background,
             ..
-        } => push_text(
-            content,
-            &text.replace("\r\n", "\n").replace('\r', "\n"),
-            PdfTextPlacement {
+        } => {
+            let placement = PdfTextPlacement {
                 anchor: *anchor,
                 font_size_mm: *font_size_mm,
                 line_widths_mm: line_widths_mm.clone(),
@@ -654,10 +653,39 @@ fn push_drawable(
                 line_height_mm: *line_height_mm,
                 rotation_deg: *rotation_deg,
                 mirror_x: *mirror_x,
-            },
-            color_hex,
-            origin,
-        ),
+            };
+            if let Some(background) = background {
+                let bounds = background.bounds;
+                content.push_str("q\n");
+                content.push_str(&non_stroking_color_operator(&background.color_hex));
+                content.push('\n');
+                for (index, (x, y)) in [
+                    (bounds.min_x, bounds.min_y),
+                    (bounds.max_x, bounds.min_y),
+                    (bounds.max_x, bounds.max_y),
+                    (bounds.min_x, bounds.max_y),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let (x, y) = text_local_point(&placement, x, y, origin);
+                    let op = if index == 0 { "m" } else { "l" };
+                    content.push_str(&format!(
+                        "{} {} {op}\n",
+                        pdf_number(pt(x)),
+                        pdf_number(pt(y))
+                    ));
+                }
+                content.push_str("h f\nQ\n");
+            }
+            push_text(
+                content,
+                &text.replace("\r\n", "\n").replace('\r', "\n"),
+                placement,
+                color_hex,
+                origin,
+            )
+        }
     }
 }
 
@@ -1756,6 +1784,7 @@ mod tests {
                 line_height_mm,
                 rotation_deg: 30.0,
                 mirror_x: true,
+                background: None,
                 color_hex: "#336699".to_owned(),
             }],
             paper: crate::output::payload::PaperSize {
@@ -1824,6 +1853,7 @@ mod tests {
             line_height_mm: 4.8,
             rotation_deg: 0.0,
             mirror_x: false,
+            background: None,
             color_hex: "#31322f".to_owned(),
         });
 

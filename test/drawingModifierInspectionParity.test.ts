@@ -319,3 +319,52 @@ describe.skipIf(!runRustParity)("example Style", () => {
     } finally { await rust.dispose(); }
   }, 120000);
 });
+
+it.skipIf(!runRustParity)("#2416 resolves background defaults, independent paint and winner in actual TS and Rust", () => {
+  const source = [
+    "nui 1", 'const slate: string = "#223344"',
+    "style Base {", "  background: slate,", "  color: muted,", "  fill: accent,", "}",
+    "style Clear {", "  background: none,", "}",
+    "group Frame[Base] {",
+    '  text A = label(text: "A", anchor: (2, 3), size: 4)',
+    '  text B[Clear] = label(text: "B", anchor: (20, 3), size: 4)',
+    "}",
+    'text C = label(text: "C", anchor: (30, 3), size: 4)',
+    "for i in range(min: 0, max: 1, step: 1) {",
+    "  group Repeated[Base] {",
+    '    text Repeat = label(text: "R", anchor: (40, 3), size: 4)',
+    "  }",
+    "}"
+  ].join("\n");
+  const fixture = fixtureFromSource(source, true);
+  expect(fixture.compiled?.doc.diagnostics).toEqual([]);
+  expect(isRustEligibleFixture(fixture)).toBe(true);
+  const ts = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
+  const rust = evaluateWithRustFixture(repoRoot, fixture);
+  expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));
+  const owner = (name: string) => fixture.elements.find(item => item.name === name)!;
+  for (const payload of [ts, rust]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    const resolution = effectiveDrawingModifierResolutionsFromResult(result);
+    expect(resolution.get(owner("A").id)?.background).toMatchObject({
+      value: { kind:"fixed", hex:"#223344" }, winner: { ownerElementId:owner("Frame").id, modifierName:"Base" }
+    });
+    expect(resolution.get(owner("A").id)?.fill.value).toEqual({kind:"themeRole", role:"accent"});
+    expect(resolution.get(owner("B").id)?.background).toMatchObject({
+      value: { kind:"none" }, winner: { ownerElementId:owner("B").id, modifierName:"Clear" }
+    });
+    expect(resolution.get(owner("C").id)?.background).toEqual({value:{kind:"none"}, winner:null});
+    const generated = (result.forGroupGeneratedRows ?? []).filter(row=>row.templateElementId===owner("Repeat").id);
+    expect(generated.map(row=>row.iterationIndex)).toEqual([0,1]);
+    for (const row of generated) {
+      // Generated drawable IDs still report the winning authored container in
+      // Style provenance, as the existing fill property already does.
+      expect(result.computedGeometry.get(row.generatedElementId)).toMatchObject({kind:"text",text:"R"});
+      const style = resolution.get(row.generatedElementId);
+      const winner = {ownerElementId:owner("Repeated").id,modifierName:"Base"};
+      expect(style?.background).toMatchObject({value:{kind:"fixed",hex:"#223344"},winner});
+      expect(style?.fill).toMatchObject({value:{kind:"themeRole",role:"accent"},winner});
+    }
+  }
+}, 30000);

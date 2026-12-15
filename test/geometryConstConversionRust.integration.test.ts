@@ -195,7 +195,8 @@ const expectDefaultStylePaint = (payload: EvaluationPayload, elementId: string) 
     lineType: { value: "solid", winner: null },
     color: { value: { kind: "themeRole", role: "foreground" }, winner: null },
     fill: { value: null, winner: null },
-    fillOpacity: { value: 1, winner: null }
+    fillOpacity: { value: 1, winner: null },
+    background: { value: { kind: "none" }, winner: null }
   });
 };
 

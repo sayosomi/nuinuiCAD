@@ -63,6 +63,7 @@ import {
 } from "./canvasViewport";
 import { VIEWPORT_ZOOM_STEP } from "../geometry/viewport";
 import { renderCanvasGeometry, visibleMirrorCopyPreviewGroups } from "./canvasRenderer";
+import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspectionRuntime";
 import { canvasAuthoredPaintOrder } from "./canvasDrawOrder";
 import { canvasFillInteriorHitTest, projectCanvasFills } from "./canvasFillPresentation";
 import { useCanvasOverlayData } from "./useCanvasOverlayData";
@@ -1287,6 +1288,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           selectedElementIdSet: paintedSelection,
           selectedElementId: readOnlyHighlight ?? selectedElementId,
           effectiveDrawingModifierStrokes: evaluation.effectiveDrawingModifierStrokes,
+          effectiveDrawingModifierResolutions: effectiveDrawingModifierResolutionsFromResult(evaluation),
           canvasFills,
           showCanvasFills,
           canvasTheme,

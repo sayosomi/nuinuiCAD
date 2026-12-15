@@ -2102,6 +2102,29 @@ describe("SAY-64 output core", () => {
     expect(horizontalOverlapStrip.print).toMatchObject({ columns: 1, rows: 2, warning: null });
   });
 
+  it("#2416 warns for background overflow without adding print pages", () => {
+    const source = (paint: string) => [
+      "nui 1", "style Back {", `  background: ${paint},`, "}",
+      "group G {",
+      '  text T[Back] = label(text: "P", anchor: (-9, 20), size: 8)',
+      "}",
+      "layout L {", "  place G(at: (0, 0))", "}",
+      "print P(layout: L, layers: [default], paper: a4, overlap: 10)",
+      "svg S(layout: L, layers: [default], margin: 0)"
+    ];
+    const doc = sourceFor(source("#333333"));
+    const bare = sourceFor(source("none"));
+    const printed = buildOutputPlan({ compiledDocument: doc, output: doc.document.printOutputs[0]!, evaluation: evaluationFor(doc) });
+    const unpainted = buildOutputPlan({ compiledDocument: bare, output: bare.document.printOutputs[0]!, evaluation: evaluationFor(bare) });
+    const vector = buildOutputPlan({ compiledDocument: doc, output: doc.document.svgOutputs[0]!, evaluation: evaluationFor(doc) });
+    expect(unpainted.print).toMatchObject({columns:1,rows:1,warning:null});
+    expect(printed.print).toMatchObject({columns:1,rows:1,warning:{kind:"physical-paper-overflow"}});
+    expect(printed.print?.pages.map(page => page.origin)).toEqual(unpainted.print?.pages.map(page => page.origin));
+    expect(printed.renderedBounds.minX).toBe(-11);
+    expect(vector.renderedBounds.minX).toBe(-11);
+    expect(vector.svg?.viewBox).toEqual({x:0,y:0,width:12,height:12});
+  });
+
   it("uses existing text bounds for print extent and physical-paper warnings", () => {
     const makeTextPlan = (anchorX: number) => {
       const doc = sourceFor([

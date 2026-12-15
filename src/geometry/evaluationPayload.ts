@@ -250,9 +250,9 @@ const parseEffectiveDrawingModifierResolutions = (
       return failModifierInspection(`entry at index ${index} duplicates elementId ${entry.elementId}`);
     }
     const resolution = entry.resolution;
-    if (!isPlainObject(resolution) || Object.keys(resolution).length !== 6 ||
+    if (!isPlainObject(resolution) || Object.keys(resolution).length !== 7 ||
       !("visible" in resolution) || !("widthPx" in resolution) || !("lineType" in resolution) ||
-      !("color" in resolution) || !("fill" in resolution) || !("fillOpacity" in resolution)) {
+      !("color" in resolution) || !("fill" in resolution) || !("fillOpacity" in resolution) || !("background" in resolution)) {
       return failModifierInspection(`entry at index ${index} has a malformed resolution`);
     }
     resolutions.set(entry.elementId, {
@@ -285,7 +285,15 @@ const parseEffectiveDrawingModifierResolutions = (
         resolution.fillOpacity,
         `entry at index ${index}.resolution.fillOpacity`,
         (nested) => parseModifierFillOpacity(nested, `entry at index ${index}.resolution.fillOpacity`)
-      ) as EffectiveDrawingModifierResolution["fillOpacity"]
+      ) as EffectiveDrawingModifierResolution["fillOpacity"],
+      background: parseModifierProperty(
+        resolution.background,
+        `entry at index ${index}.resolution.background`,
+        (nested) => {
+          const path = `entry at index ${index}.resolution.background`;
+          return parseModifierFill(nested, path) ?? failModifierInspection(`${path}.value must be an explicit paint or none`);
+        }
+      ) as EffectiveDrawingModifierResolution["background"]
     });
   }
   return resolutions;

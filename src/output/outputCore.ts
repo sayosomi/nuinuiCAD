@@ -37,11 +37,15 @@ import { isSelfIntersectingClosedPath } from "../geometry/lineIntersections";
 import { isContainerElementType } from "@nuinuicad/nui-language";
 import { projectEffectiveDrawableLayers, type EffectiveDrawableLayer, type SourceLayerAssignment } from "../model/effectiveDrawableLayer";
 import {
+  protectedTextLineWidth,
   resolveLogicalTextLayout,
   rotateTextLayoutOffset,
+  textBackgroundBounds,
+  type TextLayoutBounds,
   TEXT_LAYOUT_ASCENT_EM,
   TEXT_LAYOUT_DESCENT_EM,
-  TEXT_LAYOUT_LINE_HEIGHT_EM
+  TEXT_LAYOUT_LINE_HEIGHT_EM,
+  TEXT_LAYOUT_PROTECTION_PADDING_EM
 } from "../geometry/textLayout";
 
 export const PX_TO_MM = 25.4 / 96;
@@ -142,6 +146,12 @@ export type OutputPolyline = {
   fill?: OutputFill;
 };
 
+export type OutputTextBackground = {
+  colorHex: string;
+  /** Local Y-up rectangle relative to the placed first baseline. */
+  bounds: TextLayoutBounds;
+};
+
 export type OutputText = {
   kind: "text";
   elementId: ElementId;
@@ -157,6 +167,7 @@ export type OutputText = {
   rotationDeg: number;
   mirrorX: boolean;
   colorHex: string;
+  background?: OutputTextBackground;
 };
 
 export type OutputDrawable = OutputPath | OutputOffsetLine | OutputJoinedPath | OutputPolyline | OutputText;
@@ -361,10 +372,10 @@ const strokeColor = (stroke: DrawingModifierStroke): string => {
   return outputPaletteColorForRole(stroke.color.role);
 };
 
-const fillColor = (fill: Exclude<DrawingModifierFillColor, { kind: "none" }>): string => {
+const fillColor = (fill: Exclude<DrawingModifierFillColor, { kind: "none" }>, kind: "fill" | "background" = "fill"): string => {
   if (fill.kind === "fixed") {
     if (!/^#[0-9A-Fa-f]{6}$/.test(fill.hex)) {
-      throw new OutputPlanError(`Invalid fixed fill color: ${fill.hex}`);
+      throw new OutputPlanError(`Invalid fixed ${kind} color: ${fill.hex}`);
     }
     return fill.hex;
   }
@@ -512,11 +523,10 @@ const textBounds = (text: OutputText): OutputBounds => textBoundsFor(text);
  * logical label bounds still use the existing deterministic metrics. */
 const svgLabelProtectionBounds = (text: OutputText): OutputBounds => {
   const { fontSizeMm, lineWidthsMm, lineAdvancesMm, lineHeightMm, anchor, rotationDeg, mirrorX } = text;
-  const pad = 0.25 * fontSizeMm;
+  const pad = TEXT_LAYOUT_PROTECTION_PADDING_EM * fontSizeMm;
   const corners = text.text.replace(/\r\n?/g, "\n").split("\n").flatMap((line, index) => {
     if (line.length === 0) return [];
-    const positiveAdvances = lineAdvancesMm[index]?.filter(advance => advance > 0).length ?? 0;
-    const width = Math.max(fontSizeMm, (lineWidthsMm[index] ?? 0), positiveAdvances * fontSizeMm);
+    const width = protectedTextLineWidth(fontSizeMm, lineWidthsMm[index] ?? 0, lineAdvancesMm[index] ?? []);
     const baselineY = -index * lineHeightMm;
     const top = baselineY + fontSizeMm * OUTPUT_TEXT_ASCENT + pad;
     const bottom = baselineY - fontSizeMm * OUTPUT_TEXT_DESCENT - pad;
@@ -612,7 +622,12 @@ const segmentBounds = (segment: OutputPathSegment): OutputBounds => {
 const drawableBoundsParts = (drawable: OutputDrawable): { geometryBounds: OutputBounds; renderedBounds: OutputBounds } => {
   if (drawable.kind === "text") {
     const bounds = textBounds(drawable);
-    return { geometryBounds: bounds, renderedBounds: bounds };
+    const background = drawable.background?.bounds;
+    if (!background) return { geometryBounds: bounds, renderedBounds: bounds };
+    const corners = [background.minX, background.maxX].flatMap(x => [background.minY, background.maxY].map(y =>
+      transformPoint({ x, y }, { x: 0, y: 0 }, drawable.anchor, 1, drawable.rotationDeg, drawable.mirrorX)
+    ));
+    return { geometryBounds: bounds, renderedBounds: mergeBounds(bounds, boundsFromPoints(corners)) };
   }
   const paths = drawable.kind === "offsetLine" || drawable.kind === "joinedPath" || drawable.kind === "polyline" ? drawable.segments : [drawable];
   let geometryBounds = emptyBounds();
@@ -633,6 +648,7 @@ const outputGeometryFor = (
   name: string,
   stroke: OutputStroke,
   fill: OutputFill | undefined,
+  backgroundPaint: DrawingModifierFillColor | undefined,
   transform: { origin: OutputPoint; at: OutputPoint; scale: number; angleDeg: number; mirror: boolean }
 ): OutputDrawable[] => {
   const finalStroke = { ...stroke };
@@ -662,6 +678,9 @@ const outputGeometryFor = (
     const authoredFontSizeMm = finitePositive(geometry.fontSize, `font size for ${elementId}`);
     const fontSizeMm = authoredFontSizeMm * transform.scale;
     const textLayout = resolveLogicalTextLayout(geometry.text, fontSizeMm);
+    const paint = backgroundPaint?.kind === "none" ? undefined : backgroundPaint;
+    const background = paint ? textBackgroundBounds(textLayout) : undefined;
+    const baselineOffset = fontSizeMm * TEXT_LAYOUT_ASCENT_EM;
     const authoredAnchor = pointOf(geometry.anchor);
     const labelAngle = (geometry.angleDeg ?? 0) % 360;
     const baseline = rotateTextLayoutOffset({ x: 0, y: -authoredFontSizeMm * TEXT_LAYOUT_ASCENT_EM }, labelAngle);
@@ -686,7 +705,13 @@ const outputGeometryFor = (
       lineHeightMm: fontSizeMm * OUTPUT_TEXT_LINE_HEIGHT,
       rotationDeg: normalizeAngle(transform.angleDeg + (transform.mirror ? -labelAngle : labelAngle)),
       mirrorX: transform.mirror,
-      colorHex: finalStroke.colorHex
+      colorHex: finalStroke.colorHex,
+      ...(background && paint ? { background: {
+        colorHex: fillColor(paint, "background"),
+        bounds: {
+          ...background, minY: background.minY + baselineOffset, maxY: background.maxY + baselineOffset
+        }
+      } } : {})
     }];
   }
   return [];
@@ -1135,7 +1160,7 @@ const resolvedPlacement = (
   }
   orderedItems.sort((left, right) => compareAuthoredDrawingOrder(left.order, right.order));
   const eligibleItems: Array<
-    | { kind: "geometry"; geometry: ComputedGeometry; name: string; stroke: OutputStroke; fill: OutputFill | undefined }
+    | { kind: "geometry"; geometry: ComputedGeometry; name: string; stroke: OutputStroke; fill: OutputFill | undefined; background?: DrawingModifierFillColor }
     | { kind: "mirrorCopy"; ownerId: ElementId; name: string; stroke: OutputStroke; fill?: OutputFill; segments: OutputPathSegment[] }
   > = [];
   for (const item of orderedItems) {
@@ -1189,7 +1214,10 @@ const resolvedPlacement = (
       geometry,
       name,
       stroke: strokeFor(geometry.elementId, evaluation),
-      fill: fillFor(geometry, geometry.elementId, evaluation)
+      fill: fillFor(geometry, geometry.elementId, evaluation),
+      ...(geometry.kind === "text" ? {
+        background: effectiveDrawingModifierResolutionsFromResult(evaluation).get(geometry.elementId)?.background?.value
+      } : {})
     });
   }
 
@@ -1211,6 +1239,7 @@ const resolvedPlacement = (
         item.name,
         item.stroke,
         item.fill,
+        item.background,
         { origin, at, scale, angleDeg, mirror }
       ));
     }

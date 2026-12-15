@@ -1,6 +1,7 @@
 export const TEXT_LAYOUT_LINE_HEIGHT_EM = 1.2;
 export const TEXT_LAYOUT_ASCENT_EM = 0.8;
 export const TEXT_LAYOUT_DESCENT_EM = 0.2;
+export const TEXT_LAYOUT_PROTECTION_PADDING_EM = 0.25;
 
 const MAX_CACHED_LAYOUTS = 256;
 const MAX_CACHED_CODEPOINTS = 65_536;
@@ -169,6 +170,24 @@ export const resolveLogicalTextLayout = (text: string, fontSize: number): Logica
     bounds: Object.freeze({ minX: 0, minY: stableMetric(-emLayout.height * fontSize), maxX: stableMetric(emLayout.width * fontSize), maxY: 0 }),
     lines: Object.freeze(lines)
   });
+};
+
+/** Existing natural-glyph width protection, shared with the optional box. */
+export const protectedTextLineWidth = (
+  fontSize: number, width: number, codepointAdvances: readonly number[]
+): number => Math.max(fontSize, width, codepointAdvances.filter(advance => advance > 0).length * fontSize);
+
+/** One conservative paint rectangle in the label's authored top-left, Y-up coordinates. */
+export const textBackgroundBounds = (layout: LogicalTextLayout): TextLayoutBounds | undefined => {
+  if (layout.fontSize <= 0) return undefined;
+  let width = 0;
+  for (const line of layout.lines) {
+    if (line.codepointAdvances.length === 0) continue;
+    width = Math.max(width, protectedTextLineWidth(layout.fontSize, line.width, line.codepointAdvances));
+  }
+  if (width === 0) return undefined;
+  const pad = TEXT_LAYOUT_PROTECTION_PADDING_EM * layout.fontSize;
+  return { minX: -pad, minY: -layout.height - pad, maxX: width + pad, maxY: pad };
 };
 
 /** Test-only visibility into bounded cache retention without exposing its data. */

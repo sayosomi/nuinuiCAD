@@ -1672,28 +1672,38 @@ A `style` defines reusable drawing properties. The supported properties are
 independent: `visible` is a boolean; `width` is a finite non-negative decimal
 pixel literal with the required `px` suffix; `lineType` is `solid`, `dashed`, or `dotted`; `color` is a theme role
 (`foreground`, `muted`, `accent`, `info`, `warning`, or `error`) or `#RRGGBB`;
-`fill` is one of those same theme roles, `#RRGGBB`, or `none`; and
-`fillOpacity` is a finite number in the inclusive range `0..1`. `none` is valid
-only for `fill` and explicitly clears an inherited or effective fill; omission
-contributes no value. The former compound `stroke:` property is invalid. A
-Style may contain only these six properties. Duplicate properties are errors.
+`fill` and `background` each accept the same theme roles, `#RRGGBB`, or
+`none`; `fillOpacity` is a finite number in the inclusive range `0..1`.
+`none` explicitly clears the corresponding inherited paint. Omission contributes
+no value. The former compound `stroke:` property is invalid. A Style may
+contain only these seven properties. Duplicate properties are errors.
+
+`background` affects text labels only. A resolved paint draws one opaque,
+borderless rectangle for the full logical text block immediately before that
+label's glyphs in Canvas, label Preview, Output Preview, SVG, and print/PDF.
+It follows the label transform, uses one quarter of the font size as padding,
+and gives lines the conservative width used for natural SVG glyphs. A block
+of entirely empty lines is not painted. The default is no background.
+This paint is independent of stroke and closed-path fill, has no separate
+identity, and does not change selection, references, or geometry.
+
 Legacy `profile` declarations and `for @Profile` Style blocks are rejected by
 the parser.
 
-A Style may also use a bare name for `color`, `fill`, `width`, or
-`fillOpacity`. Resolve the name in the existing Source lexical scope of the
-Style, regardless of declaration order. For color and fill, a const target
+A Style may also use a bare name for `color`, `fill`, `background`, `width`,
+or `fillOpacity`. Resolve the name in the existing Source lexical scope of
+the Style, regardless of declaration order. For color, fill and background, a const target
 must be a `string` const initialized directly to a fixed `"#RRGGBB"` literal.
 For width and opacity, the target must be a `number` const initialized
 directly to a finite numeric literal. Width uses pixels and must be
 non-negative. Opacity must be within `0..1`; values are never clamped.
 Write `width: sharedWidth` without a `px` suffix on the const reference.
-An inline width still requires `px`. Direct theme roles and `fill: none`
-retain their meaning even if a const has the same name. Computed
-const initializers and aliases are not accepted. The Module parameter
-exception below applies only to color and fill.
+An inline width still requires `px`. Direct theme roles and `none` retain
+their paint meaning even if a const has the same name. Computed const
+initializers and aliases are not accepted. The Module parameter exception
+below applies only to color, fill and background.
 
-For `color` and `fill` only, a Style may also use an authored
+For `color`, `fill`, and `background` only, a Style may also use an authored
 `Instance.PublicConst` reference. Resolve the instance in the Style's
 ordinary lexical scope (including ordinary Group qualification), then
 resolve exactly one public export slot of that instance's Module, including
@@ -1704,8 +1714,8 @@ types, optional/indexed/nested member access, and computed or invalid color
 values are errors rather than fallback to a default color. Width and
 opacity do not accept public const references.
 
-Inside a Module body, a bare `color` or `fill` value can also resolve to
-a non-optional `string` parameter of that Module. The nearest lexical
+Inside a Module body, a bare `color`, `fill`, or `background` value can also
+resolve to a non-optional `string` parameter of that Module. The nearest lexical
 binding owns the name; a closer declaration does not fall through to an
 outer parameter. Each concrete call must prove a fixed six-digit hex
 literal, a direct fixed-color const, or a valid public palette const via

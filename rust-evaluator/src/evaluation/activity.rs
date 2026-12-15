@@ -96,6 +96,7 @@ struct DrawingModifierContribution<'a> {
     color: Option<ModifierPropertyContribution>,
     fill: Option<ModifierPropertyContribution>,
     fill_opacity: Option<ModifierPropertyContribution>,
+    background: Option<ModifierPropertyContribution>,
     color_read: Option<StylePaintRead>,
     fill_read: Option<StylePaintRead>,
 }
@@ -193,6 +194,7 @@ fn drawing_modifier_contributions(
                     color: property_contribution(modifier, "color"),
                     fill: property_contribution(modifier, "fill"),
                     fill_opacity: property_contribution(modifier, "fillOpacity"),
+                    background: property_contribution(modifier, "background"),
                     color_read: style_paint_read(modifier, "color"),
                     fill_read: style_paint_read(modifier, "fill"),
                 },
@@ -280,6 +282,8 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
         let mut fill_winner: Option<DrawingModifierPropertyWinner> = None;
         let mut fill_opacity = Value::from(1.0);
         let mut fill_opacity_winner: Option<DrawingModifierPropertyWinner> = None;
+        let mut background = serde_json::json!({"kind": "none"});
+        let mut background_winner: Option<DrawingModifierPropertyWinner> = None;
         let mut scalar_source_names = HashMap::new();
         let mut paint_reads = HashMap::new();
         let mut apply_origin = |key, property: Option<&ModifierPropertyContribution>| {
@@ -327,6 +331,11 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
                 fill = property.value.clone();
                 fill_winner = Some(winner.clone());
                 apply_origin("fill", Some(property));
+            }
+            if let Some(property) = contribution.background.as_ref() {
+                background = property.value.clone();
+                background_winner = Some(winner.clone());
+                apply_origin("background", Some(property));
             }
             if let Some(property) = contribution.fill_opacity.as_ref() {
                 fill_opacity = property.value.clone();
@@ -427,6 +436,10 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
             "fillOpacity": {
                 "value": fill_opacity,
                 "winner": fill_opacity_winner,
+            },
+            "background": {
+                "value": background,
+                "winner": background_winner,
             },
         });
         runtime.insert(

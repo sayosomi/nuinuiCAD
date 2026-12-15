@@ -226,10 +226,13 @@ uses the default `1px`, and a later positive width overrides zero normally.
 `accent`, `info`, `warning`, `error`, a fixed `#RRGGBB`, or `none`; `none`
 clears an inherited/effective fill. `fillOpacity` accepts a finite number from
 `0` through `1` and is never clamped. Omitted properties contribute no value.
+`background` accepts the same paint values as `fill` but applies only to text.
+It draws a single padded rectangle behind the whole label, including multiple
+lines. The default is none; `background: none` cancels an inherited background.
 
 Share a fixed color using a direct `string` const, or share width and opacity
 using direct `number` consts, with no suffix on the const reference.
-For `color` and `fill`, an instance's public fixed-color const can also be
+For `color`, `fill`, and `background`, an instance's public fixed-color const can also be
 used as `Palette.EarGreen`. See [Style consts](dsl/en/modifiers.md#share-values-with-consts).
 
 <!-- dsl-example: compile-success -->

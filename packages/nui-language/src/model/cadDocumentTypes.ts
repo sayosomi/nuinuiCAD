@@ -43,6 +43,8 @@ export type DrawingModifierProperties = {
   color?: DrawingModifierStrokeColor;
   /** Internal presentation-only fill contribution. Omission means no contribution. */
   fill?: DrawingModifierFill;
+  /** Text-only presentation paint; explicit none clears inherited paint. */
+  background?: DrawingModifierFill;
   /** Internal presentation-only fill opacity contribution, valid in [0, 1]. */
   fillOpacity?: number;
 };
@@ -54,7 +56,7 @@ export type DrawingModifierScalarSource = {
 };
 
 export type DrawingModifierScalarSources = Partial<Record<
-  "color" | "fill" | "widthPx" | "fillOpacity", DrawingModifierScalarSource
+  "color" | "fill" | "background" | "widthPx" | "fillOpacity", DrawingModifierScalarSource
 >>;
 
 /** A compiler-proven typed read, not authored text or a rendering lookup. */

@@ -1870,6 +1870,48 @@ describe("Output Preview application", () => {
     expect(vi.mocked(api.postMessage).mock.calls.some(([message]) => message.type === "outputPreviewPlaceCommit")).toBe(false);
   });
 
+  it("#2416 gives only the authored display label one pointer-transparent background", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const source = [
+      "nui 1",
+      "style Dark {", "  background: #333333,", "}",
+      "style Clear {", "  background: none,", "}",
+      "group G {",
+      "  line Behind = segment(start: (0, 8), end: (24, 8))",
+      '  text Shown[Dark] = label(text: "AB\\n日本", anchor: (3, 10), size: 4, angleDeg: 15)',
+      '  text Bare[Dark, Clear] = label(text: "AB", anchor: (16, 10), size: 4)',
+      "}",
+      "layout L {",
+      "  place G(at: (20, 40), mirror: both)",
+      "}",
+      "svg S(layout: L, layers: [default], margin: 2)"
+    ].join("\n");
+    const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");
+    mocks.evaluateOutputPlan.mockImplementation(async ({ compiledDocument, output }) =>
+      actual.evaluateOutputPlan({ compiledDocument, output })
+    );
+    renderFixture(source);
+    sendImportedSource(source);
+    const svg = await screen.findByLabelText("Output preview");
+    const background = () => svg.querySelectorAll("rect[data-output-preview-text-background]");
+    await waitFor(() => expect(background()).toHaveLength(1));
+    const rect = background()[0]!;
+    const label = rect.nextElementSibling!;
+    expect(rect).toHaveAttribute("pointer-events", "none");
+    expect(rect).toHaveAttribute("aria-hidden", "true");
+    expect(rect).toHaveAttribute("fill", "#333333");
+    expect(rect.getAttribute("transform")).toBe(label.getAttribute("transform"));
+    expect(label.tagName.toLowerCase()).toBe("text");
+    expect(label.textContent).toBe("AB日本");
+    expect(Number(rect.getAttribute("width"))).toBeCloseTo(10);
+    expect(Number(rect.getAttribute("height"))).toBeCloseTo(10.8);
+    const handle = document.querySelector<HTMLButtonElement>("button[data-place-id]");
+    expect(handle).not.toBeNull();
+    fireEvent.pointerEnter(handle!);
+    await waitFor(() => expect(svg.querySelectorAll('text[data-output-preview-layer="place-highlight"]')).toHaveLength(2));
+    expect(background()).toHaveLength(1);
+  });
+
   it("keeps one mirror-both handle while highlighting and dragging both sides", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
