@@ -2,6 +2,19 @@ import type { ScalarProgramCollection } from "./scalarProgram";
 import type { TypedScalarExpression } from "./typedExpressionAst";
 import type { ScalarType } from "./types";
 
+const ordinalSourceIdFor = (valueId: string) => `${valueId}:literal-ordinals`;
+
+/** Internal compiler join: the existing lazy expression map has one proved
+ * ordinal member. Do not identify an arbitrary user-authored map by its type. */
+export const isSingletonScalarExpressionMember = (
+  map: Extract<ScalarProgramCollection, { kind: "map" }>,
+  source: ScalarProgramCollection | undefined,
+  index: TypedScalarExpression
+): boolean => index.kind === "numberLiteral" && index.value === 0 &&
+  source?.kind === "literal" && source.valueId === ordinalSourceIdFor(map.valueId) &&
+  source.members.length === 1 && source.members[0]?.kind === "literal" &&
+  source.members[0].value.kind === "number" && source.members[0].value.value === 0;
+
 /** Reuse the lazy map descriptor for scalar literal members that are expressions.
  * The ordinal seed preserves cardinality/order without eagerly evaluating a body. */
 export const scalarExpressionCollection = (
@@ -12,7 +25,7 @@ export const scalarExpressionCollection = (
 ): ScalarProgramCollection[] => {
   if (expressions.length === 0) return [{ valueId, kind: "literal", members: [] }];
   const binderId = `${valueId}:literal-member`;
-  const seedId = `${valueId}:literal-ordinals`;
+  const seedId = ordinalSourceIdFor(valueId);
   const numberType = { kind: "number" as const };
   let body = expressions.at(-1)!;
   for (let index = expressions.length - 2; index >= 0; index--) {
