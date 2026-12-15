@@ -2681,7 +2681,8 @@ export const queryDslLoopEvaluationResult = (
   if (!root) return null;
   const isName = classifyDslCaretHit(caretSpan(statement.nameSpan), site.local, site.logical.logicalText.length) !== "none";
   const selection = selectionForInitializer(compiled, site.logical.logicalText, statement.payloadSpans.initializer, root,
-    isName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local);
+    isName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local,
+    ownerType === "number" ? sourceDrawableProof(compiled) : undefined);
   if (!selection) return null;
   const token = tokenFor(isName ? statement.nameSpan : selection.tokenSpan);
   if (!token) return null;

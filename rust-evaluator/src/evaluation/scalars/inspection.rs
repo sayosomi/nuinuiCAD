@@ -735,7 +735,7 @@ pub(crate) struct GenericLoopConstProbe {
     loop_selector: LoopInspectionSelector,
     starts: Cell<u8>,
     pending: RefCell<Option<InspectionFrame>>,
-    settled: RefCell<Option<(InspectionFrame, Value)>>,
+    settled: RefCell<Option<(InspectionFrame, ScalarValue)>>,
 }
 
 impl GenericLoopConstProbe {
@@ -786,21 +786,15 @@ impl GenericLoopConstProbe {
         let Some(evaluation @ ScalarEvaluation::Ok { r#type, value }) = evaluation else {
             return;
         };
-        let Some(kind) = Primitive::from(r#type).and_then(|primitive| {
-            primitive.value(evaluation)?;
-            Some(match primitive {
-                Primitive::Number => "number",
-                Primitive::Boolean => "boolean",
-                Primitive::String => "string",
-            })
-        }) else {
-            return;
-        };
-        if self.starts.get() != 1 || !frame.matches_retired_root(value) {
+        if self.starts.get() != 1
+            || Primitive::from(r#type)
+                .and_then(|primitive| primitive.value(evaluation))
+                .is_none()
+            || !frame.matches_retired_root(value)
+        {
             return;
         }
-        let owner = json!({"status": "ok", "type": {"kind": kind}, "value": value_json(value)});
-        *self.settled.borrow_mut() = Some((frame, owner));
+        *self.settled.borrow_mut() = Some((frame, value.clone()));
     }
 
     fn result(&self, actual: &GenericBinderFrame) -> Option<Value> {
@@ -845,7 +839,7 @@ impl GenericLoopConstProbe {
         frame.result_for(
             selector,
             selector.wire_bound,
-            owner,
+            PublishedInspectionOwner::Primitive(owner),
             Some((witness, witness_bound)),
         )
     }
@@ -1045,7 +1039,7 @@ impl OrderedLoopCapture {
         frame.result_for(
             selector,
             selector.wire_bound,
-            actual.get("evaluation")?,
+            PublishedInspectionOwner::Encoded(actual.get("evaluation")?),
             Some((witness, witness_bound)),
         )
     }
@@ -1715,6 +1709,11 @@ enum InspectionLane {
     Drawable,
 }
 
+enum PublishedInspectionOwner<'a> {
+    Primitive(&'a ScalarValue),
+    Encoded(&'a Value),
+}
+
 impl InspectionFrame {
     pub(crate) fn new(
         selector: &InspectionSelector,
@@ -1748,6 +1747,7 @@ impl InspectionFrame {
             root,
             prove_drawable,
             lane,
+            None,
         )
     }
 
@@ -1768,6 +1768,7 @@ impl InspectionFrame {
             root,
             drawable_provenance(state),
             InspectionLane::Drawable,
+            None,
         )
     }
 
@@ -1830,17 +1831,15 @@ impl InspectionFrame {
         if shell > MAX_BYTES {
             return None;
         }
-        let mut frame = Self::with_address(
+        Self::with_address(
             selector.root_span?,
             selector.target_path.as_ref()?,
             selector.target_span?,
             root,
             drawable_provenance(state),
             lane,
-        )?;
-        frame.retained = frame.retained.checked_add(shell)?;
-        frame.loop_budget = true;
-        (frame.retained <= MAX_BYTES).then_some(frame)
+            Some(shell),
+        )
     }
 
     pub(crate) fn bounded_committed_value(&self, entry: &Value) -> Option<Value> {
@@ -1875,6 +1874,7 @@ impl InspectionFrame {
         root: &Node,
         mut prove_drawable: impl FnMut(&str) -> bool,
         lane: InspectionLane,
+        loop_shell: Option<usize>,
     ) -> Option<Self> {
         let static_drawable_only = matches!(lane, InspectionLane::Drawable);
         let allow_collection =
@@ -1891,7 +1891,7 @@ impl InspectionFrame {
         let mut nodes = HashMap::new();
         let mut control_witnesses = HashMap::new();
         let mut optional_nodes = HashMap::new();
-        let mut static_bytes = 0usize;
+        let mut static_bytes = loop_shell.unwrap_or_default();
         while let Some((node, parent)) = pending.pop() {
             let (span, ty, children) =
                 shape(node, ordinary_numeric, allow_collection, allow_optional)?;
@@ -2013,7 +2013,7 @@ impl InspectionFrame {
             control_witnesses,
             enclosing_optional,
             retained: static_bytes,
-            loop_budget: false,
+            loop_budget: loop_shell.is_some(),
             rejected: false,
         })
     }
@@ -2100,7 +2100,12 @@ impl InspectionFrame {
         selector: &InspectionSelector,
         published_owner: &Value,
     ) -> Option<Value> {
-        self.result_for(selector, selector.bound()?, published_owner, None)
+        self.result_for(
+            selector,
+            selector.bound()?,
+            PublishedInspectionOwner::Encoded(published_owner),
+            None,
+        )
     }
 
     pub(crate) fn drawable_numeric_result(
@@ -2112,14 +2117,19 @@ impl InspectionFrame {
             return None;
         }
         let published = json!({"status":"ok", "type":{"kind":"number"}, "value":{"kind":"number", "value": applied}});
-        self.result_for(selector, selector.bound()?, &published, None)
+        self.result_for(
+            selector,
+            selector.bound()?,
+            PublishedInspectionOwner::Encoded(&published),
+            None,
+        )
     }
 
     fn result_for(
         &self,
         selector: &impl Serialize,
         selector_bytes: usize,
-        published_owner: &Value,
+        published_owner: PublishedInspectionOwner<'_>,
         witness: Option<(Value, usize)>,
     ) -> Option<Value> {
         let owner = self.nodes.get(&self.root)?.value.as_ref()?;
@@ -2140,9 +2150,14 @@ impl InspectionFrame {
         }
         let owner_json = value_json(owner);
         if self.rejected
-            || published_owner.pointer("/status")?.as_str()? != "ok"
-            || published_owner.pointer("/type/kind")? != owner_json.get("kind")?
-            || *published_owner.get("value")? != owner_json
+            || !match published_owner {
+                PublishedInspectionOwner::Primitive(value) => self.matches_retired_root(value),
+                PublishedInspectionOwner::Encoded(value) => {
+                    value.pointer("/status")?.as_str()? == "ok"
+                        && value.pointer("/type/kind")? == owner_json.get("kind")?
+                        && *value.get("value")? == owner_json
+                }
+            }
         {
             return None;
         }
@@ -2314,4 +2329,58 @@ fn loop_capture_rejects_combined_shell_and_repeated_root_before_retention() {
             "refuse the cloned root before retention"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn loop_shell_is_present_when_static_match_metadata_is_accounted() {
+    use super::types::TypedScalarValueMatchArm;
+    let span = ScalarSpan { start: 1, end: 10 };
+    let arm_span = ScalarSpan { start: 7, end: 8 };
+    let label = "long-label";
+    let root = Node::ValueMatch {
+        span,
+        scrutinee: Box::new(Node::ChoiceLiteral {
+            span: ScalarSpan { start: 2, end: 3 },
+            value: label.to_owned(),
+            r#type: Some(ScalarType::Choice {
+                options: vec![label.to_owned()],
+            }),
+        }),
+        arms: vec![TypedScalarValueMatchArm {
+            label: label.to_owned(),
+            label_span: arm_span,
+            binder: None,
+            binder_span: None,
+            binder_id: None,
+            binder_type: None,
+            expression: Node::NumberLiteral {
+                span: arm_span,
+                value: 17.0,
+                r#type: ScalarType::Number,
+            },
+        }],
+        r#type: Some(ScalarType::Number),
+    };
+    let metadata = string_bound(label).unwrap();
+    assert!(InspectionFrame::with_address(
+        span.into(),
+        &[],
+        span.into(),
+        &root,
+        |_| true,
+        InspectionLane::Ordinary,
+        Some(MAX_BYTES - metadata)
+    )
+    .is_some());
+    assert!(InspectionFrame::with_address(
+        span.into(),
+        &[],
+        span.into(),
+        &root,
+        |_| true,
+        InspectionLane::Ordinary,
+        Some(MAX_BYTES - metadata + 1)
+    )
+    .is_none());
 }

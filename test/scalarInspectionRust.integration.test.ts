@@ -4876,3 +4876,82 @@ it("#1946 loop requests reject failed and unreached producers but retain reached
     }
   } finally { await rust.dispose(); }
 }, 60_000);
+
+it.each([false, true])("#1946 reads preceding drawable operands and proves each ordered template position (ordered=%s)", async ordered => {
+  const lines = [
+    "nui 1", "point Seed = coordinate(x: 9, y: 0)",
+    ...(ordered ? ["for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"] : []),
+    "for i in range(min: 5, max: 5, step: 1) {",
+    "  const a: number = Seed#x + i", "  point A = coordinate(x: a, y: 0)",
+    "  const b: number = a * 2", "  point B = coordinate(x: b / 2, y: 10)",
+    "  line AB = segment(start: A, end: B)", "  const c: number = b + a", "}"
+  ];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  const compiled = fixture.compiled!.doc;
+  const options = optionsFor(fixture);
+  const ts = evaluateElements(fixture.elements, options);
+  expect(ts.errors).toEqual([]);
+  const names = ["A", "B", "AB"];
+  const templateIds = names.map(name => fixture.elements.find(element => element.name === name)?.id);
+  expect(templateIds.every(Boolean)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio snapshot");
+  const rust = new RustEvaluationProcess(binary);
+  const input = buildRustEvaluationInput(fixture.elements, options);
+  try {
+    const raw = await rust.request(input);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Missing native baseline");
+    const native = evaluationPayloadToResult(raw as Parameters<typeof evaluationPayloadToResult>[0]);
+    for (const ordinary of [ts, native]) {
+      expect(ordinary.errors).toEqual([]);
+      const computed = templateIds.map(id => {
+        const row = ordinary.forGroupGeneratedRows?.find(row => row.templateElementId === id);
+        return row && ordinary.computedGeometry.get(row.generatedElementId);
+      });
+      expect(computed).toMatchObject([
+        { kind: "point", x: 14, y: 0 }, { kind: "point", x: 14, y: 10 }, { kind: "line", length: 10 }
+      ]);
+    }
+    let orderedSelector: Extract<NonNullable<Parameters<typeof evaluateElements>[1]>["loopInspectionSelector"], { route: "ordered" }> | undefined;
+    for (const [name, wanted] of [["a", 14], ["b", 28], ["c", ordered ? 42 : undefined]] as const) {
+      const line = lines.findIndex(text => text.startsWith(`  const ${name}:`));
+      const target = queryDslLoopEvaluationResult(compiled, { line, character: 8 });
+      if (!target) throw new Error("Missing loop Source selector");
+      const { selector } = target;
+      if (ordered) {
+        if (selector.route !== "ordered") throw new Error("Missing real ordered plan");
+        expect(selector.templateSequence.map(entry => entry.elementId)).toEqual(templateIds);
+        orderedSelector = selector;
+      } else expect(selector.route).toBe("generic");
+      const { loopInspectionResult: tsCapture, ...tsNormal } = evaluateElements(fixture.elements, {
+        ...options, loopInspectionSelector: selector
+      });
+      expect(tsNormal).toEqual(ts);
+      expect(await rust.request(buildRustEvaluationInput(fixture.elements, { ...options, loopInspectionSelector: selector })))
+        .toEqual({ ...raw, inspectionResult: tsCapture });
+      if (wanted === undefined) expect(tsCapture).toEqual({ selector, status: "unavailable", reason: "not-provable" });
+      else {
+        expect(tsCapture).toMatchObject({ selector, status: "ok", ownerRoot: { kind: "number", value: wanted } });
+        if (name === "a") {
+          expect(tsCapture).toMatchObject({ nodes: [
+            { path: [], value: { value: 14 } }, { path: [{ role: "left" }], value: { value: 9 } },
+            { path: [{ role: "right" }], value: { value: 5 } }
+          ] });
+        }
+      }
+    }
+    if (orderedSelector) {
+      const sequence = orderedSelector.templateSequence;
+      const [a, b, c] = sequence;
+      const reordered = [{ ...a!, elementId: b!.elementId }, { ...b!, elementId: a!.elementId }, c!];
+      for (const templateSequence of [sequence.slice(0, -1), reordered]) {
+        const selector = { ...orderedSelector, templateSequence };
+        const expected = { selector, status: "unavailable", reason: "not-provable" };
+        expect(evaluateElements(fixture.elements, { ...options, loopInspectionSelector: selector }).loopInspectionResult).toEqual(expected);
+        expect(await rust.request(buildRustEvaluationInput(fixture.elements, { ...options, loopInspectionSelector: selector })))
+          .toEqual({ ...raw, inspectionResult: expected });
+      }
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);

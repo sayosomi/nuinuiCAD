@@ -1,5 +1,5 @@
 import type { BindingVersionRuntimeHistory } from "./linearMutationEvaluator";
-import { bindingIdForStableStatementId, type BindingVersion, type ScalarEvaluation, type ScalarProgramStatement, type LoopWireProducer, type LoopWireWitness } from "@nuinuicad/nui-language";
+import { bindingIdForStableStatementId, type BindingVersion, type CadElement, type ScalarEvaluation, type ScalarProgramStatement, type LoopWireProducer, type LoopWireWitness } from "@nuinuicad/nui-language";
 import {
   createScalarInspectionCapture,
   loopConstResultShellBytes,
@@ -19,7 +19,9 @@ export type IterationScalarInspection = {
 };
 
 /** Observe the actual generic frame; never resolve a binding to supply an inspection value. */
-export const createGenericLoopInspectionCapture = (selector: LoopScalarInspectionSelector) => {
+export const createGenericLoopInspectionCapture = (
+  selector: LoopScalarInspectionSelector, elements: ReadonlyMap<string, CadElement>
+) => {
   let roots = 0;
   let starts = 0;
   let producerStarts = 0;
@@ -72,7 +74,7 @@ export const createGenericLoopInspectionCapture = (selector: LoopScalarInspectio
           }
           const capture = createScalarInspectionCapture({ mode: "ordinary", bindingId: selector.bindingId,
             sourceOrder: selector.sourceOrder, rootSpan: selector.rootSpan,
-            targetSpan: selector.targetSpan, targetPath: selector.targetPath }, undefined,
+            targetSpan: selector.targetSpan, targetPath: selector.targetPath }, elements,
             loopConstResultShellBytes(selector, witness, producer));
           const frame = capture.frame(statement, statement.declaration.initializer);
           if (!frame) return undefined;
@@ -106,7 +108,9 @@ export const createGenericLoopInspectionCapture = (selector: LoopScalarInspectio
 };
 
 /** Ordered versions are observed only in the existing version/Exit path. */
-export const createOrderedLoopInspectionCapture = (selector: LoopScalarInspectionSelector) => {
+export const createOrderedLoopInspectionCapture = (
+  selector: LoopScalarInspectionSelector, elements: ReadonlyMap<string, CadElement>
+) => {
   let roots = 0;
   let starts = 0;
   let exits = 0;
@@ -152,7 +156,7 @@ export const createOrderedLoopInspectionCapture = (selector: LoopScalarInspectio
         sourceOrder: version.sourceOrder, starts: 1, outcome: "committed", statementId, versionId: version.id };
       const capture = createScalarInspectionCapture({ mode: "ordered", bindingId: version.bindingId,
         versionId: version.id, statementId, sourceOrder: version.sourceOrder,
-        rootSpan: selector.rootSpan, targetSpan: selector.targetSpan, targetPath: selector.targetPath }, undefined,
+        rootSpan: selector.rootSpan, targetSpan: selector.targetSpan, targetPath: selector.targetPath }, elements,
         loopConstResultShellBytes(selector, witness, producer))
         .frame({ ...version, versionId: version.id, statementId }, version.initializer);
       return capture ? {

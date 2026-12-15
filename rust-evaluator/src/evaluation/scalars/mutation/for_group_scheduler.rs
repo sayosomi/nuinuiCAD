@@ -1005,6 +1005,22 @@ impl ScalarMutationResolver<'_> {
         outcome
     }
 
+    /// Commit ordinary state even on Stopped, but never promote a stopped
+    /// frame to completed inspection evidence.
+    pub(crate) fn commit_observed_for_group_environment(
+        &mut self,
+        environment: &ForGroupExecutionEnvironment<ScalarEvaluation>,
+        outcome: ForGroupExecutionRunOutcome,
+        inspection: Option<&mut OrderedLoopCapture>,
+    ) {
+        self.commit_for_group_environment(environment);
+        if outcome == ForGroupExecutionRunOutcome::Completed {
+            if let Some(capture) = inspection {
+                capture.complete_root();
+            }
+        }
+    }
+
     pub(crate) fn generated_input_binding_ids_for_group(
         &self,
         template_id: &str,

@@ -693,8 +693,8 @@ export const evaluateElements = (
   const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById) : undefined;
   const loopInspectionSelector = options.inspectionSelector === undefined && isLoopScalarInspectionSelector(options.loopInspectionSelector)
     ? options.loopInspectionSelector : undefined;
-  const loopInspection = loopInspectionSelector?.route === "generic" ? createGenericLoopInspectionCapture(loopInspectionSelector) : undefined;
-  const orderedLoopInspection = loopInspectionSelector?.route === "ordered" ? createOrderedLoopInspectionCapture(loopInspectionSelector) : undefined;
+  const loopInspection = loopInspectionSelector?.route === "generic" ? createGenericLoopInspectionCapture(loopInspectionSelector, elementsById) : undefined;
+  const orderedLoopInspection = loopInspectionSelector?.route === "ordered" ? createOrderedLoopInspectionCapture(loopInspectionSelector, elementsById) : undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;
   const linearMutationResolver = linearMutationEnabled
     ? createDocumentLinearScalarBindingResolver(

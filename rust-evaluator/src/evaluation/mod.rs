@@ -5399,15 +5399,13 @@ fn evaluate_document_input_with_scalar_program(
                         ordered_loop_capture.as_mut(),
                     )
                     .expect("validated forGroup scheduler must not mutate an iteration binding");
-                resolver.commit_for_group_environment(&environment);
-                if outcome == ForGroupExecutionRunOutcome::Completed {
-                    if let Some(capture) = ordered_loop_capture
+                resolver.commit_observed_for_group_environment(
+                    &environment,
+                    outcome,
+                    ordered_loop_capture
                         .as_mut()
-                        .filter(|capture| capture.is_selected_template(&id))
-                    {
-                        capture.complete_root();
-                    }
-                }
+                        .filter(|capture| capture.is_selected_template(&id)),
+                );
                 if outcome == ForGroupExecutionRunOutcome::Stopped {
                     completed_element_ids.insert(id.clone());
                     capture_completed_instances(

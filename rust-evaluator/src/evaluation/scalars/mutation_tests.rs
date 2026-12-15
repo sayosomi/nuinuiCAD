@@ -1666,3 +1666,133 @@ fn ordered_inspection_requires_executed_selected_version_and_captures_early_only
         );
     }
 }
+
+#[test]
+fn ordered_loop_inspection_rejects_actual_stop_and_retired_history_mismatch() {
+    use super::ForGroupExecutionStatement;
+    use crate::evaluation::for_group::PreparedForGroupIterations;
+    use crate::evaluation::scalars::for_group_execution_core::ForGroupExecutionRunOutcome;
+    use crate::evaluation::scalars::inspection::LoopInspectionSelector;
+    use crate::evaluation::scalars::mutation_payload::ValidatedForGroupOwner;
+    use serde_json::json;
+
+    let span = ScalarSpan { start: 1, end: 2 };
+    let mut program = binding_versions(Vec::new());
+    program.versions = vec![ValidatedBindingVersion {
+        version_id: "local".into(),
+        statement_id: "local".into(),
+        binding_id: "binding:local".into(),
+        declared_type: ScalarType::Number,
+        source_order: 2,
+        catalog_order: None,
+        control: json!({"kind":"linear", "scopeId":"for:loop", "ownerChain":[{
+            "kind":"forGroup","ownerStatementId":"loop","scopeId":"for:loop","exitSourceOrder":4
+        }]}),
+        initial_state: InitialState::Uncomputed,
+        kind: ValidatedBindingVersionKind::Declare {
+            initializer: Some(TypedScalarExpression::NumberLiteral {
+                span,
+                value: 17.0,
+                r#type: ScalarType::Number,
+            }),
+        },
+    }];
+    program.binding_ids.insert("binding:local".into());
+    program.for_group_owners_by_element_id.insert(
+        "loop".into(),
+        ValidatedForGroupOwner {
+            owner_statement_id: "loop".into(),
+            scope_id: "for:loop".into(),
+            exit_source_order: 4,
+            iteration_binding_id: "binding:iteration:loop".into(),
+            record_projection: None,
+        },
+    );
+    let selector = LoopInspectionSelector::parse(&json!({
+        "kind":"loop-const-name","mode":"ordered","route":"ordered","ownerStatementId":"loop","ownerElementId":"loop",
+        "scopeId":"for:loop","iterationBindingId":"binding:iteration:loop","bindingId":"binding:local",
+        "statementId":"local","versionId":"local","sourceOrder":2,"rootSpan":{"start":1,"end":2},
+        "targetSpan":{"start":1,"end":2},"targetPath":[],"templateSequence":[{"elementId":"point","sourceOrder":3}],
+        "exitSourceOrder":4
+    })).expect("compiled selector wire");
+
+    for scenario in [
+        "complete",
+        "stop-before-exit",
+        "stop-at-exit",
+        "missing-exit",
+    ] {
+        let run = |mut capture: Option<
+            &mut crate::evaluation::scalars::inspection::OrderedLoopCapture,
+        >| {
+            let mut resolver = ScalarMutationResolver::new(&program);
+            let mut environment = resolver.begin_for_group_environment();
+            let mut state = evaluation_state();
+            let mut statements = vec![ForGroupExecutionStatement::Element {
+                template_element_id: "point".into(),
+                source_order: 3,
+            }];
+            if scenario != "missing-exit" {
+                statements.push(ForGroupExecutionStatement::Exit { source_order: 4 });
+            }
+            let outcome = resolver
+                .run_for_group(
+                    "loop",
+                    &mut environment,
+                    PreparedForGroupIterations {
+                        iteration_values: vec![5.0],
+                        iteration_value_overrides: vec![],
+                        geometry_members: vec![],
+                    },
+                    statements,
+                    &mut state,
+                    None,
+                    &HashMap::new(),
+                    capture.as_deref_mut(),
+                    |_, _, context, _| {
+                        let exit =
+                            matches!(context.statement, ForGroupExecutionStatement::Exit { .. });
+                        Ok(
+                            if (scenario == "stop-at-exit" && exit)
+                                || (scenario == "stop-before-exit" && !exit)
+                            {
+                                ForGroupExecutionRunOutcome::Stopped
+                            } else {
+                                ForGroupExecutionRunOutcome::Completed
+                            },
+                        )
+                    },
+                )
+                .unwrap();
+            resolver.commit_observed_for_group_environment(&environment, outcome, capture);
+            (outcome, resolver.history(), resolver.computed_bindings())
+        };
+        let mut capture = selector.ordered_capture().unwrap();
+        let (outcome, history, ordinary) = run(Some(&mut capture));
+        let (baseline_outcome, baseline_history, baseline_ordinary) = run(None);
+        assert_eq!(outcome, baseline_outcome);
+        assert_eq!(history, baseline_history);
+        assert_eq!(ordinary, baseline_ordinary);
+        assert_eq!(
+            history[0]["status"], "executed",
+            "selected version reached before {scenario}"
+        );
+        assert_eq!(history[0]["evaluation"]["value"]["value"], 17.0);
+        if scenario == "complete" {
+            assert_eq!(
+                capture.result(Some(&history)).unwrap()["ownerRoot"]["value"],
+                17.0
+            );
+            assert!(capture.result(None).is_none());
+            assert!(capture.result(Some(&[])).is_none());
+            let mut changed = history.clone();
+            changed[0]["evaluation"]["value"]["value"] = json!(18);
+            assert!(capture.result(Some(&changed)).is_none());
+            changed.clone_from(&history);
+            changed[0]["statementId"] = json!("different");
+            assert!(capture.result(Some(&changed)).is_none());
+        } else {
+            assert!(capture.result(Some(&history)).is_none(), "{scenario}");
+        }
+    }
+}
