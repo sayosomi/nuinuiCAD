@@ -2144,3 +2144,59 @@ it("#1946 refuses missing or mismatched reverse Source carriers for the admitted
   expect(queryDslLoopEvaluationResult({ ...doc, statementMap: { ...statementMap,
     statementIndexByStatementId: wrongSelected } }, name)).toBeNull();
 });
+
+describe("#1946 S2a primitive collection Source admission", () => {
+  const cases = ([false, true] as const).flatMap(ordered =>
+    (["number", "boolean", "string"] as const).flatMap(type =>
+      [false, true].map(alias => ({ ordered, type, alias }))));
+  it.each(cases)("keeps the typed binder separate from the unadmitted inspection selector ($type, ordered=$ordered, alias=$alias)", ({
+    ordered, type, alias
+  }) => {
+    const literal = { number: "[42]", boolean: "[false]", string: '[""]' }[type];
+    const lines = ["nui 1", ...(ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry unrelated: number = 0 {",
+      "  next unrelated = unrelated + 1", "}"
+    ] : []), `const entries: ${type}[] = ${literal}`, "for item in entries {",
+    ...(alias ? [`  const v: ${type} = item`] : []), "}"];
+    const source = lines.join("\r\n");
+    const doc = compiled(source, true);
+    const records = doc.statementMap!;
+    const index = lines.indexOf("for item in entries {");
+    const owner = records.statementIdByStatementIndex!.get(index)!;
+    const element = records.elementIdByStatementIndex.get(index)!;
+    expect(records.statementIndexByStatementId!.get(owner)).toBe(index);
+    expect(records.byElementId.get(element)?.statementIndex).toBe(index);
+    const catalog = doc.bindingAnalysis!.catalog;
+    const scopeId = `for:${owner}`;
+    const slot = catalog.scopeIndex.forGroupIterationSlots.get(scopeId);
+    const binder = catalog.bindingsById.get(`binding:iteration:${owner}`);
+    expect(slot).toMatchObject({ scopeId, statementIndex: index, name: "item" });
+    expect(binder).toMatchObject({ kind: "iteration", name: "item", statementIndex: index,
+      effectiveScopeId: scopeId, declaredType: { kind: type } });
+    expect(slot?.nameSpan).toEqual(binder?.nameSpan);
+    const assertSpan = (line: number, column: number, range: NonNullable<typeof slot>["nameSpan"], name: string) => {
+      const site = doc.spans.sourceMap.statements.find(item => item.range.startLine === line + 1)!;
+      const from = lines.slice(0, line).join("\r\n").length + 2 + column;
+      // The canonical map uses normalized line breaks, not raw editor offsets.
+      const logicalFrom = doc.spans.sourceMap.source === source ? from : from - line;
+      expect(physicalSpanForLogicalRange(doc.spans.sourceMap, site, range!)?.segments)
+        .toEqual([{ from: logicalFrom, to: logicalFrom + name.length }]);
+    };
+    assertSpan(index, 4, slot!.nameSpan, "item");
+    for (const character of [4, 5, 7]) {
+      expect(queryDslLoopEvaluationResult(doc, { line: index, character })).toBeNull();
+    }
+    if (alias) {
+      const line = index + 1;
+      const constId = records.statementIdByStatementIndex!.get(line)!;
+      expect(records.statementIndexByStatementId!.get(constId)).toBe(line);
+      const binding = catalog.bindingsById.get(`binding:${constId}`);
+      expect(binding).toMatchObject({ name: "v", kind: "typed", declaredType: { kind: type },
+        effectiveScopeId: scopeId, statementIndex: line });
+      assertSpan(line, 8, binding!.nameSpan, "v");
+      for (const character of [8, lines[line]!.lastIndexOf("item") + 1]) {
+        expect(queryDslLoopEvaluationResult(doc, { line, character })).toBeNull();
+      }
+    }
+  });
+});

@@ -4955,3 +4955,110 @@ it.each([false, true])("#1946 reads preceding drawable operands and proves each 
     }
   } finally { await rust.dispose(); }
 }, 60_000);
+
+describe("#1946 S2a primitive collection producer admission", () => {
+  const positives = (["number", "boolean", "string"] as const).flatMap(type =>
+    [false, true].flatMap(alias => [false, true]
+      // #2441 and #2442 track the pre-existing direct-consumer failures; these are only the positive cells.
+      .filter(ordered => alias || (type !== "boolean" && !(type === "string" && ordered)))
+      .map(ordered => ({ type, alias, ordered, cardinality: 1 }))));
+  const controls = [false, true].flatMap(ordered => [0, 2].map(cardinality =>
+    ({ type: "number" as const, alias: true, ordered, cardinality })));
+  it.each([...positives, ...controls])("verifies the real typed carrier and generated output ($type, ordered=$ordered, alias=$alias, count=$cardinality)", async ({
+    type, alias, ordered, cardinality
+  }) => {
+    const primitive = { number: 42, boolean: false, string: "" }[type];
+    const value = { kind: type, value: primitive };
+    const wanted = type === "string" ? { kind: "text", text: "" } :
+      { kind: "point", x: type === "boolean" ? 3 : 42, y: 0 };
+    const read = alias ? "v" : "item";
+    const drawing = type === "string" ? `text P = label(text: ${read}, anchor: (0, 0))` :
+      `point P = coordinate(x: ${type === "boolean" ? `if (${read}) { 7 } else { 3 }` : read}, y: 0)`;
+    const lines = ["nui 1", ...(ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry unrelated: number = 0 {",
+      "  next unrelated = unrelated + 1", "}"
+    ] : []), `const entries: ${type}[] = ${JSON.stringify(Array.from({ length: cardinality }, () => primitive))}`,
+    "for item in entries {", ...(alias ? [`  const v: ${type} = item`] : []), `  ${drawing}`, "}"];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const map = doc.statementMap;
+    const index = lines.indexOf("for item in entries {");
+    const owner = map.statementIdByStatementIndex?.get(index);
+    const groupId = map.elementIdByStatementIndex.get(index);
+    const entriesId = map.statementIdByStatementIndex?.get(index - 1);
+    const templateId = map.elementIdByStatementIndex.get(index + (alias ? 2 : 1));
+    if (!owner || !groupId || !entriesId || !templateId) throw new Error("Missing actual Source IDs");
+    expect(map.statementIndexByStatementId?.get(owner)).toBe(index);
+    expect(map.byElementId.get(groupId)?.statementIndex).toBe(index);
+    const scopeId = `for:${owner}`;
+    const binderId = `binding:iteration:${owner}`;
+    const options = optionsFor(fixture);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(wire.elements.find(e => e.id === groupId)).toMatchObject({
+      type: "forGroup", variableName: "item", iterationSource: "entries", iterationSourceValueId: entriesId,
+      iterationSourceOrder: ordered ? 7 : 1, iterationElementValueType: { kind: type }, iterationElementType: { kind: type }
+    });
+    expect(wire).not.toHaveProperty("inspectionSelector");
+    expect(Boolean(wire.bindingVersions)).toBe(ordered);
+    expect(Boolean(wire.scalarProgram)).toBe(!ordered);
+    const collections = ordered ? wire.bindingVersions?.collectionValues : wire.scalarProgram?.collectionValues;
+    expect(collections?.find(entry => entry.valueId === entriesId)).toEqual({
+      kind: "literal", valueId: entriesId,
+      members: Array.from({ length: cardinality }, () => ({ kind: "literal", type: { kind: type }, value }))
+    });
+    const descriptor = options.forGroupMutationOwnerByElementId?.get(groupId);
+    const wireOwner = wire.bindingVersions?.forGroupOwners.find(e => e.elementId === groupId);
+    expect(Boolean(descriptor)).toBe(alias);
+    expect(Boolean(wireOwner)).toBe(ordered && alias);
+    const declared = alias ? map.statementIdByStatementIndex?.get(index + 1) : undefined;
+    const bindingId = declared ? `binding:${declared}` : undefined;
+    if (alias) {
+      expect(declared).toBeTruthy();
+      const initializer = { kind: "reference", name: "item", bindingId: binderId, type: { kind: type } };
+      if (ordered) {
+        const v = wire.bindingVersions!.versions.find(e => e.bindingId === bindingId)!;
+        expect(wireOwner).toMatchObject({ ownerStatementId: owner, elementId: groupId, iterationBindingId: binderId, scopeId });
+        expect(v).toMatchObject({ versionId: declared, statementId: declared, bindingId, scopeId, initializer,
+          control: { ownerChain: [{ kind: "forGroup", ownerStatementId: owner, scopeId,
+            exitSourceOrder: wireOwner!.exitSourceOrder }] } });
+        const orders = wire.bindingVersions!.elementSourceOrders;
+        expect(v.sourceOrder).toBeGreaterThan(orders.find(e => e.elementId === groupId)!.sourceOrder);
+        const templateOrder = orders.find(e => e.elementId === templateId)!.sourceOrder;
+        expect(templateOrder).toBeGreaterThan(v.sourceOrder);
+        expect(wireOwner!.exitSourceOrder).toBeGreaterThan(templateOrder);
+      } else {
+        expect(wire.scalarProgram!.statements.find(e => e.bindingId === bindingId)).toMatchObject({
+          scopeId, sourceOrder: index + 1, declaration: { initializer }
+        });
+      }
+    } else {
+      expect(binderId).toBe(`binding:iteration:${groupId}`);
+    }
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing actual Rust snapshot");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(wire)]) {
+        expect(payload.errors).toEqual([]);
+        expect(payload).not.toHaveProperty("inspectionResult");
+        const rows = payload.forGroupGeneratedRows ?? [];
+        expect(rows).toEqual(Array.from({ length: cardinality }, (_, i) => expect.objectContaining({
+          templateElementId: templateId, generatedElementId: `${templateId}@${groupId}:${i}`,
+          variableName: "item", variableValue: i, occurrencePath: [{ templateForGroupId: groupId, iterationIndex: i }]
+        })));
+        const actual = evaluationPayloadToResult(payload).computedGeometry;
+        expect(rows.map(row => actual.get(row.generatedElementId))).toEqual(
+          Array.from({ length: cardinality }, () => expect.objectContaining(wanted)));
+        if (wireOwner && cardinality > 0) {
+          expect(payload.computedScalarBindingVersions).toContainEqual(expect.objectContaining({
+            statementId: declared, versionId: declared, bindingId, status: "executed",
+            evaluation: { status: "ok", type: { kind: type }, value }
+          }));
+        }
+        // The observable committed version is not a per-frame start/resume/retirement trace.
+      }
+    } finally { rust.dispose(); }
+  }, 60_000);
+});
