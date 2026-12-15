@@ -485,3 +485,51 @@ it("#2418 publishes changing supplier text and paint to Canvas, output plans, SV
     rmSync(dir, {recursive: true, force: true});
   }
 }, 60_000);
+
+it.each([
+  ["Edge#style#width", 2],
+  ["Edge#style#fillOpacity", 0.25],
+  ["Edge[1]#style#width", 2],
+  ["IndirectWidth", 2],
+  ["Edge#length", 20]
+] as const)("#2418 resolves %s as an ordinary numeric SVG margin", async (margin, expected) => {
+  const generated = margin.includes("[1]");
+  const source = [
+    "nui 1",
+    "style Ink {", "  width: 2px,", "  fillOpacity: 0.25,", "}",
+    ...(generated ? [
+      "for i in range(min: 0, max: 1, step: 1) {",
+      "  line Edge[Ink] = segment(start: (0, i), end: (20, i))",
+      "}"
+    ] : ["line Edge[Ink] = segment(start: (0, 0), end: (20, 0))"]),
+    "group Figure {", "  point Origin = coordinate(x: 0, y: 0)",
+    "  line LayoutEdge = segment(start: (0, 0), end: (20, 0))", "}",
+    ...(margin === "IndirectWidth" ? ["const IndirectWidth: number = Edge#style#width"] : []),
+    "layout Page {", "  place Figure(origin: Figure::Origin, at: (20, 20))", "}",
+    `svg FigureSvg(layout: Page, layers: [default], margin: ${margin})`
+  ].join("\n");
+  const doc = compileFreshCanonicalText(source).currentCompiled;
+  expect(doc.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  if (!isLastGoodDslDocument(doc)) throw new Error("invalid Style margin fixture");
+  const bin = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof bin !== "string" || !isAbsolute(bin)) throw new Error("Expected immutable Rust stdio binary");
+  const rust = new RustEvaluationProcess(bin);
+  try {
+    for (const native of [false, true]) {
+      const plan = await evaluateOutputPlan({
+        compiledDocument: doc,
+        output: doc.document.svgOutputs[0]!,
+        evaluate: async (elements, options) => {
+          const prepared = prepareRustEvaluation(elements, options);
+          expect(prepared.rustEligible).toBe(true);
+          return evaluatePreparedRust(prepared, input => native
+            ? rust.request(input) as Promise<EvaluationPayload>
+            : Promise.resolve(evaluateElementsReferencePayload(elements, options)));
+        }
+      });
+      expect(plan.marginMm, native ? "Rust" : "TypeScript").toBe(expected);
+    }
+  } finally {
+    await rust.dispose();
+  }
+}, 60_000);
