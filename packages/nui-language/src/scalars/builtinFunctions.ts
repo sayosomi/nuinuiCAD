@@ -1,4 +1,5 @@
-import type { ScalarType } from "./types";
+import type { ScalarExpressionType, ScalarType } from "./types";
+import { dslValueTypeName } from "../dsl/dslValueTypes";
 import type { ModuleGeometryInterfaceType } from "../dsl/moduleGeometryInterfaces";
 
 export type BuiltinFunctionName =
@@ -20,6 +21,8 @@ export type BuiltinFunctionName =
   | "atan2"
   | "spreadAngle"
   | "string"
+  | "nameOf"
+  | "sourceName"
   | "distance"
   | "angle"
   | "lineDistance"
@@ -30,17 +33,19 @@ export type BuiltinFunctionName =
 export type BuiltinAnyChoiceParameterType = { readonly kind: "anyChoice" };
 /** A builtin-only geometry endpoint reference, resolved separately from the geometry identity. */
 export type BuiltinGeometryEndpointParameterType = { readonly kind: "geometryEndpoint" };
-export type BuiltinScalarParameterType = ScalarType | BuiltinAnyChoiceParameterType;
+/** An authored identity operand resolved before ordinary scalar evaluation. */
+export type BuiltinNamedReferenceParameterType = { readonly kind: "namedReference" };
+export type BuiltinScalarParameterType = ScalarType | BuiltinAnyChoiceParameterType | BuiltinNamedReferenceParameterType;
 export type BuiltinParameterType = BuiltinScalarParameterType | BuiltinGeometryEndpointParameterType | ModuleGeometryInterfaceType;
 
 export type BuiltinFunctionSignature = {
   readonly callingStyle: "positional";
   readonly parameters: readonly { readonly type: BuiltinParameterType }[];
-  readonly returnType: ScalarType;
+  readonly returnType: ScalarExpressionType;
 } | {
   readonly callingStyle: "named";
   readonly parameters: readonly { readonly name: string; readonly type: BuiltinParameterType }[];
-  readonly returnType: ScalarType;
+  readonly returnType: ScalarExpressionType;
 };
 
 export type BuiltinFunctionDefinition = {
@@ -53,8 +58,10 @@ const builtinParameterTypeDisplayName = (type: BuiltinParameterType): string =>
     ? type
     : type.kind === "anyChoice"
       ? "choice(...)"
-      : type.kind === "geometryEndpoint"
-        ? "endpoint"
+      : type.kind === "namedReference"
+        ? "ref"
+        : type.kind === "geometryEndpoint"
+          ? "endpoint"
       : type.kind === "choice"
         ? `choice(${type.options.join(", ")})`
         : type.kind;
@@ -71,7 +78,7 @@ const numeric = (argumentCount: number): BuiltinFunctionSignature => ({
   returnType: NUMBER_TYPE
 });
 
-const positional = (types: readonly BuiltinParameterType[], returnType: ScalarType): BuiltinFunctionSignature => ({
+const positional = (types: readonly BuiltinParameterType[], returnType: ScalarExpressionType): BuiltinFunctionSignature => ({
   callingStyle: "positional",
   parameters: types.map((type) => ({ type })),
   returnType
@@ -103,6 +110,8 @@ export const BUILTIN_FUNCTION_DEFINITIONS: readonly BuiltinFunctionDefinition[] 
     }]
   },
   { name: "string", signatures: [positional([ANY_CHOICE_PARAMETER_TYPE], STRING_TYPE)] },
+  { name: "nameOf", signatures: [positional([{ kind: "namedReference" }], STRING_TYPE)] },
+  { name: "sourceName", signatures: [positional([{ kind: "namedReference" }], { kind: "optional", valueType: STRING_TYPE })] },
   { name: "distance", signatures: [positional(["point", "point"], NUMBER_TYPE)] },
   { name: "angle", signatures: [positional(["point", "point"], NUMBER_TYPE)] },
   {
@@ -141,7 +150,7 @@ export const formatBuiltinFunctionSignatures = (definition: BuiltinFunctionDefin
       const parameters = signature.callingStyle === "named"
         ? signature.parameters.map((parameter) => `${parameter.name}: ${builtinParameterTypeDisplayName(parameter.type)}`)
         : signature.parameters.map((parameter) => builtinParameterTypeDisplayName(parameter.type));
-      return `${definition.name}(${parameters.join(", ")}) -> ${builtinParameterTypeDisplayName(signature.returnType)}`;
+      return `${definition.name}(${parameters.join(", ")}) -> ${dslValueTypeName(signature.returnType)}`;
     })
     .join(" | ");
 
@@ -151,6 +160,7 @@ const formatBuiltinArgumentExample = (type: BuiltinParameterType, index: number)
   if (type.kind === "boolean") return "true";
   if (type.kind === "string") return '"value"';
   if (type.kind === "anyChoice") return "@choiceValue";
+  if (type.kind === "namedReference") return "Reference";
   if (type.kind === "geometryEndpoint") return "Curve.start";
   return type.options[0] ? `@${type.options[0]}` : "value";
 };

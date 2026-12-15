@@ -84,7 +84,7 @@ export type DslCompletionContext =
       expectedGeometryEndpointStageMembers?: readonly string[];
     }
   | { kind: "declaredType"; from: number; to: number; bindingKind: "const" }
-  | { kind: "typedInitializer"; from: number; to: number; declaredType: ScalarType; positionContext: ScalarExpressionCompletionContext }
+  | { kind: "typedInitializer"; from: number; to: number; declaredType: ScalarType; positionContext: ScalarExpressionCompletionContext; optionalInitializerStart?: true }
   | { kind: "geometryValueInitializer"; from: number; to: number; declaredType: "point" | "line" | "path" }
   | { kind: "recordInitializer"; from: number; to: number; initializerFrom: number; recordTypeName: string; fieldLabel: boolean; providedFieldNames: readonly string[] }
   | ({ kind: "geometryArrayValue" } & GeometryArrayCompletionContext)
@@ -960,7 +960,8 @@ export const dslCompletionContextAt = (
       from: typedDeclarationContext.positionContext.from,
       to: typedDeclarationContext.positionContext.to,
       declaredType: typedDeclarationContext.declaredType,
-      positionContext: typedDeclarationContext.positionContext
+      positionContext: typedDeclarationContext.positionContext,
+      ...(typedDeclarationContext.optionalInitializerStart ? { optionalInitializerStart: true as const } : {})
     };
   }
 

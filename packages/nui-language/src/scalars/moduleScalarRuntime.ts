@@ -1,3 +1,4 @@
+import { classifyScalarInitializer, createScalarSourceNameLookup, type ScalarSourceOriginStep } from "./scalarSourceNames";
 import type { DslSpan } from "../dsl/dslTypes";
 import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember } from "./expressionAst";
 import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "../dsl/rootNumericConstructionInputs";
@@ -1231,7 +1232,12 @@ const lowerScalarPropertyAst = (
         scrutinee: visit(node.scrutinee),
         arms: node.arms.map((arm) => ({ ...arm, expression: visit(arm.expression) }))
       };
-      case "call": return { ...node, args: node.args.map((argument) => ({ ...argument, expression: visit(argument.expression) })) };
+      case "call": {
+        const name = node.name === "nameOf" ? semantic.staticNames?.find(candidate =>
+          candidate.callSpan.start === node.span.start && candidate.callSpan.end === node.span.end) : undefined;
+        return name ? { kind: "stringLiteral", span: node.span, value: name.value }
+          : { ...node, args: node.args.map((argument) => ({ ...argument, expression: visit(argument.expression) })) };
+      }
       default: return node;
     }
   };
@@ -1416,10 +1422,12 @@ export const lowerExpression = (
   ) => { collectionValueId: string; targetSourceOrder: number } | undefined,
   rootInputTarget?: RootNumericInputSlotTargets,
   capturedMatchBinderIds: ReadonlyMap<BindingId, BindingId> = new Map(),
-  absentOptionalGeometryParameter?: (target: Extract<ModuleGeometryPropertySourceTarget, { kind: "parameterProperty" }>) => boolean
+  absentOptionalGeometryParameter?: (target: Extract<ModuleGeometryPropertySourceTarget, { kind: "parameterProperty" }>) => boolean,
+  scalarSourceName?: (bindingId: BindingId) => string | null | undefined
 ): { expression: TypedScalarExpression; references: InitializerReference[]; hasRootNumericInputSlot?: true;
   unavailableAuthoredGuards?: readonly { start: number; end: number }[];
-  unavailableAuthoredProperties?: readonly { start: number; end: number }[] } => {
+  unavailableAuthoredProperties?: readonly { start: number; end: number }[];
+  unavailableSourceNames?: readonly { start: number; end: number }[] } => {
   const rootInputReferences = new Map<number, ModuleScalarReference>();
   const indexedRootInputs = new Map<number, ScalarExpressionResolvedGeometryProperty>();
   const runtimeAst = lowerScalarPropertyAst(
@@ -2192,6 +2200,14 @@ export const lowerExpression = (
       return inherited.expression;
     },
     expectedType: semantic.type,
+    resolveSourceName: operand => {
+      if (operand.kind !== "reference" || !operand.bindingId) return undefined;
+      const reference = semanticReferenceFor(operand.span.start);
+      if (reference?.target?.kind === "deferredModuleScalarExport" && reference.resolution === "resolved") {
+        return reference.target.exportName;
+      }
+      return scalarSourceName?.(operand.bindingId);
+    },
     references: typecheckResolutions,
     geometryBuiltinArguments: geometryBuiltinArgumentTargets,
     geometryEndpointArguments: geometryEndpointArgumentTargets,
@@ -2364,8 +2380,11 @@ export const lowerExpression = (
       !optionalMemberReferences.get(guard.span.start)?.provenAbsent) ||
       checked.diagnostics.some(diagnostic => diagnostic.span.start >= guard.span.start && diagnostic.span.end <= guard.span.end))
   ).map(guard => guard.span);
+  const unavailableSourceNames = checked.diagnostics.filter(diagnostic => diagnostic.code === "source-name-unresolved")
+    .map(diagnostic => diagnostic.span);
   return {
     expression: lowered.node,
+    ...(unavailableSourceNames.length ? { unavailableSourceNames } : {}),
     ...(unavailableAuthoredGuards.length ? { unavailableAuthoredGuards } : {}),
     ...(unavailableAuthoredProperties.length ? { unavailableAuthoredProperties } : {}),
     ...(rootInputReferences.size || indexedRootInputs.size ? { hasRootNumericInputSlot: true as const } : {}),
@@ -2402,7 +2421,7 @@ const propertySourceFor = (
   semantic: ModuleScalarExpressionSemantic,
   loweredExpression: TypedScalarExpression
 ): ScalarValueSource | undefined => {
-  if (semantic.references.length === 0 && parameterKey !== "visible") return undefined;
+  if (semantic.references.length === 0 && !semantic.staticNames?.length && parameterKey !== "visible") return undefined;
   const parameter = findParameterDefinition(element, parameterKey);
   const expectedType = scalarTypeForParameterDefinition(parameter);
   const loweredType = loweredExpression.type && !isDslOptionalValueType(loweredExpression.type) ? loweredExpression.type : null;
@@ -2434,6 +2453,7 @@ export const compileModuleScalarRuntime = ({
   moduleMaterialization,
   documentBindingAnalysis,
   documentScalarProgram,
+  documentScalarSourceName,
   documentRecordDefaultAnalysis,
   numericConstructionInputs,
   geometryCarryNextValues = [],
@@ -2457,6 +2477,7 @@ export const compileModuleScalarRuntime = ({
   moduleMaterialization: ModuleMaterialization;
   documentBindingAnalysis?: BindingAnalysis;
   documentScalarProgram?: ScalarProgram;
+  documentScalarSourceName?: (bindingId: BindingId) => string | null | undefined;
   documentRecordDefaultAnalysis?: import("./typedDeclarationAnalysis").TypedDeclarationAnalysis;
   numericConstructionInputs?: Pick<ReturnType<typeof import("../dsl/rootNumericConstructionInputs").rootNumericConstructionInputs>, "resolveUnindexedSlot" | "occurrenceProperty">;
   geometryCarryNextValues?: readonly import("../dsl/moduleSemanticTypes").ModuleGeometryValueSemantic[];
@@ -2672,7 +2693,8 @@ export const compileModuleScalarRuntime = ({
         includeStatement: (statement, statementIndex) =>
           statement.kind !== "layout" && statement.kind !== "print" && statement.kind !== "svg" &&
           isCompilableDslStatement(document.statements, statementIndex),
-        sourceNamespace: document.sourceLexicalNamespace
+        sourceNamespace: document.sourceLexicalNamespace,
+        collectScalarSourceNames: moduleSemanticAnalysis.stagedRootScalarReferenceRoles
       });
       if (!compilation.analysis) continue;
       const bindingIdByLocalId = new Map<BindingId, BindingId>();
@@ -6852,7 +6874,7 @@ export const compileModuleScalarRuntime = ({
   const unavailableAuthoredReadDiagnostics: DslDiagnostic[] = [];
   const reportUnavailableAuthoredReads = (
     owner: { line: number; rootStatementIndex?: number },
-    result: Pick<ReturnType<typeof lowerExpression>, "unavailableAuthoredGuards" | "unavailableAuthoredProperties">
+    result: Pick<ReturnType<typeof lowerExpression>, "unavailableAuthoredGuards" | "unavailableAuthoredProperties" | "unavailableSourceNames">
   ) => {
     const report = (spans: readonly { start: number; end: number }[], code: string, message: string) => {
       for (const span of spans) unavailableAuthoredReadDiagnostics.push({
@@ -6864,8 +6886,65 @@ export const compileModuleScalarRuntime = ({
       "optional member access を実行可能な参照先に解決できません。");
     report(result.unavailableAuthoredProperties ?? [], "module-geometry-property-reference",
       "公開図形属性を実行可能な参照先に解決できません。");
+    report(result.unavailableSourceNames ?? [], "source-name-unresolved",
+      "sourceName の由来をこの Module 呼び出しで確認できません。");
   };
   const rootAuthoredReadOwner = (statementIndex: number) => ({ line: statements[statementIndex]?.line ?? 1, rootStatementIndex: statementIndex });
+  // Provenance belongs to a concrete runtime scalar slot, just as its
+  // initializer does. Build alias edges using the already resolved AST
+  // occurrences and the same caller/default context used when lowering it.
+  const sourceSteps = new Map<BindingId, ScalarSourceOriginStep>();
+  const captureScalarOrigin = (
+    id: BindingId, expression: ModuleScalarExpressionSemantic, ownerName: string | null, caller: InstanceContext | null
+  ) => {
+    const step = classifyScalarInitializer(expression.ast, ownerName, operand => {
+      const reference = expression.references.find(row =>
+        row.span.start === operand.span.start && row.span.end === operand.span.end);
+      const target = reference?.target;
+      if (!target || reference?.resolution !== "resolved") return undefined;
+      if (target.kind === "deferredModuleScalarExport") return { kind: "name", name: target.exportName };
+      if (target.kind !== "parameter" && target.kind !== "moduleLocal" && target.kind !== "documentBinding") return undefined;
+      const binding = caller ? resolvedBindingForContext(target, caller)
+        : target.kind === "documentBinding" ? bindingsById.get(target.bindingId) : undefined;
+      return binding ? { kind: "alias", bindingId: binding.id } : undefined;
+    });
+    if (step) sourceSteps.set(id, step);
+  };
+  for (const context of contextsByKey.values()) {
+    if (contextIsDisabled(context) || !contextIsReachable(context)) continue;
+    for (const parameter of context.instance.parameterBindings) {
+      const id = context.parameters.get(parameter.parameterIndex)?.id;
+      if (!id) continue;
+      if (parameter.state === "omitted" || parameter.value?.kind === "none") {
+        sourceSteps.set(id, { kind: "anonymous" });
+        continue;
+      }
+      if (parameter.value?.kind !== "scalar") continue;
+      const caller = parameter.state !== "supplied" ? context
+        : context.parentKey === null ? null : contextsByKey.get(context.parentKey);
+      if (caller !== undefined) captureScalarOrigin(id, parameter.value.expression, null, caller);
+    }
+    for (const local of context.definition.localScalars) {
+      const id = context.locals.get(local.statementId)?.id;
+      if (id && local.initializer) captureScalarOrigin(id, local.initializer, local.name, context);
+    }
+    for (const slot of context.definition.numericConstructionInputs ?? []) {
+      const id = context.locals.get(slot.statementId)?.id;
+      if (id) captureScalarOrigin(id, slot.initializer, null, context);
+    }
+  }
+  const foreignOriginLookups = new Map<BindingId, () => string | null | undefined>();
+  for (const foreign of foreignSourceScalars.values()) {
+    const lookup = foreign.analysis.scalarSourceName;
+    if (!lookup) continue;
+    for (const [localId, runtimeId] of foreign.bindingIdByLocalId) {
+      foreignOriginLookups.set(runtimeId, () => lookup(localId));
+    }
+  }
+  const runtimeScalarSourceName = createScalarSourceNameLookup(sourceSteps, bindingId => {
+    const foreign = foreignOriginLookups.get(bindingId);
+    return foreign ? foreign() : documentScalarSourceName?.(bindingId);
+  });
   const moduleInitializers = new Map<BindingId, TypedScalarExpression>();
   const moduleCarryNextExpressions = new Map<BindingId, TypedScalarExpression>();
   const moduleReferences: InitializerReference[] = [];
@@ -6901,7 +6980,8 @@ export const compileModuleScalarRuntime = ({
         return Boolean(binding && isDslOptionalValueType(binding.parameterValueType) &&
           isDslGeometryValueType(dslRequiredValueTypeOf(binding.parameterValueType)) &&
           (binding.state === "omitted" || binding.value?.kind === "none"));
-      }
+      },
+      runtimeScalarSourceName
     );
     reportUnavailableAuthoredReads({ line: statements[ownerStatementIndex]?.line ?? 1 }, lowered);
     storeModuleInitializer(ownerBindingId, lowered);
@@ -7067,8 +7147,13 @@ export const compileModuleScalarRuntime = ({
         (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
         (valueId) => collectionValueIdFor(valueId, context),
         (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
-        (target) => recordParameterCollectionForTargetContext(target, context)
+        (target) => recordParameterCollectionForTargetContext(target, context),
+        undefined, undefined, undefined, runtimeScalarSourceName
       );
+      if (lowered.unavailableSourceNames?.length) {
+        reportUnavailableAuthoredReads({ line: runtime.statement.line }, lowered);
+        return;
+      }
       for (const reference of lowered.references) {
         if (reference.resolution.kind !== "resolved" || reference.resolution.binding.kind !== "typed" || !reference.span) continue;
         dependencies.push({
@@ -7161,8 +7246,13 @@ export const compileModuleScalarRuntime = ({
           (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
           (valueId) => collectionValueIdFor(valueId, context),
           (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
-          (target) => recordParameterCollectionForTargetContext(target, context)
+          (target) => recordParameterCollectionForTargetContext(target, context),
+          undefined, undefined, undefined, runtimeScalarSourceName
         );
+        if (loweredSiteExpression.unavailableSourceNames?.length) {
+          reportUnavailableAuthoredReads({ line: runtime.statement.line }, loweredSiteExpression);
+          continue;
+        }
         if (element.type === "conditionalGroup" && site.parameterKey === "condition") {
           materializedConditionalGroupConditions.push({ elementId: runtime.elementId, expression: loweredSiteExpression.expression });
         }
@@ -7953,7 +8043,7 @@ export const compileModuleScalarRuntime = ({
           (valueId) => collectionValueIdFor(valueId, null),
           (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,
           (target) => recordParameterCollectionForTargetContext(target, null),
-          rootInputForStatement(statementIndex)
+          rootInputForStatement(statementIndex), undefined, undefined, runtimeScalarSourceName
         );
         reportUnavailableAuthoredReads(rootAuthoredReadOwner(statementIndex), lowered);
         initializers.set(bindingId, lowered.expression);

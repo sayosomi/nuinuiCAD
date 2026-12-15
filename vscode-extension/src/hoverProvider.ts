@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import type { NuiLanguageSession } from "@nuinuicad/nui-language";
-import { mayHaveDslLocalArgumentAt, queryDslModuleExportDocumentationHoverTarget, selectModuleDocumentationMarkdown, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { mayHaveDslLocalArgumentAt, queryDslModuleExportDocumentationHoverTarget, queryDslReferenceNameBuiltinHoverTarget, selectModuleDocumentationMarkdown, type SourceSnapshot } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor } from "@nuinuicad/nui-language/workspace";
 import {
   geometryHoverMarkdown,
@@ -167,6 +167,14 @@ export const createNuiHoverProvider = (
       );
     }
 
+    const referenceNameBuiltin = queryDslReferenceNameBuiltinHoverTarget({
+      source: { normalizedSource: normalizedSourceFor(rawSource), sourceRevision: session.getSourceRevision() },
+      position: normalizedOffset
+    });
+    if (referenceNameBuiltin) return new vscode.Hover(
+      new vscode.MarkdownString(`\`\`\`nui\n${referenceNameBuiltin.signature}\n\`\`\``),
+      vscodeRangeForNormalized(document, rawSource, referenceNameBuiltin.range)
+    );
     const placeMirror = session.placeMirrorHover(normalizedOffset);
     if (placeMirror) {
       return new vscode.Hover(

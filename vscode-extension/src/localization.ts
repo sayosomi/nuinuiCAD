@@ -32,6 +32,9 @@ export const signatureHelpTranslationCatalog = {
   "signatureHelp.builtin.angle": { en: "Measures the angle between two points.", ja: "2点間の角度を測定します。" },
   "signatureHelp.builtin.lineDistance": { en: "Measures the distance from a point to a line.", ja: "点から線までの距離を測定します。" },
   "signatureHelp.builtin.lineAngle": { en: "Measures the smaller angle between two geometry endpoint tangents.", ja: "2つのgeometry endpoint tangentの小さい方の角度を測定します。" },
+  "signatureHelp.builtin.nameOf": { en: "Returns the referenced declaration or public name without evaluating its value.", ja: "値を評価せず、参照先の宣言名または公開名を返します。" },
+  "signatureHelp.builtin.sourceName": { en: "Returns the name of the single value source, or none for an unnamed source.", ja: "値の供給元が1つの名前付き宣言ならその名前を、名前がなければ none を返します。" },
+  "signatureHelp.parameter.namedReference": { en: "An authored reference to a named value, not text containing a name.", ja: "名前を記した文字列ではなく、名前付きの値への参照です。" },
   "signatureHelp.builtin.spreadAngle.length": { en: "Base length for the angle spread.", ja: "角度の広がりの基準となる長さです。" },
   "signatureHelp.builtin.spreadAngle.spread": { en: "Amount of angular spread to apply.", ja: "適用する角度の広がりです。" },
 

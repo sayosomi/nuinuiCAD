@@ -450,6 +450,28 @@ Arc construction arguments retain their construction spelling, including
 start: and end:; those arguments are distinct from the public computed
 properties startAngleDeg and endAngleDeg.
 
+### Static declaration names and scalar provenance
+
+`nameOf(ref)` returns the terminal name of the statically resolved scalar
+constant, Module parameter, named drawable, geometry constant, or public
+slot. It does not evaluate the reference and does not add a value dependency.
+A named drawable does not need to be enabled. An inaccessible, ambiguous,
+or missing reference is invalid. Literal strings, calculations, collection
+indices, optional receivers, record fields, and geometry properties are not
+name operands.
+
+`sourceName(ref)` returns `string?`. A named scalar with a direct literal
+initializer supplies its own name; a simple alias follows its resolved
+binding to the single named origin. A Module parameter follows the supplied
+argument in its caller's scope, or its default in the definition scope when
+omitted. A public slot is a provenance boundary and names the slot, not its
+private backing declaration. An explicitly authored numeric construction
+input such as `Arc#input#radius` follows the supplied value's provenance, not
+the result of geometry evaluation. An anonymous literal, unselected or
+absent value, or general computed expression supplies no name. Invalid or
+failed dependencies are errors, not `none`.
+
+
 ## Namespace and scope
 
 Each lexical scope has separate namespaces for ordinary declarations, Styles,

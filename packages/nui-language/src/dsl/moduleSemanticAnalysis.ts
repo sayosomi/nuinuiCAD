@@ -1777,6 +1777,44 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         reference
       ),
       resolveBareReference: bareResolver,
+      resolveStaticName: input.stagedRootScalarReferenceRoles ? operand => {
+        const base = operand.kind === "referenceAccess" ? operand.receiver : operand;
+        if (base.kind !== "reference" || base.localArgumentDotSpan || isMappedBinder(base.name, base.nameSpan)) return null;
+        if (operand.kind === "referenceAccess") {
+          const [member] = operand.postfix;
+          if (operand.postfix.length !== 1 || member?.kind !== "member" || member.optional) return null;
+          const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, base, member);
+          const slot = qualified && qualifiedScalarExportFor(qualified);
+          if (!qualified || (slot?.kind !== "scalar" && slot?.kind !== "geometry")) return null;
+          return {
+            value: qualified.exportName, nameSpan: qualified.memberSpan,
+            target: { kind: "public", family: slot.kind, instanceStatementId: qualified.instance.statementId,
+              instanceSpan: qualified.instanceSpan, exportName: qualified.exportName,
+              exportedStatementId: slot.exportedStatementId, exportedIdentity: slot.exportedIdentity }
+          };
+        }
+        if (operand.kind !== "reference") return null;
+        const lookup = resolveModuleLexicalPath(lookupIndex, ownerIndex, parseDslReferenceToken(operand.name));
+        if (lookup.kind === "parameter") {
+          const parameter = lookup.parameter.parameter;
+          const type = dslRequiredValueTypeOf(parameter.valueType);
+          if (lookup.definition.statementIndex !== ownerIndex || (!scalarTypeOfDslValueType(type) && !isDslGeometryValueType(type))) return null;
+          return {
+            value: parameter.name, nameSpan: operand.nameSpan,
+            target: { kind: "parameter", slot: { definitionStatementId: parameter.definitionStatementId,
+              parameterIndex: parameter.parameterIndex, definitionIdentity: parameter.definitionIdentity } }
+          };
+        }
+        if (lookup.kind !== "resolved" || moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) !== ownerIndex) return null;
+        const declaration = lookup.declaration;
+        if (declaration.kind !== "geometry") {
+          if (declaration.kind !== "typedDeclaration" || declaration.statement.kind !== "typedDeclaration") return null;
+          const type = dslRequiredValueTypeOf(declaration.statement.valueType);
+          if (!scalarTypeOfDslValueType(type) && !isDslGeometryValueType(type)) return null;
+        }
+        return { value: declaration.name, nameSpan: operand.nameSpan,
+          target: { kind: "local", statementId: declaration.statementId } };
+      } : undefined,
       resolveGeometryProperty: geometryPropertyResolver,
       canResolveAuthoredCollectionIndex: input.stagedRootScalarReferenceRoles ? ({ receiver, member }) =>
         !isMappedBinder(receiver.name, receiver.nameSpan) && resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, member) !== null : undefined,

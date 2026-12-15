@@ -113,6 +113,8 @@ Stable IDs map to the linked source document for each section.
 - `atan2: atan2(number, number) -> number` — `dsl-ref:builtin:atan2`
 - `spreadAngle: spreadAngle(length: number, spread: number) -> number` — `dsl-ref:builtin:spreadAngle`
 - `string: string(choice(...)) -> string` — `dsl-ref:builtin:string`
+- `nameOf: nameOf(ref) -> string` — `dsl-ref:builtin:nameOf`
+- `sourceName: sourceName(ref) -> string?` — `dsl-ref:builtin:sourceName`
 - `distance: distance(point, point) -> number` — `dsl-ref:builtin:distance`
 - `angle: angle(point, point) -> number` — `dsl-ref:builtin:angle`
 - `pathDistance: pathDistance(path: path, point1: point, point2: point) -> number` — `dsl-ref:builtin:pathDistance`

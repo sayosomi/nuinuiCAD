@@ -1,3 +1,4 @@
+import { resolveLocalReferenceNameDeclaration } from "./dslReferenceNameSemantics";
 import { resolveStyleModuleParameter } from "./dslModuleStyleParameterResolution";
 import { moduleSemanticTargetKey, publicSlotTarget } from "./moduleSemanticEditor";
 import { geometryArrayModuleOwnerIndexOf } from "./geometryArraySemanticAnalysis";
@@ -1248,6 +1249,23 @@ const scalarCandidatesAt = (
         ? ["start", "end"].map(endpoint => ({ ...candidate, label: `${candidate.label}.${endpoint}`, identity: `${candidate.identity}:${endpoint}` }))
         : [candidate])]);
     }
+    if (positionContext.kind === "operand" && positionContext.expectedNamedReference) {
+      if (positionContext.literalOnly || !compiled || !exact) return [];
+      const scalars = bindingDeps ? typedBindingReferenceCandidates({
+        ...bindingDeps, accepts: type => type !== null
+      }).map(candidate => ({ kind: "binding" as const, label: candidate.name, identity: candidate.bindingId })) : [];
+      if (positionContext.expectedNamedReference === "sourceName") return scalars;
+      const namespace = compiled.sourceLexicalNamespace;
+      const names = new Set(namespace?.allDeclarations.map(declaration => declaration.name));
+      const geometry = namespace ? [...names].flatMap<DslCompletionCandidate>(name => {
+        const span = { start: positionContext.from, end: positionContext.to };
+        const owner = resolveLocalReferenceNameDeclaration(namespace, statementIndex, { kind: "reference", span, nameSpan: span, name });
+        return owner?.kind === "geometry" ? [{ kind: "geometry" as const, label: name, identity: owner.statementId }]
+          : owner?.statement.kind === "typedDeclaration" && isDslGeometryValueType(dslRequiredValueTypeOf(owner.statement.valueType))
+            ? [{ kind: "binding" as const, label: name, identity: owner.statementId }] : [];
+      }) : [];
+      return uniqueCandidates([...scalars, ...geometry, ...moduleBodyReferenceCandidates(input, position, semantic, compiled, exact, statementIndex, null)]);
+    }
     const candidates = bindingDeps
       ? scalarExpressionCandidates(positionContext, bindingDeps).map(scalarCandidate)
       : scalarFallbackCandidates(positionContext);
@@ -1275,7 +1293,10 @@ const scalarCandidatesAt = (
   };
 
   if (context.kind === "typedInitializer" || context.kind === "conditionExpression") {
-    return candidatesForPosition(context.positionContext);
+    const candidates = candidatesForPosition(context.positionContext);
+    return context.kind === "typedInitializer" && context.optionalInitializerStart
+      ? uniqueCandidates([...candidates, ...scalarFunctionCandidates({ kind: "optional", valueType: { kind: "string" } }).map(scalarCandidate)])
+      : candidates;
   }
   if (context.kind === "propertyScalarValue") {
     if (context.propertyContext.kind === "expression") return candidatesForPosition(context.propertyContext.positionContext);

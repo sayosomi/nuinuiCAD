@@ -1,3 +1,5 @@
+import { dslCallAuthoringContextAt } from "./dslCallAuthoringContext";
+import { formatBuiltinFunctionSignatures, getBuiltinFunctionDefinition } from "../scalars/builtinFunctions";
 import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
 import { qualifySemanticIdentity } from "../document/multiDocumentPrimitives";
 import { queryDslLocalArgumentUse } from "./dslLocalArgumentQueries";
@@ -59,6 +61,34 @@ export type DslGeometryHoverDeclarationQueryInput = {
 };
 
 export type DslTransformationHoverQueryInput = DslGeometryHoverQueryInput;
+
+export type DslReferenceNameBuiltinHoverTarget = {
+  range: DslGeometryHoverRange;
+  name: "nameOf" | "sourceName";
+  signature: string;
+};
+
+/** The call envelope proves a callee rather than a same-spelling declaration,
+ * comment, or literal. No product evaluation is needed for builtin help. */
+export const queryDslReferenceNameBuiltinHoverTarget = ({
+  source, position
+}: DslGeometryHoverQueryInput): DslReferenceNameBuiltinHoverTarget | null => {
+  const text = source.normalizedSource;
+  if (!Number.isInteger(position) || position < 0 || position > text.length) return null;
+  let from = position;
+  let to = position;
+  while (from > 0 && /[A-Za-z_0-9]/u.test(text[from - 1]!)) from -= 1;
+  while (to < text.length && /[A-Za-z_0-9]/u.test(text[to]!)) to += 1;
+  const name = text.slice(from, to);
+  if (name !== "nameOf" && name !== "sourceName") return null;
+  const open = to + (/^[ \t]*\(/u.exec(text.slice(to, to + 64))?.[0].length ?? 0) - 1;
+  if (open < to) return null;
+  const envelope = dslCallAuthoringContextAt(source, open + 1);
+  if (envelope?.kind !== "builtin" || envelope.callee.name !== name ||
+      envelope.callee.span.from !== from || envelope.callee.span.to !== to) return null;
+  const definition = getBuiltinFunctionDefinition(name);
+  return definition ? { range: { from, to }, name, signature: formatBuiltinFunctionSignatures(definition) } : null;
+};
 
 const placeMirrorHoverMarkdown = [
   "**Place mirror**",

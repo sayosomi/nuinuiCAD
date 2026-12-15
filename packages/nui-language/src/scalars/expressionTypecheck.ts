@@ -328,6 +328,7 @@ const checkBuiltinOperandType = (
   operand: TypedScalarExpression,
   requiredType: BuiltinScalarParameterType
 ): boolean => {
+  if (requiredType.kind === "namedReference") return false;
   if (requiredType.kind !== "anyChoice") return checkOperandType(state, operand, requiredType);
   if (operand.type === null) return false;
   if (operand.type.kind === "choice") return true;
@@ -944,6 +945,12 @@ const checkNode = (
     }
 
     case "call": {
+      if (node.name === "nameOf") {
+        const args = node.args.map(arg => ({ kind: "scalar" as const, expression: checkNode(arg.expression, null, state) }));
+        addDiagnostic(state, { code: "source-name-unresolved", span: node.nameSpan,
+          message: "nameOf には、アクセスできる名前付きの宣言を指定してください。" });
+        return { kind: "call", span: node.span, nameSpan: node.nameSpan, name: node.name, target: null, args, type: null };
+      }
       if (node.name === "sourceName") {
         const args = node.args.map(arg => ({ kind: "scalar" as const, expression: checkNode(arg.expression, null, state) }));
         const operand = args.length === 1 && node.args[0]?.kind === "positional" ? args[0]?.expression : undefined;
@@ -971,7 +978,7 @@ const checkNode = (
             ]
           };
         }
-        if (!operand || operand.type !== null) addDiagnostic(state, {
+        addDiagnostic(state, {
           code: "source-name-unresolved", span: node.nameSpan,
           message: "sourceName には、由来を確認できる名前付きの値を指定してください。"
         });

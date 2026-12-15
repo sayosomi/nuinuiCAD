@@ -1657,11 +1657,37 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     }
     addQualifiedPathOccurrences(compiled, add, statementIndex, nameSpan, finalTarget);
   };
-  const addGeometryBuiltinArguments = (
+  const addSpecialScalarOccurrences = (
     statementIndex: number,
-    expression: Pick<ModuleScalarExpressionSemantic, "geometryBuiltinArguments"> | null | undefined
+    expression: Pick<ModuleScalarExpressionSemantic, "geometryBuiltinArguments" | "staticNames"> | null | undefined
   ) => {
     for (const argument of expression?.geometryBuiltinArguments ?? []) addGeometry(statementIndex, argument.reference);
+    for (const reference of expression?.staticNames ?? []) {
+      const target = reference.target;
+      if (target.kind === "public") {
+        addPhysicalOccurrence(add, compiled, statementIndex, target.instanceSpan, {
+          kind: "module",
+          target: { kind: "moduleInstance", statementId: target.instanceStatementId }
+        }, "reference");
+        const slot = typedPublicSlotIdentity(compiled, target, target.family);
+        if (slot) addPhysicalOccurrence(add, compiled, statementIndex, reference.nameSpan, slot, "reference");
+      } else if (target.kind === "parameter") {
+        addPhysicalOccurrence(add, compiled, statementIndex, reference.nameSpan,
+          semanticIdentityForModuleTarget(compiled, { kind: "moduleParameter", slot: target.slot }), "reference");
+      } else {
+        const bindingId = bindingIdForStableStatementId(target.statementId);
+        const identity = compiled.bindingAnalysis?.catalog.bindingsById.has(bindingId)
+          ? { kind: "typed", bindingId } as const
+          : semanticIdentityForModuleTarget(compiled, { kind: "moduleSource", statementId: target.statementId });
+        // Exact leaf occurrence. Qualified lexical prefixes still use their
+        // normal source identities and must not be attributed to the leaf.
+        const physical = physicalRange(compiled, statementIndex, reference.nameSpan);
+        if (!physical) continue;
+        const path = readDslReferencePathSegments(compiled.spans.sourceMap.source, physical.from, physical.to);
+        const leaf = path.kind === "valid" ? path.segments.at(-1) : undefined;
+        if (leaf) add("reference", leaf.start, leaf.end, identity);
+      }
+    }
   };
   const addRecordFieldReference = (
     statementIndex: number,
@@ -1743,7 +1769,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       }
     }
     for (const reference of expression.geometryProperties) addGeometry(statementIndex, reference);
-    addGeometryBuiltinArguments(statementIndex, expression);
+    addSpecialScalarOccurrences(statementIndex, expression);
     for (const reference of expression.optionalMembers ?? []) addOptionalMember(statementIndex, reference);
   };
   const addCollectionIndexBase = (statementIndex: number, reference: ModuleScalarExpressionSemantic["references"][number]) => {
@@ -1793,7 +1819,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
           addCollectionIndexBase(statementIndex, reference);
         }
         for (const reference of field.expression?.geometryProperties ?? []) addGeometry(statementIndex, reference);
-        addGeometryBuiltinArguments(statementIndex, field.expression);
+        addSpecialScalarOccurrences(statementIndex, field.expression);
         if (field.valueExpression?.kind !== "scalar") {
           addRecordFieldValueExpressionOccurrences(statementIndex, field.valueExpression);
         }
@@ -1808,7 +1834,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     if (expression.kind === "if") {
       for (const reference of expression.condition?.references ?? []) addCollectionIndexBase(statementIndex, reference);
       for (const reference of expression.condition?.geometryProperties ?? []) addGeometry(statementIndex, reference);
-      addGeometryBuiltinArguments(statementIndex, expression.condition);
+      addSpecialScalarOccurrences(statementIndex, expression.condition);
       if (expression.thenBranch) addRecordValueExpression(statementIndex, expression.thenBranch);
       if (expression.elseBranch) addRecordValueExpression(statementIndex, expression.elseBranch);
       return;
@@ -1821,7 +1847,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     }
     for (const reference of expression.scrutinee?.references ?? []) addCollectionIndexBase(statementIndex, reference);
     for (const reference of expression.scrutinee?.geometryProperties ?? []) addGeometry(statementIndex, reference);
-    addGeometryBuiltinArguments(statementIndex, expression.scrutinee);
+    addSpecialScalarOccurrences(statementIndex, expression.scrutinee);
     for (const arm of expression.arms) if (arm.expression) addRecordValueExpression(statementIndex, arm.expression);
   };
   const addRootScalarReference = (statementIndex: number, reference: ModuleScalarExpressionSemantic["references"][number]) => {
@@ -1846,7 +1872,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
         }
       }
       for (const property of expression?.geometryProperties ?? []) addGeometry(statementIndex, property);
-      addGeometryBuiltinArguments(statementIndex, expression);
+      addSpecialScalarOccurrences(statementIndex, expression);
     };
     const addCollectionSource = (sourceSpan: { start: number; end: number }, targetValueId: string) => {
       const sourceValue = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(targetValueId)
@@ -1983,7 +2009,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
           addGeometry(statementIndex, reference);
         }
       }
-      addGeometryBuiltinArguments(statementIndex, expression);
+      addSpecialScalarOccurrences(statementIndex, expression);
     }
   }
   // Pure geometry construction inputs are semantic reference occurrences too.
@@ -2015,7 +2041,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       }
     }
     for (const reference of site.expression.geometryProperties) addGeometry(statementIndex, reference);
-    addGeometryBuiltinArguments(statementIndex, site.expression);
+    addSpecialScalarOccurrences(statementIndex, site.expression);
     for (const reference of site.expression.optionalMembers ?? []) addOptionalMember(statementIndex, reference);
   }
   for (const mapped of analysis.rootMappedScalarCollectionBodies?.values() ?? []) {
@@ -2048,13 +2074,13 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       for (const site of body.scalarExpressions) {
         for (const reference of site.expression.references) addCollectionIndexBase(body.statementIndex, reference);
         for (const reference of site.expression.geometryProperties) addGeometry(body.statementIndex, reference);
-        addGeometryBuiltinArguments(body.statementIndex, site.expression);
+        addSpecialScalarOccurrences(body.statementIndex, site.expression);
         for (const reference of site.expression.optionalMembers ?? []) addOptionalMember(body.statementIndex, reference);
       }
       for (const site of body.textTemplateHoles) {
         for (const reference of site.expression.references) addCollectionIndexBase(body.statementIndex, reference);
         for (const reference of site.expression.geometryProperties) addGeometry(body.statementIndex, reference);
-        addGeometryBuiltinArguments(body.statementIndex, site.expression);
+        addSpecialScalarOccurrences(body.statementIndex, site.expression);
         for (const reference of site.expression.optionalMembers ?? []) addOptionalMember(body.statementIndex, reference);
       }
     }
@@ -2072,7 +2098,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       if (recordValue.valueExpression) addRecordValueExpression(recordValue.value.statementIndex, recordValue.valueExpression);
       for (const field of recordValue.fields) {
         for (const reference of field.expression?.geometryProperties ?? []) addGeometry(recordValue.value.statementIndex, reference);
-        addGeometryBuiltinArguments(recordValue.value.statementIndex, field.expression);
+        addSpecialScalarOccurrences(recordValue.value.statementIndex, field.expression);
         for (const reference of field.expression?.optionalMembers ?? []) addOptionalMember(recordValue.value.statementIndex, reference);
       }
       for (const field of recordValue.fieldExpressions) {
@@ -2084,7 +2110,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
           addCollectionIndexBase(recordValue.value.statementIndex, reference);
         }
         for (const reference of field.expression?.geometryProperties ?? []) addGeometry(recordValue.value.statementIndex, reference);
-        addGeometryBuiltinArguments(recordValue.value.statementIndex, field.expression);
+        addSpecialScalarOccurrences(recordValue.value.statementIndex, field.expression);
         for (const reference of field.expression?.optionalMembers ?? []) addOptionalMember(recordValue.value.statementIndex, reference);
       }
     }
@@ -2520,6 +2546,12 @@ export const createDslSemanticOccurrenceIndex = (
         addQualifiedPathOccurrences(compiled, add, statementIndex, reference.nameSpan, identity, true);
       }
     };
+    for (const [occurrenceKey, value] of compiled.propertyBindings ?? []) {
+      const position = parsePropertyBindingOccurrenceKey(occurrenceKey);
+      if (position && value.kind === "expression" && value.staticNameReferences) {
+        addStaticNameReferences(position.statementIndex, value.staticNameReferences);
+      }
+    }
     for (const [statementIndex, references] of compiled.staticNameReferencesByStatementIndex ?? []) {
       addStaticNameReferences(statementIndex, references);
     }
