@@ -5,7 +5,7 @@ import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, doc
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { describe, expect, inject, it } from "vitest";
+import { describe, expect, inject, it, vi } from "vitest";
 import { queryDslDirectConstructionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -3980,7 +3980,16 @@ describe("#2153 S1 compiled geometry collections across both current evaluators"
       const id = `binding:${statementId}`;
       const binding = doc.bindingAnalysis!.catalog.bindingsById.get(id);
       expect(binding).toMatchObject({name, kind: "typed", declaredType: {kind: "number"}, statementIndex});
-      return {statementIndex, statementId, id, expression: input.bindingVersions?.versions.find(version => version.bindingId === id)?.initializer};
+      const expression = input.bindingVersions?.versions.find(version => version.bindingId === id)?.initializer;
+      const statement = doc.statements[statementIndex]!;
+      const logical = doc.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+      if (!logical || !expression) throw new Error(`Missing canonical authored initializer for ${name}`);
+      const projection = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, expression.span);
+      expect(projection?.segments, name).toHaveLength(1);
+      const physical = projection!.segments[0]!;
+      expect(source.slice(physical.from, physical.to), `${name} Source initializer`)
+        .toBe(values.find(([candidate]) => candidate === name)?.[1]);
+      return {statementIndex, statementId, id, expression};
     };
     const distance = compiledEntry("across");
     const pathDistance = compiledEntry("along");
@@ -4076,6 +4085,21 @@ it.each(["forward", "late"] as const)("#2153 S1 H-q03 nested canonical argument 
       index: {kind: "collectionIndex", collectionValueId: selectorId, index: {kind: "numberLiteral", value: 0}}}},
     {kind: "geometryEndpoint", endpointKey: "end", target: {statementId: axisId}}
   ]}});
+  // Dense canonical ranks are not the authoring line numbers. The early
+  // spelling keeps its later prerequisite descriptors instead of inventing
+  // a second version or relying only on the successful value.
+  const [consumerRank, collectionRank, selectorRank, axisRank] =
+    order === "forward" ? [0, 2.5, 3, 1] : [3, 1.5, 2, 0];
+  expect(input.bindingVersions?.versions).toHaveLength(1);
+  expect(version).toMatchObject({ sourceOrder: consumerRank, control: { ownerChain: [], kind: "linear" },
+    initializer: { args: [
+      { target: { targetSourceOrder: collectionRank, index: { targetSourceOrder: selectorRank } } },
+      { target: { statementIndex: axisRank } }
+    ] }
+  });
+  expect(input.bindingVersions?.collectionValues?.map(value => value.valueId)).toEqual(
+    expect.arrayContaining([absoluteId("const Paths"), selectorId])
+  );
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio");
   const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath: binary});
@@ -4087,7 +4111,144 @@ it.each(["forward", "late"] as const)("#2153 S1 H-q03 nested canonical argument 
       expect(evaluated.errors ?? [], engine).toEqual([]);
       expect(evaluationPayloadToResult(evaluated).computedScalarBindings?.get(bindingId), engine)
         .toMatchObject({status: "ok", value: {kind: "number", value: 45}});
+      expect(evaluated.computedScalarBindingVersions, engine).toEqual([{
+        bindingId, versionId: statementId, statementId, status: "executed",
+        evaluation: { status: "ok", type: { kind: "number" }, value: { kind: "number", value: 45 } }
+      }]);
     }
   } finally { rust.dispose(); }
   // Forward source order alone does not establish a runtime demand or retry.
+}, 60_000);
+
+it("#2153 S1b keeps equal-valued indexed members distinct in compiled paths and physical Source", async () => {
+  const lines = [
+    "nui 1",
+    "line A = segment(start: (0, 0), end: (30, 0))",
+    "line B = segment(start: (0, 5), end: (30, 5))",
+    "const paths: path[] = [A, B]",
+    "const indexes: number[] = [0, 1]",
+    "const left: number = paths[indexes[0]]#length",
+    "const right: number = paths[indexes[1]]#length"
+  ];
+  const source = lines.join("\n");
+  const f = fixtureFromSource(source, true);
+  const doc = f.compiled!.doc;
+  const opts = optionsFor(f);
+  const input = buildRustEvaluationInput(f.elements, opts);
+  const collectionId = doc.statementMap!.statementIdByStatementIndex!.get(3)!;
+  expect(canUseRustEvaluationForElements(f.elements, opts)).toBe(true);
+  expect(opts.bindingVersions?.requiresExecutionOrdering).toBe(true);
+  const proof = ([5, 6] as const).map((line, index) => {
+    const statementId = doc.statementMap!.statementIdByStatementIndex!.get(line)!;
+    const bindingId = `binding:${statementId}`;
+    const init = input.bindingVersions?.versions.find(version => version.bindingId === bindingId)?.initializer;
+    expect(init).toMatchObject({ kind: "geometryProperty", property: "length", geometryCollectionPropertyArgument: {
+      target: { kind: "geometryCollectionIndex", collectionValueId: collectionId, index: { kind: "collectionIndex", index: { kind: "numberLiteral", value: index } } }
+    } });
+    if (init?.kind !== "geometryProperty" || !init.geometryCollectionPropertyArgument?.target ||
+        init.geometryCollectionPropertyArgument.target.kind !== "geometryCollectionIndex") throw new Error("missing actual index");
+    const logical = doc.spans.logicalStatementByRangeFrom.get(doc.statements[line]!.documentRange.from)!;
+    const carrier = init.geometryCollectionPropertyArgument.target.index;
+    if (carrier.kind !== "collectionIndex") throw new Error("missing actual nested index");
+    const numeric = lines[line]!.lastIndexOf("[") + 1;
+    const absolute = lines.slice(0, line).reduce((n, text) => n + text.length + 1, 0);
+    const span = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, carrier.index.span);
+    expect(span?.segments).toEqual([{ from: absolute + numeric, to: absolute + numeric + 1 }]);
+    expect(source.slice(span!.segments[0]!.from, span!.segments[0]!.to)).toBe(String(index));
+    for (const character of [lines[line]!.indexOf("paths") + 1, lines[line]!.indexOf("["), numeric, lines[line]!.lastIndexOf("]"), lines[line]!.indexOf("length") + 1]) {
+      // Current Source query does not yet admit these indexed geometry sites.
+      expect(queryDslEvaluationResult(doc, { line, character })).toBeNull();
+    }
+    return { statementId, bindingId };
+  });
+  expect(proof[0].statementId).not.toBe(proof[1].statementId);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(f.elements, opts), await rust.evaluateInput(input)]) {
+      expect(payload.errors).toEqual([]);
+      expect(payload.inspectionResult).toBeUndefined();
+      for (const { statementId, bindingId } of proof) {
+        expect(payload.computedScalarBindingVersions?.filter(version => version.bindingId === bindingId)).toEqual([{
+          statementId, bindingId, versionId: statementId, status: "executed",
+          evaluation: { status: "ok", type: { kind: "number" }, value: { kind: "number", value: 30 } }
+        }]);
+      }
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it.each(["root", "group"] as const)("#2153 S1b canonical mapped builtin keeps equal-valued demand occurrences distinct (%s)", async scope => {
+  const body = ["point Origin = coordinate(x: 0, y: 0)",
+    "const seeds: point[] = [(2, 0), (-2, 0)]",
+    "const mapped: point[] = for item in seeds { coordinate(x: item#x * 5, y: item#y) }",
+    "const first: number = distance(mapped[0], Origin)",
+    "const second: number = distance(mapped[1], Origin)"];
+  const lines = ["nui 1", ...(scope === "root" ? body : ["group Measure {", ...body.map(line => "  " + line), "}"])];
+  const f = fixtureFromSource(lines.join("\n"), true);
+  const doc = f.compiled!.doc;
+  const options = optionsFor(f);
+  const input = buildRustEvaluationInput(f.elements, options);
+  expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+  expect(canUseRustEvaluationForElements(f.elements, options)).toBe(true);
+  const idFor = (name: string) => doc.statementMap!.statementIdByStatementIndex!.get(
+    doc.statements.findIndex(statement => statement.kind === "typedDeclaration" && statement.name === name)
+  )!;
+  const mappedId = idFor("mapped");
+  const consumers = ["first", "second"].map(idFor);
+  const canonical = input.bindingVersions?.versions.filter(version => consumers.includes(version.statementId)) ?? [];
+  expect(canonical).toHaveLength(2);
+  canonical.forEach((version, index) => {
+    expect(version.initializer).toMatchObject({ kind: "call", name: "distance", args: [
+      { kind: "geometryReference", target: { kind: "geometryCollectionIndex",
+        index: { kind: "numberLiteral", value: index } } },
+      { kind: "geometryReference" }
+    ] });
+  });
+  const baseline = evaluateElementsReferencePayload(f.elements, options);
+  const driver = await import("../src/scalars/expressionEvaluator");
+  const original = driver.evaluateTypedExpressionWithGeometryDemands;
+  const order: unknown[] = [];
+  const spy = vi.spyOn(driver, "evaluateTypedExpressionWithGeometryDemands").mockImplementation((expr, env, service) => {
+    const target = expr.kind === "call" && expr.name === "distance";
+    if (target) order.push(["enter"]);
+    const result = original(expr, env, service && target ? demand => {
+      const { sourceOrder, target: { occurrence } } = demand;
+      order.push(["request", sourceOrder, occurrence]);
+      service(demand);
+      order.push(["service", sourceOrder, occurrence]);
+    } : service);
+    if (target) order.push(["return", result]);
+    return result;
+  });
+  try {
+    expect(evaluateElementsReferencePayload(f.elements, options)).toEqual(baseline);
+  } finally {
+    spy.mockRestore();
+  }
+  const numberTen = { status: "ok", type: { kind: "number" }, value: { kind: "number", value: 10 } };
+  expect(order).toEqual(canonical.flatMap((version, index) => {
+    const occurrence = { sourceStatementId: mappedId, instancePath: [], mappedMemberIndex: index };
+    return [["enter"], ["request", version.sourceOrder, occurrence], ["service", version.sourceOrder, occurrence],
+      ["return", numberTen]];
+  }));
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const actual of [baseline, await rust.evaluateInput(input)]) {
+      expect(actual.errors).toEqual([]);
+      expect(actual.inspectionResult).toBeUndefined();
+      expect(actual.computedScalarBindingVersions?.filter(version => consumers.includes(version.statementId)))
+        .toEqual(consumers.map(statementId => ({ statementId, versionId: statementId,
+          bindingId: `binding:${statementId}`, status: "executed", evaluation: numberTen })));
+      const occurrences = actual.computedGeometryValues?.filter(row => row.occurrence.sourceStatementId === mappedId)
+        .sort((left, right) => left.occurrence.mappedMemberIndex! - right.occurrence.mappedMemberIndex!);
+      expect(occurrences).toEqual([10, -10].map((x, index) => expect.objectContaining({
+        occurrence: { sourceStatementId: mappedId, instancePath: [], mappedMemberIndex: index },
+        value: expect.objectContaining({ kind: "point", x, y: 0 })
+      })));
+    }
+  } finally { await rust.dispose(); }
 }, 60_000);
