@@ -93,6 +93,7 @@ interface TraversalState {
   readonly diagnostics: ScalarExpressionTypecheckDiagnostic[];
   readonly resolveChoiceLiteral?: ScalarExpressionTypecheckContext["resolveChoiceLiteral"];
   resolveLocalArgument?: ScalarExpressionTypecheckContext["resolveLocalArgument"];
+  readonly resolveSourceName?: ScalarExpressionTypecheckContext["resolveSourceName"];
   readonly localBindings: Map<string, { id: string; type: ScalarType } | { id: string; collectionValueType: import("../dsl/dslValueTypes").DslArrayValueType }>;
 }
 
@@ -943,6 +944,39 @@ const checkNode = (
     }
 
     case "call": {
+      if (node.name === "sourceName") {
+        const args = node.args.map(arg => ({ kind: "scalar" as const, expression: checkNode(arg.expression, null, state) }));
+        const operand = args.length === 1 && node.args[0]?.kind === "positional" ? args[0]?.expression : undefined;
+        const provenance = operand && operand.type ? state.resolveSourceName?.(operand) : undefined;
+        if (operand?.type && provenance !== undefined) {
+          const span = node.span;
+          const type = { kind: "optional", valueType: { kind: "string" } } as const;
+          // Preserve the ordinary demand and its runtime failure. Match a
+          // required scalar after lifting it into the existing optional lane.
+          const optional = isDslOptionalValueType(operand.type) ? operand.type : { kind: "optional" as const, valueType: operand.type };
+          const scrutinee: TypedScalarExpression = isDslOptionalValueType(operand.type) ? operand : {
+            kind: "valueIf", span,
+            condition: { kind: "booleanLiteral", span, value: true, type: BOOLEAN_TYPE },
+            thenBranch: operand,
+            elseBranch: { kind: "noneLiteral", span, type: optional },
+            type: optional
+          };
+          const none = { kind: "noneLiteral", span, type } as const;
+          return {
+            kind: "valueMatch", span, type, scrutinee,
+            arms: [
+              { label: "none", labelSpan: node.nameSpan, expression: none },
+              { label: "some", labelSpan: node.nameSpan, expression: provenance === null ? none
+                : { kind: "stringLiteral", span, type: { kind: "string" }, value: provenance } }
+            ]
+          };
+        }
+        if (!operand || operand.type !== null) addDiagnostic(state, {
+          code: "source-name-unresolved", span: node.nameSpan,
+          message: "sourceName には、由来を確認できる名前付きの値を指定してください。"
+        });
+        return { kind: "call", span: node.span, nameSpan: node.nameSpan, name: node.name, target: null, args, type: null };
+      }
       const definition = getBuiltinFunctionDefinition(node.name);
       if (definition === null) {
         const args: TypedBuiltinArgument[] = node.args.map((arg) => ({ kind: "scalar", expression: checkNode(arg.expression, null, state) }));
@@ -1223,6 +1257,7 @@ export const typecheckScalarExpression = (
     diagnostics: [],
     resolveChoiceLiteral: context.resolveChoiceLiteral,
     resolveLocalArgument: context.resolveLocalArgument,
+    resolveSourceName: context.resolveSourceName,
     localBindings: new Map()
   };
   const typed = checkNode(ast, context.expectedType, state);

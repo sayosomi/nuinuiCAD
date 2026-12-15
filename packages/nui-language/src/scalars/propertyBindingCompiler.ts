@@ -87,6 +87,7 @@ export type CompilePropertyBindingsInput = {
   elementIdByStatementIndex: ReadonlyMap<number, ElementId>;
   elements: readonly CadElement[];
   bindingAnalysis: BindingAnalysis;
+  scalarSourceName?: (bindingId: BindingId) => string | null | undefined;
   spans: DiagnosticSpanContext;
   includeStatement?: DslStatementInclusion;
   authoredGeometryForStatement?: (statementIndex: number) =>
@@ -189,6 +190,7 @@ export const compilePropertyBindings = ({
   elementIdByStatementIndex,
   elements,
   bindingAnalysis,
+  scalarSourceName,
   spans,
   includeStatement,
   authoredGeometryForStatement,
@@ -357,6 +359,8 @@ export const compilePropertyBindings = ({
 
     const checked = typecheckScalarExpression(prepared.ast, {
       expectedType: candidate.expectedType,
+      resolveSourceName: scalarSourceName && (operand => operand.kind === "reference" && operand.bindingId
+        ? scalarSourceName(operand.bindingId) : undefined),
       references: prepared.references,
       geometryPropertyReferences: geometryResolution.geometryPropertyReferences
     });

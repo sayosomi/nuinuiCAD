@@ -2504,6 +2504,30 @@ export const createDslSemanticOccurrenceIndex = (
   ) => addQualifiedPathOccurrences(compiled, add, statementIndex, nameSpan, finalTarget);
 
   addTypedOccurrences(compiled, bindingAnalysis, add, addQualifiedPath);
+  const namespace = compiled.sourceLexicalNamespace;
+  if (namespace) {
+    const addStaticNameReferences = (statementIndex: number, references: NonNullable<import("../scalars/textTemplate").TextTemplateAst["staticNameReferences"]>) => {
+      for (const reference of references) {
+        const physical = physicalRange(compiled, statementIndex, reference.nameSpan);
+        const text = physical && compiled.spans.sourceMap.source.slice(physical.from, physical.to);
+        if (!text || text !== reference.name) continue;
+        const lookup = resolveSourceLexicalPath(namespace, statementIndex, parseDslReferenceToken(text), { authoredRolePath: true });
+        if (lookup.kind !== "resolved" || lookup.declaration.statementId !== reference.statementId) continue;
+        const bindingId = bindingIdForStableStatementId(reference.statementId);
+        const identity = bindingAnalysis?.catalog.bindingsById.has(bindingId)
+          ? { kind: "typed", bindingId } as const
+          : declarationIdentity(compiled, lookup.declaration);
+        addQualifiedPathOccurrences(compiled, add, statementIndex, reference.nameSpan, identity, true);
+      }
+    };
+    for (const [statementIndex, references] of compiled.staticNameReferencesByStatementIndex ?? []) {
+      addStaticNameReferences(statementIndex, references);
+    }
+    for (const [occurrenceKey, template] of compiled.textTemplates ?? []) {
+      const position = parsePropertyBindingOccurrenceKey(occurrenceKey);
+      if (position && template.staticNameReferences) addStaticNameReferences(position.statementIndex, template.staticNameReferences);
+    }
+  }
   addImmutableCarryOccurrences(compiled, add);
   addRecordOccurrences(compiled, add);
   addSyntheticRecordFieldOccurrences(compiled, add);

@@ -43,7 +43,7 @@ import {
   unresolvedReferenceMessage
 } from "./typedDeclarationAnalysis";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
-import { projectAuthoredOrdinaryMember, type ScalarExpressionAst, type ScalarGeometryPropertyReferenceNode } from "./expressionAst";
+import { projectAuthoredOrdinaryMember, type ScalarExpressionAst, type ScalarGeometryPropertyReferenceNode, type ScalarStringLiteralNode } from "./expressionAst";
 import type { ScalarExpressionResolvedGeometryTarget, TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
 import { IDENTIFIER_PATTERN, scanScalarLiteral, type ScalarSpan } from "./literalScanner";
@@ -113,6 +113,7 @@ export type TextTemplateAst = {
   readonly raw: string;
   readonly segments: readonly TextTemplateSegment[];
   readonly dependencies: readonly TextTemplateDependency[];
+  readonly staticNameReferences?: readonly NonNullable<ScalarStringLiteralNode["staticNameReference"]>[];
 };
 
 export const TEXT_TEMPLATE_HOLE_UNRESOLVED_CODE = "text-template-hole-unresolved";
@@ -226,6 +227,8 @@ type AuthoredTextTemplateGeometry = {
     "sourceDeclarationsByStatementId" | "resolveSourceGeometryPath" | "resolveGeometryStageSelection" | "additionalGeometryResolver">;
   elementIdForStatementIndex?: (index: number) => ElementId | undefined;
   isRuntimeDrawableId?: (id: ElementId) => boolean;
+  projectStaticName?: Parameters<typeof projectAuthoredInitializerAccesses>[6];
+  scalarSourceName?: (bindingId: BindingId) => string | null | undefined;
 };
 
 export const analyzeTextTemplate = (
@@ -246,6 +249,7 @@ export const analyzeTextTemplate = (
     return { template: null, diagnostics: [{ span: scanned.span, code: scanned.issueCode, message: scanned.message }] };
   }
 
+  const staticNameReferences: NonNullable<ScalarStringLiteralNode["staticNameReference"]>[] = [];
   const parsedHoles: ParsedHole[] = scanned.segments
     .filter((segment): segment is TextTemplateRawHoleSegment => segment.kind === "hole")
     .map((raw) => {
@@ -253,9 +257,14 @@ export const analyzeTextTemplate = (
       const authoredGeometryBuiltin = !!authoredGeometry?.builtinContext &&
         hasGeometryBuiltinCall(source.slice(raw.contentSpan.start, raw.contentSpan.end), true);
       const rootTypedValue = !authoredGeometryBuiltin ? authoredGeometry?.rootTypedValue : undefined;
-      const ast = parsed.ast && rootTypedValue
+      const ast = parsed.ast && (rootTypedValue || authoredGeometry?.projectStaticName)
         ? projectAuthoredInitializerAccesses(parsed.ast, undefined, undefined, undefined,
-          node => rootTypedValue.property({ node })?.kind === "collection", true)
+          node => rootTypedValue?.property({ node })?.kind === "collection", true,
+          (call, localBinders) => {
+            const projected = authoredGeometry?.projectStaticName?.(call, localBinders) ?? null;
+            if (projected?.staticNameReference) staticNameReferences.push(projected.staticNameReference);
+            return projected;
+          })
         : parsed.ast;
       const collectionIndexResolutions = ast && rootTypedValue
         ? collectionIndexResolutionsFor(ast, statementIndex, rootTypedValue.index, undefined, new Map())
@@ -567,6 +576,8 @@ export const analyzeTextTemplate = (
 
     const checked = typecheckScalarExpression(prepared?.ast ?? ast, {
       expectedType: hole.raw.stringOperand ? { kind: "string" } : null,
+      resolveSourceName: authoredGeometry?.scalarSourceName && (operand => operand.kind === "reference" && operand.bindingId
+        ? authoredGeometry.scalarSourceName?.(operand.bindingId) : undefined),
       references: prepared?.references ?? resolvedReferences,
       geometryPropertyReferences: geometryResolution.geometryPropertyReferences,
       geometryBuiltinArguments: builtinResolution && new Map([...builtinResolution.geometryPropertyTargets].map(([start, target]) =>
@@ -607,7 +618,8 @@ export const analyzeTextTemplate = (
 
   if (diagnostics.length > 0) return { template: null, diagnostics };
   return {
-    template: { span: scanned.span, quote: scanned.quote, raw: scanned.raw, segments, dependencies },
+    template: { span: scanned.span, quote: scanned.quote, raw: scanned.raw, segments, dependencies,
+      ...(staticNameReferences.length ? { staticNameReferences } : {}) },
     diagnostics: []
   };
 };

@@ -49,6 +49,7 @@ import {
   type BindingVersionGraph
 } from "../scalars/bindingVersions";
 import { compileTextTemplates, type TextTemplateAst } from "../scalars/textTemplate";
+import { projectLocalNameOfCall } from "./dslReferenceNameSemantics";
 import { buildTypedDependencyGraph, type TypedDependencyGraph } from "../scalars/typedDependencyGraph";
 import { compileImmutableCarries, type ImmutableCarryCompilation } from "../scalars/immutableCarryCompiler";
 import { captureGeometryCarryProgram, isLoopLocalGeometryValue } from "./geometryCarryProgramCapture";
@@ -318,6 +319,8 @@ export type CompiledDslDocument = {
    * conditionalGroupConditions above, this does not gate on `scalarAnalysis`.
    */
   textTemplates?: ReadonlyMap<string, TextTemplateAst>;
+  /** Local static name reads from scalar initializers; compiler/editor only. */
+  staticNameReferencesByStatementIndex?: ReadonlyMap<number, NonNullable<TextTemplateAst["staticNameReferences"]>>;
   /** Evaluation-neutral declaration and immutable-carry execution graph. */
   bindingVersions?: BindingVersionGraph;
   /** Task 36 static dependency graph for this exact compile attempt. */
@@ -5424,6 +5427,7 @@ export const compileDslDocument = (
         elementIdByStatementIndex: propertyBindingElementIds,
         elements: compiled.elements,
         bindingAnalysis: scalarAnalysis.bindingAnalysis,
+        scalarSourceName: documentScalarAnalysis?.scalarSourceName,
         spans,
         includeStatement,
         authoredGeometryForStatement,
@@ -5525,6 +5529,10 @@ export const compileDslDocument = (
                   }
                 }
               } : {}),
+              scalarSourceName: documentScalarAnalysis?.scalarSourceName,
+              projectStaticName: sourceLexicalNamespace
+                ? (call, localBinders) => projectLocalNameOfCall(sourceLexicalNamespace, statementIndex, call, localBinders)
+                : undefined,
               elementIdForStatementIndex: index => compiled.elementIdsByStatementIndex?.get(index),
               isRuntimeDrawableId: id => authoredTextRuntimeStatements?.has(id) ?? false,
               builtinContext: authoredTextDeclarations && sourceLexicalNamespace ? {
@@ -6714,6 +6722,8 @@ export const compileDslDocument = (
       ...(scalarProgram ? { scalarProgram } : {}),
       ...(scalarAnalysis ? { bindingAnalysis: scalarAnalysis.bindingAnalysis } : {}),
       ...(documentScalarAnalysis ? { scalarProgramPositionMap: documentScalarAnalysis.positionMap } : {}),
+      ...(documentScalarAnalysis?.staticNameReferencesByStatementIndex
+        ? { staticNameReferencesByStatementIndex: documentScalarAnalysis.staticNameReferencesByStatementIndex } : {}),
       ...(geometryInputTargetsByElementId.size ? { geometryInputTargetsByElementId } : {}),
       ...(numericBindingCompilation
         ? {
@@ -6941,6 +6951,8 @@ export const compileDslDocument = (
     ...(scalarProgram ? { scalarProgram } : {}),
     ...(scalarAnalysis ? { bindingAnalysis: scalarAnalysis.bindingAnalysis } : {}),
     ...(documentScalarAnalysis ? { scalarProgramPositionMap: documentScalarAnalysis.positionMap } : {}),
+    ...(documentScalarAnalysis?.staticNameReferencesByStatementIndex
+      ? { staticNameReferencesByStatementIndex: documentScalarAnalysis.staticNameReferencesByStatementIndex } : {}),
     ...(geometryInputTargetsByElementId.size ? { geometryInputTargetsByElementId } : {}),
     ...(propertyBindingCompilation
       ? {

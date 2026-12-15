@@ -1,4 +1,4 @@
-import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, readDslEvaluationResult, tokenizeScalarExpression, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, queryDslDefinition, readDslEvaluationResult, tokenizeScalarExpression, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -3263,6 +3263,117 @@ it.each([false, true])("#2367 S4 keeps exact callee results across visibility, f
         expect(directConstructionEvaluationResultRows(evaluated, hidden!)).toEqual(limit === 0 ? null : pointRows(3, 4));
         expect(directConstructionEvaluationResultRows(evaluated, healthy!)).toEqual(limit === undefined ? pointRows(11, 12) : null);
       }
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+describe("#2417 authored reference names", () => {
+  it.each([
+    {
+      scenario: "static name without a dependency on the drawable being evaluated",
+      lines: [
+        "const Waist: number = 10",
+        'text Tag = label(text: nameOf(Tag) + "/" + nameOf(Waist) + "/" + nameOf(Future), anchor: (3, 4), size: 2)',
+        "point Future = coordinate(x: 0, y: 0, enabled: false)"
+      ],
+      expected: "Tag/Waist/Future"
+    },
+    {
+      scenario: "a static name in a typed scalar initializer",
+      lines: [
+        "group Outer {",
+        "  const Width: number = 10",
+        "}",
+        "const Caption: string = nameOf(Outer::Width)",
+        "text Tag = label(text: Caption, anchor: (3, 4), size: 2)"
+      ],
+      expected: "Width"
+    },
+    {
+      scenario: "lexical shadowing and explicit Group qualification",
+      lines: [
+        "const Waist: number = 10",
+        "group Outer {",
+        "  const Width: number = 10",
+        "  group Inner {",
+        "    const Width: number = Waist",
+        '    text Tag = label(text: nameOf(Outer::Width) + "/" + (sourceName(Width) ?? "none"), anchor: (3, 4), size: 2)',
+        "  }",
+        "}"
+      ],
+      expected: "Width/Waist"
+    },
+    {
+      scenario: "an alias chain versus a same-value independent producer and an anonymous calculation",
+      lines: [
+        "const Waist: number = 10",
+        "const Width: number = Waist",
+        "const RoundTrip: number = Width",
+        "const Independent: number = 10",
+        "const Formula: number = Waist * 2",
+        'const Left: string = sourceName(RoundTrip) ?? "none"',
+        'const Middle: string = sourceName(Independent) ?? "none"',
+        'const Right: string = sourceName(Formula) ?? "none"',
+        'text Tag = label(text: Left + "/" + Middle + "/" + Right, anchor: (3, 4), size: 2)'
+      ],
+      expected: "Waist/Independent/none"
+    }
+  ])("renders $scenario through actual TypeScript and Rust", async ({ lines, expected }) => {
+    const source = ["nui 1", ...lines].join("\n");
+    const fixture = fixtureFromSource(source, true);
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    if (expected === "Tag/Waist/Future") {
+      const resolution = fixture.compiled!.doc;
+      const template = [...resolution.textTemplates!.values()].find(value => value.staticNameReferences?.length === 3);
+      expect(template?.staticNameReferences?.map(ref => ref.name)).toEqual(["Tag", "Waist", "Future"]);
+      expect(template?.dependencies).toEqual([]);
+      for (const [name, declaration] of [["Tag", "text Tag"], ["Waist", "const Waist"], ["Future", "point Future"]]) {
+        const position = source.indexOf(`nameOf(${name})`) + "nameOf(".length;
+        const from = source.indexOf(declaration!) + declaration!.lastIndexOf(" ") + 1;
+        expect(queryDslDefinition({ source: { normalizedSource: source, sourceRevision: 1 }, position,
+          semantic: { sourceRevision: 1, compiled: resolution } })?.declarationRange).toEqual({ from, to: from + name!.length });
+      }
+    }
+    const text = fixture.elements.find(element => element.type === "text" && element.name === "Tag");
+    if (!text) throw new Error("expected the authored Tag drawable");
+    const options = optionsFor(fixture);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+        await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+        const evaluated = evaluationPayloadToResult(payload);
+        expect(evaluated.errors).toEqual([]);
+        expect(evaluated.computedGeometry.get(text.id)).toMatchObject({ kind: "text", elementId: text.id, text: expected });
+      }
+    } finally { await rust.dispose(); }
+  }, 60_000);
+});
+
+it("#2417 propagates a failed evaluated source instead of substituting an unnamed result", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "const Zero: number = 0",
+    "const Bad: number = 10 / Zero",
+    'text Failed = label(text: sourceName(Bad) ?? "unnamed", anchor: (0, 0), size: 2)',
+    'text Control = label(text: sourceName(Zero) ?? "unnamed", anchor: (0, 3), size: 2)'
+  ].join("\n"), true);
+  const failed = fixture.elements.find(element => element.name === "Failed")!;
+  const control = fixture.elements.find(element => element.name === "Control")!;
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors.some(error => error.elementId === failed.id)).toBe(true);
+      expect(evaluated.computedGeometry.has(failed.id)).toBe(false);
+      expect(evaluated.computedGeometry.get(control.id)).toMatchObject({ kind: "text", text: "Zero" });
     }
   } finally { await rust.dispose(); }
 }, 60_000);
