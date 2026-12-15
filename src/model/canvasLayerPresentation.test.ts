@@ -617,3 +617,37 @@ it("#2310 honors the saved Module definition when there is no caller override, w
     );
   }
 });
+
+it("#2403 projects a root name gate over same-name rows without replacing memberships or individual control", () => {
+  const source = [
+    "nui 1", "const Show: boolean = true", "layer Seam(visible: Show)", "layer Draft(visible: Show)",
+    "layer seam(visible: false)", "point Root in Seam = coordinate(x: 0, y: 0)",
+    "group Front {", "  layer Seam(visible: false)", "  point Other in Seam = coordinate(x: 1, y: 0)", "}",
+    "point Guide in Draft = coordinate(x: 2, y: 0)"
+  ].join("\n");
+  const before = compile(source, "named", true);
+  const withSetting = compile(source + "\nlayer all Seam(visible: true)\nlayer all Unused(visible: false)", "named", true);
+  expect(before.diagnostics).toEqual([]);
+  expect(withSetting.diagnostics).toEqual([]);
+  const view = (compiled: typeof before) => projectCanvasLayerPresentation({
+    compiledDocument: compiled, elements: compiled.document!.elements,
+    evaluation: emptyEvaluation(), sourceVisibility: true
+  });
+  const beforeView = view(before);
+  const after = view(withSetting);
+  expect(after.layerIdByElementId).toEqual(beforeView.layerIdByElementId);
+  const seamRows = after.layers.filter(row => row.name === "Seam");
+  expect(seamRows).toHaveLength(2);
+  expect(seamRows.map(row => [row.sourceVisible, row.effectiveSourceVisible])).toEqual([[null, true], [false, true]]);
+  expect(seamRows.every(row => !after.hiddenLayerIds.has(row.id))).toBe(true);
+  expect(after.hiddenLayerIds.has(after.layers.find(row => row.name === "seam")!.id)).toBe(true);
+  expect(after.namedGroups?.find(group => group.name === "Seam")).toMatchObject({
+    state: "on", setting: true, rows: seamRows
+  });
+  expect(after.namedGroups?.find(group => group.name === "Unused")).toMatchObject({
+    state: "off", setting: false, rows: []
+  });
+  expect(beforeView.namedGroups?.find(group => group.name === "Seam")?.state).toBe("mixed");
+  expect(after.namedGroups?.find(group => group.name === "Draft")?.state).toBe("unavailable");
+  expect(after.namedGroups?.some(group => group.name === "default")).toBe(false);
+});

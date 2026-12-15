@@ -10,7 +10,7 @@ import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 import { compileDslLayerVisibilityValues, findDslLayerBooleanControl, moduleLayerVisibilityControl, readDslPublicLayerVisibilityTarget, type DslPublicLayerVisibilityConfiguration, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
 import { physicalSpanForLogicalRange, type DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { scanDslNesting } from "./dslArgScanner";
-import { isBareDslIdentifierChar } from "./dslTokens";
+import { isDslNamedLayerVisibilityName } from "./dslTokens";
 
 export type DslLayerVisibilityEditTarget =
   | { kind: "default" }
@@ -224,8 +224,7 @@ const planVisibilityEdit = ({
     return makeEdit(first!.from, previous.to, preserved);
   };
   if (target.kind === "name") {
-    if (!target.name || target.name === "default" || target.name.includes(".") ||
-        [...target.name].some(character => !isBareDslIdentifierChar(character))) return null;
+    if (!isDslNamedLayerVisibilityName(target.name)) return null;
     const authored = compiled.statements.filter(statement => statement.kind === "layerDeclaration" &&
       statement.payloadSpans.layerNameQualifier !== undefined && statement.name === target.name);
     const setting = compiled.document.sourceNamedLayerVisibilitySettings?.find(candidate => candidate.name === target.name);

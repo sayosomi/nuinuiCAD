@@ -16,7 +16,7 @@ import type {
   DrawingModifierStrokeStyle,
   DrawingModifierStrokeColor
 } from "../types/geometry";
-import { isBareDslIdentifierChar, isDslSymbolicOperatorChar, splitDslTerms, unquoteDslString } from "./dslTokens";
+import { isBareDslIdentifierChar, isDslNamedLayerVisibilityName, isDslSymbolicOperatorChar, splitDslTerms, unquoteDslString } from "./dslTokens";
 import {
   createLogicalStatementSourceMap,
   logicalSubstatement,
@@ -848,7 +848,7 @@ const parseSourceLayerDeclaration = (
       configuration = { kind: "invalid" };
       diagnostics.push(diagnostic(line, "既定レイヤーは layer default で設定してください。", "layer-name-setting-default",
         project(nameSpan) ?? undefined));
-    } else if (!rawName || [...rawName].some(character => !isBareDslIdentifierChar(character)) || rawName.includes(".")) {
+    } else if (!isDslNamedLayerVisibilityName(rawName)) {
       configuration = { kind: "invalid" };
       diagnostics.push(diagnostic(line, "layer all には通常のレイヤー名を指定してください。", "layer-name-setting-invalid-name",
         project(nameSpan) ?? undefined));

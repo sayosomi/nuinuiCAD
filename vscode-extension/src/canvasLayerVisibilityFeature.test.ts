@@ -160,3 +160,24 @@ describe("#2408 exact Source witness for an individual local public Layer reset"
   });
 
 });
+
+it("#2403 accepts one exact root name edit without rewriting a shared binding or accepting stale work", async () => {
+  const fixture = makeFixture();
+  const edit = { ...fixture.message, operation: { visible: false, targets: [{ kind: "name" as const, name: "Guide" }] } };
+  expect(await applyCanvasLayerVisibilityEdit({ ...edit, operation: {
+    ...edit.operation, targets: [...edit.operation.targets, { kind: "default" }]
+  } }, fixture.port)).toBe(false);
+  expect(await applyCanvasLayerVisibilityEdit({
+    ...edit, operation: { ...edit.operation, targets: [{ kind: "name", name: "Guide.Bad" }] }
+  }, fixture.port)).toBe(false);
+  expect(await applyCanvasLayerVisibilityEdit({ ...edit, sourceRevision: 99 }, fixture.port)).toBe(false);
+  fixture.port.authority.savedDependenciesAreCurrent.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  expect(await applyCanvasLayerVisibilityEdit(edit, fixture.port)).toBe(false);
+  expect(fixture.apply).not.toHaveBeenCalled();
+  expect(await applyCanvasLayerVisibilityEdit(edit, fixture.port)).toBe(true);
+  const offset = fixture.sourceText.length;
+  const newText = "layer all Guide(visible: false)\r\n";
+  expect(fixture.apply).toHaveBeenCalledExactlyOnceWith(
+    [{ from: offset, to: offset, expectedText: "", newText }], fixture.sourceText + newText
+  );
+});

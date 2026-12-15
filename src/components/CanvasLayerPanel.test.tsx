@@ -1025,3 +1025,102 @@ it("#2310 keeps compact Layers and ribbon positions stable in Chromium with cont
     await chromiumBrowser.close();
   }
 }, 15_000);
+
+it("#2403 keeps name disclosure, reset and whole-panel collapse separate from Source writes in Chromium", async () => {
+  const executablePath = [process.env.CHROME_BIN?.trim(), "/usr/bin/google-chrome",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", chromium.executablePath()].find(path => {
+    if (!path) return false;
+    try { accessSync(path, constants.X_OK); return true; } catch { return false; }
+  });
+  if (!executablePath) throw new Error("Chromium is required for the named Layers interaction regression");
+  const bundle = execFileSync(process.execPath, [
+    "-e", "const stdin = require('node:fs').readFileSync(0, 'utf8'); " +
+    "const result = require('esbuild').buildSync({ stdin: { contents: stdin, loader: 'tsx', resolveDir: process.cwd() }, " +
+    "bundle: true, jsx: 'automatic', write: false }); process.stdout.write(result.outputFiles[0].text);"
+  ], {
+    encoding: "utf8", maxBuffer: 4 * 1024 * 1024,
+    input: `
+      import { useState } from "react";
+      import { createRoot } from "react-dom/client";
+      import { CanvasLayerPanel } from "./src/components/CanvasLayerPanel";
+      const root = document.getElementById("root");
+      function Surface() {
+        const [setting, setSetting] = useState(undefined);
+        const rows = [
+          { id:"front", name:"Seam", label:"Front / Seam", isDefault:false, sourceVisible:true, effectiveSourceVisible:setting ?? true,
+            sourceTarget:{kind:"declaration",statementId:"front"} },
+          { id:"under", name:"Seam", label:"Back::Inner / Seam", isDefault:false, sourceVisible:false, effectiveSourceVisible:setting ?? false }
+        ];
+        const namedGroups = [{ name:"Seam", editableName:true, state:setting === undefined ? "mixed" : setting ? "on" : "off", setting, rows }];
+        return <><div className="canvas-viewport">
+          <div className="command-ribbon-layer"><div style={{position:"absolute",top:8,left:8}}><div data-ribbon-id="tools" className="command-ribbon">
+            <button>Ribbon action</button></div></div></div>
+          <CanvasLayerPanel layers={rows} namedGroups={namedGroups} sourceEdits hiddenLayerIds={new Set()}
+            onToggle={id => root.dataset.ops += "individual:" + id + " "}
+            onNamedToggle={name => root.dataset.ops += "toggle:" + name + " "}
+            onNamedReset={name => root.dataset.ops += "reset:" + name + " "}/>
+        </div><button id="echo" onClick={() => setSetting(false)}>Authoritative response</button></>;
+      }
+      createRoot(root).render(<Surface />);
+    `
+  });
+  const browser = await chromium.launch({ executablePath, headless: true });
+  try {
+    for (const ja of [false, true]) {
+      const page = await browser.newPage({ viewport: { width: ja ? 245 : 520, height: 420 } });
+      try {
+        await page.setContent(`<!doctype html><html lang="${ja ? "ja" : "en"}"><style>${stylesheet}
+          body { margin: 0; } .canvas-viewport { position: relative; width: 100vw; height: 100vh; }
+          #echo { position: fixed; right: 1px; bottom: 1px; }
+        </style><div id="root" data-ops=""></div></html>`);
+        await page.addScriptTag({ content: bundle });
+        const panel = page.locator(".canvas-layer-panel");
+        const control = page.getByRole("checkbox", { name: ja ? "Seamのレイヤーをまとめて表示" : "Show all layers named Seam" });
+        const individual = panel.getByRole("checkbox", { name: ja ? "Front / Seamを表示（個別）" : "Show layer Front / Seam", includeHidden: true });
+        const details = panel.getByRole("button", { name: ja ? "Seamの個別レイヤー" : "Individual layers for Seam" });
+        const disclosure = panel.getByRole("button", { name: ja ? "レイヤーパネル" : "Layers panel", exact: true });
+        const ribbon = page.locator("[data-ribbon-id=tools]");
+        const operations = () => page.locator("#root").getAttribute("data-ops");
+        await control.waitFor({ state: "visible" });
+        expect(await control.count()).toBe(1);
+        expect(await control.getAttribute("aria-checked")).toBe("mixed");
+        expect(await control.evaluate(input => (input as HTMLInputElement).indeterminate)).toBe(true);
+        expect(await individual.isVisible()).toBe(false);
+        const layout = await panel.boundingBox();
+        const ribbonBounds = await ribbon.boundingBox();
+        await details.focus();
+        await page.keyboard.press("Tab");
+        expect(await individual.evaluate(input => document.activeElement === input)).toBe(false);
+        await details.focus();
+        await page.keyboard.press("Enter");
+        expect(await details.getAttribute("aria-expanded")).toBe("true");
+        expect(await individual.isVisible()).toBe(true);
+        await disclosure.focus();
+        await page.keyboard.press("Space");
+        expect(await disclosure.getAttribute("aria-expanded")).toBe("false");
+        expect(await individual.isVisible()).toBe(false);
+        await disclosure.press("Enter");
+        expect(await individual.isVisible()).toBe(true);
+        expect((await panel.boundingBox())?.width).toBe(layout?.width);
+        expect(await ribbon.boundingBox()).toEqual(ribbonBounds);
+        expect(await operations()).toBe("");
+        await control.press("Space");
+        expect(await operations()).toBe("toggle:Seam ");
+        expect(await control.evaluate(input => (input as HTMLInputElement).indeterminate)).toBe(true);
+        await page.getByRole("button", { name: "Authoritative response" }).click();
+        expect(await control.getAttribute("aria-checked")).toBe("false");
+        expect(await individual.isChecked()).toBe(true);
+        expect(await individual.isDisabled()).toBe(true);
+        await control.press("Shift+F10");
+        const reset = page.getByRole("menuitem", { name: ja ? "Seamを個別設定に戻す" : "Restore individual settings for Seam" });
+        await reset.press("Enter");
+        expect(await operations()).toBe("toggle:Seam reset:Seam ");
+        expect(await control.evaluate(input => document.activeElement === input)).toBe(true);
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+}, 25_000);

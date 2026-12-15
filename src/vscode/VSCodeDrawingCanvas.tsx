@@ -2729,6 +2729,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           ) : null}
           <CanvasLayerPanel
             layers={canvasLayerPresentation.layers}
+            namedGroups={canvasLayerPresentation.namedGroups}
             hiddenLayerIds={postLayerVisibilityEdit ? canvasLayerPresentation.hiddenLayerIds : hiddenCanvasLayerIds}
             sourceEdits={Boolean(postLayerVisibilityEdit)}
             sourceEditsDisabled={usableLayerSourceRevision === undefined}
@@ -2738,13 +2739,19 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
                 return;
               }
               const row = canvasLayerPresentation.layers.find(layer => layer.id === id);
+              if (canvasLayerPresentation.namedGroups?.some(group => group.name === row?.name && group.setting !== undefined)) return;
               if (!row?.sourceTarget || typeof row.sourceVisible !== "boolean") return;
               postCurrentLayerEdit({ targets: [row.sourceTarget], visible: !row.sourceVisible });
             }}
-            onGroupToggle={(rows) => {
-              if (!rows.every(row => row.sourceTarget && typeof row.sourceVisible === "boolean")) return;
-              postCurrentLayerEdit({ targets: rows.flatMap(row => row.sourceTarget ? [row.sourceTarget] : []),
-                visible: !rows.every(row => row.sourceVisible) });
+            onNamedToggle={name => {
+              const group = canvasLayerPresentation.namedGroups?.find(group => group.name === name);
+              if (!group?.editableName) return;
+              postCurrentLayerEdit({ targets: [{ kind: "name", name }], visible: group.state !== "on" });
+            }}
+            onNamedReset={name => {
+              const group = canvasLayerPresentation.namedGroups?.find(group => group.name === name);
+              if (group?.setting === undefined) return;
+              postCurrentLayerEdit({ targets: [{ kind: "name", name }], visible: true, resetToDefault: true });
             }}
             onGroupDefinition={sourceMatchesLastGoodDocument ? (bindingId) => {
               const revision = canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision;
@@ -2766,6 +2773,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             } : undefined}
             onResetToModuleDefault={(id) => {
               const row = canvasLayerPresentation.layers.find(layer => layer.id === id);
+              if (canvasLayerPresentation.namedGroups?.some(group => group.name === row?.name && group.setting !== undefined)) return;
               if (!row?.sourceTarget || row.sourceTarget.kind !== "public") return;
               const compiled = canvasPresentation.compiledDocument;
               const witness = usableLayerGraphRevision === undefined && compiled && usableLayerSourceRevision !== undefined

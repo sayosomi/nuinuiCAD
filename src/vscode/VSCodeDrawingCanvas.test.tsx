@@ -1131,7 +1131,7 @@ describe("VSCodeDrawingCanvas adapter", () => {
     expect(mocks.retainedImageSourceUrl).toBeUndefined();
   });
 
-  it("#2310 sends the same authored local witness from grouped F12 and the impact action", () => {
+  it("#2310 sends the same authored local witness from a name detail with F12 and the impact action", () => {
     const source = [
       "nui 1", "const Show: boolean = true", "const Alias: boolean = Show",
       "layer Guide(visible: Alias)", "layer Marks(visible: Alias)",
@@ -1153,7 +1153,8 @@ describe("VSCodeDrawingCanvas adapter", () => {
     const canvas = render(<VSCodeDrawingCanvas {...props} />);
     const overlay = () => mocks.hostAdapter?.renderHostOverlay?.({ width: 400, height: 300 }, { canvasModeChromeHeight: 0 });
     const panel = render(<div className="canvas-viewport">{overlay()}</div>);
-    const checkbox = screen.getByRole("checkbox", { name: "Show layer group Show" });
+    fireEvent.click(screen.getByRole("button", { name: "Individual layers for Guide" }));
+    const checkbox = screen.getByRole("checkbox", { name: "Show layer Guide" });
     fireEvent.keyDown(checkbox, { key: "F12" });
     const terminalOffset = source.indexOf("Show:");
     const group = state.doc.document.sourceLayerBindingControls?.find(control => control.sourceOffset === terminalOffset);
@@ -1168,8 +1169,45 @@ describe("VSCodeDrawingCanvas adapter", () => {
     expect(postLayerVisibilityEdit).not.toHaveBeenCalled();
     canvas.rerender(<VSCodeDrawingCanvas {...props} compilerFailureMessage="stale" />);
     panel.rerender(<div className="canvas-viewport">{overlay()}</div>);
-    fireEvent.keyDown(screen.getByRole("checkbox", { name: "Show layer group Show" }), { key: "F12" });
+    fireEvent.keyDown(screen.getByRole("checkbox", { name: "Show layer Guide" }), { key: "F12" });
     expect(postLayerBindingDefinition.mock.calls).toEqual([expected, expected]);
+  });
+
+  it("#2403 emits a single name setting from mixed, leaves Source untouched before echo, and refuses stale edits", () => {
+    const source = [
+      "nui 1", "layer Seam(visible: true)", "point A in Seam = coordinate(x: 0, y: 0)",
+      "group Front {", "  layer Seam(visible: false)", "  point B in Seam = coordinate(x: 1, y: 0)", "}"
+    ].join("\n") + "\n";
+    act(() => useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false }));
+    const state = useCadDocumentStore.getState();
+    expect(state.doc.diagnostics).toEqual([]);
+    const postLayerVisibilityEdit = vi.fn();
+    const props = {
+      evaluation: evaluateElements(state.doc.document.elements, buildEvaluationOptions({
+        compiledDocument: state.doc, evaluationLimitIndex: undefined
+      })),
+      canvasFocusRef: createRef<HTMLDivElement>(), postCanonicalSourceText: vi.fn(),
+      currentReferencePickAuthorityFor: () => null, postLayerVisibilityEdit
+    };
+    const canvas = render(<VSCodeDrawingCanvas {...props} />);
+    const overlay = () => <div className="canvas-viewport">
+      {mocks.hostAdapter?.renderHostOverlay?.({ width: 400, height: 300 }, { canvasModeChromeHeight: 0 })}
+    </div>;
+    const panel = render(overlay());
+    const control = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Show all layers named Seam" });
+    expect(control().indeterminate).toBe(true);
+    fireEvent.click(control());
+    expect(postLayerVisibilityEdit.mock.calls).toEqual([[
+      { targets: [{ kind: "name", name: "Seam" }], visible: true }, state.doc.spans.sourceMap.sourceRevision
+    ]]);
+    expect(control().indeterminate).toBe(true);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(props.postCanonicalSourceText).not.toHaveBeenCalled();
+    canvas.rerender(<VSCodeDrawingCanvas {...props} compilerFailureMessage="stale" />);
+    panel.rerender(overlay());
+    expect(control().disabled).toBe(true);
+    fireEvent.click(control());
+    expect(postLayerVisibilityEdit).toHaveBeenCalledTimes(1);
   });
 
   it("#2310 toggles the default Layer from an exact current imported graph without local LastGood", async () => {

@@ -34,6 +34,8 @@ describe("#2403 root name settings are not Layer declarations", () => {
     ["layer all A.Private(visible: true)", "layer-name-setting-invalid-name"],
     ['layer all "Seam"(visible: true)', "layer-name-setting-invalid-name"],
     ["layer all A[1](visible: true)", "layer-name-setting-invalid-name"],
+    ["layer all @Seam(visible: true)", "layer-name-setting-invalid-name"],
+    ["layer all Seam+Back(visible: true)", "layer-name-setting-invalid-name"],
     ["layer all Seam", "layer-invalid-visibility-options"],
     ["const Flag: boolean = true\nlayer all Seam(visible: Flag)", "layer-name-setting-literal-only"],
     ["layer all Seam(visible: true)\nlayer all Seam(visible: false)", "layer-name-setting-duplicate"],
