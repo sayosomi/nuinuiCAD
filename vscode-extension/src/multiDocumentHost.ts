@@ -485,6 +485,10 @@ type ReverseDiscoveryResult = {
   releaseIdentityAuthorities?: () => void;
 };
 
+type OptionalReverseDiscoveryResult = Omit<ReverseDiscoveryResult, "discovery"> & {
+  discovery?: MultiDocumentReverseImporterDiscovery;
+};
+
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 const supportedDocument = (document: vscode.TextDocument): boolean =>
@@ -1543,7 +1547,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     if (!query.index.valid) return { handled: true, value: [] };
 
-    const reverse = query.selected.publicIdentity
+    const reverse: OptionalReverseDiscoveryResult = query.selected.publicIdentity
       ? await this.discoverReverseImporters(query, query.selected.occurrence.identity)
       : {
           discovery: undefined,
@@ -1650,7 +1654,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
     if (!query.index.valid) return { handled: true, value: undefined };
 
-    const reverse = query.selected.publicIdentity
+    const reverse: OptionalReverseDiscoveryResult = query.selected.publicIdentity
       ? await this.discoverReverseImporters(query, query.selected.occurrence.identity)
       : {
           discovery: undefined,
@@ -1757,7 +1761,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    */
   async completionSemanticSnapshotFor(
     document: vscode.TextDocument
-  ): Promise<VscodeMultiDocumentLanguageSemanticSnapshot | null> {
+  ): Promise<Pick<VscodeMultiDocumentLanguageSemanticSnapshot,
+    "sourceDocumentUri" | "sourceRevision" | "sourceText" | "compiled"
+  > | null> {
     const current = await this.currentRootSemanticStateFor(document);
     if (!current?.isCurrent()) return null;
     const { documentId, documentUri, graph, compiled, normalizedSource, sourceRevision } = current;
