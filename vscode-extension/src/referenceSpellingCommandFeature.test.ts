@@ -187,24 +187,41 @@ describe("#1838 S1 native reference spelling commands", () => {
   });
 });
 
-it("#2430 uses the native commands to round-trip only the optional-record condition receiver", async () => {
+it.each([
+  ["record field", "pair", (path: string) => `${path}.x`],
+  ["immutable property", "Anchor", (path: string) => `${path}#x`],
+  ["geometry first operand", "Origin", (path: string) => `distance(${path}, Anchor)`],
+  ["geometry second operand", "Anchor", (path: string) => `distance(Origin, ${path})`],
+  ["optional record", "maybe", (path: string) => `${path}.inner?.x ?? 0`],
+] as const)("#2430 native commands round-trip exact %s condition and literal operands", async (_family, bare, expression) => {
+  const token = `::${bare}`;
+  const operand = expression(token);
   const original = [
-    "nui 1", "record Pair(x: number)", "record Box(inner: Pair?)",
+    "nui 1", "point Origin = coordinate(x: 7, y: 0)", "const Anchor: point = coordinate(x: 7, y: 1)",
+    "record Pair(x: number)", "record Box(inner: Pair?)",
     "const pair: Pair = Pair(x: 7)", "const maybe: Box = Box(inner: pair)", "const xs: number[] = [7]",
-    "const out: number[] = if ((::maybe.inner?.x ?? 0) > 0) { [(::maybe.inner?.x ?? 0) + 1] } else { xs } // untouched",
+    `const out: number[] = if ((${operand}) > 0) { [(${operand}) + 1] } else { xs } // untouched`,
     "point Probe = coordinate(x: out[0], y: 0)", ""
   ].join("\r\n");
-  const h = host(original, "::maybe");
-  const first = original.indexOf("::maybe");
-  expect(h.available().map(choice => choice.direction)).toEqual(["shorten"]);
-  await mocks.commands.get(referenceSpellingCommandId.shorten)!();
-  expect(h.document.getText()).toBe(original.slice(0, first) + "maybe" + original.slice(first + "::maybe".length));
-  expect(h.replace).toHaveBeenCalledTimes(1);
-  expect(h.edit).toHaveBeenLastCalledWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
-  h.session.replaceSource(h.document.getText());
-  h.select(first + 1);
-  await mocks.commands.get(referenceSpellingCommandId.expand)!();
-  expect(h.document.getText()).toBe(original);
-  expect(h.replace).toHaveBeenCalledTimes(2);
-  h.feature.dispose();
+  const condition = original.indexOf(token);
+  const literal = original.indexOf(token, condition + token.length);
+  for (const from of [condition, literal]) {
+    const h = host(original, token);
+    h.select(from + 1);
+    expect(h.available().map(choice => choice.direction)).toEqual(["shorten"]);
+    await mocks.commands.get(referenceSpellingCommandId.shorten)!();
+    expect(h.document.getText()).toBe(original.slice(0, from) + bare + original.slice(from + token.length));
+    expect(h.replace).toHaveBeenCalledTimes(1);
+    expect(h.edit).toHaveBeenLastCalledWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    // The registered command may not revive an edit with stale compile authority.
+    h.select(from + 1);
+    await mocks.commands.get(referenceSpellingCommandId.expand)!();
+    expect(h.replace).toHaveBeenCalledTimes(1);
+    h.session.replaceSource(h.document.getText());
+    expect(h.available().map(choice => choice.direction)).toEqual(["expand"]);
+    await mocks.commands.get(referenceSpellingCommandId.expand)!();
+    expect(h.document.getText()).toBe(original);
+    expect(h.replace).toHaveBeenCalledTimes(2);
+    h.feature.dispose();
+  }
 });
