@@ -119,6 +119,17 @@ export const registerVscodeReferenceSpellingFeature = ({
       // A departure and return may leave identical snapshots. Listen only
       // during this explicit asynchronous proof, never during listing or idle.
       let departed = false;
+      const tabs = vscode.window.tabGroups;
+      const sourceGroup = tabs.activeTabGroup;
+      const sourceTab = sourceGroup.activeTab;
+      // VS Code can retain the text editor while a Canvas webview has focus.
+      const checkSourceTab = () => {
+        const currentGroup = tabs.activeTabGroup;
+        if (currentGroup !== sourceGroup || currentGroup.activeTab !== sourceTab ||
+            activeSourceEditor() !== editor) departed = true;
+      };
+      const tabsChanged = tabs.onDidChangeTabs(checkSourceTab);
+      const groupsChanged = tabs.onDidChangeTabGroups(checkSourceTab);
       const focus = vscode.window.onDidChangeActiveTextEditor(active => {
         if (active !== editor) departed = true;
       });
@@ -130,12 +141,15 @@ export const registerVscodeReferenceSpellingFeature = ({
       });
       try {
         savedGraphIsCurrent = await authority.verifySavedGraph();
+        checkSourceTab();
       } catch {
         notify("stale");
         return;
       } finally {
         focus.dispose();
         selection.dispose();
+        tabsChanged.dispose();
+        groupsChanged.dispose();
       }
       if (departed || !savedGraphIsCurrent || !editorIsCurrent() || !authority.isCurrent() || !savedGraphIsCurrent()) {
         notify("stale");

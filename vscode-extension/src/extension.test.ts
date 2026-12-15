@@ -23595,7 +23595,7 @@ it.each([
   }
 }, 15_000);
 
-it.each(["new graph", "silent saved change", "silent saved deletion", "anchor drift", "same URI reopen", "same document different editor", "selection leaves and returns during proof", "focus leaves and returns during proof"] as const)(
+it.each(["new graph", "silent saved change", "silent saved deletion", "anchor drift", "same URI reopen", "same document different editor", "selection leaves and returns during proof", "focus leaves and returns during proof", "Canvas tab leaves and returns during proof", "tab group leaves and returns during proof"] as const)(
   "#2124 graph tickets reject %s after passive listing", async scenario => {
     const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2124-ticket-"));
     const path = join(folder, "root.nui");
@@ -23663,6 +23663,22 @@ it.each(["new graph", "silent saved change", "silent saved deletion", "anchor dr
             emitActiveEditorChange();
             mocks.activeTextEditor = editor;
             emitActiveEditorChange(editor);
+          });
+        } else if (scenario === "Canvas tab leaves and returns during proof") {
+          observe.afterProof(() => {
+            const sourceTabInput = mocks.activeTabInput;
+            mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+            emitTabsChange();
+            mocks.activeTabInput = sourceTabInput;
+            emitTabsChange();
+          });
+        } else if (scenario === "tab group leaves and returns during proof") {
+          observe.afterProof(() => {
+            const sourceColumn = mocks.activeTabColumn;
+            mocks.activeTabColumn = sourceColumn === 2 ? 1 : 2;
+            emitTabGroupsChange();
+            mocks.activeTabColumn = sourceColumn;
+            emitTabGroupsChange();
           });
         } else if (scenario === "same document different editor") {
           const otherEditor = editorFor(doc);
