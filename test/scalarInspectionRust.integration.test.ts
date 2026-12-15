@@ -5162,8 +5162,10 @@ it.each([false, true])("#1946 S3a observes actual nested range identity through 
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
   const cases = [
     { outerEnd: 10, innerEnd: 5, expression: "outer + inner", succeeds: true },
+    { outerEnd: 11, innerEnd: 5, expression: "outer + inner", succeeds: false },
     { outerEnd: 11, innerEnd: 5, expression: "inner + 0", succeeds: false },
     { outerEnd: 10, innerEnd: 6, expression: "outer + inner", succeeds: false },
+    { outerEnd: 11, innerEnd: 6, expression: "outer + inner", succeeds: false },
     { outerEnd: 10, innerEnd: 4, expression: "outer + inner", succeeds: false },
     { outerEnd: 10, innerEnd: 5, expression: "1 / (outer - 10)", succeeds: false }
   ];
@@ -5184,7 +5186,11 @@ it.each([false, true])("#1946 S3a observes actual nested range identity through 
       for (const [line, character, value] of [
         [prefix.length + 1, inner.indexOf("inner"), 5],
         [prefix.length + 2, constant.indexOf("local"), 15],
-        [prefix.length + 2, constant.indexOf(scenario.expression.includes("/") ? "/" : "+"), 15]
+        [prefix.length + 2, constant.indexOf(scenario.expression.includes("/") ? "/" : "+"), 15],
+        ...(scenario.succeeds ? [
+          [prefix.length + 2, constant.indexOf("outer"), 10],
+          [prefix.length + 2, constant.indexOf("inner"), 5]
+        ] : [])
       ]) {
         const target = queryDslLoopEvaluationResult(compiled, { line, character });
         if (!target?.selector.ancestor) throw new Error("missing canonical nested Source target");

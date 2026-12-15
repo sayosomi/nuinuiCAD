@@ -1796,3 +1796,132 @@ fn ordered_loop_inspection_rejects_actual_stop_and_retired_history_mismatch() {
         }
     }
 }
+
+#[test]
+fn nested_loop_inspection_requires_both_actual_exits_and_root_commit() {
+    use super::ForGroupExecutionStatement;
+    use crate::evaluation::for_group::PreparedForGroupIterations;
+    use crate::evaluation::scalars::for_group_execution_core::ForGroupExecutionRunOutcome::{
+        Completed, Stopped,
+    };
+    use crate::evaluation::scalars::inspection::LoopInspectionSelector;
+    use crate::evaluation::scalars::mutation_payload::ValidatedForGroupOwner;
+    use crate::evaluation::types::ForGroupGeneratedOccurrenceStep;
+    use serde_json::json;
+
+    let mut program = binding_versions(Vec::new());
+    for (id, exit) in [("outer", 6), ("inner", 4)] {
+        program.for_group_owners_by_element_id.insert(
+            id.into(),
+            ValidatedForGroupOwner {
+                owner_statement_id: id.into(),
+                scope_id: format!("for:{id}"),
+                exit_source_order: exit,
+                iteration_binding_id: format!("binding:iteration:{id}"),
+                record_projection: None,
+            },
+        );
+    }
+    let selector = LoopInspectionSelector::parse(&json!({
+        "kind":"loop-binder","mode":"ordered","route":"ordered","ownerStatementId":"inner","ownerElementId":"inner",
+        "scopeId":"for:inner","iterationBindingId":"binding:iteration:inner","bindingId":"binding:iteration:inner",
+        "templateSequence":[],"exitSourceOrder":4,"ancestor":{
+            "ownerStatementId":"outer","ownerElementId":"outer","scopeId":"for:outer","iterationBindingId":"binding:iteration:outer"
+        }
+    })).unwrap();
+    let one = |value| PreparedForGroupIterations {
+        iteration_values: vec![value],
+        iteration_value_overrides: vec![],
+        geometry_members: vec![],
+    };
+    for scenario in [
+        "complete",
+        "inner-stopped",
+        "outer-stopped",
+        "outer-exit-missing",
+        "uncommitted",
+    ] {
+        let mut capture = selector.ordered_capture().unwrap();
+        assert!(capture.begin_ancestor("outer", "outer", "binding:iteration:outer"));
+        let mut resolver = ScalarMutationResolver::new(&program);
+        let mut environment = resolver.begin_for_group_environment();
+        let mut state = evaluation_state();
+        let mut outer = vec![ForGroupExecutionStatement::Element {
+            template_element_id: "inner".into(),
+            source_order: 2,
+        }];
+        if scenario != "outer-exit-missing" {
+            outer.push(ForGroupExecutionStatement::Exit { source_order: 6 });
+        }
+        let mut inner_completed = false;
+        let outcome = resolver
+            .run_for_group(
+                "outer",
+                &mut environment,
+                one(10.0),
+                outer,
+                &mut state,
+                None,
+                &HashMap::new(),
+                None,
+                |resolver, environment, context, state| {
+                    if matches!(context.statement, ForGroupExecutionStatement::Exit { .. }) {
+                        if scenario == "outer-stopped" {
+                            return Ok(Stopped);
+                        }
+                        capture.ancestor_exit();
+                        return Ok(Completed);
+                    }
+                    capture.ancestor_iteration(context.iteration_index);
+                    assert!(capture.stage_nested(
+                        "inner",
+                        "inner@outer:0",
+                        &[ForGroupGeneratedOccurrenceStep {
+                            template_for_group_id: "outer".into(),
+                            iteration_index: context.iteration_index
+                        }]
+                    ));
+                    let nested = resolver.run_for_group(
+                        "inner",
+                        environment,
+                        one(5.0),
+                        vec![ForGroupExecutionStatement::Exit { source_order: 4 }],
+                        state,
+                        None,
+                        &HashMap::new(),
+                        Some(&mut capture),
+                        |_, _, _, _| {
+                            Ok(if scenario == "inner-stopped" {
+                                Stopped
+                            } else {
+                                Completed
+                            })
+                        },
+                    )?;
+                    if nested == Completed {
+                        inner_completed = true;
+                        capture.complete_nested();
+                    }
+                    Ok(nested)
+                },
+            )
+            .unwrap();
+        assert_eq!(inner_completed, scenario != "inner-stopped");
+        assert!(
+            capture.result(None).is_none(),
+            "must not publish before canonical root commit"
+        );
+        if scenario != "uncommitted" {
+            resolver.commit_observed_for_group_environment(
+                &environment,
+                outcome,
+                Some(&mut capture),
+            );
+        }
+        if scenario == "complete" {
+            assert_eq!(capture.result(None).unwrap()["value"]["value"], 5.0);
+        } else {
+            assert!(capture.result(None).is_none(), "{scenario}");
+        }
+    }
+}

@@ -136,17 +136,14 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             && !template_for_group
                 .get("parentGroupId")
                 .is_some_and(|value| !value.is_null());
-        let typed_slot = prepared_iterations
-            .iteration_value_overrides
-            .iter()
-            .any(Option::is_some);
         let (inspection, mut descendant) = if let Some(capture) = inspection {
             if capture.selected_ancestor().is_some_and(|(outer, inner)|
                 local_root && outer == template_for_group_id && owned_template_ids.len() == 1 &&
                 owned_template_ids.contains(inner) && matches!(statements.as_slice(),
                     [ForGroupExecutionStatement::Element { template_element_id, .. }, ForGroupExecutionStatement::Exit { .. }]
                     if template_element_id == inner)) {
-                let admissible = !typed_slot && !prepared_iterations.geometry_members.iter().any(Option::is_some) &&
+                let admissible = !prepared_iterations.iteration_value_overrides.iter().any(Option::is_some) &&
+                    !prepared_iterations.geometry_members.iter().any(Option::is_some) &&
                     ["iterationSource", "iterationSourceValueId", "iterationRecordProjection"].iter()
                         .all(|key| !template_for_group.get(key).is_some_and(|value| !value.is_null())) &&
                     resolver.for_group_inspection_binder(&template_for_group_id).is_some_and(|binder|
@@ -160,7 +157,8 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                             &template_for_group_id, instance, ancestor_occurrence_path))
                 } else { local_root };
                 let eligible = eligible_path && capture.is_selected_template(&template_for_group_id) &&
-                    capture.matches_iteration_source(template_for_group, typed_slot) &&
+                    capture.matches_iteration_source(template_for_group,
+                        prepared_iterations.iteration_value_overrides.iter().any(Option::is_some)) &&
                     statements.len() == owned_template_ids.len() + 1 &&
                     self.original_elements.iter().filter(|template|
                         template.get("parentGroupId").and_then(Value::as_str) == Some(template_for_group_id.as_str()))
