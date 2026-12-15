@@ -557,3 +557,24 @@ it("does not shorten a whole-record reference to a distinct same-type record in 
   expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
   expect(edit).toEqual({});
 });
+
+it("spells a collection alias, its index binding, and its length as separate sites in expressions and holes", () => {
+  const { source, compiled } = fixture([
+    "const elements: number[] = [10, 20, 30]",
+    "const alias: number[] = elements",
+    "const i: number = 0",
+    "const result: number = ::alias[::i + 1] + ::alias.length",
+    'text Tag = label(text: "${::alias[::i + 1]} ${::alias.length}", anchor: none)'
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const expected of ["::alias", "::i"]) {
+    const positions = [...source.normalizedSource.matchAll(new RegExp(expected, "g"))].map(match => match.index);
+    expect(positions.length).toBe(expected === "::alias" ? 4 : 2);
+    for (const from of positions)
+      expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten).toEqual({
+        from, to: from + expected.length, expectedText: expected, newText: expected.slice(2)
+      });
+  }
+  const length = source.normalizedSource.lastIndexOf("length");
+  expect(queryDslReferenceSpellingEdits(source, compiled, length + 1)).toEqual({});
+});

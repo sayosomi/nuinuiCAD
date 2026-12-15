@@ -1,3 +1,5 @@
+import { dslRequiredValueTypeOf } from "./dslValueTypes";
+import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
 import { recordComputedReceiverKeyFor, recordDefaultKeyFor, recordScalarBindingIdForPath } from "../scalars/recordScalarLowering";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
@@ -6,7 +8,7 @@ import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { resolveCurrentBindingReference, type BindingReferenceSite } from "../scalars/bindingResolution";
 import { beforeStatement, readBindingVersionAtPosition } from "../scalars/bindingVersions";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
-import { inheritedCallLocalArgument, type TypedScalarCallExpressionNode, type TypedScalarExpression, type TypedScalarReferenceNode, type TypedScalarGeometryPropertyReferenceNode } from "../scalars/typedExpressionAst";
+import { inheritedCallLocalArgument, type TypedScalarCallExpressionNode, type TypedScalarExpression, type TypedScalarReferenceNode, type TypedScalarCollectionIndexNode, type TypedScalarGeometryPropertyReferenceNode } from "../scalars/typedExpressionAst";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { constructionFor } from "./dslConstructions";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
@@ -22,10 +24,10 @@ import { resolveSourceLexicalPath, type SourceLexicalDeclaration } from "./sourc
 
 const sameSpan = (a: DslSpan, b: DslSpan): boolean => a.start === b.start && a.end === b.end;
 
-type SpellingNode = TypedScalarReferenceNode | TypedScalarGeometryPropertyReferenceNode;
-const nameAndSpan = (node: SpellingNode) => node.kind === "reference"
-  ? { name: node.name, nameSpan: node.nameSpan }
-  : { name: node.elementName, nameSpan: node.elementNameSpan };
+type SpellingNode = TypedScalarReferenceNode | TypedScalarCollectionIndexNode | TypedScalarGeometryPropertyReferenceNode;
+const nameAndSpan = (node: SpellingNode) => node.kind === "geometryProperty"
+  ? { name: node.elementName, nameSpan: node.elementNameSpan }
+  : { name: node.name, nameSpan: node.nameSpan };
 
 type LocalBinder = { name: string; parent: LocalBinder | null };
 const shadows = (binder: LocalBinder | null, candidate: string): boolean => {
@@ -55,10 +57,12 @@ const scalarSite = (
         !physical.segments.some(segment => classifyDslCaretHit(segment, caret, length) !== "none")) return;
     switch (node.kind) {
       case "reference":
+      case "collectionIndex":
       case "geometryProperty": {
         const { name, nameSpan } = nameAndSpan(node);
         const span = hit(nameSpan);
         if (span && source.normalizedSource.slice(span.from, span.to) === name) hits.push({ node, span, binder });
+        if (node.kind === "collectionIndex") visit(node.index, binder);
         break;
       }
       case "unary": visit(node.operand, binder); break;
@@ -78,7 +82,6 @@ const scalarSite = (
           visit(arm.expression, arm.binder && arm.binderId ? { name: arm.binder, parent: binder } : binder);
         }
         break;
-      case "collectionIndex": visit(node.index, binder); break;
     }
   };
   visit(ast, null);
@@ -193,7 +196,7 @@ const elementOccurrence = (
   const { nameSpan: localNameSpan } = nameAndSpan(node);
   const nameSpan = { start: localNameSpan.start + offset, end: localNameSpan.end + offset };
   if (nameSpan.end > slotSpan.end) return null;
-  if (node.kind === "geometryProperty") return sourceSite
+  if (node.kind !== "reference") return sourceSite
     ? { selected, nameSpan, sourceExpression: sourceSite.expression, resolutionSite, ownerSite, sourceOrder } : null;
   const refs = numeric.references.filter(ref => ref.name === node.name && sameSpan(ref.nameSpan, nameSpan) &&
     ref.site.statementIndex === useIndex && ref.site.scopeId === scopeId && ref.bindingId === node.bindingId &&
@@ -581,6 +584,66 @@ const geometryBuiltinSpellingAt = (
   return { declaration, reference, range, bindingProof };
 };
 
+const collectionSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  occurrence: ScalarOccurrence
+) => {
+  const { selected: { node, span: range, binder }, nameSpan, sourceExpression } = occurrence;
+  if (node.kind === "reference" || !node.type || !node.collectionValueId ||
+      node.targetSourceOrder === null || !Number.isFinite(node.targetSourceOrder)) return null;
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = namespace?.geometryArraySemanticAnalysis;
+  const map = compiled.statementMap;
+  if (!analysis || !namespace || !map) return null;
+  const { name } = nameAndSpan(node);
+  const parsed = parseDslSourceReference(name);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== name) return null;
+  const reference = parsed.reference;
+  const lexical = resolveSourceLexicalPath(namespace, useIndex, reference.path);
+  if (lexical.kind !== "resolved" || lexical.declaration.kind !== "typedDeclaration") return null;
+  const { declaration } = lexical;
+  const { statementId, statementIndex } = declaration;
+  const value = collectionValueSemanticForStatement(analysis, statementIndex);
+  if (!value?.value || value.statementId !== statementId || value.statementIndex !== statementIndex ||
+      value.ownerModuleDefinitionStatementIndex !== null || node.collectionValueId !== statementId ||
+      map.statementIdByStatementIndex?.get(statementIndex) !== statementId ||
+      map.statementIndexByStatementId?.get(statementId) !== statementIndex ||
+      node.collectionLength !== collectionLengthForValueId(analysis, statementId)) return null;
+
+  if (node.kind === "collectionIndex") {
+    if (node.index.type?.kind !== "number") return null;
+    if (sourceExpression) {
+      const refs = sourceExpression.references.filter(ref => ref.name === name && sameSpan(ref.nameSpan, nameSpan));
+      const ref = refs.length === 1 ? refs[0] : undefined;
+      const target = ref?.target;
+      if (ref?.resolution !== "resolved" || target?.kind !== "collectionValue" ||
+          target.statementId !== statementId || target.statementIndex !== statementIndex ||
+          ref.collectionValueId !== node.collectionValueId || ref.collectionLength !== node.collectionLength ||
+          JSON.stringify(target.valueType) !== JSON.stringify(dslRequiredValueTypeOf(value.declaredValueType))) return null;
+    }
+  } else {
+    const base = node.elementNameSpan;
+    const propertySpan = { start: node.propertySpan.start + nameSpan.start - base.start,
+      end: node.propertySpan.end + nameSpan.start - base.start };
+    const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
+    if (node.property !== "length" || node.elementId !== null ||
+        logical?.logicalText.slice(nameSpan.end, propertySpan.end) !== ".length") return null;
+    if (sourceExpression) {
+      const matches = sourceExpression.geometryProperties.filter(ref => ref.geometryName === name &&
+        sameSpan(ref.elementNameSpan, nameSpan) && sameSpan(ref.propertySpan, propertySpan));
+      const ref = matches.length === 1 ? matches[0] : undefined;
+      const target = ref?.target;
+      if (ref?.resolution !== "resolved" || target?.kind !== "collectionValueLength" ||
+          target.statementId !== statementId || target.statementIndex !== statementIndex ||
+          target.valueId !== node.collectionValueId || target.length !== node.collectionLength ||
+          JSON.stringify(target.valueType) !== JSON.stringify(dslRequiredValueTypeOf(value.declaredValueType))) return null;
+    }
+  }
+  if (source.normalizedSource.slice(range.from, range.to) !== reference.pathText) return null;
+  const bindingProof = (candidate: string) => !shadows(binder, candidate);
+  return { declaration, reference, range, bindingProof };
+};
+
 const rootRecordSpellingSite = (compiled: CompiledDslDocument, useIndex: number, statementId: string) => {
   const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const records = compiled.sourceLexicalNamespace?.recordSemanticAnalysis;
@@ -900,6 +963,8 @@ export const typedReferenceSpellingSiteAt = (
   }
   const { selected: { node, span: range, binder }, nameSpan, sourceExpression, ownerSite, resolutionSite, sourceOrder } = occurrence;
   if (!node.type) return null;
+  if (node.kind === "collectionIndex" || (node.kind === "geometryProperty" && node.collectionValueId !== undefined))
+    return collectionSpellingAt(source, compiled, use, useIndex, occurrence);
   if (sourceExpression && node.kind === "reference") {
     const record = recordFieldSpellingAt(source, compiled, use, useIndex, occurrence.selected, sourceExpression,
       sourceOrder, nameSpan.start - node.nameSpan.start);
