@@ -99,3 +99,53 @@ describe("typed reference spelling: declaration initializer", () => {
     expect(queryDslReferenceSpellingEdits(source, compiled, from + "::width + ".length + 1)).toEqual({});
   });
 });
+
+describe("typed reference spelling: ordinary element expressions", () => {
+  it("proves selected numeric slots and typed text holes separately", () => {
+    const { source, compiled } = fixture([
+      "const width: number = 7",
+      "point P = coordinate(x: ::width, y: width + 1)",
+      'text Tag = label(text: "${::width} ${sqrt(width)}", anchor: none)'
+    ].join("\n"));
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const starts = [...source.normalizedSource.matchAll(/(?:::)?width/g)].map(match => match.index);
+    for (const [i, from] of starts.slice(1).entries()) {
+      const rooted = i % 2 === 0;
+      const expectedText = rooted ? "::width" : "width";
+      const direction = rooted ? "shorten" : "expand";
+      const edit = queryDslReferenceSpellingEdits(source, compiled, from + 1)[direction];
+      expect(edit).toEqual({ from, to: from + expectedText.length, expectedText, newText: rooted ? "width" : "::width" });
+    }
+    const atBuiltin = source.normalizedSource.indexOf("sqrt");
+    expect(queryDslReferenceSpellingEdits(source, compiled, atBuiltin + 1)).toEqual({});
+  });
+
+  it("uses the exact continuation token, not its comment or neighboring coordinate", () => {
+    const { source, compiled } = fixture([
+      "const width: number = 7",
+      "point P = coordinate(",
+      "  x: ::width, // ::width here is not a reference",
+      "  y: 3",
+      ")"
+    ].join("\n"));
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const name = source.normalizedSource.indexOf("::width");
+    expect(queryDslReferenceSpellingEdits(source, compiled, name + 2).shorten?.newText).toBe("width");
+    const comment = source.normalizedSource.lastIndexOf("::width");
+    expect(queryDslReferenceSpellingEdits(source, compiled, comment + 2)).toEqual({});
+  });
+
+  it("does not mistake an inherited Bezier dependency for an authored occurrence", () => {
+    const { source, compiled } = fixture([
+      "const len: number = 6",
+      "curve Probe = bezier(start: (0, 0), end: (100, 0), startLength: ::len, endLength: .startLength * 0.8 + len)"
+    ].join("\n"));
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const root = source.normalizedSource.indexOf("::len");
+    const local = source.normalizedSource.indexOf(".startLength");
+    const later = source.normalizedSource.lastIndexOf("len");
+    expect(queryDslReferenceSpellingEdits(source, compiled, root + 1).shorten?.newText).toBe("len");
+    expect(queryDslReferenceSpellingEdits(source, compiled, local + 1)).toEqual({});
+    expect(queryDslReferenceSpellingEdits(source, compiled, later + 1).expand?.newText).toBe("::len");
+  });
+});
