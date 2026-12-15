@@ -498,21 +498,20 @@ export type ElementDragProofTarget =
  */
 export const elementDragParameterChoicesFor = (elements: CadElement[], evaluation: EvaluationResult) => {
   const context = dragEvaluationContext(elements, evaluation);
-  const radialChoices = (
-    target: { point: { x: number; y: number }; anchor: { x: number; y: number } },
-    angleKey: string
-  ) => target.point.x !== target.anchor.x || target.point.y !== target.anchor.y
-    ? [["distance"], [angleKey]]
-    : [["distance"]];
   return (target: ElementDragProofTarget): readonly (readonly string[])[] => {
     const element = context.elementsById.get(target.elementId);
     if (!element) return [];
     if (target.kind === "bezier") {
       if (element.type !== "bezierCurve") return [];
       const handle = bezierHandleTarget({ element, context, role: target.role, intermediatePointId: target.intermediatePointId });
-      return handle ? handle.signedLength !== 0 ? [[handle.lengthKey], [handle.angleKey]] : [[handle.lengthKey]] : [];
+      // Canvas offers Shift (length-only) and unlocked (angle + length),
+      // never the model's distance-locked, angle-only path. Length proof is
+      // necessary for either gesture and sufficient for a radial Shift drag.
+      return handle ? [[handle.lengthKey]] : [];
     }
     if (!isComputedPoint(evaluation.computedGeometry.get(element.id))) return [];
+    // Point gestures are dispatched unlocked. Free/offset preserve the
+    // unchanged axis, while polar/tangent write their coupled pair.
     switch (element.type) {
       case "freePoint":
         return [["x"], ["y"]];
@@ -520,13 +519,13 @@ export const elementDragParameterChoicesFor = (elements: CadElement[], evaluatio
         return [["dx"], ["dy"]];
       case "polarOffsetPoint": {
         const resolved = polarOffsetDragTarget(element, context);
-        return resolved ? radialChoices({ point: resolved.point, anchor: resolved.fromPoint }, "angleDeg") : [];
+        return resolved ? [["distance", "angleDeg"]] : [];
       }
       case "divisionPoint":
         return divisionPointDragTarget({ element, context }) ? [[element.placement.kind]] : [];
       case "lineTangentOffsetPoint": {
         const resolved = tangentOffsetDragTarget(element, context);
-        return resolved ? radialChoices({ point: resolved.point, anchor: resolved.basePoint }, "tangentAngleDeg") : [];
+        return resolved ? [["distance", "tangentAngleDeg"]] : [];
       }
       default:
         return [];

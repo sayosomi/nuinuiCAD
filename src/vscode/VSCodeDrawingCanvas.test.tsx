@@ -3278,6 +3278,145 @@ describe("Canvas drag frame continuity", () => {
     expect(useCadDocumentStore.getState().sourceText).toBe(source);
   });
 
+  it.each([true, false])("#2401 chooses a precise coincident handle across curves and roles (fills=%s)", (showCanvasFills) => {
+    useRealCanvas();
+    const source = [
+      "nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 100, y: 0)",
+      "curve Pair = bezier(", "  start: A,", "  end: B,", "  startAngle: 0,", "  startLength: 50,",
+      "  endAngle: 0,", "  endLength: 50,", ")",
+      "curve Other = bezier(start: A, end: B, startAngle: 0, startLength: 50, endAngle: 0, endLength: 20)"
+    ].join("\n");
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    useCadUiStore.setState({ showCanvasFills, showCanvasDraggableTargets: true });
+    const { elements, compiledDocumentRevision } = useCadDocumentStore.getState();
+    const pair = elements.find(element => element.name === "Pair")!;
+    const other = elements.find(element => element.name === "Other")!;
+    const evaluation = evaluateElements(elements);
+    const canvasFocusRef = createRef<HTMLDivElement>();
+    const post = vi.fn();
+    render(<VSCodeDrawingCanvas evaluation={evaluation}
+      evaluationState={makeEvaluationState(evaluation, compiledDocumentRevision, { status: "ready" })}
+      canvasFocusRef={canvasFocusRef} postCanonicalSourceText={post} currentReferencePickAuthorityFor={() => null} />);
+    const viewport = preparePointerCapture(canvasFocusRef.current!);
+    const handle = (key: string) => viewport.querySelector(`[data-draggable-handle="${key}"]`);
+    const keys = [`${pair.id}:start`, `${pair.id}:end`, `${other.id}:start`];
+    for (const key of keys) expect(handle(key)?.querySelector("circle")).toHaveAttribute("cx", "300");
+    const shortClick = (pointerId: number) => {
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 300, clientY: 200, pointerId });
+      fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: 300, clientY: 200, pointerId });
+    };
+    const options = () => Array.from(viewport.querySelectorAll('[role="option"]'));
+    const highlighted = () => viewport.querySelector('[data-drag-target-highlighted="true"]')?.getAttribute("data-draggable-handle");
+    shortClick(1);
+    expect(options().map(node => node.id.replace("canvas-overlap-candidate-", "")).sort()).toEqual([...keys].sort());
+    const visited = new Set([highlighted()]);
+    for (let i = 0; i < 2; i++) {
+      fireEvent.keyDown(viewport, { key: "ArrowDown" });
+      visited.add(highlighted());
+    }
+    expect([...visited].sort()).toEqual([...keys].sort());
+    fireEvent.keyDown(viewport, { key: "Escape" });
+    expect(options()).toHaveLength(0);
+    expect(highlighted()).toBeUndefined();
+    expect(useCadUiStore.getState().selectedElementId).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+
+    shortClick(2);
+    for (let i = 0; i < 3 && highlighted() !== `${pair.id}:end`; i++) fireEvent.keyDown(viewport, { key: "ArrowDown" });
+    expect(highlighted()).toBe(`${pair.id}:end`);
+    fireEvent.keyDown(viewport, { key: "Enter" });
+    expect(highlighted()).toBe(`${pair.id}:end`);
+    expect(options()).toHaveLength(0);
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 300, clientY: 200, pointerId: 3 });
+    expect(viewport).toHaveClass("is-bezier-handle-dragging");
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 290, clientY: 200, pointerId: 3 });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: 290, clientY: 200, pointerId: 3 });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source.replace("endLength: 50", "endLength: 60"));
+  });
+
+  it("#2401 admits only live graph-root targets and never acquires a snapshot for the display or hover", async () => {
+    useRealCanvas();
+    const fixture = await buildIssue1651ImportedModuleCanvasEditFixture(true);
+    const graph = fixture.runtimePresentation;
+    useCadDocumentStore.getState().replaceTextDocument(fixture.source, { currentFilePath: null, dirtySinceSave: false });
+    const evaluation = evaluateElements(graph.elements);
+    const root = graph.elements.find(element => element.name === "A")!;
+    const imported = graph.elements.find(element => element.name === "Imported")!;
+    const canvasFocusRef = createRef<HTMLDivElement>();
+    const post = vi.fn();
+    const patch = vi.spyOn(await import("@nuinuicad/nui-language/document"), "buildModuleModelPatch");
+    const acquire = vi.spyOn(await import("./multiDocumentGraphTransport"), "vscodeMultiDocumentGraphSnapshot");
+    const props = { evaluation, evaluationState: makeEvaluationState(evaluation, graph.graphRevision, { status: "ready" }),
+      canvasFocusRef, postCanonicalSourceText: post, currentReferencePickAuthorityFor: () => null,
+      hostRootDocumentId: graph.rootDocumentId, multiDocumentRuntimePresentation: graph };
+    const view = render(<VSCodeDrawingCanvas {...props} />);
+    const viewport = preparePointerCapture(canvasFocusRef.current!);
+    const marker = (id: string) => viewport.querySelector(`[data-draggable-point="${id}"]`);
+    expect(marker(root.id)).toBeNull();
+    fireEvent.pointerMove(viewport, { clientX: 250, clientY: 200 });
+    expect(acquire).not.toHaveBeenCalled();
+    expect(patch).not.toHaveBeenCalled();
+    act(() => useCadUiStore.getState().setShowCanvasDraggableTargets(true));
+    expect(marker(root.id)).toBeInTheDocument();
+    expect(marker(imported.id)).toBeNull();
+    fireEvent.pointerMove(viewport, { clientX: 250, clientY: 200 });
+    fireEvent.pointerMove(viewport, { clientX: 260, clientY: 200 });
+    expect(acquire).not.toHaveBeenCalled();
+    expect(patch).not.toHaveBeenCalled();
+    view.rerender(<VSCodeDrawingCanvas {...props} evaluationState={{ ...props.evaluationState, isStale: true }} />);
+    expect(marker(root.id)).toBeNull();
+    expect(marker(imported.id)).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+    view.rerender(<VSCodeDrawingCanvas {...props} />);
+    expect(marker(root.id)).toBeInTheDocument();
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 250, clientY: 200, pointerId: 1 });
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 265, clientY: 200, pointerId: 1 });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: 265, clientY: 200, pointerId: 1 });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0]?.[0]).toBe(fixture.source.replace("x: 0", "x: 15"));
+    expect(patch).toHaveBeenCalledTimes(1);
+  });
+
+  it("#2401 displays only existing slot witnesses in a current partial Bezier frame", () => {
+    useRealCanvas();
+    const source = dragSource + [
+      "", "point Knot = coordinate(x: 50, y: 10)",
+      "curve Partial = bezier(start: A, end: B, startAngle: 0, startLength: 11, endAngle: 0, endLength: 18, intermediates: [knot(point: Knot, angle: 0, incoming: 9, outgoing: 14)])"
+    ].join("\n");
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    useCadUiStore.setState({ showCanvasDraggableTargets: true });
+    const { elements, compiledDocumentRevision } = useCadDocumentStore.getState();
+    const curve = elements.find(element => element.name === "Partial");
+    if (curve?.type !== "bezierCurve") throw new Error("Missing partial-frame control");
+    const complete = evaluateElements(elements);
+    const geometry = complete.preMutationGeometry?.get(curve.id);
+    if (geometry?.kind !== "bezierCurve") throw new Error("Missing evaluated Bezier");
+    const preMutationGeometry = new Map(complete.preMutationGeometry);
+    // A current result can carry the curve while lacking an intermediate
+    // handle's exact evaluated slot witness. Do not infer it from model shape.
+    preMutationGeometry.set(curve.id, { ...geometry, intermediateHandleParameters: [] } as typeof geometry);
+    const partial = { ...complete, preMutationGeometry };
+    const canvasFocusRef = createRef<HTMLDivElement>();
+    const post = vi.fn();
+    const props = { canvasFocusRef, postCanonicalSourceText: post, currentReferencePickAuthorityFor: () => null };
+    const view = render(<VSCodeDrawingCanvas {...props} evaluation={partial}
+      evaluationState={makeEvaluationState(partial, compiledDocumentRevision, { status: "ready" })} />);
+    const viewport = preparePointerCapture(canvasFocusRef.current!);
+    const ids = () => Array.from(viewport.querySelectorAll(`[data-draggable-handle^="${curve.id}:"]`))
+      .map(element => element.getAttribute("data-draggable-handle"));
+    expect(ids()).toEqual([`${curve.id}:start`, `${curve.id}:end`]);
+    view.rerender(<VSCodeDrawingCanvas {...props} evaluation={complete}
+      evaluationState={makeEvaluationState(complete, compiledDocumentRevision, { status: "ready" })} />);
+    expect(ids()).toHaveLength(4);
+    view.rerender(<VSCodeDrawingCanvas {...props} evaluation={complete}
+      evaluationState={makeEvaluationState(complete, compiledDocumentRevision, { status: "ready", isStale: true })} />);
+    expect(ids()).toHaveLength(0);
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it("#2401 hidden ordinary points admit only the eligible root drag and preserve its Layer and Undo", () => {
     useRealCanvas();
     const source = [
