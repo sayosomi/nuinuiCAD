@@ -216,8 +216,9 @@ argument.
 
 ## Geometry and collection properties
 
-Only numeric computed properties and schema-declared choice properties are
-available as scalar reads. A line can expose measurements such as `#length`,
+Ordinary geometry property reads expose numeric computed properties and
+schema-declared choices. The separate [effective Style reads](modifiers.md#reading-effective-style)
+can also return strings or an optional fill. A line can expose measurements such as `#length`,
 while an arc's `#direction` is a choice whose exact type is documented by the
 construction. Bezier intermediate points use 1-based current traversal
 indexes: each proven index exposes `#x`, `#y`, `#incomingHandleAngleDeg`,

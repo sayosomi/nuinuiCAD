@@ -47,10 +47,30 @@ export type DrawingModifierProperties = {
   fillOpacity?: number;
 };
 
+/** The proven authored supplier, distinct from the winning Style declaration. */
+export type DrawingModifierScalarSource = {
+  identity: string;
+  name: string;
+};
+
+export type DrawingModifierScalarSources = Partial<Record<
+  "color" | "fill" | "widthPx" | "fillOpacity", DrawingModifierScalarSource
+>>;
+
+/** A compiler-proven typed read, not authored text or a rendering lookup. */
+export type DrawingModifierPaintRead = {
+  read: Extract<import("../scalars/typedExpressionAst").TypedScalarExpression, { kind: "geometryProperty" }>;
+  fallback?: Extract<DrawingModifierStrokeColor, { kind: "fixed" }>;
+};
+
+export type DrawingModifierPaintReads = Partial<Record<"color" | "fill", DrawingModifierPaintRead>>;
+
 export type DrawingModifierDefinition = {
   name: string;
   /** Canonical source identity; absent only in presentation-only model input. */
   sourceIdentity?: string;
+  scalarSources?: DrawingModifierScalarSources;
+  paintReads?: DrawingModifierPaintReads;
 } & DrawingModifierProperties;
 
 export type ExampleDrawingStyleContext = {

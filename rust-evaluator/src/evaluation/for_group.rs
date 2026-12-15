@@ -853,6 +853,7 @@ mod tests {
     fn state_for(element: Value) -> EvaluationState {
         let id = element["id"].as_str().unwrap().to_owned();
         EvaluationState {
+            effective_style: Default::default(),
             completed_transformation_recipe_indices: std::collections::HashSet::new(),
             completed_transformation_targets: HashMap::new(),
             transformation_dependency_plans: None,

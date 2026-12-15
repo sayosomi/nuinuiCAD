@@ -3542,3 +3542,379 @@ it("#2417 reads the saved public slot identity without exposing the backing name
     }
   } finally { await rust.dispose(); }
 }, 60_000);
+
+it.each([
+  ["defaults", "", false, "", "foreground/none/1/solid/1"],
+  ["authored style on open geometry", "[Ink]", false, "", "#2a6688/#6f2f00/0/dashed/0.25"],
+  ["hidden drawable", "[Ink]", false, ", visible: false", "#2a6688/#6f2f00/0/dashed/0.25"],
+  ["Layer off", "[Ink]", false, "", "#2a6688/#6f2f00/0/dashed/0.25"],
+  ["explicit generated drawable", "[Ink]", true, "", "#2a6688/#6f2f00/0/dashed/0.25"]
+])("#2418 S1 reads the five effective Style settings through TypeScript and Rust: %s", async (scenario, selector, indexed, activityArgument, expected) => {
+  const receiver = indexed ? "Edge[1]" : "Edge";
+  const layerOff = scenario === "Layer off";
+  const fixture = fixtureFromSource([
+    "nui 1",
+    ...(layerOff ? ["layer InkLayer(visible: false)"] : []),
+    ...(selector ? ["style Ink {",
+    "  color: #2A6688,",
+    "  fill: #6F2F00,",
+    "  width: 0px,",
+    "  lineType: dashed,",
+    "  fillOpacity: 0.25,",
+    "}"] : []),
+    ...(indexed ? [
+      "for i in range(min: 0, max: 1, step: 1) {",
+      `  line Edge${selector} = segment(start: (0, i), end: (20, i))`,
+      "}"
+    ] : [`line Edge${selector}${layerOff ? " in InkLayer" : ""} = segment(start: (0, 0), end: (20, 0)${activityArgument})`]),
+    `const Color: string = ${receiver}#style#color`,
+    `const Fill: string? = ${receiver}#style#fill`,
+    `const Width: number = ${receiver}#style#width`,
+    `const Type: string = string(${receiver}#style#lineType)`,
+    `const Opacity: number = ${receiver}#style#fillOpacity`,
+    'const DisplayFill: string = Fill ?? "none"',
+    'text Tag = label(text: "${Color}/${DisplayFill}/${Width}/${Type}/${Opacity}", anchor: (2, 3), size: 2)'
+  ].join("\n"), true);
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const label = fixture.elements.find(element => element.name === "Tag");
+  expect(label).toBeDefined();
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect(evaluated.computedGeometry.get(label!.id)).toMatchObject({ kind: "text", text: expected });
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it("#2418 S1 keeps public drawable Style reads scoped to the exact Module instance", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "style Ink {", "  color: #2A6688,", "  fill: #6F2F00,", "  width: 0px,", "}",
+    "module Maker() {",
+    "  line Edge = segment(start: (0, 0), end: (20, 0))",
+    "  export { Edge: Edge }",
+    "}",
+    "instance Plain = Maker()",
+    "instance Painted[Ink] = Maker()",
+    "const PlainColor: string = Plain.Edge#style#color",
+    "const PaintedColor: string = Painted.Edge#style#color",
+    "const PaintedFill: string? = Painted.Edge#style#fill",
+    "const PaintedWidth: number = Painted.Edge#style#width",
+    'const DisplayFill: string = PaintedFill ?? "none"',
+    'text Tag = label(text: "${PlainColor}/${PaintedColor}/${DisplayFill}/${PaintedWidth}", anchor: (2, 3), size: 2)'
+  ].join("\n"), true);
+  const label = fixture.elements.find(element => element.name === "Tag");
+  expect(label).toBeDefined();
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect(evaluated.computedGeometry.get(label!.id)).toMatchObject({ kind: "text", text: "foreground/#2a6688/#6f2f00/0" });
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it("#2418 S1 refuses a Style read from a disabled drawable in both engines", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "line Edge = segment(start: (0, 0), end: (20, 0), enabled: false)",
+    "const Color: string = Edge#style#color",
+    'text Tag = label(text: Color, anchor: (2, 3), size: 2)'
+  ].join("\n"), true);
+  const label = fixture.elements.find(element => element.name === "Tag")!;
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.computedGeometry.get(label.id)).toBeUndefined();
+      expect(evaluated.errors).toEqual(expect.arrayContaining([expect.objectContaining({ elementId: label.id })]));
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it("#2418 S1 reads example and Group overrides without changing the effective Style", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "style Guide {", "  color: muted,", "  fill: #6F2F00,", "}",
+    "style Wide {", "  width: 4px,", "}",
+    "style Clear {", "  fill: none,", "  fillOpacity: 0.4,", "}",
+    "example [Guide] {",
+    "  group Sample[Wide] {",
+    "    line Edge[Clear] = segment(start: (0, 0), end: (20, 0))",
+    "    const Color: string = Edge#style#color",
+    "    const Fill: string? = Edge#style#fill",
+    "    const Width: number = Edge#style#width",
+    "    const Opacity: number = Edge#style#fillOpacity",
+    '    const DisplayFill: string = Fill ?? "none"',
+    '    text Tag = label(text: "${Color}/${DisplayFill}/${Width}/${Opacity}", anchor: (2, 3), size: 2)',
+    "  }",
+    "}"
+  ].join("\n"), true);
+  const label = fixture.elements.find(element => element.name === "Tag")!;
+  const edge = fixture.elements.find(element => element.name === "Edge")!;
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect(evaluated.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: "muted/none/4/0.4" });
+      expect(evaluated.effectiveDrawingModifierResolutions?.get(edge.id)).toMatchObject({
+        color: { value: { kind: "themeRole", role: "muted" } },
+        fill: { value: { kind: "none" } },
+        widthPx: { value: 4 },
+        fillOpacity: { value: 0.4 }
+      });
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it("#2418 S2 reports exact Style suppliers rather than matching equal values", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    'const First: string = "#6F2F00"',
+    'const Second: string = "#6F2F00"',
+    "const Size: number = 0",
+    "const Opacity: number = 0.5",
+    "style Base {", "  color: First,", "  fill: First,", "  width: Size,", "  fillOpacity: Opacity,", "}",
+    "style Override {", "  color: Second,", "  fill: none,", "}",
+    "line Edge[Base, Override] = segment(start: (0, 0), end: (20, 0))",
+    "line Other[Base] = segment(start: (0, 1), end: (20, 1))",
+    'const ColorName: string = sourceName(Edge#style#color) ?? "-"',
+    'const FillName: string = sourceName(Edge#style#fill) ?? "-"',
+    'const WidthName: string = sourceName(Edge#style#width) ?? "-"',
+    'const OpacityName: string = sourceName(Edge#style#fillOpacity) ?? "-"',
+    'const OtherName: string = sourceName(Other#style#color) ?? "-"',
+    'text Tag = label(text: "${ColorName}/${FillName}/${WidthName}/${OpacityName}/${OtherName}", anchor: (2, 3), size: 2)'
+  ].join("\n"), true);
+  const label = fixture.elements.find(element => element.name === "Tag")!;
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect(evaluated.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: "Second/-/Size/Opacity/First" });
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it("#2418 S2 preserves the public slot and exact forwarded supplier across Module instances", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    'const Named: string = "#6F2F00"',
+    "module Palette() {", '  const Private: string = "#6F2F00"', "  export { Public: Private }", "}",
+    "instance Swatches = Palette()",
+    'module Leaf(tone: string = "#6F2F00") {',
+    "  style Ink {", "    color: tone,", "  }",
+    "  line Body[Ink] = segment(start: (0, 0), end: (20, 0))",
+    "  export { Edge: Body }", "}",
+    "module Wrapper(tone: string) {",
+    "  instance Child = Leaf(tone: tone)",
+    "  text Inner = label(text: sourceName(Child.Edge#style#color) ?? \"-\", anchor: (2, 3), size: 2)",
+    "}",
+    "instance Default = Leaf()",
+    "instance PublicRead = Leaf(tone: Swatches.Public)",
+    "instance Forwarded = Wrapper(tone: Named)",
+    'const DefaultName: string = sourceName(Default.Edge#style#color) ?? "-"',
+    'const PublicName: string = sourceName(PublicRead.Edge#style#color) ?? "-"',
+    'text Tag = label(text: "${DefaultName}/${PublicName}", anchor: (2, 3), size: 2)'
+  ].join("\n"), true);
+  const ids = ["Tag", "Inner"].map(name => fixture.elements.find(element => element.name === name)!.id);
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect(ids.map(id => evaluated.computedGeometry.get(id))).toEqual([
+        expect.objectContaining({ kind: "text", text: "-/Public" }),
+        expect.objectContaining({ kind: "text", text: "Named" })
+      ]);
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it.each([
+  ["DMC300", "DMC300", "#6f2f00", { kind: "fixed", hex: "#6f2f00" }],
+  ["DMC14", "DMC14", "#d0fbb2", { kind: "fixed", hex: "#d0fbb2" }],
+  ["none", "", "#000000", { kind: "none" }]
+] as const)("#2418 S2 keeps the dependent label paint and supplier in sync when fill is %s", async (
+  fill, expectedName, expectedLabelColor, expectedShapeFill
+) => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    'const DMC300: string = "#6F2F00"',
+    'const DMC14: string = "#D0FBB2"',
+    "style Hair {", `  fill: ${fill},`, "  width: 0px,", "}",
+    "line HairShape[Hair] = polyline(points: [(0, 0), (20, 0), (20, 20)], closed: true)",
+    "style Annotation {", '  color: HairShape#style#fill ?? "#000000",', "}",
+    'text HairColor[Annotation] = label(text: sourceName(HairShape#style#fill) ?? "", anchor: (0, -5), size: 3)'
+  ].join("\n"), true);
+  const label = fixture.elements.find(element => element.name === "HairColor")!;
+  const shape = fixture.elements.find(element => element.name === "HairShape")!;
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const [engine, payload] of [["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
+      ["Rust", await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]] as const) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect(evaluated.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: expectedName });
+      expect(evaluated.effectiveDrawingModifierResolutions?.get(label.id), engine).toMatchObject({
+        color: { value: { kind: "fixed", hex: expectedLabelColor } }
+      });
+      expect(evaluated.effectiveDrawingModifierResolutions?.get(shape.id)).toMatchObject({
+        fill: { value: expectedShapeFill }
+      });
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it("#2418 S2 ties dependent Style paints to each concrete Module call", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    'const First: string = "#6F2F00"',
+    'const Second: string = "#D0FBB2"',
+    "module Sample(tint: string, dx: number) {",
+    "  style Hair {", "    fill: tint,", "  }",
+    "  line Patch[Hair] = polyline(points: [(dx, 0), (dx + 20, 0), (dx + 20, 20)], closed: true)",
+    "  style Annotation {", '    color: Patch#style#fill ?? "#000000",', "  }",
+    '  text Tag[Annotation] = label(text: sourceName(Patch#style#fill) ?? "", anchor: (dx, -5), size: 3)',
+    "}",
+    "instance A = Sample(tint: First, dx: 0)",
+    "instance B = Sample(tint: Second, dx: 40)"
+  ].join("\n"), true);
+  const labels = fixture.elements.filter(element => element.name === "Tag");
+  expect(labels).toHaveLength(2);
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const [engine, payload] of [["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
+      ["Rust", await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]] as const) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors, engine).toEqual([]);
+      const actual = labels.map(({ id }) => {
+        const text = evaluated.computedGeometry.get(id);
+        const color = evaluated.effectiveDrawingModifierResolutions?.get(id)?.color.value;
+        return [text?.kind === "text" ? text.text : null, color] as const;
+      }).sort(([a], [b]) => (a ?? "").localeCompare(b ?? ""));
+      expect(actual, engine).toEqual([
+        ["First", { kind: "fixed", hex: "#6f2f00" }],
+        ["Second", { kind: "fixed", hex: "#d0fbb2" }]
+      ]);
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it.each(["1", "Ordinal"])("#2418 S2 propagates a generated drawable paint and its provenance through a Style chain (ordinal %s)", async ordinal => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    'const Thread: string = "#6F2F00"',
+    ...(ordinal === "Ordinal" ? ["const Ordinal: number = 1"] : []),
+    "style Ink {", "  fill: Thread,", "}",
+    "for i in range(min: 0, max: 1, step: 1) {",
+    "  line Edge[Ink] = segment(start: (0, i), end: (20, i))",
+    "}",
+    "style Derived {", `  color: Edge[${ordinal}]#style#fill ?? "#000000",`, "}",
+    "line Relay[Derived] = segment(start: (0, 3), end: (20, 3))",
+    "style Annotation {", "  color: Relay#style#color,", "}",
+    'text Tag[Annotation] = label(text: sourceName(Relay#style#color) ?? "-", anchor: (0, -5), size: 3)'
+  ].join("\n"), true);
+  const label = fixture.elements.find(element => element.name === "Tag")!;
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const [engine, payload] of [["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
+      ["Rust", await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]] as const) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors, engine).toEqual([]);
+      expect(evaluated.computedGeometry.get(label.id), engine).toMatchObject({ kind: "text", text: "Thread" });
+      expect(evaluated.effectiveDrawingModifierResolutions?.get(label.id), engine).toMatchObject({
+        color: { value: { kind: "fixed", hex: "#6f2f00" } }
+      });
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it("#2418 S2 diagnoses a cycle between exact Style paint slots", () => {
+  const source = [
+    "nui 1",
+    "style One {", "  color: B#style#color,", "}",
+    "style Two {", "  color: A#style#color,", "}",
+    "line A[One] = segment(start: (0, 0), end: (20, 0))",
+    "line B[Two] = segment(start: (0, 1), end: (20, 1))"
+  ].join("\n");
+  expect(() => fixtureFromSource(source, true)).toThrow(/A#style#color|B#style#color/);
+});
+
+it("#2418 S2 publishes dependent paint for each generated recipient", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    'const Thread: string = "#6F2F00"',
+    "style Ink {", "  fill: Thread,", "}",
+    "line Patch[Ink] = polyline(points: [(0, 0), (20, 0), (20, 20)], closed: true)",
+    "style Annotation {", '  color: Patch#style#fill ?? "#000000",', "}",
+    "for i in range(min: 0, max: 1, step: 1) {",
+    '  text Tag[Annotation] = label(text: sourceName(Patch#style#fill) ?? "", anchor: (i, -5), size: 3)',
+    "}"
+  ].join("\n"), true);
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const [engine, payload] of [["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
+      ["Rust", await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]] as const) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors, engine).toEqual([]);
+      const labels = [...evaluated.computedGeometry].filter(([, geometry]) => geometry.kind === "text");
+      expect(labels, engine).toHaveLength(2);
+      for (const [id, label] of labels) {
+        expect(label, engine).toMatchObject({ kind: "text", text: "Thread" });
+        expect(evaluated.effectiveDrawingModifierResolutions?.get(id)?.color.value, engine)
+          .toEqual({ kind: "fixed", hex: "#6f2f00" });
+      }
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);

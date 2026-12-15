@@ -555,15 +555,32 @@ describe("#1801 Style const references", () => {
       const result = compiled(draft, revision);
       expect(result.diagnostics.filter(item => item.severity === "error")).toEqual([]);
       expect(result.document?.modifiers).toEqual([
-        { name: "Outline", widthPx: lineWidth, color: { kind: "fixed", hex }, sourceIdentity: expect.any(String) },
+        {
+          name: "Outline",
+          widthPx: lineWidth,
+          color: { kind: "fixed", hex },
+          sourceIdentity: expect.any(String),
+          scalarSources: {
+            widthPx: { name: "LineWidth", identity: expect.any(String) },
+            color: { name: "Brand", identity: expect.any(String) }
+          }
+        },
         {
           name: "Detail", sourceIdentity: expect.any(String),
           color: { kind: "themeRole", role: "accent" },
           widthPx: lineWidth,
           fill: { kind: "fixed", hex },
-          fillOpacity: alpha
+          fillOpacity: alpha,
+          scalarSources: {
+            widthPx: { name: "LineWidth", identity: expect.any(String) },
+            fill: { name: "Brand", identity: expect.any(String) },
+            fillOpacity: { name: "Alpha", identity: expect.any(String) }
+          }
         }
       ]);
+      const [outline, detail] = result.document?.modifiers ?? [];
+      expect(outline?.scalarSources?.color).toEqual(detail?.scalarSources?.fill);
+      expect(outline?.scalarSources?.widthPx).toEqual(detail?.scalarSources?.widthPx);
       expect(result.statements.some(statement => statement.kind === "modifierProperty" &&
         statement.property.key === "fill" && statement.property.value === "Brand")).toBe(true);
     }

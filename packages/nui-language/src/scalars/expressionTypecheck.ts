@@ -1,3 +1,4 @@
+import { styleOriginSelector, styleRuntimePropertyType } from "../model/drawingModifierInspection";
 // Static typechecker for typed scalar expressions. Consumes a parsed
 // ScalarExpressionAst plus already-resolved BindingResolution values &&
 // produces a typed AST with per-node types, resolved choice literals, &&
@@ -954,6 +955,11 @@ const checkNode = (
       if (node.name === "sourceName") {
         const args = node.args.map(arg => ({ kind: "scalar" as const, expression: checkNode(arg.expression, null, state) }));
         const operand = args.length === 1 && node.args[0]?.kind === "positional" ? args[0]?.expression : undefined;
+        if (operand?.kind === "geometryProperty" && operand.type) {
+          const property = styleOriginSelector(operand.property);
+          const type = property && styleRuntimePropertyType(property);
+          if (property && type) return { ...operand, span: node.span, property, type };
+        }
         const provenance = operand && operand.type ? state.resolveSourceName?.(operand) : undefined;
         if (operand?.type && provenance !== undefined) {
           const span = node.span;

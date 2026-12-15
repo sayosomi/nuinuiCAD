@@ -4,7 +4,7 @@ import {
   printPaperOptions, propertyBindingOccurrenceKey, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity
 } from "@nuinuicad/nui-language";
 import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
-import { resolveDocumentGeometryProperty } from "../geometry/scalarProgramEvaluation";
+import { generatedOccurrenceRowFor, resolveDocumentGeometryProperty } from "../geometry/scalarProgramEvaluation";
 import type { ScalarEvaluation } from "@nuinuicad/nui-language";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
@@ -1007,18 +1007,38 @@ const resolveNumeric = ({
   const binding = compiledDocument.numericBindings?.get(occurrence);
   if (binding?.typedExpression) {
     const elementsById = new Map(compiledDocument.document.elements.map(element => [element.id, element]));
+    const geometry = {
+      computedGeometry: evaluation.computedGeometry,
+      baseTransformationGeometry: evaluation.preMutationGeometry,
+      transformationStageGeometry: evaluation.transformationStageGeometry,
+      elementsById,
+      forGroupGeneratedRows: evaluation.forGroupGeneratedRows,
+      activities: new Map()
+    };
     const environment: ScalarEvaluationEnvironment = {
       lookupBinding: (bindingId) => evaluation.computedScalarBindings?.get(bindingId) ?? scalarError(`missing scalar binding ${bindingId}`),
       lookupGeometryProperty: (reference) => {
-        if (reference.forGroupOccurrenceTemplateElementId) {
-          return resolveDocumentGeometryProperty({
-            computedGeometry: evaluation.computedGeometry,
-            baseTransformationGeometry: evaluation.preMutationGeometry,
-            transformationStageGeometry: evaluation.transformationStageGeometry,
-            elementsById,
-            forGroupGeneratedRows: evaluation.forGroupGeneratedRows,
-            activities: new Map()
-          }, reference, Number.POSITIVE_INFINITY, undefined, index => evaluateTypedExpression(index, environment));
+        const resolveIndex = (index: Parameters<typeof evaluateTypedExpression>[0]) =>
+          evaluateTypedExpression(index, environment);
+        const templateId = reference.forGroupOccurrenceTemplateElementId;
+        const field = reference.property === "style.width" ? "widthPx" :
+          reference.property === "style.fillOpacity" ? "fillOpacity" : undefined;
+        if (field && reference.type?.kind === "number" && reference.targetSourceOrder !== null) {
+          // The evaluation has already applied the Style cascade. Numeric
+          // output inputs read that exact published drawable, not its shape.
+          const id = templateId
+            ? generatedOccurrenceRowFor(geometry, templateId, reference.forGroupOccurrenceIndex ?? null,
+              Number.POSITIVE_INFINITY, resolveIndex)?.generatedElementId
+            : reference.elementId;
+          const result = id && evaluation.computedGeometry.has(id) && evaluation.effectiveEnabledElementIds?.has(id) !== false
+            ? effectiveDrawingModifierResolutionsFromResult(evaluation).get(id)?.[field].value
+            : undefined;
+          return typeof result === "number" && Number.isFinite(result)
+            ? {status: "ok", type: {kind: "number"}, value: {kind: "number", value: result}}
+            : scalarError("effective Style property is unavailable");
+        }
+        if (templateId) {
+          return resolveDocumentGeometryProperty(geometry, reference, Number.POSITIVE_INFINITY, undefined, resolveIndex);
         }
         if (!reference.elementId || reference.targetSourceOrder === null) return scalarError("geometry property is unavailable");
         const result = computedReferencePathValue(evaluation.computedGeometry.get(reference.elementId), reference.property);

@@ -217,13 +217,12 @@ pub(crate) fn lookup_for_group_geometry_property(
             })
             .unwrap_or_else(|| unavailable_geometry_property(request.property_type));
     }
-    lookup_geometry_property_at_stage(
+    lookup_geometry_property_with_resolver(
         state,
+        Some(resolver),
         &generated_id,
         request.stage_path,
         request.property,
-        -1.0,
-        None,
         request.property_type,
     )
 }
@@ -714,6 +713,96 @@ pub(crate) fn lookup_geometry_property(
     )
 }
 
+/// One winning paint and its supplier, both from the same authored cell.
+pub(super) fn resolve_effective_style_paint(
+    state: &EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    element_id: &str,
+    slot: &'static str,
+    stage_path: Option<&[String]>,
+    visiting: &mut HashSet<(String, &'static str)>,
+) -> Option<(Value, Option<String>)> {
+    geometry_builtin_runtime::selected_geometry(state, element_id, stage_path)?;
+    let style = state.effective_style.get(element_id).or_else(|| {
+        let row = state
+            .for_group_generated_rows
+            .iter()
+            .find(|row| row.generated_element_id == element_id)?;
+        state.effective_style.get(&row.template_element_id)
+    })?;
+    if !super::activity::activity_allows_evaluation(style.activity.activity) {
+        return None;
+    }
+    let Some(cell) = style.paint_reads.get(slot) else {
+        let paint = &style.resolution[slot]["value"];
+        let supplier = if paint.is_null() || paint["kind"] == "none" {
+            None
+        } else {
+            style.scalar_source_names.get(slot).cloned()
+        };
+        return Some((paint.clone(), supplier));
+    };
+    let key = (element_id.to_owned(), slot);
+    if !visiting.insert(key.clone()) {
+        return None;
+    }
+    let result = (|| {
+        let TypedScalarExpression::GeometryProperty {
+            element_id: source_id,
+            for_group_template_element_id,
+            for_group_target_source_order,
+            for_group_index,
+            property,
+            stage_path,
+            target_source_order,
+            ..
+        } = cell.read.as_ref()
+        else {
+            return None;
+        };
+        let source_slot = match property.as_str() {
+            "style.color" => "color",
+            "style.fill" => "fill",
+            _ => return None,
+        };
+        let generated;
+        let source_id = if let Some(template) = for_group_template_element_id {
+            generated = for_group_occurrence_element_id(
+                state,
+                resolver,
+                template,
+                for_group_index.as_deref(),
+                for_group_target_source_order.unwrap_or(*target_source_order),
+                None,
+            )
+            .ok()?;
+            &generated
+        } else {
+            source_id
+        };
+        let (paint, supplier) = resolve_effective_style_paint(
+            state,
+            resolver,
+            source_id,
+            source_slot,
+            stage_path.as_deref(),
+            visiting,
+        )?;
+        if paint.is_null() || paint["kind"] == "none" {
+            return cell
+                .fallback
+                .clone()
+                .map(|fallback| (fallback, None))
+                .or_else(|| {
+                    (slot == "fill").then(|| (serde_json::json!({ "kind": "none" }), None))
+                });
+        }
+        Some((paint, supplier))
+    })();
+    visiting.remove(&key);
+    result
+}
+
 pub(crate) fn lookup_geometry_property_at_stage(
     state: &EvaluationState,
     element_id: &str,
@@ -721,6 +810,24 @@ pub(crate) fn lookup_geometry_property_at_stage(
     property: &str,
     _target_source_order: f64,
     _current_source_order: Option<f64>,
+    property_type: &ScalarType,
+) -> ScalarEvaluation {
+    lookup_geometry_property_with_resolver(
+        state,
+        None,
+        element_id,
+        stage_path,
+        property,
+        property_type,
+    )
+}
+
+pub(crate) fn lookup_geometry_property_with_resolver(
+    state: &EvaluationState,
+    resolver: Option<&dyn ScalarDocumentBindingResolver>,
+    element_id: &str,
+    stage_path: Option<&[String]>,
+    property: &str,
     property_type: &ScalarType,
 ) -> ScalarEvaluation {
     let geometry = match stage_path {
@@ -737,6 +844,95 @@ pub(crate) fn lookup_geometry_property_at_stage(
             path.join(".")
         )),
     };
+    if let Some(style_type) = super::activity::effective_style_wire_type(property) {
+        if property_type != &style_type || geometry.is_none() {
+            return unavailable_geometry_property(property_type);
+        }
+        let style = state.effective_style.get(element_id).or_else(|| {
+            let row = state
+                .for_group_generated_rows
+                .iter()
+                .find(|row| row.generated_element_id == element_id)?;
+            state.effective_style.get(&row.template_element_id)
+        });
+        let Some(style) = style
+            .filter(|style| super::activity::activity_allows_evaluation(style.activity.activity))
+        else {
+            return unavailable_geometry_property(property_type);
+        };
+        let origin = super::activity::style_origin_value_selector(property);
+        let slot = match origin.unwrap_or(property) {
+            "style.width" => "widthPx",
+            "style.fillOpacity" => "fillOpacity",
+            "style.color" => "color",
+            "style.fill" => "fill",
+            "style.lineType" => "lineType",
+            _ => return unavailable_geometry_property(property_type),
+        };
+        let dependent = if style.paint_reads.contains_key(slot) {
+            let Some(result) = resolve_effective_style_paint(
+                state,
+                resolver.unwrap_or(&super::geometry_value_runtime::EmptyBindingResolver),
+                element_id,
+                if slot == "color" { "color" } else { "fill" },
+                stage_path,
+                &mut HashSet::new(),
+            ) else {
+                return unavailable_geometry_property(property_type);
+            };
+            Some(result)
+        } else {
+            None
+        };
+        let raw = dependent
+            .as_ref()
+            .map(|(paint, _)| paint)
+            .unwrap_or(&style.resolution[slot]["value"]);
+        if origin.is_some() {
+            let source_name = match &dependent {
+                Some((_, name)) => name.as_ref(),
+                None if slot == "fill" && (raw.is_null() || raw["kind"] == "none") => None,
+                None => style.scalar_source_names.get(slot),
+            };
+            return ScalarEvaluation::Ok {
+                r#type: style_type,
+                value: source_name
+                    .map(|name| ScalarValue::String(name.clone()))
+                    .unwrap_or(ScalarValue::None),
+            };
+        }
+        let value = match property_type {
+            ScalarType::Number => raw.as_f64().map(ScalarValue::Number),
+            ScalarType::Choice { options } => raw
+                .as_str()
+                .filter(|value| options.iter().any(|option| option == value))
+                .map(|value| ScalarValue::Choice {
+                    value: value.to_owned(),
+                    options: options.clone(),
+                }),
+            ScalarType::String | ScalarType::Optional { .. } => match raw["kind"].as_str() {
+                Some("themeRole") => raw["role"]
+                    .as_str()
+                    .map(|value| ScalarValue::String(value.to_owned())),
+                Some("fixed") => raw["hex"]
+                    .as_str()
+                    .map(|value| ScalarValue::String(value.to_owned())),
+                Some("none") | None
+                    if property == "style.fill" && (raw.is_null() || raw["kind"] == "none") =>
+                {
+                    Some(ScalarValue::None)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        return value
+            .map(|value| ScalarEvaluation::Ok {
+                r#type: style_type,
+                value,
+            })
+            .unwrap_or_else(|| unavailable_geometry_property(property_type));
+    }
     match property_type {
         ScalarType::Number => geometry
             .and_then(|geometry| computed_reference_value(geometry, property))
@@ -1069,7 +1265,7 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
         element_id: &str,
         stage_path: Option<&[String]>,
         property: &str,
-        target_source_order: f64,
+        _target_source_order: f64,
         property_type: &ScalarType,
     ) -> ScalarEvaluation {
         let element_id = self
@@ -1077,13 +1273,12 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
             .and_then(|ids| ids.get(element_id))
             .map(String::as_str)
             .unwrap_or(element_id);
-        lookup_geometry_property_at_stage(
+        lookup_geometry_property_with_resolver(
             self.state,
+            Some(self.resolver),
             element_id,
             stage_path,
             property,
-            target_source_order,
-            self.current_source_order,
             property_type,
         )
     }

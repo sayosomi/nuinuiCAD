@@ -10,6 +10,9 @@ import {
 } from "../geometry/numericGeometryProperties";
 import { createElementNameContext, resolveElementName } from "../model/elementNames";
 import type { ElementNameContext } from "../model/elementNames";
+import { elementTypesWithoutOwnDrawableGeometry } from "../model/elementActivity";
+import { isContainerElementType } from "../model/containers";
+import { styleReadPropertyType } from "../model/drawingModifierInspection";
 import { findParameterDefinition, scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
 import type { CadElement, ElementId } from "../types/geometry";
 import { matchesAuthoredIndexedGeometryProperty, projectAuthoredIndexedGeometryProperty, type ScalarExpressionAst } from "./expressionAst";
@@ -112,6 +115,7 @@ export const resolveGeometryPropertyMetadata = (
   const visit = (input: ScalarExpressionAst): void => {
     let node = input;
     let authoredElement: CadElement | undefined;
+    let authoredStyleType: ReturnType<typeof styleReadPropertyType> = null;
     const indexed = input.kind === "referenceAccess" ? projectAuthoredIndexedGeometryProperty(input)
       : input.kind === "geometryProperty" && input.authoredIndexed ? input : null;
     if (indexed) {
@@ -206,7 +210,14 @@ export const resolveGeometryPropertyMetadata = (
       }
       const propertySpan = { start: first.nameRange.start, end: input.span.end };
       const candidate = selectors.length === 1 && typeof selectors[0] === "string" ? selectors[0] : undefined;
-      const property = sourceNumericGeometryPropertyForStaticTarget(
+      const styleKey = selectors.length === 2 && selectors[0] === "style" && typeof selectors[1] === "string"
+        ? `style.${selectors[1]}`
+        : undefined;
+      if (styleKey && !isContainerElementType(authoredElement.type) &&
+          !elementTypesWithoutOwnDrawableGeometry.has(authoredElement.type)) {
+        authoredStyleType = styleReadPropertyType(styleKey);
+      }
+      const property = (authoredStyleType ? styleKey : undefined) ?? sourceNumericGeometryPropertyForStaticTarget(
         numericGeometryStaticTargetForElementInDocument(authoredElement, elements), selectors
       ) ?? (candidate && choiceGeometryPropertyTypeFor(authoredElement, candidate) ? candidate : undefined);
       if (!property) {
@@ -267,14 +278,14 @@ export const resolveGeometryPropertyMetadata = (
         geometryPropertyReferences.set(node.span.start, null);
         return;
       }
-      const type = numericGeometryPropertySupportedByStaticTarget(
+      const type = authoredStyleType ?? (numericGeometryPropertySupportedByStaticTarget(
         targetElement
           ? numericGeometryStaticTargetForElementInDocument(targetElement, elements)
           : null,
         property
       )
         ? { kind: "number" as const }
-        : choiceGeometryPropertyTypeFor(targetElement, property);
+        : choiceGeometryPropertyTypeFor(targetElement, property));
       if (!type) {
         geometryPropertyReferences.set(node.span.start, null);
         issues.push({

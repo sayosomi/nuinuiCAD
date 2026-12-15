@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { unwrapModuleGeometrySourceTarget, compileDslDocument, parseDslSnapshot } from "@nuinuicad/nui-language";
+import { analyzeModuleSemantics, buildSourceLexicalNamespaceIndex, unwrapModuleGeometrySourceTarget, compileDslDocument, parseDslSnapshot } from "@nuinuicad/nui-language";
 import { parseDsl } from "@nuinuicad/nui-language";
 
 const compileWithIds = (source: string, roles?: true) => {
@@ -2190,4 +2190,40 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
       .filter((target): target is NonNullable<typeof target> => Boolean(target))
       .every((target) => !("bindingId" in target) && !("elementId" in target))).toBe(true);
   });
+});
+
+it("#2418 keeps dependent Style semantics on the exact authored owner and drawable slot", () => {
+  const source = [
+    "nui 1",
+    "line A = segment(start: (0, 0), end: (10, 0))",
+    "module Maker() {",
+    "  line Local = segment(start: (0, 1), end: (10, 1))",
+    "  line Private = segment(start: (0, 2), end: (10, 2))",
+    "  export { Public: Local }",
+    "  style LocalRead {", "    fill: Local#style#color,", "  }",
+    "}",
+    "instance Use = Maker()",
+    "style RootRead {", '  color: A#style#fill ?? "#123456",', "}",
+    "style PublicRead {", "  color: Use.Public#style#color,", "}",
+    "style Refused {", "  color: Use.Private#style#color,", "}"
+  ].join("\n");
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
+  const ids = new Map(parsed.statements.map((_, index) => [index, `paint:${index}`]));
+  const spans = compileDslDocument(source, { preparsed: parsed, assignedStatementIds: ids, stagedRootScalarReferenceRoles: true }).spans;
+  const analysis = analyzeModuleSemantics({
+    statements: parsed.statements, stableStatementIdByIndex: ids, spans, stagedRootScalarReferenceRoles: true,
+    sourceNamespace: buildSourceLexicalNamespaceIndex(parsed.statements, ids)
+  });
+  const byOwner = new Map((analysis.stylePaintSites ?? []).map(site => [site.ownerStatementId, site]));
+  const owner = (name: string) => ids.get(parsed.statements.findIndex(statement => statement.name === name))!;
+  expect(byOwner.size).toBe(3);
+  expect(byOwner.get(owner("LocalRead"))?.expression.geometryProperties[0]?.target)
+    .toMatchObject({ kind: "sourceGeometryProperty", statementId: owner("Local"), property: "style.color" });
+  const root = byOwner.get(owner("RootRead"));
+  expect(root?.expression.geometryProperties[0]?.target)
+    .toMatchObject({ kind: "sourceGeometryProperty", statementId: owner("A"), property: "style.fill" });
+  expect(root?.fallback?.color).toEqual({ kind: "fixed", hex: "#123456" });
+  expect(byOwner.get(owner("PublicRead"))?.expression.geometryProperties[0]?.target)
+    .toMatchObject({ kind: "deferredModuleExportProperty", instanceStatementId: owner("Use"), exportName: "Public" });
+  expect(byOwner.has(owner("Refused"))).toBe(false);
 });

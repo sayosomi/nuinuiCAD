@@ -1244,6 +1244,17 @@ export type ModuleCallEdge = {
   instanceIdentity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
 };
 
+/** Source-owned paint site. Materialization must still join its owner and
+ * the proven read to the same concrete runtime scope. */
+export type ModuleStylePaintSite = {
+  ownerStatementId: StatementIdentity;
+  ownerDefinitionStatementId?: StatementIdentity;
+  statementIndex: number;
+  key: "color" | "fill";
+  expression: ModuleScalarExpressionSemantic;
+  fallback?: NonNullable<import("./dslModifierAuthoring").ModifierStylePaintRead["fallback"]>;
+};
+
 export type ModuleSemanticAnalysis = {
   stagedRootScalarReferenceRoles?: true;
   documentId?: DocumentId;
@@ -1263,6 +1274,7 @@ export type ModuleSemanticAnalysis = {
   numericConstructionInputSites?: readonly import("./dslConstructionInputMetadata").NumericConstructionInputSourceSite[];
   /** Source-only numeric scalar expressions in root geometry inputs. */
   rootElementScalarExpressionsByStatementId: ReadonlyMap<StatementIdentity, readonly ModuleScalarExpressionSite[]>;
+  stylePaintSites?: readonly ModuleStylePaintSite[];
   /** Checked authored root label holes; not const initializers or numeric properties. */
   rootOptionalTextHolesByStatementId?: ReadonlyMap<StatementIdentity, readonly ModuleTextTemplateHoleSite[]>;
   /** Source-only qualified geometry references in the root document. */

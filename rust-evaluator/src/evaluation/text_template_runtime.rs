@@ -200,16 +200,15 @@ impl ScalarEvaluationEnvironment for TextTemplateRuntimeContext<'_> {
         element_id: &str,
         stage_path: Option<&[String]>,
         property: &str,
-        target_source_order: f64,
+        _target_source_order: f64,
         property_type: &ScalarType,
     ) -> ScalarEvaluation {
-        super::scalar_expression_runtime::lookup_geometry_property_at_stage(
+        super::scalar_expression_runtime::lookup_geometry_property_with_resolver(
             self.state,
+            self.resolver,
             element_id,
             stage_path,
             property,
-            target_source_order,
-            None,
             property_type,
         )
     }

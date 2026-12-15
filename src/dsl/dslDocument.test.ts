@@ -77,7 +77,16 @@ it.each(["", "(step: 0.1)"])("#1831 Style uses literal const values and keeps do
   ].join("\n");
   const compiled = compileDslDocument(source);
   expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
-  expect(compiled.document?.modifiers).toEqual([{ name: "S", widthPx: 1.5, fillOpacity: 0.5, sourceIdentity: expect.any(String) }]);
+  expect(compiled.document?.modifiers).toEqual([{
+    name: "S",
+    widthPx: 1.5,
+    fillOpacity: 0.5,
+    sourceIdentity: expect.any(String),
+    scalarSources: {
+      widthPx: { name: "W", identity: expect.any(String) },
+      fillOpacity: { name: "Opacity", identity: expect.any(String) }
+    }
+  }]);
   const invalid = source.replace("1.5", "-1.5").replace("0.5", "1.5");
   expect(compileDslDocument(invalid).diagnostics.map(d => d.code)).toEqual(expect.arrayContaining([
     "style-const-invalid-width", "style-const-invalid-fill-opacity"

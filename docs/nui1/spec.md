@@ -374,6 +374,43 @@ but unsupported keys, and omitted numeric input values are distinct errors.
 An `input` member is not a computed geometry property: `Point#input#dx` does
 not define `Point#dx`.
 
+### Effective Style reads
+
+`Geometry#style#property`, `Geometry[index]#style#property`, and
+`Instance.PublicGeometry#style#property` read the effective Style of the
+resolved drawable. `#style` without a property is incomplete. The closed
+property set and defaults are:
+
+| Property | Type | Default |
+| --- | --- | --- |
+| `color` | `string` | `"foreground"` |
+| `fill` | `string?` | `none` |
+| `width` | `number` (px) | `1` |
+| `lineType` | `choice(solid, dashed, dotted)` | `@solid` |
+| `fillOpacity` | `number` | `1` |
+
+The existing drawable Style cascade resolves each property separately.
+Paint reads return the normalized fixed hex string or the semantic theme
+role, not a theme-dependent RGB result. An explicitly cleared fill is
+`none`; an open path still exposes its configured fill. Hiding a drawable
+or turning its Layer off does not change these values. An unavailable or
+disabled drawable, inaccessible public name, ambiguous occurrence, or pure
+geometry value is not a valid Style owner. No visibility property is exposed.
+A Style declaration's `color` or `fill` may use an explicit
+`#style#color` or `#style#fill` read. `color` requires a nonoptional paint;
+coalesce an optional fill with a quoted six-digit hex literal, as in
+`color: Patch#style#fill ?? "#000000"`. `fill` also accepts an optional
+paint and uses its `none` result to clear the fill. A fallback handles only
+an actual `none`, not an unavailable reference. Other Style expressions
+are not enabled by this rule.
+
+`sourceName(Geometry#style#property)` reads the authored supplier of the
+winning property, not the Style declaration's name. A const or public slot
+follows the ordinary `sourceName` rules, including Module forwarding and
+defaults. A literal, an anonymous value, or a cleared fill has no name;
+a dependent paint transfers the selected property's supplier (and a
+fixed-literal fallback has no supplier).
+
 ### Scalar geometry-property reads
 
 A resolved geometry property may be used as a scalar expression when its
@@ -381,7 +418,8 @@ property is either a known numeric computed property or a public `choice`
 parameter in the target element's parameter schema. Choice reads use the exact
 `choice(...)` type supplied by that schema, including option identity and order;
 there is no choice subtyping or implicit conversion. String, boolean, and other
-schema properties are not scalar geometry-property reads.
+schema properties are not ordinary scalar geometry-property reads; the
+separate `#style#property` namespace has the types listed above.
 
 ```text
 arc A = arc(center: (0, 0), radius: 20, start: 0, end: 90, direction: @clockwise)

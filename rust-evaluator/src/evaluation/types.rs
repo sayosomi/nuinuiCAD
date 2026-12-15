@@ -405,6 +405,8 @@ pub(crate) enum Token {
 }
 
 pub(crate) struct EvaluationState {
+    pub(crate) effective_style:
+        HashMap<ElementId, super::activity::EffectiveDrawingModifierRuntime>,
     pub(crate) elements: Vec<Value>,
     pub(crate) elements_by_id: HashMap<ElementId, usize>,
     pub(crate) drawing_modifiers: Value,

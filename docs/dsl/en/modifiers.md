@@ -183,3 +183,36 @@ the example. Start with the muted theme color, then apply the header Styles
 left to right, then the ordinary Group and drawable Styles. Each property
 overrides only that property. Geometry authored inside a Module definition
 does not inherit the example header or muted default.
+
+
+## Reading effective Style
+
+Use `Edge#style#color` to read the drawable's effective color. The other
+available keys are `fill` (optional), `width` (pixels), `lineType` (choice),
+and `fillOpacity`. A fill can have a configured value even when an open path
+cannot render a fill. Paint strings are normalized hex colors or semantic
+theme roles. For a specific generated drawable or exported Module drawable,
+use the same selector after `Edge[0]` or `Instance.Edge` respectively.
+
+Reuse a drawable's effective paint in another Style:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+const Thread: string = "#6F2F00"
+style Ink {
+  fill: Thread,
+}
+line Patch[Ink] = polyline(points: [(0, 0), (20, 0), (20, 20)], closed: true)
+style Annotation {
+  color: Patch#style#fill ?? "#000000",
+}
+text Tag[Annotation] = label(text: sourceName(Patch#style#fill) ?? "", anchor: (0, -5), size: 3)
+```
+
+`color` needs a paint, so an optional `fill` read needs the fixed hex
+fallback shown above. `fill` can use the optional read directly: if the
+source has no fill, this clears the destination fill. The fallback only
+handles `none`, not missing or disabled references. To label a paint with
+the name of its supplier, use `sourceName(Patch#style#fill) ?? ""`.
+A literal or cleared fill has no supplier name.

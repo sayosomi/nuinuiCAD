@@ -1,3 +1,7 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { CanvasOverlay } from "../components/CanvasOverlay";
+import { LEGACY_CANVAS_THEME } from "../components/canvasTheme";
 import { renderCanvasGeometry } from "../components/canvasRenderer";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -378,3 +382,154 @@ it("#2405 keeps caller and callee paint distinct through forwarding, cascade, an
     }
   } finally { rust.dispose(); }
 }, 90_000);
+
+it("#2418 publishes changing supplier text and paint to Canvas, output plans, SVG and PDF", async () => {
+  const bin = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof bin !== "string" || !isAbsolute(bin)) throw new Error("Expected immutable Rust stdio binary");
+  const rust = new RustEvaluationProcess(bin);
+  const dir = mkdtempSync(join(tmpdir(), "style2418-"));
+  try {
+    let canonical: ReturnType<typeof compileFreshCanonicalText> | undefined;
+    for (const [name, hex, rgb] of [
+      ["First", "#6f2f00", [111, 47, 0]],
+      ["Second", "#d0fbb2", [208, 251, 178]]
+    ] as const) {
+      const source = [
+        "nui 1",
+        'const First: string = "#6F2F00"',
+        'const Second: string = "#D0FBB2"',
+        "group Figure {",
+        "  point Origin = coordinate(x: 0, y: 0)",
+        "  style Hair {", `    fill: ${name},`, "    width: 0px,", "  }",
+        "  line Patch[Hair] = polyline(points: [(0, 0), (20, 0), (20, 20)], closed: true)",
+        "  style Annotation {", '    color: Patch#style#fill ?? "#000000",', "  }",
+        '  text Tag[Annotation] = label(text: sourceName(Patch#style#fill) ?? "", anchor: (0, -5), size: 3)',
+        "}",
+        "layout Page {", "  place Figure(origin: Figure::Origin, at: (20, 20))", "}",
+        "svg FigureSvg(layout: Page, layers: [default], margin: 1)",
+        "print FigurePdf(layout: Page, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
+      ].join("\n");
+      canonical = canonical ? compileCanonicalText(canonical, source) : compileFreshCanonicalText(source);
+      const doc = canonical.currentCompiled;
+      expect(doc.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      if (!isLastGoodDslDocument(doc)) throw new Error("invalid dependent paint fixture");
+      const elements = doc.document.elements;
+      const opts = buildEvaluationOptions({compiledDocument: doc, evaluationLimitIndex: undefined});
+      const evaluate = (native: boolean, items: typeof elements, options: typeof opts) => {
+        const prepared = prepareRustEvaluation(items, options);
+        expect(prepared.rustEligible).toBe(true);
+        return evaluatePreparedRust(prepared, input => native
+          ? rust.request(input) as Promise<EvaluationPayload>
+          : Promise.resolve(evaluateElementsReferencePayload(items, options)));
+      };
+      for (const native of [false, true]) {
+        const result = await evaluate(native, elements, opts);
+        expect(result.errors).toEqual([]);
+        const text = [...result.computedGeometry.values()].find(value => value.kind === "text");
+        if (!text) throw new Error("missing computed label");
+        const markup = renderToStaticMarkup(createElement(CanvasOverlay, {
+          viewportSize: {width: 400, height: 300},
+          overlayLines: [], overlayArcs: [], overlayCurves: [], overlayOffsetLines: [], overlayPoints: [],
+          overlayTexts: [{text, screen: {x: 20, y: 30}, fontSizePx: 12}],
+          selectedBezierEditingHelper: null, selectedBezierHandles: [], overlayPointPickCandidates: [],
+          selectedElementIdSet: new Set<string>(), draftLinePickElementIds: new Set<string>(), pickCandidateLineIds: new Set<string>(),
+          selectedElementId: null, canvasTheme: LEGACY_CANVAS_THEME,
+          effectiveDrawingModifierStrokes: result.effectiveDrawingModifierStrokes,
+          showCanvasPointNames: false, showCanvasGeometryNames: false, showCanvasPoints: false,
+          isPointPickActive: false, isNumericReferencePickActive: false, isLinePickActive: false,
+          hoveredElementIds: new Set<string>(), hoverRepresentativeElementId: null
+        }));
+        const canvasText = new DOMParser().parseFromString(markup, "text/html").querySelector("text.overlay-text");
+        expect(canvasText?.textContent).toBe(name);
+        expect(canvasText?.getAttribute("fill")).toBe(hex);
+      }
+      const plans = await Promise.all([doc.document.svgOutputs[0]!, doc.document.printOutputs[0]!].map(async output => {
+        const plan = (native: boolean) => evaluateOutputPlan({
+          compiledDocument: doc, output,
+          evaluate: (items, options) => evaluate(native, items, options)
+        });
+        const ts = await plan(false), native = await plan(true);
+        expect(native.rustPayload).toEqual(ts.rustPayload);
+        expect(native.drawables.find(drawable => drawable.kind === "text")).toMatchObject({
+          text: name, colorHex: hex
+        });
+        expect(native.drawables.find(drawable => drawable.kind === "polyline")).toMatchObject({
+          fill: {colorHex: hex}
+        });
+        return native;
+      }));
+      const svgPath = join(dir, name + ".svg"), pdfPath = join(dir, name + ".pdf");
+      expect(await rust.exportOutput({path: svgPath, payload: plans[0]!.rustPayload})).toEqual({exported: true});
+      expect(await rust.exportOutput({path: pdfPath, payload: plans[1]!.rustPayload})).toEqual({exported: true});
+      const svg = new DOMParser().parseFromString(readFileSync(svgPath, "utf8"), "image/svg+xml");
+      expect(svg.querySelector("parsererror")).toBeNull();
+      expect(svg.querySelector('path[stroke="none"]')?.getAttribute("fill")).toBe(hex);
+      expect(svg.querySelector("text")?.getAttribute("fill")).toBe(hex);
+      expect(svg.querySelector("text")?.textContent).toBe(name);
+      const pdf = parsePdf(readFileSync(pdfPath));
+      expect(pdf.pages).toHaveLength(1);
+      const ops = pdf.pages[0]!.ops;
+      const begin = ops.findIndex(op => op.op === "BT");
+      const end = ops.findIndex(op => op.op === "ET");
+      const color = (row: typeof ops) => row.find(op => op.op === "rg")?.args.map(x => Math.round(Number(x) * 255));
+      expect(begin).toBeGreaterThan(0);
+      expect(end).toBeGreaterThan(begin);
+      expect(color(ops.slice(0, begin))).toEqual(rgb);
+      expect(color(ops.slice(begin, end))).toEqual(rgb);
+      const glyphs = ops.slice(begin, end).find(op => op.op === "TJ")?.args[0];
+      expect(Array.isArray(glyphs) ? glyphs.filter(x => typeof x === "string").join("") : glyphs)
+        .toBe([...name].map(x => "<" + x.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase() + ">").join(""));
+    }
+  } finally {
+    await rust.dispose();
+    rmSync(dir, {recursive: true, force: true});
+  }
+}, 60_000);
+
+it.each([
+  ["Edge#style#width", 2],
+  ["Edge#style#fillOpacity", 0.25],
+  ["Edge[1]#style#width", 2],
+  ["IndirectWidth", 2],
+  ["Edge#length", 20]
+] as const)("#2418 resolves %s as an ordinary numeric SVG margin", async (margin, expected) => {
+  const generated = margin.includes("[1]");
+  const source = [
+    "nui 1",
+    "style Ink {", "  width: 2px,", "  fillOpacity: 0.25,", "}",
+    ...(generated ? [
+      "for i in range(min: 0, max: 1, step: 1) {",
+      "  line Edge[Ink] = segment(start: (0, i), end: (20, i))",
+      "}"
+    ] : ["line Edge[Ink] = segment(start: (0, 0), end: (20, 0))"]),
+    "group Figure {", "  point Origin = coordinate(x: 0, y: 0)",
+    "  line LayoutEdge = segment(start: (0, 0), end: (20, 0))", "}",
+    ...(margin === "IndirectWidth" ? ["const IndirectWidth: number = Edge#style#width"] : []),
+    "layout Page {", "  place Figure(origin: Figure::Origin, at: (20, 20))", "}",
+    `svg FigureSvg(layout: Page, layers: [default], margin: ${margin})`
+  ].join("\n");
+  const doc = compileFreshCanonicalText(source).currentCompiled;
+  expect(doc.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  if (!isLastGoodDslDocument(doc)) throw new Error("invalid Style margin fixture");
+  const bin = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof bin !== "string" || !isAbsolute(bin)) throw new Error("Expected immutable Rust stdio binary");
+  const rust = new RustEvaluationProcess(bin);
+  try {
+    for (const native of [false, true]) {
+      const plan = await evaluateOutputPlan({
+        compiledDocument: doc,
+        output: doc.document.svgOutputs[0]!,
+        evaluate: async (elements, options) => {
+          const prepared = prepareRustEvaluation(elements, options);
+          expect(prepared.rustEligible).toBe(true);
+          return evaluatePreparedRust(prepared, input => native
+            ? rust.request(input) as Promise<EvaluationPayload>
+            : Promise.resolve(evaluateElementsReferencePayload(elements, options)));
+        }
+      });
+      expect(plan.marginMm, native ? "Rust" : "TypeScript").toBe(expected);
+    }
+  } finally {
+    await rust.dispose();
+  }
+}, 60_000);

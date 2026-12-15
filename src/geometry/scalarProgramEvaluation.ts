@@ -35,9 +35,9 @@ import {
   type GeometryCollectionEndpointLookupResult,
   type ScalarEvaluationEnvironment
 } from "../scalars/expressionEvaluator";
-import type { EffectiveElementActivity } from "@nuinuicad/nui-language";
+import type { EffectiveDrawingModifierResolution, EffectiveDrawingModifierRuntime, EffectiveElementActivity } from "@nuinuicad/nui-language";
 import type { GeometryInputCollectionNode, GeometryInputTarget } from "../types/geometry";
-import { transformationStageKey } from "@nuinuicad/nui-language";
+import { scalarExpressionTypesEqual, styleOriginValueSelector, styleRuntimePropertyType, transformationStageKey } from "@nuinuicad/nui-language";
 
 /**
  * A scalar-program binding resolver for one compiled nui 1 document.
@@ -118,6 +118,7 @@ export type DocumentGeometryRuntime = {
   geometryCollectionNodesByValueId?: ReadonlyMap<string, GeometryInputCollectionNode>;
   elementsById: ReadonlyMap<ElementId, CadElement>;
   activities: ReadonlyMap<ElementId, EffectiveElementActivity>;
+  resolveEffectiveStyle?: (elementId: ElementId) => EffectiveDrawingModifierRuntime | undefined;
   generatedInputValues?: ReadonlyMap<string, ReadonlyMap<BindingId, ScalarEvaluation>>;
   forGroupGeneratedRows?: readonly import("./evaluationTypes").ForGroupGeneratedRow[];
   /** Expected total occurrences for a source/template drawable once the
@@ -171,6 +172,63 @@ const selectGeneratedOccurrenceRow = (
 export const generatedOccurrenceRowFor = (...args: Parameters<typeof selectGeneratedOccurrenceRow>) =>
   selectGeneratedOccurrenceRow(...args).row;
 
+type StylePaint = EffectiveDrawingModifierResolution["fill"]["value"];
+type StylePaintResult = { ok: true; paint: StylePaint; name: string | null } | { ok: false };
+
+const stylePaintSlot = (property: string) =>
+  property === "style.color" ? "color" : property === "style.fill" ? "fill" : undefined;
+
+type StyleLookupContext = {
+  geometry: DocumentGeometryRuntime;
+  sourceOrder: number;
+  resolveOccurrenceIndex?: OccurrenceIndexResolver;
+  currentFrameElementIds?: ReadonlyMap<ElementId, ElementId>;
+};
+
+const resolveStyleReceiver = (
+  {geometry, sourceOrder, resolveOccurrenceIndex, currentFrameElementIds}: StyleLookupContext,
+  reference: TypedScalarGeometryPropertyReferenceNode
+) => {
+  const styleType = styleRuntimePropertyType(reference.property);
+  if (!styleType || !reference.type || !scalarExpressionTypesEqual(reference.type, styleType) || reference.targetSourceOrder === null ||
+      reference.collectionValueId !== undefined || reference.forGroupInputBindingId !== undefined ||
+      reference.geometryValueOccurrence || reference.geometryValueBinderId || reference.geometryCarryBindingId ||
+      reference.geometryCollectionPropertyArgument) return undefined;
+  const templateId = reference.forGroupOccurrenceTemplateElementId;
+  if (templateId && reference.elementId) return undefined;
+  const elementId = templateId
+    ? (reference.forGroupOccurrenceIndex == null ? currentFrameElementIds?.get(templateId) : undefined) ??
+      generatedOccurrenceRowFor(geometry, templateId, reference.forGroupOccurrenceIndex ?? null,
+        sourceOrder, resolveOccurrenceIndex)?.generatedElementId
+    : reference.elementId;
+  if (!elementId || geometry.activities.get(elementId)?.activity === "disabled" ||
+      !geometrySnapshotFor(geometry, elementId, reference.stagePath)) return undefined;
+  const runtime = geometry.resolveEffectiveStyle?.(templateId ?? elementId);
+  return runtime && runtime.activity.activity !== "disabled" ? {elementId, runtime} : undefined;
+};
+
+/** A paint cell returns value and supplier together, by following the exact
+ * compiler-owned winning read once. Readiness is owned by the typed graph. */
+export const resolveDependentStylePaint = (
+  context: StyleLookupContext, ownerId: ElementId, runtime: EffectiveDrawingModifierRuntime,
+  key: "color" | "fill", stack: ReadonlySet<string> = new Set()
+): StylePaintResult => {
+  const cell = runtime.paintReads[key];
+  if (!cell) {
+    const paint = runtime.resolution[key].value;
+    return {ok: true, paint, name: paint && paint.kind !== "none" ? runtime.scalarSources[key]?.name ?? null : null};
+  }
+  const visit = JSON.stringify([ownerId, key]);
+  if (stack.has(visit)) return {ok: false};
+  const receiver = resolveStyleReceiver(context, cell.read);
+  const sourceKey = stylePaintSlot(cell.read.property);
+  if (!receiver || !sourceKey) return {ok: false};
+  const source = resolveDependentStylePaint(context, receiver.elementId, receiver.runtime, sourceKey, new Set(stack).add(visit));
+  if (!source.ok || (source.paint && source.paint.kind !== "none")) return source;
+  if (cell.fallback) return {ok: true, paint: cell.fallback, name: null};
+  return key === "fill" ? {ok: true, paint: {kind: "none"}, name: null} : {ok: false};
+};
+
 export const resolveDocumentGeometryProperty = (
   geometry: DocumentGeometryRuntime,
   reference: TypedScalarGeometryPropertyReferenceNode,
@@ -186,6 +244,44 @@ export const resolveDocumentGeometryProperty = (
 ): ScalarEvaluation => {
   if (reference.type === null) {
     return { status: "error", type: { kind: "number" }, issueCode: "evaluation-static-type-null" };
+  }
+  const styleType = styleRuntimePropertyType(reference.property);
+  if (styleType) {
+    const unavailable = (): ScalarEvaluation => ({
+      status: "error", type: styleType, issueCode: "evaluation-geometry-property-unavailable"
+    });
+    const context = {geometry, sourceOrder, resolveOccurrenceIndex, currentFrameElementIds};
+    const receiver = resolveStyleReceiver(context, reference);
+    if (!receiver) return unavailable();
+    const {elementId, runtime} = receiver;
+    const style = runtime.resolution;
+    const originProperty = styleOriginValueSelector(reference.property);
+    const paintKey = stylePaintSlot(originProperty ?? reference.property);
+    if (paintKey) {
+      const resolved = resolveDependentStylePaint(context, elementId, runtime, paintKey);
+      if (!resolved.ok) return unavailable();
+      if (originProperty) return { status: "ok", type: styleType, value: resolved.name === null
+        ? { kind: "none" } : { kind: "string", value: resolved.name } };
+      const paint = resolved.paint;
+      return { status: "ok", type: styleType, value: paint === null || paint.kind === "none"
+        ? { kind: "none" } : { kind: "string", value: paint.kind === "fixed" ? paint.hex : paint.role } };
+    }
+    if (originProperty) {
+      const key = originProperty === "style.width" ? "widthPx" :
+        originProperty === "style.fillOpacity" ? "fillOpacity" : undefined;
+      const origin = key ? runtime.scalarSources[key] : undefined;
+      return {status: "ok", type: styleType, value: origin
+        ? {kind: "string", value: origin.name} : {kind: "none"}};
+    }
+    switch (reference.property) {
+      case "style.width": return { status: "ok", type: styleType, value: { kind: "number", value: style.widthPx.value } };
+      case "style.fillOpacity": return { status: "ok", type: styleType, value: { kind: "number", value: style.fillOpacity.value } };
+      case "style.lineType":
+        return styleType.kind === "choice"
+          ? { status: "ok", type: styleType, value: { kind: "choice", value: style.lineType.value, options: styleType.options } }
+          : unavailable();
+      default: return unavailable();
+    }
   }
   if (reference.type.kind !== "number" && reference.type.kind !== "choice") {
     return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };

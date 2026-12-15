@@ -99,7 +99,7 @@ import {
 } from "../scalars/recordScalarLowering";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
-import { modifierConstReference, modifierPublicColorReference } from "./dslModifierAuthoring";
+import { modifierConstReference, modifierPublicColorReference, modifierStylePaintRead } from "./dslModifierAuthoring";
 import { projectSourceWithoutExample, projectStatementIndexMap } from "./exampleSourceProjection";
 import type { SourceRevision } from "./logicalStatementSourceMap";
 import { createStatementIdentity, type StatementIdentity } from "../document/statementIdentity";
@@ -3929,7 +3929,11 @@ export const compileDslDocument = (
     [...sourceSemanticCompilation.rootElementScalarExpressionsByStatementId.values()].some(sites =>
       sites.some(usesAuthoredRecordOrCollection))
   );
-  const moduleSemanticCompilation = sourceSemanticCompilation?.rootOptionalTextHolesByStatementId?.size || hasAuthoredOrdinaryMembers || hasInlinePointOffsets || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
+  // A refused paint site may produce no plan; retain its semantic
+  // diagnostics rather than falling back to ordinary Style defaults.
+  const hasDependentStylePaintStatements = parsed.statements.some(statement =>
+    statement.kind === "modifierProperty" && modifierStylePaintRead(statement.property.key, statement.property.value) !== null);
+  const moduleSemanticCompilation = hasDependentStylePaintStatements || sourceSemanticCompilation?.rootOptionalTextHolesByStatementId?.size || hasAuthoredOrdinaryMembers || hasInlinePointOffsets || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
   const geometryInputTargetsByElementId = new Map<ElementId, Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
   const constructionInputConsumerElementIds = new Set<ElementId>();
   const coordinateTargetFor = (coordinate: import("./moduleSemanticTypes").ModulePointCoordinateSemantic, statementIndex: number, sourceText: string): GeometryInputTarget => {
@@ -5295,6 +5299,24 @@ export const compileDslDocument = (
       drawingModifiers: compiled.modifiers,
       transformationRecipes: compiled.runtimeTransformationRecipes
     });
+    // Materialization proves the exact read target and concrete Style identity.
+    // Keep the typed paint alongside the existing cascade contribution so the
+    // dependency graph and both evaluators consume the same authored plan.
+    if (moduleScalarCompilation.materializedStylePaintSites.length) {
+      const readsByStyle = new Map<string, NonNullable<DrawingModifierDefinition["paintReads"]>>();
+      for (const { styleIdentity, key, read, fallback } of moduleScalarCompilation.materializedStylePaintSites) {
+        const reads = readsByStyle.get(styleIdentity) ?? {};
+        reads[key] = { read, ...(fallback ? { fallback } : {}) };
+        readsByStyle.set(styleIdentity, reads);
+      }
+      compiled = {
+        ...compiled,
+        modifiers: compiled.modifiers?.map(modifier => {
+          const paintReads = modifier.sourceIdentity ? readsByStyle.get(modifier.sourceIdentity) : undefined;
+          return paintReads ? { ...modifier, paintReads } : modifier;
+        })
+      };
+    }
     if (moduleScalarCompilation.materializedForGroupCollectionSourcesByElementId.size > 0) {
       const iterationSources = moduleScalarCompilation.materializedForGroupCollectionSourcesByElementId;
       compiled = {

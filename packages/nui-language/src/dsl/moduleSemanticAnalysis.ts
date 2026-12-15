@@ -1,3 +1,5 @@
+import { modifierStylePaintRead } from "./dslModifierAuthoring";
+import { styleReadPropertyType } from "../model/drawingModifierInspection";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { bezierPriorParentSlots, hasBezierParentLocalArgument, geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
@@ -1962,6 +1964,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               else if (part.kind === "index" && part.index.kind === "numberLiteral") selectors.push(part.index.value);
               else return null;
             }
+            const styleProperty = selectors.length === 2 && selectors[0] === "style" &&
+              typeof selectors[1] === "string" ? `style.${selectors[1]}` : undefined;
+            const authoredStyleType = styleProperty ? styleReadPropertyType(styleProperty) : null;
             const choiceProperty = selectors.length === 1 && typeof selectors[0] === "string" ? selectors[0] : undefined;
             const unsupportedOnKnownGeometry = () => {
               if (!choiceProperty) return null;
@@ -2039,8 +2044,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               const choice = !foreign && choiceProperty
                 ? choiceGeometryPropertyTypeForStatement(statements[exported.exportedStatementIndex], choiceProperty)
                 : null;
-              const property = numeric ?? (choice ? choiceProperty : undefined);
-              const type: ScalarType | null = numeric ? { kind: "number" } : choice;
+              const styleType = exported.category ? authoredStyleType : null;
+              const property = (styleType ? styleProperty : undefined) ?? numeric ?? (choice ? choiceProperty : undefined);
+              const type = styleType ?? (numeric ? { kind: "number" as const } : choice);
               if (!property || !type) return unsupportedOnKnownGeometry();
               return {
                 node: {
@@ -2127,13 +2133,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) !== ownerIndex) return null;
             const sourceGeometry = lookup.declaration.statement;
             if (!isGeometryDeclarationCategory(sourceGeometry.category)) return null;
-            const property = sourceNumericGeometryPropertyForStaticTarget(
+            const property = (authoredStyleType ? styleProperty : undefined) ?? sourceNumericGeometryPropertyForStaticTarget(
               numericGeometryTargetForSourceStatement(lookup.declaration.statementIndex, ownerIndex, sourceGeometry), selectors
             ) ?? (choiceProperty && choiceGeometryPropertyTypeForStatement(sourceGeometry, choiceProperty) ? choiceProperty : undefined);
             if (!property) return unsupportedOnKnownGeometry();
             const node = {
               kind: "geometryProperty" as const, span: access.span,
               elementName: receiver.name, elementNameSpan: receiver.nameSpan,
+              ...(authoredStyleType ? { authoredStyle: true as const } : {}),
               property, propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
             };
             const resolution = geometryPropertyResolver?.(node);
@@ -5974,12 +5981,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             );
           })()
         : null;
-      const type = indexedNumericInputParameterKey || pointPath || numericGeometryPropertySupportedByStaticTarget(
+      const styleType = (reference.authoredIndexed || reference.authoredStyle) && sourceTarget ? styleReadPropertyType(reference.property) : null;
+      const type = styleType ?? (indexedNumericInputParameterKey || pointPath || numericGeometryPropertySupportedByStaticTarget(
         numericGeometryTargetForSourceStatement(lookup.declaration.statementIndex, ownerIndex, lookup.declaration.statement),
         reference.property
       )
         ? { kind: "number" as const }
-        : choiceGeometryPropertyTypeForStatement(lookup.declaration.statement, reference.property);
+        : choiceGeometryPropertyTypeForStatement(lookup.declaration.statement, reference.property));
       if (reference.occurrenceIndex && (!indexSemantic || indexSemantic.type?.kind !== "number")) {
         const indexSpan = reference.occurrenceIndexSpan ?? reference.occurrenceIndex.span;
         addLocal(statementIndex, issue(
@@ -6063,7 +6071,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (ownerIndex !== null && declarationOwner !== ownerIndex) {
       return { target: null, type: null, resolution: "outerCapture", diagnostic: issue("module-outer-capture", reference.span, `module body から outer geometry「${reference.elementName}」を暗黙 capture できません。`, { relatedSources: declarationRelated, presentation: { key: "diagnostic.module-outer-capture", parameters: { name: reference.elementName } } }) };
     }
-    const type = selectedPointPath
+    const type = (reference.authoredStyle ? styleReadPropertyType(selectedProperty) : null) ?? (selectedPointPath
       ? { kind: "number" as const }
       : numericGeometryPropertySupportedByStaticTarget(
       numericGeometryTargetForSourceStatement(
@@ -6074,7 +6082,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       selectedProperty
     )
       ? { kind: "number" as const }
-      : choiceGeometryPropertyTypeForStatement(lookup.declaration.statement, selectedProperty);
+      : choiceGeometryPropertyTypeForStatement(lookup.declaration.statement, selectedProperty));
     if (!type) return unknownProperty();
     return {
       target: {
@@ -8711,6 +8719,44 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
   }
 
+  const stylePaintSites: import("./moduleSemanticTypes").ModuleStylePaintSite[] = [];
+  if (input.stagedRootScalarReferenceRoles) for (const [statementIndex, statement] of statements.entries()) {
+    if (statement.kind !== "modifierProperty" || (statement.property.key !== "color" && statement.property.key !== "fill")) continue;
+    const paint = modifierStylePaintRead(statement.property.key, statement.property.value);
+    if (!paint) continue;
+    const styleIndex = statement.enclosing?.statementIndex;
+    const ownerId = styleIndex === undefined ? undefined : stableStatementIdByIndex.get(styleIndex);
+    if (!ownerId || styleIndex === undefined || statements[styleIndex]?.kind !== "modifierDefinition") continue;
+    const owner = moduleOwnerIndexOf(statements, statementIndex);
+    const start = statement.property.valueSpan.start;
+    const span = { start: start + paint.reference.fullRange.start, end: start + paint.reference.fullRange.end };
+    const expected = styleReadPropertyType(`style.${paint.property}`);
+    const diagnosticCount = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;
+    const expression = analyzeExpression(statementIndex, owner,
+      statement.property.value.slice(paint.reference.fullRange.start, paint.reference.fullRange.end), span, expected,
+      reference => owner === null ? resolveSourceScalar(statementIndex, null, reference.name, null, reference.span)
+        : resolveBodyScalar(statementIndex, owner, reference),
+      undefined, reference => resolveGeometryProperty(statementIndex, owner, reference));
+    const read = expression?.geometryProperties[0];
+    if (!expression?.type || expression.geometryProperties.length !== 1 || !read?.target ||
+        (read.resolution !== "resolved" && read.resolution !== "deferred")) {
+      if ((localDiagnosticsByStatement.get(statementIndex)?.length ?? 0) === diagnosticCount) {
+        addLocal(statementIndex, issue("module-geometry-property-reference", span,
+          "実効Styleの参照先を特定できません。"));
+      }
+      continue;
+    }
+    const fallback = paint.fallback;
+    stylePaintSites.push({
+      ownerStatementId: ownerId,
+      ...(owner === null ? {} : { ownerDefinitionStatementId: statementIdAt(stableStatementIdByIndex, owner) }),
+      statementIndex, key: statement.property.key, expression,
+      ...(fallback ? { fallback: { color: fallback.color, span: {
+        start: start + fallback.span.start, end: start + fallback.span.end
+      } } } : {})
+    });
+  }
+
   const rootOptionalTextHolesByStatementId = new Map<StatementIdentity, ModuleTextTemplateHoleSite[]>();
   if (input.stagedRootScalarReferenceRoles) for (const [statementIndex, statement] of statements.entries()) {
     if (statement.kind !== "element" || statement.type !== "text" || moduleOwnerIndexOf(statements, statementIndex) !== null) continue;
@@ -9694,6 +9740,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     callEdges,
     rootScalarExpressionsByStatementId,
     rootElementScalarExpressionsByStatementId,
+    ...(stylePaintSites.length ? { stylePaintSites } : {}),
     ...(rootOptionalTextHolesByStatementId.size ? { rootOptionalTextHolesByStatementId } : {}),
     rootGeometryReferencesByStatementId,
     rootRecordValuesByStatementId,
@@ -10047,6 +10094,9 @@ export const decorateDocumentQualifiedModuleSemantics = (
     callEdges,
     rootScalarExpressionsByStatementId,
     rootElementScalarExpressionsByStatementId,
+    ...(analysis.stylePaintSites ? {
+      stylePaintSites: analysis.stylePaintSites.map(site => ({ ...site, expression: mapExpression(site.expression) }))
+    } : {}),
     ...(analysis.rootOptionalTextHolesByStatementId ? {
       rootOptionalTextHolesByStatementId: new Map([...analysis.rootOptionalTextHolesByStatementId].map(([id, sites]) =>
         [id, sites.map(site => ({ ...site, expression: mapExpression(site.expression) }))]))

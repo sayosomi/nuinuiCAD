@@ -1,3 +1,5 @@
+import { isScalarExpressionTypeAssignable } from "../scalars/scalarAssignability";
+import { styleReadProperties } from "../model/drawingModifierInspection";
 import { resolveLocalReferenceNameDeclaration } from "./dslReferenceNameSemantics";
 import { resolveStyleModuleParameter } from "./dslModuleStyleParameterResolution";
 import { moduleSemanticTargetKey, publicSlotTarget } from "./moduleSemanticEditor";
@@ -51,6 +53,7 @@ import {
   moduleGeometryEndpointCandidates,
   moduleGeometryPropertyCandidates,
   moduleAuthoredGeometryMemberNumericProperties,
+  moduleAuthoredStyleDrawableIdentity,
   moduleAuthoredTerminalMemberCandidates,
   moduleAuthoredOrdinaryExportMemberCandidates, moduleAuthoredPublicLayerCandidates,
   moduleAuthoredGeometryArrayCandidates,
@@ -842,6 +845,48 @@ const authoredGeometryPropertyCandidate = (
   if (selectors.length <= selected.length || !selected.every((selector, index) => selectors[index] === selector)) return [];
   return [{ kind: "property", identity, label: selectors.slice(selected.length).map((selector, index) =>
     typeof selector === "number" ? `[${selector}]` : `${index ? "#" : ""}${selector}`).join("") }];
+};
+
+const authoredStyleCompletionCandidates = (
+  compiled: CompiledDslDocument,
+  statementIndex: number,
+  context: Extract<DslCompletionContext, { kind: "elementParameter" }>,
+  prefix: string
+): DslCompletionCandidate[] => {
+  const selectors = context.authoredGeometrySelectors;
+  const members = selectors?.length === 1 && selectors[0] === "style";
+  if (!selectors || (selectors.length !== 0 && !members) || context.optional ||
+      context.expectedGeometryEndpoint || (!members && !"style".startsWith(prefix))) return [];
+  const namespace = compiled.sourceLexicalNamespace;
+  if (!namespace) return [];
+  const path = parseDslReferenceToken(context.elementToken);
+  const ordinal = context.occurrenceIndex;
+  let identity: string | undefined;
+  if (context.authoredGeometryMember && ordinal === undefined) {
+    identity = moduleAuthoredStyleDrawableIdentity(compiled, statementIndex, context.elementToken, context.authoredGeometryMember);
+  }
+  if (!identity) {
+    const owner = moduleOwnerIndexOf(compiled.statements, statementIndex);
+    const direct = resolveAuthoredSourceGeometryDeclaration(namespace, statementIndex, path, context.authoredGeometryMember);
+    const generated = !direct && ordinal !== undefined && !context.authoredGeometryMember && !path.absolute && path.segments.length === 1 &&
+      resolveSourceLexicalPath(namespace, statementIndex, path, { authoredRolePath: true }).kind === "undefined"
+      ? indexedForGroupTemplateDeclarationsAt(namespace, compiled.statements, statementIndex, path.segments[0]!, owner).declarations
+      : [];
+    const declaration = direct ?? (generated.length === 1 ? generated[0] : undefined);
+    if (declaration?.kind !== "geometry" || declaration.statement.kind !== "element" ||
+        declaration.statement.construction === "mirrorCopy" ||
+        moduleOwnerIndexOf(compiled.statements, declaration.statementIndex) !== owner ||
+        declaration.statementIndex >= statementIndex ||
+        (ordinal !== undefined && !isMaterializedForGroupTemplate(compiled.statements, declaration.statementIndex))) return [];
+    identity = declaration.statementId;
+  }
+  const expected = context.expectedScalarType;
+  const keys = styleReadProperties().filter(({ type }) => !expected || isScalarExpressionTypeAssignable(type, expected));
+  if (!keys.length) return [];
+  return members ? keys.filter(({ name }) => name.startsWith(prefix)).map(({ name, type }) => ({
+    kind: "property" as const, label: name, detail: type.kind === "optional" ? "string?" : type.kind,
+    identity: `${identity}:style:${name}`
+  })) : [{ kind: "property", label: "style", identity: `${identity}:style` }];
 };
 
 const sourceGeometryPropertyCandidates = (
@@ -2040,6 +2085,8 @@ const queryCandidates = (
         return module.length || !context.extractBoundaryEndpoint ? module :
           incompleteExtractModuleParameterEndpoints(compiled, statementIndex, context.elementToken, context.occurrenceIndex);
       }
+      const style = authoredStyleCompletionCandidates(compiled, statementIndex, context, prefix);
+      if (selectors.length === 1 && selectors[0] === "style") return style;
       const hasInputNamespace = selectors.length === 1 && selectors[0] === "input";
       const candidates = !context.authoredGeometryMember && (selectors.length === 0 || hasInputNamespace)
         ? sourceNumericConstructionInputCandidates(compiled, statementIndex, context, hasInputNamespace ? `input.${prefix}` : prefix)
@@ -2049,7 +2096,7 @@ const queryCandidates = (
         const properties = context.expectedScalarType?.kind === "number" && !context.authoredGeometryMember
           ? sourceIndexedGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.occurrenceIndex, selectors)
           : [];
-        return [...properties, ...(candidates ?? [])];
+        return [...properties, ...style, ...(candidates ?? [])];
       }
       const properties = sourceGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType,
         selectors, context.authoredGeometryMember);
@@ -2058,9 +2105,9 @@ const queryCandidates = (
         const moduleProperties = moduleGeometryPropertyCandidates(compiled, statementIndex, context.elementToken)
           .flatMap(candidate => candidate.identity && isNumericComputedGeometryProperty(candidate.label)
             ? authoredGeometryPropertyCandidate(candidate.label, candidate.identity, selectors) : []);
-        return [...properties, ...moduleProperties, ...(candidates ?? [])];
+        return [...properties, ...moduleProperties, ...style, ...(candidates ?? [])];
       }
-      return [...properties, ...(candidates ?? [])];
+      return [...properties, ...style, ...(candidates ?? [])];
     }
     if (context.expectedGeometryEndpoint) {
       if (!context.expectedGeometryEndpointStageMembers) {

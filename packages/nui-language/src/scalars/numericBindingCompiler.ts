@@ -1,3 +1,6 @@
+import { styleReadPropertyType } from "../model/drawingModifierInspection";
+import { elementTypesWithoutOwnDrawableGeometry } from "../model/elementActivity";
+import { isContainerElementType } from "../model/containers";
 import { indexedForGroupTemplateDeclarationsAt, isMaterializedForGroupTemplate, moduleOwnerIndexOf } from "../dsl/moduleSemanticAnalysis";
 import { numericGeometryPropertySupportedByStaticTarget, numericGeometryStaticTargetForElementInDocument } from "../geometry/numericGeometryProperties";
 import { bezierKnotScalarArguments, parseBezierKnots } from "../dsl/dslBezierKnots";
@@ -862,9 +865,11 @@ export const compileNumericBindings = ({
               const target = byId.get(elementIdByStatementIndex.get(declaration.statementIndex) ?? "");
               const axis = /^(start|end)\.(x|y)$/.exec(node.property);
               const property = axis ? `${axis[1]}Point.${axis[2]}` : node.property;
-              if (!target || !numericGeometryPropertySupportedByStaticTarget(
+              const numericStyle = target && styleReadPropertyType(property)?.kind === "number" &&
+                !isContainerElementType(target.type) && !elementTypesWithoutOwnDrawableGeometry.has(target.type);
+              if (!target || (!numericStyle && !numericGeometryPropertySupportedByStaticTarget(
                 numericGeometryStaticTargetForElementInDocument(target, elements), property
-              )) return null;
+              ))) return null;
               return {
                 kind: "forGroupOccurrence", templateElementId: target.id, index: null,
                 targetSourceOrder: declaration.statementIndex, type: { kind: "number" },

@@ -46,7 +46,7 @@ import type {
   DslSpan,
   DslStatement
 } from "./dslTypes";
-import { modifierConstExpectedType, modifierConstReference, modifierPublicColorReference, parseModifierConstLiteral } from "./dslModifierAuthoring";
+import { modifierConstExpectedType, modifierConstReference, modifierConstScalarSource, modifierPublicColorReference, modifierPublicScalarSource, parseModifierConstLiteral } from "./dslModifierAuthoring";
 import { scalarTypeOfDslValueType } from "./dslValueTypes";
 import { unquoteDslString } from "./dslTokens";
 import type { DslMajorVersion } from "./dslVersion";
@@ -140,6 +140,8 @@ const modifierDefinitionsFromStatements = (
 ): DrawingModifierDefinition[] => {
   let propertyIndices: Map<DslModifierProperty, number> | undefined;
   const declarations = new Map(sourceNamespace?.styleDeclarations.map(declaration => [declaration.statementIndex, declaration]));
+  const dependentOwners = new Map(moduleAnalysis?.stylePaintSites?.flatMap(site =>
+    site.ownerDefinitionStatementId ? [[site.ownerStatementId, site.ownerDefinitionStatementId] as const] : []));
   return statements.flatMap((statement, ownerIndex) => {
     if (statement.kind !== "modifierDefinition") return [];
     const declaration = declarations.get(ownerIndex);
@@ -150,6 +152,7 @@ const modifierDefinitionsFromStatements = (
     if (!sourceNamespace) return [{ name: statement.name, ...properties }];
     const seen = new Set<string>();
     const dependentColors: Array<DependentStylePaint["colors"][number]> = [];
+    const scalarSources: NonNullable<DrawingModifierDefinition["scalarSources"]> = {};
     let deferredPaint = false;
     for (const property of statement.properties) {
       if (seen.has(property.key)) continue;
@@ -207,12 +210,10 @@ const modifierDefinitionsFromStatements = (
       const palette = publicColor && moduleAnalysis && resolveSourceStylePaletteReceiver(
         sourceNamespace, ownerIndex, publicColor.receiver.path, moduleAnalysis, runtime
       );
-      const declaration = publicColor
-        ? palette && resolveSourcePublicStyleColorConst(sourceNamespace, palette, publicColor.member.name)?.backing.statement
-        : (() => {
-          const match = resolveSourceLexicalDeclaration(sourceNamespace, ownerIndex, name);
-          return match.kind === "resolved" ? match.declaration.statement : undefined;
-        })();
+      const publicProof = publicColor && palette && resolveSourcePublicStyleColorConst(sourceNamespace, palette, publicColor.member.name);
+      const localProof = publicColor ? null : resolveSourceLexicalDeclaration(sourceNamespace, ownerIndex, name);
+      const local = localProof?.kind === "resolved" ? localProof.declaration : undefined;
+      const declaration = publicProof ? publicProof.backing.statement : local?.statement;
       if (!declaration) {
         report("style-const-unresolved", `style の定数「${name}」をこのスコープで解決できません。`);
         continue;
@@ -223,6 +224,14 @@ const modifierDefinitionsFromStatements = (
         continue;
       }
       const literal = parseModifierConstLiteral(property.key, declaration.initializer);
+      if (literal.kind !== "error") {
+        const source = publicProof
+          ? modifierPublicScalarSource(publicProof.documentId, publicProof.slot.blockStatementId,
+            publicProof.slot.entryIndex, publicProof.slot.name)
+          : local && modifierConstScalarSource(documentId, local.statementId, declaration.name);
+        const key = property.key === "width" ? "widthPx" : property.key;
+        if (source && (key === "color" || key === "fill" || key === "widthPx" || key === "fillOpacity")) scalarSources[key] = source;
+      }
       if (literal.kind === "error") {
         report(literal.code, `style の定数「${name}」は ${literal.message}`);
       } else if (literal.kind === "fixed") {
@@ -233,9 +242,12 @@ const modifierDefinitionsFromStatements = (
         else properties.fillOpacity = literal.value;
       }
     }
-    const base = { name: statement.name, sourceIdentity: sourceStyleIdentity(declaration!.statementId, documentId), ...properties };
-    if (dependentColors.length && dependentStyles) {
-      dependentStyles.push({ base, documentId, colors: dependentColors });
+    const base = { name: statement.name, sourceIdentity: sourceStyleIdentity(declaration!.statementId, documentId), ...properties,
+      ...(Object.keys(scalarSources).length ? { scalarSources } : {}) };
+    const ownerDefinitionStatementId = dependentColors[0]?.slot.definition.statementId ??
+      dependentOwners.get(declaration!.statementId);
+    if (ownerDefinitionStatementId && dependentStyles) {
+      dependentStyles.push({ base, documentId, ownerDefinitionStatementId, colors: dependentColors });
       return [];
     }
     return deferredPaint ? [] : [base];
