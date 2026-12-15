@@ -169,13 +169,15 @@ describe("VS Code Refactor Code Action provider", () => {
     const compiled = nuiLanguage.compileDslDocument(rawSource);
     const source = { normalizedSource: rawSource, sourceRevision: compiled.spans.sourceMap.sourceRevision };
     let conversion = { uri: document.uri.toString(), version: 1, caret: 0 };
-    const shorten = { uri: document.uri.toString(), version: 1, caret: 11 };
-    const expand = { uri: document.uri.toString(), version: 1, caret: 22 };
+    const stamp = {owner: "local" as const, host: 1, publication: 1, rootGeneration: 1};
+    const proof = {compiled, sourceRevision: source.sourceRevision, stamp, isCurrent: () => true};
+    const shorten = { uri: document.uri.toString(), version: 1, caret: 11, anchor: 11, sourceRevision: source.sourceRevision, editorStamp: 1, stamp };
+    const expand = { uri: document.uri.toString(), version: 1, caret: 22, anchor: 22, sourceRevision: source.sourceRevision, editorStamp: 1, stamp };
     const spelling = vi.fn(() => [{ direction: "shorten" as const, ticket: shorten }, { direction: "expand" as const, ticket: expand }]);
     const provider = createNuiRefactorCodeActionProvider({
       activeModuleSourceEditor: () => mocks.activeTextEditor as unknown as vscode.TextEditor,
       displayLanguageFor: () => locale,
-      currentSourceFor: () => ({ rawSource, source, compiled }),
+      currentSourceFor: () => ({ rawSource, source, compiled, spellingAuthority: proof }),
       referenceSpellingFor: spelling
     });
     const expected = [
@@ -203,7 +205,7 @@ describe("VS Code Refactor Code Action provider", () => {
       for (const trigger of [vscode.CodeActionTriggerKind.Automatic, vscode.CodeActionTriggerKind.Invoke]) {
         for (const only of [undefined, "refactor", "refactor.extract", "refactor.inline", "refactor.move", "refactor.rewrite", "quickfix"]) {
           const explicit = trigger === vscode.CodeActionTriggerKind.Invoke;
-          const includeSpelling = explicit && (only === "refactor" || only === "refactor.rewrite");
+          const includeSpelling = explicit && (!only || only === "refactor" || only === "refactor.rewrite");
           const rows = expected.map((v, index) => ({ v, index }))
             .filter(({ index }) => index === 2 ? true : index < 6 ? explicit && eligible.includes(index) : index < 9 ? explicit : includeSpelling)
             .filter(({ v: [, , kind] }) => !only || kind === only || kind.startsWith(`${only}.`));
@@ -414,19 +416,24 @@ describe("VS Code Refactor Code Action provider", () => {
 });
 
 
-it("#1838 requests spelling availability only on an explicit Refactor or Rewrite invocation", async () => {
+it("#1838 requests spelling availability only on explicit applicable Refactor invocations", async () => {
   const document = documentFor();
   mocks.activeTextEditor = editorFor(document);
-  const ticket = { uri: document.uri.toString(), version: 2, caret: 20 };
+  const rawSource = "nui 1\n";
+  const compiled = nuiLanguage.compileDslDocument(rawSource);
+  const source = {normalizedSource: rawSource, sourceRevision: compiled.spans.sourceMap.sourceRevision};
+  const stamp = {owner: "local" as const, host: 1, publication: 1, rootGeneration: 2};
+  const proof = {compiled, sourceRevision: source.sourceRevision, stamp, isCurrent: () => true};
+  const ticket = { uri: document.uri.toString(), version: 2, caret: 20, anchor: 20, sourceRevision: source.sourceRevision, editorStamp: 1, stamp };
   const spelling = vi.fn(() => [{ direction: "expand" as const, ticket }]);
   const provider = createNuiRefactorCodeActionProvider({
     activeModuleSourceEditor: () => mocks.activeTextEditor as unknown as vscode.TextEditor,
+    currentSourceFor: () => ({rawSource, source, compiled: null, spellingAuthority: proof}),
     referenceSpellingFor: spelling
   });
   const lists = [
     await actionsFor(provider, document, "refactor", vscode.CodeActionTriggerKind.Automatic),
     await actionsFor(provider, document, "refactor.rewrite", vscode.CodeActionTriggerKind.Automatic),
-    await actionsFor(provider, document),
     await actionsFor(provider, document, "quickfix"),
     await actionsFor(provider, document, "source"),
     await actionsFor(provider, document, "refactor.extract")
@@ -436,9 +443,10 @@ it("#1838 requests spelling availability only on an explicit Refactor or Rewrite
     expect(actions.some(action => /nuinuiCAD\.(shorten|expand)Reference/.test(action.command?.command ?? ""))).toBe(false);
   }
   const native = await actionsFor(provider, document, "refactor");
-  expect(spelling).toHaveBeenCalledExactlyOnceWith(mocks.activeTextEditor);
+  expect(spelling).toHaveBeenCalledExactlyOnceWith(mocks.activeTextEditor, rawSource, proof);
   expect(native.at(-1)?.command).toEqual({ title: "nuinuiCAD: Expand Reference", command: "nuinuiCAD.expandReference", arguments: [ticket] });
   expect(native.some(action => action.command?.command === "nuinuiCAD.shortenReference")).toBe(false);
   await actionsFor(provider, document, "refactor.rewrite");
-  expect(spelling).toHaveBeenCalledTimes(2);
+  await actionsFor(provider, document);
+  expect(spelling).toHaveBeenCalledTimes(3);
 });
