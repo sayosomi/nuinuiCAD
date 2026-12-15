@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { sourcePositionTestDocument } from "./sourcePositionTestDocument";
 
 const mocks = vi.hoisted(() => ({
   commands: new Map<string, (...args: unknown[]) => unknown>(),
@@ -8,15 +9,7 @@ const mocks = vi.hoisted(() => ({
   showErrorMessage: vi.fn()
 }));
 
-type TestDocument = {
-  uri: { scheme: string; toString: () => string };
-  fileName: string;
-  languageId: string;
-  version: number;
-  sourceText: string;
-  readonly lineCount: number;
-  lineAt: (line: number) => { text: string };
-};
+type TestDocument = ReturnType<typeof sourcePositionTestDocument>;
 
 type TestEditor = {
   document: TestDocument;
@@ -68,15 +61,7 @@ import { registerVscodeSourceAuthoringPositionFeature } from "./sourceAuthoringP
 const documentFor = (version = 1, sourceText = [
   "nui 1",
   ...Array.from({ length: 15 }, (_, index) => `// source line ${index + 1} ......`)
-].join("\n")): TestDocument => ({
-  uri: { scheme: "file", toString: () => "file:///pattern.nui" },
-  fileName: "/pattern.nui",
-  languageId: "nui",
-  version,
-  sourceText,
-  get lineCount() { return this.sourceText.split(/\r?\n/).length; },
-  lineAt(line) { return { text: this.sourceText.split(/\r?\n/)[line] ?? "" }; }
-});
+].join("\n"), path?: string): TestDocument => sourcePositionTestDocument(version, sourceText, path);
 
 const editorFor = (document: TestDocument, line = 2, character = 1): TestEditor => ({
   document,
@@ -274,6 +259,7 @@ describe("Canvas free point at pointer feature", () => {
   it("does not enter creation mode when the current Canvas authority is unusable", () => {
     const document = documentFor();
     const postCoordinatePointCreationStart = vi.fn();
+    const postFreePointAtPointer = vi.fn();
     const feature = registerVscodeCanvasFreePointAtPointerFeature({
       activeCanvasEndpoint: () => ({
         sessionToken: {},
@@ -281,7 +267,8 @@ describe("Canvas free point at pointer feature", () => {
         isCurrent: () => true,
         isAuthoritativeReady: () => false,
         lastCanvasPointer: () => null,
-        postCoordinatePointCreationStart
+        postCoordinatePointCreationStart,
+        postFreePointAtPointer
       })
     });
     feature.setExplicitSourceAuthoringPosition(document, {
@@ -293,6 +280,7 @@ describe("Canvas free point at pointer feature", () => {
     void mocks.commands.get(VSCODE_CANVAS_FREE_POINT_AT_POINTER_COMMAND_ID)?.();
 
     expect(postCoordinatePointCreationStart).not.toHaveBeenCalled();
+    expect(postFreePointAtPointer).not.toHaveBeenCalled();
     expect(mocks.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("Source insertion position is stale"));
     feature.dispose();
   });
@@ -300,6 +288,7 @@ describe("Canvas free point at pointer feature", () => {
   it("does not enter creation mode for a non-current Canvas endpoint", () => {
     const document = documentFor();
     const postCoordinatePointCreationStart = vi.fn();
+    const postFreePointAtPointer = vi.fn();
     const feature = registerVscodeCanvasFreePointAtPointerFeature({
       activeCanvasEndpoint: () => ({
         sessionToken: {},
@@ -307,7 +296,8 @@ describe("Canvas free point at pointer feature", () => {
         isCurrent: () => false,
         isAuthoritativeReady: () => true,
         lastCanvasPointer: () => null,
-        postCoordinatePointCreationStart
+        postCoordinatePointCreationStart,
+        postFreePointAtPointer
       })
     });
     feature.setExplicitSourceAuthoringPosition(document, {
@@ -319,6 +309,7 @@ describe("Canvas free point at pointer feature", () => {
     void mocks.commands.get(VSCODE_CANVAS_FREE_POINT_AT_POINTER_COMMAND_ID)?.();
 
     expect(postCoordinatePointCreationStart).not.toHaveBeenCalled();
+    expect(postFreePointAtPointer).not.toHaveBeenCalled();
     expect(mocks.showErrorMessage).not.toHaveBeenCalled();
     feature.dispose();
   });
@@ -720,7 +711,7 @@ describe("Canvas free point at pointer feature", () => {
 
   it("isolates queued work by exact session and document during readiness and disposal", () => {
     const documentA = documentFor();
-    const documentB = { ...documentFor(), uri: { scheme: "file", toString: () => "file:///other-pattern.nui" } };
+    const documentB = documentFor(undefined, undefined, "/other-pattern.nui");
     const editorA = editorFor(documentA, 3, 4);
     const editorB = editorFor(documentB, 5, 6);
     const tokenA = {};
