@@ -624,12 +624,124 @@ const caretSpan = ({ start, end }: DslSpan) => ({ from: start, to: end });
 const authoredReferenceRoles = (compiled: CompiledDslDocument) =>
   (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
 
+type RecordFieldReadProof = {
+  binding: BindingProof;
+  receiver: string;
+  property: string;
+  receiverSpan: DslSpan;
+  propertySpan: DslSpan;
+};
+type RecordFieldReadProofFor = (node: Extract<TypedScalarExpression, { kind: "reference" }>) => RecordFieldReadProof | undefined;
+
+/** Local authored direct required-field reads use the compiler's actual occurrence edge
+ * and the existing synthetic field producer; neither is inferred from a dotted name. */
+const sourceRecordFieldReadProof = (
+  compiled: CompiledDslDocument, owner: BindingProof, initializer: DslSpan, logicalText: string
+): RecordFieldReadProofFor | undefined => {
+  if (compiled.moduleRuntimeContext || !compiled.bindingVersions?.requiresExecutionOrdering) return undefined;
+  const namespace = compiled.sourceLexicalNamespace;
+  const records = namespace?.recordSemanticAnalysis;
+  const analysis = compiled.bindingAnalysis;
+  const map = compiled.statementMap;
+  const versions = compiled.bindingVersions;
+  const site = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)
+    ?.rootScalarExpressionsByStatementId.get(owner.statementId);
+  const properties = site?.expression.geometryProperties;
+  const edges = analysis?.graph.edgesByFromBindingId.get(owner.bindingId);
+  if (!namespace || !records || !analysis || !map || !site || site.parameterKey !== null ||
+      !sameSpan(site.span, initializer) || !properties?.length || properties.length > maxInspectionNodes ||
+      !edges || edges.length > maxInspectionNodes) return undefined;
+  const spanKey = (span: DslSpan) => `${span.start}:${span.end}`;
+  const sites = new Map<string, (typeof properties)[number] | null>();
+  for (const property of properties) {
+    const key = spanKey(property.span);
+    sites.set(key, sites.has(key) ? null : property);
+  }
+  const edgeCount = new Map<string, number>();
+  for (const edge of edges) {
+    if (!edge.reference.span || edge.reference.lazy || edge.reference.resolution.kind !== "resolved" ||
+        edge.reference.fromBindingId !== owner.bindingId || edge.reference.resolution.binding.id !== edge.toBindingId) continue;
+    const key = JSON.stringify([spanKey(edge.reference.span), edge.toBindingId]);
+    edgeCount.set(key, (edgeCount.get(key) ?? 0) + 1);
+  }
+  const memo = new WeakMap<Extract<TypedScalarExpression, { kind: "reference" }>, RecordFieldReadProof | null>();
+  const prove: RecordFieldReadProofFor = node => {
+    const property = sites.get(spanKey(node.span));
+    const target = property?.target;
+    if (!property || property.resolution !== "resolved" || target?.kind !== "recordField" ||
+        target.record.kind !== "recordValue" || target.collectionIndex !== undefined || target.collectionFieldPath ||
+        target.property || (target.fieldPath?.length ?? 0) > 1 || !sameSpan(node.span, node.nameSpan) ||
+        !sameSpan(node.span, property.span) || node.type?.kind !== target.type?.kind ||
+        !primitive(target.valueType.kind) || target.valueType.kind !== target.type?.kind ||
+        property.property !== target.fieldName || node.name !== `${property.geometryName}.${property.property}` ||
+        property.elementNameSpan.start !== node.span.start || property.propertySpan.end !== node.span.end ||
+        logicalText.slice(property.elementNameSpan.start, property.elementNameSpan.end) !== property.geometryName ||
+        logicalText.slice(property.propertySpan.start, property.propertySpan.end) !== property.property ||
+        logicalText.slice(property.elementNameSpan.end, property.propertySpan.start).trim() !== ".") return undefined;
+    const type = target.valueType.kind;
+    const { statementId, statementIndex, typeIdentity } = target.record;
+    const record = records.valuesByStatementId.get(statementId);
+    const definition = records.definitionsByStatementId.get(typeIdentity);
+    const sameField = (field: typeof target.field) => field.recordStatementId === typeIdentity &&
+      target.field.recordStatementId === typeIdentity && field.fieldIndex === target.field.fieldIndex;
+    if (!record || records.valuesByStatementIndex.get(statementIndex) !== record || record.statementId !== statementId ||
+        record.statementIndex !== statementIndex || record.typeIdentity !== typeIdentity || !definition ||
+        map.statementIdByStatementIndex?.get(statementIndex) !== statementId ||
+        map.statementIndexByStatementId?.get(statementId) !== statementIndex ||
+        map.statementIdByStatementIndex?.get(definition.statementIndex) !== typeIdentity ||
+        map.statementIndexByStatementId?.get(typeIdentity) !== definition.statementIndex ||
+        compiled.statements[definition.statementIndex]?.kind !== "recordDefinition" ||
+        record.inlineCollectionMember || record.reference || record.typeReference.resolution !== "resolved" ||
+        record.typeReference.typeIdentity !== typeIdentity || !record.constructor ||
+        record.constructor.targetTypeIdentity !== typeIdentity ||
+        (target.fieldPath?.[0] && !sameField(target.fieldPath[0])) ||
+        definition.fields.length > maxInspectionNodes || record.constructor.fields.length > maxInspectionNodes) return undefined;
+    const fields = definition.fields.filter(field => sameField(field.identity));
+    const argumentsForField = record.constructor.fields.filter(field => sameField(field.field));
+    const declared = fields[0];
+    const explicit = argumentsForField[0];
+    const statement = compiled.statements[statementIndex];
+    if (fields.length !== 1 || declared?.name !== target.fieldName || declared.type.kind !== type ||
+        argumentsForField.length !== 1 || !explicit || explicit.defaultOrigin ||
+        explicit.fieldName !== target.fieldName || explicit.expectedType.kind !== type ||
+        statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" ||
+        !statement.payloadSpans.initializer || explicit.valueSpan.start < statement.payloadSpans.initializer.start ||
+        explicit.valueSpan.end > statement.payloadSpans.initializer.end) return undefined;
+    const bindingId = recordScalarBindingIdFor(statementId, target.field);
+    const versionId = recordScalarDeclarationVersionIdFor(statementId, target.field);
+    const binding = analysis.catalog.bindingsById.get(bindingId);
+    if (node.bindingId !== bindingId || edgeCount.get(JSON.stringify([spanKey(node.span), bindingId])) !== 1 ||
+        binding?.kind !== "typed" || binding.id !== bindingId || binding.mutability !== "const" ||
+        binding.resolutionMode !== "preResolvedOnly" || binding.nameSpan !== null ||
+        binding.statementIndex !== statementIndex || binding.declaredType?.kind !== type ||
+        binding.declarationVersionId !== versionId ||
+        binding.effectiveScopeId !== namespace.scopeIndex.scopeOfStatement.get(statementIndex)) return undefined;
+    for (let scopeId: string | null = binding.effectiveScopeId; scopeId !== null;) {
+      const scope = analysis.catalog.scopeIndex.scopes.get(scopeId);
+      if (!scope || (scope.kind !== "root" && scope.kind !== "group")) return undefined;
+      scopeId = scope.parentId;
+    }
+    const ids = versions.versionIdsByBindingId.get(bindingId);
+    const version = ids?.length === 1 && ids[0] === versionId ? versions.versionsById.get(versionId) : undefined;
+    if (version?.id !== versionId || version.bindingId !== bindingId || version.kind !== "declare" ||
+        version.control.kind !== "linear" || version.control.ownerChain.length !== 0 ||
+        version.initialState.kind === "poisoned" || version.declaredType.kind !== type ||
+        version.initializer?.type?.kind !== type || !sameSpan(version.initializer.span, explicit.valueSpan)) return undefined;
+    return { binding: { bindingId, versionId, statementId: versionId, type }, receiver: property.geometryName,
+      property: property.property, receiverSpan: property.elementNameSpan, propertySpan: property.propertySpan };
+  };
+  return node => {
+    if (!memo.has(node)) memo.set(node, prove(node) ?? null);
+    return memo.get(node) ?? undefined;
+  };
+};
+
 const selectionForInitializer = (
   compiled: CompiledDslDocument, logicalText: string, initializer: DslSpan, root: TypedScalarExpression,
   selection: number | { caret: number; labelSpan: DslSpan },
   proveDrawable?: DrawableProof, staticDrawableOnly = false, admitsNode?: (node: TypedScalarExpression) => boolean,
   moduleReferenceAt?: (node: Extract<TypedScalarExpression, { kind: "reference" }>) => ModuleScalarReference | null | undefined,
-  proveCollection?: CollectionInspectionProof, proveOptional?: OptionalInspectionProof
+  proveCollection?: CollectionInspectionProof, proveOptional?: OptionalInspectionProof, recordFieldAt?: RecordFieldReadProofFor
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
   const length = logicalText.length;
   const local = typeof selection === "number" ? selection : selection.caret;
@@ -711,6 +823,13 @@ const selectionForInitializer = (
       let span: DslSpan | undefined;
       if (node.kind === "numberLiteral" || node.kind === "booleanLiteral" || node.kind === "stringLiteral") {
         if (token.kind === "literal" && sameSpan(token.literal.span, node.span)) span = node.span;
+      } else if (node.kind === "reference" && recordFieldAt?.(node)) {
+        const field = recordFieldAt(node)!;
+        if ((token.kind === "geometryProperty" && token.elementName === field.receiver &&
+            token.property === field.property && sameSpan(token.span, node.span) &&
+            sameSpan(token.elementNameSpan, field.receiverSpan) && sameSpan(token.propertySpan, field.propertySpan)) ||
+            (token.kind === "rolePostfixProperty" && token.role === "member" && !token.optional &&
+              token.property === field.property && sameSpan(token.propertySpan, field.propertySpan))) span = field.propertySpan;
       } else if (node.kind === "reference" || node.kind === "call") {
         const nameToken = token.kind === "reference" && sameSpan(token.nameSpan, node.nameSpan) ||
           node.kind === "call" && token.kind === "literal" && token.literal.kind === "choice" &&
@@ -1880,6 +1999,7 @@ export const queryDslEvaluationResult = (
         moduleReferenceAt(node)?.resolution === "resolved");
     };
     const optional = sourceOptionalInspectionProof(compiled, owner.proof.statementId);
+    const recordFieldAt = sourceRecordFieldReadProof(compiled, owner.proof, initializer, logical.logicalText);
     const selected = selectionForInitializer(compiled, logical.logicalText, initializer, root, local,
       !runtime && owner.proof.type === "number" ? sourceDrawableProof(compiled) : undefined,
       false, runtime ? admitsGraphNode : undefined, moduleReferenceAt,
@@ -1888,7 +2008,7 @@ export const queryDslEvaluationResult = (
         if (!optional(node)) return false;
         requiresPublicBinding = true;
         return true;
-      } : undefined);
+      } : undefined, recordFieldAt);
     if (!selected) return null;
     if (selected.node.kind === "reference") {
       const site = moduleReferenceAt(selected.node);
@@ -1899,7 +2019,9 @@ export const queryDslEvaluationResult = (
     }
     // Only an explicit qualified export extends the supported graph targets.
     if (runtime && refsBySpan.size !== 0 && !moduleExport) return null;
+    const selectedRecordField = selected.node.kind === "reference" ? recordFieldAt?.(selected.node) : undefined;
     if (root.kind === "reference" && root.bindingId) {
+      if (selectedRecordField && selected.node === root) reference = selectedRecordField.binding;
       const binding = catalog.bindingsById.get(root.bindingId);
       const legacy = binding && plainDeclaration(binding.statementIndex);
       if (legacy && legacy.proof.bindingId === root.bindingId && legacy.proof.type === owner.proof.type) {
@@ -1919,7 +2041,7 @@ export const queryDslEvaluationResult = (
       : { ...address, mode: "ordinary" };
     tokenSpan = selected.tokenSpan;
     authored = { node: selected.node, logical };
-    const expressionSpan = selected.node.kind === "collectionIndex" ||
+    const expressionSpan = selectedRecordField || selected.node.kind === "collectionIndex" ||
       selected.node.kind === "geometryProperty" && isInspectionCollectionLength(selected.node) ||
       selected.node.kind === "binary" && selected.node.operator === "??" && selected.node.left.kind === "optionalMember"
       ? selected.node.span : tokenSpan;

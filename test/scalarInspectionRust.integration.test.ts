@@ -3918,3 +3918,67 @@ it("#2418 S2 publishes dependent paint for each generated recipient", async () =
     }
   } finally { await rust.dispose(); }
 }, 60_000);
+
+it.each([false, true])("#2154 reads only the existing executed local Record field in TS and native Rust (group=%s)", async group => {
+  const definitions = ["nui 1", "record Config(amount: number, flag: boolean, label: string)",
+    'const root: Config = Config(amount: 99, flag: true, label: "root")'];
+  const body = ['const cfg: Config = Config(amount: 12, flag: false, label: "")',
+    "const direct: number = cfg.amount", "const compound: number = cfg.amount + 1",
+    "const flag: boolean = cfg.flag", "const text: string = cfg.label"];
+  const lines = [...definitions, ...(group ? [
+    "for order in range(min: 0, max: 0, step: 1) carry unrelated: number = 0 {",
+    "  next unrelated = unrelated + 1", "}", "group Local {", ...body.map(line => "  " + line), "}"
+  ] : body)];
+  const f = fixtureFromSource(lines.join("\r\n"), true);
+  const doc = f.compiled!.doc;
+  const options = optionsFor(f);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust evaluator");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+  expect(canUseRustEvaluationForElements(f.elements, options)).toBe(true);
+  try {
+    const tsBaseline = evaluateElementsReferencePayload(f.elements, options);
+    const rustBaseline = await rust.evaluate(f.elements, options);
+    const cases = [
+      ["const direct", "amount", "cfg.amount", 12, 12, [12]],
+      ["const compound", "amount", "cfg.amount", 13, 12, [12]],
+      ["const compound", "+", "cfg.amount + 1", 13, 13, [13, 12, 1]],
+      ["const compound", "1", "1", 13, 1, [1]],
+      ["const flag", "flag", "cfg.flag", false, false, [false]],
+      ["const text", "label", "cfg.label", "", "", [""]]
+    ] as const;
+    for (const [name, token, expression, ownerValue, picked, preorder] of cases) {
+      const line = lines.findIndex(row => row.includes(name));
+      const target = queryDslEvaluationResult(doc, { line, character: lines[line]!.lastIndexOf(token) });
+      if (!target?.selector) throw new Error(`missing actual Source selection ${name}/${token}`);
+      expect(target.selector.mode).toBe("ordered");
+      const selected = { ...options, inspectionSelector: target.selector };
+      for (const [payload, baseline] of [
+        [evaluateElementsReferencePayload(f.elements, selected), tsBaseline],
+        [await rust.evaluate(f.elements, selected), rustBaseline]
+      ] as const) {
+        const { inspectionResult, ...ordinary } = payload;
+        expect(ordinary).toEqual(baseline);
+        expect(payload.errors).toEqual([]);
+        const decoded = evaluationPayloadToResult(payload);
+        const current = readDslEvaluationResult(target, decoded);
+        expect(current).toEqual({ kind: typeof ownerValue, value: ownerValue });
+        const rows = readDslScalarInspectionRows(doc, target, inspectionResult, current!);
+        expect(rows?.[0]).toEqual({ expression, value: { kind: typeof picked, value: picked } });
+        expect(rows?.map(row => row.value.value)).toEqual(preorder);
+        if (target.reference) {
+          const reference = target.reference;
+          expect(decoded.computedScalarBindingVersions?.get(reference.versionId)).toMatchObject({
+            status: "executed", statementId: reference.statementId, bindingId: reference.bindingId
+          });
+          const without = new Map(decoded.computedScalarBindingVersions);
+          without.delete(reference.versionId);
+          expect(readDslEvaluationResult(target, { ...decoded, computedScalarBindingVersions: without })).toBeNull();
+        }
+      }
+    }
+  } finally {
+    await rust.dispose();
+  }
+});
