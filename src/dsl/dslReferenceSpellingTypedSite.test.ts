@@ -578,3 +578,22 @@ it("spells a collection alias, its index binding, and its length as separate sit
   const length = source.normalizedSource.lastIndexOf("length");
   expect(queryDslReferenceSpellingEdits(source, compiled, length + 1)).toEqual({});
 });
+
+it.each(["inner", "none"])("changes only the root base of an optional record path (%s)", initializer => {
+  const { source, compiled } = fixture([
+    "record Inner(x: number)",
+    "record Box(inner: Inner?)",
+    "const inner: Inner = Inner(x: 7)",
+    `const aliased: Box = Box(inner: ${initializer})`,
+    "const measure: number = ::aliased.inner?.x ?? 0",
+    'text Tag = label(text: "${::aliased.inner?.x ?? 0}", anchor: none)'
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const receivers = [...source.normalizedSource.matchAll(/::aliased/g)].map(match => match.index);
+  for (const from of receivers) {
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten).toEqual({
+      from, to: from + "::aliased".length, expectedText: "::aliased", newText: "aliased"
+    });
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + "::aliased.inner?".length)).toEqual({});
+  }
+});
