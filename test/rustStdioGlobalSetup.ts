@@ -35,6 +35,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue2094DynamicVisibleRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2310LayerVisibilityRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2432IterationScopeRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue2441BooleanIterationNumericIfRust.integration.test.ts"),
   resolve(repositoryRoot, "test/numericConstructionInput.integration.test.ts"),
   resolve(repositoryRoot, "test/vscodeGraphForwarding.integration.test.tsx"),
   resolve(repositoryRoot, "vscode-extension/src/extension.test.ts"),
