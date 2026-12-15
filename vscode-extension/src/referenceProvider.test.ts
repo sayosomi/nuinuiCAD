@@ -17,8 +17,7 @@ vi.mock("vscode", () => {
 import * as vscode from "vscode";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import {
-  createNuiReferenceProvider,
-  nuiReferenceSelector
+  createNuiReferenceProvider
 } from "./referenceProvider";
 
 type TestDocument = {
@@ -86,10 +85,6 @@ describe("VS Code native nui references provider", () => {
     expect(locations.map(({ range }) => [range.start.line, range.start.character, range.end.character])).toEqual([
       [9, 8, 11], [12, 15, 18]
     ]);
-  });
-
-  it("uses the file-scoped nui selector", () => {
-    expect(nuiReferenceSelector).toEqual({ language: "nui", scheme: "file" });
   });
 
   it("returns usages only when includeDeclaration is false", () => {

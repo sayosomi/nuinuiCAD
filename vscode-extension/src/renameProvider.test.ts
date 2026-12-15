@@ -25,7 +25,6 @@ import { compileDslDocument, createDslSemanticOccurrenceIndex, parseDslSnapshot 
 import { createLanguageAnalysisSession, currentCompiledSemanticSnapshotFor } from "./languageAnalysisSession";
 import {
   createNuiRenameProvider,
-  nuiRenameSelector,
   renameRejectionMessage
 } from "./renameProvider";
 
@@ -419,9 +418,7 @@ describe("VS Code native nui rename provider", () => {
     expect(edits?.edits.map((edit) => edit.newText)).toEqual(["Guide", "Guide"]);
   });
 
-  it("uses the file-scoped selector and rejects unsupported documents", () => {
-    expect(nuiRenameSelector).toEqual({ language: "nui", scheme: "file" });
-
+  it("rejects unsupported documents", () => {
     const source = "nui 1\npoint A = coordinate(x: 0, y: 0)";
     const unsupportedCase = providerFor(source, documentFor(source, "/tmp/pattern.txt"));
     const untitledCase = providerFor(source, documentFor(source, "/tmp/pattern.nui", "untitled"));

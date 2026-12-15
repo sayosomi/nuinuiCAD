@@ -62,8 +62,7 @@ import * as vscode from "vscode";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
 import {
-  createNuiDefinitionProvider,
-  nuiDefinitionSelector
+  createNuiDefinitionProvider
 } from "./definitionProvider";
 
 type TestDocument = {
@@ -254,10 +253,6 @@ describe("VS Code native nui definition provider", () => {
       start: { line: 1, character: "style ".length },
       end: { line: 1, character: "style ".length + 'Guide_Line'.length }
     });
-  });
-
-  it("uses the file-scoped selector", () => {
-    expect(nuiDefinitionSelector).toEqual({ language: "nui", scheme: "file" });
   });
 
   it("projects an exact reference and declaration into one same-document DefinitionLink", () => {

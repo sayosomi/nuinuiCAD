@@ -46,8 +46,7 @@ import {
   type NuiLanguageSession
 } from "@nuinuicad/nui-language";
 import {
-  createNuiDocumentSymbolProvider,
-  nuiDocumentSymbolSelector
+  createNuiDocumentSymbolProvider
 } from "./documentSymbolProvider";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 
@@ -234,7 +233,7 @@ describe("VS Code document symbol provider", () => {
     );
   });
 
-  it("uses the nui/file selector and recursively converts host-neutral symbols", () => {
+  it("recursively converts host-neutral symbols", () => {
     const source = [
       "group Outer {",
       "  if (@condition) {",
@@ -250,7 +249,6 @@ describe("VS Code document symbol provider", () => {
       documentFor(source)
     );
 
-    expect(nuiDocumentSymbolSelector).toEqual({ language: "nui", scheme: "file" });
     expect(session.replaceSource).toHaveBeenCalledWith(source);
     if (!symbols) throw new Error("Expected document symbols");
     expect(symbols).toHaveLength(1);

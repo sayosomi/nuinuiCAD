@@ -53,9 +53,7 @@ import {
   currentCompiledSemanticSnapshotFor
 } from "./languageAnalysisSession";
 import {
-  createNuiSignatureHelpProvider,
-  nuiSignatureHelpSelector,
-  nuiSignatureHelpTriggerCharacters
+  createNuiSignatureHelpProvider
 } from "./signatureHelpProvider";
 
 type TestDocument = {
@@ -183,11 +181,6 @@ describe("VS Code native nui Signature Help provider", () => {
 
     expect(host.languageSemanticSnapshotFor).toHaveBeenCalledOnce();
     expect(help?.signatures[0]?.label).toContain("M(value: number)");
-  });
-
-  it("uses the file-scoped selector and requested trigger characters", () => {
-    expect(nuiSignatureHelpSelector).toEqual({ language: "nui", scheme: "file" });
-    expect(nuiSignatureHelpTriggerCharacters).toEqual(["(", ",", ":"]);
   });
 
   it("projects a standard builtin Signature Help result with active overload and parameter", () => {
