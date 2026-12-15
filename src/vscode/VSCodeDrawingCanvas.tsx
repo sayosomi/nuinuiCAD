@@ -1,5 +1,6 @@
 import type { VscodeCanvasLocalLayerBindingWitness } from "./canvasLayerVisibilityProtocol";
-import type { DslLayerVisibilityOperation } from "@nuinuicad/nui-language";
+import { readDslLocalPublicLayerResetWitness, type DslLayerVisibilityOperation,
+  type DslLocalPublicLayerResetWitness } from "@nuinuicad/nui-language";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import { measureNativeReleaseWork } from "../performance/nativeCanvasReleaseWebviewTiming";
 import type { NativeReleaseCanvasPointerObservation } from "../performance/nativeCanvasReleaseTrace";
@@ -172,7 +173,8 @@ type VSCodeDrawingCanvasProps = {
   canvasDragReleaseHostStatus?: CanvasDragReleaseHostStatus | null;
   onDiscardGeometryRelease?: (operationId: number) => void;
   postCanvasCommit?: (operationId?: number, coordinatePointConversionRequestId?: number) => void;
-  postLayerVisibilityEdit?: (operation: DslLayerVisibilityOperation, sourceRevision: number, graphRevision?: number) => void;
+  postLayerVisibilityEdit?: (operation: DslLayerVisibilityOperation, sourceRevision: number, graphRevision?: number,
+    localPublicResetWitness?: DslLocalPublicLayerResetWitness) => void;
   postLayerBindingDefinition?: (bindingId: string, sourceRevision: number, graphRevision?: number,
     localWitness?: VscodeCanvasLocalLayerBindingWitness) => void;
   postCanvasPointerPosition?: (pointer: VscodeCanvasPointer) => void;
@@ -1033,10 +1035,13 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       return graphSourceEditing.sourceRevision;
     })();
     const usableLayerGraphRevision = runtimePresentation?.graphRevision;
-    const postCurrentLayerEdit = useCallback((operation: DslLayerVisibilityOperation) => {
+    const postCurrentLayerEdit = useCallback((operation: DslLayerVisibilityOperation,
+      localPublicResetWitness?: DslLocalPublicLayerResetWitness) => {
       if (usableLayerSourceRevision === undefined) return;
       if (usableLayerGraphRevision !== undefined) {
         postLayerVisibilityEdit?.(operation, usableLayerSourceRevision, usableLayerGraphRevision);
+      } else if (localPublicResetWitness) {
+        postLayerVisibilityEdit?.(operation, usableLayerSourceRevision, undefined, localPublicResetWitness);
       } else {
         postLayerVisibilityEdit?.(operation, usableLayerSourceRevision);
       }
@@ -2762,7 +2767,10 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             onResetToModuleDefault={(id) => {
               const row = canvasLayerPresentation.layers.find(layer => layer.id === id);
               if (!row?.sourceTarget || row.sourceTarget.kind !== "public") return;
-              postCurrentLayerEdit({ targets: [row.sourceTarget], visible: true, resetToDefault: true });
+              const compiled = canvasPresentation.compiledDocument;
+              const witness = usableLayerGraphRevision === undefined && compiled && usableLayerSourceRevision !== undefined
+                ? readDslLocalPublicLayerResetWitness(compiled, row.sourceTarget) : null;
+              postCurrentLayerEdit({ targets: [row.sourceTarget], visible: true, resetToDefault: true }, witness ?? undefined);
             }}
             onMouseToggleComplete={(control) => {
               const viewport = canvasFocusRef.current;
@@ -2840,6 +2848,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       postLayerVisibilityEdit,
       postCurrentLayerEdit,
       usableLayerSourceRevision,
+      usableLayerGraphRevision,
       postLayerBindingDefinition,
       sourceMatchesLastGoodDocument,
       executeRibbonCommand,

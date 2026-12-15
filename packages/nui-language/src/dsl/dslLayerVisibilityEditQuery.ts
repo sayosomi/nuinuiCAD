@@ -7,7 +7,7 @@ import { reconcileStatements } from "../document/statementReconciler";
 import { buildMultiDocumentImportGraph } from "../document/multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import { createModuleRuntimeContext } from "./moduleRuntimeContext";
-import { compileDslLayerVisibilityValues, findDslLayerBooleanControl, moduleLayerVisibilityControl, readDslPublicLayerVisibilityTarget, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
+import { compileDslLayerVisibilityValues, findDslLayerBooleanControl, moduleLayerVisibilityControl, readDslPublicLayerVisibilityTarget, type DslPublicLayerVisibilityConfiguration, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
 import { physicalSpanForLogicalRange, type DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { scanDslNesting } from "./dslArgScanner";
 
@@ -15,6 +15,121 @@ export type DslLayerVisibilityEditTarget =
   | { kind: "default" }
   | { kind: "declaration"; statementId: string; sourceNameRange?: { from: number; to: number } }
   | { kind: "public"; reference: string; layerStatementId: string; definitionDocumentId?: string; instancePath: readonly string[] };
+
+type PublicLayerTarget = Extract<DslLayerVisibilityEditTarget, { kind: "public" }>;
+type SourceAnchor = { from: number; to: number };
+
+/** Positions in the one exact, normalized root Source shared with VS Code.
+ * Unlike the opaque statement IDs, they survive independent compilation. */
+export type DslLocalPublicLayerResetWitness = {
+  configuration: SourceAnchor;
+  receiver: SourceAnchor;
+  layer: SourceAnchor;
+  sender: { layerStatementId: string; receiverStatementId: string };
+};
+
+const samePublicLayerOwner = (configuration: DslPublicLayerVisibilitySlot, target: PublicLayerTarget) =>
+  configuration.layerStatementId === target.layerStatementId && configuration.definitionDocumentId === target.definitionDocumentId &&
+  configuration.instancePath.length === target.instancePath.length &&
+  configuration.instancePath.every((id, index) => id === target.instancePath[index]);
+
+const sameAnchor = (left: SourceAnchor, right: SourceAnchor): boolean =>
+  left.from === right.from && left.to === right.to;
+
+const publicResetWitnessFor = (
+  compiled: CompiledDslDocument, configuration: DslPublicLayerVisibilityConfiguration
+): DslLocalPublicLayerResetWitness | null => {
+  const { statementMap, sourceLexicalNamespace, document } = compiled;
+  const { sourceMap } = compiled.spans;
+  if (!statementMap || !sourceLexicalNamespace || !document || compiled.moduleRuntimeContext ||
+      !statementMap.statementIndexByStatementId || statementMap.sourceRevision !== sourceMap.sourceRevision ||
+      configuration.definitionDocumentId !== undefined || configuration.instancePath.length !== 1) return null;
+  const configurationIndex = configuration.statementIndex;
+  const layerIndex = statementMap.statementIndexByStatementId.get(configuration.layerStatementId);
+  const receiverIndex = statementMap.statementIndexByStatementId.get(configuration.instancePath[0]!);
+  if (receiverIndex === undefined || layerIndex === undefined) return null;
+  const override = compiled.statements[configurationIndex];
+  const receiver = compiled.statements[receiverIndex];
+  const layer = compiled.statements[layerIndex];
+  const scopes = sourceLexicalNamespace.scopeIndex;
+  if (override?.kind !== "layerDeclaration" || override.configuration?.kind !== "public" ||
+      receiver?.kind !== "moduleInstance" || layer?.kind !== "layerDeclaration" || layer.configuration ||
+      scopes.scopeOfStatement.get(configurationIndex) !== scopes.rootScopeId ||
+      scopes.scopeOfStatement.get(receiverIndex) !== scopes.rootScopeId) return null;
+
+  const target = { kind: "public" as const, ...configuration };
+  const slots = document.sourcePublicLayerVisibilitySlots?.filter(slot => samePublicLayerOwner(slot, target));
+  const configurations = document.sourcePublicLayerVisibilityConfigurations?.filter(candidate => samePublicLayerOwner(candidate, target));
+  if (slots?.length !== 1 || configurations?.length !== 1 || configurations[0] !== configuration) return null;
+
+  const anchor = (statement: typeof override | typeof receiver | typeof layer): SourceAnchor | null => {
+    const { from, to } = statement.documentRange;
+    return statement.sourceRevision === sourceMap.sourceRevision &&
+      Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 0 && from < to && to <= sourceMap.source.length
+      ? { from, to } : null;
+  };
+  const configAnchor = anchor(override), receiverAnchor = anchor(receiver), layerAnchor = anchor(layer);
+  return configAnchor && receiverAnchor && layerAnchor
+    ? { configuration: configAnchor, receiver: receiverAnchor, layer: layerAnchor,
+        sender: { layerStatementId: configuration.layerStatementId, receiverStatementId: configuration.instancePath[0]! } }
+    : null;
+};
+
+/** Produce the witness from the exact already-selected row, not from a name search. */
+export const readDslLocalPublicLayerResetWitness = (
+  compiled: CompiledDslDocument, target: PublicLayerTarget
+): DslLocalPublicLayerResetWitness | null => {
+  const matches = compiled.document?.sourcePublicLayerVisibilityConfigurations?.filter(
+    config => config.reference === target.reference && samePublicLayerOwner(config, target));
+  return matches?.length === 1 ? publicResetWitnessFor(compiled, matches[0]!) : null;
+};
+
+const wellFormedAnchor = (value: unknown): value is SourceAnchor => {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 2 ||
+      !("from" in value) || !("to" in value)) return false;
+  const { from, to } = value;
+  return typeof from === "number" && typeof to === "number" && Number.isSafeInteger(from) &&
+    Number.isSafeInteger(to) && from >= 0 && from < to;
+};
+
+const wellFormedSender = (value: unknown): value is DslLocalPublicLayerResetWitness["sender"] =>
+  !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 2 &&
+  "layerStatementId" in value && typeof value.layerStatementId === "string" && !!value.layerStatementId &&
+  "receiverStatementId" in value && typeof value.receiverStatementId === "string" && !!value.receiverStatementId;
+
+const wellFormedResetWitness = (value: unknown): value is DslLocalPublicLayerResetWitness =>
+  !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 4 &&
+  "configuration" in value && "receiver" in value && "layer" in value && "sender" in value &&
+  wellFormedAnchor(value.configuration) && wellFormedAnchor(value.receiver) && wellFormedAnchor(value.layer) &&
+  wellFormedSender(value.sender);
+
+/** Rebind the exact local override to Host-owned IDs. The planner's exact
+ * identity match is unchanged; no setting can be created on this route. */
+export const resolveDslLocalPublicLayerResetTarget = (
+  compiled: CompiledDslDocument, untrusted: PublicLayerTarget, witness: unknown
+): PublicLayerTarget | null => {
+  if (!wellFormedResetWitness(witness) || untrusted.definitionDocumentId !== undefined || untrusted.instancePath.length !== 1 ||
+      untrusted.layerStatementId !== witness.sender.layerStatementId ||
+      untrusted.instancePath[0] !== witness.sender.receiverStatementId) return null;
+  const configurations = compiled.document?.sourcePublicLayerVisibilityConfigurations?.filter(configuration => {
+    const statement = compiled.statements[configuration.statementIndex];
+    return statement && sameAnchor(statement.documentRange, witness.configuration);
+  });
+  if (configurations?.length !== 1) return null;
+  const configuration = configurations[0]!;
+  if (configuration.reference !== untrusted.reference) return null;
+  // Opaque foreign IDs are correlated to the sender's position witness. But
+  // IDs already in the Host's current domain may never contradict that proof.
+  const hostIds = compiled.statementMap?.statementIndexByStatementId;
+  if (!hostIds ||
+      hostIds.has(untrusted.layerStatementId) && untrusted.layerStatementId !== configuration.layerStatementId ||
+      hostIds.has(untrusted.instancePath[0]!) && untrusted.instancePath[0] !== configuration.instancePath[0]) return null;
+  const proved = publicResetWitnessFor(compiled, configuration);
+  if (!proved || !sameAnchor(proved.configuration, witness.configuration) || !sameAnchor(proved.receiver, witness.receiver) ||
+      !sameAnchor(proved.layer, witness.layer)) return null;
+  return { kind: "public", reference: configuration.reference, layerStatementId: configuration.layerStatementId,
+    instancePath: configuration.instancePath };
+};
 
 export type DslLayerVisibilitySourceEdit = { from: number; to: number; expectedText: string; newText: string };
 
@@ -91,11 +206,7 @@ const planVisibilityEdit = ({
   if (resetToDefault && target.kind !== "public") return null;
   let statementIndex: number | undefined;
   if (target.kind === "public") {
-    const sameTarget = (candidate: DslPublicLayerVisibilitySlot) =>
-      candidate.layerStatementId === target.layerStatementId &&
-      candidate.definitionDocumentId === target.definitionDocumentId &&
-      candidate.instancePath.length === target.instancePath.length &&
-      candidate.instancePath.every((part, index) => part === target.instancePath[index]);
+    const sameTarget = (candidate: DslPublicLayerVisibilitySlot) => samePublicLayerOwner(candidate, target);
     const slot = compiled.document.sourcePublicLayerVisibilitySlots?.find(sameTarget);
     const existing = compiled.document.sourcePublicLayerVisibilityConfigurations?.find(sameTarget);
     if (!slot || (slot.reference !== target.reference && existing?.reference !== target.reference)) return null;

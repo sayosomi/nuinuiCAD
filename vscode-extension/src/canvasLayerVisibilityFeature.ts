@@ -1,4 +1,4 @@
-import { compileDslLayerVisibilityCandidate, planDslLayerVisibilityOperation, type CompiledDslDocument,
+import { compileDslLayerVisibilityCandidate, planDslLayerVisibilityOperation, resolveDslLocalPublicLayerResetTarget, type CompiledDslDocument,
   type DslLayerVisibilityEditTarget, type DslLayerVisibilitySourceEdit } from "@nuinuicad/nui-language";
 import type { VscodeCanvasLayerVisibilityEdit } from "../../src/vscode/canvasLayerVisibilityProtocol";
 
@@ -29,7 +29,7 @@ export const applyCanvasLayerVisibilityEdit = async (
   message: VscodeCanvasLayerVisibilityEdit, source: LayerEditPort
 ): Promise<boolean> => {
   const { authority } = source;
-  const operation = message.operation;
+  let operation = message.operation;
   if (message.documentUri !== source.documentUri || message.documentVersion !== source.documentVersion ||
       (message.normalizedSource !== undefined && message.normalizedSource !== source.sourceText.replace(/\r\n/g, "\n")) ||
       (authority.graphRevision !== undefined && message.graphRevision !== authority.graphRevision) ||
@@ -40,6 +40,15 @@ export const applyCanvasLayerVisibilityEdit = async (
       !source.isCurrent() || !authority.isCurrent()) return false;
   try {
     if (!await authority.savedDependenciesAreCurrent() || !source.isCurrent() || !authority.isCurrent()) return false;
+    if (message.localPublicResetWitness !== undefined) {
+      const target = operation.targets[0];
+      if (authority.graphRevision !== undefined || message.graphRevision !== undefined ||
+          message.normalizedSource === undefined || operation.resetToDefault !== true || operation.visible !== true ||
+          operation.targets.length !== 1 || target?.kind !== "public") return false;
+      const resolved = resolveDslLocalPublicLayerResetTarget(authority.compiled, target, message.localPublicResetWitness);
+      if (!resolved) return false;
+      operation = { ...operation, targets: [resolved] };
+    }
     const plan = planDslLayerVisibilityOperation({
       sourceText: source.sourceText, sourceRevision: authority.sourceRevision, compiled: authority.compiled, operation
     });
