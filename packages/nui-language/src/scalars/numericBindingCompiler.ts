@@ -650,14 +650,33 @@ export const compileNumericBindings = ({
       }, issue.code, issue.message, issue.presentation)));
       continue;
     }
-    // Numeric iteration bindings use the same canonical typed path as other
-    // scalar bindings. Non-numeric geometry positions are rejected by the
-    // declared-type check below rather than falling through to ordinal lookup.
+    // The legacy number substitution cannot consume a Boolean binder. Keep
+    // the proven controller of a direct root-loop numeric if on the existing
+    // typed path, without admitting Boolean values in numeric value positions.
+    const conditional = candidate.scalarParseResult.ast;
+    const directOwnerIndex = candidate.statement.enclosing?.statementIndex;
+    const directOwner = directOwnerIndex === undefined ? undefined : statements[directOwnerIndex];
+    const directIfCondition = candidate.elementId && candidate.statement.kind === "element" &&
+      candidate.statement.type !== "forGroup" && candidate.statement.type !== "conditionalGroup" &&
+      directOwner?.kind === "element" && directOwner.type === "forGroup" && directOwner.enclosing === null &&
+      conditional?.kind === "valueIf" ? conditional.condition.span : undefined;
+    // Keep legacy ownership for the existing diagnostic path even when an
+    // otherwise well-typed Boolean controller can use the typed result.
     const hasLegacyOwnedReference = candidate.references.some((_, index) => {
       const resolution = resolutions.get(`${candidate.key}:${index}`);
       return resolution?.kind === "resolved" && resolution.binding.kind !== "typed" &&
         !(resolution.binding.kind === "iteration" && scalarTypeOfDslValueType(resolution.binding.declaredType)?.kind === "number");
     });
+    const canUseTypedReferences = !hasLegacyOwnedReference || (directIfCondition && candidate.references.every((reference, index) => {
+      const resolution = resolutions.get(`${candidate.key}:${index}`);
+      if (resolution?.kind !== "resolved" || resolution.binding.kind === "typed") return true;
+      const { binding } = resolution;
+      const type = scalarTypeOfDslValueType(binding.declaredType);
+      if (type?.kind === "number") return true;
+      return type?.kind === "boolean" && binding.statementIndex === directOwnerIndex &&
+        reference.span.start >= candidate.valueSpan.start + directIfCondition.start &&
+        reference.span.end <= candidate.valueSpan.start + directIfCondition.end;
+    }));
     const hasNumericIterationReference = candidate.references.some((_, index) => {
       const resolution = resolutions.get(`${candidate.key}:${index}`);
       return resolution?.kind === "resolved" && resolution.binding.kind === "iteration" &&
@@ -946,7 +965,7 @@ export const compileNumericBindings = ({
           typedRefs.sort((left, right) => left.reference.span.start - right.reference.span.start);
         }
         if (
-          (hasGeometryProperty || !hasLegacyOwnedReference) &&
+          (hasGeometryProperty || canUseTypedReferences) &&
           !hasMixedIterationExpression &&
           geometryPropertyResolution.issues.length === 0 &&
           typedChecked.type?.kind === "number"
