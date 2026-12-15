@@ -9,6 +9,13 @@ import { webviewPresentationTextFor } from "../../src/vscode/webviewPresentation
 import { canvasPresentationTextFor } from "./canvasPresentationLocalization";
 
 describe("Webview presentation localization", () => {
+  it("localizes both Canvas toggle states without changing the command labels", () => {
+    const en = webviewPresentationFor("en").strings;
+    const ja = webviewPresentationFor("ja-JP").strings;
+    expect([en["canvas.ribbon.state.on"], en["canvas.ribbon.state.off"]]).toEqual(["State: On", "State: Off"]);
+    expect([ja["canvas.ribbon.state.on"], ja["canvas.ribbon.state.off"]]).toEqual(["状態: オン", "状態: オフ"]);
+    expect(ja["canvas.ribbon.command.toggleCanvasPointNames.label"]).toBe("点名");
+  });
   it("localizes the Host's missing-dependency definition refusal independently of dirty dependencies", () => {
     const key = "canvas.sourceDefinitionMissingDependency";
     expect(canvasPresentationTextFor(key, "en")).toBe(

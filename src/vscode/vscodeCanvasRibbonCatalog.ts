@@ -108,7 +108,7 @@ export const vscodeCanvasRibbonCommandCatalog: Record<
     id: "toggleCanvasPointNames",
     label: sharedLabel("toggleCanvasPointNames"),
     description: "Show or hide Canvas point names.",
-    icon: "tag",
+    icon: "case-sensitive",
     sharedCommandId: "toggleCanvasPointNames",
     isAvailable: available,
     isPressed: ({ showCanvasPointNames }) => showCanvasPointNames

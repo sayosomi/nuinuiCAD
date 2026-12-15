@@ -2666,6 +2666,23 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
+/* Only the Canvas viewport ribbon uses a compact inline readout.
+   Output Preview and other shared status layouts retain their own fields. */
+.vscode-canvas-webview .canvas-viewport [data-ribbon-id="viewport"] .command-ribbon-value {
+  padding: 0 6px;
+}
+
+.vscode-canvas-webview .canvas-viewport [data-ribbon-id="viewport"] .command-ribbon-value-fields {
+  grid-template-columns: minmax(5ch, max-content) repeat(2, minmax(8ch, max-content));
+  gap: 7px;
+}
+
+.vscode-canvas-webview .canvas-viewport [data-ribbon-id="viewport"] .command-ribbon-value-field {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+}
+
 .vscode-canvas-webview .command-ribbon-grip {
   font-size: 14px;
   letter-spacing: -2px;

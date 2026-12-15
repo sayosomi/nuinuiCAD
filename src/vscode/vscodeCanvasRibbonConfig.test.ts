@@ -40,9 +40,9 @@ describe("fixed VS Code Canvas Ribbons", () => {
       ],
       [
         ["toggleCanvasPoints", "circle-dot", false],
-        ["toggleCanvasPointNames", "tag", true],
-        ["toggleCanvasGeometryNames", "tag", true],
-        ["toggleCanvasDirectionArrows", "arrow-right", true]
+        ["toggleCanvasPointNames", "case-sensitive", false],
+        ["toggleCanvasGeometryNames", "tag", false],
+        ["toggleCanvasDirectionArrows", "arrow-right", false]
       ],
       [
         ["toggleCanvasGrid", "grid-3x3", false],
@@ -99,6 +99,11 @@ describe("fixed Canvas Ribbon command model", () => {
       "toggleCanvasGridSnap"
     ]);
     expect(Object.keys(vscodeCanvasRibbonCommandCatalog)).toEqual(vscodeCanvasRibbonCommandIds);
+    for (const { items } of vscodeCanvasRibbonDefinitions) {
+      for (const item of items) {
+        if (item.type === "command") expect(vscodeCanvasRibbonCommandFor(item.commandId)?.icon).toBe(item.icon);
+      }
+    }
     expect(vscodeCanvasRibbonCommandFor("workbench.action.files.openFile")).toBeNull();
   });
 
@@ -139,6 +144,7 @@ describe("static VS Code Webview Lucide registry", () => {
   it("contains exactly the explicitly referenced Canvas and Output Preview icons", () => {
     expect(Object.keys(vscodeLucideIconRegistry)).toEqual([
       "arrow-right",
+      "case-sensitive",
       "circle-dot",
       "crosshair",
       "file-down",

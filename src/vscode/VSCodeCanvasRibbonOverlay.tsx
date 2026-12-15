@@ -65,6 +65,11 @@ const ribbonItemPresentationFor = (
     `canvas.ribbon.command.${item.commandId}.description`,
     definition?.description ?? "This command is unavailable."
   ) ?? definition?.description ?? "This command is unavailable.";
+  const pressed = definition?.isPressed?.(ribbonCommandContext);
+  const state = productLabels[item.commandId] !== undefined && pressed !== undefined
+    ? pressed ? presentation?.text("canvas.ribbon.state.on", "State: On") ?? "State: On"
+      : presentation?.text("canvas.ribbon.state.off", "State: Off") ?? "State: Off"
+    : undefined;
   return {
     id: item.id,
     type: "command",
@@ -74,7 +79,8 @@ const ribbonItemPresentationFor = (
     description,
     showLabel: item.showLabel,
     available: definition?.isAvailable(ribbonCommandContext) ?? false,
-    ...(definition?.isPressed ? { pressed: definition.isPressed(ribbonCommandContext) } : {})
+    ...(pressed !== undefined ? { pressed } : {}),
+    ...(state ? { tooltipText: `${label}: ${description} ${state}` } : {})
   };
 };
 

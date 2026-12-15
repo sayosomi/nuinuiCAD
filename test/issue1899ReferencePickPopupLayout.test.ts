@@ -94,7 +94,7 @@ const evaluation = {
   effectiveVisibleElementIds: new Set(["Base"]),
   effectiveEnabledElementIds: new Set(["Base"])
 };
-const viewport = { panX: 0, panY: 0, zoom: 1 };
+let viewport = { panX: 0, panY: 0, zoom: 1 };
 const pointCandidate = (index) => {
   const base = "Front::VeryLongPatternSeamCandidate" + String(index).padStart(2, "0");
   return {
@@ -460,6 +460,7 @@ render();
 window.issue1899Fixture = {
   render,
   setScenario: (scenario) => { activeScenario = scenario; render(); },
+  setViewport: (next) => { viewport = next; render(); },
   setStatusProfile: (profile) => { activeStatusProfile = profile; render(); },
   setOrdinaryRibbonPositions: (positions) => { ordinaryRibbonPositions = positions; render(); },
   ordinarySelectionId: () => ordinarySelection.selectedElementId,
@@ -680,6 +681,7 @@ const independentVisibleBounds = (width: number, height: number, topInset: numbe
 type Issue1899FixtureApi = {
   render: () => void;
   setScenario: (scenario: "browse" | "targetBound" | "targetBoundDisclosure" | "numericProperty" | "legalBrowse" | "legalTargetBound" | "ordinaryOverlap" | "ordinaryProduction" | "referenceCopy" | "referenceCopyAuthored") => void;
+  setViewport: (next: { panX: number; panY: number; zoom: number }) => void;
   setStatusProfile: (profile: "fixture" | "production") => void;
   setOrdinaryRibbonPositions: (positions: Record<string, {x: number; y: number}>) => void;
   ordinarySelectionId: () => string | null;
@@ -1287,6 +1289,108 @@ const assertPopupControlsRestored = async (
   }
   return state;
 };
+
+describe("#2406 compact native-style Canvas ribbons", () => {
+  it.each([600, 350, 300])("keeps one row of readable viewport values and equal ribbon heights at %ipx", async width => {
+    const { page } = await mountCanvas(width, 400);
+    try {
+      await page.evaluate(() => {
+        document.body.classList.add("vscode-canvas-webview");
+        window.issue1899Fixture.setStatusProfile("production");
+      });
+      const metrics = await page.evaluate(() => {
+        const ribbon = (id: string) => document.querySelector<HTMLElement>(`[data-ribbon-id="${id}"]`)!;
+        const viewport = ribbon("viewport");
+        const values = [...viewport.querySelectorAll("output")];
+        const tops = values.map(value => value.getBoundingClientRect().top);
+        const label = viewport.querySelector(".command-ribbon-value-field-label");
+        return {
+          heights: ["viewport", "display", "grid"].map(id => ribbon(id).getBoundingClientRect().height),
+          buttonHeight: ribbon("display").querySelector("button.command-ribbon-button")!.getBoundingClientRect().height,
+          tops,
+          text: values.map(value => value.textContent),
+          zoomLabel: label?.textContent,
+          labelledDisplay: ribbon("display").querySelectorAll(".command-ribbon-button.has-label").length,
+          grid: ribbon("grid").textContent
+        };
+      });
+      expect(metrics.text).toEqual(["100%", "—", "—"]);
+      expect.soft(metrics.zoomLabel).toBe("");
+      expect.soft(metrics.labelledDisplay).toBe(0);
+      expect.soft(metrics.grid).toContain("10 mm");
+      expect.soft(metrics.grid).toContain("×5");
+      expect.soft(Math.max(...metrics.tops) - Math.min(...metrics.tops)).toBeLessThanOrEqual(1);
+      expect.soft(Math.max(...metrics.heights) - Math.min(...metrics.heights), JSON.stringify(metrics)).toBeLessThanOrEqual(1);
+      expect(metrics.heights[0]).toBeCloseTo(metrics.buttonHeight + 2, 0);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("updates negative pointer coordinates and zoom without shifting adjacent controls", async () => {
+    const { page } = await mountCanvas(600, 400);
+    try {
+      await page.evaluate(() => {
+        document.body.classList.add("vscode-canvas-webview");
+        window.issue1899Fixture.setStatusProfile("production");
+      });
+      const viewport = await page.locator(".canvas-viewport").boundingBox();
+      if (!viewport) throw new Error("Missing Canvas viewport");
+      const ribbon = page.locator('[data-ribbon-id="viewport"]');
+      const values = () => ribbon.locator("output").allTextContents();
+      await expect.poll(values).toEqual(["100%", "—", "—"]);
+      const zoomIn = ribbon.locator('[data-command-id="zoomInCanvas"]');
+      const before = await zoomIn.boundingBox();
+      await page.mouse.move(viewport.x + 180, viewport.y + 320);
+      await expect.poll(values).toEqual(["100%", "-120.0", "-120.0"]);
+      await page.evaluate(() => window.issue1899Fixture.setViewport({ panX: 20, panY: 10, zoom: 2 }));
+      await expect.poll(values).toEqual(["200%", "-70.0", "-55.0"]);
+      expect((await zoomIn.boundingBox())?.x).toBeCloseTo(before!.x, 0);
+      await page.mouse.move(viewport.x + 620, viewport.y + 320);
+      await expect.poll(values).toEqual(["200%", "—", "—"]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("shows each icon-only Display toggle state on hover and keyboard focus", async () => {
+    const { page } = await mountCanvas(600, 400);
+    try {
+      await page.evaluate(() => document.body.classList.add("vscode-canvas-webview"));
+      const display = page.locator('[data-ribbon-id="display"]');
+      const cases = [
+        ["toggleCanvasPoints", "Points", "On"],
+        ["toggleCanvasPointNames", "Point Names", "Off"],
+        ["toggleCanvasGeometryNames", "Geometry Names", "Off"],
+        ["toggleCanvasDirectionArrows", "Direction", "On"]
+      ] as const;
+      for (const [id, label, state] of cases) {
+        const button = display.getByRole("button", { name: label, exact: true });
+        const tooltip = display.locator(`[data-command-id="${id}"] + [role="tooltip"]`);
+        expect(await button.getAttribute("aria-pressed")).toBe(state === "On" ? "true" : "false");
+        expect(await button.textContent()).toBe("");
+        await button.hover();
+        await expect.poll(() => tooltip.evaluate(node => getComputedStyle(node).opacity)).toBe("1");
+        expect(await tooltip.textContent()).toMatch(new RegExp(`^${label}: .+ State: ${state}$`));
+      }
+      const points = display.getByRole("button", { name: "Points", exact: true });
+      await points.focus();
+      await page.keyboard.press("Space");
+      await expect.poll(() => points.getAttribute("aria-pressed")).toBe("false");
+      await points.click();
+      await expect.poll(() => points.getAttribute("aria-pressed")).toBe("true");
+      const pointNames = display.getByRole("button", { name: "Point Names", exact: true });
+      await points.focus();
+      await page.keyboard.press("Tab");
+      expect(await pointNames.evaluate(node => node === document.activeElement)).toBe(true);
+      const pointNamesTooltip = display.locator('[data-command-id="toggleCanvasPointNames"] + [role="tooltip"]');
+      await expect.poll(() => pointNamesTooltip.evaluate(node => getComputedStyle(node).opacity)).toBe("1");
+      expect(await pointNamesTooltip.textContent()).toMatch(/State: Off$/);
+    } finally {
+      await page.close();
+    }
+  });
+});
 
 describe("Issue #1899 actual-browser popup layout", () => {
   it("compiles the combined legal fixture and obtains candidates through the canonical Pick owners", () => {

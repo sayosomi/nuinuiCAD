@@ -17,7 +17,7 @@ describe("VS Code viewport status", () => {
     expect(formatVscodeViewportCoordinate(null)).toBe("—");
   });
 
-  it("builds the shared ZOOM/X/Y fields and keeps Canvas on that owner", () => {
+  it("preserves shared ZOOM/X/Y fields and omits only the Canvas zoom heading", () => {
     const viewport = { panX: 20, panY: -10, zoom: 2 };
     const pointer = { x: -35.04, y: 20.06 };
     const expected = [
@@ -27,7 +27,7 @@ describe("VS Code viewport status", () => {
     ];
 
     expect(vscodeViewportStatusFields(viewport, pointer)).toEqual(expected);
-    expect(vscodeCanvasStatusFields(viewport, pointer)).toEqual(expected);
+    expect(vscodeCanvasStatusFields(viewport, pointer)).toEqual([{ label: "", value: "200%" }, ...expected.slice(1)]);
     expect(vscodeViewportStatusFields(viewport, null)).toEqual([
       { label: "ZOOM", value: "200%" },
       { label: "X", value: "—" },
