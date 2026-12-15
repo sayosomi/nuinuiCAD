@@ -597,3 +597,19 @@ it.each(["inner", "none"])("changes only the root base of an optional record pat
     expect(queryDslReferenceSpellingEdits(source, compiled, from + "::aliased.inner?".length)).toEqual({});
   }
 });
+
+it.each(["total", "::total"])("spells the escaped post-loop scalar carry, not the per-iteration read or next target (%s)", name => {
+  const text = [
+    "for i in range(min: 0, max: 2, step: 1) carry total: number = 0 {",
+    "  next total = total + i",
+    "}",
+    `const result: number = ${name}`
+  ].join("\n");
+  const { source, compiled, edit } = use(text, name);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect((name === "total" ? edit.expand : edit.shorten)?.newText).toBe(name === "total" ? "::total" : "total");
+  for (const token of ["next total", "total + i"]) {
+    const caret = source.normalizedSource.indexOf(token) + (token === "next total" ? 6 : 1);
+    expect(queryDslReferenceSpellingEdits(source, compiled, caret)).toEqual({});
+  }
+});

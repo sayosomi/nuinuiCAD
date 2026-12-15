@@ -949,6 +949,44 @@ const recordFieldSpellingAt = (
   return { declaration, reference, range, bindingProof };
 };
 
+const escapedCarryProof = (
+  compiled: CompiledDslDocument, declaration: SourceLexicalDeclaration, occurrence: ScalarOccurrence
+) => {
+  const { selected: { node, binder }, resolutionSite, ownerSite, sourceExpression, nameSpan, sourceOrder } = occurrence;
+  const map = compiled.statementMap;
+  const graph = compiled.bindingVersions;
+  const catalog = compiled.bindingAnalysis?.catalog;
+  if (declaration.kind !== "carry" || declaration.statement.kind !== "element" ||
+      declaration.statement.type !== "forGroup" || node.kind !== "reference" || !node.bindingId ||
+      !declaration.nameSpan || !catalog || !map || !graph) return null;
+  const id = bindingIdForStableStatementId(declaration.statementId);
+  const ownerId = map.statementIdByStatementIndex?.get(declaration.statementIndex);
+  if (!ownerId || map.statementIndexByStatementId?.get(ownerId) !== declaration.statementIndex || node.bindingId !== id) return null;
+  const plan = graph.immutableForGroups?.get(ownerId);
+  const control = plan?.executionOwner;
+  const binding = catalog.bindingsById.get(id);
+  const clause = declaration.statement.forCarries?.find(item => item.name === declaration.name &&
+    sameSpan(item.nameSpan, declaration.nameSpan!));
+  if (!clause || !control || !plan || plan.ownerStatementId !== ownerId ||
+      !Number.isFinite(control.exitSourceOrder) || sourceOrder <= control.exitSourceOrder ||
+      binding?.kind !== "typed" || binding.mutability !== "const" || binding.resolutionMode !== "sourceLookup" ||
+      binding.statementIndex !== declaration.statementIndex || binding.effectiveScopeId !== control.scopeId ||
+      !binding.nameSpan || !sameSpan(binding.nameSpan, clause.nameSpan)) return null;
+  const carries = plan.carries.filter(carry => carry.bindingId === id);
+  if (carries.length !== 1 || !sameSpan(carries[0]!.initializer.span, clause.initializerSpan)) return null;
+  if (sourceExpression) {
+    const refs = sourceExpression.references.filter(ref => ref.name === node.name && sameSpan(ref.nameSpan, nameSpan) &&
+      ref.resolution === "resolved" && ref.target?.kind === "moduleLocal" && ref.target.carryBindingId !== undefined &&
+      ref.target.statementId === ownerId && ref.target.statementIndex === declaration.statementIndex);
+    if (refs.length !== 1) return null;
+  }
+  return (name: string): boolean => {
+    if (shadows(binder, name)) return false;
+    const resolved = resolveCurrentBindingReference(catalog, name, resolutionSite, ownerSite);
+    return resolved?.kind === "resolved" && resolved.binding === binding;
+  };
+};
+
 const recordDefinitionSpellingAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
 ) => {
@@ -1189,6 +1227,10 @@ export const typedReferenceSpellingSiteAt = (
     return { declaration, reference, range, bindingProof };
   }
   if (!node.bindingId || node.optionalCollectionMatch) return null;
+  if (declaration.kind === "carry") {
+    const bindingProof = escapedCarryProof(compiled, declaration, occurrence);
+    return bindingProof ? { declaration, reference, range, bindingProof } : null;
+  }
   if (sourceExpression && !originalBindingMatches(sourceExpression, name, nameSpan, declaration, node.bindingId, documentId)) return null;
   const bindingProof = boundedConstProof(compiled, declaration, node.bindingId, sourceOrder, binder, resolutionSite, ownerSite);
   return bindingProof ? { declaration, reference, range, bindingProof } : null;
