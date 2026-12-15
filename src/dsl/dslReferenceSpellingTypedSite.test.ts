@@ -781,3 +781,23 @@ it.each([false, true])("spells the indexed record field hole with ordinary saved
     expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten?.newText).toBe(token.slice(2));
   }
 });
+
+it("proves the base and both distinct indexes of a record-field collection in a const and a text hole", () => {
+  const { source, compiled } = fixture([
+    "record Row(xs: number[])",
+    "const rows: Row[] = [Row(xs: [7, 8]), Row(xs: [9, 10])]",
+    "const outer: number = 1",
+    "const inner: number = 0",
+    "const result: number = ::rows[::outer].xs[::inner]",
+    'text Tag = label(text: "${::rows[::outer].xs[::inner]}", anchor: none)'
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const token of ["::rows", "::outer", "::inner"]) {
+    const matches = [...source.normalizedSource.matchAll(new RegExp(token, "g"))];
+    expect(matches).toHaveLength(2);
+    for (const { index: from } of matches)
+      expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten).toEqual({
+        from, to: from + token.length, expectedText: token, newText: token.slice(2)
+      });
+  }
+});

@@ -8796,9 +8796,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (!expression || newDiagnostics.length) continue;
       const publicReferenceName = nameCall && (expression.staticNames?.some(name => name.target.kind === "public") ||
         expression.references.some(reference => reference.target?.kind === "deferredModuleScalarExport" && reference.resolution === "resolved"));
-      const indexedRecordField = possibleIndexedRecord && expression.geometryProperties.some(site =>
-        site.resolution === "resolved" && site.authoredOrdinaryMember && site.target?.kind === "recordField" &&
-        site.target.record.kind === "recordCollectionIndex" && site.target.record.collectionTarget.kind === "collectionValue");
+      const indexedRecordField = possibleIndexedRecord && (
+        expression.geometryProperties.some(site =>
+          site.resolution === "resolved" && site.authoredOrdinaryMember && site.target?.kind === "recordField" &&
+          site.target.record.kind === "recordCollectionIndex" && site.target.record.collectionTarget.kind === "collectionValue") ||
+        expression.references.some(site =>
+          site.resolution === "resolved" && site.collectionElementType && site.target?.kind === "recordField" &&
+          site.target.valueType.kind === "array" && site.target.record.kind === "recordCollectionIndex" &&
+          site.target.record.collectionTarget.kind === "collectionValue")
+      );
       if (!publicReferenceName && !indexedRecordField && (!expression.optionalMembers?.length ||
           expression.optionalMembers.some(member => member.resolution !== "resolved" || member.target?.kind !== "recordField"))) continue;
       const statementId = statementIdAt(stableStatementIdByIndex, statementIndex);

@@ -2,13 +2,13 @@ import type { ScalarProgramCollection } from "../scalars/scalarProgram";
 import type { DslArraySemanticValue } from "./geometryArraySemantics";
 import { dslRequiredValueTypeOf } from "./dslValueTypes";
 import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
-import { recordComputedReceiverKeyFor, recordDefaultKeyFor, recordFieldCollectionValueIdFor, recordScalarBindingIdForPath, recordValueCollectionIdFor } from "../scalars/recordScalarLowering";
+import { recordComputedReceiverKeyFor, recordDefaultKeyFor, recordFieldCollectionValueIdFor, recordFieldContentsCollectionIdentityFor, recordFieldContentsCollectionValueIdFor, recordScalarBindingIdForPath, recordValueCollectionIdentityFor, recordValueCollectionIdFor } from "../scalars/recordScalarLowering";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { ScalarExpressionAst, ScalarReferenceNode } from "../scalars/expressionAst";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { resolveCurrentBindingReference, type BindingReferenceSite } from "../scalars/bindingResolution";
-import { beforeStatement, readBindingVersionAtPosition } from "../scalars/bindingVersions";
+import { afterStatement, beforeStatement, readBindingVersionAtPosition } from "../scalars/bindingVersions";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { inheritedCallLocalArgument, type TypedScalarCallExpressionNode, type TypedScalarExpression, type TypedScalarReferenceNode, type TypedScalarCollectionIndexNode, type TypedScalarGeometryPropertyReferenceNode } from "../scalars/typedExpressionAst";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
@@ -291,7 +291,8 @@ const originalBindingMatches = (
 const boundedConstProof = (
   compiled: CompiledDslDocument, declaration: SourceLexicalDeclaration, actualBindingId: string,
   sourceOrder: number, binder: LocalBinder | null, resolutionSite: BindingReferenceSite,
-  ownerSite: Parameters<typeof resolveCurrentBindingReference>[3]
+  ownerSite: Parameters<typeof resolveCurrentBindingReference>[3],
+  phase: "before" | "after" = "before"
 ) => {
   const map = compiled.statementMap;
   const catalog = compiled.bindingAnalysis?.catalog;
@@ -302,7 +303,7 @@ const boundedConstProof = (
       map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex) return null;
   const binding = catalog.bindingsById.get(bindingId);
   const versions = graph.versionIdsByBindingId.get(bindingId);
-  const position = beforeStatement(sourceOrder);
+  const position = phase === "before" ? beforeStatement(sourceOrder) : afterStatement(sourceOrder);
   const target = readBindingVersionAtPosition(graph, bindingId, position);
   if (binding?.kind !== "typed" || binding.mutability !== "const" || binding.resolutionMode !== "sourceLookup" ||
       binding.statementIndex !== declaration.statementIndex || versions?.length !== 1 ||
@@ -980,19 +981,35 @@ const indexedRecordFieldSpellingAt = (
   const map = compiled.statementMap;
   const collections = compiled.typedDependencyGraph?.scalarCollectionOccurrences;
   if (!namespace || !records || !arrays || !map || !collections) return null;
+  const physical = (span: DslSpan) => {
+    const origin = exactPhysicalSpan(compiled.spans, use, span);
+    return origin?.sourceRevision === source.sourceRevision && origin.segments.length === 1 ? origin.segments[0] : undefined;
+  };
   const sites = expression.geometryProperties.flatMap(property => {
-    if (!property.authoredOrdinaryMember || property.resolution !== "resolved" || property.target?.kind !== "recordField" ||
-        property.target.record.kind !== "recordCollectionIndex") return [];
-    const origin = exactPhysicalSpan(compiled.spans, use, property.elementNameSpan);
-    return origin?.sourceRevision === source.sourceRevision && origin.segments.length === 1
-      ? [{ property, span: origin.segments[0]! }] : [];
+    const field = property.target;
+    if (field?.kind !== "recordField" || field.record.kind !== "recordCollectionIndex") return [];
+    const record = field.record;
+    const indexedContents = field.valueType.kind === "array" && expression.references.some(ref =>
+      ref.resolution === "resolved" && ref.collectionElementType && sameSpan(ref.span, property.span) &&
+      ref.target?.kind === "recordField" && ref.target.record.kind === "recordCollectionIndex" &&
+      ref.target.record.collectionValueId === record.collectionValueId &&
+      ref.target.field.recordStatementId === field.field.recordStatementId &&
+      ref.target.field.fieldIndex === field.field.fieldIndex);
+    if (!indexedContents && (!property.authoredOrdinaryMember || property.resolution !== "resolved")) return [];
+    const base = physical(property.elementNameSpan);
+    const index = indexedContents ? physical(field.record.index.ast.span) : undefined;
+    if (!base) return [];
+    return [
+      { property, span: base, base, indexedContents, indexCaret: false },
+      ...(index ? [{ property, span: index, base, indexedContents, indexCaret: true }] : [])
+    ];
   });
   const hit = selectDslCaretTarget(sites, caret, source.normalizedSource.length);
   const selectedField = hit?.property.target;
-  if (!hit || selectedField?.kind !== "recordField" || !selectedField.type ||
+  if (!hit || selectedField?.kind !== "recordField" || (!selectedField.type && !hit.indexedContents) ||
       selectedField.record.kind !== "recordCollectionIndex" || selectedField.collectionFieldPath ||
       selectedField.property !== undefined || selectedField.collectionIndex !== undefined) return null;
-  const { property, span: range } = hit;
+  const { property, base: range } = hit;
   const indexed = selectedField.record;
   const sourceTarget = indexed.collectionTarget;
   if (sourceTarget.kind !== "collectionValue" || !sameSpan(indexed.nameSpan, property.elementNameSpan) ||
@@ -1033,23 +1050,67 @@ const indexedRecordFieldSpellingAt = (
   }
   if (property.property !== names.join(".")) return null;
 
-  const projectedId = recordFieldCollectionValueIdFor(statementId, selectedField.field, path);
-  const projection = collections.get(projectedId);
-  if (projection?.kind !== "recordField" || projection.sourceValueId !== statementId ||
-      projection.field.recordStatementId !== leaf.recordStatementId || projection.field.fieldIndex !== leaf.fieldIndex) return null;
-  const projectedPath = projection.field.fieldPath ?? [projection.field];
-  if (projectedPath.length !== path.length || projectedPath.some((field, i) =>
-    field.recordStatementId !== path[i]?.recordStatementId || field.fieldIndex !== path[i]?.fieldIndex)) return null;
+  const firstIndex = indexed.index.ast;
   const local = (span: DslSpan) => ({ start: span.start - offset, end: span.end - offset });
   const token = local(property.span);
   const actual = findTypedSpellingNode(ast, token, (node): node is TypedScalarCollectionIndexNode =>
-    node.kind === "collectionIndex" && sameSpan(node.span, token));
-  if (!actual || actual.node.name !== indexed.source || actual.node.collectionValueId !== projectedId ||
-      actual.node.collectionLength !== indexed.collectionLength || actual.node.index.type?.kind !== "number" ||
-      !sameSpan(actual.node.index.span, local(indexed.index.ast.span)) ||
-      JSON.stringify(actual.node.type) !== JSON.stringify(projection.field.type)) return null;
-  return { declaration, reference, range, bindingProof: (candidate: string) => !shadows(actual.binder, candidate) };
+    node.kind === "collectionIndex" && sameSpan(node.nameSpan, token));
+  if (!actual || !actual.node.collectionValueId || actual.node.index.type?.kind !== "number") return null;
+  const projection = collections.get(actual.node.collectionValueId);
+  if (!projection) return null;
+  if (!hit.indexedContents) {
+    const projectedId = recordFieldCollectionValueIdFor(statementId, selectedField.field, path);
+    if (actual.node.collectionValueId !== projectedId || projection.kind !== "recordField" ||
+        projection.sourceValueId !== statementId || projection.field.recordStatementId !== leaf.recordStatementId ||
+        projection.field.fieldIndex !== leaf.fieldIndex || actual.node.name !== indexed.source ||
+        actual.node.collectionLength !== indexed.collectionLength || !sameSpan(actual.node.index.span, local(firstIndex.span)) ||
+        JSON.stringify(actual.node.type) !== JSON.stringify(projection.field.type)) return null;
+    const projectedPath = projection.field.fieldPath ?? [projection.field];
+    if (projectedPath.length !== path.length || projectedPath.some((field, i) =>
+      field.recordStatementId !== path[i]?.recordStatementId || field.fieldIndex !== path[i]?.fieldIndex)) return null;
+  } else {
+    const contents = recordFieldContentsCollectionIdentityFor(actual.node.collectionValueId);
+    if (!contents || actual.node.name !== indexed.source + "." + property.property ||
+        contents.fieldPath.length !== path.length || contents.fieldPath.some((field, i) =>
+          field.recordStatementId !== path[i]?.recordStatementId || field.fieldIndex !== path[i]?.fieldIndex)) return null;
+    if (firstIndex.kind === "numberLiteral" && Number.isInteger(firstIndex.value) && firstIndex.value >= 0) {
+      const member = indexed.members?.[firstIndex.value];
+      if (!member || member.typeIdentity !== indexed.typeIdentity ||
+          actual.node.collectionValueId !== recordFieldContentsCollectionValueIdFor(
+            recordValueCollectionIdFor([], member.statementId), path)) return null;
+    } else {
+      const own = recordValueCollectionIdentityFor(contents.recordCollectionValueId);
+      if (!own || own.statementId !== statementId || projection.kind !== "if" ||
+          projection.condition.kind !== "binary" || projection.condition.operator !== "==" ||
+          !sameSpan(projection.condition.left.span, firstIndex.span)) return null;
+    }
+  }
+  if (!hit.indexCaret) return { declaration, reference, range, bindingProof: (candidate: string) => !shadows(actual.binder, candidate) };
+
+  // A dynamic first index is owned by the compiler's selected contents
+  // descriptor; the outer typed node owns only the second index.
+  if (projection.kind !== "if" || projection.condition.kind !== "binary" || projection.condition.operator !== "==" ||
+      !sameSpan(projection.condition.left.span, firstIndex.span)) return null;
+  const read = scalarSite(source, compiled, useIndex, caret, projection.condition.left, 0, actual.binder);
+  if (read?.node.kind !== "reference" || !read.node.bindingId || !read.node.type) return null;
+  const { name, nameSpan, bindingId } = read.node;
+  const parsedIndex = parseDslSourceReference(name);
+  if (parsedIndex.kind !== "valid" || parsedIndex.reference.pathText !== name) return null;
+  const indexReference = parsedIndex.reference;
+  const indexLookup = resolveSourceLexicalPath(namespace, useIndex, indexReference.path);
+  if (indexLookup.kind !== "resolved") return null;
+  const indexDecl = indexLookup.declaration;
+  const documentId = compiled.moduleRuntimeContext?.rootDocumentId ??
+    (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.documentId;
+  const scopeId = compiled.bindingAnalysis?.catalog.scopeIndex.scopeOfStatement.get(useIndex);
+  if (scopeId === undefined || !originalBindingMatches(indexed.index, name, nameSpan, indexDecl, bindingId, documentId)) return null;
+  // The collection selector's source clock is its inclusive prerequisite
+  // boundary, not the declaration clock of the expression using the field.
+  const bindingProof = boundedConstProof(compiled, indexDecl, bindingId, projection.sourceOrder, read.binder,
+    { scopeId, statementIndex: useIndex }, { kind: "ownerless" }, "after");
+  return bindingProof ? { declaration: indexDecl, reference: indexReference, range: read.span, bindingProof } : null;
 };
+
 
 const rootRecordSpellingSite = (compiled: CompiledDslDocument, useIndex: number, statementId: string) => {
   const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
