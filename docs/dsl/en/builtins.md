@@ -47,6 +47,10 @@ positional.
 | `spreadAngle` | spreadAngle(length: number, spread: number) -> number | `dsl-ref:builtin:spreadAngle` |
 <!-- dsl-ref:builtin:string -->
 | `string` | string(choice(...)) -> string | `dsl-ref:builtin:string` |
+<!-- dsl-ref:builtin:nameOf -->
+| `nameOf` | nameOf(ref) -> string | `dsl-ref:builtin:nameOf` |
+<!-- dsl-ref:builtin:sourceName -->
+| `sourceName` | sourceName(ref) -> string? | `dsl-ref:builtin:sourceName` |
 <!-- dsl-ref:builtin:distance -->
 | `distance` | distance(point, point) -> number | `dsl-ref:builtin:distance` |
 <!-- dsl-ref:builtin:angle -->
@@ -70,6 +74,29 @@ positional.
 expressions and evaluates to the binary64 value `3.141592653589793`. `PI` is
 not an alias, `pi()` is not a function call, and `pi` cannot be declared as a
 user binding.
+
+## Declaration names and value sources
+
+`nameOf(ref)` returns the last name of the resolved declaration, parameter,
+or public slot as a string. It does not evaluate the referenced value or
+create an evaluation dependency. A named drawable can be disabled and still
+have a name. A string containing a name is not a reference.
+
+`sourceName(ref)` returns an optional string. A named scalar initialized by a
+literal gives its own name; a simple alias follows the original binding.
+A Module parameter follows the supplied argument, or its default only when
+the argument is omitted. Passing an anonymous literal or generally computing
+a value does not give it a name. Reading a public slot returns its public
+name, never the private backing name. An explicitly authored numeric
+construction input can be inspected with `Arc#input#radius`; it is not the
+computed radius of the geometry. Absent provenance is `none`; an invalid
+reference or failed evaluation is still an error.
+
+```text
+const Width: number = 10
+const Alias: number = Width
+const Caption: string = nameOf(Alias) + ": " + (sourceName(Alias) ?? "unnamed")
+```
 
 ## Scalar arithmetic
 

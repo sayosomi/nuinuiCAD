@@ -1777,6 +1777,44 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         reference
       ),
       resolveBareReference: bareResolver,
+      resolveStaticName: input.stagedRootScalarReferenceRoles ? operand => {
+        const base = operand.kind === "referenceAccess" ? operand.receiver : operand;
+        if (base.kind !== "reference" || base.localArgumentDotSpan || isMappedBinder(base.name, base.nameSpan)) return null;
+        if (operand.kind === "referenceAccess") {
+          const [member] = operand.postfix;
+          if (operand.postfix.length !== 1 || member?.kind !== "member" || member.optional) return null;
+          const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, base, member);
+          const slot = qualified && qualifiedScalarExportFor(qualified);
+          if (!qualified || (slot?.kind !== "scalar" && slot?.kind !== "geometry")) return null;
+          return {
+            value: qualified.exportName, nameSpan: qualified.memberSpan,
+            target: { kind: "public", family: slot.kind, instanceStatementId: qualified.instance.statementId,
+              instanceSpan: qualified.instanceSpan, exportName: qualified.exportName,
+              exportedStatementId: slot.exportedStatementId, exportedIdentity: slot.exportedIdentity }
+          };
+        }
+        if (operand.kind !== "reference") return null;
+        const lookup = resolveModuleLexicalPath(lookupIndex, ownerIndex, parseDslReferenceToken(operand.name));
+        if (lookup.kind === "parameter") {
+          const parameter = lookup.parameter.parameter;
+          const type = dslRequiredValueTypeOf(parameter.valueType);
+          if (lookup.definition.statementIndex !== ownerIndex || (!scalarTypeOfDslValueType(type) && !isDslGeometryValueType(type))) return null;
+          return {
+            value: parameter.name, nameSpan: operand.nameSpan,
+            target: { kind: "parameter", slot: { definitionStatementId: parameter.definitionStatementId,
+              parameterIndex: parameter.parameterIndex, definitionIdentity: parameter.definitionIdentity } }
+          };
+        }
+        if (lookup.kind !== "resolved" || moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) !== ownerIndex) return null;
+        const declaration = lookup.declaration;
+        if (declaration.kind !== "geometry") {
+          if (declaration.kind !== "typedDeclaration" || declaration.statement.kind !== "typedDeclaration") return null;
+          const type = dslRequiredValueTypeOf(declaration.statement.valueType);
+          if (!scalarTypeOfDslValueType(type) && !isDslGeometryValueType(type)) return null;
+        }
+        return { value: declaration.name, nameSpan: operand.nameSpan,
+          target: { kind: "local", statementId: declaration.statementId } };
+      } : undefined,
       resolveGeometryProperty: geometryPropertyResolver,
       canResolveAuthoredCollectionIndex: input.stagedRootScalarReferenceRoles ? ({ receiver, member }) =>
         !isMappedBinder(receiver.name, receiver.nameSpan) && resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, member) !== null : undefined,
@@ -8675,7 +8713,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
   const rootOptionalTextHolesByStatementId = new Map<StatementIdentity, ModuleTextTemplateHoleSite[]>();
   if (input.stagedRootScalarReferenceRoles) for (const [statementIndex, statement] of statements.entries()) {
-    if (statement.kind !== "element" || statement.type !== "text" || statement.enclosing) continue;
+    if (statement.kind !== "element" || statement.type !== "text" || moduleOwnerIndexOf(statements, statementIndex) !== null) continue;
     const attr = statement.attrs.find(candidate => candidate.key === "text");
     if (!attr) continue;
     const source = " ".repeat(attr.valueStart) + attr.value;
@@ -8684,7 +8722,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     for (const hole of scanned.segments) {
       if (hole.kind !== "hole") continue;
       const raw = source.slice(hole.contentSpan.start, hole.contentSpan.end);
-      if (!raw.includes("?.")) continue;
+      const nameCall = /\b(?:nameOf|sourceName)\s*\(/u.test(raw);
+      if (!nameCall && (!raw.includes("?.") || statement.enclosing)) continue;
       const before = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;
       const expression = analyzeExpression(statementIndex, null, raw, hole.contentSpan,
         hole.stringOperand ? { kind: "string" } : null,
@@ -8695,11 +8734,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (diagnostics?.length === 0) localDiagnosticsByStatement.delete(statementIndex);
       // An invalid or unsupported hole still receives the existing template
       // diagnostic; this narrow handoff publishes only an exact checked proof.
-      if (!expression?.optionalMembers?.length || newDiagnostics.length ||
-          expression.optionalMembers.some(member => member.resolution !== "resolved" || member.target?.kind !== "recordField")) continue;
+      if (!expression || newDiagnostics.length) continue;
+      const publicReferenceName = nameCall && (expression.staticNames?.some(name => name.target.kind === "public") ||
+        expression.references.some(reference => reference.target?.kind === "deferredModuleScalarExport" && reference.resolution === "resolved"));
+      if (!publicReferenceName && (!expression.optionalMembers?.length ||
+          expression.optionalMembers.some(member => member.resolution !== "resolved" || member.target?.kind !== "recordField"))) continue;
       const statementId = statementIdAt(stableStatementIdByIndex, statementIndex);
       const sites = rootOptionalTextHolesByStatementId.get(statementId) ?? [];
-      sites.push({ span: hole.span, contentSpan: hole.contentSpan, expression });
+      sites.push({ span: hole.span, contentSpan: hole.contentSpan, expression,
+        ...(publicReferenceName ? { publicReferenceName: true } : {}) });
       rootOptionalTextHolesByStatementId.set(statementId, sites);
     }
   }

@@ -8,7 +8,7 @@ import { parseDslTypedDeclarationStatement } from "./dslDeclarationParser";
 import type { DslSpan } from "./dslTypes";
 import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext } from "../scalars/scalarExpressionPositionClassifier";
 import type { ScalarType } from "../scalars/types";
-import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, nominalRecordTypeOfDslValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
+import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, nominalRecordTypeOfDslValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import {
   typedGeometryPropertyCompletionContextAt,
@@ -19,6 +19,7 @@ export type TypedDeclarationInitializerCompletionContext = {
   declaredType: ScalarType;
   positionContext: ScalarExpressionCompletionContext;
   geometryProperty?: TypedGeometryPropertyCompletionContext;
+  optionalInitializerStart?: true;
 };
 
 export type RecordDeclarationInitializerCompletionContext = {
@@ -104,7 +105,10 @@ export const typedDeclarationInitializerCompletionContext = (
   }
   const positionContext = scalarExpressionCompletionContextAt(logicalText, pos, span, declaredType, authoredGeometry);
   if (!positionContext) return null;
-  return { declaredType, positionContext };
+  return { declaredType, positionContext,
+    ...(isDslOptionalValueType(statement.valueType) && declaredType.kind === "string" && positionContext.kind === "operand" &&
+      logicalText.slice(span.start, positionContext.from).trim() === "" ? { optionalInitializerStart: true as const } : {})
+  };
 };
 
 export const geometryValueInitializerCompletionContextAt = (

@@ -40,6 +40,12 @@ export interface ScalarStringLiteralNode {
   readonly kind: "stringLiteral";
   readonly span: ScalarSpan;
   readonly value: string;
+  /** Source-only occurrence proof for a compiler-folded local nameOf. */
+  readonly staticNameReference?: {
+    readonly statementId: string;
+    readonly nameSpan: ScalarSpan;
+    readonly name: string;
+  };
 }
 
 export interface ScalarBooleanLiteralNode {

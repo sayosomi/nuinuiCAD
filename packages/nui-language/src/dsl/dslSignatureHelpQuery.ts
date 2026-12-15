@@ -1,3 +1,4 @@
+import { dslValueTypeName } from "./dslValueTypes";
 import { transformCopyDeclarationArguments } from "./dslExtractParser";
 import {
   dslCallCompletionContextAt,
@@ -93,7 +94,7 @@ const builtinTypeName = (type: BuiltinParameterType): string =>
       ? "choice(...)"
       : type.kind === "geometryEndpoint"
         ? "endpoint"
-        : scalarTypeName(type);
+        : type.kind === "namedReference" ? "ref" : scalarTypeName(type);
 
 const moduleTypeName = (type: DslModuleParameterType | null): string | undefined => {
   if (!type) return undefined;
@@ -244,7 +245,7 @@ const builtinParameter = (
   parameter: BuiltinFunctionSignature["parameters"][number]
 ): DslSignatureHelpParameter => {
   const named = "name" in parameter ? parameter.name : `arg${parameterIndex + 1}`;
-  const scalarType = typeof parameter.type === "string" || parameter.type.kind === "anyChoice" || parameter.type.kind === "geometryEndpoint"
+  const scalarType = typeof parameter.type === "string" || parameter.type.kind === "anyChoice" || parameter.type.kind === "geometryEndpoint" || parameter.type.kind === "namedReference"
     ? null
     : parameter.type as ScalarType;
   const documentationKey = "name" in parameter
@@ -271,7 +272,7 @@ const builtinSignaturesFor = (definition: BuiltinFunctionDefinition): readonly D
     parameters: signature.parameters.map((parameter, parameterIndex) =>
       builtinParameter(definition.name, signatureIndex, parameterIndex, parameter)
     ),
-    returnType: builtinTypeName(signature.returnType),
+    returnType: dslValueTypeName(signature.returnType),
     documentation: { key: `signatureHelp.builtin.${definition.name}` }
   }));
 

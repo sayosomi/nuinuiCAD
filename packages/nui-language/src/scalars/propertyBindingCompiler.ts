@@ -26,7 +26,8 @@ import { collectScalarExpressionReferences } from "./expressionReferenceCollecto
 import { isScalarTypeAssignable } from "./scalarAssignability";
 import { dslRequiredValueTypeOf, isDslOptionalValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import type { ScalarType } from "./types";
-import type { ScalarExpressionAst } from "./expressionAst";
+import type { ScalarExpressionAst, ScalarStringLiteralNode } from "./expressionAst";
+import { projectAuthoredInitializerAccesses } from "./typedDeclarationAnalysis";
 import type { ScalarExpressionResolvedGeometryProperty, TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
 import { resolveGeometryPropertyMetadata } from "./typedGeometryPropertyResolution";
@@ -55,6 +56,7 @@ export type ScalarValueSource =
   | {
       kind: "expression";
       expression: TypedScalarExpression;
+      staticNameReferences?: readonly NonNullable<ScalarStringLiteralNode["staticNameReference"]>[];
       type: ScalarType;
       span: DslSpan;
     };
@@ -87,6 +89,8 @@ export type CompilePropertyBindingsInput = {
   elementIdByStatementIndex: ReadonlyMap<number, ElementId>;
   elements: readonly CadElement[];
   bindingAnalysis: BindingAnalysis;
+  scalarSourceName?: (bindingId: BindingId) => string | null | undefined;
+  projectStaticNameForStatement?: (statementIndex: number) => Parameters<typeof projectAuthoredInitializerAccesses>[6];
   spans: DiagnosticSpanContext;
   includeStatement?: DslStatementInclusion;
   authoredGeometryForStatement?: (statementIndex: number) =>
@@ -118,6 +122,7 @@ type Candidate = {
   span: DslSpan;
   ast: NonNullable<ReturnType<typeof parseScalarExpression>["ast"]>;
   references: readonly { name: string; span: DslSpan }[];
+  staticNameReferences?: readonly NonNullable<ScalarStringLiteralNode["staticNameReference"]>[];
 };
 
 /** Exact-span-or-nothing (Task 48): see typedDeclarationAnalysis.ts's
@@ -189,6 +194,8 @@ export const compilePropertyBindings = ({
   elementIdByStatementIndex,
   elements,
   bindingAnalysis,
+  scalarSourceName,
+  projectStaticNameForStatement,
   spans,
   includeStatement,
   authoredGeometryForStatement,
@@ -255,7 +262,15 @@ export const compilePropertyBindings = ({
       const key = propertyBindingOccurrenceKey(statementIndex, parameterKey);
       const scopeId = bindingAnalysis.catalog.scopeIndex.scopeOfStatement.get(statementIndex)
         ?? bindingAnalysis.catalog.scopeIndex.rootScopeId;
-      const references = collectPropertyReferences(parsed.ast, authoredGeometry);
+      const staticNameReferences: NonNullable<ScalarStringLiteralNode["staticNameReference"]>[] = [];
+      const projectStaticName = labelText ? projectStaticNameForStatement?.(statementIndex) : undefined;
+      const ast = projectStaticName ? projectAuthoredInitializerAccesses(parsed.ast, undefined, undefined, undefined, undefined, true,
+        (call, localBinders) => {
+          const projected = projectStaticName(call, localBinders);
+          if (projected?.staticNameReference) staticNameReferences.push(projected.staticNameReference);
+          return projected;
+        }) : parsed.ast;
+      const references = collectPropertyReferences(ast, authoredGeometry);
       candidates.push({
         key,
         statement,
@@ -263,8 +278,9 @@ export const compilePropertyBindings = ({
         parameterKey,
         expectedType,
         span,
-        ast: parsed.ast,
-        references
+        ast,
+        references,
+        ...(staticNameReferences.length ? { staticNameReferences } : {})
       });
       references.forEach((reference, index) => requests.push({ key: `${key}:${index}`, name: reference.name, site: { scopeId, statementIndex } }));
     }
@@ -357,6 +373,8 @@ export const compilePropertyBindings = ({
 
     const checked = typecheckScalarExpression(prepared.ast, {
       expectedType: candidate.expectedType,
+      resolveSourceName: scalarSourceName && (operand => operand.kind === "reference" && operand.bindingId
+        ? scalarSourceName(operand.bindingId) : undefined),
       references: prepared.references,
       geometryPropertyReferences: geometryResolution.geometryPropertyReferences
     });
@@ -417,6 +435,7 @@ export const compilePropertyBindings = ({
       sourcesByOccurrenceKey.set(candidate.key, {
         kind: "expression",
         expression: checked.typed,
+        ...(candidate.staticNameReferences ? { staticNameReferences: candidate.staticNameReferences } : {}),
         type: checked.type,
         span: candidate.span
       });

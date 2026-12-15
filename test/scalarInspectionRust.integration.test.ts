@@ -1,4 +1,4 @@
-import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, readDslEvaluationResult, tokenizeScalarExpression, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, queryDslDefinition, readDslEvaluationResult, tokenizeScalarExpression, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -3263,6 +3263,282 @@ it.each([false, true])("#2367 S4 keeps exact callee results across visibility, f
         expect(directConstructionEvaluationResultRows(evaluated, hidden!)).toEqual(limit === 0 ? null : pointRows(3, 4));
         expect(directConstructionEvaluationResultRows(evaluated, healthy!)).toEqual(limit === undefined ? pointRows(11, 12) : null);
       }
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+describe("#2417 authored reference names", () => {
+  it.each([
+    {
+      scenario: "static name without a dependency on the drawable being evaluated",
+      lines: [
+        "const Waist: number = 10",
+        'text Tag = label(text: nameOf(Tag) + "/" + nameOf(Waist) + "/" + nameOf(Future), anchor: (3, 4), size: 2)',
+        "point Future = coordinate(x: 0, y: 0, enabled: false)"
+      ],
+      expected: "Tag/Waist/Future"
+    },
+    {
+      scenario: "a standalone nameOf as the entire text argument without scalar bindings",
+      lines: ["text Tag = label(text: nameOf(Tag), anchor: (3, 4), size: 2)"],
+      expected: "Tag"
+    },
+    {
+      scenario: "a static name in a typed scalar initializer",
+      lines: [
+        "group Outer {",
+        "  const Width: number = 10",
+        "}",
+        "const Caption: string = nameOf(Outer::Width)",
+        "text Tag = label(text: Caption, anchor: (3, 4), size: 2)"
+      ],
+      expected: "Width"
+    },
+    {
+      scenario: "the static name of a public slot instead of its private backing declaration",
+      lines: [
+        "module Pattern() {",
+        "  const Internal: number = 10",
+        "  point Guide = coordinate(x: 0, y: 0, enabled: false)",
+        "  export { Width: Internal, Mark: Guide }",
+        "}",
+        "instance P = Pattern()",
+        "const Alias: number = (P.Width)",
+        'const PName: string = sourceName(P.Width) ?? "none"',
+        'const AliasName: string = sourceName(Alias) ?? "none"',
+        'const Caption: string = nameOf(P.Width) + "/" + nameOf(P.Mark) + "/" + PName + "/" + AliasName',
+        "text Tag = label(text: Caption, anchor: (3, 4), size: 2)"
+      ],
+      expected: "Width/Mark/Width/Width"
+    },
+    {
+      scenario: "declared numeric input provenance rather than a computed geometry attribute",
+      lines: [
+        "const Radius: number = 10",
+        "arc Named = arc(center: (0, 0), radius: Radius, start: 0, end: 90, direction: @counterclockwise)",
+        "arc Literal = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+        "arc Formula = arc(center: (0, 0), radius: Radius + 1, start: 0, end: 90, direction: @counterclockwise)",
+        "const Alias: number = Named#input#radius",
+        'const A: string = sourceName(Alias) ?? "none"',
+        'const B: string = sourceName(Literal#input#radius) ?? "none"',
+        'const C: string = sourceName(Formula#input#radius) ?? "none"',
+        'text Tag = label(text: A + "/" + B + "/" + C, anchor: (3, 4), size: 2)'
+      ],
+      expected: "Radius/none/none"
+    },
+    ...[
+      ["nameOf(P.Width)", "Width"],
+      ['sourceName(P.Width) ?? "none"', "Width"],
+      ['"name=${nameOf(P.Width)}"', "name=Width"],
+      ['"origin=${sourceName(P.Width) ?? Fallback}"', "origin=Width"]
+    ].map(([expression, expected]) => ({
+      scenario: "public reference name in a label: " + expression,
+      lines: [
+        "module Pattern() {",
+        "  const Secret: number = 10",
+        "  export { Width: Secret }",
+        "}",
+        "instance P = Pattern()",
+        'const Fallback: string = "none"',
+        `text Tag = label(text: ${expression}, anchor: (3, 4), size: 2)`
+      ],
+      expected
+    })),
+    {
+      scenario: "lexical shadowing and explicit Group qualification",
+      lines: [
+        "const Waist: number = 10",
+        "group Outer {",
+        "  const Width: number = 10",
+        "  group Inner {",
+        "    const Width: number = Waist",
+        '    text Tag = label(text: nameOf(Outer::Width) + "/" + (sourceName(Width) ?? "none"), anchor: (3, 4), size: 2)',
+        "  }",
+        "}"
+      ],
+      expected: "Width/Waist"
+    },
+    {
+      scenario: "an alias chain versus a same-value independent producer and an anonymous calculation",
+      lines: [
+        "const Waist: number = 10",
+        "const Width: number = Waist",
+        "const RoundTrip: number = Width",
+        "const Independent: number = 10",
+        "const Formula: number = Waist * 2",
+        'const Left: string = sourceName(RoundTrip) ?? "none"',
+        'const Middle: string = sourceName(Independent) ?? "none"',
+        'const Right: string = sourceName(Formula) ?? "none"',
+        'text Tag = label(text: Left + "/" + Middle + "/" + Right, anchor: (3, 4), size: 2)'
+      ],
+      expected: "Waist/Independent/none"
+    }
+  ])("renders $scenario through actual TypeScript and Rust", async ({ lines, expected }) => {
+    const source = ["nui 1", ...lines].join("\n");
+    const fixture = fixtureFromSource(source, true);
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    if (expected === "Tag/Waist/Future") {
+      const resolution = fixture.compiled!.doc;
+      const template = [...resolution.textTemplates!.values()].find(value => value.staticNameReferences?.length === 3);
+      expect(template?.staticNameReferences?.map(ref => ref.name)).toEqual(["Tag", "Waist", "Future"]);
+      expect(template?.dependencies).toEqual([]);
+      for (const [name, declaration] of [["Tag", "text Tag"], ["Waist", "const Waist"], ["Future", "point Future"]]) {
+        const position = source.indexOf(`nameOf(${name})`) + "nameOf(".length;
+        const from = source.indexOf(declaration!) + declaration!.lastIndexOf(" ") + 1;
+        expect(queryDslDefinition({ source: { normalizedSource: source, sourceRevision: 1 }, position,
+          semantic: { sourceRevision: 1, compiled: resolution } })?.declarationRange).toEqual({ from, to: from + name!.length });
+      }
+    }
+    const text = fixture.elements.find(element => element.type === "text" && element.name === "Tag");
+    if (!text) throw new Error("expected the authored Tag drawable");
+    const options = optionsFor(fixture);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+        await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+        const evaluated = evaluationPayloadToResult(payload);
+        expect(evaluated.errors).toEqual([]);
+        expect(evaluated.computedGeometry.get(text.id)).toMatchObject({ kind: "text", elementId: text.id, text: expected });
+      }
+    } finally { await rust.dispose(); }
+  }, 60_000);
+});
+
+it("#2417 propagates a failed evaluated source instead of substituting an unnamed result", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "const Zero: number = 0",
+    "const Bad: number = 10 / Zero",
+    'text Failed = label(text: sourceName(Bad) ?? "unnamed", anchor: (0, 0), size: 2)',
+    'text Control = label(text: sourceName(Zero) ?? "unnamed", anchor: (0, 3), size: 2)'
+  ].join("\n"), true);
+  const failed = fixture.elements.find(element => element.name === "Failed")!;
+  const control = fixture.elements.find(element => element.name === "Control")!;
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors.some(error => error.elementId === failed.id)).toBe(true);
+      expect(evaluated.computedGeometry.has(failed.id)).toBe(false);
+      expect(evaluated.computedGeometry.get(control.id)).toMatchObject({ kind: "text", text: "Zero" });
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it("#2417 names a Module parameter and a disabled drawable without reading their values", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "module Pattern(Width: number) {",
+    '  const Caption: string = nameOf(Width) + "/" + nameOf(Guide)',
+    "  point Guide = coordinate(x: Width, y: 0, enabled: false)",
+    "  text Note = label(text: Caption, anchor: (0, 0), size: 2)",
+    "}",
+    "instance First = Pattern(Width: 4)",
+    "instance Second = Pattern(Width: 19)"
+  ].join("\n"), true);
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect([...evaluated.computedGeometry.values()].flatMap(geometry => geometry.kind === "text" ? [geometry.text] : []))
+        .toEqual(["Width/Guide", "Width/Guide"]);
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it("#2417 distinguishes supplied, default, anonymous and forwarded Module origins per instance", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "const DefaultWidth: number = 10",
+    "const FirstWidth: number = 10",
+    "const SecondWidth: number = 10",
+    "module Leaf(Width: number = DefaultWidth) {",
+    '  text Note = label(text: sourceName(Width) ?? "unnamed", anchor: (0, 0), size: 2)',
+    "}",
+    "module Wrapper(Width: number) {",
+    "  instance Child = Leaf(Width: Width)",
+    "}",
+    "instance First = Leaf(Width: FirstWidth)",
+    "instance Default = Leaf()",
+    "instance Anonymous = Leaf(Width: 10)",
+    "instance Forwarded = Wrapper(Width: SecondWidth)"
+  ].join("\n"), true);
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect([...evaluated.computedGeometry.values()].flatMap(geometry => geometry.kind === "text" ? [geometry.text] : []).sort())
+        .toEqual(["DefaultWidth", "FirstWidth", "SecondWidth", "unnamed"]);
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it("#2417 reads the saved public slot identity without exposing the backing name", async () => {
+  const source = [
+    "nui 1", 'import "./parts.nui" as lib',
+    "const Secret: number = 10",
+    "instance Part = lib::Pattern()",
+    "const Alias: number = Part.VisibleWidth",
+    'const A: string = nameOf(Part.VisibleWidth)',
+    'const B: string = sourceName(Alias) ?? "none"',
+    'text Tag = label(text: A + "/" + B, anchor: (0, 0), size: 2)'
+  ].join("\n");
+  const dependency = [
+    "nui 1", "const DefaultWidth: number = 10", "export module Pattern(Width: number = DefaultWidth) {",
+    "  const Secret: number = Width",
+    '  const Caption: string = sourceName(Width) ?? "unnamed"',
+    "  text Note = label(text: Caption, anchor: (0, 0), size: 2)",
+    "  export { VisibleWidth: Secret }", "}"
+  ].join("\n");
+  const root = { kind: "root-current" as const, sourceRevision: 1, normalizedSource: source,
+    documentId: documentIdFromHost("file:///source-name/main.nui") };
+  const graph = await buildMultiDocumentImportGraph({
+    root, declarationContributors: [moduleDeclarationContributor],
+    loader: { loadSavedDependency: async (_importer, request) => request === "./parts.nui"
+      ? { status: "loaded", snapshot: { kind: "dependency-saved",
+        documentId: documentIdFromHost("file:///source-name/parts.nui"),
+        savedSourceFingerprint: savedSourceFingerprintFromHost("source-name-parts"), normalizedSource: dependency } }
+      : { status: "failed", reason: "missing" } }
+  });
+  const artifact = graph.nodes.get(root.documentId)!.artifact;
+  const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }));
+  expect(context.valid).toBe(true);
+  const compiled = compileDslDocument(source, { preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+    sourceRevision: root.sourceRevision, moduleRuntimeContext: context, stagedRootScalarReferenceRoles: true });
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("missing current saved graph result");
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+  expect(canUseRustEvaluationForElements(elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(elements, options), await rust.evaluateInput(buildRustEvaluationInput(elements, options))]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect([...evaluated.computedGeometry.values()].flatMap(geometry => geometry.kind === "text" ? [geometry.text] : []).sort())
+        .toEqual(["DefaultWidth", "VisibleWidth/VisibleWidth"]);
     }
   } finally { await rust.dispose(); }
 }, 60_000);

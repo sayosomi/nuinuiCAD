@@ -1,3 +1,5 @@
+import { projectLocalNameOfCall } from "../dsl/dslReferenceNameSemantics";
+import { classifyScalarInitializer, createScalarSourceNameLookup, scalarSourceOriginStep, unwrapScalarInitializer } from "./scalarSourceNames";
 import { bezierKnotScalarArguments, parseBezierKnots } from "../dsl/dslBezierKnots";
 import { constructionFor } from "../dsl/dslConstructions";
 import { geometryLocalArgumentParameters, containsCallLocalArgument, hasNamedBuiltinLocalArgument, parseCallLocalArgumentExpression } from "./callLocalArgumentReferences";
@@ -69,6 +71,8 @@ export type TypedDeclarationAnalysis = {
   bindingAnalysis: BindingAnalysis;
   typedInitializerByBindingId: ReadonlyMap<BindingId, TypedScalarExpression>;
   positionMap: ScalarProgramPositionMap;
+  staticNameReferencesByStatementIndex?: ReadonlyMap<number, readonly StaticNameReference[]>;
+  scalarSourceName?: ReturnType<typeof createScalarSourceNameLookup>;
   foreignRecordDefaultSlots?: readonly ForeignRecordDefaultSlot[];
   deferredRecordDefaultProjections?: readonly DeferredRecordDefaultProjection[];
   /** Typechecked definition-site expressions; never ordinary program slots. */
@@ -159,6 +163,7 @@ type AuthoredOrdinaryMemberProof = Pick<Extract<ScalarExpressionAst, { kind: "ge
   "span" | "elementName" | "elementNameSpan" | "property" | "propertySpan"> & { authoredRecordGeometry?: true };
 
 type ParsedInitializer = { ast: ScalarExpressionAst; references: readonly TypedDeclarationReference[] };
+type StaticNameReference = NonNullable<Extract<ScalarExpressionAst, { kind: "stringLiteral" }>["staticNameReference"]>;
 
 // The root catalog still owns dependencies and lazy branch handling. Give
 // it the source reference only after Module semantics proved this exact slot.
@@ -168,7 +173,8 @@ export const projectAuthoredInitializerAccesses = (
   ordinaryMembers: ReadonlyMap<number, AuthoredOrdinaryMemberProof> | undefined,
   publicCollections: ReadonlyMap<number, number> | undefined,
   resolvesLocalOrdinaryMember?: (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => boolean,
-  rootTextValueOnly?: true
+  rootTextValueOnly?: true,
+  projectStaticName?: (call: Extract<ScalarExpressionAst, { kind: "call" }>, localBinders: ReadonlySet<string>) => Extract<ScalarExpressionAst, { kind: "stringLiteral" }> | null
 ): ScalarExpressionAst => {
   const localBinders = new Set<string>();
   const visit = (node: ScalarExpressionAst): ScalarExpressionAst => {
@@ -222,7 +228,8 @@ export const projectAuthoredInitializerAccesses = (
         if (binder) localBinders.delete(binder);
         return { ...arm, expression };
       }) };
-      case "call": return { ...node, args: node.args.map(arg => ({ ...arg, expression: visit(arg.expression) })) };
+      case "call": return projectStaticName?.(node, localBinders) ??
+        { ...node, args: node.args.map(arg => ({ ...arg, expression: visit(arg.expression) })) };
       default: return node;
     }
   };
@@ -783,6 +790,7 @@ export const analyzeTypedDeclarations = ({
   includeStatement: includeStatementOption,
   sourceNamespace,
   stagedRootScalarReferenceRoles,
+  collectScalarSourceNames,
   additionalBindings,
   additionalBindingResolver,
   additionalGeometryResolver,
@@ -793,6 +801,8 @@ export const analyzeTypedDeclarations = ({
   authoredScalarMembers,
   authoredOrdinaryMembers,
   authoredPublicCollections,
+  authoredStaticNames,
+  authoredPublicScalarSourceName,
   pendingAuthoredModuleProperties,
   additionalGeometryPropertyResolver,
   resolveGeometryStageSelection,
@@ -809,6 +819,7 @@ export const analyzeTypedDeclarations = ({
   includeStatement?: (statement: DslStatement, statementIndex: number) => boolean;
   sourceNamespace?: SourceLexicalNamespaceIndex;
   stagedRootScalarReferenceRoles?: true;
+  collectScalarSourceNames?: true;
   additionalBindings?: readonly BindingSeed[];
   additionalBindingResolver?: SourceNamespaceBindingResolver;
   additionalGeometryResolver?: (input: Parameters<NonNullable<ResolveBuiltinGeometryArgumentsInput["additionalGeometryResolver"]>>[0] & {
@@ -821,6 +832,8 @@ export const analyzeTypedDeclarations = ({
   authoredScalarMembers?: (statementIndex: number) => ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }> | undefined;
   authoredOrdinaryMembers?: (statementIndex: number) => ReadonlyMap<number, AuthoredOrdinaryMemberProof> | undefined;
   authoredPublicCollections?: (statementIndex: number) => ReadonlyMap<number, number> | undefined;
+  authoredStaticNames?: (statementIndex: number) => readonly import("../dsl/moduleSemanticTypes").ModuleStaticNameReference[] | undefined;
+  authoredPublicScalarSourceName?: (statementIndex: number, span: DslSpan) => string | undefined;
   pendingAuthoredModuleProperties?: (statementIndex: number) => ReadonlyMap<number, Extract<ScalarExpressionResolvedGeometryProperty, { kind: "pendingAuthoredModuleProperty" }>> | undefined;
   additionalInitializers?: readonly AdditionalScalarInitializer[];
   /** Synthetic bindings used to typecheck an embedded expression but never
@@ -1002,6 +1015,7 @@ export const analyzeTypedDeclarations = ({
       });
     }
     if (statement.kind !== "element" && statement.kind !== "group") return false;
+    if (stagedRootScalarReferenceRoles && statement.attrs.some(attr => /\bnameOf\s*\(/u.test(attr.value))) return true;
     const elementId = reconciledContainers.elementIdByStatementIndex.get(statementIndex);
     const element = elementId ? elementsById.get(elementId) : undefined;
     if (!element) return false;
@@ -1099,6 +1113,7 @@ export const analyzeTypedDeclarations = ({
     binding.kind === "typed" && scalarExpressionTypeOfDslValueType(binding.declaredType) !== null;
 
   const parsedByBindingId = new Map<BindingId, ParsedInitializer>();
+  const staticNameReferencesByStatementIndex = new Map<number, StaticNameReference[]>();
   const diagnostics: DslDiagnostic[] = [];
   for (const binding of catalog.bindings) {
     if (!isScalarTypedBinding(binding) || !analyzesInitializer(binding.id, binding.resolutionMode)) continue;
@@ -1141,7 +1156,21 @@ export const analyzeTypedDeclarations = ({
             return owner?.kind === "resolved" &&
               (owner.declaration.kind === "typedDeclaration" || owner.declaration.kind === "carry") &&
               additionalGeometryPropertyResolver?.(site)?.kind === "collection";
-          } : undefined);
+          } : undefined, undefined,
+          sourceNamespace && !additional && stagedRootScalarReferenceRoles
+            ? (call, localBinders) => {
+                const named = call.name === "nameOf" ? authoredStaticNames?.(statementIndex)?.find(proof =>
+                  proof.callSpan.start === call.span.start && proof.callSpan.end === call.span.end && proof.target.kind === "public") : undefined;
+                if (named) return { kind: "stringLiteral", span: call.span, value: named.value };
+                const projected = projectLocalNameOfCall(sourceNamespace, statementIndex, call, localBinders);
+                if (projected?.staticNameReference) {
+                  const references = staticNameReferencesByStatementIndex.get(statementIndex);
+                  if (references) references.push(projected.staticNameReference);
+                  else staticNameReferencesByStatementIndex.set(statementIndex, [projected.staticNameReference]);
+                }
+                return projected;
+              }
+            : undefined);
         parsedByBindingId.set(binding.id, { ast, references: collectTypedDeclarationReferences(ast) });
       } else parsedByBindingId.set(binding.id, parsed.value);
     }
@@ -1231,6 +1260,33 @@ export const analyzeTypedDeclarations = ({
     if (bucket) bucket.push(reference.resolution);
     else resolvedByBindingId.set(reference.fromBindingId, [reference.resolution]);
   }
+  const scalarSourceName = collectScalarSourceNames || stagedRootScalarReferenceRoles && statements.some(statement =>
+    statement.kind === "typedDeclaration" && statement.initializer.includes("sourceName") ||
+    statement.kind === "element" && statement.attrs.some(attr => attr.value.includes("sourceName"))
+  ) ? createScalarSourceNameLookup(new Map(catalog.bindings.flatMap(binding => {
+    const parsed = parsedByBindingId.get(binding.id);
+    if (!parsed) return [];
+    const additional = additionalInitializerByBindingId.get(binding.id);
+    const resolved = resolvedByBindingId.get(binding.id) ?? [];
+    const authored = unwrapScalarInitializer(parsed.ast);
+    const publicName = !additional && (authored.kind === "reference" || authored.kind === "referenceAccess")
+      ? authoredPublicScalarSourceName?.(binding.statementIndex, authored.span) : undefined;
+    const inputSlot = !additional && authored.kind === "geometryProperty" && !authored.occurrenceIndex &&
+      authored.property.startsWith("input.")
+      ? additionalRecordPropertyResolver?.({ statementIndex: binding.statementIndex, node: authored }) : undefined;
+    const inputBindingId = inputSlot && !inputSlot.issue && inputSlot.resolution.kind === "resolvedType"
+      ? inputSlot.resolution.bindingId : null;
+    const origin = publicName !== undefined ? { kind: "name" as const, name: publicName }
+      : inputBindingId ? { kind: "alias" as const, bindingId: inputBindingId }
+      : additional?.sourceAuthoredExpression === "numericConstructionInput"
+        ? classifyScalarInitializer(parsed.ast, null, node => node.kind === "reference" &&
+            !node.localArgumentDotSpan && resolved.length === 1 && resolved[0]?.kind === "resolved"
+          ? { kind: "alias", bindingId: resolved[0].binding.id } : undefined)
+        : !additional && statements[binding.statementIndex]?.kind === "typedDeclaration"
+          ? scalarSourceOriginStep(binding, parsed.ast, resolved)
+          : undefined;
+    return origin ? [[binding.id, origin] as const] : [];
+  }))) : undefined;
   const sourceDeclarationsByStatementId: ReadonlyMap<string, SourceLexicalDeclaration> = sourceNamespace
     ? new Map(sourceNamespace.allDeclarations.map((declaration) => [declaration.statementId, declaration]))
     : new Map();
@@ -1498,7 +1554,10 @@ export const analyzeTypedDeclarations = ({
       geometryBuiltinArguments: geometryResolution?.geometryPropertyTargets,
       geometryEndpointArguments: geometryResolution?.geometryEndpointTargets,
       geometryPropertyReferences: geometryPropertyResolution.geometryPropertyReferences,
-      optionalMemberReferences: guardedMembers
+      optionalMemberReferences: guardedMembers,
+      resolveSourceName: operand => operand.kind === "reference" && operand.bindingId
+        ? authoredPublicScalarSourceName?.(sourceStatementIndexFor(binding), operand.span) ?? scalarSourceName?.(operand.bindingId)
+        : undefined
     });
     const statement = diagnosticStatementFor(binding);
     if (!statement) throw new Error(`typedDeclarationAnalysis: no owner statement for ${binding.id}`);
@@ -1531,6 +1590,8 @@ export const analyzeTypedDeclarations = ({
   return {
     analysis: {
       bindingAnalysis, typedInitializerByBindingId, positionMap: positionMapFor(statements, includeStatement),
+      ...(staticNameReferencesByStatementIndex.size ? { staticNameReferencesByStatementIndex } : {}),
+      ...(scalarSourceName ? { scalarSourceName } : {}),
       ...(foreignRecordDefaultSlots.length ? { foreignRecordDefaultSlots } : {}),
       ...(deferredRecordDefaultProjections.length ? { deferredRecordDefaultProjections } : {}),
       ...(recordDefaults.size ? { recordDefaults } : {})

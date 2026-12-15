@@ -493,8 +493,21 @@ export type ModuleScalarReference = {
   optionalCollectionMatch?: import("../scalars/typedExpressionAst").ScalarExpressionResolvedOptionalCollectionMatch;
 };
 
+export type ModuleStaticNameReference = {
+  callSpan: DslSpan;
+  nameSpan: DslSpan;
+  value: string;
+  target:
+    | { kind: "local"; statementId: StatementIdentity }
+    | { kind: "parameter"; slot: ModuleParameterSlot }
+    | { kind: "public"; family: "scalar" | "geometry"; instanceStatementId: StatementIdentity;
+        instanceSpan: DslSpan; exportName: string; exportedStatementId: StatementIdentity;
+        exportedIdentity?: DocumentQualifiedSemanticIdentity<StatementIdentity> };
+};
+
 export type ModuleScalarExpressionSemantic = {
   ast: ScalarExpressionAst;
+  staticNames?: readonly ModuleStaticNameReference[];
   authoredReferenceRoles?: true;
   /** Compile-only earlier argument references, keyed by primary use offset. */
   localArgumentOccurrences?: ReadonlyMap<number, ModuleScalarExpressionSemantic>;
@@ -1020,6 +1033,7 @@ export type ModuleScalarExpressionSite = {
 
 export type ModuleTextTemplateHoleSite = {
   span: DslSpan;
+  publicReferenceName?: true;
   contentSpan: DslSpan;
   expression: ModuleScalarExpressionSemantic;
 };

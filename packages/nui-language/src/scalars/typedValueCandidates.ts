@@ -19,10 +19,10 @@ import { BUILTIN_CONSTANT_DEFINITIONS } from "./builtinConstants";
 import { BUILTIN_FUNCTION_DEFINITIONS, type BuiltinFunctionName } from "./builtinFunctions";
 import type { ScalarExpressionToken } from "./expressionTokenizer";
 import type { ScalarSpan } from "./literalScanner";
-import { isScalarTypeAssignable } from "./scalarAssignability";
+import { isScalarExpressionTypeAssignable, isScalarTypeAssignable } from "./scalarAssignability";
 import { scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext } from "./scalarExpressionPositionClassifier";
-import { isChoiceScalarType, type ScalarType } from "./types";
+import { isChoiceScalarType, type ScalarExpressionType, type ScalarType } from "./types";
 
 export type ScalarValueCandidate = { readonly label: string };
 export type ScalarBindingCandidate = { readonly name: string; readonly bindingId: BindingId; readonly type: ScalarType | null };
@@ -160,7 +160,7 @@ export type ScalarCompletionCandidate =
   | { readonly kind: "literal"; readonly label: string; readonly sourceText?: string; readonly identity?: string }
   | { readonly kind: "operator"; readonly label: string }
   | { readonly kind: "reference"; readonly name: string; readonly bindingId: BindingId }
-  | { readonly kind: "function"; readonly name: BuiltinFunctionName; readonly returnType: ScalarType };
+  | { readonly kind: "function"; readonly name: BuiltinFunctionName; readonly returnType: ScalarExpressionType };
 
 /**
  * Builtins are offered from the same signature registry used by semantic
@@ -168,9 +168,9 @@ export type ScalarCompletionCandidate =
  * its overloads returns the expression's expected type; argument positions
  * are completed by re-entering this same list after the opening/comma token.
  */
-export const scalarFunctionCandidates = (expectedType: ScalarType): readonly ScalarCompletionCandidate[] =>
+export const scalarFunctionCandidates = (expectedType: ScalarExpressionType): readonly ScalarCompletionCandidate[] =>
   BUILTIN_FUNCTION_DEFINITIONS.flatMap((definition) => {
-    const signature = definition.signatures.find((candidate) => isScalarTypeAssignable(candidate.returnType, expectedType));
+    const signature = definition.signatures.find((candidate) => isScalarExpressionTypeAssignable(candidate.returnType, expectedType));
     return signature
       ? [{ kind: "function" as const, name: definition.name, returnType: signature.returnType }]
       : [];

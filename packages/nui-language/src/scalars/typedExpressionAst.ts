@@ -439,6 +439,7 @@ export type TypedScalarExpression =
 
 export type ScalarExpressionTypecheckIssueCode =
   | "local-argument-unavailable"
+  | "source-name-unresolved"
   | "scalar-type-mismatch"
   | "none-requires-optional-type"
   | "coalesce-left-not-optional"
@@ -494,6 +495,8 @@ export interface ScalarExpressionTypecheckContext {
   /** Closed call-owner resolution for a primary `.name` node. The supplied
    * expression is already typechecked at its authored argument site. */
   readonly resolveLocalArgument?: (name: string, span: ScalarSpan) => TypedScalarExpression | undefined;
+  /** undefined means no valid provenance proof; null is a proven unnamed value. */
+  readonly resolveSourceName?: (operand: TypedScalarExpression) => string | null | undefined;
   readonly expectedType: ScalarExpressionType | null;
   readonly references: readonly (BindingResolution | ScalarExpressionResolvedReference)[];
   /** Narrow sidecar for geometryProperty nodes used as point builtin

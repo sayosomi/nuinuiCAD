@@ -49,6 +49,7 @@ import {
   type BindingVersionGraph
 } from "../scalars/bindingVersions";
 import { compileTextTemplates, type TextTemplateAst } from "../scalars/textTemplate";
+import { projectLocalNameOfCall } from "./dslReferenceNameSemantics";
 import { buildTypedDependencyGraph, type TypedDependencyGraph } from "../scalars/typedDependencyGraph";
 import { compileImmutableCarries, type ImmutableCarryCompilation } from "../scalars/immutableCarryCompiler";
 import { captureGeometryCarryProgram, isLoopLocalGeometryValue } from "./geometryCarryProgramCapture";
@@ -318,6 +319,8 @@ export type CompiledDslDocument = {
    * conditionalGroupConditions above, this does not gate on `scalarAnalysis`.
    */
   textTemplates?: ReadonlyMap<string, TextTemplateAst>;
+  /** Local static name reads from scalar initializers; compiler/editor only. */
+  staticNameReferencesByStatementIndex?: ReadonlyMap<number, NonNullable<TextTemplateAst["staticNameReferences"]>>;
   /** Evaluation-neutral declaration and immutable-carry execution graph. */
   bindingVersions?: BindingVersionGraph;
   /** Task 36 static dependency graph for this exact compile attempt. */
@@ -4602,6 +4605,17 @@ export const compileDslDocument = (
         additionalOptionalCollectionMatchResolver: rootOptionalCollectionMatchResolver,
         authoredScalarMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) =>
           new Map(authoredScalarReferences(statementIndex).map(ref => [ref.span.start, ref])) : undefined,
+        authoredPublicScalarSourceName: options.stagedRootScalarReferenceRoles ? (statementIndex, span) => {
+          const id = stableStatementIdByIndex.get(statementIndex);
+          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+          const reference = site?.expression.references.find(row => row.span.start === span.start && row.span.end === span.end &&
+            row.authoredMember && row.resolution === "resolved" && row.target?.kind === "deferredModuleScalarExport");
+          return reference?.target?.kind === "deferredModuleScalarExport" ? reference.target.exportName : undefined;
+        } : undefined,
+        authoredStaticNames: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
+          const id = stableStatementIdByIndex.get(statementIndex);
+          return id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id)?.expression.staticNames : undefined;
+        } : undefined,
         authoredPublicCollections: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
           const id = stableStatementIdByIndex.get(statementIndex);
           const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
@@ -5259,6 +5273,7 @@ export const compileDslDocument = (
       moduleMaterialization: compiled.moduleMaterialization,
       numericConstructionInputs,
       documentBindingAnalysis: documentScalarAnalysis?.bindingAnalysis,
+      documentScalarSourceName: documentScalarAnalysis?.scalarSourceName,
       documentScalarProgram,
       ...((hasDeferredRecordDefaults || hasComputedRecordMembers) && documentScalarAnalysis
         ? { documentRecordDefaultAnalysis: documentScalarAnalysis } : {}),
@@ -5424,6 +5439,10 @@ export const compileDslDocument = (
         elementIdByStatementIndex: propertyBindingElementIds,
         elements: compiled.elements,
         bindingAnalysis: scalarAnalysis.bindingAnalysis,
+        scalarSourceName: documentScalarAnalysis?.scalarSourceName,
+        projectStaticNameForStatement: options.stagedRootScalarReferenceRoles && sourceLexicalNamespace
+          ? statementIndex => (call, locals) => projectLocalNameOfCall(sourceLexicalNamespace, statementIndex, call, locals)
+          : undefined,
         spans,
         includeStatement,
         authoredGeometryForStatement,
@@ -5525,6 +5544,16 @@ export const compileDslDocument = (
                   }
                 }
               } : {}),
+              scalarSourceName: documentScalarAnalysis?.scalarSourceName,
+              loweredHoles: moduleScalarCompilation?.rootOptionalTextHolesByStatementIndex.get(statementIndex),
+              projectStaticName: sourceLexicalNamespace ? (call, localBinders) => {
+                const id = stableStatementIdByIndex?.get(statementIndex);
+                const sites = id ? moduleSemanticCompilation?.rootElementScalarExpressionsByStatementId.get(id) : undefined;
+                const named = call.name === "nameOf" ? sites?.flatMap(site => site.expression.staticNames ?? []).find(proof =>
+                  proof.callSpan.start === call.span.start && proof.callSpan.end === call.span.end && proof.target.kind === "public") : undefined;
+                return named ? { kind: "stringLiteral", span: call.span, value: named.value }
+                  : projectLocalNameOfCall(sourceLexicalNamespace, statementIndex, call, localBinders);
+              } : undefined,
               elementIdForStatementIndex: index => compiled.elementIdsByStatementIndex?.get(index),
               isRuntimeDrawableId: id => authoredTextRuntimeStatements?.has(id) ?? false,
               builtinContext: authoredTextDeclarations && sourceLexicalNamespace ? {
@@ -6714,6 +6743,8 @@ export const compileDslDocument = (
       ...(scalarProgram ? { scalarProgram } : {}),
       ...(scalarAnalysis ? { bindingAnalysis: scalarAnalysis.bindingAnalysis } : {}),
       ...(documentScalarAnalysis ? { scalarProgramPositionMap: documentScalarAnalysis.positionMap } : {}),
+      ...(documentScalarAnalysis?.staticNameReferencesByStatementIndex
+        ? { staticNameReferencesByStatementIndex: documentScalarAnalysis.staticNameReferencesByStatementIndex } : {}),
       ...(geometryInputTargetsByElementId.size ? { geometryInputTargetsByElementId } : {}),
       ...(numericBindingCompilation
         ? {
@@ -6941,6 +6972,8 @@ export const compileDslDocument = (
     ...(scalarProgram ? { scalarProgram } : {}),
     ...(scalarAnalysis ? { bindingAnalysis: scalarAnalysis.bindingAnalysis } : {}),
     ...(documentScalarAnalysis ? { scalarProgramPositionMap: documentScalarAnalysis.positionMap } : {}),
+    ...(documentScalarAnalysis?.staticNameReferencesByStatementIndex
+      ? { staticNameReferencesByStatementIndex: documentScalarAnalysis.staticNameReferencesByStatementIndex } : {}),
     ...(geometryInputTargetsByElementId.size ? { geometryInputTargetsByElementId } : {}),
     ...(propertyBindingCompilation
       ? {

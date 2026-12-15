@@ -243,7 +243,7 @@ const builtinSignatureFactFor = (
   return {
     callingStyle: signature.callingStyle,
     parameterTypes,
-    returnType: builtinTypeDisplayName(signature.returnType),
+    returnType: dslValueTypeName(signature.returnType),
   };
 };
 

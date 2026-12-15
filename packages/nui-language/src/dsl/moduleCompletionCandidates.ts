@@ -853,7 +853,7 @@ const scalarCompletions = (compiled: CompiledDslDocument, statementIndex: number
   }
   if (expectedType) {
     result.push(...BUILTIN_FUNCTION_DEFINITIONS
-      .filter((definition) => definition.signatures.some((signature) => isScalarTypeAssignable(signature.returnType, expectedType)))
+      .filter((definition) => definition.signatures.some((signature) => !isDslOptionalValueType(signature.returnType) && isScalarTypeAssignable(signature.returnType, expectedType)))
       .map((definition) => ({
         kind: "builtin" as const,
         label: definition.name,

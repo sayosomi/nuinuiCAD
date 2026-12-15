@@ -1,3 +1,4 @@
+import type { ModuleStaticNameReference } from "./moduleSemanticTypes";
 import { parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import type { DslSpan } from "./dslTypes";
 import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
@@ -250,6 +251,7 @@ const resolveAndTypecheck = ({
   resolveGeometryProperty,
   resolveAuthoredGeometryProperty,
   resolveAuthoredScalarMember,
+  resolveStaticName,
   canResolveAuthoredCollectionIndex,
   resolveOptionalMember,
   resolveGeometryBuiltin,
@@ -265,6 +267,7 @@ const resolveAndTypecheck = ({
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
   resolveAuthoredGeometryProperty?: ResolveAuthoredModuleGeometryProperty;
   resolveAuthoredScalarMember?: ResolveAuthoredScalarMember;
+  resolveStaticName?: (operand: ScalarExpressionAst) => Omit<ModuleStaticNameReference, "callSpan"> | null;
   canResolveAuthoredCollectionIndex?: (member: AuthoredCollectionMember) => boolean;
   resolveOptionalMember?: (reference: ModuleOptionalMemberReferenceInput) => ModuleOptionalMemberReference;
   resolveGeometryBuiltin?: ModuleGeometryBuiltinReferenceResolver;
@@ -272,6 +275,8 @@ const resolveAndTypecheck = ({
 }): { semantic: ModuleScalarExpressionSemantic; diagnostics: ModuleScalarLocalDiagnostic[] } => {
   const diagnostics: ModuleScalarLocalDiagnostic[] = [];
   const resolvedReferences: ModuleScalarReference[] = [];
+  const staticNames: ModuleStaticNameReference[] = [];
+  let hasDeferredSourceName = false;
   const localArgumentOccurrences = new Map<number, ModuleScalarExpressionSemantic>();
   const geometryProperties: ModuleGeometryPropertyReference[] = [];
   const geometryBuiltinArguments: ModuleGeometryBuiltinArgumentSemantic[] = [];
@@ -589,6 +594,19 @@ const resolveAndTypecheck = ({
         };
       }
       case "call": {
+        if (node.name === "nameOf" && resolveStaticName) {
+          const operand = node.args.length === 1 && node.args[0]?.kind === "positional" ? node.args[0].expression : null;
+          const base = operand?.kind === "referenceAccess" ? operand.receiver : operand;
+          const target = operand && base?.kind === "reference" && !boundNames.has(base.name) ? resolveStaticName(operand) : null;
+          if (target) {
+            staticNames.push({ ...target, callSpan: node.span });
+            return { kind: "stringLiteral", span: node.span, value: target.value };
+          }
+          diagnostics.push(localIssue("source-name-unresolved", node.nameSpan,
+            "nameOf には、アクセスできる名前付きの宣言を指定してください。"));
+          // This is a source-identity operand, never a runtime dependency.
+          return { kind: "stringLiteral", span: node.span, value: "" };
+        }
         const definition = getBuiltinFunctionDefinition(node.name);
         const signature = definition?.signatures.find((candidate) =>
           (candidate.callingStyle === "named" && node.args.every(argument => argument.kind === "named")) ||
@@ -820,6 +838,16 @@ const resolveAndTypecheck = ({
     geometryEndpointArguments: geometryEndpointArgumentTargets,
     geometryPropertyReferences,
     optionalMemberReferences,
+    resolveSourceName: operand => {
+      if (operand.kind !== "reference") return undefined;
+      const reference = resolvedReferences.find(row => row.span.start === operand.span.start && row.span.end === operand.span.end);
+      const kind = reference?.target?.kind;
+      if (kind !== "parameter" && kind !== "moduleLocal" && kind !== "documentBinding" && kind !== "deferredModuleScalarExport") return undefined;
+      // This pass stores the source AST, not a runtime value. The actual
+      // occurrence and caller/default bindings are owned by runtime lowering.
+      hasDeferredSourceName = true;
+      return null;
+    },
     resolveLocalArgument: (name, useSpan) => {
       const prior = earlierCallArguments?.get(name);
       if (!prior?.checkedBezierArgument || prior.type?.kind !== "number") return undefined;
@@ -861,8 +889,9 @@ const resolveAndTypecheck = ({
   return {
     semantic: {
       ast, type, references: resolvedReferences, geometryProperties, optionalMembers, geometryBuiltinArguments,
+      ...(staticNames.length ? { staticNames } : {}),
       ...(localArgumentOccurrences.size ? { localArgumentOccurrences } : {}),
-      ...(earlierCallArguments && type?.kind === "number" ? { checkedBezierArgument: checked.typed } : {})
+      ...(earlierCallArguments && !hasDeferredSourceName && type?.kind === "number" ? { checkedBezierArgument: checked.typed } : {})
     },
     diagnostics
   };
@@ -1029,6 +1058,7 @@ export const parseAndCheckModuleScalarExpression = ({
   resolveGeometryProperty,
   resolveAuthoredGeometryProperty,
   resolveAuthoredScalarMember,
+  resolveStaticName,
   canResolveAuthoredCollectionIndex,
   resolveOptionalMember,
   resolveGeometryBuiltin,
@@ -1046,6 +1076,7 @@ export const parseAndCheckModuleScalarExpression = ({
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
   resolveAuthoredGeometryProperty?: ResolveAuthoredModuleGeometryProperty;
   resolveAuthoredScalarMember?: ResolveAuthoredScalarMember;
+  resolveStaticName?: (operand: ScalarExpressionAst) => Omit<ModuleStaticNameReference, "callSpan"> | null;
   canResolveAuthoredCollectionIndex?: (member: AuthoredCollectionMember) => boolean;
   resolveOptionalMember?: (reference: ModuleOptionalMemberReferenceInput) => ModuleOptionalMemberReference;
   resolveGeometryBuiltin?: ModuleGeometryBuiltinReferenceResolver;
@@ -1070,6 +1101,7 @@ export const parseAndCheckModuleScalarExpression = ({
     resolveGeometryProperty,
     resolveAuthoredGeometryProperty,
     resolveAuthoredScalarMember,
+    resolveStaticName,
     canResolveAuthoredCollectionIndex,
     resolveOptionalMember,
     resolveGeometryBuiltin,

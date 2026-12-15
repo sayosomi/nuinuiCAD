@@ -96,6 +96,7 @@ type BuiltinArgumentCompletionExpectation = {
   readonly expectedType: ScalarType | null;
   readonly expectedGeometryEndpoint?: true;
   readonly expectedGeometryType?: "point" | "line" | "path";
+  readonly expectedNamedReference?: "nameOf" | "sourceName";
 };
 
 const callContextAt = (tokens: readonly ScalarExpressionToken[], anchorIndex: number): ScalarCallContext | null => {
@@ -187,7 +188,7 @@ const builtinArgumentCompletionExpectationAt = (
       if (parameter?.type && typeof parameter.type !== "string" && parameter.type.kind === "geometryEndpoint") {
         return geometryEndpointExpectation;
       }
-      return parameter && isScalarBuiltinParameterType(parameter.type) && parameter.type.kind !== "anyChoice"
+      return parameter && isScalarBuiltinParameterType(parameter.type) && parameter.type.kind !== "anyChoice" && parameter.type.kind !== "namedReference"
         ? scalarExpectation(parameter.type)
         : scalarExpectation(null);
     }
@@ -218,15 +219,19 @@ const builtinArgumentCompletionExpectationAt = (
   const parameterType = call.definition.signatures
     .filter((signature) => signature.callingStyle === "positional")
     .find((signature) => signature.parameters.length > argumentIndex)?.parameters[argumentIndex]?.type;
+  if (typeof parameterType !== "string" && parameterType?.kind === "namedReference" &&
+      (call.definition.name === "nameOf" || call.definition.name === "sourceName")) {
+    return { expectedType: null, expectedNamedReference: call.definition.name };
+  }
   if (parameterType && typeof parameterType !== "string" && parameterType.kind === "geometryEndpoint") {
     return geometryEndpointExpectation;
   }
   if (parameterType === "point" || parameterType === "line" || parameterType === "path") {
     return { expectedType: null, expectedGeometryType: parameterType };
   }
-  return parameterType && isScalarBuiltinParameterType(parameterType) && parameterType.kind !== "anyChoice"
+  return parameterType && isScalarBuiltinParameterType(parameterType) && parameterType.kind !== "anyChoice" && parameterType.kind !== "namedReference"
     ? scalarExpectation(parameterType)
-    : parameterType && isScalarBuiltinParameterType(parameterType) && parameterType.kind === "anyChoice"
+    : parameterType && isScalarBuiltinParameterType(parameterType) && (parameterType.kind === "anyChoice" || parameterType.kind === "namedReference")
       ? scalarExpectation(null)
       : scalarExpectation(expectedOperandType(precedingToken, rootType));
 };
@@ -279,6 +284,7 @@ export type ScalarExpressionCompletionContext =
       /** The builtin signature expects a geometry endpoint reference at this positional argument. */
       expectedGeometryEndpoint?: true;
       expectedGeometryType?: "point" | "line" | "path";
+      expectedNamedReference?: "nameOf" | "sourceName";
     }
   | { kind: "operator"; from: number; to: number; precedingToken: ScalarExpressionToken; rootType: ScalarType | null };
 
