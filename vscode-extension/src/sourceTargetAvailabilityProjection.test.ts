@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type * as vscode from "vscode";
+import { sourceEditorTestFixture, sourceTestPosition, sourceTestSelection } from "./sourceEditorTestFixture";
+import { sourcePositionTestDocument } from "./sourcePositionTestDocument";
 import * as nuiLanguage from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics,
@@ -20,19 +23,26 @@ const mocks = vi.hoisted(() => ({
   documentCloseListeners: [] as Array<(document: TestDocument) => void>
 }));
 
-type TestPosition = { offset: number };
-type TestDocument = {
-  version: number;
-  fileName: string;
-  uri: { scheme: string; fsPath?: string; toString: () => string };
-  getText: () => string;
-  offsetAt: (position: TestPosition) => number;
+type TestDocument = vscode.TextDocument & { version: number };
+type TestEditor = ReturnType<typeof editorAt>;
+
+const selectionAt = (text: string, offset: number) => {
+  const prefix = text.slice(0, offset);
+  const position = sourceTestPosition({ offset, line: prefix.split("\n").length - 1, character: prefix.length - (prefix.lastIndexOf("\n") + 1) });
+  return sourceTestSelection(position, position, position);
 };
-type TestEditor = {
-  document: TestDocument;
-  selection: { active: TestPosition };
-  viewColumn: number;
-};
+
+const editorAt = (document: TestDocument, offset: number) =>
+  sourceEditorTestFixture(document, selectionAt(document.getText(), offset));
+
+const targetDocumentFor = (fileName: string, readSource: () => string): TestDocument => ({
+  ...sourcePositionTestDocument(1, readSource(), fileName),
+  getText: readSource,
+  offsetAt(position) {
+    if (!("offset" in position) || typeof position.offset !== "number") throw new Error("Expected a fixture Source offset");
+    return position.offset;
+  }
+});
 
 const disposableFor = (dispose: () => void = () => undefined) => ({ dispose });
 const removeListener = <T,>(listeners: T[], listener: T) => {
@@ -124,24 +134,14 @@ describe("Source target availability projection", () => {
   const editorFor = (initial: string) => {
     const fsPath = "/tmp/issue-1845-placed.nui";
     let source = initial;
-    const document: TestDocument = {
-      version: 1,
-      fileName: fsPath,
-      uri: { scheme: "file", fsPath, toString: () => `file://${fsPath}` },
-      getText: () => source,
-      offsetAt: position => position.offset
-    };
-    const editor: TestEditor = {
-      document,
-      viewColumn: 1,
-      selection: { active: { offset: initial.indexOf("line L") + 5 } }
-    };
+    const document = targetDocumentFor(fsPath, () => source);
+    const editor = editorAt(document, initial.indexOf("line L") + 5);
     return {
       editor,
       replaceSource(next: string) {
         source = next;
         document.version += 1;
-        editor.selection.active.offset = next.indexOf("line L") + 5;
+        editor.selection = selectionAt(next, next.indexOf("line L") + 5);
         for (const listener of mocks.documentChangeListeners) listener({ document, contentChanges: [{}] });
       }
     };
@@ -418,14 +418,8 @@ describe("Source target availability projection", () => {
       "}",
       "print P(layout: Printed, layers: [default], paper: a4, overlap: 0)"
     ].join("\n");
-    const document: TestDocument = {
-      version: 1,
-      fileName: "/tmp/issue-1845.nui",
-      uri: { scheme: "file", toString: () => "file:///tmp/issue-1845.nui" },
-      getText: () => source,
-      offsetAt: (position) => position.offset
-    };
-    const editor = { document, viewColumn: 1, selection: { active: { offset: source.indexOf("line L") + 5 } } };
+    const document = targetDocumentFor("/tmp/issue-1845.nui", () => source);
+    const editor = editorAt(document, source.indexOf("line L") + 5);
     mocks.activeTextEditor = editor;
     const analysis = createLanguageAnalysisSession(source);
     const replaceSource = vi.spyOn(analysis, "replaceSource");
@@ -523,18 +517,8 @@ describe("Source target availability projection", () => {
       "}",
       "print P(layout: Printed, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
     ].join("\n");
-    const document: TestDocument = {
-      version: 1,
-      fileName: "/tmp/source-targets.nui",
-      uri: { scheme: "file", toString: () => "file:///tmp/source-targets.nui" },
-      getText: () => source,
-      offsetAt: (position) => position.offset
-    };
-    const editor: TestEditor = {
-      document,
-      selection: { active: { offset: source.indexOf("L#length") + 3 } },
-      viewColumn: 1
-    };
+    const document = targetDocumentFor("/tmp/source-targets.nui", () => source);
+    const editor = editorAt(document, source.indexOf("L#length") + 3);
     mocks.activeTextEditor = editor;
     const analysis = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
     const feature = registerVscodeReferencePickFeature({
@@ -546,14 +530,14 @@ describe("Source target availability projection", () => {
     expect(contextValue(VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY)).toBe(true);
     expect(contextValue(VSCODE_REVEAL_IN_OUTPUT_PREVIEW_SOURCE_TARGET_CONTEXT_KEY)).toBe(true);
 
-    editor.selection = { active: { offset: source.indexOf("segment") } };
+    editor.selection = selectionAt(editor.document.getText(), source.indexOf("segment"));
     for (const listener of [...mocks.selectionListeners]) listener({ textEditor: editor });
     await flushContextUpdates();
     expect(contextValue(VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY)).toBe(true);
     expect(contextValue(VSCODE_REVEAL_IN_OUTPUT_PREVIEW_SOURCE_TARGET_CONTEXT_KEY)).toBe(true);
 
     mocks.executeCommand.mockClear();
-    editor.selection = { active: { offset: 0 } };
+    editor.selection = selectionAt(editor.document.getText(), 0);
     for (const listener of [...mocks.selectionListeners]) listener({ textEditor: editor });
     await flushContextUpdates();
     expect(contextValue(VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY)).toBe(false);
@@ -573,18 +557,8 @@ describe("Source target availability projection", () => {
       "  place Unplaced(at: (0, 0))",
       "}"
     ].join("\n");
-    const document: TestDocument = {
-      version: 1,
-      fileName: "/tmp/source-unplaced.nui",
-      uri: { scheme: "file", toString: () => "file:///tmp/source-unplaced.nui" },
-      getText: () => source,
-      offsetAt: (position) => position.offset
-    };
-    const editor: TestEditor = {
-      document,
-      selection: { active: { offset: source.indexOf("L#length") + 3 } },
-      viewColumn: 1
-    };
+    const document = targetDocumentFor("/tmp/source-unplaced.nui", () => source);
+    const editor = editorAt(document, source.indexOf("L#length") + 3);
     mocks.activeTextEditor = editor;
     const analysis = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
     const commandTarget = outputPreviewRevealSourceTargetForEditor(editor, analysis);
@@ -606,18 +580,8 @@ describe("Source target availability projection", () => {
       "nui 1",
       "point A = coordinate(x: 0, y: 0)"
     ].join("\n");
-    const document: TestDocument = {
-      version: 1,
-      fileName: "/tmp/source-refresh.nui",
-      uri: { scheme: "file", toString: () => "file:///tmp/source-refresh.nui" },
-      getText: () => source,
-      offsetAt: (position) => position.offset
-    };
-    const editor: TestEditor = {
-      document,
-      selection: { active: { offset: source.indexOf("coordinate") } },
-      viewColumn: 1
-    };
+    const document = targetDocumentFor("/tmp/source-refresh.nui", () => source);
+    const editor = editorAt(document, source.indexOf("coordinate"));
     mocks.activeTextEditor = editor;
     const analysis = createLanguageAnalysisSession(source);
     const feature = registerVscodeReferencePickFeature({
@@ -631,7 +595,7 @@ describe("Source target availability projection", () => {
 
     source = "nui 1\n// target removed";
     document.version += 1;
-    editor.selection = { active: { offset: 0 } };
+    editor.selection = selectionAt(editor.document.getText(), 0);
     mocks.executeCommand.mockClear();
     for (const listener of [...mocks.documentChangeListeners]) {
       listener({ document, contentChanges: [{}] });

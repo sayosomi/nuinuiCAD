@@ -14,7 +14,9 @@ const extensionEnvironmentDefines = {
 
 const webviewEnvironmentDefines = {
   "import.meta.env.VITE_EVALUATION_ENGINE": "\"rust\"",
-  "import.meta.env.DEV": "false"
+  "import.meta.env.DEV": "false",
+  // Vite supplies HMR in development; the shipped IIFE has no hot context.
+  "import.meta.hot": "undefined"
 };
 
 await build({

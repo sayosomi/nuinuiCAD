@@ -134,7 +134,7 @@ import {
 } from "./referencePickCommandFeature";
 import { registerVscodeGeometryConstConversionFeature } from "./geometryConstConversionCommandFeature";
 import { registerVscodeCoordinateOffsetConversionFeature } from "./coordinateOffsetConversionCommandFeature";
-import { registerVscodeReferenceSpellingFeature } from "./referenceSpellingCommandFeature";
+import { registerVscodeReferenceSpellingFeature, type ReferenceSpellingExecutionAuthority } from "./referenceSpellingCommandFeature";
 import { registerVscodeGeometryReferenceRetargetFeature } from "./geometryReferenceRetargetCommandFeature";
 import {
   createNuiRefactorCodeActionProvider,
@@ -311,7 +311,7 @@ type DocumentSession = VscodeWebviewSessionBase & {
   pendingCanvasFocus: { requestId: number } | null;
   pendingSourceDefinitionRequest: {
     requestId: number;
-    generated?: CanvasGeneratedSelectionProof;
+    generated: CanvasGeneratedSelectionProof | null;
     focus?: ReturnType<typeof generatedDefinitionFocusFor>;
     noticeIsCurrent?: (runtimeElementId: string, documentVersion: number) => boolean;
     ordinaryNoticeGraph?: VscodeMultiDocumentDiagnosticSnapshot["graph"];
@@ -1702,7 +1702,8 @@ export const activate = (
     documentUri: string;
     diagnostic: unknown;
   }[] {
-    const documentUri = String(canonicalVscodeDocumentId(document.uri));
+    const documentId = canonicalVscodeDocumentId(document.uri);
+    const documentUri = String(documentId);
     const analysis = openDocumentAnalysis.peek(document);
     const local = analysis?.getSource() === document.getText()
       ? [
@@ -1721,7 +1722,7 @@ export const activate = (
         .filter((diagnostic) => diagnostic.location.source.kind === "root-current" &&
           String(diagnostic.location.source.documentId) === documentUri)
         .map((diagnostic) => ({ documentUri, diagnostic })),
-      ...(graph?.graph.nodes.get(documentUri)?.sourceDiagnostics ?? [])
+      ...(graph?.graph.nodes.get(documentId)?.sourceDiagnostics ?? [])
         .map((diagnostic) => ({ documentUri, diagnostic })),
       ...(graph?.compiled?.diagnostics ?? []).map((diagnostic) => ({ documentUri, diagnostic })),
       ...(graph?.compiled?.bindingIssueDiagnostics ?? []).map((diagnostic) => ({ documentUri, diagnostic }))
@@ -1768,7 +1769,8 @@ export const activate = (
       };
     }
     const range = diagnostic.range;
-    if (!range || typeof range !== "object" || !Number.isSafeInteger(currentSourceRevision)) return null;
+    if (!range || typeof range !== "object" || currentSourceRevision === undefined ||
+        !Number.isSafeInteger(currentSourceRevision)) return null;
     const positions = range as {
       start?: { line?: unknown; character?: unknown };
       end?: { line?: unknown; character?: unknown };
@@ -1836,7 +1838,12 @@ export const activate = (
           compiled.spans.sourceMap.sourceRevision !== snapshot.graph.rootSource.sourceRevision) {
         return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.canvasSourceMapUnavailable" };
       }
-      const owner = sourceOwnerForRuntimeElementId(compiled, diagnostic.elementId);
+      const owner = sourceOwnerForRuntimeElementId({
+        statementMap: compiled.statementMap,
+        statements: compiled.statements,
+        moduleMaterialization: compiled.moduleMaterialization,
+        moduleRuntimeContext: compiled.moduleRuntimeContext
+      }, diagnostic.elementId);
       if (!owner) {
         return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.canvasElementOwnerMissing" };
       }
@@ -1969,7 +1976,7 @@ export const activate = (
             ? (hostDiagnostic as Record<string, unknown>).severity
             : undefined;
           return hostSeverity === "error" &&
-            sourceSpan?.sourceRevision === currentHostSourceRevision &&
+            sourceSpan !== null && sourceSpan.sourceRevision === currentHostSourceRevision &&
             sourceDocumentUri === provenance.documentUri &&
             sourceSpan.from === range.from && sourceSpan.to === range.to &&
             outputPreviewSourceDiagnosticIdentityMatchesFor(
@@ -3007,7 +3014,7 @@ export const activate = (
         }
       }
       if (session.surfaceKind === "canvas") postCanvasCompilerFailure(session);
-      else {
+      else if (session.surfaceFeedbackSession) {
         const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
         if (!incarnationId) continue;
         void session.panel.webview.postMessage({
@@ -3070,6 +3077,7 @@ export const activate = (
       return;
     }
 
+    if (publication.status !== "current") return;
     session.canvasGraphUpdateDocumentVersion = undefined;
     const graphIdentity: VscodeCanvasFeedbackGraphIdentity = {
       hostDocumentUri: publication.graph.rootDocumentId,
@@ -5878,68 +5886,54 @@ export const activate = (
   const geometryReferenceRetargetFeature = registerVscodeGeometryReferenceRetargetFeature({
     languageAnalysisSessionFor
   });
-  const referenceSpellingFeature = registerVscodeReferenceSpellingFeature({
-    activeSourceEditor: activeNuiTextEditorForCommand,
-    // Borrow only the current local analysis. Do not create/sync a session
-    // or request a graph for this optional root/Group operation.
-    peekAnalysis: document => {
-      const state = activeVscodeMultiDocumentHost()?.diagnosticsStateFor(document);
-      return state?.status === "current" && state.owner === "local" &&
-        state.documentVersion === document.version &&
-        compilerFailuresByDocument.get(document)?.documentVersion !== document.version
-        ? openDocumentAnalysis.peek(document)
-        : undefined;
-    },
-    readExecutionAuthority: (document, raw) => {
-      const host = activeVscodeMultiDocumentHost();
-      const version = document.version;
-      const state = host?.diagnosticsStateFor(document);
-      if (!host || !vscode.workspace.textDocuments.includes(document) || state?.status !== "current" ||
-        state.documentVersion !== version || compilerFailuresByDocument.get(document)?.documentVersion === version) return null;
-
-      const currentState = () => {
-        if (activeVscodeMultiDocumentHost() !== host || !vscode.workspace.textDocuments.includes(document) ||
-            document.isClosed || document.version !== version ||
-            compilerFailuresByDocument.get(document)?.documentVersion === version) return null;
-        const current = host.diagnosticsStateFor(document);
-        return current.status === "current" && current.documentVersion === version &&
-          current.rootGeneration === state.rootGeneration ? current : null;
-      };
-
-      if (state.owner === "local") {
-        const session = openDocumentAnalysis.peek(document);
-        if (!session || session.getSource() !== raw) return null;
-        const sourceRevision = session.getSourceRevision();
-        const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision };
-        const snapshot = currentCompiledSemanticSnapshotFor(session, source);
-        if (!snapshot) return null;
-        return {
-          compiled: snapshot.compiled, sourceRevision,
-          isCurrent: () => currentState()?.owner === "local" && openDocumentAnalysis.peek(document) === session &&
-            session.getSource() === raw && session.getSourceRevision() === sourceRevision &&
-            currentCompiledSemanticSnapshotFor(session, source)?.compiled === snapshot.compiled
-        };
-      }
-
-      const { snapshot } = state;
-      const { compiled, graph } = snapshot;
-      const rootId = canonicalVscodeDocumentId(document.uri);
-      const { normalizedSource, sourceRevision } = graph.rootSource;
-      if (!graph.valid || graph.rootDocumentId !== rootId || graph.rootSource.documentId !== rootId ||
-          normalizedSource !== normalizedSourceFor(raw) || snapshot.documentVersion !== version ||
-          snapshot.rootGeneration !== state.rootGeneration || !compiled?.document ||
-          compiled.moduleRuntimeContext?.graph !== graph || compiled.moduleRuntimeContext.rootDocumentId !== rootId ||
-          compiled.spans.sourceMap.source !== normalizedSource || compiled.spans.sourceMap.sourceRevision !== sourceRevision ||
-          compiled.statementMap?.sourceRevision !== sourceRevision) return null;
+  // Tickets contain a lifetime stamp, never a plan or semantic object.
+  // The keys are existing compiler/graph publications; the map retains none.
+  const referenceSpellingPublications = new WeakMap<object, number>();
+  let nextReferenceSpellingPublication = 0;
+  const referenceSpellingPublicationStamp = (publication: object) => {
+    const existing = referenceSpellingPublications.get(publication);
+    if (existing !== undefined) return existing;
+    const stamp = ++nextReferenceSpellingPublication;
+    referenceSpellingPublications.set(publication, stamp);
+    return stamp;
+  };
+  const readReferenceSpellingAuthority = (
+    document: vscode.TextDocument, raw: string, capturedLocal?: CompiledDslDocument | null,
+    publication?: ReturnType<VscodeMultiDocumentHost["captureReferenceSpellingPublication"]>
+  ): ReferenceSpellingExecutionAuthority | null => {
+    const host = activeVscodeMultiDocumentHost();
+    const version = document.version;
+    if (!host || !vscode.workspace.textDocuments.includes(document) ||
+        compilerFailuresByDocument.get(document)?.documentVersion === version) return null;
+    const current = publication === undefined ? host.captureReferenceSpellingPublication(document, raw) : publication;
+    if (!current) return null;
+    const isCurrent = () => activeVscodeMultiDocumentHost() === host &&
+      vscode.workspace.textDocuments.includes(document) &&
+      compilerFailuresByDocument.get(document)?.documentVersion !== version && current.isCurrent();
+    const { sourceRevision, rootGeneration } = current;
+    const hostStamp = referenceSpellingPublicationStamp(host);
+    if (current.owner === "multi-document") {
+      const { snapshot, compiled, graphRevision, documentId } = current;
       return {
-        compiled, sourceRevision,
-        isCurrent: () => {
-          const current = currentState();
-          return current?.owner === "multi-document" && current.snapshot === snapshot;
-        },
+        compiled, sourceRevision, isCurrent,
+        stamp: { owner: current.owner, host: hostStamp, publication: referenceSpellingPublicationStamp(snapshot), rootGeneration, graphRevision, rootId: documentId },
         verifySavedGraph: () => host.verifySavedPickGraph(document, snapshot)
       };
-    },
+    }
+    const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision };
+    const { session } = current;
+    const compiled = capturedLocal === undefined ? currentCompiledSemanticSnapshotFor(session)?.compiled : capturedLocal;
+    if (!compiled?.document || compiled.spans.sourceMap.source !== source.normalizedSource ||
+        compiled.spans.sourceMap.sourceRevision !== sourceRevision || compiled.statementMap?.sourceRevision !== sourceRevision) return null;
+    return {
+      compiled, sourceRevision,
+      stamp: { owner: current.owner, host: hostStamp, publication: referenceSpellingPublicationStamp(compiled), rootGeneration },
+      isCurrent: () => isCurrent() && currentCompiledSemanticSnapshotFor(session)?.compiled === compiled
+    };
+  };
+  const referenceSpellingFeature = registerVscodeReferenceSpellingFeature({
+    activeSourceEditor: activeNuiTextEditorForCommand,
+    readExecutionAuthority: readReferenceSpellingAuthority,
     displayLanguageFor: extensionDisplayLanguage
   });
   const geometryConstConversionFeature = registerVscodeGeometryConstConversionFeature({
@@ -5972,16 +5966,12 @@ export const activate = (
         const compiled = snapshot?.sourceText === source.normalizedSource && snapshot.sourceRevision === source.sourceRevision &&
           exactSource(snapshot.compiled) ? snapshot.compiled : null;
         const host = includeGraphCoordinates ? activeVscodeMultiDocumentHost() : undefined;
-        const state = host?.diagnosticsStateFor(document, { exactOpenObject: true, capturedSource: rawSource });
-        // An observed saved dependency can supersede an otherwise current root before its rebuild starts.
-        const graph = host && state?.status === "current" && state.owner === "multi-document" && state.documentVersion === version &&
-          !host.hasPendingSavedPickGraphObservation(state.snapshot) ? state.snapshot : undefined;
-        const root = graph?.graph.rootSource;
-        const graphCompiled = graph?.compiled;
-        const graphCoordinateCompiled = graph?.graph.valid && root?.normalizedSource === source.normalizedSource &&
-          root.sourceRevision === source.sourceRevision && exactSource(graphCompiled) && graphCompiled.moduleRuntimeContext?.valid
-          ? graphCompiled : undefined;
-        return compiled || graphCoordinateCompiled ? { rawSource, source, compiled, graphCoordinateCompiled } : null;
+        const publication = host?.captureReferenceSpellingPublication(document, rawSource) ?? null;
+        const graphCoordinateCompiled = publication?.owner === "multi-document" && exactSource(publication.compiled)
+          ? publication.compiled : undefined;
+        const spellingAuthority = includeGraphCoordinates
+          ? readReferenceSpellingAuthority(document, rawSource, compiled, publication) ?? undefined : undefined;
+        return compiled || graphCoordinateCompiled ? { rawSource, source, compiled, graphCoordinateCompiled, spellingAuthority } : null;
       },
       referenceSpellingFor: referenceSpellingFeature.availableFor,
       displayLanguageFor: extensionDisplayLanguage
@@ -6291,24 +6281,23 @@ export const activate = (
       if (!session) return;
 
       const requestId = nextNavigationRequestId++;
+      const baseRequest = {
+        type: "canvasNavigationRequest" as const,
+        requestId,
+        documentVersion: target.documentVersion,
+        normalizedSourceOffset: target.normalizedSourceOffset
+      };
       session.pendingCanvasNavigation = {
         sourceAnchor: { editor, rawSource: editor.document.getText() },
-        request: {
-          type: "canvasNavigationRequest",
-          requestId,
-          documentVersion: target.documentVersion,
-          normalizedSourceOffset: target.normalizedSourceOffset,
-          ...(target.graphRevision === null
-            ? {}
-            : {
-                sourceTarget: target.target,
-                sourceRevision: target.sourceRevision,
-                graphRevision: target.graphRevision,
-                ...(target.runtimeProjection === undefined
-                  ? {}
-                  : { runtimeProjection: target.runtimeProjection })
-              })
-        }
+        request: target.graphRevision === null
+          ? baseRequest
+          : {
+              ...baseRequest,
+              sourceTarget: target.target,
+              sourceRevision: target.sourceRevision,
+              graphRevision: target.graphRevision,
+              ...(target.runtimeProjection === undefined ? {} : { runtimeProjection: target.runtimeProjection })
+            }
       };
       session.pendingCanvasFocus = null;
       session.inFlightCanvasNavigation = null;

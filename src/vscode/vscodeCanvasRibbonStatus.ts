@@ -3,14 +3,14 @@ import type { CanvasViewport } from "../state/cadUiStore";
 import {
   formatVscodeViewportCoordinate,
   formatVscodeViewportZoom,
-  VSCODE_VIEWPORT_STATUS_ESTIMATED_WIDTH,
   vscodeViewportStatusFields,
   type VscodeViewportWorldPoint
 } from "./vscodeViewportStatus";
 
 export type VscodeCanvasWorldPoint = VscodeViewportWorldPoint;
 
-export const VSCODE_CANVAS_STATUS_ESTIMATED_WIDTH = VSCODE_VIEWPORT_STATUS_ESTIMATED_WIDTH;
+// Approximate width of the Canvas-only single-row status before DOM measurement.
+export const VSCODE_CANVAS_STATUS_ESTIMATED_WIDTH = 154;
 
 export const formatVscodeCanvasZoom = formatVscodeViewportZoom;
 
@@ -20,7 +20,11 @@ export const vscodeCanvasStatusFields = (
   canvasViewport: CanvasViewport,
   pointerWorldPoint: VscodeCanvasWorldPoint | null,
   labels?: { zoom: string; x: string; y: string }
-) => vscodeViewportStatusFields(canvasViewport, pointerWorldPoint, labels);
+) => vscodeViewportStatusFields(canvasViewport, pointerWorldPoint, {
+  zoom: "",
+  x: labels?.x ?? "X",
+  y: labels?.y ?? "Y"
+});
 
 export const vscodeCanvasStatusPresentationFor = (
   id: string,
@@ -35,5 +39,5 @@ export const vscodeCanvasStatusPresentationFor = (
   label,
   description,
   estimatedWidth: VSCODE_CANVAS_STATUS_ESTIMATED_WIDTH,
-  fields: vscodeViewportStatusFields(canvasViewport, pointerWorldPoint, labels)
+  fields: vscodeCanvasStatusFields(canvasViewport, pointerWorldPoint, labels)
 });

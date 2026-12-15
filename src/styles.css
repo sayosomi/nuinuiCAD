@@ -2666,6 +2666,30 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
+/* Only the Canvas viewport ribbon uses a compact inline readout.
+   Output Preview and other shared status layouts retain their own fields. */
+.vscode-canvas-webview .canvas-viewport [data-ribbon-id="viewport"] .command-ribbon-value {
+  padding: 0 2px;
+  font-family: var(--dsl-code-font);
+  font-size: 10px;
+}
+
+.vscode-canvas-webview .canvas-viewport [data-ribbon-id="viewport"] .command-ribbon-value-fields {
+  /* Reserve digits for signed values through -99999.9 without shifting the buttons. */
+  grid-template-columns: minmax(5ch, max-content) repeat(2, minmax(calc(8ch + 10px), max-content));
+  gap: 3px;
+}
+
+.vscode-canvas-webview .canvas-viewport [data-ribbon-id="viewport"] .command-ribbon-value-field {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+}
+
+.vscode-canvas-webview .canvas-viewport [data-ribbon-id="viewport"] .command-ribbon-value output {
+  font-size: inherit;
+}
+
 .vscode-canvas-webview .command-ribbon-grip {
   font-size: 14px;
   letter-spacing: -2px;

@@ -1,7 +1,7 @@
 import issue1743Stage8 from "../../test/fixtures/issue-1710/stage8.nui?raw";
 import issue1743MiniLib from "../../test/fixtures/issue-1710/mini_lib.nui?raw";
 import { proveStaleCanvasReference } from "../../src/model/staleCanvasReferenceProof";
-import { afterEach, describe, expect, inject, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, inject, it, vi } from "vitest";
 import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurrenceIndex";
 import * as promiseFs from "node:fs/promises";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -22,8 +22,9 @@ const mocks = vi.hoisted(() => ({
   writeFile: vi.fn(),
   files: new Map<string, Uint8Array>(),
   publications: [] as Array<{ documentUri: string; publication: unknown }>,
+  workspaceEdits: new WeakMap<object, TestReplacement[]>(),
   openListeners: [] as Array<(document: TestDocument) => void>,
-  changeListeners: [] as Array<(event: { document: TestDocument }) => void>,
+  changeListeners: [] as Array<(event: { document: TestDocument; contentChanges?: readonly unknown[] }) => void>,
   saveListeners: [] as Array<(document: TestDocument) => void>,
   closeListeners: [] as Array<(document: TestDocument) => void>,
   watcherChangeListeners: [] as Array<(uri: TestUri) => void>,
@@ -33,34 +34,30 @@ const mocks = vi.hoisted(() => ({
   findFiles: vi.fn(async () => [] as TestUri[])
 }));
 
-type TestUri = {
-  scheme: string;
-  fsPath: string;
-  toString: () => string;
-};
-
-type TestDocument = {
-  uri: TestUri;
-  fileName: string;
-  languageId: string;
+type TestUri = vscode.Uri;
+type TestReplacement = { uri: TestUri; range: vscode.Range; newText: string };
+type TestDocument = vscode.TextDocument & {
   version: number;
   isDirty: boolean;
-  getText: () => string;
-  offsetAt: (position: { line: number; character: number }) => number;
-  positionAt: (offset: number) => vscode.Position;
-  lineAt: (line: number) => { range: vscode.Range };
 };
 
 const disposable = () => ({ dispose: vi.fn() });
 
 vi.mock("vscode", () => {
+  const fixtureUri = (value: string, scheme: string, path: string): TestUri => ({
+    scheme,
+    authority: "",
+    path,
+    fsPath: path,
+    query: "",
+    fragment: "",
+    with: () => { throw new Error("Unexpected mutation of a URI in the multi-document fixture."); },
+    toString: () => value,
+    toJSON: () => ({ scheme, authority: "", path, query: "", fragment: "" })
+  });
   const fileUri = (filePath: string): TestUri => {
     const normalized = filePath.startsWith("/") ? filePath : `/${filePath}`;
-    return {
-      scheme: "file",
-      fsPath: normalized,
-      toString: () => `file://${normalized}`
-    };
+    return fixtureUri(`file://${normalized}`, "file", normalized);
   };
 
   class Position {
@@ -76,8 +73,11 @@ vi.mock("vscode", () => {
     constructor(public readonly uri: TestUri, public readonly range: Range) {}
   }
   class WorkspaceEdit {
-    readonly replacements: unknown[] = [];
-    replace(uri: TestUri, range: Range, newText: string): void {
+    readonly replacements: TestReplacement[] = [];
+    constructor() {
+      mocks.workspaceEdits.set(this, this.replacements);
+    }
+    replace(uri: TestUri, range: vscode.Range, newText: string): void {
       this.replacements.push({ uri, range, newText });
     }
   }
@@ -121,7 +121,7 @@ vi.mock("vscode", () => {
         mocks.openListeners.push(listener);
         return disposable();
       }),
-      onDidChangeTextDocument: vi.fn((listener: (event: { document: TestDocument }) => void) => {
+      onDidChangeTextDocument: vi.fn((listener: (event: { document: TestDocument; contentChanges?: readonly unknown[] }) => void) => {
         mocks.changeListeners.push(listener);
         return disposable();
       }),
@@ -153,7 +153,7 @@ vi.mock("vscode", () => {
       file: fileUri,
       parse: (value: string) => {
         if (!value.startsWith("file://")) {
-          return { scheme: value.split(":", 1)[0] ?? "", fsPath: "", toString: () => value };
+          return fixtureUri(value, value.split(":", 1)[0] ?? "", "");
         }
         return fileUri(value.slice("file://".length));
       }
@@ -180,6 +180,7 @@ vi.mock("../../src/vscode/vscodeWebviewSession", () => ({
 }));
 
 import * as vscode from "vscode";
+import { sourcePositionTestDocument } from "./sourcePositionTestDocument";
 import issue1490 from "../../test/fixtures/issue-1490/matrix.json";
 import { authored1490Files, authored1490Ranges } from "../../test/issue1490AuthoredReplay";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -233,27 +234,59 @@ const encoder = new TextEncoder();
 
 const documentFor = (
   filePath: string,
-  source: string,
+  source: string | (() => string),
   options: { version?: number; dirty?: boolean } = {}
-): TestDocument => ({
-  uri: vscode.Uri.file(filePath) as unknown as TestUri,
-  fileName: filePath,
-  languageId: "nui",
-  version: options.version ?? 1,
-  isDirty: options.dirty ?? false,
-  getText: () => source,
-  offsetAt: (position) => normalizedOffsetAt(source, position),
-  positionAt: (offset) => normalizedPositionAt(source, offset),
-  lineAt: (line) => ({
-    range: new vscode.Range(new vscode.Position(line, 0), new vscode.Position(line, source.split("\n")[line]?.length ?? 0))
-  })
-});
+): TestDocument => {
+  const readSource = typeof source === "string" ? () => source : source;
+  const base = sourcePositionTestDocument(options.version ?? 1, readSource(), filePath);
+  return {
+    ...base,
+    uri: vscode.Uri.file(filePath),
+    isDirty: options.dirty ?? false,
+    get lineCount() { return readSource().split("\n").length; },
+    getText: (range) => {
+      const text = readSource();
+      return range ? text.slice(normalizedOffsetAt(text, range.start), normalizedOffsetAt(text, range.end)) : text;
+    },
+    offsetAt: (position) => normalizedOffsetAt(readSource(), position),
+    positionAt: (offset) => normalizedPositionAt(readSource(), offset),
+    lineAt(position) {
+      const line = typeof position === "number" ? position : position.line;
+      const lines = readSource().split("\n");
+      const text = lines[line] ?? "";
+      const start = new vscode.Position(line, 0);
+      const end = new vscode.Position(line, text.length);
+      const firstNonWhitespace = text.search(/\S/);
+      return {
+        lineNumber: line,
+        text,
+        range: new vscode.Range(start, end),
+        rangeIncludingLineBreak: new vscode.Range(start, line < lines.length - 1 ? new vscode.Position(line + 1, 0) : end),
+        firstNonWhitespaceCharacterIndex: firstNonWhitespace < 0 ? text.length : firstNonWhitespace,
+        isEmptyOrWhitespace: firstNonWhitespace < 0
+      };
+    }
+  };
+};
 
-const asTextDocument = (document: TestDocument) => document as unknown as vscode.TextDocument;
+const asTextDocument = (document: TestDocument): vscode.TextDocument => document;
 
 const handledValue = <T>(result: VscodeMultiDocumentHandled<T>): T => {
   if (!result.handled) throw new Error("expected the active host to handle the request");
   return result.value;
+};
+
+const editsFor = (edit: vscode.WorkspaceEdit | undefined | null): readonly TestReplacement[] => {
+  assert.isNotNull(edit);
+  assert.isDefined(edit);
+  const replacements = mocks.workspaceEdits.get(edit);
+  assert.isDefined(replacements);
+  return replacements;
+};
+
+const requiredTargetSelection = (link: vscode.LocationLink): vscode.Range => {
+  assert.isDefined(link.targetSelectionRange);
+  return link.targetSelectionRange;
 };
 
 const issue1609RootSourceFor = (testCase: "A" | "B" | "D" | "E" | "F") => {
@@ -441,7 +474,8 @@ describe("#1891 local References in a document using an external Module", () => 
     expectReferences: (origins: readonly Leaf[], declaration: Leaf | undefined, usages: readonly Leaf[]) => Promise<void>;
     changeRoot: (source: string) => void;
   }) => Promise<void>, roles?: true) {
-    const root = documentFor(rootPath, source);
+    let currentRootSource = source;
+    const root = documentFor(rootPath, () => currentRootSource);
     const libraryUri = `file://${libraryPath}`;
     mocks.files.set(libraryPath, encoder.encode(librarySource));
     mocks.files.set(rootPath, encoder.encode(source));
@@ -508,8 +542,9 @@ describe("#1891 local References in a document using an external Module", () => 
         expectReferences,
         changeRoot(next) {
           // A native edit keeps the same open TextDocument object.
-          const edited = documentFor(rootPath, next, { version: root.version + 1, dirty: true });
-          Object.assign(root, { ...edited, uri: root.uri });
+          currentRootSource = next;
+          root.version += 1;
+          root.isDirty = true;
           expect(mocks.changeListeners).toHaveLength(1);
           mocks.changeListeners[0]!({ document: root });
         }
@@ -537,8 +572,8 @@ describe("#1891 local References in a document using an external Module", () => 
       const sourceIdentities = async () => {
         const definitions = await Promise.all(positions.map(position => host.provideDefinition(document, position)));
         return definitions.map(result => handledValue(result)?.map(link => [
-          link.targetUri.toString(), link.targetSelectionRange.start.line, link.targetSelectionRange.start.character,
-          link.targetSelectionRange.end.line, link.targetSelectionRange.end.character
+          link.targetUri.toString(), requiredTargetSelection(link).start.line, requiredTargetSelection(link).start.character,
+          requiredTargetSelection(link).end.line, requiredTargetSelection(link).end.character
         ]));
       };
       // Hand-written declaration identities: caller A and the saved library's Tip.
@@ -665,7 +700,7 @@ describe("#1891 local References in a document using an external Module", () => 
   it("fails closed after deleting the saved library and recovers when the graph is restored", async () => {
     await withRoot(r1, async ({ currentGraph, expectReferences }) => {
       const before = await currentGraph();
-      const uri = vscode.Uri.file(libraryPath) as unknown as TestUri;
+      const uri = vscode.Uri.file(libraryPath);
       await expectReferences([aDeclaration], aDeclaration, aUsages);
 
       mocks.files.delete(libraryPath);
@@ -711,8 +746,8 @@ describe("VS Code completion with the active Module host", () => {
     mocks.files.set(libraryPath, encoder.encode(librarySource));
     mocks.files.set(mainPath, encoder.encode(mainSource));
     mocks.findFiles.mockResolvedValue([
-      vscode.Uri.file(libraryPath) as unknown as TestUri,
-      vscode.Uri.file(mainPath) as unknown as TestUri
+      vscode.Uri.file(libraryPath),
+      vscode.Uri.file(mainPath)
     ]);
     mocks.textDocuments = [main];
     const host = createVscodeModuleMultiDocumentHost(undefined, roles);
@@ -722,11 +757,11 @@ describe("VS Code completion with the active Module host", () => {
       }
     ).rootByDocumentId.get(String(canonicalVscodeDocumentId(document.uri)))?.graph ?? null;
     const authoredIdsFor = (graph: MultiDocumentImportGraph<unknown>, documentPath: string) => {
-      const artifact = graph.nodes.get(String(canonicalVscodeDocumentId(vscode.Uri.file(documentPath))))!.artifact;
+      const artifact = graph.nodes.get(canonicalVscodeDocumentId(vscode.Uri.file(documentPath)))!.artifact;
       return artifact.authoredStatementIds ?? artifact.statementIdByStatementIndex;
     };
     const identityForName = (graph: MultiDocumentImportGraph<unknown>, documentPath: string, name: string) => {
-      const artifact = graph.nodes.get(String(canonicalVscodeDocumentId(vscode.Uri.file(documentPath))))!.artifact;
+      const artifact = graph.nodes.get(canonicalVscodeDocumentId(vscode.Uri.file(documentPath)))!.artifact;
       const index = artifact.parsed.statements.findIndex((statement) => statement.name === name);
       return (artifact.authoredStatementIds ?? artifact.statementIdByStatementIndex).get(index);
     };
@@ -735,7 +770,7 @@ describe("VS Code completion with the active Module host", () => {
     try {
       await vi.waitFor(() => expect(currentGraphFor(main)?.valid).toBe(true));
       const originalMainGraph = currentGraphFor(main)!;
-      const originalSavedArtifact = originalMainGraph.nodes.get(String(canonicalVscodeDocumentId(library.uri)))!.artifact;
+      const originalSavedArtifact = originalMainGraph.nodes.get(canonicalVscodeDocumentId(library.uri))!.artifact;
 
       mocks.textDocuments = [];
       for (const listener of mocks.closeListeners) listener(main);
@@ -746,14 +781,14 @@ describe("VS Code completion with the active Module host", () => {
       for (const listener of mocks.openListeners) listener(library);
       await vi.waitFor(() => expect(currentGraphFor(library)?.valid).toBe(true));
       const libraryGraph = currentGraphFor(library)!;
-      expect(libraryGraph.nodes.get(String(canonicalVscodeDocumentId(library.uri)))!.artifact).not.toBe(originalSavedArtifact);
+      expect(libraryGraph.nodes.get(canonicalVscodeDocumentId(library.uri))!.artifact).not.toBe(originalSavedArtifact);
 
       const reopenedMain = documentFor(mainPath, mainSource, { version: 2 });
       mocks.textDocuments = [library, reopenedMain];
       for (const listener of mocks.openListeners) listener(reopenedMain);
       await vi.waitFor(() => expect(currentGraphFor(reopenedMain)?.valid).toBe(true));
       const reopenedGraph = currentGraphFor(reopenedMain)!;
-      const reopenedLibraryNode = reopenedGraph.nodes.get(String(canonicalVscodeDocumentId(library.uri)))!;
+      const reopenedLibraryNode = reopenedGraph.nodes.get(canonicalVscodeDocumentId(library.uri))!;
 
       expect.soft(reopenedGraph.valid).toBe(true);
       expect.soft(reopenedLibraryNode.valid).toBe(true);
@@ -839,7 +874,7 @@ describe("VS Code completion with the active Module host", () => {
     let gateFirstRead = true;
     const originalReadFile = vi.mocked(vscode.workspace.fs.readFile).getMockImplementation();
     vi.mocked(vscode.workspace.fs.readFile).mockImplementation(async (uri) => {
-      const testUri = uri as unknown as TestUri;
+      const testUri = uri;
       if (testUri.fsPath === basePath && gateFirstRead) {
         gateFirstRead = false;
         signalBaseRead();
@@ -856,7 +891,7 @@ describe("VS Code completion with the active Module host", () => {
       }
     ).rootByDocumentId.get(String(canonicalVscodeDocumentId(document.uri)))?.graph ?? null;
     const authoredIdsFor = (graph: MultiDocumentImportGraph<unknown>, documentPath: string) => {
-      const documentId = String(canonicalVscodeDocumentId(vscode.Uri.file(documentPath)));
+      const documentId = canonicalVscodeDocumentId(vscode.Uri.file(documentPath));
       const artifact = graph.nodes.get(documentId)!.artifact;
       return artifact.authoredStatementIds ?? artifact.statementIdByStatementIndex;
     };
@@ -900,7 +935,7 @@ describe("VS Code completion with the active Module host", () => {
     let gateFirstRead = true;
     const originalReadFile = vi.mocked(vscode.workspace.fs.readFile).getMockImplementation();
     vi.mocked(vscode.workspace.fs.readFile).mockImplementation(async (uri) => {
-      const testUri = uri as unknown as TestUri;
+      const testUri = uri;
       if (testUri.fsPath === libraryPath && gateFirstRead) {
         gateFirstRead = false;
         signalDependencyRead();
@@ -1001,7 +1036,7 @@ describe("VS Code completion with the active Module host", () => {
     const library = documentFor(libraryPath, librarySource);
     mocks.files.set(libraryPath, encoder.encode(librarySource));
     mocks.files.set(mainPath, encoder.encode(mainSource));
-    mocks.findFiles.mockResolvedValue([vscode.Uri.file(mainPath) as unknown as TestUri]);
+    mocks.findFiles.mockResolvedValue([vscode.Uri.file(mainPath)]);
     mocks.textDocuments = [library];
 
     let mainReadCount = 0;
@@ -1011,7 +1046,7 @@ describe("VS Code completion with the active Module host", () => {
     const authorityCheckGate = new Promise<void>((resolve) => { releaseAuthorityCheck = resolve; });
     const originalReadFile = vi.mocked(vscode.workspace.fs.readFile).getMockImplementation();
     vi.mocked(vscode.workspace.fs.readFile).mockImplementation(async (uri) => {
-      const testUri = uri as unknown as TestUri;
+      const testUri = uri;
       if (testUri.fsPath === mainPath) {
         mainReadCount += 1;
         if (mainReadCount === 2) {
@@ -1250,7 +1285,7 @@ describe("VS Code completion with the active Module host", () => {
       ];
       const locations = async (includeDeclaration: boolean) => {
         const references = await host.provideReferences(asTextDocument(library), declaration, includeDeclaration);
-        expect(references.handled).toBe(true);
+        assert.isTrue(references.handled);
         return handledValue(references).map(({ uri, range }) => ({ uri: uri.toString(), range }));
       };
       const withDeclaration = await locations(true);
@@ -1453,7 +1488,7 @@ describe("VS Code completion with the active Module host", () => {
       release([]);
       expect(await old).toEqual({ handled: true, value: [] });
       const current = await host.provideReferences(asTextDocument(library), declaration, false);
-      expect(current.handled).toBe(true);
+      assert.isTrue(current.handled);
       expect(handledValue(current).map(({ uri, range }) => [uri.toString(), range.start.line])).toEqual([
         [shifted.uri.toString(), 3]
       ]);
@@ -1981,6 +2016,7 @@ describe("VS Code completion with the active Module host", () => {
       expect(graphPublished).toEqual({
         "./reference.png": "https://file.vscode-resource.test/tmp/reference.png"
       });
+      assert.isNotNull(semantic);
       const publicationEvidence = {
         ...standaloneEvidence,
         standalonePublication: standalonePublished,
@@ -1997,7 +2033,7 @@ describe("VS Code completion with the active Module host", () => {
       };
       expect(await host.isCanvasGraphCommitAuthorityCurrent(root as unknown as vscode.TextDocument, graphAuthority)).toBe(true);
       mocks.files.set(probePath, encoder.encode(`${probeSource}\n// saved dependency revision changed`));
-      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(probePath) as unknown as TestUri);
+      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(probePath));
       await vi.waitFor(() => {
         const current = latestCurrentPublicationFor(rootUri);
         expect(current?.graph.revision).not.toBe(graphAuthority.graphRevision);
@@ -2046,15 +2082,16 @@ describe("VS Code completion with the active Module host", () => {
         expect(latestCurrentPublicationFor(rootUri)?.canvasRuntime).toBeDefined();
       });
       const semantic = await host.languageSemanticSnapshotFor(root);
-      expect(semantic).not.toBeNull();
-      if (!semantic) return;
+      assert.isNotNull(semantic);
+      if (!isLastGoodDslDocument(semantic.compiled)) throw new Error("Expected accepted image graph compile");
+      const compiled = semantic.compiled;
       const runtimeImages = latestCurrentPublicationFor(rootUri)?.canvasRuntime?.preparedRustEvaluation.input.elements
         .filter((element) => element.type === "image") ?? [];
       const collidingRuntimeImages = runtimeImages.filter((element) => element.sourcePath === "./reference.png");
       expect(collidingRuntimeImages).toHaveLength(2);
       const ownerByImageId = new Map(collidingRuntimeImages.map((element) => [
         element.id,
-        sourceOwnerForRuntimeElementId(semantic.compiled, element.id)
+        sourceOwnerForRuntimeElementId(compiled, element.id)
       ]));
       const importedRuntimeImage = collidingRuntimeImages.find((element) =>
         ownerByImageId.get(element.id)?.sourceDocumentId === `file://${libraryPath}`
@@ -2298,7 +2335,7 @@ instance One = Shape()`;
       const items = await test.items(cursorPrefix);
       expect(snapshotFor).toHaveBeenCalledWith(test.root);
       const snapshot = await test.host.completionSemanticSnapshotFor(test.root);
-      expect(snapshot).not.toBeNull();
+      assert.isNotNull(snapshot);
       expect(snapshot!.sourceText).toBe(source);
       expect(snapshot!.sourceRevision).toBe(test.session().getSourceRevision());
       expect(snapshot!.sourceRevision).toBe(mode === "cold" ? 1 : 2);
@@ -2438,7 +2475,7 @@ describe("VS Code multi-document host lifecycle", () => {
       const token = undefined as never;
       const defsAt = async (pos: vscode.Position) => {
         const links = await definition.provideDefinition(mainDoc, pos, token) as vscode.DefinitionLink[] | undefined;
-        return links?.map(link => range(link.targetUri.fsPath, link.targetSelectionRange)) ?? [];
+        return links?.map(link => range(link.targetUri.fsPath, requiredTargetSelection(link))) ?? [];
       };
       const sorted = <T,>(values: readonly T[]) => [...values].sort((a, b) =>
         JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -2539,7 +2576,7 @@ describe("VS Code multi-document host lifecycle", () => {
 
       mocks.files.set(libraryPath, encoder.encode(librarySource(20)));
       failNextCompile = true;
-      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath) as unknown as TestUri);
+      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath));
       await failedCompileStarted;
       if (!failedRequest) throw new Error("expected the explicit Definition request to join the failed build");
       const failedResult = await failedRequest;
@@ -2657,18 +2694,7 @@ describe("VS Code multi-document host lifecycle", () => {
       "instance Bodice = lib::Panel()"
     ].join("\n");
     const rootBase = documentFor(rootPath, rootSource);
-    const root = {
-      ...rootBase,
-      getText: () => rootSource,
-      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(rootSource, position),
-      positionAt: (offset: number) => normalizedPositionAt(rootSource, offset),
-      lineAt: (line: number) => ({
-        range: new vscode.Range(
-          new vscode.Position(line, 0),
-          new vscode.Position(line, rootSource.split("\n")[line]?.length ?? 0)
-        )
-      })
-    } satisfies TestDocument;
+    const root = documentFor(rootBase.fileName, () => rootSource);
     mocks.files.set(libraryPath, encoder.encode(librarySource));
     mocks.textDocuments = [root];
 
@@ -2857,20 +2883,10 @@ describe("VS Code multi-document host lifecycle", () => {
         `import "./issue-1811-b3-race-dependency-${olderOutcome}.nui" as lib`,
         "instance Bodice = lib::Panel()"
       ].join("\n");
-      const makeMutableDocument = (filePath: string, readSource: () => string): TestDocument => {
-        const document = documentFor(filePath, readSource());
-        document.getText = readSource;
-        document.offsetAt = position => normalizedOffsetAt(readSource(), position);
-        document.positionAt = offset => normalizedPositionAt(readSource(), offset);
-        document.lineAt = line => ({
-          range: new vscode.Range(new vscode.Position(line, 0), new vscode.Position(line, readSource().split("\n")[line]?.length ?? 0))
-        });
-        return document;
-      };
       const rootText = rootSource;
       let dependencyText = moduleSource(10);
-      const root = makeMutableDocument(rootPath, () => rootText);
-      const dependency = makeMutableDocument(dependencyPath, () => dependencyText);
+      const root = documentFor(rootPath, () => rootText);
+      const dependency = documentFor(dependencyPath, () => dependencyText);
       const unrelated = documentFor(unrelatedPath, "nui 1\npoint Control = coordinate(x: 40, y: 0)");
       mocks.files.set(dependencyPath, encoder.encode(dependencyText));
       mocks.textDocuments = [root, dependency, unrelated];
@@ -3023,7 +3039,7 @@ describe("VS Code multi-document host lifecycle", () => {
       ...failedBase,
       version: 1,
       getText: () => failedText,
-      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(failedText, position),
+      offsetAt: (position: vscode.Position) => normalizedOffsetAt(failedText, position),
       positionAt: (offset: number) => normalizedPositionAt(failedText, offset)
     } satisfies TestDocument;
     const unaffected = documentFor(
@@ -3087,7 +3103,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const root = {
       ...base,
       getText: () => source,
-      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(source, position),
+      offsetAt: (position: vscode.Position) => normalizedOffsetAt(source, position),
       positionAt: (offset: number) => normalizedPositionAt(source, offset)
     } satisfies TestDocument;
     mocks.textDocuments = [root];
@@ -3153,7 +3169,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const root = {
       ...base,
       getText: () => source,
-      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(source, position),
+      offsetAt: (position: vscode.Position) => normalizedOffsetAt(source, position),
       positionAt: (offset: number) => normalizedPositionAt(source, offset)
     } satisfies TestDocument;
     const neighbor = documentFor("/workspace/async-build-neighbor.nui", "nui 1\npoint B = coordinate(x: 2, y: 0)");
@@ -3251,15 +3267,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const sourceBefore = "nui 1\nconst width: number = 10\nline Waist = segment(start: (0, 0), end: (width, 0))";
     const sourceAfter = sourceBefore.replace("= 10", "= 20");
     let sourceText = sourceBefore;
-    const root = {
-      uri: vscode.Uri.file(rootPath) as unknown as TestUri,
-      fileName: rootPath,
-      version: 1,
-      isDirty: false,
-      getText: () => sourceText,
-      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(sourceText, position),
-      positionAt: (offset: number) => normalizedPositionAt(sourceText, offset)
-    } satisfies TestDocument;
+    const root = documentFor(rootPath, () => sourceText);
     mocks.files.set(rootPath, encoder.encode(sourceBefore));
     mocks.textDocuments = [root];
     const host = new VscodeMultiDocumentHost();
@@ -3337,15 +3345,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const rootBefore = librarySourceFor(10);
     const rootAfter = librarySourceFor(20);
     let rootSource = rootBefore;
-    const root = {
-      uri: vscode.Uri.file(libraryPath) as unknown as TestUri,
-      fileName: libraryPath,
-      version: 1,
-      isDirty: false,
-      getText: () => rootSource,
-      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(rootSource, position),
-      positionAt: (offset: number) => normalizedPositionAt(rootSource, offset)
-    } satisfies TestDocument;
+    const root = documentFor(libraryPath, () => rootSource);
     const importerSource = [
       "nui 1",
       'import "./issue-1745-library.nui" as lib',
@@ -3798,15 +3798,7 @@ describe("VS Code multi-document host lifecycle", () => {
     ].join("\n");
     const rootAfter = rootBefore.replace("Marker: number = 1", "Marker: number = 2");
     let rootSource = rootBefore;
-    const root = {
-      uri: vscode.Uri.file(rootPath) as unknown as TestUri,
-      fileName: rootPath,
-      version: 1,
-      isDirty: false,
-      getText: () => rootSource,
-      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(rootSource, position),
-      positionAt: (offset: number) => normalizedPositionAt(rootSource, offset)
-    } satisfies TestDocument;
+    const root = documentFor(rootPath, () => rootSource);
     mocks.files.set(libraryPath, encoder.encode(oldLibrary));
     mocks.textDocuments = [root];
     const host = new VscodeMultiDocumentHost();
@@ -3854,7 +3846,7 @@ describe("VS Code multi-document host lifecycle", () => {
       await readStarted;
       const editBuild = activateRoot.mock.results.at(-1)?.value;
 
-      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath) as unknown as TestUri);
+      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath));
       const watcherEvent = savedFileChanged.mock.results.at(-1)?.value;
       releaseRead(libraryBytes);
       await watcherEvent;
@@ -3905,15 +3897,7 @@ describe("VS Code multi-document host lifecycle", () => {
       "instance Bodice = lib::Panel()"
     ].join("\n");
     let rootSource = rootBefore;
-    const root = {
-      uri: vscode.Uri.file(rootPath) as unknown as TestUri,
-      fileName: rootPath,
-      version: 1,
-      isDirty: false,
-      getText: () => rootSource,
-      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(rootSource, position),
-      positionAt: (offset: number) => normalizedPositionAt(rootSource, offset)
-    } satisfies TestDocument;
+    const root = documentFor(rootPath, () => rootSource);
     mocks.files.set(libraryPath, encoder.encode(oldLibrary));
     mocks.textDocuments = [root];
     const host = new VscodeMultiDocumentHost();
@@ -3959,7 +3943,7 @@ describe("VS Code multi-document host lifecycle", () => {
       const firstBuild = activateRoot.mock.results.at(-1)?.value;
 
       mocks.files.set(libraryPath, encoder.encode(newLibrary));
-      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath) as unknown as TestUri);
+      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath));
       const watcherEvent = savedFileChanged.mock.results.at(-1)?.value;
       releaseRead(encoder.encode(oldLibrary));
       await watcherEvent;
@@ -4043,11 +4027,11 @@ describe("VS Code multi-document host lifecycle", () => {
       });
       restoreReadFile = () => readFileSpy.mockRestore();
 
-      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath) as unknown as TestUri);
+      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath));
       const oldObservation = savedFileChanged.mock.results.at(-1)?.value;
       await readStarted;
       mocks.files.set(libraryPath, encoder.encode(newLibrary));
-      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath) as unknown as TestUri);
+      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath));
       const latestObservation = savedFileChanged.mock.results.at(-1)?.value;
       await latestObservation;
       await vi.waitFor(() => {
@@ -4253,8 +4237,8 @@ describe("VS Code multi-document host lifecycle", () => {
     mocks.textDocuments = [root];
     mocks.findFiles.mockResolvedValue([
       root.uri,
-      vscode.Uri.file(facadePath) as unknown as TestUri,
-      vscode.Uri.file(definitionPath) as unknown as TestUri
+      vscode.Uri.file(facadePath),
+      vscode.Uri.file(definitionPath)
     ]);
 
     const host = createVscodeModuleMultiDocumentHost();
@@ -4724,7 +4708,7 @@ describe("VS Code multi-document host lifecycle", () => {
       const freshBuilds = phaseEvents.filter(event => event.name === "graphBuildStarted" && event.documentUri === freshImporterUri).length;
       const unrelatedBuilds = phaseEvents.filter(event => event.name === "graphBuildStarted" && event.documentUri === unrelatedUri).length;
 
-      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath) as unknown as TestUri);
+      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath));
       await savedFileChanged.mock.results.at(-1)?.value;
       await vi.waitFor(() => {
         const dependency = latestCurrentGraphFor(oldImporterUri)?.nodes.find(node =>
@@ -4884,15 +4868,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const aliasSource = ["nui 1", 'import "./alias.nui" as lib', "instance Bodice = lib::Panel()"].join("\n");
     const directSource = ["nui 1", 'import "./target-a.nui" as lib', "instance Bodice = lib::Panel()"].join("\n");
     let rootSource = aliasSource;
-    const root = {
-      uri: vscode.Uri.file(rootPath) as unknown as TestUri,
-      fileName: rootPath,
-      version: 1,
-      isDirty: false,
-      getText: () => rootSource,
-      offsetAt: position => normalizedOffsetAt(rootSource, position),
-      positionAt: offset => normalizedPositionAt(rootSource, offset)
-    } satisfies TestDocument;
+    const root = documentFor(rootPath, () => rootSource);
     const directRoot = documentFor(directRootPath, directSource);
     mocks.files.set(aliasPath, encoder.encode(oldLibrary));
     mocks.files.set(oldLibraryPath, encoder.encode(oldLibrary));
@@ -4953,7 +4929,7 @@ describe("VS Code multi-document host lifecycle", () => {
       rmSync(aliasPath);
       symlinkSync(newLibraryPath, aliasPath);
       mocks.files.set(aliasPath, encoder.encode(newLibrary));
-      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(aliasPath) as unknown as TestUri);
+      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(aliasPath));
       const watcherEvent = savedFileChanged.mock.results.at(-1)?.value as Promise<void>;
       const knownIds = (host as unknown as { knownDocumentIdByUri: Map<string, string> }).knownDocumentIdByUri;
       await vi.waitFor(() => expect(knownIds.get(vscode.Uri.file(aliasPath).toString())).toBe(newTargetId));
@@ -5029,17 +5005,8 @@ describe("VS Code multi-document host lifecycle", () => {
     ].join("\n");
     let earlierSource = importSource(false);
     let targetSource = importSource(true);
-    const makeDocument = (filePath: string, getSource: () => string): TestDocument => ({
-      uri: vscode.Uri.file(filePath) as unknown as TestUri,
-      fileName: filePath,
-      version: 1,
-      isDirty: false,
-      getText: getSource,
-      offsetAt: position => normalizedOffsetAt(getSource(), position),
-      positionAt: offset => normalizedPositionAt(getSource(), offset)
-    });
-    const earlier = makeDocument(earlierPath, () => earlierSource);
-    const target = makeDocument(targetPath, () => targetSource);
+    const earlier = documentFor(earlierPath, () => earlierSource);
+    const target = documentFor(targetPath, () => targetSource);
     mocks.files.set(firstPath, encoder.encode(oldFirst));
     mocks.files.set(secondPath, encoder.encode(second));
     mocks.textDocuments = [earlier, target];
@@ -5138,10 +5105,10 @@ describe("VS Code multi-document host lifecycle", () => {
       targetFirstRead = targetState?.buildRequest?.dependencyReads.get(firstDocumentId)?.[0]?.result;
       expect(targetFirstRead).toBeDefined();
 
-      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(firstPath) as unknown as TestUri);
+      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(firstPath));
       const firstObservationEvent = savedFileChanged.mock.results.at(-1)?.value as Promise<void>;
       deferSecondObservation = true;
-      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(secondPath) as unknown as TestUri);
+      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(secondPath));
       const secondObservationEvent = savedFileChanged.mock.results.at(-1)?.value as Promise<void>;
 
       releaseTargetPublicationProof();
@@ -5149,7 +5116,7 @@ describe("VS Code multi-document host lifecycle", () => {
       await Promise.resolve();
 
       mocks.files.set(firstPath, encoder.encode(newFirst));
-      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(firstPath) as unknown as TestUri);
+      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(firstPath));
       const newestFirstEvent = savedFileChanged.mock.results.at(-1)?.value as Promise<void>;
       const latestFirstObservation = (host as unknown as {
         latestSavedObservationByDocumentId: Map<string, { outcome: Promise<unknown> }>;
@@ -5219,15 +5186,7 @@ describe("VS Code multi-document host lifecycle", () => {
       "instance Bodice = lib::Panel()"
     ].join("\n");
     let rootSource = sourceBefore;
-    const root = {
-      uri: vscode.Uri.file(rootPath) as unknown as TestUri,
-      fileName: rootPath,
-      version: 1,
-      isDirty: false,
-      getText: () => rootSource,
-      offsetAt: position => normalizedOffsetAt(rootSource, position),
-      positionAt: offset => normalizedPositionAt(rootSource, offset)
-    } satisfies TestDocument;
+    const root = documentFor(rootPath, () => rootSource);
     mocks.files.set(libraryPath, encoder.encode(oldLibrary));
     mocks.textDocuments = [root];
     const host = new VscodeMultiDocumentHost();
@@ -5278,7 +5237,7 @@ describe("VS Code multi-document host lifecycle", () => {
       await readStarted;
 
       mocks.files.set(libraryPath, encoder.encode(newLibrary));
-      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath) as unknown as TestUri);
+      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath));
       watcherEvent = savedFileChanged.mock.results.at(-1)?.value as Promise<void>;
       releaseRead(encoder.encode(newLibrary));
       await Promise.all([editBuild, watcherEvent]);
@@ -5490,11 +5449,11 @@ describe("VS Code multi-document host lifecycle", () => {
     await vi.waitFor(() => assertDocumentation("Initial panel documentation.", "Initial value documentation."));
 
     mocks.files.set(dependencyPath, encoder.encode(refreshedDependency));
-    mocks.watcherChangeListeners[0]?.(vscode.Uri.file(dependencyPath) as unknown as TestUri);
+    mocks.watcherChangeListeners[0]?.(vscode.Uri.file(dependencyPath));
     await vi.waitFor(() => assertDocumentation("Refreshed panel documentation.", "Refreshed value documentation."));
 
     mocks.files.set(dependencyPath, encoder.encode(removedDependency));
-    mocks.watcherChangeListeners[0]?.(vscode.Uri.file(dependencyPath) as unknown as TestUri);
+    mocks.watcherChangeListeners[0]?.(vscode.Uri.file(dependencyPath));
     await vi.waitFor(async () => {
       const observed = await query();
       const candidate = observed?.completion?.candidates.find((entry) => entry.label === "Panel");
@@ -5536,7 +5495,7 @@ describe("VS Code multi-document host lifecycle", () => {
       'nui 1\nimport "./1967-library.nui" as nested\nexport nested::Marker'
     ));
     mocks.textDocuments = [root];
-    mocks.findFiles.mockResolvedValue([root.uri, library.uri, other.uri, ...(facade ? [vscode.Uri.file(facadePath) as unknown as TestUri] : [])]);
+    mocks.findFiles.mockResolvedValue([root.uri, library.uri, other.uri, ...(facade ? [vscode.Uri.file(facadePath)] : [])]);
     const host = createVscodeModuleMultiDocumentHost(undefined, true);
     host.start();
     try {
@@ -5638,7 +5597,7 @@ describe("VS Code multi-document host lifecycle", () => {
     mocks.files.set(libraryPath, encoder.encode(librarySource));
     if (reexport) mocks.files.set(facadePath, encoder.encode('nui 1\nimport "./1890-library.nui" as target\nexport target::Marker\nexport target::Unrelated'));
     mocks.textDocuments = [root];
-    mocks.findFiles.mockResolvedValue([root.uri, library.uri, unopened.uri, ...(reexport ? [vscode.Uri.file(facadePath) as unknown as TestUri] : [])]);
+    mocks.findFiles.mockResolvedValue([root.uri, library.uri, unopened.uri, ...(reexport ? [vscode.Uri.file(facadePath)] : [])]);
 
     const host = createVscodeModuleMultiDocumentHost(undefined, roles);
     host.start();
@@ -5659,8 +5618,8 @@ describe("VS Code multi-document host lifecycle", () => {
       const memberPos = origin(4, `B${member}Edge`);
       const definition = async (pos: vscode.Position) => {
         const result = await host.provideDefinition(root, pos);
-        return result.value?.map(link => location(link.targetUri.fsPath,
-          link.targetSelectionRange.start.line, link.targetSelectionRange.start.character, link.targetSelectionRange.end.character));
+        return handledValue(result)?.map(link => location(link.targetUri.fsPath,
+          requiredTargetSelection(link).start.line, requiredTargetSelection(link).start.character, requiredTargetSelection(link).end.character));
       };
       expect.soft(await definition(new vscode.Position(4, memberPos.character - ("B" + member).length))).toEqual([location(rootPath, 2, 9, 10)]);
       for (const line of [3, 13]) {
@@ -5686,7 +5645,7 @@ describe("VS Code multi-document host lifecycle", () => {
         a.path.localeCompare(b.path) || a.line - b.line || a.from - b.from);
       const references = async (document: typeof root, position: vscode.Position, includeDeclaration: boolean) => {
         const result = await host.provideReferences(document, position, includeDeclaration);
-        return sort(result.value?.map(value => location(value.uri.fsPath, value.range.start.line,
+        return sort(handledValue(result)?.map(value => location(value.uri.fsPath, value.range.start.line,
           value.range.start.character, value.range.end.character)) ?? []);
       };
       expect.soft(await references(root, memberPos, true)).toEqual(sort([declEdge, ...allUses]));
@@ -5868,8 +5827,8 @@ describe("VS Code multi-document host lifecycle", () => {
         const links = definition.handled ? definition.value : undefined;
         expect.soft(links?.map(link => ({
           file: link.targetUri.fsPath,
-          from: [link.targetSelectionRange.start.line, link.targetSelectionRange.start.character],
-          to: [link.targetSelectionRange.end.line, link.targetSelectionRange.end.character]
+          from: [requiredTargetSelection(link).start.line, requiredTargetSelection(link).start.character],
+          to: [requiredTargetSelection(link).end.line, requiredTargetSelection(link).end.character]
         }))).toEqual([{ file, from: [line, column], to: [line, column + width] }]);
       }
     } finally {
@@ -5980,7 +5939,7 @@ describe("VS Code multi-document host lifecycle", () => {
       "}"
     ].join("\n")));
     mocks.textDocuments = [root];
-    mocks.findFiles.mockResolvedValue([root.uri, library as unknown as TestUri]);
+    mocks.findFiles.mockResolvedValue([root.uri, library]);
     const host = createVscodeModuleMultiDocumentHost(undefined, true);
     host.start();
     try {
@@ -6023,7 +5982,7 @@ describe("VS Code multi-document host lifecycle", () => {
     mocks.files.set(libraryPath, encoder.encode(librarySource));
     const root = documentFor(rootPath, rootSource);
     mocks.textDocuments = [root];
-    mocks.findFiles.mockResolvedValue([root.uri, vscode.Uri.file(libraryPath) as unknown as TestUri]);
+    mocks.findFiles.mockResolvedValue([root.uri, vscode.Uri.file(libraryPath)]);
 
     const host = createVscodeModuleMultiDocumentHost();
     host.start();
@@ -6041,11 +6000,12 @@ describe("VS Code multi-document host lifecycle", () => {
     const callLine = rootSource.split("\n")[2]!;
     const callOffset = callLine.indexOf("Panel") + 2;
     const definition = await host.provideDefinition(root, new vscode.Position(2, callOffset));
-    expect(definition.handled).toBe(true);
+    assert.isTrue(definition.handled);
+    assert.isTrue(definition.handled);
     expect(definition.value?.[0]?.targetUri.toString()).toBe(`file://${libraryPath}`);
 
     const semantic = await host.languageSemanticSnapshotFor(root);
-    expect(semantic).not.toBeNull();
+    assert.isNotNull(semantic);
     const completionSemantic = await host.completionSemanticSnapshotFor(root);
     expect(completionSemantic).not.toBeNull();
     const source = { normalizedSource: rootSource, sourceRevision: semantic!.sourceRevision };
@@ -6063,8 +6023,8 @@ describe("VS Code multi-document host lifecycle", () => {
     expect(signature?.signatures[0]?.name).toBe("Panel");
 
     const rename = await host.provideRenameEdits(root, new vscode.Position(2, callOffset), "Renamed");
-    expect(rename.handled).toBe(true);
-    const replacements = (rename.value as { replacements: Array<{ uri: TestUri; newText: string }> }).replacements;
+    assert.isTrue(rename.handled);
+    const replacements = editsFor(rename.value);
     expect(replacements.map((replacement) => [replacement.uri.toString(), replacement.newText])).toEqual([
       [`file://${libraryPath}`, "Renamed"],
       [`file://${rootPath}`, "Renamed"]
@@ -6095,7 +6055,7 @@ describe("VS Code multi-document host lifecycle", () => {
     await vi.waitFor(async () => {
       expect(await host.languageSemanticSnapshotFor(root)).toBeNull();
       const snapshot = await host.completionSemanticSnapshotFor(root);
-      expect(snapshot).not.toBeNull();
+      assert.isNotNull(snapshot);
       const result = queryDslCompletion({
         source: { normalizedSource: rootSource, sourceRevision: snapshot!.sourceRevision },
         position: rootSource.indexOf("lib::Pa") + "lib::Pa".length,
@@ -6134,7 +6094,7 @@ describe("VS Code multi-document host lifecycle", () => {
     host.start();
     await vi.waitFor(async () => {
       const snapshot = await host.completionSemanticSnapshotFor(root);
-      expect(snapshot).not.toBeNull();
+      assert.isNotNull(snapshot);
       const result = queryDslCompletion({
         source: { normalizedSource: rootSource, sourceRevision: snapshot!.sourceRevision },
         position: rootSource.indexOf("facade::Pa") + "facade::Pa".length,
@@ -6168,7 +6128,7 @@ describe("VS Code multi-document host lifecycle", () => {
     host.start();
     await vi.waitFor(async () => {
       const snapshot = await host.completionSemanticSnapshotFor(root);
-      expect(snapshot).not.toBeNull();
+      assert.isNotNull(snapshot);
       const result = queryDslCompletion({
         source: { normalizedSource: rootSource, sourceRevision: snapshot!.sourceRevision },
         position: rootSource.length,
@@ -6248,7 +6208,7 @@ describe("VS Code multi-document host lifecycle", () => {
     if (!bodyId) return;
 
     const target = await host.canvasSourceDefinitionFor(root, bodyId);
-    expect(target.handled).toBe(true);
+    assert.isTrue(target.handled);
     const caller = rootSource.indexOf("Panel");
     expect(target.value).toMatchObject({
       targetUri: { scheme: "file", fsPath: rootPath },
@@ -6298,7 +6258,7 @@ describe("VS Code multi-document host lifecycle", () => {
 
     mocks.textDocuments = [root];
     await expect(exactDirty()).resolves.toBe(false);
-    const libraryUri = vscode.Uri.file(libraryPath) as unknown as TestUri;
+    const libraryUri = vscode.Uri.file(libraryPath);
     mocks.files.delete(libraryPath);
     mocks.watcherDeleteListeners[0]?.(libraryUri);
     await savedFileChanged.mock.results.at(-1)?.value;
@@ -6702,7 +6662,7 @@ describe("VS Code multi-document host lifecycle", () => {
     host.start();
     await vi.waitFor(() => {
       const state = host.diagnosticsStateFor(root);
-      expect(state.status).toBe("current");
+      if (state.status !== "current" || !("owner" in state)) throw new Error("Expected a current diagnostics owner");
       expect(state.owner).toBe("multi-document");
     });
 
@@ -6757,9 +6717,9 @@ describe("VS Code multi-document host lifecycle", () => {
     const root = {
       ...rootBase,
       version: 1,
-      isDirty: false,
+      isDirty: rootBase.isDirty,
       getText: () => sourceText,
-      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(sourceText, position),
+      offsetAt: (position: vscode.Position) => normalizedOffsetAt(sourceText, position),
       positionAt: (offset: number) => normalizedPositionAt(sourceText, offset)
     } satisfies TestDocument;
     mocks.files.set(libraryPath, encoder.encode(librarySource));
@@ -6840,7 +6800,7 @@ describe("VS Code multi-document host lifecycle", () => {
       const reopened = {
         ...documentFor(rootPath, sourceText),
         getText: () => sourceText,
-        offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(sourceText, position),
+        offsetAt: (position: vscode.Position) => normalizedOffsetAt(sourceText, position),
         positionAt: (offset: number) => normalizedPositionAt(sourceText, offset)
       } satisfies TestDocument;
       mocks.textDocuments = [reopened];
@@ -6852,7 +6812,7 @@ describe("VS Code multi-document host lifecycle", () => {
       const beforeDependencySave = latestCurrentPublicationFor(rootUri)!;
       const nextLibrarySource = `${librarySource}\n// saved dependency generation 2`;
       mocks.files.set(libraryPath, encoder.encode(nextLibrarySource));
-      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath) as unknown as TestUri);
+      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath));
       await vi.waitFor(() => {
         const publication = latestCurrentPublicationFor(rootUri);
         expect(publication?.graph.revision).toBeGreaterThan(beforeDependencySave.graph.revision);
@@ -6902,7 +6862,7 @@ describe("VS Code multi-document host lifecycle", () => {
     host.start();
     await vi.waitFor(() => {
       const state = host.diagnosticsStateFor(root);
-      expect(state.status).toBe("current");
+      if (state.status !== "current" || !("owner" in state)) throw new Error("Expected a current diagnostics owner");
       expect(state.owner).toBe("multi-document");
     });
 
@@ -6943,7 +6903,7 @@ describe("VS Code multi-document host lifecycle", () => {
     host.start();
     await vi.waitFor(() => {
       const state = host.diagnosticsStateFor(root);
-      expect(state.status).toBe("current");
+      if (state.status !== "current" || !("owner" in state)) throw new Error("Expected a current diagnostics owner");
       expect(state.owner).toBe("multi-document");
     });
 
@@ -6955,7 +6915,8 @@ describe("VS Code multi-document host lifecycle", () => {
       const definition = await host.provideDefinition(asTextDocument(root), position);
       if (!definition.handled) throw new Error("graph did not handle authored member Definition");
       expect(definition.value).toHaveLength(1);
-      expect(definition.value?.[0]?.targetUri.toString()).toBe(`file://${libraryPath}`);
+      assert.isTrue(definition.handled);
+    expect(definition.value?.[0]?.targetUri.toString()).toBe(`file://${libraryPath}`);
       expect(definition.value?.[0]?.targetSelectionRange).toMatchObject({
         start: { line: 3, character: "  export { ".length },
         end: { line: 3, character: "  export { Outline".length }
@@ -6990,8 +6951,8 @@ describe("VS Code multi-document host lifecycle", () => {
     mocks.textDocuments = [root];
     mocks.findFiles.mockResolvedValue([
       root.uri,
-      vscode.Uri.file(facadePath) as unknown as TestUri,
-      vscode.Uri.file(libraryPath) as unknown as TestUri
+      vscode.Uri.file(facadePath),
+      vscode.Uri.file(libraryPath)
     ]);
 
     const host = createVscodeModuleMultiDocumentHost();
@@ -7009,11 +6970,13 @@ describe("VS Code multi-document host lifecycle", () => {
     const callLine = rootSource.split("\n")[2]!;
     const callOffset = callLine.indexOf("Panel") + 2;
     const definition = await host.provideDefinition(root, new vscode.Position(2, callOffset));
+    assert.isTrue(definition.handled);
     expect(definition.value?.[0]?.targetUri.toString()).toBe(`file://${libraryPath}`);
 
     const rename = await host.provideRenameEdits(root, new vscode.Position(2, callOffset), "Renamed");
+    assert.isTrue(rename.handled);
     expect(rename.value).toBeDefined();
-    const replacements = (rename.value as { replacements: Array<{ uri: TestUri; newText: string }> }).replacements;
+    const replacements = editsFor(rename.value);
     expect(replacements.map((replacement) => [replacement.uri.toString(), replacement.newText])).toEqual([
       [`file://${facadePath}`, "Renamed"],
       [`file://${libraryPath}`, "Renamed"],
@@ -7052,7 +7015,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const main = documentFor(mainPath, mainSource);
     const library = documentFor(libraryPath, librarySource);
     mocks.textDocuments = [main];
-    mocks.findFiles.mockResolvedValue(includeExamples ? [vscode.Uri.file(facadePath) as unknown as TestUri] : []);
+    mocks.findFiles.mockResolvedValue(includeExamples ? [vscode.Uri.file(facadePath)] : []);
 
     const host = createVscodeModuleMultiDocumentHost();
     host.start();
@@ -7078,11 +7041,7 @@ describe("VS Code multi-document host lifecycle", () => {
     });
 
     const edit = await provider.provideRenameEdits!(library, declarationPosition, "Renamed", undefined as never);
-    const replacements = (edit as { replacements: Array<{
-      uri: TestUri;
-      range: { start: { line: number; character: number }; end: { line: number; character: number } };
-      newText: string;
-    }> }).replacements;
+    const replacements = editsFor(edit);
     const sourceByUri = new Map([
       [library.uri.toString(), librarySource],
       [vscode.Uri.file(facadePath).toString(), facadeSource],
@@ -7170,7 +7129,7 @@ describe("VS Code multi-document host lifecycle", () => {
       const reference = normalizedPositionAt(rootSource, referenceOffset);
 
       const hostPrepared = await host.prepareRename(root, declaration);
-      expect(hostPrepared.handled).toBe(true);
+      assert.isTrue(hostPrepared.handled);
       if (!hostPrepared.handled) throw new Error("expected graph-aware Rename handling");
       expect(hostPrepared.value).toMatchObject({
         placeholder: "rename_probe",
@@ -7183,13 +7142,13 @@ describe("VS Code multi-document host lifecycle", () => {
         placeholder: "rename_probe"
       });
       const semantic = await host.languageSemanticSnapshotFor(root);
-      expect(semantic).not.toBeNull();
+      assert.isNotNull(semantic);
       if (!semantic || !isLastGoodDslDocument(semantic.compiled)) {
         throw new Error("expected the exact current compiled imported root");
       }
 
       const hostEdit = await host.provideRenameEdits(root, reference, "renamed_probe");
-      expect(hostEdit.handled).toBe(true);
+      assert.isTrue(hostEdit.handled);
       if (!hostEdit.handled || !hostEdit.value) throw new Error("expected graph-aware Rename edits");
       const hostReplacements = (hostEdit.value as unknown as { replacements: Array<{
         range: vscode.Range;
@@ -7299,20 +7258,32 @@ describe("VS Code multi-document host lifecycle", () => {
       expect(afterEvaluation.computedGeometry).toEqual(beforeEvaluation.computedGeometry);
       expect(candidate.moduleRuntimeContext?.valid).toBe(true);
       expect(candidate.moduleRuntimeContext?.rootDocumentId).toBe(semantic.compiled.moduleRuntimeContext?.rootDocumentId);
+      const beforeGraph = semantic.compiled.moduleRuntimeContext?.graph;
+      const afterGraph = candidate.moduleRuntimeContext?.graph;
       const beforeImport = semantic.compiled.moduleRuntimeContext?.graph.nodes
         .get(semantic.compiled.moduleRuntimeContext.rootDocumentId)?.artifact.imports[0];
       const afterImport = candidate.moduleRuntimeContext?.graph.nodes
         .get(candidate.moduleRuntimeContext.rootDocumentId)?.artifact.imports[0];
-      expect(afterImport && beforeImport && {
+      assert.isDefined(beforeImport);
+      assert.isDefined(afterImport);
+      const beforeEdge = beforeGraph?.edges.find(edge =>
+        edge.importIdentity.localIdentity === beforeImport.identity.localIdentity &&
+        edge.importerDocumentId === beforeGraph.rootDocumentId && edge.status === "resolved");
+      const afterEdge = afterGraph?.edges.find(edge =>
+        edge.importIdentity.localIdentity === afterImport.identity.localIdentity &&
+        edge.importerDocumentId === afterGraph.rootDocumentId && edge.status === "resolved");
+      assert.isDefined(beforeEdge?.targetDocumentId);
+      assert.isDefined(afterEdge?.targetDocumentId);
+      expect({
         localIdentity: afterImport.identity.localIdentity,
         alias: afterImport.alias,
         importPath: afterImport.importPath,
-        targetDocumentId: afterImport.targetDocumentId
-      }).toEqual(beforeImport && {
+        targetDocumentId: afterEdge.targetDocumentId
+      }).toEqual({
         localIdentity: beforeImport.identity.localIdentity,
         alias: beforeImport.alias,
         importPath: beforeImport.importPath,
-        targetDocumentId: beforeImport.targetDocumentId
+        targetDocumentId: beforeEdge.targetDocumentId
       });
       expect(candidate.document?.elements.find((element) => element.name === "top")?.type)
         .toBe(semantic.compiled.document?.elements.find((element) => element.name === "top")?.type);
@@ -7423,7 +7394,7 @@ describe("VS Code multi-document host lifecycle", () => {
         expect(host.staleCanvasReferenceContinuityFor(asTextDocument(reopened))).toBeNull();
       } else {
         mocks.files.set(libraryPath, encoder.encode(issue1743MiniLib.replace("dx: 10", "dx: 11")));
-        const uri = vscode.Uri.file(libraryPath) as unknown as TestUri;
+        const uri = vscode.Uri.file(libraryPath);
         for (const listener of mocks.watcherChangeListeners) listener(uri);
         expect(continuity.isCurrent()).toBe(false);
         expect(host.staleCanvasReferenceContinuityFor(document)).toBeNull();
@@ -7553,7 +7524,7 @@ export module Helper(x: number) {
       const root = {
         ...documentFor(rootPath, currentText),
         getText: () => currentText,
-        offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(currentText, position),
+        offsetAt: (position: vscode.Position) => normalizedOffsetAt(currentText, position),
         positionAt: (offset: number) => normalizedPositionAt(currentText, offset)
       };
       mocks.textDocuments = [root];
@@ -7711,7 +7682,7 @@ export module Helper(x: number) {
               expect(await rename.prepareRename!(editorDocument, position, undefined as never)).toMatchObject({ placeholder: oldName });
               const edit = await rename.provideRenameEdits!(editorDocument, position, newName, undefined as never);
               expect(edit).toBeInstanceOf(vscode.WorkspaceEdit);
-              const changes = (edit as unknown as { replacements: Array<{ uri: TestUri; range: vscode.Range; newText: string }> }).replacements;
+              const changes = editsFor(edit);
               expect(changes).toHaveLength(offsets.length);
               expect(changes.map(change => [change.uri.fsPath, root.offsetAt(change.range.start), root.offsetAt(change.range.end), change.newText]))
                 .toEqual(offsets.map(from => [rootPath, from, from + oldName.length, newName]));
@@ -7760,7 +7731,7 @@ export module Helper(x: number) {
             const expectCurrentProductionState = async (source: string, headName: string, localName: string) => {
               const active = await projectRoot(source);
               expect(active.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
-              expect(active.document).toBeTruthy();
+              if (!isLastGoodDslDocument(active)) throw new Error("Expected accepted production compile");
               expect(active.moduleRuntimeContext?.valid).toBe(true);
               expect(copyStatementIdentity(active, headName)).toBe(initialCopyStatementIdentity);
               expect(active.moduleRuntimeContext?.rootDocumentId).toBe(initialGraphContext?.rootDocumentId);
@@ -7858,7 +7829,9 @@ export module Helper(x: number) {
               for (const [index, instance] of unrelatedModuleGeometry.entries()) {
                 const edgeElement = changedInstance.input.elements.find(element => element.id === instance.edgeId);
                 expect(edgeElement).toBeDefined();
-                expect(evaluationPayloadToResult(changedPayload).computedGeometry.get(instance.edgeId)?.end.x).toBe(index === 0 ? 15 : 40);
+                const edge = evaluationPayloadToResult(changedPayload).computedGeometry.get(instance.edgeId);
+                if (edge?.kind !== "line") throw new Error("Expected the unrelated instance edge");
+                expect(edge.end.x).toBe(index === 0 ? 15 : 40);
               }
             }
             await projectRoot(rootSource);
@@ -7870,7 +7843,7 @@ export module Helper(x: number) {
               changeLibrary('nui 1\nimport "./missing.nui" as Missing');
               expect(await definition.provideDefinition(editorDocument, root.positionAt(useLocal), undefined as never)).toBeUndefined();
               await expect(rename.provideRenameEdits!(editorDocument, root.positionAt(head), "Fresh", undefined as never)).rejects.toThrow();
-              const libraryUri = vscode.Uri.file(libraryPath) as unknown as TestUri;
+              const libraryUri = vscode.Uri.file(libraryPath);
               mocks.watcherChangeListeners[0]?.(libraryUri);
               await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.valid).toBe(false));
               const useOperand = root.positionAt(rootSource.indexOf("I.Edge") + 2);
@@ -8028,7 +8001,7 @@ export module Helper(x: number) {
       });
 
       const semantic = await host.languageSemanticSnapshotFor(root);
-      expect(semantic).not.toBeNull();
+      assert.isNotNull(semantic);
       if (!semantic || !isLastGoodDslDocument(semantic.compiled)) {
         throw new Error("expected the exact current compiled Issue 1711 root");
       }
@@ -8176,7 +8149,7 @@ export module Helper(x: number) {
         expect(providerPrepared).toMatchObject({ placeholder: "A" });
 
         const hostEdit = await host.provideRenameEdits(root, origin, "StartPoint");
-        expect(hostEdit.handled).toBe(true);
+        assert.isTrue(hostEdit.handled);
         if (!hostEdit.handled || !hostEdit.value) throw new Error("expected imported-root element Rename WorkspaceEdit");
         const hostReplacements = (hostEdit.value as unknown as { replacements: Array<{
           range: vscode.Range;
@@ -8581,7 +8554,7 @@ export module Helper(x: number) {
     for (const listener of mocks.openListeners) listener(dirty);
     await vi.waitFor(async () => {
       const snapshot = await host.languageSemanticSnapshotFor(root);
-      expect(snapshot).not.toBeNull();
+      assert.isNotNull(snapshot);
       const result = queryDslCompletion({
         source: { normalizedSource: rootSource, sourceRevision: snapshot!.sourceRevision },
         position: rootSource.indexOf("lib::Pa") + "lib::Pa".length,
@@ -8625,7 +8598,7 @@ export module Helper(x: number) {
       expect(await host.isCanvasGraphCommitAuthorityCurrent(root as unknown as vscode.TextDocument, preparedAuthority)).toBe(true);
 
       mocks.files.set(libraryPath, encoder.encode(`${librarySource}\n// dependency changed after drag preview`));
-      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath) as unknown as TestUri);
+      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath));
 
       await vi.waitFor(() => {
         const current = latestCurrentPublicationFor(root.uri.toString());
@@ -8657,7 +8630,7 @@ export module Helper(x: number) {
     mocks.textDocuments = [root];
     mocks.findFiles.mockResolvedValue([
       root.uri,
-      vscode.Uri.file(libraryPath) as unknown as TestUri
+      vscode.Uri.file(libraryPath)
     ]);
 
     const host = createVscodeModuleMultiDocumentHost();
@@ -8689,7 +8662,7 @@ export module Helper(x: number) {
     await vi.waitFor(async () => {
       expect(await host.languageSemanticSnapshotFor(shiftedDirtyDocument)).not.toBeNull();
       const snapshot = await host.languageSemanticSnapshotFor(root);
-      expect(snapshot).not.toBeNull();
+      assert.isNotNull(snapshot);
       const completion = queryDslCompletion({
         source: { normalizedSource: rootSource, sourceRevision: snapshot!.sourceRevision },
         position: rootSource.indexOf("lib::Pa") + "lib::Pa".length,
@@ -8704,12 +8677,13 @@ export module Helper(x: number) {
       expect(signature?.signatures[0]?.name).toBe("Panel");
 
       const definition = await host.provideDefinition(root, callPosition);
-      expect(definition.handled).toBe(true);
-      expect(definition.value?.[0]?.targetUri.toString()).toBe(`file://${libraryPath}`);
-      expect(definition.value?.[0]?.targetSelectionRange.start.line).toBe(2);
+      assert.isTrue(definition.handled);
+      assert.isTrue(definition.handled);
+    expect(definition.value?.[0]?.targetUri.toString()).toBe(`file://${libraryPath}`);
+      expect(definition.value?.[0]?.targetSelectionRange?.start.line).toBe(2);
 
       const references = await host.provideReferences(root, callPosition, true);
-      expect(references.handled).toBe(true);
+      assert.isTrue(references.handled);
       const dirtyLocations = references.value?.filter((location) => location.uri.toString() === `file://${libraryPath}`);
       expect(dirtyLocations).toHaveLength(1);
       expect(dirtyLocations?.[0]?.range.start.line).toBe(2);
@@ -8726,7 +8700,7 @@ export module Helper(x: number) {
 
     await vi.waitFor(async () => {
       const snapshot = await host.languageSemanticSnapshotFor(root);
-      expect(snapshot).not.toBeNull();
+      assert.isNotNull(snapshot);
       const completion = queryDslCompletion({
         source: { normalizedSource: rootSource, sourceRevision: snapshot!.sourceRevision },
         position: rootSource.indexOf("lib::Pa") + "lib::Pa".length,
@@ -8741,15 +8715,15 @@ export module Helper(x: number) {
       expect(signature?.signatures[0]?.name).toBe("Panel");
 
       const definition = await host.provideDefinition(root, callPosition);
-      expect(definition.handled).toBe(true);
+      assert.isTrue(definition.handled);
       expect(definition.value).toBeUndefined();
 
       const references = await host.provideReferences(root, callPosition, true);
-      expect(references.handled).toBe(true);
+      assert.isTrue(references.handled);
       expect(references.value).toEqual([]);
 
       const rename = await host.provideRenameEdits(root, callPosition, "Renamed");
-      expect(rename.handled).toBe(true);
+      assert.isTrue(rename.handled);
       expect(rename.value).toBeUndefined();
     });
 
@@ -8766,7 +8740,7 @@ it.each([1,2,3,4])("#1490 R%i complete saved-workspace reverse discovery preserv
  for(const[file,text]of Object.entries(files))mocks.files.set(`/workspace/${file}`,encoder.encode(text));
  const module=documentFor("/workspace/module.nui",files["module.nui"]!);
  mocks.textDocuments=[module];
- mocks.findFiles.mockResolvedValue(Object.keys(files).map(file=>vscode.Uri.file(`/workspace/${file}`) as unknown as TestUri));
+ mocks.findFiles.mockResolvedValue(Object.keys(files).map(file=>vscode.Uri.file(`/workspace/${file}`)));
  const host=createVscodeModuleMultiDocumentHost(undefined, true);host.start();
  try{
   await vi.waitFor(()=>expect(latestCurrentGraphFor(module.uri.toString())?.nodes).toHaveLength(2));
@@ -8774,7 +8748,7 @@ it.each([1,2,3,4])("#1490 R%i complete saved-workspace reverse discovery preserv
   const lines=files["module.nui"].slice(0,offset).split("\n");
   const provider=createNuiRenameProvider(()=>createLanguageAnalysisSession(files["module.nui"], { stagedRootScalarReferenceRoles: true }));
   const edit=await provider.provideRenameEdits!(module,new vscode.Position(lines.length-1,lines.at(-1)!.length),"PocketRenamed",undefined as never);
-  const replacements=(edit as {replacements:{uri:TestUri;range:{start:{line:number;character:number};end:{line:number;character:number}};newText:string}[]}).replacements;
+  const replacements=editsFor(edit);
   const actual=replacements.map(r=>{
    const file=r.uri.fsPath.split("/").at(-1)!,text=files[file]!;
    const offset=(p:{line:number;character:number})=>text.split("\n").slice(0,p.line).reduce((n,line)=>n+line.length+1,0)+p.character;
@@ -8959,7 +8933,7 @@ it("#2351 publishes reciprocal example roots without lending preview dependencie
     return state.status === "current" && state.owner === "multi-document" ? state.snapshot : null;
   };
   const lengths = (compiled: NonNullable<NonNullable<ReturnType<typeof snapshot>>["compiled"]>) => {
-    if (!compiled.document) throw new Error("missing accepted compile");
+    if (!isLastGoodDslDocument(compiled)) throw new Error("missing accepted compile");
     const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
       compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
     }));
@@ -8967,7 +8941,7 @@ it("#2351 publishes reciprocal example roots without lending preview dependencie
     return [...result.computedGeometry.values()].flatMap(value => value.kind === "line" ? [value.length] : []).sort((a, b) => a - b);
   };
   const rustLengths = async (compiled: NonNullable<NonNullable<ReturnType<typeof snapshot>>["compiled"]>) => {
-    if (!compiled.document) throw new Error("missing accepted Rust compile");
+    if (!isLastGoodDslDocument(compiled)) throw new Error("missing accepted Rust compile");
     const prepared = prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({
       compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
     }));
@@ -8997,7 +8971,8 @@ it("#2351 publishes reciprocal example roots without lending preview dependencie
     const exportDir = mkdtempSync(join(tmpdir(), "nui-2351-output-"));
     const exporter = new RustEvaluationProcess(binary);
     try {
-      const compiled = formalA.compiled!;
+      const compiled = formalA.compiled;
+      if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("missing accepted formal compile");
       const evaluation = evaluateElements(compiled.document!.elements, buildEvaluationOptions({
         compiledDocument: compiled, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
       }));
@@ -9071,8 +9046,8 @@ it("#2351 publishes reciprocal example roots without lending preview dependencie
     const definition = createNuiDefinitionProvider(session);
     const links = await definition.provideDefinition(sourceDocument, normalizedPositionAt(aText, memberOffset),
       undefined as never) as vscode.DefinitionLink[];
-    expect(links.map(link => [link.targetUri.fsPath, link.targetSelectionRange.start.line,
-      link.targetSelectionRange.start.character, link.targetSelectionRange.end.character]))
+    expect(links.map(link => [link.targetUri.fsPath, requiredTargetSelection(link).start.line,
+      requiredTargetSelection(link).start.character, requiredTargetSelection(link).end.character]))
       .toEqual([[bPath, 1, 14, 15]]);
     const references = createNuiReferenceProvider(session);
     const refs = await references.provideReferences(sourceDocument, normalizedPositionAt(aText, aliasOffset),
@@ -9137,8 +9112,8 @@ it("#2351 resolves Record type and constructor separately from the scoped alias"
     for (const alias of aliases.slice(1)) {
       const member = normalizedPositionAt(source, alias + "sample::".length + 1);
       const links = await defs.provideDefinition(doc, member, undefined as never) as vscode.DefinitionLink[];
-      expect(links?.map(link => [link.targetUri.fsPath, link.targetSelectionRange.start.line,
-        link.targetSelectionRange.start.character, link.targetSelectionRange.end.character]))
+      expect(links?.map(link => [link.targetUri.fsPath, requiredTargetSelection(link).start.line,
+        requiredTargetSelection(link).start.character, requiredTargetSelection(link).end.character]))
         .toEqual([[libraryPath, 1, 14, 21]]);
     }
     const outerOffset = source.indexOf("taken::Options") + "taken::".length + 1;
@@ -9327,7 +9302,7 @@ it.each([false, true])("#2393 native saved-graph F2 expands only the shorthand b
   mocks.files.set(rootPath, encoder.encode(source));
   mocks.files.set(dependencyPath, encoder.encode(dependency));
   mocks.textDocuments = [root];
-  mocks.findFiles.mockResolvedValue([rootPath, dependencyPath].map(file => vscode.Uri.file(file) as unknown as TestUri));
+  mocks.findFiles.mockResolvedValue([rootPath, dependencyPath].map(file => vscode.Uri.file(file)));
   const host = createVscodeModuleMultiDocumentHost(undefined, true);
   host.start();
   try {
@@ -9338,10 +9313,8 @@ it.each([false, true])("#2393 native saved-graph F2 expands only the shorthand b
         end: { line: exportLine, character: column + 3 } }
     } });
     const result = await host.provideRenameEdits(root, position, "Moved");
-    expect(result.handled).toBe(true);
-    const edits = (result.value as { replacements: {
-      uri: TestUri; range: { start: { line: number; character: number }; end: { line: number; character: number } }; newText: string
-    }[] }).replacements;
+    assert.isTrue(result.handled);
+    const edits = editsFor(result.value);
     const actual = edits.map(edit => [
       edit.uri.fsPath, edit.range.start.line, edit.range.start.character, edit.range.end.character, edit.newText
     ]).sort((a, b) => Number(a[1]) - Number(b[1]));

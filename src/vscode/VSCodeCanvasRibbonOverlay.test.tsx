@@ -54,7 +54,7 @@ describe("VSCodeCanvasRibbonOverlay", () => {
     const ribbons = [...view.container.querySelectorAll<HTMLElement>(".command-ribbon")];
     expect(ribbons.map((ribbon) => ribbon.dataset.ribbonId)).toEqual(["viewport", "display", "grid"]);
     expect(ribbons.map((ribbon) => ribbon.querySelectorAll("[data-command-id]").length)).toEqual([4, 4, 3]);
-    expect(ribbons[0]?.querySelector("[role=status]")).toHaveTextContent("ZOOM100%");
+    expect(ribbons[0]?.querySelector("[role=status]")).toHaveTextContent("100%");
     expect([...ribbons[0]!.querySelectorAll("[data-command-id]")].map((node) => node.getAttribute("data-command-id")))
       .toEqual(["zoomOutCanvas", "zoomInCanvas", "resetCanvasView", "fitDrawing"]);
     expect([...ribbons[1]!.querySelectorAll("[data-command-id]")].map((node) => node.getAttribute("data-command-id")))
@@ -64,6 +64,8 @@ describe("VSCodeCanvasRibbonOverlay", () => {
     expect(ribbons[0]?.querySelector("[data-command-id='resetCanvasView'] svg")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Point Names" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "Geometry Names" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "Point Names" })).toHaveAccessibleDescription(/State: On$/);
+    expect(screen.getByRole("button", { name: "Geometry Names" })).toHaveAccessibleDescription(/State: Off$/);
     expect(screen.getByRole("button", { name: "Points" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "Direction" })).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByRole("button", { name: "Grid Settings: 10 mm · ×5" })).toBeInTheDocument();
@@ -83,7 +85,7 @@ describe("VSCodeCanvasRibbonOverlay", () => {
       type: "value",
       label: "Canvas status",
       fields: [
-        { label: "ZOOM", value: "123%" },
+        { label: "", value: "123%" },
         { label: "X", value: "—" },
         { label: "Y", value: "—" }
       ]

@@ -80,9 +80,9 @@ export const vscodeCanvasRibbonDefinitions: readonly VscodeCanvasRibbonDefinitio
     orientation: "horizontal",
     items: [
       command("points", "toggleCanvasPoints", "circle-dot"),
-      command("point-names", "toggleCanvasPointNames", "tag", true),
-      command("geometry-names", "toggleCanvasGeometryNames", "tag", true),
-      command("direction-arrows", "toggleCanvasDirectionArrows", "arrow-right", true)
+      command("point-names", "toggleCanvasPointNames", "case-sensitive"),
+      command("geometry-names", "toggleCanvasGeometryNames", "tag"),
+      command("direction-arrows", "toggleCanvasDirectionArrows", "arrow-right")
     ]
   },
   {

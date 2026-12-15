@@ -68,7 +68,8 @@ const provide = (
   return provider.provideReferences(
     document as vscode.TextDocument,
     document.positionAt(position),
-    { includeDeclaration } as vscode.ReferenceContext
+    { includeDeclaration },
+    { isCancellationRequested: false, onCancellationRequested: () => ({ dispose: () => undefined }) }
   ) as vscode.Location[];
 };
 

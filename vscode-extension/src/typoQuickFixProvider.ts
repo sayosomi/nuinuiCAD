@@ -53,7 +53,7 @@ const supported = (document: vscode.TextDocument) =>
 const sameDiagnostic = (expected: Fingerprint, actual: { source?: string; code?: unknown; range: CompilerDiagnosticRange }) =>
   actual.source === expected.source && actual.code === expected.code && sameRange(actual.range, expected.range);
 const fingerprintFor = (d: CompilerDiagnostic): Fingerprint | undefined =>
-  d.source === "nuinuiCAD" && isDslTypoSuggestionDiagnosticCode(d.code)
+  d.source === "nuinuiCAD" && typeof d.code === "string" && isDslTypoSuggestionDiagnosticCode(d.code)
     ? { source: d.source, code: d.code, range: d.range }
     : undefined;
 
@@ -83,7 +83,7 @@ export const createNuiTypoQuickFixProvider = (
         (context.only && !context.only.contains(vscode.CodeActionKind.QuickFix))) return [];
 
     const candidates = context.diagnostics.filter(d =>
-      d.source === "nuinuiCAD" && isDslTypoSuggestionDiagnosticCode(d.code) &&
+      d.source === "nuinuiCAD" && typeof d.code === "string" && isDslTypoSuggestionDiagnosticCode(d.code) &&
       (!range || intersects(range, d.range)));
     if (!candidates.length) return [];
 
@@ -129,7 +129,7 @@ const isPosition = (value: unknown): value is Position => {
 const isFingerprint = (value: unknown): value is Fingerprint => {
   if (!value || typeof value !== "object") return false;
   const d = value as Partial<Fingerprint>;
-  return d.source === "nuinuiCAD" && isDslTypoSuggestionDiagnosticCode(d.code) &&
+  return d.source === "nuinuiCAD" && typeof d.code === "string" && isDslTypoSuggestionDiagnosticCode(d.code) &&
     isPosition(d.range?.start) && isPosition(d.range?.end) && comparePosition(d.range.start, d.range.end) <= 0;
 };
 const isSearchPayload = (value: unknown): value is SearchPayload => {

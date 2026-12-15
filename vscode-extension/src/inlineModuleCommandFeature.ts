@@ -247,6 +247,7 @@ export const reproveInlineModuleCanvasTargets = ({
     if (
       typeof proofValue.runtimeElementId !== "string" ||
       proofValue.runtimeElementId.length === 0 ||
+      typeof proofValue.sourceStatementIndex !== "number" ||
       !Number.isInteger(proofValue.sourceStatementIndex) ||
       proofValue.sourceStatementIndex < 0 ||
       !Array.isArray(proofValue.sourceStatementPath) ||
@@ -348,7 +349,7 @@ const generatedGroupProofsFor = (
   return proofs;
 };
 
-export const inlineModulePolicyForSettings = (): InlineModulePolicy => {
+export const inlineModulePolicyForSettings = (): InlineModulePolicy & { emitOmittedBranchComments: boolean } => {
   const configuration = vscode.workspace.getConfiguration("nuinuiCAD");
   return {
     emitOmittedBranchComments: configuration.get<boolean>("inlineModule.emitOmittedBranchComments", true),

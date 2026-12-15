@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   }
 }));
 
-vi.mock("vscode", () => ({}), { virtual: true });
+vi.mock("vscode", () => ({}));
 vi.mock("./multiDocumentHost", () => ({
   activeVscodeMultiDocumentHost: () => mocks.host
 }));
