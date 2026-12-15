@@ -4236,3 +4236,40 @@ it.each([
     }
   } finally { await rust.dispose(); }
 }, 60_000);
+
+it("#1946 S0 keeps equal-valued iterations and two consumers distinct", async () => {
+  const lines = ["nui 1", "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+    "  const v: number = 12", "  point A = coordinate(x: v, y: 0)",
+    "  point B = coordinate(x: v, y: 1)", "}"];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const doc = fixture.compiled!.doc;
+  const group = doc.statementMap.elementIdByStatementIndex.get(1);
+  const bindingId = `binding:${doc.statementMap.statementIdByStatementIndex!.get(2)}`;
+  const templates = [3, 4].map(index => doc.statementMap.elementIdByStatementIndex.get(index)!);
+  const options = optionsFor(fixture);
+  const input = buildRustEvaluationInput(fixture.elements, options);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  expect(input.scalarProgram?.statements).toMatchObject([{bindingId,
+    declaration: {initializer: {kind: "numberLiteral", value: 12}}}]);
+  expect(queryDslEvaluationResult(doc, {line: 2, character: "  const ".length})).toBeNull();
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio snapshot");
+  const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath: binary});
+  try {
+    for (const [engine, payload] of [
+      ["TS reference", evaluateElementsReferencePayload(fixture.elements, options)],
+      ["Rust stdio", await rust.evaluateInput(input)]
+    ] as const) {
+      expect(payload.errors, engine).toEqual([]);
+      expect(payload, engine).not.toHaveProperty("inspectionResult");
+      const rows = payload.forGroupGeneratedRows ?? [];
+      const geometry = evaluationPayloadToResult(payload).computedGeometry;
+      expect(rows.map(r => [r.templateElementId, r.occurrencePath]), engine).toEqual([0, 1].flatMap(iterationIndex =>
+        templates.map(template => [template, [{templateForGroupId: group, iterationIndex}]])));
+      expect(new Set(rows.map(r => r.generatedElementId)).size, engine).toBe(4);
+      expect(rows.map(row => geometry.get(row.generatedElementId)), engine).toEqual([0, 1, 0, 1].map(y =>
+        expect.objectContaining({kind: "point", x: 12, y})));
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
