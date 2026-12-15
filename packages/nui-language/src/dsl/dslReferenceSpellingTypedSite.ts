@@ -37,6 +37,47 @@ const shadows = (binder: LocalBinder | null, candidate: string): boolean => {
   return false;
 };
 
+/** One traversal contract for typed occurrences: inherited call-local
+ * expressions do not own physical tokens, and optional-arm binders are
+ * active only inside their own arm. Callers prune to a selected span. */
+const typedChildren = (
+  node: TypedScalarExpression, binder: LocalBinder | null,
+  visit: (node: TypedScalarExpression, binder: LocalBinder | null) => void
+): void => {
+  switch (node.kind) {
+    case "unary": visit(node.operand, binder); break;
+    case "binary": visit(node.left, binder); visit(node.right, binder); break;
+    case "group":
+      if (!node[inheritedCallLocalArgument]) visit(node.expression, binder);
+      break;
+    case "call":
+      for (const arg of node.args) if (arg.kind === "scalar") visit(arg.expression, binder);
+      break;
+    case "valueIf":
+      visit(node.condition, binder); visit(node.thenBranch, binder); visit(node.elseBranch, binder);
+      break;
+    case "valueMatch":
+      visit(node.scrutinee, binder);
+      for (const arm of node.arms) {
+        visit(arm.expression, arm.binder && arm.binderId ? { name: arm.binder, parent: binder } : binder);
+      }
+      break;
+    case "collectionIndex": visit(node.index, binder); break;
+  }
+};
+
+const findTypedSpellingNode = <Node extends TypedScalarExpression>(
+  ast: TypedScalarExpression, within: DslSpan, matches: (node: TypedScalarExpression) => node is Node
+): { node: Node; binder: LocalBinder | null } | null => {
+  const find = (node: TypedScalarExpression, binder: LocalBinder | null): ReturnType<typeof findTypedSpellingNode<Node>> => {
+    if (node.span.start > within.start || node.span.end < within.end) return null;
+    let selected: ReturnType<typeof findTypedSpellingNode<Node>> = null;
+    typedChildren(node, binder, (child, scope) => { selected ??= find(child, scope); });
+    return selected ?? (matches(node) ? { node, binder } : null);
+  };
+  return find(ast, null);
+};
+
 const scalarSite = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number,
   ast: TypedScalarExpression, offset = 0, initialBinder: LocalBinder | null = null
@@ -57,34 +98,12 @@ const scalarSite = (
     const physical = project(node.span);
     if (physical?.sourceRevision !== source.sourceRevision ||
         !physical.segments.some(segment => classifyDslCaretHit(segment, caret, length) !== "none")) return;
-    switch (node.kind) {
-      case "reference":
-      case "collectionIndex":
-      case "geometryProperty": {
-        const { name, nameSpan } = nameAndSpan(node);
-        const span = hit(nameSpan);
-        if (span && source.normalizedSource.slice(span.from, span.to) === name) hits.push({ node, span, binder });
-        if (node.kind === "collectionIndex") visit(node.index, binder);
-        break;
-      }
-      case "unary": visit(node.operand, binder); break;
-      case "binary": visit(node.left, binder); visit(node.right, binder); break;
-      case "group":
-        if (!node[inheritedCallLocalArgument]) visit(node.expression, binder);
-        break;
-      case "call":
-        for (const arg of node.args) if (arg.kind === "scalar") visit(arg.expression, binder);
-        break;
-      case "valueIf":
-        visit(node.condition, binder); visit(node.thenBranch, binder); visit(node.elseBranch, binder);
-        break;
-      case "valueMatch":
-        visit(node.scrutinee, binder);
-        for (const arm of node.arms) {
-          visit(arm.expression, arm.binder && arm.binderId ? { name: arm.binder, parent: binder } : binder);
-        }
-        break;
+    if (node.kind === "reference" || node.kind === "collectionIndex" || node.kind === "geometryProperty") {
+      const { name, nameSpan } = nameAndSpan(node);
+      const span = hit(nameSpan);
+      if (span && source.normalizedSource.slice(span.from, span.to) === name) hits.push({ node, span, binder });
     }
+    typedChildren(node, binder, visit);
   };
   visit(ast, initialBinder);
   return selectDslCaretTarget(hits, caret, length);
@@ -573,35 +592,8 @@ const optionalRecordSpellingAt = (
   }
   const lowered = (span: DslSpan) => ({ start: span.start - offset, end: span.end - offset });
   const slot = lowered(access.span);
-  const findTyped = (node: TypedScalarExpression, binder: LocalBinder | null):
-    { node: Extract<TypedScalarExpression, { kind: "optionalMember" }>; binder: LocalBinder | null } | null => {
-    if (node.span.start > slot.start || node.span.end < slot.end) return null;
-    switch (node.kind) {
-      case "optionalMember": return sameSpan(node.span, slot) ? { node, binder } : null;
-      case "group": return node[inheritedCallLocalArgument] ? null : findTyped(node.expression, binder);
-      case "unary": return findTyped(node.operand, binder);
-      case "binary": return findTyped(node.left, binder) ?? findTyped(node.right, binder);
-      case "call":
-        for (const arg of node.args) {
-          if (arg.kind !== "scalar") continue;
-          const selected = findTyped(arg.expression, binder);
-          if (selected) return selected;
-        }
-        return null;
-      case "valueIf": return findTyped(node.condition, binder) ?? findTyped(node.thenBranch, binder) ?? findTyped(node.elseBranch, binder);
-      case "valueMatch": {
-        const selected = findTyped(node.scrutinee, binder);
-        if (selected) return selected;
-        for (const arm of node.arms) {
-          const selected = findTyped(arm.expression, arm.binder && arm.binderId ? { name: arm.binder, parent: binder } : binder);
-          if (selected) return selected;
-        }
-        return null;
-      }
-      default: return null;
-    }
-  };
-  const selected = findTyped(ast, null);
+  const selected = findTypedSpellingNode(ast, slot, (node): node is Extract<TypedScalarExpression, { kind: "optionalMember" }> =>
+    node.kind === "optionalMember" && sameSpan(node.span, slot));
   const typed = selected?.node;
   const actual = typed?.target;
   if (actual?.kind !== "recordField" || !typed || !selected || typed.member !== member.member ||
@@ -641,37 +633,10 @@ const geometryBuiltinSpellingAt = (
 
   // Source has the authored name range and canonical argument ordinal. The
   // selected typed call has the actual argument role and resolved target.
-  const logicalSpan = operand.span;
-  const find = (node: TypedScalarExpression, binder: LocalBinder | null):
-    { call: TypedScalarCallExpressionNode; binder: LocalBinder | null } | null => {
-    if (node.span.start + offset > logicalSpan.start || node.span.end + offset < logicalSpan.end) return null;
-    switch (node.kind) {
-      case "unary": return find(node.operand, binder);
-      case "binary": return find(node.left, binder) ?? find(node.right, binder);
-      case "group": return node[inheritedCallLocalArgument] ? null : find(node.expression, binder);
-      case "valueIf": return find(node.condition, binder) ?? find(node.thenBranch, binder) ?? find(node.elseBranch, binder);
-      case "valueMatch": {
-        const scrutinee = find(node.scrutinee, binder);
-        if (scrutinee) return scrutinee;
-        for (const arm of node.arms) {
-          const match = find(arm.expression, arm.binder && arm.binderId ? { name: arm.binder, parent: binder } : binder);
-          if (match) return match;
-        }
-        return null;
-      }
-      case "call": {
-        for (const arg of node.args) {
-          if (arg.kind !== "scalar") continue;
-          const child = find(arg.expression, binder);
-          if (child) return child;
-        }
-        return node.target?.name === operand.builtinName ? { call: node, binder } : null;
-      }
-      default: return null;
-    }
-  };
-  const selected = find(ast, null);
-  const arg = selected?.call.args[operand.argumentIndex];
+  const localSpan = { start: operand.span.start - offset, end: operand.span.end - offset };
+  const selected = findTypedSpellingNode(ast, localSpan, (node): node is TypedScalarCallExpressionNode =>
+    node.kind === "call" && node.target?.name === operand.builtinName);
+  const arg = selected?.node.args[operand.argumentIndex];
   if (!arg || arg.kind === "scalar" || !arg.target || (operand.endpointKey
     ? arg.kind !== "geometryEndpoint" || arg.endpointKey !== operand.endpointKey
     : arg.kind !== "geometryReference" || arg.expectedGeometryType !== operand.expectedGeometryType)) return null;
@@ -1077,35 +1042,8 @@ const indexedRecordFieldSpellingAt = (
     field.recordStatementId !== path[i]?.recordStatementId || field.fieldIndex !== path[i]?.fieldIndex)) return null;
   const local = (span: DslSpan) => ({ start: span.start - offset, end: span.end - offset });
   const token = local(property.span);
-  const find = (node: TypedScalarExpression, binder: LocalBinder | null):
-    { node: TypedScalarCollectionIndexNode; binder: LocalBinder | null } | null => {
-    if (node.span.start > token.start || node.span.end < token.end) return null;
-    switch (node.kind) {
-      case "collectionIndex": return sameSpan(node.span, token) ? { node, binder } : find(node.index, binder);
-      case "group": return node[inheritedCallLocalArgument] ? null : find(node.expression, binder);
-      case "unary": return find(node.operand, binder);
-      case "binary": return find(node.left, binder) ?? find(node.right, binder);
-      case "call":
-        for (const arg of node.args) {
-          if (arg.kind !== "scalar") continue;
-          const result = find(arg.expression, binder);
-          if (result) return result;
-        }
-        return null;
-      case "valueIf": return find(node.condition, binder) ?? find(node.thenBranch, binder) ?? find(node.elseBranch, binder);
-      case "valueMatch": {
-        const result = find(node.scrutinee, binder);
-        if (result) return result;
-        for (const arm of node.arms) {
-          const result = find(arm.expression, arm.binder && arm.binderId ? { name: arm.binder, parent: binder } : binder);
-          if (result) return result;
-        }
-        return null;
-      }
-      default: return null;
-    }
-  };
-  const actual = find(ast, null);
+  const actual = findTypedSpellingNode(ast, token, (node): node is TypedScalarCollectionIndexNode =>
+    node.kind === "collectionIndex" && sameSpan(node.span, token));
   if (!actual || actual.node.name !== indexed.source || actual.node.collectionValueId !== projectedId ||
       actual.node.collectionLength !== indexed.collectionLength || actual.node.index.type?.kind !== "number" ||
       !sameSpan(actual.node.index.span, local(indexed.index.ast.span)) ||
