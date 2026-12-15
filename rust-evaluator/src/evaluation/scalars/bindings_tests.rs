@@ -336,7 +336,7 @@ fn declare(
 ) -> ValidatedScalarProgramStatement {
     ValidatedScalarProgramStatement {
         binding_id: binding_id.to_owned(),
-        scope_id: "root".to_owned(),
+        iteration_owner_binding_id: None,
         source_order,
         declared_type: ScalarType::Number,
         initializer: Ok(initializer),
@@ -351,19 +351,19 @@ fn program(statements: Vec<ValidatedScalarProgramStatement>) -> ValidatedScalarP
 }
 
 #[test]
-fn iteration_declarations_are_admitted_by_scope_and_never_cached_in_the_document() {
+fn iteration_declarations_require_the_exact_owner_and_do_not_escape_to_the_document() {
     let binder_id = "binding:iteration:loop";
-    let local = |id, scope, initializer| {
+    let local = |id, owner, initializer| {
         let mut statement = declare(id, 2, initializer);
-        statement.scope_id = String::from(scope);
+        statement.iteration_owner_binding_id = Some(String::from(owner));
         statement
     };
     let p = program(vec![
         declare("global", 1, number_literal(99.0)),
-        local("local", "for:loop", reference("i", binder_id)),
+        local("local", binder_id, reference("i", binder_id)),
         // A literal in a different loop would succeed in the document resolver,
         // so refusal cannot be satisfied by merely failing its initializer.
-        local("foreign", "for:other", number_literal(500.0)),
+        local("foreign", "binding:iteration:other", number_literal(500.0)),
     ]);
     let state = empty_state();
     let document = ScalarBindingResolver::new(&p);
@@ -374,7 +374,7 @@ fn iteration_declarations_are_admitted_by_scope_and_never_cached_in_the_document
     let frame = |value| {
         document
             .iteration_declaration_resolver(
-                ["for:loop".to_owned()].into_iter().collect(),
+                [binder_id.to_owned()].into_iter().collect(),
                 [(binder_id.to_owned(), number(value))]
                     .into_iter()
                     .collect(),

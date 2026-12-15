@@ -45,7 +45,7 @@ import { scalarExpressionTypesEqual, styleOriginValueSelector, styleRuntimePrope
 export type ScalarBindingResolver = {
   resolveBinding: (bindingId: BindingId) => ScalarEvaluation;
   forIteration?: (
-    scopes: ReadonlySet<string>,
+    activeIterationBindingIds: ReadonlySet<BindingId>,
     binders: ReadonlyMap<BindingId, ScalarEvaluation>
   ) => (bindingId: BindingId) => ScalarEvaluation;
   resolveGeometryCollectionEndpoint?: (
@@ -761,10 +761,10 @@ export const createDocumentScalarBindingResolver = (
         resolveDocumentGeometryProperty(geometry, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex, undefined, resolveGeometryCollectionEndpoint)
     : undefined;
   const statements = new Map<BindingId, ScalarProgramStatement>();
-  const forScopes = new Set<string>();
+  const iterationOwners = new Set<BindingId>();
   for (const statement of program.statements) {
     statements.set(statement.bindingId, statement);
-    if (statement.scopeId.startsWith("for:")) forScopes.add(statement.scopeId);
+    if (statement.iterationOwnerBindingId) iterationOwners.add(statement.iterationOwnerBindingId);
   }
   const makeEvaluator = (
     capture?: ScalarInspectionCapture,
@@ -793,17 +793,16 @@ export const createDocumentScalarBindingResolver = (
 
   return {
     resolveBinding: evaluator.resolve,
-    forIteration: (scopes, binders) => {
-      if (![...scopes].some(scope => forScopes.has(scope))) return evaluator.resolve;
+    forIteration: (activeIterationBindingIds, binders) => {
+      if (![...activeIterationBindingIds].some(owner => iterationOwners.has(owner))) return evaluator.resolve;
       return makeEvaluator(undefined, {
-        scopes,
+        activeIterationBindingIds,
         lookupOutsideFrame: (bindingId) => {
           const binder = binders.get(bindingId);
           if (binder) return binder;
-          const scope = statements.get(bindingId)?.scopeId;
-          return scope && forScopes.has(scope)
-            ? { status: "error", type: { kind: "number" }, issueCode: "evaluation-binding-unavailable", bindingId }
-            : evaluator.resolve(bindingId);
+          // The document resolver rejects declarations owned by a different or
+          // inactive iteration frame instead of consulting a cached outer value.
+          return evaluator.resolve(bindingId);
         }
       }).resolve;
     },
@@ -820,7 +819,7 @@ export const createDocumentScalarBindingResolver = (
         collectionResolver.environmentFor(sourceOrder).lookupOptionalMember!(target, type)
     } : {}),
     ...(resolveGeometryCollectionLength ? { resolveGeometryCollectionLength } : {}),
-    finalize: () => finalizeScalarProgramEvaluation(program, evaluator, forScopes)
+    finalize: () => finalizeScalarProgramEvaluation(program, evaluator)
   };
 };
 
