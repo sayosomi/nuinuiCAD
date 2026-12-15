@@ -1394,7 +1394,8 @@ export const typedReferenceSpellingSiteAt = (
       const hole = templates && slotAt(templates.segments, compiled, use, caret);
       if (hole?.kind === "hole" && hole.holeKind !== "numeric" && optionalSite &&
           sameSpan(hole.contentSpan, optionalSite.contentSpan)) {
-        const result = optionalRecordSpellingAt(source, compiled, use, useIndex, caret, optionalSite.expression, hole.expression);
+        const result = indexedRecordFieldSpellingAt(source, compiled, use, useIndex, caret, optionalSite.expression, hole.expression) ??
+          optionalRecordSpellingAt(source, compiled, use, useIndex, caret, optionalSite.expression, hole.expression);
         const id = map.elementIdByStatementIndex.get(useIndex);
         if (result && id && map.byElementId.get(id)?.statementIndex === useIndex &&
           compiled.sourceElementsByStatementIndex.get(useIndex)?.id === id) return result;

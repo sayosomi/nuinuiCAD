@@ -628,3 +628,39 @@ describe("#2240 root typed label holes use canonical values without a const cons
   });
 
 });
+
+it.each(["", "::"])("lowers a direct nominal record collection field hole in both evaluators (%s)", prefix => {
+  const source = [
+    "nui 1",
+    "record Pair(x: number)",
+    "const pairs: Pair[] = [Pair(x: 7), Pair(x: 9)]",
+    "const idx: number = 1",
+    `text T = label(text: "\${${prefix}pairs[${prefix}idx].x}", anchor: none, size: 3)`
+  ].join("\n");
+  const snapshot = compileFreshCanonicalText(source);
+  expect(snapshot.diagnostics).toEqual([]);
+  expect(snapshot.doc).not.toBeNull();
+  const { doc } = snapshot;
+  const hole = doc.textTemplates?.values().next().value?.segments[0];
+  expect(hole).toMatchObject({
+    kind: "hole", holeKind: "number", canonicalRootValue: true,
+    expression: { kind: "collectionIndex", type: { kind: "number" },
+      index: { kind: "reference", type: { kind: "number" } } }
+  });
+  if (hole?.kind !== "hole" || hole.holeKind !== "number" || hole.expression.kind !== "collectionIndex")
+    throw new Error("missing runtime nominal field projection");
+  const projectedId = hole.expression.collectionValueId;
+  const descriptor = doc.scalarProgram?.collectionValues?.find(value => value.valueId === projectedId);
+  expect(descriptor).toMatchObject({ kind: "recordField",
+    sourceValueId: doc.statementMap.statementIdByStatementIndex?.get(2),
+    field: { recordStatementId: doc.statementMap.statementIdByStatementIndex?.get(1), fieldIndex: 0 } });
+  const elements = doc.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+  const elementId = elements.find(element => element.name === "T")!.id;
+  const ts = evaluateElements(elements, options);
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements, options));
+  for (const result of [ts, rust]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(elementId)).toMatchObject({ kind: "text", text: "9" });
+  }
+});

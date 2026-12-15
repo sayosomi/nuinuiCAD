@@ -8780,7 +8780,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (hole.kind !== "hole") continue;
       const raw = source.slice(hole.contentSpan.start, hole.contentSpan.end);
       const nameCall = /\b(?:nameOf|sourceName)\s*\(/u.test(raw);
-      if (!nameCall && (!raw.includes("?.") || statement.enclosing)) continue;
+      const possibleIndexedRecord = raw.includes("[") && raw.includes("]") && raw.includes(".") &&
+        (!statement.enclosing || statements[statement.enclosing.statementIndex]?.kind === "group");
+      if (!nameCall && !possibleIndexedRecord && (!raw.includes("?.") || statement.enclosing)) continue;
       const before = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;
       const expression = analyzeExpression(statementIndex, null, raw, hole.contentSpan,
         hole.stringOperand ? { kind: "string" } : null,
@@ -8794,12 +8796,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (!expression || newDiagnostics.length) continue;
       const publicReferenceName = nameCall && (expression.staticNames?.some(name => name.target.kind === "public") ||
         expression.references.some(reference => reference.target?.kind === "deferredModuleScalarExport" && reference.resolution === "resolved"));
-      if (!publicReferenceName && (!expression.optionalMembers?.length ||
+      const indexedRecordField = possibleIndexedRecord && expression.geometryProperties.some(site =>
+        site.resolution === "resolved" && site.authoredOrdinaryMember && site.target?.kind === "recordField" &&
+        site.target.record.kind === "recordCollectionIndex" && site.target.record.collectionTarget.kind === "collectionValue");
+      if (!publicReferenceName && !indexedRecordField && (!expression.optionalMembers?.length ||
           expression.optionalMembers.some(member => member.resolution !== "resolved" || member.target?.kind !== "recordField"))) continue;
       const statementId = statementIdAt(stableStatementIdByIndex, statementIndex);
       const sites = rootOptionalTextHolesByStatementId.get(statementId) ?? [];
       sites.push({ span: hole.span, contentSpan: hole.contentSpan, expression,
-        ...(publicReferenceName ? { publicReferenceName: true } : {}) });
+        ...(publicReferenceName ? { publicReferenceName: true } : {}),
+        ...(indexedRecordField ? { indexedRecordField: true } : {}) });
       rootOptionalTextHolesByStatementId.set(statementId, sites);
     }
   }

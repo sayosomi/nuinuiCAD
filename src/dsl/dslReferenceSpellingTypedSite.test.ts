@@ -747,3 +747,37 @@ it("selects the authored base of a catalog-backed plain record field in a standa
   expect(queryDslReferenceSpellingEdits(source, compiled, second + 1).expand?.newText).toBe("::second");
   expect(queryDslReferenceSpellingEdits(source, compiled, first + "::first.".length)).toEqual({});
 });
+
+it.each([false, true])("spells the indexed record field hole with ordinary saved import = %s", async imported => {
+  const lines = [
+    "nui 1", ...(imported ? ['import "./lib.nui" as lib'] : []),
+    "record Pair(x: number)",
+    "const pairs: Pair[] = [Pair(x: 7), Pair(x: 9)]",
+    "const idx: number = 1",
+    'text Tag = label(text: "${::pairs[::idx].x}", anchor: none)'
+  ];
+  const source = { normalizedSource: lines.join("\n"), sourceRevision: 4 };
+  const root = { ...source, kind: "root-current" as const, documentId: documentIdFromHost("file:///indexed-record-hole/root.nui") };
+  const graph = imported ? await buildMultiDocumentImportGraph({
+    root, declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: true,
+    loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+      kind: "dependency-saved", documentId: documentIdFromHost("file:///indexed-record-hole/lib.nui"),
+      savedSourceFingerprint: savedSourceFingerprintFromHost("indexed-root-hole-library"),
+      normalizedSource: "nui 1\nexport module Shape() {\n  point A = coordinate(x: 3, y: 4)\n  export { A: A }\n}"
+    } }) }
+  }) : undefined;
+  const runtime = graph && createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }));
+  if (runtime) expect(runtime.valid).toBe(true);
+  const artifact = graph?.nodes.get(root.documentId)?.artifact;
+  const preparsed = artifact?.parsed ?? parseDslSnapshot(source, true);
+  const compiled = compileDslDocument(source.normalizedSource, {
+    preparsed, assignedStatementIds: artifact?.statementIdByStatementIndex ??
+      new Map(preparsed.statements.map((_, index) => [index, `typed-spelling:${index}`])),
+    sourceRevision: source.sourceRevision, moduleRuntimeContext: runtime
+  });
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const token of ["::pairs", "::idx"]) {
+    const from = source.normalizedSource.lastIndexOf(token);
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten?.newText).toBe(token.slice(2));
+  }
+});
