@@ -152,3 +152,42 @@ describe("#2432 exact ordinary iteration bindings through Group and if", () => {
     } finally { await rust.dispose(); }
   });
 });
+
+it.each([false, true])("#2432 reports a selected failure only on its active occurrence (ordered=%s)", async ordered => {
+  const fixture = fixtureFromSource(["nui 1", ...(ordered ? orderControl : []),
+    "for i in range(min: 0, max: 2, step: 1) {", "  if (i != 1) {",
+    "    const v: number = 1 / (i * (i - 1))", "    point P = coordinate(x: v, y: 0)", "  }", "}"
+  ].join("\n"), true);
+  expect(fixture.compiled?.diagnostics).toEqual([]);
+  expect(isRustEligibleFixture(fixture)).toBe(true);
+  const options = optionsFor(fixture);
+  const input = buildRustEvaluationInput(fixture.elements, options);
+  expect(Boolean(input.bindingVersions)).toBe(ordered);
+  expect(Boolean(input.scalarProgram)).toBe(!ordered);
+  const template = fixture.elements.find(element => element.name === "P");
+  if (!template) throw new Error("missing actual point template");
+  const rust = immutableRust();
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(input)]) {
+      const result = evaluationPayloadToResult(payload);
+      const rows = result.forGroupGeneratedRows?.filter(row => row.templateElementId === template.id) ?? [];
+      expect(rows.map(row => row.occurrencePath.map(step => step.iterationIndex))).toEqual([[0], [1], [2]]);
+      const [failed, inactive, successful] = rows.map(row => row.generatedElementId);
+      if (!failed || !inactive || !successful) throw new Error("missing generated occurrence");
+      expect(new Set([failed, inactive, successful]).size).toBe(3);
+      expect(result.errors).toEqual([expect.objectContaining({
+        elementId: failed, missingDependencyId: "v", message: expect.stringContaining("0での除算")
+      })]);
+      // Branch activity is independent of geometry success and of the enabled flag.
+      expect([failed, inactive, successful].map(id => result.conditionInactiveElementIds?.has(id))).toEqual([false, true, false]);
+      expect(result.effectiveEnabledElementIds?.has(failed)).toBe(true);
+      expect(result.effectiveEnabledElementIds?.has(successful)).toBe(true);
+      expect(result.computedGeometry.has(failed)).toBe(false);
+      expect(result.computedGeometry.has(inactive)).toBe(false);
+      expect(result.computedGeometry.get(successful)).toMatchObject({ kind: "point", x: 0.5, y: 0 });
+      expect([...(result.conditionEvaluationTraces?.values() ?? [])].map(trace => trace.finalEvaluation)).toEqual(
+        [true, false, true].map(value => ({ status: "ok", type: { kind: "boolean" }, value: { kind: "boolean", value } }))
+      );
+    }
+  } finally { await rust.dispose(); }
+});
