@@ -3987,8 +3987,61 @@ describe("#2153 S1 compiled geometry collections across both current evaluators"
       const projection = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, expression.span);
       expect(projection?.segments, name).toHaveLength(1);
       const physical = projection!.segments[0]!;
-      expect(source.slice(physical.from, physical.to), `${name} Source initializer`)
-        .toBe(values.find(([candidate]) => candidate === name)?.[1]);
+      const authored = values.find(([candidate]) => candidate === name)?.[1];
+      if (!authored) throw new Error(`Missing independent fixture text for ${name}`);
+      expect(source.slice(physical.from, physical.to), `${name} Source initializer`).toBe(authored);
+      const assertToken = (token: { start: number; end: number }, start: number, spelling: string, role: string) => {
+        const mapped = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, token);
+        expect(mapped?.segments, `${name} ${role}`).toEqual([{ from: physical.from + start,
+          to: physical.from + start + spelling.length }]);
+        expect(source.slice(mapped!.segments[0]!.from, mapped!.segments[0]!.to), role).toBe(spelling);
+      };
+      if (expression.kind === "geometryProperty") {
+        const point = authored.endsWith("#x");
+        const indexed = authored.includes("[");
+        const property = point ? "x" : "length";
+        const separator = indexed ? "#" : ".";
+        const receiver = authored.slice(0, authored.indexOf(indexed ? "[" : separator));
+        expect(expression).toMatchObject({ elementName: receiver, property });
+        assertToken(expression.elementNameSpan!, 0, receiver, "property receiver");
+        assertToken(expression.propertySpan!, authored.lastIndexOf(property), property, "property terminal");
+        if (indexed) {
+          const target = expression.geometryCollectionPropertyArgument?.target;
+          if (target?.kind !== "geometryCollectionIndex") throw new Error(`Missing retained property index ${name}`);
+          const first = authored.indexOf("[") + 1;
+          const indexText = authored.slice(first, authored.lastIndexOf("]"));
+          const expectedKind = name === "sumIndex" ? "binary" : name === "nestedIndex" ? "collectionIndex"
+            : name === "dynamic" ? "reference" : "numberLiteral";
+          expect(target.index.kind).toBe(expectedKind);
+          assertToken(target.index.span, first, indexText, "property/index");
+          if (target.index.kind === "binary") {
+            expect(target.index.operator).toBe("+");
+            assertToken(target.index.left.span, first, "0", "property/index/left");
+            assertToken(target.index.right.span, first + indexText.lastIndexOf("1"), "1", "property/index/right");
+          } else if (target.index.kind === "collectionIndex") {
+            assertToken(target.index.nameSpan!, first, "indexes", "property/index/receiver");
+            assertToken(target.index.index.span, first + indexText.indexOf("0"), "0", "property/index/index");
+          }
+        } else {
+          expect(expression.geometryCollectionPropertyArgument).toBeUndefined();
+          const receiverIndex = doc.statements.findIndex(stmt => stmt.kind === "typedDeclaration" && stmt.name === receiver);
+          expect(expression.collectionValueId).toBe(doc.statementMap!.statementIdByStatementIndex!.get(receiverIndex));
+        }
+      } else if (expression.kind === "call") {
+        assertToken(expression.nameSpan!, 0, expression.name, "builtin callee");
+        const operands = name === "along"
+          ? [[1, "points[0]", "0"], [2, "points[1]", "1"]] as const
+          : [[0, "points[0]", "0"], [1, "points[index]", "index"]] as const;
+        for (const [slot, spelling, text] of operands) {
+          const argument = expression.args[slot];
+          if (argument?.kind !== "geometryReference" || argument.target.kind !== "geometryCollectionIndex")
+            throw new Error(`Missing retained canonical builtin slot ${slot}`);
+          assertToken(argument.target.index.span, authored.indexOf(spelling) + spelling.indexOf("[") + 1,
+            text, `argument/${slot}/index`);
+        }
+      } else {
+        throw new Error(`Unexpected canonical initializer: ${name}: ${expression.kind}`);
+      }
       return {statementIndex, statementId, id, expression};
     };
     const distance = compiledEntry("across");
@@ -4100,6 +4153,67 @@ it.each(["forward", "late"] as const)("#2153 S1 H-q03 nested canonical argument 
   expect(input.bindingVersions?.collectionValues?.map(value => value.valueId)).toEqual(
     expect.arrayContaining([absoluteId("const Paths"), selectorId])
   );
+  const logical = doc.spans.logicalStatementByRangeFrom.get(doc.statements[lines.indexOf(resultLine)]!.documentRange.from)!;
+  const firstEndpoint = version?.initializer?.kind === "call" ? version.initializer.args[0] : undefined;
+  if (firstEndpoint?.kind !== "geometryEndpoint" || firstEndpoint.target.kind !== "geometryCollectionIndex" ||
+      firstEndpoint.target.index.kind !== "collectionIndex") throw new Error("missing H-q03 physical typed carriers");
+  const nested = firstEndpoint.target.index;
+  const raw = lines.join("\n");
+  const checkPhysical = (span: { start: number; end: number }, expected: string) => {
+    const matched = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, span)?.segments;
+    expect(matched).toHaveLength(1);
+    const segment = matched![0]!;
+    expect(raw.slice(segment.from, segment.to)).toBe(expected);
+  };
+  checkPhysical(nested.span, "selectors[0]");
+  checkPhysical(nested.nameSpan, "selectors");
+  checkPhysical(nested.index.span, "0");
+  const driver = await import("../src/scalars/expressionEvaluator");
+  const actual = driver.evaluateTypedExpressionWithGeometryDemands;
+  const history: Array<readonly [string, unknown, unknown?]> = [];
+  const normal = evaluateElementsReferencePayload(fixture.elements, options);
+  const spy = vi.spyOn(driver, "evaluateTypedExpressionWithGeometryDemands").mockImplementation((expr, env, service) => {
+    if (expr.kind !== "call" || expr.name !== "lineAngle") return actual(expr, env, service);
+    const resolveIndex = env.lookupCollectionIndex;
+    const resolveEndpoint = env.lookupGeometryCollectionEndpoint;
+    const resolveTarget = env.lookupGeometryTarget;
+    if (!resolveIndex || !resolveEndpoint || !resolveTarget) throw new Error("missing actual LineAngle environment");
+    const result = actual(expr, {
+      ...env,
+      lookupCollectionIndex: (...args) => {
+        const resolved = resolveIndex(...args);
+        history.push(["primitive index", [args[0], args[1], args[4]], resolved]);
+        return resolved;
+      },
+      lookupGeometryCollectionEndpoint: (...args) => {
+        const resolved = resolveEndpoint(...args);
+        history.push(["indexed endpoint", [args[0].collectionValueId, args[1]], resolved]);
+        return resolved;
+      },
+      lookupGeometryTarget: target => {
+        const resolved = resolveTarget(target);
+        history.push(["geometry target", target.statementId, resolved?.kind]);
+        return resolved;
+      }
+    }, service);
+    history.push(["returned", result]);
+    return result;
+  });
+  try {
+    expect(evaluateElementsReferencePayload(fixture.elements, options)).toEqual(normal);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(history.map(entry => entry[0])).toEqual([
+    "primitive index", "indexed endpoint", "geometry target", "geometry target", "returned"
+  ]);
+  expect(history[0]).toEqual(["primitive index", [selectorId, 0, selectorRank],
+    { status: "ok", type: { kind: "number" }, value: { kind: "number", value: 1 } }]);
+  expect(history[1]).toMatchObject(["indexed endpoint", [absoluteId("const Paths"), 1],
+    { kind: "resolved", target: { statementId: absoluteId("line Diagonal") } }]);
+  expect(history[2]).toEqual(["geometry target", absoluteId("line Diagonal"), "line"]);
+  expect(history[3]).toEqual(["geometry target", axisId, "line"]);
+  expect(history[4]).toEqual(["returned", { status: "ok", type: { kind: "number" }, value: { kind: "number", value: 45 } }]);
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio");
   const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath: binary});
