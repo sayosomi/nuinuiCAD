@@ -845,7 +845,8 @@ placed Group and the owner's effective output Layer is selected. The owner
 supplies the output layer. Each source retains its own effective paint unless
 a directly assigned mirror Style overrides a specific property. Source-less
 paths use the owner's effective Style. Semantically closed, non-intersecting
-paths can fill in Output Preview, SVG, and PDF, while Canvas remains unfilled.
+paths can fill in the construction Canvas, Output Preview, SVG, and PDF.
+The Canvas Display ribbon can hide fills without changing Source or output.
 Semantic visibility of the owner and source still applies; Canvas filters do
 not affect output. The old pure `const X: path = mirrorCopy(...)` form is rejected.
 

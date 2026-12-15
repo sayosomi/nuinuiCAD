@@ -1752,7 +1752,11 @@ Style `visible` is presentation-only. It cannot override a direct or ancestor
 closed paths use the resolved fill below their stroke in Output Preview, SVG,
 and print/PDF output; open paths, non-fillable targets, and self-intersecting
 paths remain unfilled according to the existing evaluation diagnostics. The
-construction Canvas remains unfilled.
+construction Canvas also shows eligible fills underneath each path's stroke.
+Canvas fills are on by default and can be hidden independently on each Canvas.
+Visible fill interiors participate in normal click and hover selection; Reference
+Pick and measurement keep their existing target rules. Canvas keeps its own shape
+order, so overlapping fills need not match the output order.
 
 ## Conditional and iteration control
 
@@ -2192,7 +2196,10 @@ their semantic closedness. Open, non-fillable, and self-intersecting paths
 are not filled. A self-intersecting closed contour with requested fill retains
 its stroke and reports a fill warning on the mirror declaration.
 
-The Canvas uses the same per-source stroke and remains unfilled. When Geometry
+The Canvas uses the same per-source stroke and fill when Canvas fills are shown.
+Each reflected contour is painted separately; a width-zero stroke does not
+suppress its fill. Reflections remain display-only, including their interiors.
+When Geometry
 Names is enabled, one display-only label shows the declaration name at the
 start of the first visible nonempty reflected group. Output Preview and
 SVG/PDF/print fill eligible closed contours in the existing fill path; a

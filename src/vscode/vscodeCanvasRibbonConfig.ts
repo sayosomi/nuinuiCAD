@@ -17,6 +17,7 @@ export type VscodeCanvasRibbonCommandId =
   | "toggleCanvasPointNames"
   | "toggleCanvasGeometryNames"
   | "toggleCanvasDirectionArrows"
+  | "toggleCanvasFills"
   | "toggleCanvasGrid"
   | "configureCanvasGrid"
   | "toggleCanvasGridSnap";
@@ -82,7 +83,8 @@ export const vscodeCanvasRibbonDefinitions: readonly VscodeCanvasRibbonDefinitio
       command("points", "toggleCanvasPoints", "circle-dot"),
       command("point-names", "toggleCanvasPointNames", "case-sensitive"),
       command("geometry-names", "toggleCanvasGeometryNames", "tag"),
-      command("direction-arrows", "toggleCanvasDirectionArrows", "arrow-right")
+      command("direction-arrows", "toggleCanvasDirectionArrows", "arrow-right"),
+      command("fills", "toggleCanvasFills", "paint-bucket")
     ]
   },
   {

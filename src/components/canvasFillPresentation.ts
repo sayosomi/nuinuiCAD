@@ -1,0 +1,114 @@
+import type { ComputedGeometryValueOffsetLineSegment } from "../geometry/evaluationTypes";
+import { isSelfIntersectingClosedPath } from "../geometry/lineIntersections";
+import { isFillEligibleClosedPath, type FillEligiblePathGeometry } from "../geometry/linePaths";
+import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
+import type { CanvasViewport } from "../state/cadUiStore";
+import type {
+  ComputedArcLine,
+  ComputedBezierCurve,
+  DrawingModifierStrokeColor,
+  ElementId,
+  EvaluationResult
+} from "../types/geometry";
+import { canvasThemeColorForRole, type CanvasTheme } from "./canvasTheme";
+import { worldToScreen, type ViewportSize } from "./canvasViewport";
+
+type CanvasCurvePath = Pick<Path2D, "moveTo" | "lineTo" | "arc" | "bezierCurveTo">;
+
+type CanvasFillPaint = { color: DrawingModifierStrokeColor; opacity: number };
+export type CanvasFillPresentation = { geometry: FillEligiblePathGeometry; paint: CanvasFillPaint };
+
+/** Project the existing effective style once per evaluation, not per pointer or repaint. */
+export const projectCanvasFills = (evaluation: EvaluationResult): ReadonlyMap<ElementId, CanvasFillPresentation> => {
+  const fills = new Map<ElementId, CanvasFillPresentation>();
+  for (const [elementId, resolution] of effectiveDrawingModifierResolutionsFromResult(evaluation)) {
+    const color = resolution.fill.value;
+    const opacity = resolution.fillOpacity.value ?? 1;
+    if (!color || color.kind === "none" || !Number.isFinite(opacity) || opacity <= 0 || opacity > 1) continue;
+    const geometry = evaluation.computedGeometry.get(elementId);
+    if (!isFillEligibleClosedPath(geometry) || isSelfIntersectingClosedPath(geometry)) continue;
+    fills.set(elementId, { geometry, paint: { color, opacity } });
+  }
+  return fills;
+};
+
+export const paintCanvasFill = (ctx: CanvasRenderingContext2D, paint: CanvasFillPaint, theme: CanvasTheme) => {
+  ctx.save();
+  try {
+    ctx.fillStyle = paint.color.kind === "fixed" ? paint.color.hex : canvasThemeColorForRole(theme, paint.color.role);
+    ctx.globalAlpha *= paint.opacity;
+    ctx.fill("nonzero");
+  } finally {
+    ctx.restore();
+  }
+};
+
+export const traceCanvasArc = (
+  ctx: CanvasCurvePath,
+  size: ViewportSize,
+  viewport: CanvasViewport,
+  arc: Pick<ComputedArcLine, "radius" | "startAngleDeg" | "sweepAngleDeg"> & { center: { x: number; y: number } }
+) => {
+  const center = worldToScreen(arc.center, size, viewport);
+  ctx.arc(center.x, center.y, Math.max(arc.radius, 0) * viewport.zoom,
+    -(arc.startAngleDeg * Math.PI) / 180,
+    -((arc.startAngleDeg + arc.sweepAngleDeg) * Math.PI) / 180,
+    arc.sweepAngleDeg >= 0);
+};
+
+export const traceCanvasSegments = (
+  ctx: CanvasCurvePath,
+  size: ViewportSize,
+  viewport: CanvasViewport,
+  segments: readonly (ComputedGeometryValueOffsetLineSegment | ComputedBezierCurve["segments"][number])[]
+) => {
+  for (const [index, segment] of segments.entries()) {
+    if (index === 0) {
+      const start = worldToScreen(segment.start, size, viewport);
+      ctx.moveTo(start.x, start.y);
+    }
+    if ("control1" in segment) {
+      const control1 = worldToScreen(segment.control1, size, viewport);
+      const control2 = worldToScreen(segment.control2, size, viewport);
+      const end = worldToScreen(segment.end, size, viewport);
+      ctx.bezierCurveTo(control1.x, control1.y, control2.x, control2.y, end.x, end.y);
+    } else if (segment.kind === "arc") {
+      traceCanvasArc(ctx, size, viewport, segment);
+    } else {
+      const end = worldToScreen(segment.end, size, viewport);
+      ctx.lineTo(end.x, end.y);
+    }
+  }
+};
+
+
+/** Interior hits use the exact Canvas curve path and fill rule, not sampled outlines.
+ * The cached paths are in CSS pixels, independent of the visible context's DPR.
+ */
+export const canvasFillInteriorHitTest = (
+  fills: ReadonlyMap<ElementId, CanvasFillPresentation>,
+  size: ViewportSize,
+  viewport: CanvasViewport,
+  getContext: () => CanvasRenderingContext2D | null
+) => {
+  const paths = new Map<ElementId, Path2D>();
+  return (elementId: ElementId, screen: { x: number; y: number }): boolean => {
+    const fill = fills.get(elementId);
+    if (!fill || typeof Path2D === "undefined") return false;
+    const ctx = getContext();
+    if (!ctx) return false;
+    let path = paths.get(elementId);
+    if (!path) {
+      path = new Path2D();
+      traceCanvasSegments(path, size, viewport, fill.geometry.segments);
+      paths.set(elementId, path);
+    }
+    ctx.save();
+    try {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      return ctx.isPointInPath(path, screen.x, screen.y, "nonzero");
+    } finally {
+      ctx.restore();
+    }
+  };
+};

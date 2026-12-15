@@ -167,6 +167,7 @@ const renderMirrorPreviews = ({
     viewport: { panX: 0, panY: 0, zoom: 1 },
     lines: [], arcs: [], curves: [], offsetLines: [], joinedPaths: [], polylines: [], points: [],
     mirrorCopyPreviews: previews,
+    showCanvasFills: false, // Keep the legacy stroke-only assertions orthogonal to the fill tests.
     visibleElementIds,
     selectedElementIdSet: new Set(selectedElementIds),
     selectedElementId,

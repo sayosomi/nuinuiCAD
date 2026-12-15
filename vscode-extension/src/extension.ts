@@ -6475,6 +6475,7 @@ export const activate = (
     ["nuinuiCAD.toggleCanvasPointNames", "toggleCanvasPointNames"],
     ["nuinuiCAD.toggleCanvasGeometryNames", "toggleCanvasGeometryNames"],
     ["nuinuiCAD.toggleCanvasDirectionArrows", "toggleCanvasDirectionArrows"],
+    ["nuinuiCAD.toggleCanvasFills", "toggleCanvasFills"],
     ["nuinuiCAD.toggleCanvasElementNames", "toggleCanvasElementNames"],
     ["nuinuiCAD.toggleCanvasPoints", "toggleCanvasPoints"],
     ["nuinuiCAD.duplicateAsSnapshot", "duplicateAsSnapshot"]

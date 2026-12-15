@@ -14,6 +14,7 @@ export const vscodeCanvasRibbonCommandIds: readonly VscodeCanvasRibbonCommandId[
   "toggleCanvasPointNames",
   "toggleCanvasGeometryNames",
   "toggleCanvasDirectionArrows",
+  "toggleCanvasFills",
   "toggleCanvasGrid",
   "configureCanvasGrid",
   "toggleCanvasGridSnap"
@@ -24,6 +25,7 @@ export type VscodeCanvasRibbonCommandContext = {
   showCanvasGeometryNames: boolean;
   showCanvasPoints: boolean;
   showCanvasDirectionArrows?: boolean;
+  showCanvasFills?: boolean;
   canvasGridEnabled?: boolean;
   canvasGridSpacingMm?: number;
   canvasGridMajorEvery?: number;
@@ -54,6 +56,7 @@ const sharedLabel = (commandId: Exclude<
   toggleCanvasPointNames: viewModeCommandDefinitions.toggleCanvasPointNames,
   toggleCanvasGeometryNames: viewModeCommandDefinitions.toggleCanvasGeometryNames,
   toggleCanvasPoints: viewModeCommandDefinitions.toggleCanvasPoints,
+  toggleCanvasFills: viewModeCommandDefinitions.toggleCanvasFills,
   toggleCanvasDirectionArrows: viewModeCommandDefinitions.toggleCanvasDirectionArrows
 } as Record<string, { label: string }>)[commandId].label;
 
@@ -130,6 +133,15 @@ export const vscodeCanvasRibbonCommandCatalog: Record<
     sharedCommandId: "toggleCanvasDirectionArrows",
     isAvailable: available,
     isPressed: ({ showCanvasDirectionArrows }) => showCanvasDirectionArrows === true
+  },
+  toggleCanvasFills: {
+    id: "toggleCanvasFills",
+    label: "Fill",
+    description: "Show or hide Canvas fills.",
+    icon: "paint-bucket",
+    sharedCommandId: "toggleCanvasFills",
+    isAvailable: available,
+    isPressed: ({ showCanvasFills }) => showCanvasFills ?? true
   },
   toggleCanvasGrid: {
     id: "toggleCanvasGrid",

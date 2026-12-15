@@ -10,6 +10,8 @@ import { initialCadDocumentState, useCadDocumentStore } from "../state/cadDocume
 import { DEFAULT_CANVAS_VIEWPORT, initialCadUiState, useCadUiStore } from "../state/cadUiStore";
 import { publishTestCanvasSelectionEligibility } from "../test/canvasSelectionTestUtils";
 import { sampleDocumentData } from "../test/fixtures/sampleData";
+import { registerSourceEditSession } from "../editor/sourceEditSession";
+import { dispatchCommand } from "./commands";
 import { viewModeCommandDefinitions } from "./viewModeCommandDefinitions";
 
 const pointElement = (id: string, x: number, y: number): CadElement => ({
@@ -555,4 +557,27 @@ describe("Canvas history fallback commands", () => {
     expect(canvasHistory).not.toHaveBeenCalled();
     expect(finalizeCanvasInteraction).not.toHaveBeenCalled();
   });
+});
+
+it("#2404 toggles only Canvas presentation through the real dispatcher, even with pending IME text", () => {
+  const before = useCadDocumentStore.getState();
+  const flush = vi.fn(() => "blocked-composition" as const);
+  const unregister = registerSourceEditSession({
+    hasPendingText: () => true, isComposing: () => true, flush
+  });
+  const uiBefore = useCadUiStore.getState();
+  try {
+    dispatchCommand("toggleCanvasFills");
+    expect(flush).not.toHaveBeenCalled();
+    expect(useCadDocumentStore.getState()).toBe(before);
+    expect(useCadUiStore.getState()).toMatchObject({
+      showCanvasFills: !uiBefore.showCanvasFills,
+      selectionSubject: uiBefore.selectionSubject,
+      selectedElementIds: uiBefore.selectedElementIds,
+      activePickModeSession: uiBefore.activePickModeSession
+    });
+  } finally {
+    unregister();
+    useCadUiStore.setState({ showCanvasFills: uiBefore.showCanvasFills });
+  }
 });
