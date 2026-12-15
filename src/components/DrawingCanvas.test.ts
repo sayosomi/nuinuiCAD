@@ -5201,6 +5201,32 @@ describe("DrawingCanvas pending pointer intents", () => {
     expect(useCadStore.getState().selectedElementId).not.toBe(bId);
   });
 
+  it.each([{ deleted: "foreground", deleteFront: true }, { deleted: "background", deleteFront: false }])(
+    "#2445 guards the deferred authored foreground when the $deleted is deleted", async ({ deleteFront }) => {
+    useCadUiStore.getState().setCommandErrorMessage(null);
+    const back = "line Back = polyline(points: [(0,20), (38,20), (40,20)], closed: false)";
+    const front = "line Front = segment(start: (5,20), end: (35,20))";
+    const world = screenFor({ x: 20, y: 20 });
+    const { viewport, deliverEvaluationState } = renderPendingCanvas({
+      initialText: ["nui 1", back, front].join("\n"),
+      flushText: ["nui 1", deleteFront ? back : "const Ignored: number = 0",
+        deleteFront ? "const Ignored: number = 0" : front].join("\n")
+    });
+    const survivingName = deleteFront ? "Back" : "Front";
+    const survivingId = idByName(survivingName);
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: world.x, clientY: world.y, pointerId: 2445 });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: world.x, clientY: world.y, pointerId: 2445 });
+    expect(idByName(survivingName)).toBe(survivingId);
+    await deliverEvaluationState();
+    if (deleteFront) {
+      expect(useCadUiStore.getState().commandErrorMessage).toContain("削除");
+      expect(useCadStore.getState().selectedElementId).toBeNull();
+    } else {
+      expect(useCadUiStore.getState().commandErrorMessage ?? "").not.toContain("削除");
+      expect(useCadStore.getState().selectedElementId).toBe(survivingId);
+    }
+  });
+
   it("releases the waiting capture on unmount", () => {
     const { view, viewport } = renderPendingCanvas({
       initialText: twoPointText,

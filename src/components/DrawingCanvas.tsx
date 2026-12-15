@@ -42,7 +42,6 @@ import {
   type PointDragAxisLockFeedbackState
 } from "./PointDragAxisLockFeedback";
 import {
-  hitTestCanvasGeometry,
   hitTestCanvasGeometryAll,
   hitTestLineCandidates,
   hitTestLineMeasurementCandidates,
@@ -2619,17 +2618,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     };
     const handle = hitTestBezierHandle(screen, selectedBezierHandles, BEZIER_HANDLE_HIT_RADIUS_PX);
     if (handle) return handle.curveId;
-    return hitTestCanvasGeometry({
-      screen,
-      lines: interactiveOverlayLines,
-      arcs: interactiveOverlayArcs,
-      curves: interactiveOverlayCurves,
-      offsetLines: interactiveOverlayOffsetLines,
-      polylines: interactiveOverlayPolylines,
-      images: interactiveOverlayImages,
-      texts: interactiveOverlayTexts,
-      points: interactiveOverlayPoints
-    });
+    // Protect the same frontmost authored target that the presented ordinary
+    // frame would choose, not a shape-kind winner from an auxiliary hit path.
+    // Generated edit identities still require their dedicated replay authority.
+    return hitCandidatesAt(screen, false, true)[0]?.elementId ?? null;
   };
 
   const terminalPendingPointer = useCallback((message: string) => {

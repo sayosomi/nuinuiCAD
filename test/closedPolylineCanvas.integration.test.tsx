@@ -99,6 +99,65 @@ describe("Issue 1583 production Rust and Canvas reproduction controls", () => {
     }
   });
 
+  it("#2445 paints real Module, nested iteration and transformCopy output at their authored positions", async () => {
+    const fixture = fixtureFromSource(`nui 1
+module Sample() {
+  line Piece = segment(start: (10, 1), end: (20, 1))
+}
+group Figure {
+  line Back = segment(start: (10, 0), end: (20, 0))
+  instance A = Sample()
+  for i in range(min: 0, max: 1, step: 1, showGenerated: true) {
+    for j in range(min: 0, max: 1, step: 1, showGenerated: true) {
+      line Generated = segment(start: (10, 2+2*i+j), end: (20, 2+2*i+j))
+    }
+  }
+  transformCopy Copies(startPoint: (10, 0), endPoint: (10, 6), parts: [Patch: Back])
+  line Fore = segment(start: (10, 7), end: (20, 7))
+}
+layout L {
+  place Figure(at: (0, 0))
+}
+svg PrintIt(layout: L, layers: [default], margin: 0)`, true);
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const evaluation = evaluationPayloadToResult(await rust.evaluate(fixture.elements, optionsFor(fixture)));
+    expect(evaluation.errors).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const output = buildOutputPlan({ compiledDocument: doc, output: doc.document.svgOutputs[0]!, evaluation });
+    // Each y in the fixture uniquely marks an authored owner/occurrence:
+    // Back, Sample.Piece, (i,j) 00/01/10/11, translated Back, and Fore.
+    const expectedWorldY = [0, 1, 2, 3, 4, 5, 6, 7];
+    expect(output.drawables.map(item => {
+      if (item.kind === "offsetLine") return item.segments[0]!.start.y;
+      if (item.kind === "line") return item.start.y;
+      throw new Error(`Unexpected output drawable ${item.kind}`);
+    })).toEqual(expectedWorldY);
+    const computedGeometry = new Map([...evaluation.computedGeometry].reverse());
+    const reversed = { ...evaluation, computedGeometry };
+    const drawingOrder = canvasAuthoredPaintOrder(fixture.elements, reversed);
+    const events: number[] = [];
+    let startY: number | undefined;
+    const ctx = {
+      clearRect: vi.fn(), fillRect: vi.fn(), lineTo: vi.fn(), setLineDash: vi.fn(),
+      beginPath() { startY = undefined; },
+      moveTo(_x: number, y: number) { startY ??= y; },
+      stroke() { if (startY !== undefined) events.push(startY); }
+    };
+    const geometries = [...computedGeometry.values()];
+    renderCanvasGeometry({
+      ctx: ctx as unknown as CanvasRenderingContext2D,
+      size: { width: 100, height: 100 }, viewport: canvasViewport,
+      drawingOrder, points: [], arcs: [], curves: [],
+      lines: geometries.filter(geometry => geometry.kind === "line"),
+      offsetLines: geometries.filter(geometry => geometry.kind === "offsetLine"),
+      visibleElementIds: evaluation.effectiveVisibleElementIds ?? new Set(),
+      selectedElementIdSet: new Set(), selectedElementId: null,
+      canvasGridSettings: { ...DEFAULT_CANVAS_GRID_SETTINGS, enabled: false },
+      showCanvasPoints: false, isPointPickActive: false, isNumericReferencePickActive: false, isLinePickActive: false
+    });
+    expect(events).toEqual([50, 49, 48, 47, 46, 45, 44, 43]);
+  });
+
   it("#2404 paints actual Rust-evaluated closed styles without implying openness from stroke width", async () => {
     const fixture = fixtureFromSource([
       "nui 1", "style Paint {", "  width: 0px,", "  fill: #506070,", "  fillOpacity: 0.5,", "}",
