@@ -278,6 +278,25 @@ export const authoredGeometryConstructionAt = (
     ? { construction: value.construction, branch: [] } : find(value.valueExpression, []);
 };
 
+export const rootGeometrySpellingEndpoint = (compiled: CompiledDslDocument, useIndex: number, valueId: string) => {
+  const key = geometryValueOccurrenceKey({ sourceStatementId: valueId, instancePath: [] });
+  const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`geometry-value:${key}`);
+  const owner = edges?.find(edge => !edge.reason && edge.from.kind === "geometry-value" &&
+    edge.from.id === key && edge.from.name === valueId && edge.from.statementIndex === useIndex)?.from;
+  return owner?.kind === "geometry-value" && owner.rootConstruction ? owner : null;
+};
+
+export const geometrySpellingProgramAtBranch = (
+  program: GeometryValueProgramNode | undefined, branch: readonly GeometryConstructionBranch[]
+): GeometryValueProgramNode | undefined => {
+  for (const arm of branch) {
+    if ((arm === "left" || arm === "right") && program?.kind === "coalesce") program = program[arm];
+    else if ((arm === "thenBranch" || arm === "elseBranch") && program?.kind === "if") program = program[arm];
+    else return undefined;
+  }
+  return program;
+};
+
 /** Resolve the selected authored reference and the lowered slot of the same
  * immutable value. Branches are matched structurally, without evaluating them. */
 export const authoredGeometryValueReferenceAt = (
@@ -291,11 +310,8 @@ export const authoredGeometryValueReferenceAt = (
       semantic.geometryValuesByStatementId.get(statementId) !== owner ||
       owner.ownerModuleDefinitionStatementId !== null || owner.ownerModuleDefinitionStatementIndex !== null ||
       (owner.identity && (owner.identity.localIdentity !== statementId || owner.identity.documentId !== documentId))) return null;
-  const key = geometryValueOccurrenceKey({ sourceStatementId: statementId, instancePath: [] });
-  const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`geometry-value:${key}`);
-  const endpoint = edges?.find(edge => !edge.reason && edge.from.kind === "geometry-value" &&
-    edge.from.id === key && edge.from.name === statementId && edge.from.statementIndex === useIndex)?.from;
-  if (endpoint?.kind !== "geometry-value" || !endpoint.rootConstruction) return null;
+  const endpoint = rootGeometrySpellingEndpoint(compiled, useIndex, statementId);
+  if (!endpoint?.rootConstruction) return null;
   const exact = (span: DslSpan) => touchesSpellingCaret(compiled, use, span, caret);
   const walk = (authored: ModuleGeometryValueExpressionSemantic | null,
     lowered: GeometryValueProgramNode): { reference: ModuleGeometryReferenceSemantic; target: GeometryValueProgramTarget } | null => {

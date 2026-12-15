@@ -197,6 +197,53 @@ describe("#2120 closed Slice 0 baseline for exact source identities", () => {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(id)).toMatchObject({kind: "point", x, y});
   }, 60_000);
+
+  it.each([false, true])("keeps grouped record and collection owners separate from an instance in TS and Rust (%s)", async shadow => {
+    const c = compile([
+      "record Pair(x: number)", "const idx: number = 0", "group Section {",
+      "  const nums: number[] = [7, 8]",
+      "  const row: Pair = Pair(x: 7)", "  const rows: Pair[] = [Pair(x: 7), Pair(x: 8)]",
+      "  point A = coordinate(x: 7, y: 7)", "  point B = coordinate(x: 8, y: 8)",
+      "  const pts: point[] = [A, B]", "}",
+      "module Maker() {", "  const nums: number[] = [7, 8]",
+      "  const row: Pair = Pair(x: 7)", "  const rows: Pair[] = [Pair(x: 7), Pair(x: 8)]",
+      "  point A = coordinate(x: 7, y: 7)", "  point B = coordinate(x: 8, y: 8)",
+      "  const pts: point[] = [A, B]", "  export { nums, row, rows, pts }", "}",
+      "group Inner {", ...(shadow ? ["  instance Section = Maker()"] : []),
+      "  const scalar: number = ::Section::nums[idx]",
+      "  const alias: Pair = ::Section::row",
+      "  const field: number = ::Section::rows[idx].x",
+      "  const chosen: point = ::Section::pts[idx] + (1, 2)",
+      "  point P = from(source: chosen)",
+      "  point Q = coordinate(x: scalar + alias.x, y: field)",
+      "}"
+    ].join("\n"));
+    expect(c.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    if (!isLastGoodDslDocument(c)) throw new Error("missing canonical document");
+    const sem = c.moduleSemanticAnalysis ?? c.sourceSemanticAnalysis;
+    const indexOf = (name: string) => c.statements.findIndex(statement => statement.kind === "typedDeclaration" && statement.name === name);
+    expect(sem?.rootScalarExpressionsByStatementId.get(`statement:${indexOf("scalar")}`)?.expression.references)
+      .toContainEqual(expect.objectContaining({ target: expect.objectContaining({kind: "collectionValue", statementId: "statement:4"}) }));
+    expect(sem?.rootRecordValuesByStatementId.get(`statement:${indexOf("alias")}`)?.valueExpression)
+      .toMatchObject({kind: "reference", reference: { target: {kind: "recordValue", statementId: "statement:5"} }});
+    expect(sem?.rootScalarExpressionsByStatementId.get(`statement:${indexOf("field")}`)?.expression.geometryProperties)
+      .toMatchObject([{target: {kind: "recordField", field: {recordStatementId: "statement:1", fieldIndex: 0},
+        record: {kind: "recordCollectionIndex", collectionValueId: "statement:6"} }}]);
+    expect(c.geometryValueProgram?.find(entry => entry.sourceStatementIndex === indexOf("chosen"))?.construction)
+      .toMatchObject({kind: "offsetPoint", from: { target: { kind: "geometryInputTarget",
+        target: {collectionValueId: "statement:9", index: {bindingId: "binding:statement:2"}} } }});
+    const opts = buildEvaluationOptions({compiledDocument: c, evaluationLimitIndex: undefined});
+    const elements = c.document.elements;
+    const result = evaluationPayloadToResult(await rust.evaluateInput(buildRustEvaluationInput(elements, opts)));
+    expect(result.errors).toEqual([]);
+    const ts = evaluate(c);
+    for (const [name, x, y] of [["P", 8, 9], ["Q", 14, 7]] as const) {
+      const id = elements.find(el => el.name === name)?.id;
+      if (!id) throw new Error(`missing ${name}`);
+      expect(ts.value(name)).toMatchObject({kind: "point", x, y});
+      expect(result.computedGeometry.get(id)).toMatchObject({kind: "point", x, y});
+    }
+  }, 60_000);
 });
 
 describe("#2120 production Base: scalar, geometry, record and collection controls", () => {

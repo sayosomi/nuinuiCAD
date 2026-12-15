@@ -847,3 +847,60 @@ it.each([
     }
   }
 });
+
+it.each([
+  ["drawable alias", "point", "coordinate(x: 1, y: 2)", "const probe: point = %", "point"],
+  ["drawable property", "line", "segment(start: (0, 0), end: (3, 4))", "const probe: number = %#length", "line"],
+  ["numeric operand", "number", "7", "point Probe = coordinate(x: %, y: 0)", "const"],
+  ["text hole", "number", "7", 'text Label = label(text: "${%}", anchor: none)', "const"],
+  ["scalar collection length", "number[]", "[7, 8]", "const probe: number = %.length", "const"],
+  ["geometry collection input", "point[]", "[Anchor]", "const probe: point = %[idx]", "const"],
+  ["scalar collection", "number[]", "[7, 8]", "const probe: number = %[0]", "const"],
+  ["whole collection", "number[]", "[7, 8]", "const probe: number[] = %", "const"],
+  ["record value", "Pair", "Pair(x: 7)", "const probe: Pair = %", "const"],
+  ["record field", "Pair", "Pair(x: 7)", "const probe: number = %.x", "const"],
+  ["record optional field", "Box", "Box(inner: Pair(x: 7))", "const probe: number = %.inner?.x ?? 0", "const"],
+  ["indexed record field", "Pair[]", "[Pair(x: 7)]", "const probe: number = %[idx].x", "const"],
+] as const)("root Group vs nearer instance at each authored dispatch: %s", (_kind, type, initializer, useLine, declaration) => {
+  const absolute = "::Section::target";
+  const target = declaration === "const" ? `const target: ${type} = ${initializer}` : `${declaration} target = ${initializer}`;
+  const extras = type === "point[]" ? ["  point Anchor = coordinate(x: 1, y: 2)"] : [];
+  const text = (name: string, shadow: boolean) => [
+    "record Pair(x: number)", "record Box(inner: Pair?)", "const idx: number = 0",
+    "group Section {", ...extras, `  ${target}`, "}",
+    "module Maker() {", ...extras, `  ${target}`, "  export { target: target }", "}",
+    "group Inner {", ...(shadow ? ["  instance Section = Maker()"] : []),
+    `  ${useLine.replace("%", name)}`, "}"
+  ].join("\n");
+  const relative = "Section::target";
+  for (const shadow of [false, true]) {
+    const hit = use(text(absolute, shadow), absolute);
+    expect(hit.compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(hit.edit).toEqual(shadow ? {} : {
+      shorten: { from: hit.from, to: hit.from + absolute.length, expectedText: absolute, newText: relative }
+    });
+  }
+  const reversed = use(text(relative, false), relative);
+  expect(reversed.compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(reversed.edit).toEqual({
+    expand: { from: reversed.from, to: reversed.from + relative.length, expectedText: relative, newText: absolute }
+  });
+});
+
+it.each([false, true])("selects a collection's base and index inside a point offset (inline=%s)", inline => {
+  const operand = "::points[::idx] + (3, 4)";
+  const { source, compiled } = fixture([
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 10, y: 10)",
+    "const points: point[] = [A, B]",
+    "const idx: number = 1",
+    inline ? `text Tag = label(text: "close", anchor: ${operand})` : `const selected: point = ${operand}`
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const token of ["::points", "::idx"]) {
+    const from = source.normalizedSource.lastIndexOf(token);
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten).toEqual({
+      from, to: from + token.length, expectedText: token, newText: token.slice(2)
+    });
+  }
+});

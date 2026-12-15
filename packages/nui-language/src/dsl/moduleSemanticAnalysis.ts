@@ -1002,6 +1002,25 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       });
   };
 
+  // An exact absolute path through an ordinary root namespace is not the
+  // legacy relative Module receiver. Only callers that can prove their own
+  // declaration family bypass the speculative legacy probe.
+  const ordinaryAbsoluteGroupDeclaration = (
+    statementIndex: number, ownerIndex: number | null, path: ReturnType<typeof parseDslReferenceToken>
+  ) => {
+    if (!input.stagedRootScalarReferenceRoles || ownerIndex !== null || !path.absolute || path.segments.length < 2) return null;
+    const lookup = resolveSourceLexicalPath(sourceNamespace, statementIndex, path);
+    return lookup.kind === "resolved" ? lookup.declaration : null;
+  };
+
+  const hasOrdinaryAbsoluteCollection = (
+    statementIndex: number, ownerIndex: number | null, path: ReturnType<typeof parseDslReferenceToken>
+  ): boolean => {
+    const declaration = ordinaryAbsoluteGroupDeclaration(statementIndex, ownerIndex, path);
+    return declaration?.kind === "typedDeclaration" && declaration.statement.kind === "typedDeclaration" &&
+      isDslArrayValueType(dslRequiredValueTypeOf(declaration.statement.valueType));
+  };
+
   const resolveSourceScalar = (
     statementIndex: number,
     ownerIndex: number | null,
@@ -1404,7 +1423,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (authored && !explicit) {
       return invalid(null, "invalid", "module-undefined-instance-reference", "公開 collection の Module instance を解決できません。", authored.receiver.nameSpan);
     }
-    const qualified = explicit ?? (path.segments.length > 1
+    const qualified = explicit ?? (path.segments.length > 1 && !hasOrdinaryAbsoluteCollection(statementIndex, ownerIndex, path)
       ? resolveQualifiedModuleExport(statementIndex, ownerIndex, reference.name, reference.span, reference.span.end - reference.span.start === reference.name.length + 1 ? 1 : 0)
       : null);
     if (qualified?.kind === "deferred") {
@@ -2484,7 +2503,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
     }
     const path = parseDslReferenceToken(base);
-    const qualified = authoredExport ?? (path.segments.length > 1
+    const qualified = authoredExport ?? (path.segments.length > 1 &&
+      ordinaryAbsoluteGroupDeclaration(statementIndex, ownerIndex, path)?.kind !== "recordValue"
       ? resolveQualifiedModuleExport(statementIndex, ownerIndex, base, span)
       : null);
     if (qualified?.kind === "deferred") {
@@ -2902,7 +2922,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         ? resolveAuthoredInstanceExport(lookupIndex, ownerIndex,
           { name: member.receiver.name, nameSpan: physicalSpan(member.receiver.nameSpan) },
           { name: member.member.name, nameRange: physicalSpan(member.member.nameRange) })
-        : path.segments.length > 1 && !indexedEndpoint
+        : path.segments.length > 1 && !indexedEndpoint && !hasOrdinaryAbsoluteCollection(lookupIndex, ownerIndex, path)
           ? resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, baseSpan) : null;
       if (member && !qualified) {
         const capture = authoredInstanceOuterCapture(
@@ -5585,7 +5605,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // property fallback gets a chance to report a misleading element error.
     if (reference.occurrenceIndex && collectionAnalysis) {
       const collectionPath = parseDslReferenceToken(reference.elementName);
-      const qualified = authoredCollectionExport ?? (collectionPath.segments.length > 1
+      const qualified = authoredCollectionExport ?? (collectionPath.segments.length > 1 &&
+        !hasOrdinaryAbsoluteCollection(lookupIndex, ownerIndex, collectionPath)
         ? resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan)
         : null);
       const qualifiedCollection = qualified?.kind === "deferred" ? qualifiedCollectionExportFor(qualified) : null;
@@ -6474,7 +6495,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const qualified = authored ? resolveAuthoredInstanceExport(statementIndex, ownerIndex,
         { name: authored.receiver.name, nameSpan: physicalSpan(authored.receiver.nameSpan) },
         { name: authored.member.name, nameRange: physicalSpan(authored.member.nameRange) })
-        : path.segments.length > 1 ? resolveQualifiedModuleExport(statementIndex, ownerIndex, base, baseSpan) : null;
+        : path.segments.length > 1 && !hasOrdinaryAbsoluteCollection(statementIndex, ownerIndex, path)
+          ? resolveQualifiedModuleExport(statementIndex, ownerIndex, base, baseSpan) : null;
       const deferredQualified = qualified?.kind === "deferred" ? qualified : null;
       if ((authored && !deferredQualified) || (input.stagedRootScalarReferenceRoles && deferredQualified && !authored)) {
         return invalid("invalid", "公開 Record collection の member を . で指定してください。", baseSpan);

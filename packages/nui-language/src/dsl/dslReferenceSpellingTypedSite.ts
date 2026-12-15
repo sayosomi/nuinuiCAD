@@ -16,7 +16,7 @@ import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { constructionFor } from "./dslConstructions";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
-import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, pointOffsetSpellingSiteAt } from "./dslReferenceSpellingSite";
+import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, pointOffsetSpellingSiteAt, rootGeometrySpellingEndpoint } from "./dslReferenceSpellingSite";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { GeometryValueProgramNode } from "./moduleGeometryValueProgram";
@@ -421,12 +421,7 @@ const constructionScalarSpellingAt = (
     edge.from.statementIndex === useIndex && edge.to.kind === "binding" && edge.to.id === id);
   const endpoint = matches?.[0]?.from;
   if (endpoint?.kind !== "geometry-value" || matches?.some(edge => edge.from !== endpoint)) return null;
-  let program = endpoint.rootConstruction;
-  for (const arm of authored?.branch ?? []) {
-    if ((arm === "left" || arm === "right") && program?.kind === "coalesce") program = program[arm];
-    else if ((arm === "thenBranch" || arm === "elseBranch") && program?.kind === "if") program = program[arm];
-    else return null;
-  }
+  const program = geometrySpellingProgramAtBranch(endpoint.rootConstruction, authored?.branch ?? []);
   if (program?.kind !== construction.kind) return null;
   const knot = knotIndex === undefined || program.kind !== "bezier" ? undefined : program.intermediates[knotIndex];
   const typedSlot = knotIndex === undefined ? typedScalarSlots(program)[slotIndex]
@@ -913,29 +908,52 @@ const geometryCollectionOperandSpellingAt = (
   const documentId = compiled.moduleRuntimeContext?.rootDocumentId ?? semantic?.documentId;
   const pure = use.kind === "typedDeclaration"
     ? authoredGeometryValueReferenceAt(compiled, use, useIndex, statementId, caret, documentId) : null;
-  if (!arrays || !map || !namespace || !slots || (use.kind === "element" ? use.extractPart : !pure)) return null;
+  const offset = pointOffsetSpellingSiteAt(compiled, use, useIndex, statementId, caret, documentId);
+  if (!arrays || !map || !namespace || (use.kind === "element" && use.extractPart)) return null;
   const spans = (logical: DslSpan) => {
     const physical = exactPhysicalSpan(compiled.spans, use, logical);
     return physical?.sourceRevision === source.sourceRevision ? physical.segments : [];
   };
-  const hits = slots.flatMap(site => {
+  const hits = (slots ?? []).flatMap(site => {
     const target = site.reference.target;
-    if (site.runtimeOnly || (use.kind === "element" ? !site.parameterKey : site.reference !== pure?.reference) || target?.kind !== "collectionIndex" ||
-        site.reference.resolution !== "resolved" || target.index.type?.kind !== "number" ||
-        !sameSpan(site.span, target.referenceSpan)) return [];
+    if (site.runtimeOnly || (use.kind === "element" ? !site.parameterKey : site.reference !== pure?.reference) ||
+        target?.kind !== "collectionIndex" || site.reference.resolution !== "resolved" ||
+        target.index.type?.kind !== "number" || !sameSpan(site.span, target.referenceSpan)) return [];
     const full = spans(site.span);
-    return full.length === 1 ? [{ site, target, parameter: site.parameterKey, span: full[0]! }] : [];
+    return full.length === 1 ? [{ target, parameter: site.parameterKey, span: full[0]! }] : [];
   });
+  const from = offset?.construction.from;
+  const single = from?.target?.kind === "collectionIndex" && from.resolution === "resolved" &&
+    from.target.index.type?.kind === "number" && sameSpan(from.span, from.target.referenceSpan) ? from.target : null;
+  const full = single && spans(single.referenceSpan);
+  if (single && full && full.length === 1) hits.push({ target: single, parameter: offset?.parameterKey ?? null, span: full[0]! });
   const hit = selectDslCaretTarget(hits, caret, source.normalizedSource.length);
   if (!hit) return null;
   const { target, parameter } = hit;
   let useId: string | undefined;
   let lowered: GeometryInputTarget | readonly GeometryInputTarget[] | undefined;
+  let sourceOrder = pure?.sourceOrder;
   if (use.kind === "element") {
     useId = map.elementIdByStatementIndex.get(useIndex);
     if (!useId || !parameter || map.byElementId.get(useId)?.statementIndex !== useIndex ||
         compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== useId) return null;
-    lowered = compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(useId)?.get(parameter);
+    lowered = compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(useId)?.get(parameter) ??
+      compiled.geometryInputTargetsByElementId?.get(useId)?.get(parameter);
+    sourceOrder = compiled.scalarExecutionPositionByRuntimeElementId?.get(useId);
+  }
+  if (offset && target === single) {
+    if (use.kind === "element" && (!lowered || !("kind" in lowered) || lowered.kind !== "geometryValue" ||
+        lowered.occurrence.sourceStatementId !== offset.valueId || lowered.occurrence.instancePath.length ||
+        lowered.occurrence.mappedMemberIndex !== undefined || lowered.occurrence.runtimeGeneration !== undefined)) return null;
+    const endpoint = rootGeometrySpellingEndpoint(compiled, useIndex, offset.valueId);
+    const branch = use.kind === "typedDeclaration"
+      ? authoredGeometryConstructionAt(compiled, use, useIndex, statementId, caret, documentId)?.branch : [];
+    if (!endpoint || !branch || (useId && endpoint.sourceExecutionPosition !== sourceOrder)) return null;
+    const program = geometrySpellingProgramAtBranch(endpoint.rootConstruction, branch);
+    if (program?.kind !== "offsetPoint" || program.from.kind !== "target" ||
+        program.from.target.kind !== "geometryInputTarget" || program.from.target.geometryType !== "point") return null;
+    lowered = program.from.target.target;
+    sourceOrder = endpoint.sourceExecutionPosition;
   } else if (pure?.target.kind === "geometryInputTarget") {
     if (pure.target.geometryType !== target.expectedInterfaceType) return null;
     lowered = pure.target.target;
@@ -974,7 +992,6 @@ const geometryCollectionOperandSpellingAt = (
   const { declaration } = lexical;
   if (!originalBindingMatches(target.index, name, nameSpan, declaration, bindingId, documentId)) return null;
   const scopeId = compiled.bindingAnalysis?.catalog.scopeIndex.scopeOfStatement.get(useIndex);
-  const sourceOrder = useId === undefined ? pure?.sourceOrder : compiled.scalarExecutionPositionByRuntimeElementId?.get(useId);
   if (scopeId === undefined || sourceOrder === undefined) return null;
   const bindingProof = boundedConstProof(compiled, declaration, bindingId, sourceOrder, selected.binder,
     { scopeId, statementIndex: useIndex }, { kind: "ownerless" });
