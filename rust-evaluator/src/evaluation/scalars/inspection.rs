@@ -149,22 +149,20 @@ pub(crate) struct TransformationNumericInspectionSelector {
 }
 
 impl TransformationNumericInspectionSelector {
-    pub(crate) fn parse(input: &Value) -> Option<Self> {
-        if input.get("mode")?.as_str()? != "transformation"
-            || input.get("ownerKind")?.as_str()? != "transformationNumeric"
-        {
+    pub(super) fn bounded_wire_shape(input: &Value) -> Option<()> {
+        let fields = input.as_object()?;
+        if fields.len() != 14 {
             return None;
         }
-        let route = input.get("targetPath")?.as_array()?;
-        if route.len() >= MAX_NODES
-            || route
-                .iter()
-                .any(|step| Role::from_closed_json(step).map_or(true, |role| role == Role::Index))
-        {
+        let string = |name| fields.get(name)?.as_str();
+        let mode = string("mode")?;
+        let owner_kind = string("ownerKind")?;
+        if mode != "transformation" || owner_kind != "transformationNumeric" {
             return None;
         }
-        let targets = input.get("targets")?.as_array()?;
-        let construction = input.get("construction")?.as_str()?;
+        let route = fields.get("targetPath")?.as_array()?;
+        let targets = fields.get("targets")?.as_array()?;
+        let construction = string("construction")?;
         let endpoint = matches!(construction, "edge" | "extend");
         let allowed = match construction {
             "edge" => targets.len() == 2,
@@ -175,54 +173,104 @@ impl TransformationNumericInspectionSelector {
         if !allowed || targets.len().checked_add(route.len())? >= MAX_NODES {
             return None;
         }
-        let mut target_bytes = 2usize;
-        let mut owners = HashSet::with_capacity(targets.len());
-        for target in targets {
-            let owner = target.get("ownerId")?.as_str()?;
-            target_bytes = target_bytes
-                .checked_add(96)?
-                .checked_add(owner.len().checked_mul(6)?)?;
-            if target_bytes > MAX_BYTES {
+        let mut path_bytes = 2;
+        for (index, step) in route.iter().enumerate() {
+            let role = Role::from_closed_json(step)?;
+            if role == Role::Index {
                 return None;
             }
+            path_bytes = append_role_bound(path_bytes, role, index > 0)?;
+            if path_bytes > MAX_BYTES {
+                return None;
+            }
+        }
+        let mut target_bytes = 2usize;
+        let mut conservative_target_bytes = 2usize;
+        let mut owners = HashSet::new();
+        for (index, target) in targets.iter().enumerate() {
+            let object = target.as_object()?;
+            let owner = object.get("ownerId")?.as_str()?;
             if owner.is_empty()
-                || owner.len() > MAX_BYTES
-                || !owners.insert(owner)
-                || if endpoint {
-                    !matches!(
-                        target.get("endpointKey").and_then(Value::as_str),
-                        Some("start" | "end")
-                    )
-                } else {
-                    target.get("endpointKey").is_some()
-                }
+                || object.len() != if endpoint { 3 } else { 2 }
+                || !object.get("stagePath")?.as_array()?.is_empty()
             {
                 return None;
             }
+            let endpoint_key = if endpoint {
+                let key = object.get("endpointKey")?.as_str()?;
+                if !matches!(key, "start" | "end") {
+                    return None;
+                }
+                Some(key)
+            } else {
+                None
+            };
+            conservative_target_bytes = conservative_target_bytes
+                .checked_add(96)?
+                .checked_add(owner.len().checked_mul(6)?)?;
+            if conservative_target_bytes > MAX_BYTES || !owners.insert(owner) {
+                return None;
+            }
+            let mut parts = [
+                ("ownerId", string_bound(owner)?),
+                ("stagePath", 2),
+                ("endpointKey", 0),
+            ];
+            if let Some(key) = endpoint_key {
+                parts[2].1 = string_bound(key)?;
+            }
+            target_bytes = target_bytes
+                .checked_add(usize::from(index > 0))?
+                .checked_add(object_bound(&parts[..if endpoint { 3 } else { 2 }])?)?;
         }
-        let selector = Self::deserialize(input).ok()?;
-        if selector.recipe_id.is_empty()
-            || selector.recipe_id != selector.source_statement_id
-            || selector.source_statement_index as u64 > MAX_SAFE_INTEGER
-            || selector.source_order != selector.source_statement_index
-            || selector.stage_name != format!("$prefix:{}", selector.source_statement_index)
-            || selector.root_span.end as u64 > MAX_SAFE_INTEGER
-            || !selector.root_span.contains(selector.target_span)
-            || !selector.canonical_slot()
-            || selector.bound()? > MAX_BYTES
+        let root_span = Span::deserialize(fields.get("rootSpan")?).ok()?;
+        let target_span = Span::deserialize(fields.get("targetSpan")?).ok()?;
+        let index = fields.get("sourceStatementIndex")?.as_u64()?;
+        let order = fields.get("sourceOrder")?.as_u64()?;
+        let recipe_id = string("recipeId")?;
+        let source_id = string("sourceStatementId")?;
+        let stage = string("stageName")?;
+        let parameter_path = string("parameterPath")?;
+        let parameter_key = string("parameterKey")?;
+        if recipe_id.is_empty()
+            || source_id != recipe_id
+            || index > MAX_SAFE_INTEGER
+            || order != index
+            || stage != format!("$prefix:{index}")
+            || root_span.end as u64 > MAX_SAFE_INTEGER
+            || !root_span.contains(target_span)
+            || !Self::canonical_slot(construction, parameter_path, parameter_key)
+            || transformation_selector_bound(
+                [
+                    ("mode", mode),
+                    ("ownerKind", owner_kind),
+                    ("recipeId", recipe_id),
+                    ("sourceStatementId", source_id),
+                    ("construction", construction),
+                    ("stageName", stage),
+                    ("parameterPath", parameter_path),
+                    ("parameterKey", parameter_key),
+                ],
+                target_bytes,
+                path_bytes,
+            )? > MAX_BYTES
         {
             return None;
         }
+        Some(())
+    }
+
+    pub(crate) fn parse(input: &Value) -> Option<Self> {
+        // Reject on the borrowed wire tree before serde produces any owned
+        // field or target. The result bound follows the identical field list.
+        Self::bounded_wire_shape(input)?;
+        let selector = Self::deserialize(input).ok()?;
         (serde_json::to_vec(&selector).ok()?.len() <= MAX_BYTES).then_some(selector)
     }
 
-    fn canonical_slot(&self) -> bool {
+    fn canonical_slot(construction: &str, parameter_path: &str, parameter_key: &str) -> bool {
         matches!(
-            (
-                self.construction.as_str(),
-                self.parameter_path.as_str(),
-                self.parameter_key.as_str()
-            ),
+            (construction, parameter_path, parameter_key),
             ("move", "startPoint.x", "startPoint:x")
                 | ("move", "startPoint.y", "startPoint:y")
                 | ("move", "endPoint.x", "endPoint:x")
@@ -263,25 +311,20 @@ impl TransformationNumericInspectionSelector {
                         .checked_add(usize::from(index > 0))?
                         .checked_add(object_bound(&fields)?)
                 })?;
-        object_bound(&[
-            ("mode", string_bound(&self.mode)?),
-            ("ownerKind", string_bound(&self.owner_kind)?),
-            ("recipeId", string_bound(&self.recipe_id)?),
-            (
-                "sourceStatementId",
-                string_bound(&self.source_statement_id)?,
-            ),
-            ("sourceStatementIndex", 32),
-            ("sourceOrder", 32),
-            ("construction", string_bound(&self.construction)?),
-            ("stageName", string_bound(&self.stage_name)?),
-            ("targets", targets),
-            ("parameterPath", string_bound(&self.parameter_path)?),
-            ("parameterKey", string_bound(&self.parameter_key)?),
-            ("rootSpan", span_bound()?),
-            ("targetSpan", span_bound()?),
-            ("targetPath", path),
-        ])
+        transformation_selector_bound(
+            [
+                ("mode", &self.mode),
+                ("ownerKind", &self.owner_kind),
+                ("recipeId", &self.recipe_id),
+                ("sourceStatementId", &self.source_statement_id),
+                ("construction", &self.construction),
+                ("stageName", &self.stage_name),
+                ("parameterPath", &self.parameter_path),
+                ("parameterKey", &self.parameter_key),
+            ],
+            targets,
+            path,
+        )
     }
 
     pub(crate) fn unavailable(&self) -> Option<Value> {
@@ -296,6 +339,26 @@ impl TransformationNumericInspectionSelector {
         let result = json!({ "selector": self, "status": "unavailable", "reason": "not-provable" });
         (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
     }
+}
+
+fn transformation_selector_bound(
+    strings: [(&str, &str); 8],
+    targets: usize,
+    path: usize,
+) -> Option<usize> {
+    let mut fields = [("", 0usize); 14];
+    for (index, (name, value)) in strings.into_iter().enumerate() {
+        fields[index] = (name, string_bound(value)?);
+    }
+    fields[8..].copy_from_slice(&[
+        ("sourceStatementIndex", 32),
+        ("sourceOrder", 32),
+        ("targets", targets),
+        ("rootSpan", span_bound()?),
+        ("targetSpan", span_bound()?),
+        ("targetPath", path),
+    ]);
+    object_bound(&fields)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]

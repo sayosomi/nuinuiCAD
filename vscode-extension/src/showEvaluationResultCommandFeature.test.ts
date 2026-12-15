@@ -872,6 +872,44 @@ it.each([["factor", "2", "factor"], ["+", "3", "factor + 1"], ["1", "1", "1"]])(
   }
 );
 
+it.each([
+  { kind: "extend", definitions: ["line L = segment(start: (0, 0), end: (2, 2))"], scalar: 5,
+    clause: "extend L#end(to: (n, 5))", token: "(n", path: "point.x", raw: "5" },
+  { kind: "mirrorMove", definitions: ["line L = segment(start: (2, 1), end: (4, 1))"], scalar: 1,
+    clause: "mirrorMove L(axis1: (n, 0), axis2: (n, 3))", token: "(n", path: "axisPoint2.x", raw: "1" },
+  { kind: "edge", definitions: ["line A = segment(start: (0, 0), end: (100, 0))", "line B = segment(start: (50, -50), end: (50, 50))"], scalar: 0,
+    clause: "edge [A#end, B#start](index: n)", token: " n", path: "intersectionIndex", raw: "0" }
+])("#1943 $kind uses the registered host route and copies a single authored row", async ({ kind, definitions, scalar, clause, token, path, raw }) => {
+  const rows = ["nui 1", `const n: number = ${scalar}`, ...definitions, clause];
+  const { fixture, run, pickers, request } = setup(rows.join("\n"), "en", true);
+  fixture.editor.selection.active = { line: rows.length - 1, character: clause.lastIndexOf(token) + 1 };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({ mode: "transformation", construction: kind, parameterPath: path });
+  expect(pickers[0]?.items.map(({ label, description }) => ({ label, description })))
+    .toEqual([{ label: raw, description: "= n" }]);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(raw);
+});
+
+it.each([
+  ["materialized", ["line L = segment(start: (0, 0), end: (2, 0))", "const saved: line = L",
+    "line Copy = from(source: saved)", "move Copy(from: (0, 0), to: (n, 0))"], 5],
+  ["generated", ["for i in range(min: 0, max: 1, step: 1) {", "  line L = segment(start: (0, 0), end: (2, 0))",
+    "  move L(from: (0, 0), to: (n, 0))", "}"], 4]
+] as const)("#1943 does not dispatch or copy a %s transformation selection", async (_kind, fixtureRows, line) => {
+  const rows = ["nui 1", "const n: number = 2", ...fixtureRows];
+  const { fixture, run, pickers, request } = setup(rows.join("\n"), "en", true);
+  fixture.editor.selection.active = { line, character: rows[line]!.lastIndexOf("(n") + 1 };
+  await run();
+  expect(request).not.toHaveBeenCalled();
+  expect(pickers[0]?.items.map(row => row.label)).toEqual(["Close"]);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
 it.each(["reversed echo", "unproved selected span", "caret change"])(
   "#1943 refuses to copy a transformation result after %s", async reason => {
     const clause = "move [A, B](from: (0, 0), to: (dx + 1, 0))";

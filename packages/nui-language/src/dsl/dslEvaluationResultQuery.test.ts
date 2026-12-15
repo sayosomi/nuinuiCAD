@@ -89,6 +89,22 @@ describe("#1943 initial authored move selection", () => {
     }
   });
 
+  it.each([
+    ["materialized", ["line L = segment(start: (0, 0), end: (2, 0))", "const saved: line = L",
+      "line Copy = from(source: saved)", "move Copy(from: (0, 0), to: (factor, 0))"], 5],
+    ["generated", ["for i in range(min: 0, max: 1, step: 1) {", "  line L = segment(start: (0, 0), end: (2, 0))",
+      "  move L(from: (0, 0), to: (factor, 0))", "}"], 4]
+  ] as const)("rejects a real %s transformation even when the authored argument has a typed carrier", (_kind, fixture, line) => {
+    const rows = ["nui 1", "const factor: number = 2", ...fixture];
+    const doc = compiled(rows.join("\n"), true);
+    expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(doc.transformationNumericBindings?.some(carrier => carrier.parameterPath === "endPoint.x" &&
+      carrier.binding.typedExpression?.type?.kind === "number")).toBe(true);
+    const caret = { line, character: rows[line]!.indexOf("factor") };
+    expect(caret.character).toBeGreaterThan(0);
+    expect(queryDslTransformationNumericEvaluationResult(doc, caret)).toBeNull();
+  });
+
   it("rejects duplicate and over-budget target tuples before Source dispatch", () => {
     const multi = clause.replace("move L", "move [L, M]");
     const lines = [...rows.slice(0, -1), "line M = segment(start: (2, 0), end: (4, 0))", multi];
