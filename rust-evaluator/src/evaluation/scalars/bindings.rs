@@ -183,6 +183,14 @@ pub(crate) trait ScalarDocumentBindingResolver {
         None
     }
 
+    fn resolve_generic_record_fields(
+        &self,
+        _owner: &str,
+        _index: f64,
+        _state: &EvaluationState,
+    ) -> Vec<(BindingId, ScalarEvaluation)> {
+        Vec::new()
+    }
     fn resolve_binding(&self, binding_id: &str, state: &EvaluationState) -> ScalarEvaluation;
 
     fn resolve_collection_index(

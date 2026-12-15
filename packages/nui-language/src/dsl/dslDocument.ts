@@ -2825,6 +2825,7 @@ export const compileDslDocument = (
   // used by the existing record collection runtime; the execution owner will
   // provide the per-iteration values rather than materializing mutable slots.
   const iterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
+  const genericIterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
   const iterationRecordFieldBindingSeeds: readonly BindingSeed[] = sourceLexicalNamespace && stableStatementIdByIndex
     ? compiled.elements.flatMap((element) => {
         if (element.type !== "forGroup" || !element.iterationSource) return [];
@@ -2870,6 +2871,12 @@ export const compileDslDocument = (
           rootCollectionAnalysis?.genericValuesByStatementId.get(lookup.declaration.statementId)?.value?.kind === "literal";
         if (element.carries?.length && literalSource && fields.length) {
           iterationRecordProjections.set(element.id, { typeIdentity: definition.statementId, fields });
+        } else if (!element.carries?.length && !element.parentGroupId && literalSource && stableId === element.id &&
+            scopeId === sourceLexicalNamespace.scopeIndex.rootScopeId) {
+          const numericFields = fields.filter((field) => field.type.kind === "number");
+          if (numericFields.length) {
+            genericIterationRecordProjections.set(element.id, { typeIdentity: definition.statementId, fields: numericFields });
+          }
         }
         return leaves.map(({ type, name }, index) => ({
           id: fields[index]!.bindingId,
@@ -6404,6 +6411,53 @@ export const compileDslDocument = (
       ...(owner.iterationBindingId ? { iterationBindingId: owner.iterationBindingId } : {})
     });
   }
+  // A plain authored range nested in an ordered literal-record loop enters
+  // that loop's scheduler too. Give it the existing empty immutable plan,
+  // using the same selected timeline as the generated drawable slots.
+  if (bindingVersionsBase && sourceOrderByStatementIndex && sourceLexicalNamespace && stableStatementIdByIndex) {
+    const runtimePositions = moduleScalarCompilation?.scalarExecutionPositionByRuntimeElementId ??
+      rootScalarExecutionPositionByRuntimeElementId;
+    const authoredElementIds = compiled.elementIdsByStatementIndex;
+    const loops = new Map(compiled.elements.filter((element) => element.type === "forGroup").map((element) => [element.id, element] as const));
+    const scopes = sourceLexicalNamespace.scopeIndex.scopes;
+    for (const element of loops.values()) {
+      if (!element.parentGroupId || element.iterationSource || element.carries?.length ||
+          immutableForGroups.has(element.id) || moduleScalarCompilation?.forGroupMutationOwnerByElementId.has(element.id)) continue;
+      const parent = loops.get(element.parentGroupId);
+      if (!parent?.carries?.length || parent.parentGroupId || !iterationRecordProjections.has(parent.id) ||
+          !immutableForGroups.has(parent.id)) continue;
+      const scopeId = `for:${element.id}`;
+      const scope = scopes.get(scopeId);
+      const parentScope = scopes.get(`for:${parent.id}`);
+      const opening = scope?.openingStatementIndex;
+      const parentOpening = parentScope?.openingStatementIndex;
+      if (!scope || !parentScope || opening == null || parentOpening == null ||
+          scope.parentId !== parentScope.id ||
+          stableStatementIdByIndex.get(opening) !== element.id || authoredElementIds?.get(opening) !== element.id ||
+          stableStatementIdByIndex.get(parentOpening) !== parent.id || authoredElementIds.get(parentOpening) !== parent.id ||
+          parentOpening >= opening || scope.exitStatementIndex >= parentScope.exitStatementIndex) continue;
+      const entrySourceOrder = sourceOrderByStatementIndex.get(opening);
+      const exitSourceOrder = sourceOrderByStatementIndex.get(scope.exitStatementIndex);
+      const parentEntry = runtimePositions?.get(parent.id);
+      const parentExit = sourceOrderByStatementIndex.get(parentScope.exitStatementIndex);
+      if (entrySourceOrder === undefined || exitSourceOrder === undefined ||
+          parentEntry === undefined || parentExit === undefined ||
+          runtimePositions?.get(element.id) !== entrySourceOrder ||
+          parentEntry >= entrySourceOrder || entrySourceOrder > exitSourceOrder || exitSourceOrder > parentExit) continue;
+      const iterationBindingId = `binding:iteration:${element.id}`;
+      const existingOwner = bindingControlMetadata?.get(scopeId)?.ownerChain.find((owner: import("../scalars/bindingVersions").BindingControlOwner) =>
+        owner.kind === "forGroup" && owner.ownerStatementId === element.id
+      );
+      if (existingOwner && (existingOwner.kind !== "forGroup" || existingOwner.scopeId !== scopeId ||
+          existingOwner.exitSourceOrder !== exitSourceOrder ||
+          (existingOwner.iterationBindingId !== undefined && existingOwner.iterationBindingId !== iterationBindingId))) continue;
+      immutableForGroups.set(element.id, {
+        ownerStatementId: element.id,
+        executionOwner: { scopeId, entrySourceOrder, exitSourceOrder, iterationBindingId },
+        carries: []
+      });
+    }
+  }
   const bindingVersions = bindingVersionsBase
     ? {
         ...bindingVersionsBase,
@@ -6454,9 +6508,16 @@ export const compileDslDocument = (
         // Register the same node as direct indexing before final publication.
         geometryCollectionNodeForValueId(valueId);
       }
-      const iterationRecordProjection = element.carries?.length && literalCollectionValueIds.has(valueId)
-        ? iterationRecordProjections.get(element.id)
-        : undefined;
+      const isGenericRecordRoot = bindingVersionsBase && !element.parentGroupId && !element.carries?.length &&
+        !immutableForGroups.has(element.id) && !moduleScalarCompilation?.forGroupMutationOwnerByElementId.has(element.id) &&
+        genericIterationRecordProjections.has(element.id) && !bindingVersionsBase.versions.some((version) =>
+          version.control.ownerChain.some((owner) => owner.kind === "forGroup" && owner.ownerStatementId === element.id)
+        );
+      const iterationRecordProjection = !literalCollectionValueIds.has(valueId)
+        ? undefined
+        : element.carries?.length
+          ? iterationRecordProjections.get(element.id)
+          : isGenericRecordRoot ? genericIterationRecordProjections.get(element.id) : undefined;
       return {
         ...element,
         iterationSourceValueId: valueId,

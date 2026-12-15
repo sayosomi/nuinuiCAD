@@ -20,6 +20,7 @@ export type ForGroupIterationBinding = {
   value: number;
   /** Collection member value used by canonical scalar binding evaluation. */
   scalarValueOverride?: ScalarEvaluation;
+  readonly numericRecordFields?: ReadonlyMap<string, ScalarEvaluation>;
 };
 
 export type ForGroupRangeValuesResult =

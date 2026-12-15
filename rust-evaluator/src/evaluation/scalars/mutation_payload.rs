@@ -67,6 +67,7 @@ pub(crate) struct ValidatedBindingVersions {
     pub(crate) for_group_owners_by_element_id: HashMap<String, ValidatedForGroupOwner>,
     pub(crate) collection_values: Vec<ValidatedScalarProgramCollection>,
     pub(crate) immutable_for_groups: HashMap<String, ValidatedImmutableForGroupPlan>,
+    pub(crate) generic_record_projections: HashMap<String, ValidatedRecordIterationProjection>,
 }
 
 #[derive(Debug)]
@@ -2070,8 +2071,74 @@ pub(crate) fn validate_binding_versions_payload(
             "forGroupOwners contains an unused owner",
         ));
     }
+    // The ordered scheduler enters a plain range below a record owner even
+    // when every numeric consumer is literal or the outer collection is empty.
+    // Validate this graph invariant before consulting any expression payload.
+    for (&id, element) in &elements_by_id {
+        if element.get("type").and_then(Value::as_str) != Some("forGroup")
+            || element.get("iterationSource").is_some()
+            || for_group_owners_by_element_id.contains_key(id)
+        {
+            continue;
+        }
+        let mut cursor = *element;
+        let mut visited = HashSet::from([id]);
+        while let Some(parent_id) = cursor.get("parentGroupId").and_then(Value::as_str) {
+            if !visited.insert(parent_id) {
+                break;
+            }
+            if for_group_owners_by_element_id
+                .get(parent_id)
+                .is_some_and(|owner| owner.record_projection.is_some())
+            {
+                return Err(issue(
+                    Code::InvalidControlOwner,
+                    "record iteration contains an ownerless nested ordered loop",
+                ));
+            }
+            let Some(parent) = elements_by_id.get(parent_id) else {
+                break;
+            };
+            cursor = parent;
+        }
+    }
+    let mut generic_record_projections = HashMap::new();
+    for element in elements {
+        let Some(projection) = element.get("iterationRecordProjection") else {
+            continue;
+        };
+        let Some(id) = element.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if for_group_owners_by_element_id.contains_key(id) {
+            continue;
+        }
+        // A descriptor cannot replace an ordered owner. Only an authored
+        // root, carry-free record loop may enter the separate generic table.
+        if element.get("type").and_then(Value::as_str) != Some("forGroup")
+            || element.get("parentGroupId").is_some()
+            || !element
+                .get("carries")
+                .and_then(Value::as_array)
+                .is_some_and(|v| v.is_empty())
+            || immutable_for_groups.contains_key(id)
+        {
+            continue;
+        }
+        let projected = decode_record_iteration_projection(
+            element,
+            projection,
+            &format!("binding:iteration:{id}"),
+            &collection_values,
+        )?;
+        generic_record_projections.insert(id.to_owned(), projected);
+    }
     for element in elements {
         if element.get("iterationRecordProjection").is_some()
+            && !element
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| generic_record_projections.contains_key(id))
             && !element.get("id").and_then(Value::as_str).is_some_and(|id| {
                 for_group_owners_by_element_id
                     .get(id)
@@ -2100,6 +2167,20 @@ pub(crate) fn validate_binding_versions_payload(
                         "record iteration projection collides with another binding",
                     ));
                 }
+            }
+        }
+    }
+    let mut generic_projected_ids = HashSet::new();
+    for projection in generic_record_projections.values() {
+        for (id, field) in &projection.fields {
+            if binding_ids.contains(id)
+                || listed_iteration_binding_ids.contains(id.as_str())
+                || optional_match_binder_ids.contains(id)
+                || projected_ids.contains_key(id.as_str())
+                || !generic_projected_ids.insert(id.as_str())
+                || field.r#type != ScalarType::Number
+            {
+                return Err(issue(Code::InvalidBindingId, "generic numeric record iteration projection has a conflicting identity or type"));
             }
         }
     }
@@ -2204,5 +2285,6 @@ pub(crate) fn validate_binding_versions_payload(
         for_group_owners_by_element_id,
         collection_values,
         immutable_for_groups,
+        generic_record_projections,
     })
 }

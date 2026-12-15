@@ -31,6 +31,7 @@ pub(super) struct GenericForGroupRuntime<'a> {
     condition_inactive_ids: &'a mut HashSet<ElementId>,
     for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
     visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
+    record_fields: Vec<(String, ScalarEvaluation)>,
 }
 
 impl<'a> GenericForGroupRuntime<'a> {
@@ -72,6 +73,7 @@ impl<'a> GenericForGroupRuntime<'a> {
             condition_inactive_ids,
             for_group_effective_show_generated_ids,
             visibility_admissions,
+            record_fields: Vec::new(),
         }
     }
 
@@ -113,6 +115,7 @@ impl<'a> GenericForGroupRuntime<'a> {
 
         let iteration_binding_id = format!("binding:iteration:{template_for_group_id}");
         let previous_geometry_binder = state.geometry_value_binders.remove(&iteration_binding_id);
+        let ancestor_record_field_count = self.record_fields.len();
         for (iteration_index, variable_value) in iteration_values.iter().copied().enumerate() {
             if let Some(member) = geometry_members
                 .get_mut(iteration_index)
@@ -121,6 +124,15 @@ impl<'a> GenericForGroupRuntime<'a> {
                 state
                     .geometry_value_binders
                     .insert(iteration_binding_id.clone(), member);
+            }
+            self.record_fields.truncate(ancestor_record_field_count);
+            if let Some(resolver) = self.active_scalar_binding_resolver {
+                self.record_fields
+                    .extend(resolver.resolve_generic_record_fields(
+                        &template_for_group_id,
+                        variable_value,
+                        state,
+                    ));
             }
             let (generated, rows, iteration_variable, occurrence_path) =
                 expand_for_group_iteration_from_template(
@@ -193,6 +205,7 @@ impl<'a> GenericForGroupRuntime<'a> {
             }
             state.geometry_value_binders.remove(&iteration_binding_id);
         }
+        self.record_fields.truncate(ancestor_record_field_count);
         if let Some(previous) = previous_geometry_binder {
             state
                 .geometry_value_binders
@@ -260,8 +273,23 @@ impl<'a> GenericForGroupRuntime<'a> {
         }
         let local_variables = iteration_local_variables(ancestor_iteration_variables);
         if let Some(entries) = self.numeric_entries_by_element_id.get(&template_id) {
-            let resolver = active_resolver
+            let ordinary = active_resolver
                 .expect("scalar_binding_resolver must exist when numeric bindings exist");
+            let numeric_resolver = (!self.record_fields.is_empty()).then(|| {
+                IterationScalarBindingResolver::new(
+                    self.active_scalar_binding_resolver
+                        .expect("generic record fields require the base scalar resolver"),
+                    ancestor_iteration_variables,
+                    ancestor_iteration_binding_ids,
+                    ancestor_iteration_value_overrides,
+                )
+                .with_record_fields(&self.record_fields)
+                .with_local_declarations(ancestor_iteration_binding_ids)
+            });
+            let resolver = numeric_resolver
+                .as_ref()
+                .map(|p| p as &dyn ScalarDocumentBindingResolver)
+                .unwrap_or(ordinary);
             match apply_numeric_bindings_in_frame(
                 &generated_element,
                 Some(entries),

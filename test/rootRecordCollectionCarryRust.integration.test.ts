@@ -348,6 +348,336 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
 
   afterAll(() => rustStdio?.dispose());
 
+  it.each([
+    { values: [7, 23], points: [[7, 2], [23, 2]] },
+    { values: [23, 7], points: [[23, 2], [7, 2]] },
+    { values: [31], points: [[31, 2]] },
+    { values: [], points: [] }
+  ])("#2414 reads ordered record fields as drawable arguments ($values)", async ({ values, points }) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "record Sample(value: number)",
+      `const items: Sample[] = [${values.map(value => `Sample(value: ${value})`).join(", ")}]`,
+      "for item in items carry count: number = 0 {",
+      "  point Out = coordinate(x: item.value, y: 2)",
+      "  next count = count + 1",
+      "}"
+    ].join("\n"));
+    const doc = fixture.compiled?.doc;
+    if (!doc) throw new Error("expected the canonical document");
+    expect(doc.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const opts = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, opts);
+    const loop = wire.elements.find(element => element.type === "forGroup");
+    const point = wire.elements.find(element => element.name === "Out");
+    const recordId = doc.statementMap.statementIdByStatementIndex?.get(1);
+    const sourceId = doc.statementMap.statementIdByStatementIndex?.get(2);
+    if (!loop || !point || !recordId || !sourceId) throw new Error("missing loop, drawable, or source");
+    const path = [{ recordStatementId: recordId, fieldIndex: 0 }];
+    const bindingId = moduleRecordCollectionBinderFieldIdForPath([], `binding:iteration:${loop.id}`, path);
+    expect(loop).toMatchObject({
+      iterationSourceValueId: sourceId,
+      iterationElementValueType: { kind: "record", identity: recordId },
+      iterationRecordProjection: {
+        typeIdentity: recordId, fields: [{ bindingId, fieldPath: path, type: { kind: "number" } }]
+      }
+    });
+    expect(wire.scalarExpressionPayload?.numericBindings).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        elementId: point.id,
+        typedExpression: expect.objectContaining({ kind: "reference", bindingId, type: { kind: "number" } })
+      })
+    ]));
+    expect(wire.bindingVersions?.versions.some(version => version.bindingId === bindingId)).toBe(false);
+    const check = (payload: EvaluationPayload) => {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const rows = (result.forGroupGeneratedRows ?? []).filter(row => row.templateElementId === point.id);
+      expect(rows.map(row => row.occurrencePath)).toEqual(points.map((_, iterationIndex) => [
+        { templateForGroupId: loop.id, iterationIndex }
+      ]));
+      expect(rows.map(row => {
+        const geometry = result.computedGeometry.get(row.generatedElementId);
+        if (geometry?.kind !== "point") throw new Error("missing generated point");
+        return [geometry.x, geometry.y];
+      })).toEqual(points);
+      expect(scalarFor(fixture, payload, "count")).toMatchObject({
+        status: "ok", value: { kind: "number", value: values.length }
+      });
+      expect(result.computedScalarBindings?.has(bindingId) ?? false).toBe(false);
+    };
+    check(evaluateElementsReferencePayload(fixture.elements, opts));
+    check(await rustStdio!.evaluateInput(wire));
+  }, 60_000);
+
+  it("#2414 admits an enclosing ordered field but not the sibling or escaped field", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "record Inner(value: number)",
+      "record Sample(inner: Inner, tag: number)",
+      "record Other(value: number)",
+      "const items: Sample[] = [Sample(inner: Inner(value: 3), tag: 8), Sample(inner: Inner(value: 17), tag: 4)]",
+      "const others: Other[] = [Other(value: 3), Other(value: 17)]",
+      "const outside: number = 103",
+      "for item in items carry count: number = 0 {",
+      "  point Direct = coordinate(x: item.inner.value + 1, y: item.tag)",
+      "  for i in range(min: 0, max: 1, step: 1) carry innerCount: number = 0 {",
+      "    point Nested = coordinate(x: item.inner.value, y: i)",
+      "    next innerCount = innerCount + 1",
+      "  }",
+      "  next count = count + 1",
+      "}",
+      "for item in others carry other: number = 0 {",
+      "  point Peer = coordinate(x: item.value, y: outside)",
+      "  next other = other + 1",
+      "}",
+      "point After = coordinate(x: outside, y: 23)"
+    ].join("\n"));
+    expect(fixture.compiled?.doc.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const opts = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, opts);
+    const [outer, inner, peer] = wire.elements.filter(e => e.type === "forGroup");
+    const [direct, nested, sibling, after] = ["Direct", "Nested", "Peer", "After"].map(name =>
+      wire.elements.find(e => e.name === name)!
+    );
+    const outerField = outer?.iterationRecordProjection?.fields.find(field => field.fieldPath.length === 2);
+    const peerField = peer?.iterationRecordProjection?.fields[0];
+    if (!outerField || !peerField || !inner || !outer) throw new Error("missing lexical field projections");
+    expect(outerField.bindingId).not.toBe(peerField.bindingId);
+    const check = (payload: EvaluationPayload) => {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const points = (id: string) => (result.forGroupGeneratedRows ?? [])
+        .filter(row => row.templateElementId === id)
+        .map(row => {
+          const point = result.computedGeometry.get(row.generatedElementId);
+          if (point?.kind !== "point") throw new Error("missing generated point");
+          return [row.occurrencePath?.map(entry => [entry.templateForGroupId, entry.iterationIndex]), point.x, point.y];
+        });
+      expect(points(direct.id)).toEqual([[[[outer.id, 0]], 4, 8], [[[outer.id, 1]], 18, 4]]);
+      expect(points(nested.id)).toEqual([
+        [[[outer.id, 0], [inner.id, 0]], 3, 0], [[[outer.id, 0], [inner.id, 1]], 3, 1],
+        [[[outer.id, 1], [inner.id, 0]], 17, 0], [[[outer.id, 1], [inner.id, 1]], 17, 1]
+      ]);
+      expect(points(sibling.id)).toEqual([[[[peer.id, 0]], 3, 103], [[[peer.id, 1]], 17, 103]]);
+      expect(result.computedGeometry.get(after.id)).toMatchObject({ kind: "point", x: 103, y: 23 });
+    };
+    check(evaluateElementsReferencePayload(fixture.elements, opts));
+    check(await rustStdio!.evaluateInput(wire));
+
+    const mutations = [
+      { name: "unlisted ID", consumer: nested.id, patch: { bindingId: "module-collection-binder-field:unlisted" }, diagnostic: /does not exist in the scalar program/ },
+      { name: "sibling ID", consumer: nested.id, patch: { bindingId: peerField.bindingId }, diagnostic: /invalid type or inactive owner/ },
+      { name: "escaped ID", consumer: after.id, patch: { bindingId: outerField.bindingId }, diagnostic: /invalid type or inactive owner/ }
+    ];
+    for (const { name, consumer, patch, diagnostic } of mutations) {
+      const changed = structuredClone(wire);
+      const entry = changed.scalarExpressionPayload?.numericBindings?.find(candidate =>
+        candidate.elementId === consumer && candidate.typedExpression?.kind === "reference" &&
+        candidate.expression === (consumer === after.id ? "outside" : "item.inner.value")
+      );
+      if (entry?.typedExpression?.kind !== "reference") throw new Error(`missing reference for ${name}`);
+      Object.assign(entry.typedExpression, patch);
+      await expect(rustStdio!.evaluateInput(changed), name).rejects.toThrow(diagnostic);
+    }
+    const malformed = structuredClone(wire);
+    const malformedLoop = malformed.elements.find(element => element.id === outer.id);
+    if (malformedLoop?.type !== "forGroup") throw new Error("missing loop");
+    delete malformedLoop.iterationRecordProjection;
+    await expect(rustStdio!.evaluateInput(malformed)).rejects.toThrow(/does not exist in the scalar program/);
+    check(await rustStdio!.evaluateInput(wire));
+  }, 60_000);
+
+  it.each([
+    { innerX: "3", direct: [], values: [7, 23], entry: 10, exit: 13, points: [[3, 0], [3, 1], [3, 0], [3, 1]] },
+    { innerX: "item.value", direct: [], values: [7, 23], entry: 4, exit: 6, points: [[7, 0], [7, 1], [23, 0], [23, 1]] },
+    { innerX: "3", direct: ["  point Direct = coordinate(x: item.value, y: 2)"], values: [], entry: 3, exit: 5, points: [] }
+  ])("#2414 schedules a plain range in an ordered record iteration ($innerX / $values)", async ({
+    direct, innerX, values, entry, exit, points
+  }) => {
+    const source = [
+      "nui 1",
+      "record Sample(value: number)",
+      `const items: Sample[] = [${values.map(value => `Sample(value: ${value})`).join(", ")}]`,
+      "for item in items carry count: number = 0 {",
+      ...direct,
+      "  for i in range(min: 0, max: 1, step: 1) {",
+      `    point Out = coordinate(x: ${innerX}, y: i)`,
+      "  }",
+      "  next count = count + 1",
+      "}",
+      "point After = coordinate(x: 47, y: 5)"
+    ];
+    for (const staged of [undefined, true] as const) {
+      const fixture = fixtureFromSource(source.join("\n"), staged);
+      expect(fixture.compiled?.doc.diagnostics).toEqual([]);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const options = optionsFor(fixture);
+      const wire = buildRustEvaluationInput(fixture.elements, options);
+      const [outer, inner] = wire.elements.filter(element => element.type === "forGroup");
+      if (!outer || !inner) throw new Error("expected both source loops");
+      const versions = wire.bindingVersions;
+      if (!versions) throw new Error("expected bindingVersions");
+      expect(outer.iterationRecordProjection?.fields).toHaveLength(1);
+      expect(inner.parentGroupId).toBe(outer.id);
+      expect(versions.forGroupOwners.find(owner => owner.elementId === inner.id)).toEqual({
+        ownerStatementId: inner.id, elementId: inner.id, scopeId: `for:${inner.id}`,
+        iterationBindingId: `binding:iteration:${inner.id}`, exitSourceOrder: exit
+      });
+      expect(versions.elementSourceOrders.find(position => position.elementId === inner.id)?.sourceOrder).toBe(entry);
+      expect(versions.immutableForGroups?.find(plan => plan.ownerStatementId === inner.id)).toEqual({
+        ownerStatementId: inner.id, carries: []
+      });
+      const check = (payload: EvaluationPayload) => {
+        expect(payload.errors).toEqual([]);
+        expect(payload.computedGeometry.flatMap(point => point.kind === "point" ? [[point.x, point.y]] : [])).toEqual([...points, [47, 5]]);
+        const out = wire.elements.find(element => element.name === "Out");
+        expect((payload.forGroupGeneratedRows ?? []).filter(row => row.templateElementId === out?.id)
+          .map(row => row.occurrencePath?.map(step => step.iterationIndex))).toEqual(
+          values.flatMap((_, index) => [[index, 0], [index, 1]])
+        );
+      };
+      check(evaluateElementsReferencePayload(fixture.elements, options));
+      check(await rustStdio!.evaluateInput(wire));
+      const malformed = structuredClone(wire);
+      Object.assign(malformed.bindingVersions!, {
+        forGroupOwners: versions.forGroupOwners.filter(owner => owner.elementId !== inner.id),
+        immutableForGroups: versions.immutableForGroups?.filter(plan => plan.ownerStatementId !== inner.id)
+      });
+      // Reject before the scheduler whether the consumer is a projected read,
+      // a literal-only point, or dormant in an empty outer collection.
+      if (innerX === "3" && direct.length === 0) {
+        const fieldIds = outer.iterationRecordProjection?.fields.map(field => field.bindingId) ?? [];
+        const numeric = JSON.stringify(malformed.scalarExpressionPayload?.numericBindings ?? []);
+        for (const id of fieldIds) expect(numeric).not.toContain(id);
+      }
+      await expect(rustStdio!.evaluateInput(malformed)).rejects.toThrow(
+        /scalar-payload-invalid-control-owner: .*ownerless nested ordered loop/
+      );
+      check(await rustStdio!.evaluateInput(wire));
+      if (innerX === "3" && direct.length === 0) {
+        const noNumericPayload = structuredClone(malformed);
+        delete noNumericPayload.scalarExpressionPayload;
+        await expect(rustStdio!.evaluateInput(noNumericPayload)).rejects.toThrow(
+          /scalar-payload-invalid-control-owner: .*ownerless nested ordered loop/
+        );
+        check(await rustStdio!.evaluateInput(wire));
+      }
+      const carryFixture = fixtureFromSource([...source, "const finalCount: number = count"].join("\n"), staged);
+      expect(carryFixture.compiled?.doc.diagnostics).toEqual([]);
+      const carryOptions = optionsFor(carryFixture);
+      for (const payload of [
+        evaluateElementsReferencePayload(carryFixture.elements, carryOptions),
+        await rustStdio!.evaluate(carryFixture.elements, carryOptions)
+      ]) {
+        expect(payload.errors).toEqual([]);
+        expect(scalarFor(carryFixture, payload, "finalCount")).toMatchObject({
+          status: "ok", value: { kind: "number", value: values.length }
+        });
+      }
+    }
+  }, 60_000);
+
+  it.each([
+    { values: [7, 23], nested: false, peers: false },
+    { values: [23, 7], nested: false, peers: false },
+    { values: [23], nested: true, peers: true },
+    { values: [], nested: false, peers: true }
+  ])("#2414 reads exact generic record fields without ordered ownership ($values/$nested/$peers)", async ({
+    values, nested, peers
+  }) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "record Inner(value: number)",
+      "record Sample(inner: Inner, other: number)",
+      `const items: Sample[] = [${values.map(value => `Sample(inner: Inner(value: ${value}), other: ${value + 1})`).join(", ")}]`,
+      "for item in items {",
+      ...(nested ? ["  for j in range(min: 0, max: 1, step: 1) {",
+        "    point Out = coordinate(x: item.inner.value, y: item.other + j)", "  }"]
+        : ["  point Out = coordinate(x: item.inner.value, y: item.other)"]),
+      "}",
+      "point After = coordinate(x: 47, y: 5)",
+      ...(nested ? [
+        "record Other(value: number)", "const siblings: Other[] = [Other(value: 71)]",
+        "for item in siblings {", "  point Sibling = coordinate(x: item.value, y: 72)", "}"
+      ] : []),
+      ...(peers ? [
+        "for j in range(min: 0, max: 1, step: 1) carry count: number = 0 {",
+        "  point Peer = coordinate(x: 31, y: j)", "  next count = count + 1", "}",
+        "point Tail = coordinate(x: count, y: 9)"
+      ] : [])
+    ].join("\n"));
+    expect(fixture.compiled?.doc.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    const [loop] = wire.elements.filter(element => element.type === "forGroup");
+    const ids = fixture.compiled?.doc.statementMap.statementIdByStatementIndex;
+    const innerId = ids?.get(1), nominal = ids?.get(2), valueId = ids?.get(3);
+    if (!loop || !nominal || !innerId || !valueId || !wire.bindingVersions) throw new Error("missing generic record proof");
+    expect(loop.iterationSourceValueId).toBe(valueId);
+    expect(loop.iterationElementValueType).toMatchObject({ kind: "record", identity: nominal });
+    const fields = loop.iterationRecordProjection?.fields;
+    const fieldPath = [{ recordStatementId: nominal, fieldIndex: 0 }, { recordStatementId: innerId, fieldIndex: 0 }];
+    const fieldId = moduleRecordCollectionBinderFieldIdForPath([], `binding:iteration:${loop.id}`, fieldPath);
+    expect(loop.iterationRecordProjection?.typeIdentity).toBe(nominal);
+    expect(fields).toHaveLength(2);
+    expect(fields).toContainEqual({
+      recordStatementId: innerId, fieldIndex: 0, fieldPath, bindingId: fieldId, type: { kind: "number" }
+    });
+    expect(wire.bindingVersions.forGroupOwners.some(owner => owner.elementId === loop.id)).toBe(false);
+    expect(wire.bindingVersions.immutableForGroups?.some(plan => plan.ownerStatementId === loop.id) ?? false).toBe(false);
+    const out = wire.elements.find(element => element.name === "Out");
+    const check = (payload: EvaluationPayload) => {
+      expect(payload.errors).toEqual([]);
+      const points = values.flatMap(value => nested ? [[value, value + 1], [value, value + 2]] : [[value, value + 1]]);
+      expect(payload.computedGeometry.flatMap(point => point.kind === "point" ? [[point.x, point.y]] : [])).toEqual([
+        ...points, [47, 5], ...(nested ? [[71, 72]] : []), ...(peers ? [[31, 0], [31, 1], [2, 9]] : [])
+      ]);
+      const rows = (payload.forGroupGeneratedRows ?? []).filter(row => row.templateElementId === out?.id);
+      expect(rows.map(row => row.occurrencePath?.map(step => step.iterationIndex))).toEqual(
+        values.flatMap((_, index) => nested ? [[index, 0], [index, 1]] : [[index]])
+      );
+      expect(new Set(rows.map(row => row.generatedElementId)).size).toBe(points.length);
+    };
+    check(evaluateElementsReferencePayload(fixture.elements, options));
+    check(await rustStdio!.evaluateInput(wire));
+    for (const invalid of ["absent", "duplicate", "nominal", "path", "wrong-type", "unknown-id", "wrong-consumer"] as const) {
+      const changed = structuredClone(wire);
+      const changedLoop = changed.elements.find(element => element.id === loop.id);
+      const entry = changed.scalarExpressionPayload?.numericBindings.find(e => e.elementId === out?.id && e.parameterKey === "x");
+      if (changedLoop?.type !== "forGroup" || !changedLoop.iterationRecordProjection || entry?.typedExpression?.kind !== "reference") {
+        throw new Error("missing mutable generic fixture");
+      }
+      const projection = changedLoop.iterationRecordProjection;
+      switch (invalid) {
+        case "absent": delete changedLoop.iterationRecordProjection; break;
+        case "duplicate": Object.assign(projection, { fields: [...projection.fields, projection.fields[0]] }); break;
+        case "nominal": Object.assign(projection, { typeIdentity: "wrong-nominal" }); break;
+        case "path": Object.assign(projection.fields[0]!, { fieldPath: [{ recordStatementId: nominal, fieldIndex: 9 }] }); break;
+        case "wrong-type": Object.assign(entry.typedExpression, { type: { kind: "boolean" } }); break;
+        case "unknown-id": Object.assign(entry.typedExpression, { bindingId: "stale-field" }); break;
+        case "wrong-consumer": {
+          // Keep the sibling consumer's own normal binding and replace its
+          // authored field with the unrelated, but otherwise valid, outer ID.
+          if (nested) {
+            const siblingId = changed.elements.find(element => element.name === "Sibling")?.id;
+            const sibling = changed.scalarExpressionPayload?.numericBindings.find(binding => binding.elementId === siblingId);
+            if (!sibling) throw new Error("missing sibling numeric consumer");
+            Object.assign(sibling, { typedExpression: entry.typedExpression });
+          } else {
+            Object.assign(entry, { elementId: changed.elements.find(element => element.name === "After")!.id });
+          }
+          break;
+        }
+      }
+      await expect(rustStdio!.evaluateInput(changed), invalid).rejects.toThrow(/payload-invalid/);
+      check(await rustStdio!.evaluateInput(wire));
+    }
+  }, 60_000);
+
   it("allows same-source-order escaped carry access and preserves the forward-reference error", async () => {
     const legalFixture = fixtureFromSource(escapedRecordCarrySource);
     const legalCompiled = legalFixture.compiled?.doc;
