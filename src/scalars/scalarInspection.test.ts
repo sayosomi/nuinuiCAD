@@ -44,7 +44,6 @@ it("#1943 TypeScript move uses the assigned value and retained stage, without ch
 });
 
 it.each([
-  ["identity", "const n: number = 1", "move L (from: (0, 0), to: (0, 0), scale: n)", []],
   ["failed materialized scale", "const n: number = 0", "move L (from: (0, 0), to: (2, 0), scale: n)", []],
   ["later failure removes the target", "const n: number = 2", "move L (from: (0, 0), to: (2, 0), scale: n)",
     ["move L (from: (0, 0), to: (10, 0), scale: 0)"]]
@@ -63,6 +62,19 @@ it.each([
   } finally {
     producer.mockRestore();
   }
+});
+
+it("#1943 distinguishes a written numeric identity from a skipped invocation", () => {
+  const clause = "move L (from: (0, 0), to: (0, 0), scale: n)";
+  const fixture = fixtureFromSource(["nui 1", "const n: number = 1", "line L = segment(start: (0, 0), end: (2, 0))", clause].join("\n"), true);
+  const selector = queryDslTransformationNumericEvaluationResult(fixture.compiled!.doc,
+    { line: 3, character: clause.lastIndexOf("n") })!.selector;
+  const options = optionsFor(fixture);
+  const active = evaluateElementsReference(fixture.elements, { ...options, inspectionSelector: selector });
+  expect(active.inspectionResult).toMatchObject({ selector, status: "ok", ownerRoot: { kind: "number", value: 1 } });
+  const disabled = options.transformationRecipes!.map(recipe => ({ ...recipe, enabled: false }));
+  const skipped = evaluateElementsReference(fixture.elements, { ...options, transformationRecipes: disabled, inspectionSelector: selector });
+  expect(skipped.inspectionResult).toMatchObject({ selector, status: "unavailable" });
 });
 
 it("#1943 closes transformation selector shape, stage, ordered target and exact wire echo", () => {

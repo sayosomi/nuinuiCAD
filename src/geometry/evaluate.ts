@@ -3652,15 +3652,16 @@ export const evaluateElements = (
     const recipeEntries = transformationNumericBindingsByRecipeId.get(recipe.id);
     const actual = targets[0];
     const source = recipe.targets[0];
-    const selectedOwner = selected?.targets[0].ownerId;
+    const selectedTarget = selected?.targets[0];
     const admitsInspection = selected && firstSelectedAttempt && recipe.enabled && recipe.construction === selected.construction &&
       recipe.operation.kind === selected.construction && recipe.sourceStatementId === selected.sourceStatementId &&
       recipe.sourceStatementIndex === selected.sourceStatementIndex && scalarSourceOrder === selected.sourceOrder &&
       recipe.stageName === selected.stageName && recipe.recipeOwnerPath.length === 0 && recipe.runtimeInstancePath === undefined &&
       targets.length === 1 && recipe.targets.length === 1 && !!actual && !!source &&
-      actual.ownerId === selectedOwner && actual.runtimeOwnerId === selectedOwner && source.ownerId === selectedOwner &&
+      actual.ownerId === selectedTarget?.ownerId && actual.runtimeOwnerId === selectedTarget.ownerId &&
+      source.ownerId === selectedTarget.ownerId && actual.endpointKey === selectedTarget.endpointKey &&
       actual.stagePath.length === 0 && source.stagePath.length === 0 && actual.occurrenceIndex === undefined &&
-      source.occurrenceIndex === undefined && actual.endpointKey === undefined && source.endpointKey === undefined &&
+      source.occurrenceIndex === undefined && source.endpointKey === selectedTarget.endpointKey &&
       !options.moduleMaterialization && !generatedOwnerIds.has(actual.ownerId) &&
       runtimeElementsById.get(actual.runtimeOwnerId)?.type === "line" &&
       elementsById.get(actual.ownerId)?.type === "line";
@@ -3713,8 +3714,12 @@ export const evaluateElements = (
     const synthetic = materializeTransformationValue(numericMaterialization.element) as CadElement;
     runtimeElementsById.set(synthetic.id, synthetic);
     const errorCountBefore = errors.length;
+    let kernelCommits = 0;
     if (recipe.enabled) {
       evaluateElement(synthetic, {
+        ...(observed ? { observeTransformationCommit: (committed: CadElement) => {
+          kernelCommits = committed === synthetic ? kernelCommits + 1 : 2;
+        } } : {}),
         computedGeometry,
         resolveGeometrySnapshot: selectedTransformationGeometry,
         computedGeometryValues,
@@ -3781,13 +3786,9 @@ export const evaluateElements = (
         );
       }
     }
-    if (observed && selected && actual && recipe.stageName) {
+    if (kernelCommits === 1 && observed && selected && actual && recipe.stageName) {
       const id = actual.runtimeOwnerId;
-      const input = inputByRuntimeId.get(id);
-      const output = computedGeometry.get(id);
-      if (input?.kind === "line" && output?.kind === "line" &&
-          (output.start.x !== input.start.x || output.start.y !== input.start.y ||
-           output.end.x !== input.end.x || output.end.y !== input.end.y)) {
+      if (computedGeometry.get(id)?.kind === "line") {
         const checkpoints: { key: string; geometry: ComputedGeometry }[] = [];
         const paths = [[recipe.stageName], [recipe.stageName, "final"]];
         const alias = `$recipe-prefix:${recipe.id}`;

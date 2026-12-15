@@ -151,7 +151,10 @@ use control_boolean_runtime::{
     resolve_for_group_effective_show_generated,
 };
 use corner_radius_evaluator::evaluate_corner_radius_arc_line;
-use edge_extend_evaluator::{evaluate_edge, evaluate_extend_trim};
+use edge_extend_evaluator::{
+    evaluate_edge, evaluate_edge_with_commit, evaluate_extend_trim,
+    evaluate_extend_trim_with_commit,
+};
 use errors::geometry_error;
 use for_group::{
     for_group_template_descendant_ids, iteration_local_variables, prepare_for_group_iterations,
@@ -163,7 +166,8 @@ use image_evaluator::evaluate_image;
 use intersection_point_evaluator::evaluate_intersection_point;
 use joined_path_evaluator::evaluate_joined_path;
 use line_copy_move_evaluator::{
-    evaluate_copy_line, evaluate_move, evaluate_symmetric_copy_line, evaluate_symmetric_move,
+    evaluate_copy_line, evaluate_move, evaluate_move_with_commit, evaluate_symmetric_copy_line,
+    evaluate_symmetric_move, evaluate_symmetric_move_with_commit,
 };
 use line_division_point_evaluator::evaluate_line_division_point;
 use line_evaluators::{
@@ -2813,7 +2817,8 @@ fn execute_transformation_invocation(
         .map(|order| order as usize);
     let selection = selected.filter(|request| {
         let selector = &request.selector;
-        let owner = selector.targets[0].owner_id.as_str();
+        let requested = &selector.targets[0];
+        let owner = requested.owner_id.as_str();
         let Some(source_targets) = recipe.get("targets").and_then(Value::as_array) else {
             return false;
         };
@@ -2844,11 +2849,12 @@ fn execute_transformation_invocation(
                 .and_then(Value::as_array)
                 .is_some_and(Vec::is_empty)
             && source.get("occurrenceIndex").is_none()
-            && source.get("endpointKey").is_none()
+            && source.get("endpointKey").and_then(Value::as_str)
+                == requested.endpoint_key.as_deref()
             && target.owner_id == owner
             && target.runtime_owner_id == owner
             && target.stage_path.is_empty()
-            && target.endpoint_key.is_none()
+            && target.endpoint_key == requested.endpoint_key
             && state
                 .elements_by_id
                 .get(owner)
@@ -2907,21 +2913,28 @@ fn execute_transformation_invocation(
         raw_synthetic
     };
     let synthetic = materialize_transformation_value(&scalar_materialized, state);
-    if recipe
+    let kernel_committed = if recipe
         .get("enabled")
         .and_then(Value::as_bool)
         .unwrap_or(true)
     {
         let local_variables = (HashMap::new(), HashMap::new());
         match recipe.get("construction").and_then(Value::as_str) {
-            Some("edge") => evaluate_edge(&synthetic, &local_variables, state),
-            Some("extend") => evaluate_extend_trim(&synthetic, &local_variables, state),
-            Some("move") => evaluate_move(&synthetic, &local_variables, state),
-            Some("mirrorMove") => evaluate_symmetric_move(&synthetic, &local_variables, state),
-            Some("reverse") => evaluate_path_reverse(&synthetic, state),
-            _ => {}
+            Some("edge") => evaluate_edge_with_commit(&synthetic, &local_variables, state),
+            Some("extend") => evaluate_extend_trim_with_commit(&synthetic, &local_variables, state),
+            Some("move") => evaluate_move_with_commit(&synthetic, &local_variables, state),
+            Some("mirrorMove") => {
+                evaluate_symmetric_move_with_commit(&synthetic, &local_variables, state)
+            }
+            Some("reverse") => {
+                evaluate_path_reverse(&synthetic, state);
+                false
+            }
+            _ => false,
         }
-    }
+    } else {
+        false
+    };
     if state.errors.len() != error_count_before {
         let is_move = recipe.get("construction").and_then(Value::as_str) == Some("move");
         for target in targets {
@@ -3010,21 +3023,15 @@ fn execute_transformation_invocation(
         (selection, observed, observed_checkpoints, targets)
     {
         let id = &target.runtime_owner_id;
-        let changed_line = state
-            .computed_geometry
-            .get(id)
-            .zip(original.get(id).and_then(Option::as_ref))
-            .is_some_and(|(output, input)| {
-                output.get("kind").and_then(Value::as_str) == Some("line")
-                    && input.get("kind").and_then(Value::as_str) == Some("line")
-                    && ["/start/x", "/start/y", "/end/x", "/end/y"]
-                        .iter()
-                        .any(|key| {
-                            output.pointer(key).and_then(Value::as_f64)
-                                != input.pointer(key).and_then(Value::as_f64)
-                        })
-            });
-        if changed_line && checkpoints.len() >= 2 {
+        if kernel_committed
+            && checkpoints.len() >= 2
+            && state
+                .computed_geometry
+                .get(id)
+                .and_then(|geometry| geometry.get("kind"))
+                .and_then(Value::as_str)
+                == Some("line")
+        {
             request.committed = Some(CommittedTransformationInspection {
                 frame,
                 value,

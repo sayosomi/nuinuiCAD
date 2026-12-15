@@ -348,6 +348,7 @@ const applyTransformToTargets = ({
   nextGeometry.forEach((geometry, elementId) => {
     context.computedGeometry.set(elementId, geometry);
   });
+  context.observeTransformationCommit?.(element);
 };
 
 export const evaluateMoveElement = (element: CadElement, context: ElementEvaluationContext) => {

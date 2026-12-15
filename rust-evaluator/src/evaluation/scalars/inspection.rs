@@ -125,6 +125,8 @@ pub(crate) struct InspectionSelector {
 pub(crate) struct TransformationInspectionTarget {
     pub(crate) owner_id: String,
     stage_path: [String; 0],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) endpoint_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -166,28 +168,46 @@ impl TransformationNumericInspectionSelector {
             || selector.recipe_id != selector.source_statement_id
             || selector.source_statement_index as u64 > MAX_SAFE_INTEGER
             || selector.source_order != selector.source_statement_index
-            || selector.construction != "move"
             || selector.stage_name != format!("$prefix:{}", selector.source_statement_index)
             || selector.targets[0].owner_id.is_empty()
             || selector.root_span.end as u64 > MAX_SAFE_INTEGER
             || !selector.root_span.contains(selector.target_span)
-            || !matches!(
-                (
-                    selector.parameter_path.as_str(),
-                    selector.parameter_key.as_str()
-                ),
-                ("startPoint.x", "startPoint:x")
-                    | ("startPoint.y", "startPoint:y")
-                    | ("endPoint.x", "endPoint:x")
-                    | ("endPoint.y", "endPoint:y")
-                    | ("angleDeg", "angleDeg")
-                    | ("scale", "scale")
-            )
+            || !selector.canonical_slot()
+            || if selector.construction == "extend" {
+                !matches!(
+                    selector.targets[0].endpoint_key.as_deref(),
+                    Some("start" | "end")
+                )
+            } else {
+                input.pointer("/targets/0/endpointKey").is_some()
+            }
             || selector.bound()? > MAX_BYTES
         {
             return None;
         }
         (serde_json::to_vec(&selector).ok()?.len() <= MAX_BYTES).then_some(selector)
+    }
+
+    fn canonical_slot(&self) -> bool {
+        matches!(
+            (
+                self.construction.as_str(),
+                self.parameter_path.as_str(),
+                self.parameter_key.as_str()
+            ),
+            ("move", "startPoint.x", "startPoint:x")
+                | ("move", "startPoint.y", "startPoint:y")
+                | ("move", "endPoint.x", "endPoint:x")
+                | ("move", "endPoint.y", "endPoint:y")
+                | ("move", "angleDeg", "angleDeg")
+                | ("move", "scale", "scale")
+                | ("extend", "point.x", "point:x")
+                | ("extend", "point.y", "point:y")
+                | ("mirrorMove", "axisPoint1.x", "axisPoint1:x")
+                | ("mirrorMove", "axisPoint1.y", "axisPoint1:y")
+                | ("mirrorMove", "axisPoint2.x", "axisPoint2:x")
+                | ("mirrorMove", "axisPoint2.y", "axisPoint2:y")
+        )
     }
 
     fn bound(&self) -> Option<usize> {
@@ -198,10 +218,15 @@ impl TransformationNumericInspectionSelector {
             .try_fold(2, |bytes, (index, role)| {
                 append_role_bound(bytes, *role, index > 0)
             })?;
-        let target = object_bound(&[
-            ("ownerId", string_bound(&self.targets[0].owner_id)?),
+        let target = &self.targets[0];
+        let mut fields = vec![
+            ("ownerId", string_bound(&target.owner_id)?),
             ("stagePath", 2),
-        ])?;
+        ];
+        if let Some(endpoint) = target.endpoint_key.as_deref() {
+            fields.push(("endpointKey", string_bound(endpoint)?));
+        }
+        let target = object_bound(&fields)?;
         object_bound(&[
             ("mode", string_bound(&self.mode)?),
             ("ownerKind", string_bound(&self.owner_kind)?),

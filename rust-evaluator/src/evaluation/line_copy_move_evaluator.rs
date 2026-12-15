@@ -123,7 +123,7 @@ fn apply_transform_to_targets(
     element: &Value,
     state: &mut EvaluationState,
     transform: &LineTransform,
-) {
+) -> bool {
     let ids = base_line_ids(element);
     let name = element_display_name(element);
     if ids.is_empty() {
@@ -131,7 +131,7 @@ fn apply_transform_to_targets(
             element,
             format!("{name} は対象線が指定されていません。対象線を指定してください。"),
         ));
-        return;
+        return false;
     }
 
     let mut next_geometry = HashMap::<String, Value>::new();
@@ -141,11 +141,11 @@ fn apply_transform_to_targets(
             .or_else(|| state.computed_geometry.get(&id));
         if !is_line_like_geometry(current) {
             state.errors.push(dependency_error(state, element, &id));
-            return;
+            return false;
         }
         let Some(current) = current else {
             state.errors.push(dependency_error(state, element, &id));
-            return;
+            return false;
         };
         let Some(transformed) = transform_line_like_geometry(current, transform) else {
             let current_name = current
@@ -156,7 +156,7 @@ fn apply_transform_to_targets(
                 element,
                 format!("{name}: {current_name} を移動できません。"),
             ));
-            return;
+            return false;
         };
         next_geometry.insert(id, transformed);
     }
@@ -164,6 +164,7 @@ fn apply_transform_to_targets(
     for (id, geometry) in next_geometry {
         insert_geometry(state, id, geometry);
     }
+    true
 }
 
 pub(crate) fn evaluate_copy_line(
@@ -381,8 +382,16 @@ pub(crate) fn evaluate_move(
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     state: &mut EvaluationState,
 ) {
+    evaluate_move_with_commit(element, local_variables, state);
+}
+
+pub(crate) fn evaluate_move_with_commit(
+    element: &Value,
+    local_variables: &(HashMap<String, f64>, HashMap<String, String>),
+    state: &mut EvaluationState,
+) -> bool {
     let Some(start_anchor) = element.get("startPoint") else {
-        return;
+        return false;
     };
     let Some(start_point) = point_anchor_or_error(
         element,
@@ -392,10 +401,10 @@ pub(crate) fn evaluate_move(
         &local_variables.0,
         &local_variables.1,
     ) else {
-        return;
+        return false;
     };
     let Some(end_anchor) = element.get("endPoint") else {
-        return;
+        return false;
     };
     let Some(end_point) = point_anchor_or_error(
         element,
@@ -405,7 +414,7 @@ pub(crate) fn evaluate_move(
         &local_variables.0,
         &local_variables.1,
     ) else {
-        return;
+        return false;
     };
     let Some(angle_deg) = evaluate_numeric_or_push(
         element.get("angleDeg").unwrap_or(&Value::Null),
@@ -414,7 +423,7 @@ pub(crate) fn evaluate_move(
         &local_variables.0,
         &local_variables.1,
     ) else {
-        return;
+        return false;
     };
     let Some(scale) = evaluate_numeric_or_push(
         element.get("scale").unwrap_or(&json!(1.0)),
@@ -423,7 +432,7 @@ pub(crate) fn evaluate_move(
         &local_variables.0,
         &local_variables.1,
     ) else {
-        return;
+        return false;
     };
     if scale <= 0.0 {
         state.errors.push(geometry_error(
@@ -433,7 +442,7 @@ pub(crate) fn evaluate_move(
                 element_display_name(element)
             ),
         ));
-        return;
+        return false;
     }
     let transform = LineTransform::move_between(
         point_to_offset(&start_point),
@@ -445,7 +454,7 @@ pub(crate) fn evaluate_move(
             .unwrap_or(false),
         scale,
     );
-    apply_transform_to_targets(element, state, &transform);
+    apply_transform_to_targets(element, state, &transform)
 }
 
 pub(crate) fn evaluate_symmetric_move(
@@ -453,8 +462,16 @@ pub(crate) fn evaluate_symmetric_move(
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     state: &mut EvaluationState,
 ) {
+    evaluate_symmetric_move_with_commit(element, local_variables, state);
+}
+
+pub(crate) fn evaluate_symmetric_move_with_commit(
+    element: &Value,
+    local_variables: &(HashMap<String, f64>, HashMap<String, String>),
+    state: &mut EvaluationState,
+) -> bool {
     let Some(axis1_anchor) = element.get("axisPoint1") else {
-        return;
+        return false;
     };
     let Some(axis_point1) = point_anchor_or_error(
         element,
@@ -464,10 +481,10 @@ pub(crate) fn evaluate_symmetric_move(
         &local_variables.0,
         &local_variables.1,
     ) else {
-        return;
+        return false;
     };
     let Some(axis2_anchor) = element.get("axisPoint2") else {
-        return;
+        return false;
     };
     let Some(axis_point2) = point_anchor_or_error(
         element,
@@ -477,7 +494,7 @@ pub(crate) fn evaluate_symmetric_move(
         &local_variables.0,
         &local_variables.1,
     ) else {
-        return;
+        return false;
     };
     let axis_point1 = point_to_offset(&axis_point1);
     let axis_point2 = point_to_offset(&axis_point2);
@@ -489,10 +506,10 @@ pub(crate) fn evaluate_symmetric_move(
                 element_display_name(element)
             ),
         ));
-        return;
+        return false;
     }
     let Some(transform) = LineTransform::reflect(axis_point1, axis_point2) else {
-        return;
+        return false;
     };
-    apply_transform_to_targets(element, state, &transform);
+    apply_transform_to_targets(element, state, &transform)
 }

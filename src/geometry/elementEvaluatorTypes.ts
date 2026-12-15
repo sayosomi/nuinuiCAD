@@ -25,6 +25,8 @@ export type TextTemplateCollectionLookups = Pick<ScalarEvaluationEnvironment,
 
 export type ElementEvaluationContext = {
   computedGeometry: Map<ElementId, ComputedGeometry>;
+  /** Only a selected declarative invocation observes the atomic kernel write. */
+  observeTransformationCommit?: (element: CadElement) => void;
   observeLiteralNumericParameter?: { key: DrawableNumericInspectionKey; applied: (value: number) => void };
   resolveGeometrySnapshot?: (
     elementId: ElementId,
