@@ -8,9 +8,7 @@ export type NumericMeasurementKey =
   | "sweepAngleDeg"
   | "startRadiusAngleDeg"
   | "endRadiusAngleDeg"
-  | "startHandleAngleDeg"
   | "startHandleLength"
-  | "endHandleAngleDeg"
   | "endHandleLength";
 
 export type LineMeasurementKey =

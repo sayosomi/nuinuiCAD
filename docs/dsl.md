@@ -167,7 +167,7 @@ Numeric geometry properties use canonical English source keys and are
 target-aware. Points expose x/y; lines, paths, and polylines expose length,
 endpoint directions (startAngleDeg and endAngleDeg), and endpoint coordinates;
 arcs add radius, signed sweep, radial endpoint angles, and center coordinates;
-Beziers add current endpoint handle angles/lengths and, for each statically
+Beziers add endpoint handle lengths and, for each statically
 proven authored intermediate point in current traversal order, x/y plus
 incoming/outgoing handle angles and lengths. Intermediate handle values come
 from the current evaluated cubic controls; angles are Y-up degrees, lengths
@@ -176,7 +176,10 @@ Images expose their origin, dimensions, scale, angle, and pixel/DPI
 metadata; text exposes its anchor and font size. Label/text size must be finite
 and strictly greater than zero; zero or negative size produces an evaluation
 error and no computed Text geometry. startAngleDeg/endAngleDeg
-mean endpoint-to-path-interior directions, while startRadiusAngleDeg/
+mean endpoint-to-path-interior directions, including for Beziers. The removed
+`startHandleAngleDeg` and `endHandleAngleDeg` are not aliases; the old end
+handle angle normally differs from `endAngleDeg` by 180 degrees. Construction
+arguments are unchanged. In contrast, startRadiusAngleDeg/
 endRadiusAngleDeg mean center-to-endpoint directions. startTangentAngleDeg,
 endTangentAngleDeg, params.*, and Japanese presentation labels are not authored
 nui1 property aliases. See the canonical numeric geometry-property contract in

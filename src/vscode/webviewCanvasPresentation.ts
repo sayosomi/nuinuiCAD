@@ -14,9 +14,7 @@ const numericMeasurementKeys: readonly NumericMeasurementKey[] = [
   "sweepAngleDeg",
   "startRadiusAngleDeg",
   "endRadiusAngleDeg",
-  "startHandleAngleDeg",
   "startHandleLength",
-  "endHandleAngleDeg",
   "endHandleLength"
 ];
 

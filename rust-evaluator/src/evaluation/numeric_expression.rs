@@ -470,15 +470,11 @@ pub(crate) fn computed_reference_value(geometry: &Value, property: &str) -> Opti
                     "length" => geometry.get("length")?.as_f64(),
                     "startAngleDeg" => start_direction,
                     "endAngleDeg" => end_direction,
-                    "startHandleAngleDeg" => {
-                        direction_angle(first?.get("start"), first?.get("control1"))
-                    }
                     "startHandleLength" => {
                         let (start_x, start_y) = point_coordinates(first?.get("start"))?;
                         let (control_x, control_y) = point_coordinates(first?.get("control1"))?;
                         Some((control_x - start_x).hypot(control_y - start_y))
                     }
-                    "endHandleAngleDeg" => direction_angle(last?.get("control2"), last?.get("end")),
                     "endHandleLength" => {
                         let (control_x, control_y) = point_coordinates(last?.get("control2"))?;
                         let (end_x, end_y) = point_coordinates(last?.get("end"))?;
@@ -1170,6 +1166,41 @@ mod tests {
             Some(0.0)
         );
         assert_eq!(computed_reference_value(&bezier, "endHandleAngleDeg"), None);
+    }
+
+    #[test]
+    fn bezier_endpoint_handle_angle_payload_keys_are_not_public_aliases() {
+        let bezier = json!({
+            "kind": "bezierCurve",
+            "length": 10,
+            "segments": [{
+                "start": {"x": 0.0, "y": 0.0},
+                "control1": {"x": 3.0, "y": 0.0},
+                "control2": {"x": 7.0, "y": 0.0},
+                "end": {"x": 10.0, "y": 0.0}
+            }]
+        });
+        for property in ["startHandleAngleDeg", "endHandleAngleDeg"] {
+            assert_eq!(computed_reference_value(&bezier, property), None);
+        }
+        for (property, expected) in [
+            ("startAngleDeg", 0.0),
+            ("endAngleDeg", 180.0),
+            ("startHandleLength", 3.0),
+            ("endHandleLength", 3.0),
+            ("length", 10.0),
+        ] {
+            assert_eq!(computed_reference_value(&bezier, property), Some(expected));
+        }
+        let collapsed = json!({
+            "kind": "bezierCurve", "length": 0,
+            "segments": [{
+                "start": {"x": 0.0, "y": 0.0}, "control1": {"x": 0.0, "y": 0.0},
+                "control2": {"x": 0.0, "y": 0.0}, "end": {"x": 0.0, "y": 0.0}
+            }]
+        });
+        assert_eq!(computed_reference_value(&collapsed, "startAngleDeg"), None);
+        assert_eq!(computed_reference_value(&collapsed, "endAngleDeg"), None);
     }
 
     #[test]

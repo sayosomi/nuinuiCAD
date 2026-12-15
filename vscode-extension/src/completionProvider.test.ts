@@ -756,12 +756,30 @@ describe("VS Code native nui completion provider", () => {
       "end#x",
       "end#y"
     ]));
-    expect(labels).not.toEqual(expect.arrayContaining([
-      "radius",
-      "startRadiusAngleDeg",
-      "startHandleAngleDeg",
-      "startHandleLength"
-    ]));
+    for (const unrelated of ["radius", "startRadiusAngleDeg", "startHandleAngleDeg", "endHandleAngleDeg",
+      "startHandleLength", "endHandleLength"]) {
+      expect(labels).not.toContain(unrelated);
+    }
+  });
+
+  it("#2365 offers common endpoints and handle lengths, never old Bézier angle aliases", async () => {
+    const expression = "const angle: number = C#";
+    const source = ["nui 1",
+      "curve C = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
+      expression
+    ].join("\n");
+    const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
+    const provider = createNuiCompletionProvider(() => session);
+    const items = await provider.provideCompletionItems(
+      documentFor(source) as vscode.TextDocument, new vscode.Position(2, expression.length),
+      undefined as never, undefined as never
+    ) as vscode.CompletionItem[];
+    const labels = items.map(item => item.label);
+    for (const publicKey of ["startAngleDeg", "endAngleDeg", "startHandleLength", "endHandleLength"]) {
+      expect(labels).toContain(publicKey);
+    }
+    expect(labels).not.toContain("startHandleAngleDeg");
+    expect(labels).not.toContain("endHandleAngleDeg");
   });
 
   it("keeps the established local completion path when the host snapshot is unavailable", async () => {

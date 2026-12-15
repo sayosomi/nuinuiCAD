@@ -534,12 +534,12 @@ describe("referencePickCandidates", () => {
     expect(propertiesFor("Curve", JSON.stringify({
       kind: "point", anchor: { mode: "derived", elementId: "Curve", pointKey: "start" }
     }))).toEqual([
-      "startPoint.x", "startPoint.y", "startAngleDeg", "startHandleAngleDeg", "startHandleLength"
+      "startPoint.x", "startPoint.y", "startAngleDeg", "startHandleLength"
     ]);
     expect(propertiesFor("Curve", JSON.stringify({
       kind: "point", anchor: { mode: "derived", elementId: "Curve", pointKey: "end" }
     }))).toEqual([
-      "endPoint.x", "endPoint.y", "endAngleDeg", "endHandleAngleDeg", "endHandleLength"
+      "endPoint.x", "endPoint.y", "endAngleDeg", "endHandleLength"
     ]);
     expect(propertiesFor("Curve", JSON.stringify({
       kind: "point", anchor: { mode: "derived", elementId: "Curve", pointKey: `intermediate:${compiled.document!.elements.find(e => e.type === "bezierCurve")!.intermediatePoints[0]!.id}` }

@@ -141,7 +141,7 @@ const bezierHoverTable = (curve: ComputedBezierCurve): GeometryHoverTable | unde
     "P0",
     formatCoordinate(first.start),
     "—",
-    formatAngleDeg(computedReferencePathValue(curve, "startHandleAngleDeg")),
+    "—",
     formatMillimeters(computedReferencePathValue(curve, "startHandleLength") ?? 0)
   ]];
 
@@ -162,7 +162,7 @@ const bezierHoverTable = (curve: ComputedBezierCurve): GeometryHoverTable | unde
     `P${curve.segments.length}`,
     formatCoordinate(last.end),
     formatMillimeters(computedReferencePathValue(curve, "endHandleLength") ?? 0),
-    formatAngleDeg(computedReferencePathValue(curve, "endHandleAngleDeg")),
+    "—",
     "—"
   ]);
 

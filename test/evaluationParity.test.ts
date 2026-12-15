@@ -700,6 +700,45 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     }
   }, 30000);
 
+  it.each([
+    ["original", "", 0, 180, [[0, 0], [3, 0], [7, 0], [10, 0]]],
+    ["reversed", "reverse C ()", 180, 0, [[10, 0], [7, 0], [3, 0], [0, 0]]],
+    ["translated", "move C (from: (0, 0), to: (2, 5))", 0, 180, [[2, 5], [5, 5], [9, 5], [12, 5]]],
+    ["rotated", "move C (from: (0, 0), to: (0, 0), angleDeg: 90)", 90, 270, [[0, 0], [0, 3], [0, 7], [0, 10]]]
+  ] as const)("#2365 preserves Bezier geometry and common endpoint values when %s", async (_case, mutation, startAngle, endAngle, controls) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "curve C = bezier(start: (0, 0), end: (10, 0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
+      mutation,
+      "const Start: number = C#startAngleDeg",
+      "const End: number = C#endAngleDeg",
+      "const StartHandle: number = C#startHandleLength",
+      "const EndHandle: number = C#endHandleLength",
+      "const Length: number = C#length"
+    ].join("\n"), true);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const curve = fixture.elements.find(element => element.name === "C")!;
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+      await rustStdio!.evaluate(fixture.elements, options)]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const geometry = result.computedGeometry.get(curve.id);
+      expect(geometry?.kind).toBe("bezierCurve");
+      if (geometry?.kind !== "bezierCurve") throw new Error("Expected an evaluated Bézier");
+      const { start, control1, control2, end } = geometry.segments[0]!;
+      expect(geometry.segments).toHaveLength(1);
+      for (const [index, point] of [start, control1, control2, end].entries()) {
+        expect(point.x).toBeCloseTo(controls[index]![0]);
+        expect(point.y).toBeCloseTo(controls[index]![1]);
+      }
+      for (const [key, value] of [["Start", startAngle], ["End", endAngle], ["StartHandle", 3], ["EndHandle", 3], ["Length", 10]] as const) {
+        expectScalarNumberClose(scalarBindingFor(fixture, payload, key), value);
+      }
+    }
+  }, 30000);
+
   it("#1661 preserves prior numeric Bezier dependencies in actual Rust and TS", async () => {
     const cases = [
       ["zero drawable", "curve Probe = bezier(start: (0, 0), end: (100, 0), startLength: 0, endLength: .startLength)", 0, 100],

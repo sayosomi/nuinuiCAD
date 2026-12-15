@@ -251,14 +251,8 @@ export const computedReferencePathValue = (geometry: ComputedGeometry | Computed
     if (property === "startHandleLength") {
       return first ? Math.hypot(first.control1.x - first.start.x, first.control1.y - first.start.y) : undefined;
     }
-    if (property === "startHandleAngleDeg") {
-      return first ? directionAngle(first.start, first.control1) : undefined;
-    }
     if (property === "endHandleLength") {
       return last ? Math.hypot(last.end.x - last.control2.x, last.end.y - last.control2.y) : undefined;
-    }
-    if (property === "endHandleAngleDeg") {
-      return last ? directionAngle(last.control2, last.end) : undefined;
     }
     if (intermediateMatch) {
       const index = Number(intermediateMatch[1]) - 1;
