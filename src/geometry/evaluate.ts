@@ -2578,10 +2578,19 @@ export const evaluateElements = (
         options.scalarExecutionPositionByElementId?.get(element.id) ??
         options.statementInfoByElementId?.get(numericSourceId)?.statementIndex ??
         options.sourceExecutionPositionByElementId?.get(element.id);
+      // Generic record fields belong only to this numeric consumer's active
+      // iteration chain, never to the shared declaration/recipe lookup.
+      const numericLookupBinding = (bindingId: BindingId): ScalarEvaluation => {
+        for (let index = ancestorIterationVariables.length - 1; index >= 0; index--) {
+          const projected = ancestorIterationVariables[index]?.numericRecordFields?.get(bindingId);
+          if (projected !== undefined) return projected;
+        }
+        return lookupBinding(bindingId);
+      };
       const materialized = materializeNumericBindingElement(
         element,
         numericEntriesForElement,
-        lookupBinding,
+        numericLookupBinding,
         resolveScalarGeometryProperty,
         numericSourceOrder === undefined
           ? undefined
@@ -3251,6 +3260,9 @@ export const evaluateElements = (
         forGroupOwnedTemplateElements(elements, (sourceElement ?? element).id).map((templateElement) => templateElement.id)
       );
 
+      const numericRecordFieldIds = forGroupElement.iterationRecordProjection
+        ? new Set(forGroupElement.iterationRecordProjection.fields.filter((field) => field.type.kind === "number").map((field) => field.bindingId))
+        : undefined;
       for (const [iterationIndex, variableValue] of iterationValues.entries()) {
         const { generatedElements, rows, templateElementIdByGeneratedId, iterationVariable, occurrencePath } = expandForGroupIteration({
           elements,
@@ -3265,7 +3277,13 @@ export const evaluateElements = (
           ancestorElementIdMap,
           ancestorOccurrencePath
         });
-        const childAncestorIterationVariables = [...ancestorIterationVariables, iterationVariable];
+        const recordFields = iterationRecordFieldOverrides?.[iterationIndex];
+        const numericRecordFields = numericRecordFieldIds && recordFields
+          ? new Map([...recordFields].filter(([id]) => numericRecordFieldIds.has(id)))
+          : undefined;
+        const childAncestorIterationVariables = [...ancestorIterationVariables,
+          numericRecordFields?.size ? { ...iterationVariable, numericRecordFields } : iterationVariable
+        ];
         const childAncestorElementIdMap = new Map(ancestorElementIdMap);
         for (const [generatedId, templateElementId] of templateElementIdByGeneratedId) {
           if (ownedTemplateIds.has(templateElementId)) childAncestorElementIdMap.set(templateElementId, generatedId);

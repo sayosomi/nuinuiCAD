@@ -198,7 +198,7 @@ struct RecordIterationField<'a> {
     owner_id: &'a str,
     declared_type: &'a ScalarType,
     start: usize,
-    exit: usize,
+    exit: Option<usize>,
 }
 
 fn owns_record_iteration_field(
@@ -211,7 +211,7 @@ fn owns_record_iteration_field(
         // Synthetic transformation entries are not authored drawable templates.
         return false;
     };
-    if *order <= field.start || *order > field.exit {
+    if *order <= field.start || field.exit.is_some_and(|exit| *order > exit) {
         return false;
     }
     let Some(mut consumer) = elements_by_id.get(consumer_id).copied() else {
@@ -229,6 +229,17 @@ fn owns_record_iteration_field(
         let Some(owner) = elements_by_id.get(parent_id).copied() else {
             return false;
         };
+        if field.exit.is_none() && element_type(owner) == Some("forGroup") {
+            if versions
+                .for_group_owners_by_element_id
+                .contains_key(parent_id)
+            {
+                return false;
+            }
+            owns_field |= parent_id == field.owner_id;
+            consumer = owner;
+            continue;
+        }
         match element_type(owner) {
             // The ordered scheduler can only enter an authored forGroup with
             // a validated execution owner. Do not admit a leaf into an
@@ -542,7 +553,25 @@ pub(crate) fn validate_scoped_numeric_bindings_payload(
                         owner_id,
                         declared_type: &field.r#type,
                         start,
-                        exit: owner.exit_source_order,
+                        exit: Some(owner.exit_source_order),
+                    },
+                );
+            }
+        }
+    }
+    if let Some(versions) = binding_versions {
+        for (owner_id, projection) in &versions.generic_record_projections {
+            let Some(&start) = versions.element_source_orders.get(owner_id) else {
+                continue;
+            };
+            for (id, field) in &projection.fields {
+                record_iteration_fields.insert(
+                    id.as_str(),
+                    RecordIterationField {
+                        owner_id,
+                        declared_type: &field.r#type,
+                        start,
+                        exit: None,
                     },
                 );
             }

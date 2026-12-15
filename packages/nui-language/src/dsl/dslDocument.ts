@@ -2825,6 +2825,7 @@ export const compileDslDocument = (
   // used by the existing record collection runtime; the execution owner will
   // provide the per-iteration values rather than materializing mutable slots.
   const iterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
+  const genericIterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
   const iterationRecordFieldBindingSeeds: readonly BindingSeed[] = sourceLexicalNamespace && stableStatementIdByIndex
     ? compiled.elements.flatMap((element) => {
         if (element.type !== "forGroup" || !element.iterationSource) return [];
@@ -2870,6 +2871,12 @@ export const compileDslDocument = (
           rootCollectionAnalysis?.genericValuesByStatementId.get(lookup.declaration.statementId)?.value?.kind === "literal";
         if (element.carries?.length && literalSource && fields.length) {
           iterationRecordProjections.set(element.id, { typeIdentity: definition.statementId, fields });
+        } else if (!element.carries?.length && !element.parentGroupId && literalSource && stableId === element.id &&
+            scopeId === sourceLexicalNamespace.scopeIndex.rootScopeId) {
+          const numericFields = fields.filter((field) => field.type.kind === "number");
+          if (numericFields.length) {
+            genericIterationRecordProjections.set(element.id, { typeIdentity: definition.statementId, fields: numericFields });
+          }
         }
         return leaves.map(({ type, name }, index) => ({
           id: fields[index]!.bindingId,
@@ -6501,9 +6508,16 @@ export const compileDslDocument = (
         // Register the same node as direct indexing before final publication.
         geometryCollectionNodeForValueId(valueId);
       }
-      const iterationRecordProjection = element.carries?.length && literalCollectionValueIds.has(valueId)
-        ? iterationRecordProjections.get(element.id)
-        : undefined;
+      const isGenericRecordRoot = bindingVersionsBase && !element.parentGroupId && !element.carries?.length &&
+        !immutableForGroups.has(element.id) && !moduleScalarCompilation?.forGroupMutationOwnerByElementId.has(element.id) &&
+        genericIterationRecordProjections.has(element.id) && !bindingVersionsBase.versions.some((version) =>
+          version.control.ownerChain.some((owner) => owner.kind === "forGroup" && owner.ownerStatementId === element.id)
+        );
+      const iterationRecordProjection = !literalCollectionValueIds.has(valueId)
+        ? undefined
+        : element.carries?.length
+          ? iterationRecordProjections.get(element.id)
+          : isGenericRecordRoot ? genericIterationRecordProjections.get(element.id) : undefined;
       return {
         ...element,
         iterationSourceValueId: valueId,

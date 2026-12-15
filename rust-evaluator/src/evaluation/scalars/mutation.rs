@@ -2623,6 +2623,34 @@ impl ScalarMutationResolver<'_> {
 #[path = "mutation_tests.rs"]
 mod tests;
 impl ScalarDocumentBindingResolver for ScalarMutationResolver<'_> {
+    fn resolve_generic_record_fields(
+        &self,
+        owner: &str,
+        index: f64,
+        state: &EvaluationState,
+    ) -> Vec<(BindingId, ScalarEvaluation)> {
+        let Some(projection) = self.program.generic_record_projections.get(owner) else {
+            return Vec::new();
+        };
+        projection
+            .fields
+            .iter()
+            .map(|(id, field)| {
+                (
+                    id.clone(),
+                    self.resolve_record_field_with_bindings(
+                        &projection.source_value_id,
+                        index,
+                        field,
+                        state,
+                        &mut HashSet::new(),
+                        &HashMap::new(),
+                        None,
+                    ),
+                )
+            })
+            .collect()
+    }
     fn defer_geometry_materialization(
         &self,
         demand: super::geometry_builtin_runtime::GeometryMaterializationDemand,

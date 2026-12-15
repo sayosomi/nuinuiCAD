@@ -69,6 +69,7 @@ fn binding_versions(
         conditional_owners_by_element_id: HashMap::new(),
         for_group_owners_by_element_id: HashMap::new(),
         collection_values,
+        generic_record_projections: HashMap::new(),
         immutable_for_groups: HashMap::<String, ValidatedImmutableForGroupPlan>::new(),
     }
 }
@@ -989,6 +990,7 @@ fn dependency_scheduled_module_exports_remain_available_through_nested_forwardin
         conditional_owners_by_element_id: HashMap::new(),
         for_group_owners_by_element_id: HashMap::new(),
         collection_values: Vec::new(),
+        generic_record_projections: HashMap::new(),
         immutable_for_groups: HashMap::new(),
     };
     let mut state = evaluation_state();
@@ -1158,6 +1160,7 @@ fn mutation_geometry_property_stage_selection_uses_selected_snapshot() {
         conditional_owners_by_element_id: HashMap::new(),
         for_group_owners_by_element_id: HashMap::new(),
         collection_values: Vec::new(),
+        generic_record_projections: HashMap::new(),
         immutable_for_groups: HashMap::new(),
     };
     let mut state = evaluation_state();
@@ -1582,6 +1585,7 @@ fn ordered_inspection_requires_executed_selected_version_and_captures_early_only
             conditional_owners_by_element_id: HashMap::new(),
             for_group_owners_by_element_id: HashMap::new(),
             collection_values: vec![],
+            generic_record_projections: HashMap::new(),
             immutable_for_groups: HashMap::new(),
         };
         let selector = InspectionSelector::parse(&json!({

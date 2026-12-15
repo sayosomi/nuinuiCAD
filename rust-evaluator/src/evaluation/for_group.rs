@@ -239,6 +239,10 @@ impl<'a> IterationScalarBindingResolver<'a> {
             geometry_element_ids: None,
         }
     }
+    pub(crate) fn with_record_fields(mut self, fields: &[(String, ScalarEvaluation)]) -> Self {
+        self.typed_values.extend(fields.iter().cloned());
+        self
+    }
     pub(crate) fn with_local_declarations(mut self, iteration_binding_ids: &[String]) -> Self {
         let scopes = iteration_binding_ids
             .iter()
