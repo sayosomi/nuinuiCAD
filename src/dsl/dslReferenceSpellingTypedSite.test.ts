@@ -1036,14 +1036,15 @@ it("shares collection-index proof in a value-for body without mistaking its bind
 it.each([
   ["drawable", "Origin", "#x"], ["immutable", "Anchor", "#x"],
   ["record", "pair", ".x"], ["optional record", "maybe", ".inner?.x ?? 0"],
-  ["ordinary collection length", "xs", ".length"], ["geometry builtin", "Origin", ""]
+  ["ordinary collection length", "xs", ".length"], ["geometry builtin", "Origin", ""], ["geometry builtin", "Anchor", ""]
 ] as const)("shares the %s receiver proof across collection control and literal slots", (kind, bare, suffix) => {
   for (const absolute of [false, true]) {
     const token = absolute ? `::${bare}` : bare;
-    const value = kind === "geometry builtin" ? `distance(${token}, Anchor)` : token + suffix;
-    const conditionOwnsReceiver = kind === "drawable" || kind === "ordinary collection length";
-    const conditionText = conditionOwnsReceiver ? `(${value}) > 0` : "true";
-    const { source, compiled } = fixture([
+    const value = kind === "geometry builtin"
+      ? bare === "Origin" ? `distance(${token}, Anchor)` : `distance(Origin, ${token})`
+      : token + suffix;
+    const conditionText = `(${value}) > 0`;
+    const text = [
       "point Origin = coordinate(x: 7, y: 0)",
       "const Anchor: point = coordinate(x: 7, y: 1)",
       "record Pair(x: number)", "record Box(inner: Pair?)",
@@ -1051,15 +1052,38 @@ it.each([
       "const xs: number[] = [7]",
       `const out: number[] = if (${conditionText}) { [(${value}) + 1] } else { xs }`,
       "point Probe = coordinate(x: out[0], y: 0)"
-    ].join("\n"));
+    ].join("\n");
+    const { source, compiled } = fixture(text);
     expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
     const declaration = source.normalizedSource.indexOf("const out:");
     const first = source.normalizedSource.indexOf(token, declaration);
-    const ranges = conditionOwnsReceiver ? [first, source.normalizedSource.indexOf(token, first + token.length)] : [first];
+    const ranges = [first, source.normalizedSource.indexOf(token, first + token.length)];
+    const direction = absolute ? "shorten" : "expand";
+    const replacement = absolute ? bare : `::${bare}`;
+    const stableCompilerProof = (candidate: typeof compiled) => {
+      const index = candidate.statements.findIndex(statement => statement.name === "out");
+      const id = candidate.statementMap?.statementIdByStatementIndex?.get(index);
+      if (!id) throw new Error("Missing fixed authored array identity");
+      const values = candidate.typedDependencyGraph?.scalarCollectionOccurrences;
+      const condition = values?.get(id);
+      if (condition?.kind !== "if") throw new Error("Missing canonical condition");
+      const then = values?.get(condition.thenValueId);
+      if (then?.kind !== "map") throw new Error("Missing canonical selected expression map");
+      // Compare compiler identities and roles, not token addresses/lexical labels.
+      const omitCoordinates = (key: string, value: unknown) =>
+        key.toLowerCase().endsWith("span") || key === "name" || key === "elementName" ? undefined : value;
+      return JSON.stringify({ condition, then }, omitCoordinates);
+    };
+    const originalProof = stableCompilerProof(compiled);
     for (const from of ranges) {
-      expect(queryDslReferenceSpellingEdits(source, compiled, from + 1)[absolute ? "shorten" : "expand"]).toEqual({
-        from, to: from + token.length, expectedText: token, newText: absolute ? bare : `::${bare}`
-      });
+      expect(from).toBeGreaterThanOrEqual(declaration);
+      const edit = queryDslReferenceSpellingEdits(source, compiled, from + 1)[direction];
+      expect(edit).toEqual({ from, to: from + token.length, expectedText: token, newText: replacement });
+      expect(queryDslReferenceSpellingEdits({ ...source, sourceRevision: source.sourceRevision + 1 }, compiled, from + 1)).toEqual({});
+      const edited = source.normalizedSource.slice(0, from) + replacement + source.normalizedSource.slice(from + token.length);
+      const recompiled = fixture(edited.slice("nui 1\n".length));
+      expect(recompiled.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      expect(stableCompilerProof(recompiled.compiled)).toBe(originalProof);
     }
   }
 });
