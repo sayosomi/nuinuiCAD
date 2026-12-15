@@ -1,3 +1,4 @@
+import { webviewPresentationFor } from "../vscode-extension/src/webviewPresentationLocalization";
 // @vitest-environment node
 
 import { readFile } from "node:fs/promises";
@@ -60,6 +61,7 @@ import { referencePickReferenceKey } from "./src/vscode/referencePickProtocol";
 import { CanvasCandidateMenus } from "./src/components/CanvasCandidateMenus";
 import { CanvasLayerPanel } from "./src/components/CanvasLayerPanel";
 import { VSCodeCanvasRibbonOverlay } from "./src/vscode/VSCodeCanvasRibbonOverlay";
+import { webviewPresentationTextFor } from "./src/vscode/webviewPresentation";
 import { PickModeStatusView } from "./src/components/PickModeStatus";
 import { VSCodeReferencePickModeStatus } from "./src/vscode/VSCodeReferencePickModeStatus";
 
@@ -187,6 +189,10 @@ const root = createRoot(document.getElementById("canvas-root"));
 let chromeHeight = 56;
 let activeScenario = "browse";
 let activeStatusProfile = "fixture";
+let ribbonStrings = null;
+let pointNamesVisible = false;
+let geometryNamesVisible = false;
+let directionArrowsVisible = true;
 let ordinaryRibbonPositions = {};
 const isRealOrdinary = () => activeScenario === "ordinaryProduction";
 let ordinarySelection = { selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null };
@@ -428,11 +434,12 @@ const hostAdapter = {
         : {},
       viewportSize,
       canvasModeChromeHeight: layout?.canvasModeChromeHeight,
+      presentation: ribbonStrings ? { text: (key, fallback, parameters) => webviewPresentationTextFor(ribbonStrings, key, fallback, parameters) } : undefined,
       ribbonCommandContext: {
-        showCanvasPointNames: false,
-        showCanvasGeometryNames: false,
+        showCanvasPointNames: pointNamesVisible,
+        showCanvasGeometryNames: geometryNamesVisible,
         showCanvasPoints: canvasPointsVisible,
-        showCanvasDirectionArrows: true,
+        showCanvasDirectionArrows: directionArrowsVisible,
         canvasGridEnabled: true,
         canvasGridSpacingMm: 10,
         canvasGridMajorEvery: 5,
@@ -446,6 +453,15 @@ const hostAdapter = {
         if (item.commandId === "toggleCanvasPoints") {
           canvasPointsVisible = !canvasPointsVisible;
           hostAdapter.showCanvasPoints = canvasPointsVisible;
+          render();
+        } else if (item.commandId === "toggleCanvasPointNames") {
+          pointNamesVisible = !pointNamesVisible;
+          render();
+        } else if (item.commandId === "toggleCanvasGeometryNames") {
+          geometryNamesVisible = !geometryNamesVisible;
+          render();
+        } else if (item.commandId === "toggleCanvasDirectionArrows") {
+          directionArrowsVisible = !directionArrowsVisible;
           render();
         }
       }
@@ -461,6 +477,7 @@ window.issue1899Fixture = {
   render,
   setScenario: (scenario) => { activeScenario = scenario; render(); },
   setViewport: (next) => { viewport = next; render(); },
+  setRibbonStrings: (value) => { ribbonStrings = value; render(); },
   setStatusProfile: (profile) => { activeStatusProfile = profile; render(); },
   setOrdinaryRibbonPositions: (positions) => { ordinaryRibbonPositions = positions; render(); },
   ordinarySelectionId: () => ordinarySelection.selectedElementId,
@@ -681,6 +698,7 @@ const independentVisibleBounds = (width: number, height: number, topInset: numbe
 type Issue1899FixtureApi = {
   render: () => void;
   setScenario: (scenario: "browse" | "targetBound" | "targetBoundDisclosure" | "numericProperty" | "legalBrowse" | "legalTargetBound" | "ordinaryOverlap" | "ordinaryProduction" | "referenceCopy" | "referenceCopyAuthored") => void;
+  setRibbonStrings: (value: ReturnType<typeof webviewPresentationFor>) => void;
   setViewport: (next: { panX: number; panY: number; zoom: number }) => void;
   setStatusProfile: (profile: "fixture" | "production") => void;
   setOrdinaryRibbonPositions: (positions: Record<string, {x: number; y: number}>) => void;
@@ -1305,6 +1323,23 @@ describe("#2406 compact native-style Canvas ribbons", () => {
         const tops = values.map(value => value.getBoundingClientRect().top);
         const label = viewport.querySelector(".command-ribbon-value-field-label");
         return {
+          ribbonWidth: viewport.getBoundingClientRect().width,
+          ribbonRight: viewport.getBoundingClientRect().right,
+          canvasRight: viewport.closest(".canvas-viewport")!.getBoundingClientRect().right,
+          valuesInside: values.every(value => {
+            const range = document.createRange();
+            range.selectNodeContents(value);
+            const rect = range.getBoundingClientRect();
+            const clip = viewport.closest(".canvas-viewport")!.getBoundingClientRect();
+            return rect.left >= clip.left && rect.right <= clip.right;
+          }),
+          controlReachable: [...viewport.querySelectorAll("button")].every(button => {
+            const bounds = button.getBoundingClientRect();
+            const clip = viewport.closest(".canvas-viewport")!.getBoundingClientRect();
+            const x = (Math.max(bounds.left, clip.left) + Math.min(bounds.right, clip.right)) / 2;
+            const y = bounds.top + bounds.height / 2;
+            return button.contains(document.elementFromPoint(x, y));
+          }),
           heights: ["viewport", "display", "grid"].map(id => ribbon(id).getBoundingClientRect().height),
           buttonHeight: ribbon("display").querySelector("button.command-ribbon-button")!.getBoundingClientRect().height,
           tops,
@@ -1321,14 +1356,20 @@ describe("#2406 compact native-style Canvas ribbons", () => {
       expect.soft(metrics.grid).toContain("×5");
       expect.soft(Math.max(...metrics.tops) - Math.min(...metrics.tops)).toBeLessThanOrEqual(1);
       expect.soft(Math.max(...metrics.heights) - Math.min(...metrics.heights), JSON.stringify(metrics)).toBeLessThanOrEqual(1);
+      // Existing clamp allows some border overflow at 300px; keep the rail
+      // narrower than measured Base (324.484px) and prove actual access.
+      if (width === 300) expect(metrics.ribbonWidth).toBeLessThan(324.484);
+      else expect(metrics.ribbonRight).toBeLessThanOrEqual(metrics.canvasRight);
+      expect(metrics.valuesInside).toBe(true);
+      expect(metrics.controlReachable).toBe(true);
       expect(metrics.heights[0]).toBeCloseTo(metrics.buttonHeight + 2, 0);
     } finally {
       await page.close();
     }
   });
 
-  it("updates negative pointer coordinates and zoom without shifting adjacent controls", async () => {
-    const { page } = await mountCanvas(600, 400);
+  it.each([600, 350, 300])("updates long pointer coordinates and zoom without shifting controls at %ipx", async width => {
+    const { page } = await mountCanvas(width, 400);
     try {
       await page.evaluate(() => {
         document.body.classList.add("vscode-canvas-webview");
@@ -1341,51 +1382,66 @@ describe("#2406 compact native-style Canvas ribbons", () => {
       await expect.poll(values).toEqual(["100%", "—", "—"]);
       const zoomIn = ribbon.locator('[data-command-id="zoomInCanvas"]');
       const before = await zoomIn.boundingBox();
-      await page.mouse.move(viewport.x + 180, viewport.y + 320);
+      await page.mouse.move(viewport.x + width / 2 - 120, viewport.y + 320);
       await expect.poll(values).toEqual(["100%", "-120.0", "-120.0"]);
-      await page.evaluate(() => window.issue1899Fixture.setViewport({ panX: 20, panY: 10, zoom: 2 }));
-      await expect.poll(values).toEqual(["200%", "-70.0", "-55.0"]);
+      await page.evaluate(() => window.issue1899Fixture.setViewport({ panX: 20300, panY: 10100, zoom: 2 }));
+      await expect.poll(values).toEqual(["200%", "-10210.0", "4990.0"]);
       expect((await zoomIn.boundingBox())?.x).toBeCloseTo(before!.x, 0);
-      await page.mouse.move(viewport.x + 620, viewport.y + 320);
+      expect(await ribbon.locator("output").evaluateAll(outputs => outputs.every(output => {
+        const range = document.createRange();
+        range.selectNodeContents(output);
+        const text = range.getBoundingClientRect();
+        const clip = output.closest(".canvas-viewport")!.getBoundingClientRect();
+        return text.left >= clip.left && text.right <= clip.right;
+      }))).toBe(true);
+      await page.mouse.move(viewport.x + width + 10, viewport.y + 320);
       await expect.poll(values).toEqual(["200%", "—", "—"]);
     } finally {
       await page.close();
     }
   });
 
-  it("shows each icon-only Display toggle state on hover and keyboard focus", async () => {
+  it.each(["en", "ja-JP"] as const)("shows localized %s state on hover and focus for every Display toggle", async locale => {
     const { page } = await mountCanvas(600, 400);
     try {
-      await page.evaluate(() => document.body.classList.add("vscode-canvas-webview"));
+      await page.evaluate(presentation => {
+        document.body.classList.add("vscode-canvas-webview");
+        window.issue1899Fixture.setRibbonStrings(presentation);
+      }, webviewPresentationFor(locale));
       const display = page.locator('[data-ribbon-id="display"]');
       const cases = [
-        ["toggleCanvasPoints", "Points", "On"],
-        ["toggleCanvasPointNames", "Point Names", "Off"],
-        ["toggleCanvasGeometryNames", "Geometry Names", "Off"],
-        ["toggleCanvasDirectionArrows", "Direction", "On"]
+        ["toggleCanvasPoints", "Points", "点", true],
+        ["toggleCanvasPointNames", "Point Names", "点名", false],
+        ["toggleCanvasGeometryNames", "Geometry Names", "図形名", false],
+        ["toggleCanvasDirectionArrows", "Direction", "方向", true]
       ] as const;
-      for (const [id, label, state] of cases) {
+      const stateFor = (on: boolean) => locale === "en" ? (on ? "State: On" : "State: Off") : (on ? "状態: オン" : "状態: オフ");
+      let previous = display.locator(".command-ribbon-handle");
+      for (const [id, en, ja, initiallyOn] of cases) {
+        const label = locale === "en" ? en : ja;
         const button = display.getByRole("button", { name: label, exact: true });
         const tooltip = display.locator(`[data-command-id="${id}"] + [role="tooltip"]`);
-        expect(await button.getAttribute("aria-pressed")).toBe(state === "On" ? "true" : "false");
+        const visibleState = async (on: boolean) => {
+          await expect.poll(() => tooltip.evaluate(node => getComputedStyle(node).opacity)).toBe("1");
+          expect(await tooltip.textContent()).toMatch(new RegExp(`^${label}: .+ ${stateFor(on)}$`));
+        };
+        expect(await button.getAttribute("aria-pressed")).toBe(String(initiallyOn));
         expect(await button.textContent()).toBe("");
         await button.hover();
-        await expect.poll(() => tooltip.evaluate(node => getComputedStyle(node).opacity)).toBe("1");
-        expect(await tooltip.textContent()).toMatch(new RegExp(`^${label}: .+ State: ${state}$`));
+        await visibleState(initiallyOn);
+        await page.mouse.move(590, 380);
+        await previous.focus();
+        await page.keyboard.press("Tab");
+        expect(await button.evaluate(node => node === document.activeElement)).toBe(true);
+        await visibleState(initiallyOn);
+        await page.keyboard.press("Space");
+        await expect.poll(() => button.getAttribute("aria-pressed")).toBe(String(!initiallyOn));
+        await button.hover();
+        await visibleState(!initiallyOn);
+        await button.click();
+        await expect.poll(() => button.getAttribute("aria-pressed")).toBe(String(initiallyOn));
+        previous = button;
       }
-      const points = display.getByRole("button", { name: "Points", exact: true });
-      await points.focus();
-      await page.keyboard.press("Space");
-      await expect.poll(() => points.getAttribute("aria-pressed")).toBe("false");
-      await points.click();
-      await expect.poll(() => points.getAttribute("aria-pressed")).toBe("true");
-      const pointNames = display.getByRole("button", { name: "Point Names", exact: true });
-      await points.focus();
-      await page.keyboard.press("Tab");
-      expect(await pointNames.evaluate(node => node === document.activeElement)).toBe(true);
-      const pointNamesTooltip = display.locator('[data-command-id="toggleCanvasPointNames"] + [role="tooltip"]');
-      await expect.poll(() => pointNamesTooltip.evaluate(node => getComputedStyle(node).opacity)).toBe("1");
-      expect(await pointNamesTooltip.textContent()).toMatch(/State: Off$/);
     } finally {
       await page.close();
     }
