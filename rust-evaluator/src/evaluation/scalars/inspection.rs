@@ -374,6 +374,199 @@ fn selector_bound(
     }
 }
 
+// Direct-body loop inspection uses a separately validated wire shape. The
+// declaration and drawable routes must never interpret a loop as their owner.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum LoopSelectorKind {
+    LoopBinder,
+    LoopConstName,
+    LoopConstExpression,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum LoopSelectorRoute {
+    Generic,
+    Ordered,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct LoopTemplateStep {
+    element_id: String,
+    source_order: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct LoopInspectionSelector {
+    kind: LoopSelectorKind,
+    mode: InspectionMode,
+    route: LoopSelectorRoute,
+    owner_statement_id: String,
+    owner_element_id: String,
+    scope_id: String,
+    iteration_binding_id: String,
+    binding_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    statement_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_order: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root_span: Option<Span>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_span: Option<Span>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_path: Option<Vec<Role>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    template_sequence: Option<Vec<LoopTemplateStep>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exit_source_order: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version_id: Option<String>,
+    #[serde(skip)]
+    wire_bound: usize,
+}
+
+impl LoopInspectionSelector {
+    pub(crate) fn parse(input: &Value) -> Option<Self> {
+        let fields = input.as_object()?;
+        let id = |key| {
+            fields.get(key)?.as_str().filter(|id| {
+                !id.is_empty() && string_bound(id).is_some_and(|size| size <= MAX_BYTES)
+            })
+        };
+        let order = |key| {
+            let raw = fields.get(key)?.as_u64()?;
+            (raw <= MAX_SAFE_INTEGER).then_some(raw)
+        };
+        let kind = fields.get("kind")?.as_str()?;
+        let binder = match kind {
+            "loop-binder" => true,
+            "loop-const-name" | "loop-const-expression" => false,
+            _ => return None,
+        };
+        let route = fields.get("route")?.as_str()?;
+        let mode = fields.get("mode")?.as_str()?;
+        let ordered = match (mode, route) {
+            ("ordinary" | "ordered", "generic") => false,
+            ("ordered", "ordered") => true,
+            _ => return None,
+        };
+        let binding = id("bindingId")?;
+        let iteration_binding = id("iterationBindingId")?;
+        if binder != (binding == iteration_binding) {
+            return None;
+        }
+
+        let mut bounds = vec![
+            ("kind", string_bound(kind)?),
+            ("mode", string_bound(mode)?),
+            ("route", string_bound(route)?),
+            ("ownerStatementId", string_bound(id("ownerStatementId")?)?),
+            ("ownerElementId", string_bound(id("ownerElementId")?)?),
+            ("scopeId", string_bound(id("scopeId")?)?),
+            ("iterationBindingId", string_bound(iteration_binding)?),
+            ("bindingId", string_bound(binding)?),
+        ];
+
+        let mut exit = None;
+        if ordered {
+            let end = order("exitSourceOrder")?;
+            exit = Some(end);
+            let sequence = fields.get("templateSequence")?.as_array()?;
+            if sequence.len() > MAX_NODES {
+                return None;
+            }
+            let mut bytes = 2usize;
+            let mut previous = None;
+            let mut ids = std::collections::HashSet::new();
+            for (index, raw) in sequence.iter().enumerate() {
+                let fields = raw.as_object()?;
+                let element_id = fields.get("elementId")?.as_str()?;
+                let source_order = fields.get("sourceOrder")?.as_u64()?;
+                if fields.len() != 2
+                    || element_id.is_empty()
+                    || source_order >= end
+                    || previous.is_some_and(|value| source_order <= value)
+                {
+                    return None;
+                }
+                bytes = bytes
+                    .checked_add(usize::from(index > 0))?
+                    .checked_add(object_bound(&[
+                        ("elementId", string_bound(element_id)?),
+                        ("sourceOrder", NUMBER_BOUND),
+                    ])?)?;
+                if bytes > MAX_BYTES || !ids.insert(element_id) {
+                    return None;
+                }
+                previous = Some(source_order);
+            }
+            bounds.push(("templateSequence", bytes));
+            bounds.push(("exitSourceOrder", NUMBER_BOUND));
+        }
+        if !binder {
+            let source_order = order("sourceOrder")?;
+            if exit.is_some_and(|exit| source_order >= exit) {
+                return None;
+            }
+            let root = Span::deserialize(fields.get("rootSpan")?).ok()?;
+            let selected = Span::deserialize(fields.get("targetSpan")?).ok()?;
+            let path = fields.get("targetPath")?.as_array()?;
+            if root.end as u64 > MAX_SAFE_INTEGER
+                || !root.contains(selected)
+                || path.len() >= MAX_NODES
+                || (kind == "loop-const-name" && (root != selected || !path.is_empty()))
+            {
+                return None;
+            }
+            let mut bytes = 2;
+            for (index, raw) in path.iter().enumerate() {
+                let role = Role::from_closed_json(raw)?;
+                if role == Role::Index && !ordered {
+                    return None;
+                }
+                bytes = append_role_bound(bytes, role, index > 0)?;
+                if bytes > MAX_BYTES {
+                    return None;
+                }
+            }
+            bounds.extend([
+                ("statementId", string_bound(id("statementId")?)?),
+                ("sourceOrder", NUMBER_BOUND),
+                ("rootSpan", span_bound()?),
+                ("targetSpan", span_bound()?),
+                ("targetPath", bytes),
+            ]);
+            if ordered {
+                bounds.push(("versionId", string_bound(id("versionId")?)?));
+            }
+        }
+        let wire_bound = object_bound(&bounds)?;
+        if fields.len() != bounds.len() || wire_bound > MAX_BYTES {
+            return None;
+        }
+        let mut selected = Self::deserialize(input).ok()?;
+        selected.wire_bound = wire_bound;
+        (serde_json::to_vec(&selected).ok()?.len() <= MAX_BYTES).then_some(selected)
+    }
+
+    pub(crate) fn unavailable(&self) -> Option<Value> {
+        if object_bound(&[
+            ("selector", self.wire_bound),
+            ("status", string_bound("unavailable")?),
+            ("reason", string_bound("not-provable")?),
+        ])? > MAX_BYTES
+        {
+            return None;
+        }
+        let result = json!({ "selector": self, "status": "unavailable", "reason": "not-provable" });
+        (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
+    }
+}
+
 impl InspectionSelector {
     pub(crate) fn parse(input: &Value) -> Option<Self> {
         let fields = input.as_object()?;

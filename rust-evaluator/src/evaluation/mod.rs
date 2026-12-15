@@ -193,6 +193,7 @@ use point_evaluators::{
 use property_binding_runtime::{apply_gate_bindings, apply_property_bindings};
 use scalars::inspection::{
     bounded_published_value, DrawableNumericInspectionSelector, InspectionMode, InspectionSelector,
+    LoopInspectionSelector,
 };
 use scalars::{
     validate_binding_versions_payload, validate_condition_expressions_payload,
@@ -3370,6 +3371,10 @@ fn evaluate_document_input_with_scalar_program(
         .inspection_selector
         .as_ref()
         .and_then(DrawableNumericInspectionSelector::parse);
+    let loop_inspection_selector = input
+        .inspection_selector
+        .as_ref()
+        .and_then(LoopInspectionSelector::parse);
     let mut inspected_coordinate = None;
     let mut inspected_literal_coordinate = None;
     let mut coordinate_attempts = 0u8;
@@ -5990,6 +5995,10 @@ fn evaluate_document_input_with_scalar_program(
         } else {
             selector.unavailable()
         }
+    } else if let Some(selector) = loop_inspection_selector.as_ref() {
+        // A closed request without an actual selected-loop terminal witness
+        // must fail closed. It is not eligible for declaration capture.
+        selector.unavailable()
     } else {
         inspection_selector.as_ref().and_then(|selector| {
             if found_binding > 1 || found_version > 1 {

@@ -591,3 +591,64 @@ fn optional_coalesce_selected_right_needs_exact_enclosing_witness() {
     let foreign = InspectionSelector::parse(&foreign).unwrap();
     assert!(InspectionFrame::with_drawable_proof(&foreign, &root, |_| true).is_none());
 }
+
+#[test]
+fn loop_selector_has_separate_closed_routes_without_changing_the_declaration_parser() {
+    use super::inspection::LoopInspectionSelector;
+    let binder = json!({
+        "kind":"loop-binder", "mode":"ordinary", "route":"generic", "ownerStatementId":"for-id",
+        "ownerElementId":"for-element", "scopeId":"body", "iterationBindingId":"loop-i", "bindingId":"loop-i"
+    });
+    let mut generic_in_ordered_document = binder.clone();
+    generic_in_ordered_document["mode"] = json!("ordered");
+    let mut ordered = generic_in_ordered_document.clone();
+    ordered["route"] = json!("ordered");
+    ordered["templateSequence"] = json!([{"elementId":"line-element","sourceOrder":3}]);
+    ordered["exitSourceOrder"] = json!(4);
+    let mut ordered_const = ordered.clone();
+    ordered_const["kind"] = json!("loop-const-expression");
+    ordered_const["bindingId"] = json!("body-value");
+    ordered_const["statementId"] = json!("const-id");
+    ordered_const["sourceOrder"] = json!(2);
+    ordered_const["versionId"] = json!("executed-version");
+    ordered_const["rootSpan"] = json!({"start":9,"end":14});
+    ordered_const["targetSpan"] = json!({"start":13,"end":14});
+    ordered_const["targetPath"] = json!([{"role":"right"}]);
+    for selector in [
+        &binder,
+        &generic_in_ordered_document,
+        &ordered,
+        &ordered_const,
+    ] {
+        let parsed = LoopInspectionSelector::parse(selector).expect("closed loop selector");
+        assert_eq!(serde_json::to_value(parsed).unwrap(), *selector);
+        assert!(InspectionSelector::parse(selector).is_none());
+    }
+    for (mut selector, key, value) in [
+        (binder.clone(), "rootSpan", json!({"start":0,"end":1})),
+        (binder, "bindingId", json!("not-the-loop-binder")),
+        (ordered.clone(), "mode", json!("ordinary")),
+        (
+            ordered.clone(),
+            "templateSequence",
+            json!([{"elementId":"line","sourceOrder":4}]),
+        ),
+        (
+            ordered,
+            "templateSequence",
+            json!([{"elementId":"line","sourceOrder":2},{"elementId":"line","sourceOrder":3}]),
+        ),
+        (ordered_const.clone(), "sourceOrder", json!(4)),
+        (
+            ordered_const,
+            "targetPath",
+            json!([{"role":"right","extra":true}]),
+        ),
+    ] {
+        selector[key] = value;
+        assert!(
+            LoopInspectionSelector::parse(&selector).is_none(),
+            "{key}: {selector}"
+        );
+    }
+}

@@ -442,3 +442,230 @@ export const parseScalarInspectionResult = (value: unknown): ScalarInspectionRes
   const result = { selector, status, ownerRoot, nodes: retained } as const;
   return new TextEncoder().encode(JSON.stringify(result)).length <= MAX_BYTES ? result : undefined;
 };
+
+// Direct-body loop capture has its own fail-closed wire protocol. It is not a
+// declaration selector: a binder has no authored initializer address.
+type LoopWireIdentity = {
+  ownerStatementId: string;
+  ownerElementId: string;
+  scopeId: string;
+  iterationBindingId: string;
+  bindingId: string;
+};
+type LoopWireAddress = {
+  statementId: string;
+  sourceOrder: number;
+  rootSpan: Span;
+  targetSpan: Span;
+  targetPath: readonly ScalarInspectionRole[];
+};
+type GenericLoopWire = { route: "generic"; mode: "ordinary" | "ordered" };
+type OrderedLoopWire = {
+  route: "ordered";
+  mode: "ordered";
+  templateSequence: readonly { elementId: string; sourceOrder: number }[];
+  exitSourceOrder: number;
+};
+type LoopBinderSelector = LoopWireIdentity & { kind: "loop-binder" } & (GenericLoopWire | OrderedLoopWire);
+type LoopConstSelector = LoopWireIdentity & LoopWireAddress & { kind: "loop-const-name" | "loop-const-expression" } &
+  (GenericLoopWire | (OrderedLoopWire & { versionId: string }));
+export type LoopScalarInspectionSelector = LoopBinderSelector | LoopConstSelector;
+
+type LoopWireWitness = {
+  route: "generic" | "ordered";
+  ownerElementId: string;
+  instanceElementId: string;
+  scopeId: string;
+  iterationBindingId: string;
+  iterationIndex: 0;
+  rootInvocations: 1;
+  iterationStarts: 1;
+  terminal: "completed";
+};
+type LoopWireProducer = {
+  bindingId: string;
+  scopeId: string;
+  sourceOrder: number;
+  starts: 1;
+} & ({ outcome: "stable" } | { outcome: "committed"; statementId: string; versionId: string });
+export type LoopScalarInspectionResult =
+  | { selector: LoopScalarInspectionSelector; status: "unavailable"; reason: "not-provable" }
+  | { selector: LoopBinderSelector; status: "ok"; witness: LoopWireWitness; value: Extract<Value, { kind: "number" }> }
+  | { selector: LoopConstSelector; status: "ok"; witness: LoopWireWitness & { producer: LoopWireProducer };
+      ownerRoot: Value; nodes: readonly ScalarInspectionNode[] };
+
+const nonEmptyString = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+const loopIdentityKeys = ["ownerStatementId", "ownerElementId", "scopeId", "iterationBindingId", "bindingId"] as const;
+const loopAddressKeys = ["statementId", "sourceOrder", "rootSpan", "targetSpan", "targetPath"] as const;
+const loopWitnessKeys = [
+  "route", "ownerElementId", "instanceElementId", "scopeId", "iterationBindingId",
+  "iterationIndex", "rootInvocations", "iterationStarts", "terminal"
+] as const;
+const loopProducerKeys = ["bindingId", "scopeId", "sourceOrder", "starts", "outcome"] as const;
+
+const boundedLoopPathBytes = (path: unknown, route: "generic" | "ordered"): number | undefined => {
+  if (!Array.isArray(path) || path.length >= MAX_NODES) return undefined;
+  let size = 2;
+  for (const [index, role] of path.entries()) {
+    if (!roleValid(role) || (role.role === "index" && route !== "ordered")) return undefined;
+    size = appendedRoleBytes(size, role, index);
+    if (size > MAX_BYTES) return undefined;
+  }
+  return size;
+};
+
+const loopTemplateEntryBytes = (elementId: string): number =>
+  jsonObjectBytes([["elementId", jsonStringBytes(elementId)], ["sourceOrder", jsonNumberBytes]]);
+
+const loopSelectorBudget = (selector: LoopScalarInspectionSelector): number => {
+  let sequenceBytes = 2;
+  if (selector.route === "ordered") {
+    for (const [index, entry] of selector.templateSequence.entries()) {
+      sequenceBytes += (index > 0 ? 1 : 0) + loopTemplateEntryBytes(entry.elementId);
+      if (sequenceBytes > MAX_BYTES) return sequenceBytes;
+    }
+  }
+  const pathBytes = selector.kind === "loop-binder" ? 0 : boundedLoopPathBytes(selector.targetPath, selector.route);
+  if (pathBytes === undefined) return Infinity;
+  return jsonObjectBytes([
+    ["kind", jsonStringBytes(selector.kind)], ["mode", jsonStringBytes(selector.mode)], ["route", jsonStringBytes(selector.route)],
+    ...loopIdentityKeys.map(key => [key, jsonStringBytes(selector[key])] as const),
+    ...(selector.kind === "loop-binder" ? [] : [
+      ["statementId", jsonStringBytes(selector.statementId)], ["sourceOrder", jsonNumberBytes],
+      ["rootSpan", spanBytes], ["targetSpan", spanBytes], ["targetPath", pathBytes]
+    ] as const),
+    ...(selector.route === "ordered" ? [["templateSequence", sequenceBytes], ["exitSourceOrder", jsonNumberBytes]] as const : []),
+    ...("versionId" in selector ? [["versionId", jsonStringBytes(selector.versionId)]] as const : [])
+  ]);
+};
+
+export const isLoopScalarInspectionSelector = (value: unknown): value is LoopScalarInspectionSelector => {
+  if (!value || typeof value !== "object" || !("kind" in value) || !("route" in value)) return false;
+  const binder = value.kind === "loop-binder";
+  if (!binder && value.kind !== "loop-const-name" && value.kind !== "loop-const-expression") return false;
+  const ordered = value.route === "ordered";
+  if (!ordered && value.route !== "generic") return false;
+  if (!keys(value, [
+    "kind", "mode", "route", ...loopIdentityKeys, ...(binder ? [] : loopAddressKeys),
+    ...(ordered ? ["templateSequence", "exitSourceOrder", ...(binder ? [] : ["versionId"])] : [])
+  ])) return false;
+  const wire = value as Record<string, unknown>;
+  if ((wire.mode !== "ordered" && (ordered || wire.mode !== "ordinary")) ||
+      !loopIdentityKeys.every(key => nonEmptyString(wire[key]))) return false;
+  if (binder ? wire.bindingId !== wire.iterationBindingId : wire.bindingId === wire.iterationBindingId) return false;
+  if (ordered) {
+    if (!natural(wire.exitSourceOrder) || !Array.isArray(wire.templateSequence) ||
+        wire.templateSequence.length > MAX_NODES || (!binder && !nonEmptyString(wire.versionId))) return false;
+    const seen = new Set<string>();
+    let previous = -1, bytes = 2;
+    for (const [index, entry] of wire.templateSequence.entries()) {
+      if (!keys(entry, ["elementId", "sourceOrder"]) || !nonEmptyString(entry.elementId) ||
+          !natural(entry.sourceOrder) || entry.sourceOrder <= previous || entry.sourceOrder >= wire.exitSourceOrder ||
+          seen.has(entry.elementId)) return false;
+      bytes += (index > 0 ? 1 : 0) + loopTemplateEntryBytes(entry.elementId);
+      if (bytes > MAX_BYTES) return false;
+      previous = entry.sourceOrder;
+      seen.add(entry.elementId);
+    }
+  }
+  if (!binder) {
+    const pathBytes = boundedLoopPathBytes(wire.targetPath, ordered ? "ordered" : "generic");
+    if (!nonEmptyString(wire.statementId) || !natural(wire.sourceOrder) ||
+        (ordered && (!natural(wire.exitSourceOrder) || wire.sourceOrder >= wire.exitSourceOrder)) ||
+        !spanValid(wire.rootSpan) || !spanValid(wire.targetSpan) ||
+        wire.targetSpan.start < wire.rootSpan.start || wire.targetSpan.end > wire.rootSpan.end ||
+        pathBytes === undefined || (wire.kind === "loop-const-name" &&
+          (pathBytes !== 2 || !sameSpan(wire.rootSpan, wire.targetSpan)))) return false;
+  }
+  // Exact key sets and all member types were checked before the bounded encoding.
+  return loopSelectorBudget(value as LoopScalarInspectionSelector) <= MAX_BYTES &&
+    new TextEncoder().encode(JSON.stringify(value)).length <= MAX_BYTES;
+};
+
+export const sameLoopScalarInspectionSelector = (a: LoopScalarInspectionSelector, b: LoopScalarInspectionSelector): boolean =>
+  a.kind === b.kind && a.mode === b.mode && a.route === b.route && loopIdentityKeys.every(key => a[key] === b[key]) &&
+  (a.route !== "ordered" || (b.route === "ordered" && a.exitSourceOrder === b.exitSourceOrder &&
+    a.templateSequence.length === b.templateSequence.length && a.templateSequence.every((entry, index) =>
+      entry.elementId === b.templateSequence[index]!.elementId && entry.sourceOrder === b.templateSequence[index]!.sourceOrder))) &&
+  (a.kind === "loop-binder" || (b.kind !== "loop-binder" && a.statementId === b.statementId && a.sourceOrder === b.sourceOrder &&
+    (!("versionId" in a) || ("versionId" in b && a.versionId === b.versionId)) &&
+    sameSpan(a.rootSpan, b.rootSpan) && sameSpan(a.targetSpan, b.targetSpan) && a.targetPath.length === b.targetPath.length &&
+    a.targetPath.every((role, index) => sameRole(role, b.targetPath[index]!))));
+
+const loopWitnessBudget = (witness: LoopWireWitness, producer: LoopWireProducer | undefined): number =>
+  jsonObjectBytes([
+    ["route", jsonStringBytes(witness.route)], ["ownerElementId", jsonStringBytes(witness.ownerElementId)],
+    ["instanceElementId", jsonStringBytes(witness.instanceElementId)], ["scopeId", jsonStringBytes(witness.scopeId)],
+    ["iterationBindingId", jsonStringBytes(witness.iterationBindingId)], ["iterationIndex", jsonNumberBytes],
+    ["rootInvocations", jsonNumberBytes], ["iterationStarts", jsonNumberBytes], ["terminal", jsonStringBytes(witness.terminal)],
+    ...(producer ? [["producer", jsonObjectBytes([
+      ["bindingId", jsonStringBytes(producer.bindingId)], ["scopeId", jsonStringBytes(producer.scopeId)],
+      ["sourceOrder", jsonNumberBytes], ["starts", jsonNumberBytes], ["outcome", jsonStringBytes(producer.outcome)],
+      ...(producer.outcome === "committed" ? [
+        ["statementId", jsonStringBytes(producer.statementId)], ["versionId", jsonStringBytes(producer.versionId)]
+      ] as const : [])
+    ])]] as const : [])
+  ]);
+
+const loopWitnessMatches = (value: unknown, selector: LoopScalarInspectionSelector): value is LoopWireWitness => {
+  if (!keys(value, selector.kind === "loop-binder" ? loopWitnessKeys : [...loopWitnessKeys, "producer"]) ||
+      value.route !== selector.route || value.ownerElementId !== selector.ownerElementId ||
+      value.instanceElementId !== selector.ownerElementId || value.scopeId !== selector.scopeId ||
+      value.iterationBindingId !== selector.iterationBindingId || value.iterationIndex !== 0 ||
+      value.rootInvocations !== 1 || value.iterationStarts !== 1 || value.terminal !== "completed") return false;
+  if (selector.kind === "loop-binder") return true;
+  const producer = value.producer;
+  return keys(producer, selector.route === "ordered" ? [...loopProducerKeys, "statementId", "versionId"] : loopProducerKeys) &&
+    producer.bindingId === selector.bindingId && producer.scopeId === selector.scopeId &&
+    producer.sourceOrder === selector.sourceOrder && producer.starts === 1 &&
+    (selector.route === "ordered" ? producer.outcome === "committed" && producer.statementId === selector.statementId &&
+      producer.versionId === selector.versionId : producer.outcome === "stable");
+};
+
+export const parseLoopScalarInspectionResult = (value: unknown): LoopScalarInspectionResult | undefined => {
+  if (!value || typeof value !== "object" || !("selector" in value) || !isLoopScalarInspectionSelector(value.selector)) return undefined;
+  const selector = value.selector;
+  const wire = value as Record<string, unknown>;
+  const exactKeys = (expected: readonly string[]): boolean => keys(value, expected);
+  const selectorSize = loopSelectorBudget(selector);
+  const exactBytesFit = () => new TextEncoder().encode(JSON.stringify(value)).length <= MAX_BYTES;
+  if (exactKeys(["selector", "status", "reason"])) {
+    return wire.status === "unavailable" && wire.reason === "not-provable" && jsonObjectBytes([
+      ["selector", selectorSize], ["status", jsonStringBytes("unavailable")], ["reason", jsonStringBytes("not-provable")]
+    ]) <= MAX_BYTES && exactBytesFit() ? { selector, status: wire.status, reason: wire.reason } : undefined;
+  }
+  if (selector.kind === "loop-binder") {
+    if (!exactKeys(["selector", "status", "witness", "value"]) || wire.status !== "ok" ||
+        !loopWitnessMatches(wire.witness, selector) || !valueValid(wire.value) || wire.value.kind !== "number" ||
+        jsonObjectBytes([["selector", selectorSize], ["status", jsonStringBytes("ok")],
+          ["witness", loopWitnessBudget(wire.witness, undefined)], ["value", valueBytes(wire.value)]]) > MAX_BYTES ||
+        !exactBytesFit()) return undefined;
+    return { selector, status: wire.status, witness: wire.witness, value: wire.value };
+  }
+  if (!exactKeys(["selector", "status", "witness", "ownerRoot", "nodes"]) || wire.status !== "ok" ||
+      !loopWitnessMatches(wire.witness, selector) || !valueValid(wire.ownerRoot) ||
+      !Array.isArray(wire.nodes) || !wire.nodes.length || wire.nodes.length > MAX_NODES) return undefined;
+  const witness = wire.witness as LoopWireWitness & { producer: LoopWireProducer };
+  let bytes = jsonObjectBytes([["selector", selectorSize], ["status", jsonStringBytes("ok")],
+    ["witness", loopWitnessBudget(witness, witness.producer)], ["ownerRoot", valueBytes(wire.ownerRoot)], ["nodes", 2]]);
+  if (bytes > MAX_BYTES) return undefined;
+  const paths = new Set<string>();
+  const retained: ScalarInspectionNode[] = [];
+  for (const node of wire.nodes) {
+    if (!keys(node, ["path", "span", "value"]) || !spanValid(node.span) || !valueValid(node.value) ||
+        node.span.start < selector.targetSpan.start || node.span.end > selector.targetSpan.end) return undefined;
+    const size = boundedLoopPathBytes(node.path, selector.route);
+    if (size === undefined) return undefined;
+    bytes += (retained.length > 0 ? 1 : 0) + rowBytes(size, node.value);
+    if (bytes > MAX_BYTES) return undefined;
+    const path = node.path as ScalarInspectionRole[];
+    const roles = path.map(role => "index" in role ? `${role.role}:${role.index}` : role.role);
+    const key = roles.join("/");
+    if (paths.has(key) || (roles.length > 0 ? !paths.has(roles.slice(0, -1).join("/")) :
+      retained.length > 0 || !sameSpan(node.span, selector.targetSpan) ||
+      (selector.targetPath.length === 0 && !sameValue(node.value, wire.ownerRoot)))) return undefined;
+    paths.add(key);
+    retained.push({ path, span: node.span, value: node.value });
+  }
+  return exactBytesFit() ? { selector, status: wire.status, witness, ownerRoot: wire.ownerRoot, nodes: retained } : undefined;
+};

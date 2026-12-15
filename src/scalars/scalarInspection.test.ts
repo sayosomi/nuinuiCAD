@@ -551,3 +551,96 @@ it("#2148 flat literal keys are closed and cannot address an unrelated owner", (
   }
   expect(isScalarInspectionSelector({ ...literal, parameterKey: "dx" })).toBe(false);
 });
+
+describe("#1946 initial local direct-body loop wire", () => {
+  const binder = {
+    kind: "loop-binder", mode: "ordinary", route: "generic", ownerStatementId: "for-id",
+    ownerElementId: "for-element", scopeId: "body", iterationBindingId: "loop-i", bindingId: "loop-i"
+  } as const;
+  const ownerSpan = { start: 9, end: 14 };
+  const constant = {
+    ...binder, kind: "loop-const-name", bindingId: "body-value", statementId: "const-id", sourceOrder: 2,
+    rootSpan: ownerSpan, targetSpan: ownerSpan, targetPath: []
+  } as const;
+  const selectedExpression = {
+    ...constant, kind: "loop-const-expression", mode: "ordered", route: "ordered",
+    versionId: "executed-version", targetPath: [{ role: "right" }], targetSpan: { start: 13, end: 14 },
+    templateSequence: [{ elementId: "line-element", sourceOrder: 3 }], exitSourceOrder: 4
+  } as const;
+
+  it.each([
+    binder, { ...binder, mode: "ordered" }, constant, selectedExpression,
+    { ...binder, mode: "ordered", route: "ordered", templateSequence: [], exitSourceOrder: 1 }
+  ])("accepts the closed selector for $kind ($mode/$route)", (selector) => {
+    expect(inspection.isLoopScalarInspectionSelector(selector)).toBe(true);
+  });
+
+  it.each([
+    { ...binder, route: "ordered", templateSequence: [], exitSourceOrder: 1 },
+    { ...binder, rootSpan: ownerSpan },
+    { ...binder, bindingId: "" },
+    { ...constant, versionId: "invented" },
+    { ...constant, targetPath: [{ role: "right" }] },
+    { ...selectedExpression, templateSequence: [{ elementId: "line-element", sourceOrder: 4 }] },
+    { ...selectedExpression, templateSequence: [{ elementId: "line-element", sourceOrder: 3, extra: true }] },
+    { ...selectedExpression, templateSequence: [
+      { elementId: "line-element", sourceOrder: 2 }, { elementId: "line-element", sourceOrder: 3 }
+    ] }
+  ])("refuses an invalid route or noncanonical key/sequence", (selector) => {
+    expect(inspection.isLoopScalarInspectionSelector(selector)).toBe(false);
+  });
+
+  it("keeps the generic binder result distinct from a const tree or an incomplete attempt", () => {
+    const witness = {
+      route: "generic", ownerElementId: "for-element", instanceElementId: "for-element",
+      scopeId: "body", iterationBindingId: "loop-i", iterationIndex: 0,
+      rootInvocations: 1, iterationStarts: 1, terminal: "completed"
+    } as const;
+    const value = { kind: "number", value: 7 } as const;
+    const result = { selector: binder, status: "ok", witness, value } as const;
+    expect(inspection.parseLoopScalarInspectionResult(result)).toEqual(result);
+    const unavailable = { selector: binder, status: "unavailable", reason: "not-provable" };
+    expect(inspection.parseLoopScalarInspectionResult(unavailable)).toEqual(unavailable);
+    expect(inspection.parseLoopScalarInspectionResult({ ...result, ownerRoot: value, nodes: [] })).toBeUndefined();
+    expect(inspection.parseLoopScalarInspectionResult({ ...result, witness: { ...witness, terminal: "stopped" } })).toBeUndefined();
+    expect(inspection.parseLoopScalarInspectionResult({ ...result, witness: { ...witness, iterationStarts: 2 } })).toBeUndefined();
+    expect(inspection.parseLoopScalarInspectionResult({ ...result, witness: { ...witness, instanceElementId: "other" } })).toBeUndefined();
+    expect(inspection.parseLoopScalarInspectionResult({ ...result, value: { kind: "boolean", value: true } })).toBeUndefined();
+  });
+
+  it("requires an ordered const echo to retain the exact producer and selected subtree", () => {
+    const witness = {
+      route: "ordered", ownerElementId: "for-element", instanceElementId: "for-element",
+      scopeId: "body", iterationBindingId: "loop-i", iterationIndex: 0,
+      rootInvocations: 1, iterationStarts: 1, terminal: "completed",
+      producer: {
+        bindingId: "body-value", scopeId: "body", sourceOrder: 2, statementId: "const-id",
+        versionId: "executed-version", starts: 1, outcome: "committed"
+      }
+    } as const;
+    const value = { kind: "number", value: 7 } as const;
+    const result = {
+      selector: selectedExpression, status: "ok", witness,
+      ownerRoot: { kind: "number", value: 15 },
+      nodes: [{ path: [], span: selectedExpression.targetSpan, value }]
+    } as const;
+    expect(inspection.parseLoopScalarInspectionResult(result)).toEqual(result);
+    expect(inspection.sameLoopScalarInspectionSelector(selectedExpression, { ...selectedExpression })).toBe(true);
+    expect(inspection.sameLoopScalarInspectionSelector(selectedExpression, {
+      ...selectedExpression, templateSequence: [{ elementId: "different", sourceOrder: 3 }]
+    })).toBe(false);
+    expect(inspection.parseLoopScalarInspectionResult({
+      ...result, witness: { ...witness, producer: { ...witness.producer, starts: 2 } }
+    })).toBeUndefined();
+    expect(inspection.parseLoopScalarInspectionResult({
+      ...result, witness: { ...witness, producer: { ...witness.producer, versionId: "different" } }
+    })).toBeUndefined();
+    expect(inspection.parseLoopScalarInspectionResult({ ...result, nodes: [...result.nodes, result.nodes[0]] })).toBeUndefined();
+    expect(inspection.parseLoopScalarInspectionResult({
+      ...result, nodes: [{ ...result.nodes[0], span: ownerSpan }]
+    })).toBeUndefined();
+    expect(inspection.isLoopScalarInspectionSelector({
+      ...selectedExpression, sourceOrder: selectedExpression.exitSourceOrder
+    })).toBe(false);
+  });
+});

@@ -1,3 +1,4 @@
+import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, queryDslDefinition, readDslEvaluationResult, tokenizeScalarExpression, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
@@ -4578,3 +4579,42 @@ describe("#1946 S1a initial range carrier admission through actual TS and Rust",
     } finally { rust.dispose(); }
   }, 60_000);
 });
+
+it("#1946 S1b native loop wire fails closed without a terminal witness and preserves ordinary evaluation", async () => {
+  const source = [
+    "nui 1",
+    "for i in range(min: 5, max: 5, step: 1) {",
+    "  point P = coordinate(x: i, y: 0)",
+    "}"
+  ].join("\n");
+  const fixture = fixtureFromSource(source, true);
+  const doc = fixture.compiled!.doc;
+  expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  const ownerStatementId = doc.statementMap.statementIdByStatementIndex?.get(1);
+  const ownerElementId = doc.statementMap.elementIdByStatementIndex.get(1);
+  if (!ownerStatementId || !ownerElementId) throw new Error("Missing authored loop identity");
+  const scopeId = `for:${ownerStatementId}`;
+  const iterationBindingId = `binding:iteration:${ownerElementId}`;
+  expect(doc.bindingAnalysis!.catalog.bindingsById.get(iterationBindingId)).toMatchObject({
+    kind: "iteration", effectiveScopeId: scopeId
+  });
+  const selector = {
+    kind: "loop-binder", mode: "ordinary", route: "generic", ownerStatementId, ownerElementId,
+    scopeId, iterationBindingId, bindingId: iterationBindingId
+  } as const;
+  const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+  expect(input.bindingVersions).toBeUndefined();
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio snapshot");
+  const rust = new RustEvaluationProcess(binary);
+  try {
+    const baseline = await rust.request(input);
+    if (!baseline || typeof baseline !== "object" || Array.isArray(baseline)) throw new Error("Missing base native payload");
+    expect(baseline).toMatchObject({ errors: [] });
+    expect(baseline).not.toHaveProperty("inspectionResult");
+    expect(await rust.request({ ...input, inspectionSelector: selector })).toEqual({
+      ...baseline, inspectionResult: { selector, status: "unavailable", reason: "not-provable" }
+    });
+    expect(await rust.request({ ...input, inspectionSelector: { ...selector, targetPath: [] } })).toEqual(baseline);
+  } finally { await rust.dispose(); }
+}, 60_000);
