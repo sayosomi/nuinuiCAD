@@ -1,6 +1,5 @@
 import * as vscode from "vscode";
 import { queryDslReferenceSpellingEdits, type CompiledDslDocument, type DslReferenceSpellingDirection } from "@nuinuicad/nui-language";
-import { currentCompiledSemanticSnapshotFor, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 import { normalizedOffsetFromRaw, normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
 
 export const referenceSpellingCommandId = {
@@ -13,10 +12,21 @@ export const referenceSpellingTitle = (direction: DslReferenceSpellingDirection,
     ? direction === "shorten" ? "参照を短縮形に変換" : "参照を正規参照に変換"
     : direction === "shorten" ? "Shorten Reference" : "Expand Reference");
 
-type ReferenceSpellingTicket = { uri: string; version: number; caret: number };
+type ReferenceSpellingStamp = {
+  owner: "local" | "multi-document"; host: number; publication: number; rootGeneration: number;
+  graphRevision?: number; rootId?: string;
+};
+type ReferenceSpellingTicket = {
+  uri: string; version: number; caret: number; anchor: number;
+  sourceRevision: number; editorStamp: number; stamp: ReferenceSpellingStamp;
+};
+const sameStamp = (a: ReferenceSpellingStamp | undefined, b: ReferenceSpellingStamp) =>
+  !!a && a.owner === b.owner && a.host === b.host && a.publication === b.publication && a.rootGeneration === b.rootGeneration &&
+  a.graphRevision === b.graphRevision && a.rootId === b.rootId;
 export type ReferenceSpellingExecutionAuthority = {
   compiled: CompiledDslDocument;
   sourceRevision: number;
+  stamp: ReferenceSpellingStamp;
   isCurrent: () => boolean;
   verifySavedGraph?: () => Promise<(() => boolean) | null>;
 };
@@ -27,33 +37,38 @@ const isWritableSource = (editor: vscode.TextEditor | undefined): editor is vsco
 
 export const registerVscodeReferenceSpellingFeature = ({
   activeSourceEditor,
-  peekAnalysis,
   readExecutionAuthority,
   displayLanguageFor = () => vscode.env?.language ?? "en"
 }: {
   activeSourceEditor: () => vscode.TextEditor | undefined;
-  peekAnalysis: (document: vscode.TextDocument) => NuiLanguageAnalysisSession | undefined;
   readExecutionAuthority: (document: vscode.TextDocument, raw: string) => ReferenceSpellingExecutionAuthority | null;
   displayLanguageFor?: () => string;
 }) => {
   const directions = ["shorten", "expand"] as const;
-  const query = (editor: vscode.TextEditor | undefined) => {
+  const editorStamps = new WeakMap<vscode.TextEditor, number>();
+  let nextEditorStamp = 0;
+  const editorStampFor = (editor: vscode.TextEditor) => {
+    const existing = editorStamps.get(editor);
+    if (existing !== undefined) return existing;
+    const stamp = ++nextEditorStamp;
+    editorStamps.set(editor, stamp);
+    return stamp;
+  };
+  const query = (editor: vscode.TextEditor, raw: string, authority: ReferenceSpellingExecutionAuthority) => {
     if (!isWritableSource(editor) || activeSourceEditor() !== editor || editor.selections.length !== 1) return undefined;
     const document = editor.document;
     const version = document.version;
     const uri = document.uri.toString();
     const caret = document.offsetAt(editor.selection.active);
-    const raw = document.getText();
-    const session = peekAnalysis(document);
-    if (!session || session.getSource() !== raw) return undefined;
-    const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision: session.getSourceRevision() };
-    const semantic = currentCompiledSemanticSnapshotFor(session, source);
-    if (!semantic) return undefined;
-    return {
-      raw, source, session,
-      edits: queryDslReferenceSpellingEdits(source, semantic.compiled, normalizedOffsetFromRaw(raw, caret)),
-      ticket: { uri, version, caret }
-    };
+    const anchor = document.offsetAt(editor.selection.anchor);
+    if (!authority.isCurrent()) return undefined;
+    const source = { normalizedSource: authority.compiled.spans.sourceMap.source, sourceRevision: authority.sourceRevision };
+    const edits = queryDslReferenceSpellingEdits(source, authority.compiled, normalizedOffsetFromRaw(raw, caret));
+    if (!authority.isCurrent() || activeSourceEditor() !== editor || !isWritableSource(editor) ||
+        editor.document !== document || document.version !== version || document.uri.toString() !== uri ||
+        editor.selections.length !== 1 || document.offsetAt(editor.selection.active) !== caret ||
+        document.offsetAt(editor.selection.anchor) !== anchor) return undefined;
+    return { edits, ticket: { uri, version, caret, anchor, sourceRevision: authority.sourceRevision, editorStamp: editorStampFor(editor), stamp: authority.stamp } };
   };
 
   const notify = (reason: "stale" | "no-alternative") => {
@@ -83,13 +98,14 @@ export const registerVscodeReferenceSpellingFeature = ({
       editor.selections.length === 1 && document.version === version && document.uri.toString() === uri &&
       document.offsetAt(editor.selection.active) === caret &&
       document.offsetAt(editor.selection.anchor) === anchor && document.getText() === raw;
-    if (ticket && (ticket.uri !== uri || ticket.version !== version || ticket.caret !== caret)) {
+    if (ticket && (ticket.uri !== uri || ticket.version !== version || ticket.caret !== caret || ticket.anchor !== anchor ||
+        ticket.editorStamp !== editorStamps.get(editor))) {
       notify("stale");
       return;
     }
 
     const authority = readExecutionAuthority(document, raw);
-    if (!authority || (ticket && authority.verifySavedGraph)) {
+    if (!authority || (ticket && (ticket.sourceRevision !== authority.sourceRevision || !sameStamp(ticket.stamp, authority.stamp)))) {
       notify("stale");
       return;
     }
@@ -130,8 +146,8 @@ export const registerVscodeReferenceSpellingFeature = ({
   const subscriptions = directions.map(direction =>
     vscode.commands.registerCommand(referenceSpellingCommandId[direction], (ticket?: ReferenceSpellingTicket) => execute(direction, ticket)));
   return {
-    availableFor: (editor: vscode.TextEditor) => {
-      const state = query(editor);
+    availableFor: (editor: vscode.TextEditor, raw: string, authority: ReferenceSpellingExecutionAuthority) => {
+      const state = query(editor, raw, authority);
       return state ? directions.flatMap(direction => state.edits[direction] ? [{ direction, ticket: state.ticket }] : []) : [];
     },
     dispose: () => subscriptions.forEach(subscription => subscription.dispose())

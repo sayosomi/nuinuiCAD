@@ -880,6 +880,46 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     };
   }
 
+  /** Borrow the already published exact root using its installed identity.
+   * Listing must not resolve the URI on disk or refresh the graph. */
+  captureReferenceSpellingPublication(document: vscode.TextDocument, raw: string) {
+    const documentId = this.diagnosticRootIdByDocument.get(document);
+    const state = documentId && this.rootByDocumentId.get(documentId);
+    const session = this.openDocumentAnalysis.peekWithCapturedSource(document, raw);
+    if (!documentId || !state?.graph || !session || !supportedDocument(document)) return null;
+    const { graph, diagnostics, rootGeneration, graphRevision, documentVersion, documentUri } = state;
+    const root = graph.rootSource;
+    const sourceRevision = session.getSourceRevision();
+    const rootNode = graph.nodes.get(documentId);
+    const publicationIsCurrent = () => !this.disposed && !document.isClosed &&
+      this.rootByDocumentId.get(documentId) === state && state.document === document &&
+      document.uri.toString() === documentUri && document.version === documentVersion &&
+      state.sourceText === raw && state.diagnosticsStatus === "current" &&
+      state.pending === null && !state.buildRequest && state.graph === graph && state.diagnostics === diagnostics &&
+      state.rootGeneration === rootGeneration && state.graphRevision === graphRevision &&
+      this.openDocumentAnalysis.peekWithCapturedSource(document, raw) === session &&
+      session.getSource() === raw && session.getSourceRevision() === sourceRevision;
+    if (!publicationIsCurrent() || !rootNode || root.kind !== "root-current" || root.documentId !== documentId ||
+        graph.rootDocumentId !== documentId || rootNode.artifact.source !== root ||
+        root.sourceRevision !== sourceRevision || normalizedSourceFor(raw) !== root.normalizedSource) return null;
+    if (!rootNode.artifact.imports.length) {
+      return { owner: "local" as const, session, sourceRevision, rootGeneration, isCurrent: publicationIsCurrent };
+    }
+    const compiled = diagnostics?.compiled;
+    if (!diagnostics || diagnostics.graph !== graph || diagnostics.documentVersion !== documentVersion ||
+        diagnostics.rootGeneration !== rootGeneration || !graph.valid || !compiled || !isLastGoodDslDocument(compiled) ||
+        !compiled.moduleRuntimeContext?.valid || compiled.moduleRuntimeContext.graph !== graph ||
+        compiled.moduleRuntimeContext.rootDocumentId !== documentId || compiled.statementMap.sourceRevision !== sourceRevision ||
+        compiled.spans.sourceMap.source !== root.normalizedSource || compiled.spans.sourceMap.sourceRevision !== sourceRevision ||
+        this.hasPendingSavedPickGraphObservation(diagnostics)) return null;
+    const observationsAreCurrent = this.captureStaleReferenceObservations(graph);
+    const isCurrent = () => publicationIsCurrent() && state.compiled === compiled && observationsAreCurrent();
+    return isCurrent() ? {
+      owner: "multi-document" as const, session, sourceRevision, rootGeneration, graphRevision,
+      documentId, snapshot: diagnostics, compiled, isCurrent
+    } : null;
+  }
+
   private readonly openScalarInspectionFile = open;
 
   /** Capture an exact active root without requesting a graph build or a saved-file read. */

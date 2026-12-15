@@ -19163,12 +19163,12 @@ it("#1838 production Source composition: ordinary traffic does not query spellin
   editor.selection = { anchor: at, active: at, start: at, end: at };
   editor.selections = [editor.selection];
   const hostModule = await import("./multiDocumentHost");
-  const original = VscodeMultiDocumentHost.prototype.diagnosticsStateFor;
+  const original = VscodeMultiDocumentHost.prototype.captureReferenceSpellingPublication;
   let spellingPeeks = 0;
-  const hostPeek = vi.spyOn(VscodeMultiDocumentHost.prototype, "diagnosticsStateFor")
-    .mockImplementation(function (this: VscodeMultiDocumentHost, candidate) {
-      if (new Error().stack?.includes("referenceSpellingCommandFeature")) spellingPeeks += 1;
-      return original.call(this, candidate);
+  const hostPeek = vi.spyOn(VscodeMultiDocumentHost.prototype, "captureReferenceSpellingPublication")
+    .mockImplementation(function (this: VscodeMultiDocumentHost, candidate, rawSource) {
+      spellingPeeks += 1;
+      return original.call(this, candidate, rawSource);
     });
   let context: ReturnType<typeof setup> | undefined;
   try {
@@ -19189,7 +19189,6 @@ it("#1838 production Source composition: ordinary traffic does not query spellin
     emitDocumentChange(document);
     for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
     actions(vscode.CodeActionTriggerKind.Automatic, "refactor");
-    actions(vscode.CodeActionTriggerKind.Invoke);
     expect(spellingPeeks).toBe(0);
     expect(editor.edit).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(host?.diagnosticsStateFor(documentHandle)).toMatchObject({ status: "current", owner: "local", documentVersion: 2 }));
@@ -19205,7 +19204,7 @@ it("#1838 production Source composition: ordinary traffic does not query spellin
       { start, end: at },
       "A"
     );
-    expect(spellingPeeks).toBe(3);
+    expect(spellingPeeks).toBe(2);
   } finally {
     hostPeek.mockRestore();
     // Unregister this production Host before mock workspace state is reset.
@@ -19297,8 +19296,8 @@ it.each([
           { isCancellationRequested: false } as vscode.CancellationToken) as vscode.CodeAction[];
         expect(await observe.run(() => {
           for (const [trigger, only] of [
-            [vscode.CodeActionTriggerKind.Invoke, "refactor"], [vscode.CodeActionTriggerKind.Automatic, "refactor"],
-            [99, "refactor"], [vscode.CodeActionTriggerKind.Invoke, undefined]
+            [vscode.CodeActionTriggerKind.Automatic, "refactor"], [99, "refactor"],
+            [vscode.CodeActionTriggerKind.Invoke, "quickfix"]
           ] as const) {
             expect(actions(trigger, only).filter(action => /nuinuiCAD\.(shorten|expand)Reference/.test(action.command?.command ?? ""))).toEqual([]);
           }
@@ -19400,14 +19399,13 @@ const observeReferenceSpellingWork = (host: VscodeMultiDocumentHost) => {
     spelling: [] as Array<[string, number]>, proofOrder: [] as string[]
   });
   const context = new AsyncLocalStorage<ReturnType<typeof empty>>();
-  // Only the acquisition peek in the new execution adapter counts here;
-  // the same Host method remains freely usable for ordinary diagnostics,
-  // Hover and the existing synchronous local Refactor listing.
-  const diagnostics = host.diagnosticsStateFor.bind(host);
-  const authority = vi.spyOn(host, "diagnosticsStateFor").mockImplementation(document => {
+  // Only capture for the exact spelling publication is counted here;
+  // the ordinary diagnostics owner remains available to other consumers.
+  const capture = host.captureReferenceSpellingPublication.bind(host);
+  const authority = vi.spyOn(host, "captureReferenceSpellingPublication").mockImplementation((document, raw) => {
     const work = context.getStore();
-    if (work && /(?:Object\.)?readExecutionAuthority \(/.test(new Error().stack ?? "")) work.authorityReads++;
-    return diagnostics(document);
+    if (work) work.authorityReads++;
+    return capture(document, raw);
   });
   const originalVerify = host.verifySavedPickGraph.bind(host);
   let afterProof: (() => void) | undefined;
@@ -19513,12 +19511,10 @@ it.each([
     try {
       switch (scenario) {
         case "unavailable":
-          externalSpy = vi.spyOn(host, "diagnosticsStateFor").mockReturnValueOnce({
-            status: "unavailable", rootGeneration: current.rootGeneration, documentVersion: 1
-          });
+          host.dispose();
           break;
         case "stale":
-          externalSpy = vi.spyOn(host, "diagnosticsStateFor").mockReturnValueOnce({ ...current, documentVersion: 0 });
+          doc.version++;
           break;
         case "missing dependency":
           await rm(library);
@@ -19550,7 +19546,7 @@ it.each([
           break;
       }
       const work = await observe.run(commandHandlerFor("nuinuiCAD.shortenReference")!);
-      const beforeProof = scenario === "unavailable" || scenario === "stale";
+      const beforeProof = scenario === "unavailable" || scenario === "stale" || scenario === "pending observation";
       expect(work.proofOrder).toEqual(beforeProof ? [] : shadowed ? ["start", "done", "query"] : ["start", "done"]);
       expect(work.spelling).toEqual(shadowed ? [[source, caret]] : []);
       // A changed/deleted dependency can legitimately start the Host's
@@ -23508,3 +23504,203 @@ it("#2310 rejects an old graph Layer F12 after saved dependency replacement and 
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+it.each([
+  ["local", "shorten"], ["local", "expand"],
+  ["import-only", "shorten"], ["import-only", "expand"],
+  ["instance", "shorten"], ["instance", "expand"]
+] as const)("#2124 lists the exact spelling direction on the registered Refactor entry (%s, %s)", async (mode, direction) => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2124-"));
+  const path = join(folder, "root.nui");
+  const library = join(folder, "library.nui");
+  const imported = mode !== "local";
+  const from = direction === "shorten" ? "::Front::A" : "A";
+  const to = direction === "shorten" ? "A" : "::Front::A";
+  const dependency = "nui 1\nexport module Public() {\n  point X = coordinate(x: 20, y: 20)\n}\n";
+  const source = [
+    "nui 1", ...(imported ? ['import "./library.nui" as lib'] : []),
+    ...(mode === "instance" ? ["instance Use = lib::Public()"] : []),
+    "group Front {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 5, y: 0)",
+    `  line L = segment(start: ${from}, end: B) // unchanged`, "}", ""
+  ].join("\n");
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    if (imported) await writeFile(library, dependency);
+    const doc = documentFor(path, `file://${path}`, source);
+    const raw = doc.getText;
+    doc.getText = (range?: vscode.Range) => range ? raw().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : raw();
+    doc.languageId = "nui";
+    const begin = source.indexOf("start: ") + "start: ".length;
+    const at = doc.positionAt(begin + from.length);
+    const editor = editorFor(doc);
+    editor.selection = {start: at, end: at, active: at, anchor: at};
+    editor.selections = [editor.selection];
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const native = doc as unknown as vscode.TextDocument;
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const owner = imported ? "multi-document" : "local";
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({status: "current", owner, documentVersion: doc.version}));
+    const state = host.diagnosticsStateFor(native);
+    const compiled = state.status === "current" && state.owner === "multi-document"
+      ? state.snapshot.compiled : compileDslDocument(source);
+    if (!compiled) throw new Error("Expected a compiled current root");
+    const anchor = compiled.statements.findIndex(stmt => stmt.kind === "element" && stmt.name === "A");
+    const line = compiled.statements.findIndex(stmt => stmt.kind === "element" && stmt.name === "L");
+    const anchorId = compiled.statementMap?.elementIdByStatementIndex.get(anchor);
+    expect(anchorId).toBeTruthy();
+    expect(compiled.sourceElementsByStatementIndex.get(line)).toMatchObject({type: "line", startPoint: {mode: "reference", pointId: anchorId}});
+    const provider = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!.provider as vscode.CodeActionProvider;
+    const spelling = (triggerKind: number, only?: string, cancelled = false) => (provider.provideCodeActions(
+      native, undefined as never, { diagnostics: [], triggerKind, only: only as unknown as vscode.CodeActionKind },
+      {isCancellationRequested: cancelled} as vscode.CancellationToken
+    ) as vscode.CodeAction[]).filter(action => /^nuinuiCAD\.(shorten|expand)Reference$/.test(action.command?.command ?? ""));
+    const invoke = vscode.CodeActionTriggerKind.Invoke;
+    expect(spelling(vscode.CodeActionTriggerKind.Automatic, "refactor")).toEqual([]);
+    expect(spelling(99, "refactor")).toEqual([]);
+    expect(spelling(invoke, "quickfix")).toEqual([]);
+    const cmd = `nuinuiCAD.${direction}Reference`;
+    for (const only of ["refactor.rewrite", "refactor", undefined]) {
+      expect.soft(spelling(invoke, only).map(action => action.command?.command)).toEqual([cmd]);
+    }
+    const explicit = spelling(invoke, "refactor.rewrite")[0]?.command;
+    if (explicit) {
+      await commandHandlerFor(explicit.command)!(...(explicit.arguments ?? []));
+      expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {undoStopBefore: true, undoStopAfter: true});
+      expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith({start: doc.positionAt(begin), end: at}, to);
+      const [range, replacement] = editor.editBuilder.replace.mock.calls[0]!;
+      const changed = source.slice(0, doc.offsetAt(range.start)) + replacement + source.slice(doc.offsetAt(range.end));
+      expect(changed).toBe(source.slice(0, begin) + to + source.slice(begin + from.length));
+      doc.setSourceText(changed);
+      doc.version++;
+      emitDocumentChange(doc);
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({status: "current", owner, documentVersion: doc.version}));
+      const refreshed = host.diagnosticsStateFor(native);
+      const reparsed = refreshed.status === "current" && refreshed.owner === "multi-document"
+        ? refreshed.snapshot.compiled : compileDslDocument(changed);
+      const newAnchor = reparsed?.statements.findIndex(stmt => stmt.kind === "element" && stmt.name === "A") ?? -1;
+      const newLine = reparsed?.statements.findIndex(stmt => stmt.kind === "element" && stmt.name === "L") ?? -1;
+      expect(newAnchor).toBe(anchor);
+      expect(newLine).toBe(line);
+      const refreshedId = reparsed?.statementMap?.elementIdByStatementIndex.get(newAnchor);
+      expect(refreshedId).toBeTruthy();
+      expect(reparsed?.sourceElementsByStatementIndex.get(newLine)).toMatchObject({
+        type: "line", startPoint: {mode: "reference", pointId: refreshedId}
+      });
+    }
+    if (imported) expect(await readFile(library, "utf8")).toBe(dependency);
+  } finally {
+    try { for (const subscription of context?.subscriptions ?? []) subscription.dispose(); }
+    finally { await rm(folder, {recursive: true, force: true}); }
+  }
+}, 15_000);
+
+it.each(["new graph", "silent saved change", "silent saved deletion", "anchor drift", "same URI reopen", "same document different editor"] as const)(
+  "#2124 graph tickets reject %s after passive listing", async scenario => {
+    const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2124-ticket-"));
+    const path = join(folder, "root.nui");
+    const library = join(folder, "library.nui");
+    const initialLibrary = "nui 1\nexport module Public() {\n  point X = coordinate(x: 20, y: 20)\n}\n";
+    const changedLibrary = initialLibrary.replace("20, y: 20", "25, y: 20");
+    const source = ["nui 1", 'import "./library.nui" as lib', "instance Use = lib::Public()",
+      "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 5, y: 0)", "line L = segment(start: ::A, end: B)", ""].join("\r\n");
+    let context: ReturnType<typeof setup> | undefined;
+    try {
+      await writeFile(path, source);
+      await writeFile(library, initialLibrary);
+      const doc = documentFor(path, `file://${path}`, source);
+      doc.languageId = "nui";
+      const read = doc.getText;
+      doc.getText = vi.fn((range?: vscode.Range) => range ? read().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : read());
+      const offset = source.lastIndexOf("::A") + "::A".length;
+      const at = doc.positionAt(offset);
+      const editor = editorFor(doc);
+      editor.selection = {start: at, end: at, active: at, anchor: at};
+      editor.selections = [editor.selection];
+      context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+      let target = doc;
+      let activeEditor = editor;
+      const native = doc as unknown as vscode.TextDocument;
+      const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+      const current = () => {
+        const s = host.diagnosticsStateFor(native);
+        return s.status === "current" && s.owner === "multi-document" ? s : null;
+      };
+      await vi.waitFor(() => expect(current()?.snapshot.graph.valid).toBe(true));
+      const initial = current()!.snapshot;
+      const provider = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!.provider as vscode.CodeActionProvider;
+      const listing = (cancelled = false) => (provider.provideCodeActions(target as unknown as vscode.TextDocument, undefined as never, {
+        diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: undefined
+      }, {isCancellationRequested: cancelled} as vscode.CancellationToken) as vscode.CodeAction[]).filter(a =>
+        a.command?.command === "nuinuiCAD.shortenReference");
+      const io = vi.spyOn(realpathSync, "native");
+      const observe = observeReferenceSpellingWork(host);
+      try {
+        expect(listing(true)).toEqual([]);
+        vi.mocked(doc.getText).mockClear();
+        io.mockClear();
+        let offered: vscode.CodeAction[] = [];
+        const work = await observe.run(() => { offered = listing(); });
+        expect(offered).toHaveLength(1);
+        expect(io).not.toHaveBeenCalled();
+        expect(doc.getText).toHaveBeenCalledTimes(1);
+        expect(work).toMatchObject({saved: 0, graph: 0, compile: 0, sessions: 0, evaluation: 0, rustRequests: 0, index: 0,
+          authorityReads: 1, spelling: [[source.replace(/\r\n/g, "\n"), source.replace(/\r\n/g, "\n").lastIndexOf("::A") + 3]]});
+        const listed = offered[0]!.command!;
+        expect(JSON.parse(JSON.stringify(listed.arguments))).toEqual(listed.arguments);
+        if (scenario === "anchor drift") {
+          editor.selection.anchor = doc.positionAt(offset - 1);
+        } else if (scenario === "same document different editor") {
+          const otherEditor = editorFor(doc);
+          otherEditor.selection = {start: at, end: at, active: at, anchor: at};
+          otherEditor.selections = [otherEditor.selection];
+          mocks.activeTextEditor = otherEditor;
+          emitActiveEditorChange(otherEditor);
+          activeEditor = otherEditor;
+          expect(listing()).toHaveLength(1);
+        } else if (scenario === "same URI reopen") {
+          const reopened = documentFor(path, `file://${path}`, source);
+          reopened.languageId = "nui";
+          const reopenedEditor = editorFor(reopened);
+          reopenedEditor.selection = {start: at, end: at, active: at, anchor: at};
+          reopenedEditor.selections = [reopenedEditor.selection];
+          mocks.textDocuments = [reopened];
+          emitDocumentClose(doc);
+          emitDocumentOpen(reopened);
+          mocks.activeTextEditor = reopenedEditor;
+          emitActiveEditorChange(reopenedEditor);
+          target = reopened;
+          activeEditor = reopenedEditor;
+          await vi.waitFor(() => expect(listing()).toHaveLength(1));
+          expect(reopened.version).toBe(doc.version);
+        } else {
+          if (scenario === "silent saved deletion") await rm(library);
+          else await writeFile(library, changedLibrary);
+          if (scenario === "new graph") {
+            mocks.savedFileWatchers[0]!.change!(vscode.Uri.file(library));
+            await vi.waitFor(() => {
+              const next = current()?.snapshot;
+              expect(next?.graph.valid).toBe(true);
+              expect(next?.graph).not.toBe(initial.graph);
+              expect(next?.documentVersion).toBe(1);
+            });
+          } else {
+            expect(current()!.snapshot).toBe(initial);
+          }
+        }
+        const result = await observe.run(() => commandHandlerFor(listed.command)!(...listed.arguments!));
+        expect(editor.edit).not.toHaveBeenCalled();
+        expect(activeEditor.edit).not.toHaveBeenCalled();
+        expect(target.getText()).toBe(source);
+        expect(result.spelling).toEqual([]);
+        expect(result.proofOrder).toEqual(scenario.startsWith("silent saved") ? ["start", "done"] : []);
+        expect(mocks.showInformationMessage).toHaveBeenCalledWith(expect.stringMatching(/^Cannot verify the reference/));
+      } finally {
+        io.mockRestore();
+        observe.dispose();
+      }
+    } finally {
+      try { for (const subscription of context?.subscriptions ?? []) subscription.dispose(); }
+      finally { await rm(folder, {recursive: true, force: true}); }
+    }
+  }, 15_000);

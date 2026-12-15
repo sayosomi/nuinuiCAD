@@ -7,6 +7,7 @@ import { normalizedOffsetFromRaw } from "./sourceOffsetAdapter";
 import {
   referenceSpellingCommandId,
   referenceSpellingTitle,
+  type ReferenceSpellingExecutionAuthority,
   type registerVscodeReferenceSpellingFeature
 } from "./referenceSpellingCommandFeature";
 import { conversionTicketFor, geometryConstConversionCommands, geometryConstConversionTitle } from "./geometryConstConversionCommandFeature";
@@ -41,6 +42,7 @@ type RefactorCodeActionProviderHost = {
     source: SourceSnapshot;
     compiled: CompiledDslDocument | null;
     graphCoordinateCompiled?: CompiledDslDocument;
+    spellingAuthority?: ReferenceSpellingExecutionAuthority;
   } | null;
   displayLanguageFor?: () => string;
   referenceSpellingFor?: ReturnType<typeof registerVscodeReferenceSpellingFeature>["availableFor"];
@@ -133,6 +135,7 @@ export const createNuiRefactorCodeActionProvider = ({
     const requested = (kind: vscode.CodeActionKind): boolean => kindRequestedBy(kind, context.only);
     const actions: vscode.CodeAction[] = [];
     let moveInsertAt = 0;
+    let spelling: ReturnType<NonNullable<RefactorCodeActionProviderHost["referenceSpellingFor"]>> = [];
 
     const extractRequested = requested(vscode.CodeActionKind.RefactorExtract);
     const inlineRequested = requested(vscode.CodeActionKind.RefactorInline);
@@ -182,7 +185,13 @@ export const createNuiRefactorCodeActionProvider = ({
             titleFor("angle-distance", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID
           ));
         }
-        if (!isCurrent()) actions.length = 0;
+        if (rewriteRequested && selections.length === 1 && exact.spellingAuthority && referenceSpellingFor) {
+          spelling = referenceSpellingFor(editor, exact.rawSource, exact.spellingAuthority);
+        }
+        if (!isCurrent()) {
+          actions.length = 0;
+          spelling = [];
+        }
       }
     }
 
@@ -213,17 +222,13 @@ export const createNuiRefactorCodeActionProvider = ({
       }
     }
 
-    if (referenceSpellingFor && context.only &&
-        kindRequestedBy(vscode.CodeActionKind.RefactorRewrite, context.only) &&
-        context.triggerKind === vscode.CodeActionTriggerKind.Invoke) {
-      for (const { direction, ticket } of referenceSpellingFor(editor)) {
-        actions.push(actionFor(
-          referenceSpellingTitle(direction, displayLanguageFor()),
-          vscode.CodeActionKind.RefactorRewrite,
-          referenceSpellingCommandId[direction],
-          [ticket]
-        ));
-      }
+    for (const { direction, ticket } of spelling) {
+      actions.push(actionFor(
+        referenceSpellingTitle(direction, displayLanguageFor()),
+        vscode.CodeActionKind.RefactorRewrite,
+        referenceSpellingCommandId[direction],
+        [ticket]
+      ));
     }
     return actions;
   }

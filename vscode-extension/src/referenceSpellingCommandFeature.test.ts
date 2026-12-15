@@ -67,23 +67,29 @@ const host = () => {
   const session = createLanguageAnalysisSession(source);
   const replaceSource = vi.spyOn(session, "replaceSource");
   const peek = vi.fn(() => session as typeof session | undefined);
+  const readAuthority = (_doc: unknown, raw: string) => {
+    const local = peek();
+    if (!local || local.getSource() !== raw) return null;
+    const sourceRevision = local.getSourceRevision();
+    const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision };
+    const compiled = currentCompiledSemanticSnapshotFor(local, source)?.compiled;
+    if (!compiled) return null;
+    return {
+      compiled, sourceRevision,
+      stamp: {owner: "local" as const, host: 1, publication: 1, rootGeneration: sourceRevision},
+      isCurrent: () => peek() === local && currentCompiledSemanticSnapshotFor(local, source)?.compiled === compiled
+    };
+  };
   const feature = registerVscodeReferenceSpellingFeature({
     activeSourceEditor: () => mocks.active as vscode.TextEditor | undefined,
-    peekAnalysis: peek,
-    readExecutionAuthority: (_doc, raw) => {
-      const local = peek();
-      if (!local || local.getSource() !== raw) return null;
-      const sourceRevision = local.getSourceRevision();
-      const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision };
-      const compiled = currentCompiledSemanticSnapshotFor(local, source)?.compiled;
-      if (!compiled) return null;
-      return {
-        compiled, sourceRevision,
-        isCurrent: () => peek() === local && currentCompiledSemanticSnapshotFor(local, source)?.compiled === compiled
-      };
-    }
+    readExecutionAuthority: readAuthority
   });
-  return { initial, document, editor, feature, edit, replace, replaceSource, session, peek,
+  const available = () => {
+    const raw = document.getText();
+    const proof = readAuthority(document, raw);
+    return proof ? feature.availableFor(editor as unknown as vscode.TextEditor, raw, proof) : [];
+  };
+  return { initial, document, editor, feature, available, edit, replace, replaceSource, session, peek,
     select: (offset: number) => { selection.active = selection.anchor = positionAt(offset); },
     alter: (next: string) => { source = next; version += 1; }
   };
@@ -95,7 +101,7 @@ describe("#1838 S1 native reference spelling commands", () => {
   it("uses the existing compiled snapshot, preserves CRLF and groups one exact replacement into a native Undo step", async () => {
     const h = host();
     expect(h.peek).not.toHaveBeenCalled(); // registration does not admit analysis
-    const choices = h.feature.availableFor(h.editor as unknown as vscode.TextEditor);
+    const choices = h.available();
     expect(choices.map(x => x.direction)).toEqual(["shorten"]);
     await mocks.commands.get(referenceSpellingCommandId.shorten)!(choices[0]!.ticket);
     expect(h.document.getText()).toBe(fixture("A"));
@@ -121,7 +127,7 @@ describe("#1838 S1 native reference spelling commands", () => {
     const h = host();
     const caret = h.initial.indexOf("::Front::A") + "::Front::A".length + 1;
     h.select(caret);
-    expect(h.feature.availableFor(h.editor as unknown as vscode.TextEditor)).toEqual([]);
+    expect(h.available()).toEqual([]);
     await mocks.commands.get(referenceSpellingCommandId.shorten)!();
     expect(h.edit).not.toHaveBeenCalled();
     expect(mocks.notify).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^No equivalent reference spelling/));
@@ -129,7 +135,7 @@ describe("#1838 S1 native reference spelling commands", () => {
 
   it("refuses a stale menu target even if a fresh analysis is available at the same caret", async () => {
     const h = host();
-    const [choice] = h.feature.availableFor(h.editor as unknown as vscode.TextEditor);
+    const [choice] = h.available();
     h.alter(h.initial.replace("untouched", "changed"));
     h.session.replaceSource(h.document.getText());
     await mocks.commands.get(referenceSpellingCommandId.shorten)!(choice!.ticket);
