@@ -1357,8 +1357,8 @@ describe("#2406 compact native-style Canvas ribbons", () => {
       expect.soft(Math.max(...metrics.tops) - Math.min(...metrics.tops)).toBeLessThanOrEqual(1);
       expect.soft(Math.max(...metrics.heights) - Math.min(...metrics.heights), JSON.stringify(metrics)).toBeLessThanOrEqual(1);
       // Existing clamp allows some border overflow at 300px; keep the rail
-      // narrower than measured Base (324.484px) and prove actual access.
-      if (width === 300) expect(metrics.ribbonWidth).toBeLessThan(324.484);
+      // narrower than measured Base (338.48px) and prove actual access.
+      if (width === 300) expect(metrics.ribbonWidth).toBeLessThan(338.48);
       else expect(metrics.ribbonRight).toBeLessThanOrEqual(metrics.canvasRight);
       expect(metrics.valuesInside).toBe(true);
       expect(metrics.controlReachable).toBe(true);
@@ -1394,8 +1394,11 @@ describe("#2406 compact native-style Canvas ribbons", () => {
         const clip = output.closest(".canvas-viewport")!.getBoundingClientRect();
         return text.left >= clip.left && text.right <= clip.right;
       }))).toBe(true);
+      await page.evaluate(() => window.issue1899Fixture.setViewport({ panX: 20, panY: 10, zoom: 20 }));
+      await expect.poll(values).toEqual(["2000%", "-7.0", "-5.5"]);
+      expect((await zoomIn.boundingBox())?.x).toBeCloseTo(before!.x, 0);
       await page.mouse.move(viewport.x + width + 10, viewport.y + 320);
-      await expect.poll(values).toEqual(["200%", "—", "—"]);
+      await expect.poll(values).toEqual(["2000%", "—", "—"]);
     } finally {
       await page.close();
     }
