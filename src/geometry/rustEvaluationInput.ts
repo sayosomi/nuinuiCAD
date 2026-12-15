@@ -1,4 +1,4 @@
-import { isScalarInspectionSelector } from "../scalars/scalarInspection";
+import { isLoopScalarInspectionSelector, isScalarInspectionSelector, type LoopScalarInspectionSelector } from "../scalars/scalarInspection";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import type { CadElement, DrawingModifierDefinition, ElementId } from "../types/geometry";
 import { isRustLinearMutationEligible } from "../scalars/linearMutationEvaluator";
@@ -33,7 +33,7 @@ const isGeometryInputTargetList = (
 ): target is readonly GeometryInputTarget[] => Array.isArray(target);
 
 export type EvaluateDocumentInput = {
-  inspectionSelector?: ScalarInspectionSelector;
+  inspectionSelector?: ScalarInspectionSelector | LoopScalarInspectionSelector;
   elements: CadElement[];
   evaluationOrder?: readonly ElementId[];
   transformationRecipes?: readonly import("@nuinuicad/nui-language").TransformationRecipe[] | {
@@ -99,7 +99,10 @@ export const buildRustEvaluationInput = (
     : undefined;
   return {
     elements,
-    ...(isScalarInspectionSelector(options.inspectionSelector) ? { inspectionSelector: options.inspectionSelector } : {}),
+    ...(options.loopInspectionSelector === undefined && isScalarInspectionSelector(options.inspectionSelector)
+      ? { inspectionSelector: options.inspectionSelector }
+      : options.inspectionSelector === undefined && isLoopScalarInspectionSelector(options.loopInspectionSelector)
+        ? { inspectionSelector: options.loopInspectionSelector } : {}),
     ...(options.evaluationOrder ? { evaluationOrder: options.evaluationOrder } : {}),
     ...(options.transformationRecipes?.length
       ? {

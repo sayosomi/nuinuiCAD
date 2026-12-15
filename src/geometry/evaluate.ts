@@ -1,6 +1,10 @@
 import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
-import { createScalarInspectionCapture, isScalarInspectionSelector, type ScalarInspectionFrame } from "../scalars/scalarInspection";
+import {
+  createScalarInspectionCapture, isLoopScalarInspectionSelector, isScalarInspectionSelector,
+  type LoopScalarInspectionResult, type LoopScalarInspectionSelector, type ScalarInspectionFrame
+} from "../scalars/scalarInspection";
+import { createGenericLoopInspectionCapture, createOrderedLoopInspectionCapture, type IterationScalarInspection } from "../scalars/loopScalarInspectionCapture";
 import { extractPathInterval, type ExtractBoundary } from "./extractPathInterval";
 import type {
   CadElement,
@@ -120,6 +124,8 @@ import { resolveDerivedPoint } from "../model/pointAnchorsRuntime";
 export type EvaluateElementsOptions = {
   evaluationLimitIndex?: number;
   inspectionSelector?: ScalarInspectionSelector;
+  /** The separate loop selector is not a declaration inspection. */
+  loopInspectionSelector?: LoopScalarInspectionSelector;
   /** Compiler-resolved dependency-first element order. */
   evaluationOrder?: readonly ElementId[];
   /** The complete compiler-owned graph, including conditional activation facts. */
@@ -261,7 +267,7 @@ const branchForController = (value: Extract<ScalarEvaluation, { status: "ok" }>[
 export const evaluateElements = (
   elements: CadElement[],
   options: EvaluateElementsOptions = {}
-): EvaluationResultWithDrawingModifierInspection => {
+): EvaluationResultWithDrawingModifierInspection & { loopInspectionResult?: LoopScalarInspectionResult } => {
   if (options.propertyBindingEntries?.length && !options.scalarProgram) {
     throw new Error(
       "evaluateElements: propertyBindingEntries was given without a scalarProgram - " +
@@ -683,8 +689,12 @@ export const evaluateElements = (
       })
     );
   };
-  const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
+  const inspectionSelector = options.loopInspectionSelector === undefined && isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
   const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById) : undefined;
+  const loopInspectionSelector = options.inspectionSelector === undefined && isLoopScalarInspectionSelector(options.loopInspectionSelector)
+    ? options.loopInspectionSelector : undefined;
+  const loopInspection = loopInspectionSelector?.route === "generic" ? createGenericLoopInspectionCapture(loopInspectionSelector) : undefined;
+  const orderedLoopInspection = loopInspectionSelector?.route === "ordered" ? createOrderedLoopInspectionCapture(loopInspectionSelector) : undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;
   const linearMutationResolver = linearMutationEnabled
     ? createDocumentLinearScalarBindingResolver(
@@ -898,6 +908,7 @@ export const evaluateElements = (
   // Keys are the arrays owned by a single generated iteration, never an
   // authored loop id or its numeric value. Results cannot escape that frame.
   const frameBindingLookups = new WeakMap<readonly ForGroupIterationBinding[], (bindingId: BindingId) => ScalarEvaluation>();
+  let selectedLoopFrame: { variables: readonly ForGroupIterationBinding[]; inspection: IterationScalarInspection } | undefined;
   const scalarBindingLookupFor = (
     iterationVariables: readonly ForGroupIterationBinding[]
   ): ((bindingId: BindingId) => ScalarEvaluation) => {
@@ -916,7 +927,8 @@ export const evaluateElements = (
       if (binding.bindingId.startsWith(prefix)) scopes.add(`for:${binding.bindingId.slice(prefix.length)}`);
       binders.set(binding.bindingId, iterationValue(binding));
     }
-    const resolve = declarationResolver?.forIteration?.(scopes, binders) ?? base;
+    const resolve = declarationResolver?.forIteration?.(scopes, binders,
+      selectedLoopFrame?.variables === iterationVariables ? selectedLoopFrame.inspection : undefined) ?? base;
     const lookup = (bindingId: BindingId): ScalarEvaluation => {
       for (let index = iterationVariables.length - 1; index >= 0; index--) {
         const candidate = iterationVariables[index]!;
@@ -3116,6 +3128,19 @@ export const evaluateElements = (
           kind: "exit",
           sourceOrder: immutableForGroupPlan?.executionOwner?.exitSourceOrder ?? mutationOwner.exitSourceOrder
         });
+        const observeOrderedLoop = loopInspectionSelector?.ownerElementId === (sourceElement ?? element).id &&
+          !sourceElement && !ancestorOccurrencePath.length && !ancestorIterationVariables.length &&
+          forGroupElement.parentGroupId == null &&
+          forGroupElement.iterationSource === undefined && forGroupElement.iterationSourceValueId === undefined &&
+          forGroupElement.iterationSourceOrder === undefined && forGroupElement.iterationElementValueType === undefined &&
+          forGroupElement.iterationElementType === undefined &&
+          !iterationValueOverrides && !iterationRecordFieldOverrides && !iterationGeometryMembersForLoop &&
+          !moduleMutationOwner && !immutableForGroupPlan?.carries.length &&
+          !immutableForGroupPlan?.geometryCarries?.length && !immutableForGroupPlan?.collectionCarries?.length &&
+          !immutableForGroupPlan?.geometryCollectionCarries?.length &&
+          templates.every(template => template.type === "freePoint" || template.type === "line") &&
+          orderedLoopInspection?.beginRoot(mutationOwner.ownerStatementId, forGroupElement.id,
+            element.id, mutationOwner.scopeId, iterationBindingId, statements);
         let expandedIteration = -1;
         let generatedByTemplateId = new Map<ElementId, CadElement>();
         let rowByTemplateId = new Map<ElementId, ForGroupGeneratedRow>();
@@ -3125,6 +3150,7 @@ export const evaluateElements = (
         const frameInputs = frameInputIdsByOwner.get(mutationOwner.ownerStatementId);
         const outcome = linearMutationResolver.runForGroup({
           ownerStatementId: mutationOwner.ownerStatementId,
+          ...(observeOrderedLoop ? { inspection: orderedLoopInspection } : {}),
           ...(frameInputs && options.typedDependencyGraph ? {
             activeBindingPrerequisites: (
               endpointId: string,
@@ -3255,12 +3281,24 @@ export const evaluateElements = (
           return "completed";
         });
         if (outcome === "stopped") return;
+        if (observeOrderedLoop) orderedLoopInspection?.completeRoot();
         return;
       }
 
-      const ownedTemplateIds = new Set(
-        forGroupOwnedTemplateElements(elements, (sourceElement ?? element).id).map((templateElement) => templateElement.id)
-      );
+      const ownerId = (sourceElement ?? element).id;
+      const ownedTemplates = forGroupOwnedTemplateElements(elements, ownerId);
+      const ownedTemplateIds = new Set(ownedTemplates.map((templateElement) => templateElement.id));
+      const observeLoop = loopInspectionSelector?.ownerElementId === ownerId &&
+        loopInspectionSelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
+        !sourceElement && !ancestorOccurrencePath.length && !ancestorIterationVariables.length &&
+        forGroupElement.parentGroupId == null &&
+        forGroupElement.iterationSource === undefined && forGroupElement.iterationSourceValueId === undefined &&
+        forGroupElement.iterationSourceOrder === undefined && forGroupElement.iterationElementValueType === undefined &&
+        forGroupElement.iterationElementType === undefined &&
+        !iterationValueOverrides && !iterationRecordFieldOverrides && !iterationGeometryMembersForLoop &&
+        !moduleMutationOwner && !immutableForGroupPlan &&
+        ownedTemplates.every(template => template.type === "freePoint" || template.type === "line") &&
+        loopInspection?.beginRoot(ownerId, forGroupElement.id, iterationBindingId);
 
       const numericRecordFieldIds = forGroupElement.iterationRecordProjection
         ? new Set(forGroupElement.iterationRecordProjection.fields.filter((field) => field.type.kind === "number").map((field) => field.bindingId))
@@ -3286,6 +3324,9 @@ export const evaluateElements = (
         const childAncestorIterationVariables = [...ancestorIterationVariables,
           numericRecordFields?.size ? { ...iterationVariable, numericRecordFields } : iterationVariable
         ];
+        const inspection = observeLoop
+          ? loopInspection?.beginIteration(iterationIndex, iterationVariable.bindingId, iterationVariable.value) : undefined;
+        if (inspection) selectedLoopFrame = { variables: childAncestorIterationVariables, inspection };
         const childAncestorElementIdMap = new Map(ancestorElementIdMap);
         for (const [generatedId, templateElementId] of templateElementIdByGeneratedId) {
           if (ownedTemplateIds.has(templateElementId)) childAncestorElementIdMap.set(templateElementId, generatedId);
@@ -3315,7 +3356,9 @@ export const evaluateElements = (
           commitGeometryCollectionCarries();
           commitGeometryCarries();
         });
+        if (inspection) selectedLoopFrame = undefined;
       }
+      if (observeLoop) loopInspection?.completeRoot();
       return;
     }
 
@@ -4471,6 +4514,8 @@ export const evaluateElements = (
     }
   }
 
+  const loopInspectionResult = loopInspection?.result() ?? orderedLoopInspection?.result(publishedComputedScalarBindingVersions);
+
   if (orderedVisibilityValues.size || orderedEnabledEntries.size) {
     const finalDrawingRuntime = effectiveDrawingModifierRuntimeById(
       gateElements.map(element => {
@@ -4640,6 +4685,7 @@ export const evaluateElements = (
     forGroupEffectiveShowGeneratedIds,
     ...(moduleParameterOccurrences.size ? { moduleParameterOccurrences } : {}),
     ...(inspectionResult ? { inspectionResult } : {}),
+    ...(loopInspectionResult ? { loopInspectionResult } : {}),
     ...(publishedComputedScalarBindings ? { computedScalarBindings: publishedComputedScalarBindings } : {}),
     ...(publishedComputedScalarBindingVersions ? { computedScalarBindingVersions: publishedComputedScalarBindingVersions } : {})
   };

@@ -1,3 +1,4 @@
+import type { LoopScalarInspectionSelector, LoopScalarInspectionResult, LoopWireWitness, LoopWireProducer } from "@nuinuicad/nui-language";
 import type {
   CadElement, ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
   ScalarInspectionSelector, ScalarValue, TypedScalarExpression
@@ -181,7 +182,7 @@ const childrenFor = (
 
 export type ScalarInspectionFrame = {
   observe: (node: TypedScalarExpression, evaluation: ScalarEvaluation) => void;
-  finish: (published: ScalarEvaluation) => ScalarInspectionResult | null;
+  finish: (published: ScalarEvaluation, wireShellBytes?: (owner: Value) => number) => ScalarInspectionResult | null;
 };
 
 export type ScalarInspectionCapture = {
@@ -287,7 +288,7 @@ export const createScalarInspectionCapture = (
           if (retained > MAX_BYTES) { invalid = true; return; }
           values.set(node, value);
         },
-        finish: (published) => {
+        finish: (published, wireShellBytes) => {
           const ownerRoot = values.get(root);
           if (invalid || !ownerRoot || published.status !== "ok" ||
               published.type.kind !== ownerRoot.kind || !sameValue(ownerRoot, published.value)) return null;
@@ -299,7 +300,8 @@ export const createScalarInspectionCapture = (
           const rows: ScalarInspectionNode[] = [];
           type Row = { node: TypedScalarExpression; parent: Row | null; role?: ScalarInspectionRole; depth: number; pathBytes: number };
           const work: Row[] = [{ node: target, parent: null, depth: 0, pathBytes: 2 }];
-          let bytes = resultShellBytes(selector, ownerRoot);
+          let bytes = wireShellBytes?.(ownerRoot) ?? resultShellBytes(selector, ownerRoot);
+          if (bytes > MAX_BYTES) return null;
           while (work.length) {
             const row = work.pop()!;
             const value = values.get(row.node);
@@ -445,54 +447,7 @@ export const parseScalarInspectionResult = (value: unknown): ScalarInspectionRes
 
 // Direct-body loop capture has its own fail-closed wire protocol. It is not a
 // declaration selector: a binder has no authored initializer address.
-type LoopWireIdentity = {
-  ownerStatementId: string;
-  ownerElementId: string;
-  scopeId: string;
-  iterationBindingId: string;
-  bindingId: string;
-};
-type LoopWireAddress = {
-  statementId: string;
-  sourceOrder: number;
-  rootSpan: Span;
-  targetSpan: Span;
-  targetPath: readonly ScalarInspectionRole[];
-};
-type GenericLoopWire = { route: "generic"; mode: "ordinary" | "ordered" };
-type OrderedLoopWire = {
-  route: "ordered";
-  mode: "ordered";
-  templateSequence: readonly { elementId: string; sourceOrder: number }[];
-  exitSourceOrder: number;
-};
-type LoopBinderSelector = LoopWireIdentity & { kind: "loop-binder" } & (GenericLoopWire | OrderedLoopWire);
-type LoopConstSelector = LoopWireIdentity & LoopWireAddress & { kind: "loop-const-name" | "loop-const-expression" } &
-  (GenericLoopWire | (OrderedLoopWire & { versionId: string }));
-export type LoopScalarInspectionSelector = LoopBinderSelector | LoopConstSelector;
-
-type LoopWireWitness = {
-  route: "generic" | "ordered";
-  ownerElementId: string;
-  instanceElementId: string;
-  scopeId: string;
-  iterationBindingId: string;
-  iterationIndex: 0;
-  rootInvocations: 1;
-  iterationStarts: 1;
-  terminal: "completed";
-};
-type LoopWireProducer = {
-  bindingId: string;
-  scopeId: string;
-  sourceOrder: number;
-  starts: 1;
-} & ({ outcome: "stable" } | { outcome: "committed"; statementId: string; versionId: string });
-export type LoopScalarInspectionResult =
-  | { selector: LoopScalarInspectionSelector; status: "unavailable"; reason: "not-provable" }
-  | { selector: LoopBinderSelector; status: "ok"; witness: LoopWireWitness; value: Extract<Value, { kind: "number" }> }
-  | { selector: LoopConstSelector; status: "ok"; witness: LoopWireWitness & { producer: LoopWireProducer };
-      ownerRoot: Value; nodes: readonly ScalarInspectionNode[] };
+export type { LoopScalarInspectionSelector, LoopScalarInspectionResult } from "@nuinuicad/nui-language";
 
 const nonEmptyString = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 const loopIdentityKeys = ["ownerStatementId", "ownerElementId", "scopeId", "iterationBindingId", "bindingId"] as const;
@@ -582,15 +537,7 @@ export const isLoopScalarInspectionSelector = (value: unknown): value is LoopSca
     new TextEncoder().encode(JSON.stringify(value)).length <= MAX_BYTES;
 };
 
-export const sameLoopScalarInspectionSelector = (a: LoopScalarInspectionSelector, b: LoopScalarInspectionSelector): boolean =>
-  a.kind === b.kind && a.mode === b.mode && a.route === b.route && loopIdentityKeys.every(key => a[key] === b[key]) &&
-  (a.route !== "ordered" || (b.route === "ordered" && a.exitSourceOrder === b.exitSourceOrder &&
-    a.templateSequence.length === b.templateSequence.length && a.templateSequence.every((entry, index) =>
-      entry.elementId === b.templateSequence[index]!.elementId && entry.sourceOrder === b.templateSequence[index]!.sourceOrder))) &&
-  (a.kind === "loop-binder" || (b.kind !== "loop-binder" && a.statementId === b.statementId && a.sourceOrder === b.sourceOrder &&
-    (!("versionId" in a) || ("versionId" in b && a.versionId === b.versionId)) &&
-    sameSpan(a.rootSpan, b.rootSpan) && sameSpan(a.targetSpan, b.targetSpan) && a.targetPath.length === b.targetPath.length &&
-    a.targetPath.every((role, index) => sameRole(role, b.targetPath[index]!))));
+export { sameLoopScalarInspectionSelector } from "@nuinuicad/nui-language";
 
 const loopWitnessBudget = (witness: LoopWireWitness, producer: LoopWireProducer | undefined): number =>
   jsonObjectBytes([
@@ -606,6 +553,13 @@ const loopWitnessBudget = (witness: LoopWireWitness, producer: LoopWireProducer 
       ] as const : [])
     ])]] as const : [])
   ]);
+
+export const loopConstResultShellBytes = (
+  selector: LoopScalarInspectionSelector, witness: LoopWireWitness, producer: LoopWireProducer, ownerRoot: Value
+): number => jsonObjectBytes([
+  ["selector", loopSelectorBudget(selector)], ["status", jsonStringBytes("ok")],
+  ["witness", loopWitnessBudget(witness, producer)], ["ownerRoot", valueBytes(ownerRoot)], ["nodes", 2]
+]);
 
 const loopWitnessMatches = (value: unknown, selector: LoopScalarInspectionSelector): value is LoopWireWitness => {
   if (!keys(value, selector.kind === "loop-binder" ? loopWitnessKeys : [...loopWitnessKeys, "producer"]) ||
@@ -646,8 +600,7 @@ export const parseLoopScalarInspectionResult = (value: unknown): LoopScalarInspe
       !loopWitnessMatches(wire.witness, selector) || !valueValid(wire.ownerRoot) ||
       !Array.isArray(wire.nodes) || !wire.nodes.length || wire.nodes.length > MAX_NODES) return undefined;
   const witness = wire.witness as LoopWireWitness & { producer: LoopWireProducer };
-  let bytes = jsonObjectBytes([["selector", selectorSize], ["status", jsonStringBytes("ok")],
-    ["witness", loopWitnessBudget(witness, witness.producer)], ["ownerRoot", valueBytes(wire.ownerRoot)], ["nodes", 2]]);
+  let bytes = loopConstResultShellBytes(selector, witness, witness.producer, wire.ownerRoot);
   if (bytes > MAX_BYTES) return undefined;
   const paths = new Set<string>();
   const retained: ScalarInspectionNode[] = [];

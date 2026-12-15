@@ -8,8 +8,9 @@
 use super::*;
 use crate::evaluation::for_group::{
     expand_for_group_iteration_from_template, for_group_owned_template_ids,
-    iteration_local_variables, prepare_for_group_iterations, record_for_group_expected_occurrences,
-    IterationScalarBindingResolver, PreparedForGroupIterations,
+    has_for_group_collection_metadata, iteration_local_variables, prepare_for_group_iterations,
+    record_for_group_expected_occurrences, IterationScalarBindingResolver,
+    PreparedForGroupIterations,
 };
 use crate::evaluation::types::element_name;
 
@@ -32,6 +33,7 @@ pub(super) struct GenericForGroupRuntime<'a> {
     for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
     visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     record_fields: Vec<(String, ScalarEvaluation)>,
+    loop_capture: Option<&'a mut scalars::inspection::GenericLoopCapture>,
 }
 
 impl<'a> GenericForGroupRuntime<'a> {
@@ -74,7 +76,16 @@ impl<'a> GenericForGroupRuntime<'a> {
             for_group_effective_show_generated_ids,
             visibility_admissions,
             record_fields: Vec::new(),
+            loop_capture: None,
         }
+    }
+
+    pub(super) fn with_loop_capture(
+        mut self,
+        capture: Option<&'a mut scalars::inspection::GenericLoopCapture>,
+    ) -> Self {
+        self.loop_capture = capture;
+        self
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -114,9 +125,36 @@ impl<'a> GenericForGroupRuntime<'a> {
             .is_some_and(|id| self.effective_visible_element_ids.contains(id));
 
         let iteration_binding_id = format!("binding:iteration:{template_for_group_id}");
+        let observe_loop = self.loop_capture.as_mut().is_some_and(|capture| {
+            if !capture.is_selected_template(&template_for_group_id)
+                || !ancestor_occurrence_path.is_empty()
+                || !ancestor_iteration_variables.is_empty()
+                || template_for_group
+                    .get("parentGroupId")
+                    .is_some_and(|value| !value.is_null())
+                || has_for_group_collection_metadata(template_for_group)
+                || self.original_elements.iter().any(|template| {
+                    template.get("parentGroupId").and_then(Value::as_str)
+                        == Some(template_for_group_id.as_str())
+                        && !matches!(element_type(template), Some("freePoint" | "line"))
+                })
+            {
+                return false;
+            }
+            loop_id.as_deref().is_some_and(|instance| {
+                capture.begin_root(&template_for_group_id, instance, &iteration_binding_id)
+            })
+        });
         let previous_geometry_binder = state.geometry_value_binders.remove(&iteration_binding_id);
         let ancestor_record_field_count = self.record_fields.len();
         for (iteration_index, variable_value) in iteration_values.iter().copied().enumerate() {
+            let probe = if observe_loop {
+                self.loop_capture
+                    .as_mut()
+                    .and_then(|capture| capture.begin_iteration(iteration_index, variable_value))
+            } else {
+                None
+            };
             if let Some(member) = geometry_members
                 .get_mut(iteration_index)
                 .and_then(Option::take)
@@ -179,7 +217,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     &child_ancestor_iteration_binding_ids,
                     &child_ancestor_iteration_value_overrides,
                 )
-                .with_local_declarations(&child_ancestor_iteration_binding_ids)
+                .with_local_declarations(&child_ancestor_iteration_binding_ids, probe)
             });
             let active_resolver = iteration_resolver
                 .as_ref()
@@ -210,6 +248,11 @@ impl<'a> GenericForGroupRuntime<'a> {
             state
                 .geometry_value_binders
                 .insert(iteration_binding_id, previous);
+        }
+        if observe_loop {
+            if let Some(capture) = self.loop_capture.as_mut() {
+                capture.complete_root();
+            }
         }
     }
 
@@ -284,7 +327,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     ancestor_iteration_value_overrides,
                 )
                 .with_record_fields(&self.record_fields)
-                .with_local_declarations(ancestor_iteration_binding_ids)
+                .with_local_declarations(ancestor_iteration_binding_ids, None)
             });
             let resolver = numeric_resolver
                 .as_ref()

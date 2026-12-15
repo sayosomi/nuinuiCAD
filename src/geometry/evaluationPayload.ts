@@ -1,3 +1,4 @@
+import { parseLoopScalarInspectionResult, type LoopScalarInspectionResult } from "../scalars/scalarInspection";
 import { parseScalarInspectionResult } from "../scalars/scalarInspection";
 import type { ScalarInspectionResult } from "@nuinuicad/nui-language";
 import type {
@@ -291,7 +292,7 @@ const parseEffectiveDrawingModifierResolutions = (
   return resolutions;
 };
 
-export type EvaluationPayload = {
+export type EvaluationPayload<Inspection = ScalarInspectionResult> = {
   computedGeometry: ComputedGeometry[];
   mirrorCopyPreviews?: Array<{ elementId: ElementId; preview: MirrorCopyPreview }>;
   transformationStageGeometry?: Array<{ key: string; geometry: ComputedGeometry }>;
@@ -318,9 +319,14 @@ export type EvaluationPayload = {
   /** Task 25: `forGroup` ids whose generated-result presentation is enabled. */
   forGroupEffectiveShowGeneratedIds?: ElementId[];
   /** Task 21: Rust && TypeScript share this JSON-friendly binding output. */
-  inspectionResult?: ScalarInspectionResult;
+  inspectionResult?: Inspection;
   computedScalarBindings?: ScalarBindingEvaluationPayload[];
   computedScalarBindingVersions?: ScalarBindingVersionEvaluationPayload[];
+};
+
+export type EvaluationWirePayload = EvaluationPayload<ScalarInspectionResult | LoopScalarInspectionResult>;
+export type EvaluationResultWithLoopInspection = EvaluationResultWithDrawingModifierInspection & {
+  loopInspectionResult?: LoopScalarInspectionResult;
 };
 
 export const evaluationResultToPayload = (result: EvaluationResult): EvaluationPayload => {
@@ -383,9 +389,11 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
   };
 };
 
-const inspectionFieldFor = (input: unknown): { inspectionResult?: ScalarInspectionResult } => {
+const inspectionFieldFor = (input: unknown): Pick<EvaluationResultWithLoopInspection, "inspectionResult" | "loopInspectionResult"> => {
   const inspectionResult = parseScalarInspectionResult(input);
-  return inspectionResult ? { inspectionResult } : {};
+  if (inspectionResult) return { inspectionResult };
+  const loopInspectionResult = parseLoopScalarInspectionResult(input);
+  return loopInspectionResult ? { loopInspectionResult } : {};
 };
 
 type TerminalField = (value: unknown) => boolean;
@@ -494,9 +502,9 @@ const selectedModuleBaseGeometry = (
 };
 
 export const evaluationPayloadToResult = (
-  payload: EvaluationPayload,
+  payload: EvaluationWirePayload,
   selectedModuleInstanceIds?: readonly ElementId[]
-): EvaluationResultWithDrawingModifierInspection => ({
+): EvaluationResultWithLoopInspection => ({
   ...inspectionFieldFor(payload.inspectionResult),
   computedGeometry: new Map(payload.computedGeometry.map((geometry) => [geometry.elementId, geometry])),
   mirrorCopyPreviews: new Map((payload.mirrorCopyPreviews ?? []).map(({ elementId, preview }) => [elementId, preview])),

@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
 import { queryDslDirectConstructionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { evaluateElements } from "../src/geometry/evaluate";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
@@ -4580,18 +4581,25 @@ describe("#1946 S1a initial range carrier admission through actual TS and Rust",
   }, 60_000);
 });
 
-it("#1946 S1b native loop wire fails closed without a terminal witness and preserves ordinary evaluation", async () => {
-  const source = [
+it.each([
+  { max: 5, step: 1, ordered: false },
+  { max: 6, step: 2, ordered: true },
+  { max: 6, step: 1, ordered: false }
+])("#1946 S1b native generic binder ending at $max, step $step, ordered document=$ordered", async ({ max, step, ordered }) => {
+  const lines = [
     "nui 1",
-    "for i in range(min: 5, max: 5, step: 1) {",
+    ...(ordered ? ["for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"] : []),
+    `for i in range(min: 5, max: ${max}, step: ${step}) {`,
     "  point P = coordinate(x: i, y: 0)",
     "}"
-  ].join("\n");
-  const fixture = fixtureFromSource(source, true);
+  ];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
   const doc = fixture.compiled!.doc;
   expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
-  const ownerStatementId = doc.statementMap.statementIdByStatementIndex?.get(1);
-  const ownerElementId = doc.statementMap.elementIdByStatementIndex.get(1);
+  const index = lines.findIndex(line => line.startsWith("for i "));
+  const ownerStatementId = doc.statementMap.statementIdByStatementIndex?.get(index);
+  const ownerElementId = doc.statementMap.elementIdByStatementIndex.get(index);
   if (!ownerStatementId || !ownerElementId) throw new Error("Missing authored loop identity");
   const scopeId = `for:${ownerStatementId}`;
   const iterationBindingId = `binding:iteration:${ownerElementId}`;
@@ -4599,11 +4607,12 @@ it("#1946 S1b native loop wire fails closed without a terminal witness and prese
     kind: "iteration", effectiveScopeId: scopeId
   });
   const selector = {
-    kind: "loop-binder", mode: "ordinary", route: "generic", ownerStatementId, ownerElementId,
+    kind: "loop-binder", mode: ordered ? "ordered" : "ordinary", route: "generic", ownerStatementId, ownerElementId,
     scopeId, iterationBindingId, bindingId: iterationBindingId
   } as const;
   const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
-  expect(input.bindingVersions).toBeUndefined();
+  expect(Boolean(input.bindingVersions)).toBe(ordered);
+  expect(input.bindingVersions?.forGroupOwners.some(owner => owner.elementId === ownerElementId) ?? false).toBe(false);
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio snapshot");
   const rust = new RustEvaluationProcess(binary);
@@ -4612,9 +4621,208 @@ it("#1946 S1b native loop wire fails closed without a terminal witness and prese
     if (!baseline || typeof baseline !== "object" || Array.isArray(baseline)) throw new Error("Missing base native payload");
     expect(baseline).toMatchObject({ errors: [] });
     expect(baseline).not.toHaveProperty("inspectionResult");
+    const expected = max === 5 || step === 2 ? {
+        selector, status: "ok", value: { kind: "number", value: 5 },
+        witness: {
+          route: "generic", ownerElementId, instanceElementId: ownerElementId, scopeId, iterationBindingId,
+          iterationIndex: 0, rootInvocations: 1, iterationStarts: 1, terminal: "completed"
+        }
+      } : { selector, status: "unavailable", reason: "not-provable" };
     expect(await rust.request({ ...input, inspectionSelector: selector })).toEqual({
-      ...baseline, inspectionResult: { selector, status: "unavailable", reason: "not-provable" }
+      ...baseline, inspectionResult: expected
+    });
+    const options = optionsFor(fixture);
+    const { loopInspectionResult, ...tsOrdinary } = evaluateElements(fixture.elements, { ...options, loopInspectionSelector: selector });
+    expect(loopInspectionResult).toEqual(expected);
+    expect(tsOrdinary).toEqual(evaluateElements(fixture.elements, options));
+    const wrongBinding = { ...selector, iterationBindingId: "not-the-binder", bindingId: "not-the-binder" };
+    expect(await rust.request({ ...input, inspectionSelector: wrongBinding })).toEqual({
+      ...baseline, inspectionResult: { selector: wrongBinding, status: "unavailable", reason: "not-provable" }
     });
     expect(await rust.request({ ...input, inspectionSelector: { ...selector, targetPath: [] } })).toEqual(baseline);
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it.each([
+  { consumers: 2, max: 5, expectedValue: 17 },
+  { consumers: 0, max: 5, expectedValue: undefined },
+  { consumers: 1, max: 6, expectedValue: undefined }
+])("#1946 S1b actual generic TS and Rust const with $consumers consumers and range ending at $max",
+  async ({ consumers, max, expectedValue }) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      `for i in range(min: 5, max: ${max}, step: 1) {`,
+      "  const v: number = i + 12",
+      ...Array.from({ length: consumers }, (_, index) => `  point P${index} = coordinate(x: v, y: ${index})`),
+      "}"
+    ].join("\n"), true);
+    const doc = fixture.compiled!.doc;
+    expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const ownerStatementId = doc.statementMap.statementIdByStatementIndex?.get(1);
+    const ownerElementId = doc.statementMap.elementIdByStatementIndex.get(1);
+    const statementId = doc.statementMap.statementIdByStatementIndex?.get(2);
+    if (!ownerStatementId || !ownerElementId || !statementId) throw new Error("Missing authored identities");
+    const scopeId = `for:${ownerStatementId}`;
+    const iterationBindingId = `binding:iteration:${ownerElementId}`;
+    const bindingId = `binding:${statementId}`;
+    const options = optionsFor(fixture);
+    const declaration = options.scalarProgram?.statements.find(entry => entry.bindingId === bindingId);
+    if (!declaration) throw new Error("Missing actual scalar declaration");
+    const selected = declaration.declaration.initializer;
+    if (selected.kind !== "binary") throw new Error("Expected selected binary");
+    const selector = {
+      kind: "loop-const-expression", mode: "ordinary", route: "generic",
+      ownerStatementId, ownerElementId, scopeId, iterationBindingId, bindingId, statementId,
+      sourceOrder: declaration.sourceOrder, rootSpan: selected.span, targetSpan: selected.span, targetPath: []
+    } as const;
+    const baseline = evaluateElements(fixture.elements, options);
+    expect(baseline.errors).toEqual([]);
+    expect(baseline.computedScalarBindings?.has(bindingId)).not.toBe(true);
+    const { loopInspectionResult, ...ordinary } = evaluateElements(fixture.elements, { ...options, loopInspectionSelector: selector });
+    expect(ordinary).toEqual(baseline);
+    const expected = expectedValue === undefined
+      ? { selector, status: "unavailable", reason: "not-provable" }
+      : {
+        selector, status: "ok",
+        ownerRoot: { kind: "number", value: expectedValue },
+        witness: { route: "generic", ownerElementId, instanceElementId: ownerElementId, scopeId, iterationBindingId,
+          iterationIndex: 0, rootInvocations: 1, iterationStarts: 1, terminal: "completed",
+          producer: { scopeId, bindingId, sourceOrder: declaration.sourceOrder, starts: 1, outcome: "stable" } },
+        nodes: [
+          { path: [], span: selected.span, value: { kind: "number", value: 17 } },
+          { path: [{ role: "left" }], span: selected.left.span, value: { kind: "number", value: 5 } },
+          { path: [{ role: "right" }], span: selected.right.span, value: { kind: "number", value: 12 } }
+        ]
+      };
+    expect(loopInspectionResult).toEqual(expected);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio snapshot");
+    const rust = new RustEvaluationProcess(binary);
+    try {
+      const baseline = await rust.request(input);
+      if (!baseline || typeof baseline !== "object" || Array.isArray(baseline)) throw new Error("Missing base native payload");
+      expect(baseline).not.toHaveProperty("inspectionResult");
+      expect(await rust.request({ ...input, inspectionSelector: selector })).toEqual({
+        ...baseline, inspectionResult: expected
+      });
+    } finally { await rust.dispose(); }
+  }, 60_000);
+
+it.each([
+  { geometry: false, max: 5 },
+  { geometry: true, max: 5 },
+  { geometry: true, max: 5, failGeometry: true },
+  { geometry: true, max: 6 }
+])("#1946 S1b ordered TS and Rust prove the selected committed version, geometry=$geometry max=$max fail=$failGeometry",
+  async ({ geometry, max, failGeometry }) => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+    "  next total = total + 1",
+    "}",
+    `for i in range(min: 5, max: ${max}, step: 1) {`,
+    "  const a: number = i + 12",
+    ...(geometry ? [failGeometry ? "  point A = coordinate(x: a, y: 1 / (a - a))" : "  point A = coordinate(x: a, y: 0)"] : []),
+    "  const b: number = a * 2",
+    "  const flag: boolean = false",
+    '  const label: string = ""',
+    "}"
+  ].join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  const options = optionsFor(fixture);
+  const ownerElementId = doc.statementMap.elementIdByStatementIndex.get(4);
+  const statementId = doc.statementMap.statementIdByStatementIndex?.get(geometry ? 7 : 6);
+  const owner = ownerElementId && options.forGroupMutationOwnerByElementId?.get(ownerElementId);
+  if (!owner || !ownerElementId || !statementId) throw new Error("Missing compiled owner");
+  const { ownerStatementId, scopeId, exitSourceOrder } = owner;
+  const iterationBindingId = owner.iterationBindingId ?? `binding:iteration:${ownerStatementId}`;
+  const bindingId = `binding:${statementId}`;
+  const version = options.bindingVersions?.versions.find(entry => entry.bindingId === bindingId);
+  if (!version?.initializer) throw new Error("Missing selected compiled version");
+  const selected = version.initializer;
+  if (selected.kind !== "binary") throw new Error("Expected selected binary");
+  const templateElementId = doc.statementMap.elementIdByStatementIndex.get(6);
+  const templateSequence = geometry && templateElementId ? [{
+    elementId: templateElementId,
+    sourceOrder: options.scalarExecutionPositionByElementId?.get(templateElementId) ?? 6
+  }] : [];
+  const selector = { kind: "loop-const-expression", mode: "ordered", route: "ordered", ownerStatementId,
+    ownerElementId, scopeId, iterationBindingId, exitSourceOrder, templateSequence, bindingId, statementId,
+    versionId: version.id, sourceOrder: version.sourceOrder, rootSpan: selected.span,
+    targetSpan: selected.span, targetPath: [] } as const;
+  const baseline = evaluateElements(fixture.elements, options);
+  if (failGeometry) expect(baseline.errors.length).toBeGreaterThan(0);
+  else expect(baseline.errors).toEqual([]);
+  const { loopInspectionResult, ...ordinary } = evaluateElements(fixture.elements, { ...options, loopInspectionSelector: selector });
+  expect(ordinary).toEqual(baseline);
+  const expectedValue = max === 5 ? 34 : undefined;
+  const expected = expectedValue === undefined
+    ? { selector, status: "unavailable", reason: "not-provable" }
+    : {
+      selector, status: "ok", ownerRoot: { kind: "number", value: expectedValue },
+      witness: { route: "ordered", ownerElementId, instanceElementId: ownerElementId, scopeId, iterationBindingId,
+        iterationIndex: 0, rootInvocations: 1, iterationStarts: 1, terminal: "completed",
+        producer: { scopeId, bindingId, sourceOrder: version.sourceOrder, starts: 1, outcome: "committed",
+          statementId, versionId: version.id } },
+      nodes: [
+        { path: [], span: selected.span, value: { kind: "number", value: expectedValue } },
+        { path: [{ role: "left" }], span: selected.left.span, value: { kind: "number", value: 17 } },
+        { path: [{ role: "right" }], span: selected.right.span, value: { kind: "number", value: 2 } }
+      ]
+    };
+  expect(loopInspectionResult).toEqual(expected);
+  const wrongPlan = { ...selector, exitSourceOrder: exitSourceOrder + 1 };
+  expect(evaluateElements(fixture.elements, { ...options, loopInspectionSelector: wrongPlan }).loopInspectionResult)
+    .toEqual({ selector: wrongPlan, status: "unavailable", reason: "not-provable" });
+  const input = buildRustEvaluationInput(fixture.elements, options);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio snapshot");
+  const rust = new RustEvaluationProcess(binary);
+  try {
+    const baseline = await rust.request(input);
+    if (!baseline || typeof baseline !== "object" || Array.isArray(baseline)) throw new Error("Missing base native payload");
+    expect(baseline).not.toHaveProperty("inspectionResult");
+    const selectedInput = buildRustEvaluationInput(fixture.elements, { ...options, loopInspectionSelector: selector });
+    expect(selectedInput).toEqual({ ...input, inspectionSelector: selector });
+    const wire = await rust.request(selectedInput);
+    expect(wire).toEqual({ ...baseline, inspectionResult: expected });
+    const decoded = evaluationPayloadToResult(wire as Parameters<typeof evaluationPayloadToResult>[0]);
+    expect(decoded.loopInspectionResult).toEqual(expected);
+    expect(decoded.inspectionResult).toBeUndefined();
+    const binder = { kind: "loop-binder", mode: "ordered", route: "ordered", ownerStatementId,
+      ownerElementId, scopeId, iterationBindingId, bindingId: iterationBindingId, exitSourceOrder, templateSequence } as const;
+    const binderExpected = expectedValue === undefined
+      ? { selector: binder, status: "unavailable", reason: "not-provable" }
+      : { selector: binder, status: "ok", value: { kind: "number", value: 5 },
+          witness: { route: "ordered", ownerElementId, instanceElementId: ownerElementId, scopeId, iterationBindingId,
+            iterationIndex: 0, rootInvocations: 1, iterationStarts: 1, terminal: "completed" } };
+    expect(await rust.request({ ...input, inspectionSelector: binder })).toEqual({
+      ...baseline, inspectionResult: binderExpected
+    });
+    expect(evaluateElements(fixture.elements, { ...options, loopInspectionSelector: binder }).loopInspectionResult)
+      .toEqual(binderExpected);
+    expect(await rust.request({ ...input, inspectionSelector: wrongPlan })).toEqual({
+      ...baseline, inspectionResult: { selector: wrongPlan, status: "unavailable", reason: "not-provable" }
+    });
+    if (!geometry && max === 5) {
+      for (const [index, value] of [[7, { kind: "boolean", value: false }], [8, { kind: "string", value: "" }]] as const) {
+        const statementId = doc.statementMap.statementIdByStatementIndex?.get(index);
+        const version = statementId && options.bindingVersions?.versionsById.get(statementId);
+        if (!statementId || !version || !version.initializer) throw new Error("Missing ordered primitive");
+        const name = { ...selector, kind: "loop-const-name", statementId, versionId: version.id,
+          sourceOrder: version.sourceOrder, bindingId: version.bindingId,
+          rootSpan: version.initializer.span, targetSpan: version.initializer.span } as const;
+        const expected = { selector: name, status: "ok", ownerRoot: value,
+          witness: { route: "ordered", ownerElementId, instanceElementId: ownerElementId, scopeId, iterationBindingId,
+            iterationIndex: 0, rootInvocations: 1, iterationStarts: 1, terminal: "completed",
+            producer: { scopeId, bindingId: version.bindingId, sourceOrder: version.sourceOrder, starts: 1,
+              outcome: "committed", statementId, versionId: version.id } },
+          nodes: [{ path: [], span: version.initializer.span, value }] };
+        expect(await rust.request({ ...input, inspectionSelector: name })).toEqual({ ...baseline, inspectionResult: expected });
+        expect(evaluateElements(fixture.elements, { ...options, loopInspectionSelector: name }).loopInspectionResult).toEqual(expected);
+      }
+    }
   } finally { await rust.dispose(); }
 }, 60_000);

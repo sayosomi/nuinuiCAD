@@ -9,6 +9,7 @@ import type { VscodeGraphScalarEvaluationAuthority } from "./multiDocumentHost";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, evaluationResultToPayload, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import type { EvaluateDocumentInput } from "../../src/geometry/rustEvaluationInput";
+import { isLoopScalarInspectionSelector, isScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { registerVscodeShowEvaluationResultFeature, VSCODE_SHOW_EVALUATION_RESULT } from "./showEvaluationResultCommandFeature";
 
@@ -90,10 +91,13 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
   const payload = (input?: EvaluateDocumentInput) => {
     const compiled = liveSession.runtimeEvaluationSnapshot()!.compiled;
     const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
-    return evaluationResultToPayload(evaluateElementsReference(
-      compiled.document.elements, input?.inspectionSelector
-        ? { ...options, inspectionSelector: input.inspectionSelector } : options
-    ));
+    const selector = input?.inspectionSelector;
+    const evaluation = evaluateElementsReference(compiled.document.elements,
+      isLoopScalarInspectionSelector(selector) ? { ...options, loopInspectionSelector: selector }
+        : isScalarInspectionSelector(selector) ? { ...options, inspectionSelector: selector } : options);
+    const wire = evaluationResultToPayload(evaluation);
+    // The input-dependent loop mock uses the same field as a real Rust response.
+    return (evaluation.loopInspectionResult ? { ...wire, inspectionResult: evaluation.loopInspectionResult } : wire) as EvaluationPayload;
   };
   const request = vi.fn<(input: EvaluateDocumentInput) => Promise<EvaluationPayload>>()
     .mockImplementation(async input => payload(input));
@@ -236,7 +240,7 @@ const graphSetup = async (source = 'nui 1\nimport "./parts.nui" as lib\nconst Wi
     const options = buildEvaluationOptions({ compiledDocument: compiled,
       evaluationLimitIndex: compiled.document.evaluationLimitIndex });
     return evaluationResultToPayload(evaluateElementsReference(compiled.document.elements,
-      input.inspectionSelector ? { ...options, inspectionSelector: input.inspectionSelector } : options));
+      isScalarInspectionSelector(input.inspectionSelector) ? { ...options, inspectionSelector: input.inspectionSelector } : options));
   });
   return { ...harness, verifySaved, retire: () => { current = false; } };
 };
@@ -573,7 +577,8 @@ describe("#1939 selected expression results in the actual command", () => {
     release(payload(request.mock.calls[0]![0]));
     await Promise.all([first, equivalent, different]);
     expect(request).toHaveBeenCalledTimes(2);
-    expect(request.mock.calls[1]?.[0].inspectionSelector?.targetPath).toEqual([{ role: "argument", index: 0 }]);
+    const sentSelector = request.mock.calls[1]?.[0].inspectionSelector;
+    expect(isScalarInspectionSelector(sentSelector) && sentSelector.targetPath).toEqual([{ role: "argument", index: 0 }]);
     expect(pickers.map(picker => picker.items.map(item => item.label))).toEqual([[], [], ["-25"]]);
     expect(sharedProcess.dispose).not.toHaveBeenCalled();
   });
@@ -1092,7 +1097,8 @@ it("#2186 preserves distinct equal-valued owners and mixed typed/literal slots",
     expect(yKey).toEqual(yValue);
     expect(xKey).toMatchObject({ ownerKind: "drawableNumeric", parameterKey: "x" });
     expect(yKey).toMatchObject({ ownerKind: "drawableNumericLiteral", parameterKey: "y" });
-    if (xKey?.ownerKind !== "drawableNumeric" || yKey?.ownerKind !== "drawableNumericLiteral") throw new Error("Missing expected carriers");
+    if (!isScalarInspectionSelector(xKey) || !isScalarInspectionSelector(yKey) ||
+        xKey.ownerKind !== "drawableNumeric" || yKey.ownerKind !== "drawableNumericLiteral") throw new Error("Missing expected carriers");
     expect(xKey.elementId).toBe(yKey.elementId);
     ids.push(xKey.elementId);
   }
@@ -2320,4 +2326,82 @@ it.each(["en", "ja"] as const)("#2367 S4 publishes every direct construction thr
   fixture.generation++;
   stale.accept();
   expect(mocks.clipboard).toHaveBeenCalledTimes(count);
+});
+
+it("#1946 shows one row for the actual root binder and const expression, copying only its value", async () => {
+  const source = ["nui 1", "for i in range(min: 5, max: 5, step: 1) {",
+    "  const v: number = i + 12", "  point P = coordinate(x: v, y: 0)", "}"].join("\n");
+  const { fixture, run, request, pickers } = setup(source);
+  for (const [line, character, copy] of [[1, 4, "5"], [2, 8, "17"], [2, 22, "17"], [2, 20, "5"], [2, 24, "12"]] as const) {
+    fixture.editor.selection.active = { line, character };
+    await run();
+    const picker = pickers.at(-1)!;
+    expect(picker.items).toHaveLength(1);
+    expect(picker.items[0]?.copy).toBe(copy);
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenLastCalledWith(copy);
+  }
+  expect(request).toHaveBeenCalledTimes(5);
+});
+
+it("#1946 shows a reason and leaves the clipboard unchanged when the root runs twice", async () => {
+  const { fixture, run, request, pickers } = setup(["nui 1", "for i in range(min: 5, max: 6, step: 1) {",
+    "  const v: number = i + 12", "  point P = coordinate(x: v, y: 0)", "}"].join("\n"));
+  fixture.editor.selection.active = { line: 2, character: 8 };
+  await run();
+  expect(request).toHaveBeenCalledTimes(1);
+  const picker = pickers.at(-1)!;
+  expect(picker.items).toEqual([{ label: "Close", detail: "No current evaluated value is available." }]);
+  picker.select(0);
+  picker.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it("#1946 ordered const inspection is independent of a failing drawable and preserves false/empty", async () => {
+  const { fixture, run, request, pickers } = setup([
+    "nui 1", "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+    "  next total = total + 1", "}",
+    "for i in range(min: 5, max: 5, step: 1) {",
+    "  const a: number = i + 12",
+    "  point B = coordinate(x: a, y: 1 / (a - a))",
+    "  const b: number = a * 2",
+    "  const flag: boolean = false",
+    '  const label: string = ""',
+    "}"
+  ].join("\n"));
+  for (const [line, character, copy] of [[4, 4, "5"], [7, 8, "34"], [7, 22, "34"], [8, 8, "false"], [9, 8, ""]] as const) {
+    fixture.editor.selection.active = { line, character };
+    await run();
+    const picker = pickers.at(-1)!;
+    expect(picker.items).toHaveLength(1);
+    expect(picker.items[0]?.copy).toBe(copy);
+    expect(request.mock.calls.at(-1)?.[0].inspectionSelector).toMatchObject({ mode: "ordered", route: "ordered" });
+    picker.esc();
+  }
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it("#1946 does not publish a mismatched loop response or copy after an outdated selection", async () => {
+  const { fixture, run, request, pickers, payload } = setup(["nui 1", "for idx in range(min: 5, max: 5, step: 1) {",
+    "  point P = coordinate(x: idx, y: 0)", "}"].join("\n"));
+  fixture.editor.selection.active = { line: 1, character: 7 };
+  request.mockImplementationOnce(async input => {
+    const response = payload(input);
+    const selector = input.inspectionSelector;
+    if (!isLoopScalarInspectionSelector(selector)) throw new Error("Missing loop selector");
+    return { ...response, inspectionResult: { selector: { ...selector, ownerStatementId: "wrong" },
+      status: "unavailable", reason: "not-provable" } } as unknown as EvaluationPayload;
+  });
+  await run();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(pickers.at(-1)?.items[0]?.copy).toBeUndefined();
+  await run();
+  const picker = pickers.at(-1)!;
+  expect(picker.items[0]?.copy).toBe("5");
+  fixture.editor.selection.active = { line: 1, character: 9 };
+  mocks.selection.emit();
+  picker.select(0);
+  picker.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
 });

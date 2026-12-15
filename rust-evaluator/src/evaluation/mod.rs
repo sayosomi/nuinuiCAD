@@ -3375,6 +3375,16 @@ fn evaluate_document_input_with_scalar_program(
         .inspection_selector
         .as_ref()
         .and_then(LoopInspectionSelector::parse);
+    let mut ordered_loop_capture = loop_inspection_selector
+        .as_ref()
+        .and_then(LoopInspectionSelector::ordered_capture);
+    let mut generic_loop_capture = loop_inspection_selector.as_ref().and_then(|selector| {
+        selector.generic_loop_capture(if binding_versions.is_some() {
+            InspectionMode::Ordered
+        } else {
+            InspectionMode::Ordinary
+        })
+    });
     let mut inspected_coordinate = None;
     let mut inspected_literal_coordinate = None;
     let mut coordinate_attempts = 0u8;
@@ -5386,9 +5396,18 @@ fn evaluate_document_input_with_scalar_program(
                         &HashMap::new(),
                         &[],
                         &mut state,
+                        ordered_loop_capture.as_mut(),
                     )
                     .expect("validated forGroup scheduler must not mutate an iteration binding");
                 resolver.commit_for_group_environment(&environment);
+                if outcome == ForGroupExecutionRunOutcome::Completed {
+                    if let Some(capture) = ordered_loop_capture
+                        .as_mut()
+                        .filter(|capture| capture.is_selected_template(&id))
+                    {
+                        capture.complete_root();
+                    }
+                }
                 if outcome == ForGroupExecutionRunOutcome::Stopped {
                     completed_element_ids.insert(id.clone());
                     capture_completed_instances(
@@ -5426,7 +5445,8 @@ fn evaluate_document_input_with_scalar_program(
                 &mut condition_inactive_ids,
                 &mut for_group_effective_show_generated_ids,
                 generated_visibility_admissions.as_mut(),
-            );
+            )
+            .with_loop_capture(generic_loop_capture.as_mut());
             generic_runtime.run(
                 &element,
                 &element,
@@ -5998,7 +6018,15 @@ fn evaluate_document_input_with_scalar_program(
     } else if let Some(selector) = loop_inspection_selector.as_ref() {
         // A closed request without an actual selected-loop terminal witness
         // must fail closed. It is not eligible for declaration capture.
-        selector.unavailable()
+        generic_loop_capture
+            .as_ref()
+            .and_then(|capture| capture.result())
+            .or_else(|| {
+                ordered_loop_capture
+                    .as_ref()
+                    .and_then(|capture| capture.result(computed_scalar_binding_versions.as_deref()))
+            })
+            .or_else(|| selector.unavailable())
     } else {
         inspection_selector.as_ref().and_then(|selector| {
             if found_binding > 1 || found_version > 1 {

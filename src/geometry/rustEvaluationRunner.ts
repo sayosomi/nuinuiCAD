@@ -1,8 +1,8 @@
-import type { CadElement, EvaluationResult } from "../types/geometry";
+import type { CadElement } from "../types/geometry";
 import type { EvaluateElementsOptions } from "./evaluate";
 import {
   evaluationPayloadToResult,
-  type EvaluationPayload
+  type EvaluationWirePayload, type EvaluationResultWithLoopInspection
 } from "./evaluationPayload";
 import { canUseRustEvaluationForElements, type ProvenMissingSegmentEndpoints } from "./rustEvaluationEligibility";
 import {
@@ -12,7 +12,7 @@ import {
 
 export type RustEvaluationTransport = (
   input: EvaluateDocumentInput
-) => Promise<EvaluationPayload>;
+) => Promise<EvaluationWirePayload>;
 
 export type PreparedRustEvaluation = {
   rustEligible: boolean;
@@ -35,7 +35,7 @@ export const evaluatePreparedRust = async (
   prepared: PreparedRustEvaluation,
   transport: RustEvaluationTransport,
   selectedModuleInstanceIds?: readonly string[]
-): Promise<EvaluationResult> => {
+): Promise<EvaluationResultWithLoopInspection> => {
   const payload = await transport(prepared.input);
   return evaluationPayloadToResult(payload, selectedModuleInstanceIds);
 };

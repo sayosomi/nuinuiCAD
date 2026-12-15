@@ -6,8 +6,8 @@
 use super::*;
 use crate::evaluation::for_group::{
     expand_for_group_iteration_from_template, for_group_owned_template_ids,
-    iteration_local_variables, prepare_for_group_iterations, record_for_group_expected_occurrences,
-    PreparedForGroupIterations,
+    has_for_group_collection_metadata, iteration_local_variables, prepare_for_group_iterations,
+    record_for_group_expected_occurrences, PreparedForGroupIterations,
 };
 use crate::evaluation::scalars::{ForGroupExecutionEnvironment, ForGroupExecutionError};
 use crate::evaluation::types::element_name;
@@ -87,6 +87,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         ancestor_element_id_map: &HashMap<ElementId, ElementId>,
         ancestor_occurrence_path: &[types::ForGroupGeneratedOccurrenceStep],
         state: &mut EvaluationState,
+        inspection: Option<&mut scalars::inspection::OrderedLoopCapture>,
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError> {
         let template_for_group_id = element_id(template_for_group)
             .expect("forGroup template must have a validated element id");
@@ -128,6 +129,25 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             .is_some_and(|id| self.effective_visible_element_ids.contains(id));
         let input_binding_ids =
             resolver.generated_input_binding_ids_for_group(&template_for_group_id);
+        let inspection = inspection.filter(|capture| {
+            capture.is_selected_template(&template_for_group_id)
+                && loop_id.as_deref() == Some(template_for_group_id.as_str())
+                && ancestor_iteration_variables.is_empty()
+                && ancestor_occurrence_path.is_empty()
+                && !template_for_group
+                    .get("parentGroupId")
+                    .is_some_and(|value| !value.is_null())
+                && !has_for_group_collection_metadata(template_for_group)
+                && statements.len() == owned_template_ids.len() + 1
+                && self
+                    .original_elements
+                    .iter()
+                    .filter(|template| {
+                        template.get("parentGroupId").and_then(Value::as_str)
+                            == Some(template_for_group_id.as_str())
+                    })
+                    .all(|template| matches!(element_type(template), Some("freePoint" | "line")))
+        });
         resolver.run_for_group(
             &template_for_group_id,
             environment,
@@ -136,6 +156,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             state,
             self.dependency_graph,
             self.branch_selections,
+            inspection,
             |resolver, environment, context, state| {
                 let ForGroupExecutionStatement::Element {
                     template_element_id,
@@ -375,6 +396,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 ancestor_element_id_map,
                 current_occurrence_path,
                 state,
+                None,
             );
         }
 

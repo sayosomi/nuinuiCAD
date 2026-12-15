@@ -378,6 +378,7 @@ fn iteration_declarations_are_admitted_by_scope_and_never_cached_in_the_document
                 [(binder_id.to_owned(), number(value))]
                     .into_iter()
                     .collect(),
+                None,
             )
             .expect("active declaration scope")
     };

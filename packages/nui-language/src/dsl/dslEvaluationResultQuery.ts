@@ -90,6 +90,55 @@ export type ScalarInspectionResult =
   | { selector: ScalarInspectionSelector; status: "unavailable"; reason: "not-provable" }
   | { selector: ScalarInspectionSelector; status: "ok"; ownerRoot: EvaluationValue; nodes: readonly ScalarInspectionNode[] };
 
+type LoopWireIdentity = {
+  ownerStatementId: string;
+  ownerElementId: string;
+  scopeId: string;
+  iterationBindingId: string;
+  bindingId: string;
+};
+type LoopWireAddress = {
+  statementId: string;
+  sourceOrder: number;
+  rootSpan: DslSpan;
+  targetSpan: DslSpan;
+  targetPath: readonly ScalarInspectionRole[];
+};
+type GenericLoopWire = { route: "generic"; mode: "ordinary" | "ordered" };
+type OrderedLoopWire = {
+  route: "ordered";
+  mode: "ordered";
+  templateSequence: readonly { elementId: string; sourceOrder: number }[];
+  exitSourceOrder: number;
+};
+type LoopBinderSelector = LoopWireIdentity & { kind: "loop-binder" } & (GenericLoopWire | OrderedLoopWire);
+type LoopConstSelector = LoopWireIdentity & LoopWireAddress & { kind: "loop-const-name" | "loop-const-expression" } &
+  (GenericLoopWire | (OrderedLoopWire & { versionId: string }));
+export type LoopScalarInspectionSelector = LoopBinderSelector | LoopConstSelector;
+
+export type LoopWireWitness = {
+  route: "generic" | "ordered";
+  ownerElementId: string;
+  instanceElementId: string;
+  scopeId: string;
+  iterationBindingId: string;
+  iterationIndex: 0;
+  rootInvocations: 1;
+  iterationStarts: 1;
+  terminal: "completed";
+};
+export type LoopWireProducer = {
+  bindingId: string;
+  scopeId: string;
+  sourceOrder: number;
+  starts: 1;
+} & ({ outcome: "stable" } | { outcome: "committed"; statementId: string; versionId: string });
+export type LoopScalarInspectionResult =
+  | { selector: LoopScalarInspectionSelector; status: "unavailable"; reason: "not-provable" }
+  | { selector: LoopBinderSelector; status: "ok"; witness: LoopWireWitness; value: Extract<EvaluationValue, { kind: "number" }> }
+  | { selector: LoopConstSelector; status: "ok"; witness: LoopWireWitness & { producer: LoopWireProducer };
+      ownerRoot: EvaluationValue; nodes: readonly ScalarInspectionNode[] };
+
 type BindingProof = {
   bindingId: string;
   statementId: string;
@@ -2507,4 +2556,160 @@ export const readDslScalarInspectionRows = (
     for (let i = reached - 1; i >= 0; i--) visits.push({ ...children[i]!, parent: visit, depth: visit.depth + 1 });
   }
   return rows.length === result.nodes.length ? rows : null;
+};
+
+export const sameLoopScalarInspectionSelector = (a: LoopScalarInspectionSelector, b: LoopScalarInspectionSelector): boolean =>
+  a.kind === b.kind && a.mode === b.mode && a.route === b.route && (a.ownerStatementId === b.ownerStatementId && a.ownerElementId === b.ownerElementId &&
+    a.scopeId === b.scopeId && a.iterationBindingId === b.iterationBindingId && a.bindingId === b.bindingId) &&
+  (a.route !== "ordered" || (b.route === "ordered" && a.exitSourceOrder === b.exitSourceOrder &&
+    a.templateSequence.length === b.templateSequence.length && a.templateSequence.every((entry, index) =>
+      entry.elementId === b.templateSequence[index]!.elementId && entry.sourceOrder === b.templateSequence[index]!.sourceOrder))) &&
+  (a.kind === "loop-binder" || (b.kind !== "loop-binder" && a.statementId === b.statementId && a.sourceOrder === b.sourceOrder &&
+    (!("versionId" in a) || ("versionId" in b && a.versionId === b.versionId)) &&
+    sameSpan(a.rootSpan, b.rootSpan) && sameSpan(a.targetSpan, b.targetSpan) && a.targetPath.length === b.targetPath.length &&
+    a.targetPath.every((role, index) => sameInspectionRole(role, b.targetPath[index]!))));
+
+export type DslLoopEvaluationResultTarget = {
+  selector: LoopScalarInspectionSelector;
+  token: { from: number; to: number };
+  expression: string;
+  sourceRevision: number;
+  authored?: NonNullable<DslEvaluationResultTarget["authored"]>;
+  ownerType: Primitive;
+};
+
+/** Locates only an authored local numeric root's binder or a direct required const. */
+export const queryDslLoopEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslLoopEvaluationResultTarget | null => {
+  const { statements, statementMap, bindingAnalysis, bindingVersions, spans } = compiled;
+  const site = locateCaret(compiled, caret);
+  if (!site || compiled.moduleRuntimeContext || !statementMap || !bindingAnalysis || !bindingVersions ||
+      site.end - site.start !== 1 || statementMap.sourceRevision !== site.map.sourceRevision) return null;
+  const { catalog } = bindingAnalysis;
+  const statement = statements[site.start];
+  if (!statement) return null;
+  const isBinder = statement.kind === "element" && statement.type === "forGroup";
+  const headerIndex = isBinder ? site.start : statement.enclosing?.statementIndex;
+  const header = headerIndex === undefined ? undefined : statements[headerIndex];
+  if (headerIndex === undefined || header?.kind !== "element" || header.type !== "forGroup" ||
+      header.category !== "for" || header.enclosing || header.forSource !== undefined ||
+      header.forCarries?.length || !header.opensBlock) return null;
+  const ownerStatementId = statementMap.statementIdByStatementIndex?.get(headerIndex);
+  const ownerElementId = statementMap.elementIdByStatementIndex.get(headerIndex);
+  const loop = compiled.sourceElementsByStatementIndex.get(headerIndex);
+  if (!ownerStatementId || !ownerElementId || loop?.type !== "forGroup" || loop.id !== ownerElementId) return null;
+  const scopeId = `for:${ownerStatementId}`;
+  const scope = catalog.scopeIndex.scopes.get(scopeId);
+  const slot = catalog.scopeIndex.forGroupIterationSlots.get(scopeId);
+  const iterationBindingId = `binding:iteration:${ownerStatementId}`;
+  const binder = catalog.bindingsById.get(iterationBindingId);
+  if (scope?.kind !== "forGroup" || scope.parentId !== catalog.scopeIndex.rootScopeId ||
+      scope.openingStatementIndex !== headerIndex || scope.exitStatementIndex === undefined ||
+      scope.exitStatementIndex - headerIndex > maxInspectionNodes ||
+      slot?.statementIndex !== headerIndex || !slot.nameSpan || binder?.kind !== "iteration" ||
+      binder.effectiveScopeId !== scopeId || binder.declaredType?.kind !== "number" ||
+      binder.name !== slot.name || !binder.nameSpan || !sameSpan(binder.nameSpan, slot.nameSpan)) return null;
+  const orderedDocument = bindingVersions.requiresExecutionOrdering === true;
+  const templateSequence: Array<{ elementId: string; sourceOrder: number }> = [];
+  let executionOwner: Extract<import("../scalars/bindingVersions").BindingControlOwner, { kind: "forGroup" }> | undefined;
+  const constVersionAt = (index: number) => {
+    const body = statements[index];
+    const statementId = statementMap.statementIdByStatementIndex?.get(index);
+    if (body?.kind !== "typedDeclaration" || body.bindingKind !== "const" ||
+        !primitive(body.valueType?.kind) || !statementId) return undefined;
+    const bindingId = bindingIdForStableStatementId(statementId);
+    const declaration = catalog.bindingsById.get(bindingId);
+    const version = bindingVersions.versionsById.get(statementId);
+    if (declaration?.kind !== "typed" || declaration.mutability !== "const" ||
+        declaration.effectiveScopeId !== scopeId || declaration.statementIndex !== index ||
+        declaration.declaredType?.kind !== body.valueType?.kind ||
+        version?.bindingId !== bindingId || version.kind !== "declare" || version.scopeId !== scopeId ||
+        version.control.ownerChain.length !== 1) return undefined;
+    const owner = version.control.ownerChain[0];
+    if (owner?.kind !== "forGroup" || owner.ownerStatementId !== ownerStatementId || owner.scopeId !== scopeId ||
+        (owner.iterationBindingId !== undefined && owner.iterationBindingId !== iterationBindingId)) return undefined;
+    return { version, declaration, owner };
+  };
+  for (let i = headerIndex + 1; i < scope.exitStatementIndex; i++) {
+    const body = statements[i];
+    if (!body || body.enclosing?.statementIndex !== headerIndex) return null;
+    if (body.kind === "typedDeclaration") {
+      const local = constVersionAt(i);
+      if (!local || executionOwner && executionOwner.exitSourceOrder !== local.owner.exitSourceOrder) return null;
+      executionOwner = local.owner;
+    } else if (body.kind === "element" && !body.opensBlock &&
+        (body.category === "point" && body.construction === "coordinate" ||
+          body.category === "line" && body.construction === "segment")) {
+      const elementId = statementMap.elementIdByStatementIndex.get(i);
+      const element = compiled.sourceElementsByStatementIndex.get(i);
+      if (!elementId || elementId !== element?.id || element.parentGroupId !== ownerElementId ||
+          (element.type !== "freePoint" && element.type !== "line")) return null;
+      templateSequence.push({ elementId, sourceOrder: compiled.scalarExecutionPositionByRuntimeElementId?.get(elementId) ?? i });
+    } else return null;
+  }
+  const route = orderedDocument && executionOwner
+    ? { mode: "ordered" as const, route: "ordered" as const, templateSequence, exitSourceOrder: executionOwner.exitSourceOrder }
+    : { mode: orderedDocument ? "ordered" as const : "ordinary" as const, route: "generic" as const };
+  const identity = { ownerStatementId, ownerElementId, scopeId, iterationBindingId };
+  const tokenFor = (span: DslSpan) => {
+    const physical = physicalSpanForLogicalRange(site.map, site.logical, span);
+    return physical?.segments.length === 1 ? physical.segments[0]! : undefined;
+  };
+  if (isBinder) {
+    if (classifyDslCaretHit(caretSpan(slot.nameSpan), site.local, site.logical.logicalText.length) === "none" ||
+        site.logical.logicalText.slice(slot.nameSpan.start, slot.nameSpan.end) !== slot.name) return null;
+    const token = tokenFor(slot.nameSpan);
+    return token ? { selector: { ...identity, ...route, kind: "loop-binder", bindingId: iterationBindingId },
+      token, expression: slot.name, sourceRevision: site.map.sourceRevision, ownerType: "number" } : null;
+  }
+  if (statement.kind !== "typedDeclaration" || statement.bindingKind !== "const" || !statement.nameSpan ||
+      !statement.payloadSpans.initializer || spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== site.logical) return null;
+  const local = constVersionAt(site.start);
+  if (!local || !local.declaration.nameSpan || !sameSpan(local.declaration.nameSpan, statement.nameSpan)) return null;
+  const { version } = local;
+  const ownerType = version.declaredType.kind;
+  if (!primitive(ownerType) || version.initialState.kind === "poisoned") return null;
+  const generic = route.route === "generic"
+    ? compiled.scalarProgram?.statements.find(candidate => candidate.bindingId === version.bindingId && candidate.scopeId === scopeId)
+    : undefined;
+  const root = route.route === "ordered" ? version.initializer : generic?.declaration.initializer;
+  if (!root) return null;
+  const isName = classifyDslCaretHit(caretSpan(statement.nameSpan), site.local, site.logical.logicalText.length) !== "none";
+  const selection = selectionForInitializer(compiled, site.logical.logicalText, statement.payloadSpans.initializer, root,
+    isName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local);
+  if (!selection) return null;
+  const token = tokenFor(isName ? statement.nameSpan : selection.tokenSpan);
+  if (!token) return null;
+  const address = { bindingId: version.bindingId, statementId: version.id, sourceOrder: generic?.sourceOrder ?? version.sourceOrder,
+    rootSpan: root.span, targetSpan: selection.node.span, targetPath: selection.path };
+  const kind = isName ? "loop-const-name" as const : "loop-const-expression" as const;
+  const selector: LoopScalarInspectionSelector = route.route === "ordered"
+    ? { ...identity, ...route, ...address, kind, versionId: version.id }
+    : { ...identity, ...route, ...address, kind };
+  return { selector, token, sourceRevision: site.map.sourceRevision, ownerType,
+    authored: { node: selection.node, logical: site.logical },
+    expression: site.logical.logicalText.slice(selection.node.span.start, selection.node.span.end) };
+};
+
+/** Reuse the reached-subtree Source proof, without consulting document-wide bindings. */
+export const readDslLoopEvaluationResult = (
+  compiled: CompiledDslDocument, target: DslLoopEvaluationResultTarget, result: LoopScalarInspectionResult | undefined
+): ScalarInspectionPresentationRow | null => {
+  if (result?.status !== "ok" || target.sourceRevision !== compiled.spans.sourceMap.sourceRevision) return null;
+  const selector = target.selector;
+  if (!sameLoopScalarInspectionSelector(selector, result.selector)) return null;
+  if ("value" in result) return selector.kind === "loop-binder" && Number.isFinite(result.value.value)
+    ? { value: result.value, expression: target.expression } : null;
+  if (selector.kind === "loop-binder" || !target.authored || result.ownerRoot.kind !== target.ownerType) return null;
+  const declaration: DeclarationScalarInspectionSelector = selector.route === "ordered"
+    ? { mode: "ordered", versionId: selector.versionId, statementId: selector.statementId, bindingId: selector.bindingId,
+        sourceOrder: selector.sourceOrder, rootSpan: selector.rootSpan, targetSpan: selector.targetSpan, targetPath: selector.targetPath }
+    : { mode: "ordinary", bindingId: selector.bindingId, sourceOrder: selector.sourceOrder,
+        rootSpan: selector.rootSpan, targetSpan: selector.targetSpan, targetPath: selector.targetPath };
+  const owner = { bindingId: selector.bindingId, statementId: selector.statementId,
+    versionId: selector.route === "ordered" ? selector.versionId : selector.statementId, type: target.ownerType };
+  return readDslScalarInspectionRows(compiled, { owner, token: target.token, expression: target.expression,
+    requiresExecutionOrdering: selector.mode === "ordered", selector: declaration, authored: target.authored },
+    { status: "ok", selector: declaration, ownerRoot: result.ownerRoot, nodes: result.nodes }, result.ownerRoot)?.[0] ?? null;
 };

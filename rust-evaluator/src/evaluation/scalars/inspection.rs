@@ -1,5 +1,8 @@
 //! Request-local, opt-in observation of one already compiled scalar owner.
 //! Node addresses are used only as identities within that immutable AST.
+use super::mutation::ForGroupExecutionStatement;
+use super::mutation_payload::{ValidatedBindingVersion, ValidatedForGroupOwner};
+use super::program_payload::ValidatedScalarProgramStatement;
 use super::types::{
     BuiltinArgumentType, BuiltinFunctionName, GeometryInterfaceType, ScalarBinaryOperator,
     ScalarEvaluation, ScalarExpressionResolvedGeometryTarget,
@@ -9,7 +12,9 @@ use super::types::{
 use crate::evaluation::types::{element_type, EvaluationState, GeometryValueOccurrence};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 #[cfg(test)]
 thread_local! {
@@ -377,11 +382,13 @@ fn selector_bound(
 // Direct-body loop inspection uses a separately validated wire shape. The
 // declaration and drawable routes must never interpret a loop as their owner.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
 enum LoopSelectorKind {
-    LoopBinder,
-    LoopConstName,
-    LoopConstExpression,
+    #[serde(rename = "loop-binder")]
+    Binder,
+    #[serde(rename = "loop-const-name")]
+    ConstName,
+    #[serde(rename = "loop-const-expression")]
+    ConstExpression,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -564,6 +571,468 @@ impl LoopInspectionSelector {
         }
         let result = json!({ "selector": self, "status": "unavailable", "reason": "not-provable" });
         (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
+    }
+}
+
+/// Request-owned observer for the existing native generic numeric root.
+/// No selector or a different route leaves the runtime without an observer.
+pub(crate) struct GenericLoopCapture {
+    selector: LoopInspectionSelector,
+    root_invocations: u8,
+    iteration_starts: u8,
+    observed: Option<GenericBinderFrame>,
+    producer: Option<Rc<GenericLoopConstProbe>>,
+    completed: bool,
+}
+
+struct GenericBinderFrame {
+    owner_element_id: String,
+    instance_element_id: String,
+    scope_id: String,
+    iteration_binding_id: String,
+    value: Option<f64>,
+}
+
+impl LoopInspectionSelector {
+    pub(crate) fn generic_loop_capture(
+        &self,
+        document_mode: InspectionMode,
+    ) -> Option<GenericLoopCapture> {
+        (self.route == LoopSelectorRoute::Generic && self.mode == document_mode).then(|| {
+            GenericLoopCapture {
+                selector: self.clone(),
+                root_invocations: 0,
+                iteration_starts: 0,
+                observed: None,
+                producer: None,
+                completed: false,
+            }
+        })
+    }
+}
+
+impl GenericLoopCapture {
+    pub(crate) fn is_selected_template(&self, id: &str) -> bool {
+        id == self.selector.owner_element_id
+    }
+
+    pub(crate) fn begin_root(
+        &mut self,
+        owner_element_id: &str,
+        instance_element_id: &str,
+        iteration_binding_id: &str,
+    ) -> bool {
+        // The native generic frame is keyed by the original template id;
+        // S1a proved the compiler join for this admitted local root shape.
+        if !self.is_selected_template(owner_element_id)
+            || owner_element_id != self.selector.owner_statement_id
+            || instance_element_id != owner_element_id
+            || iteration_binding_id != self.selector.iteration_binding_id
+        {
+            return false;
+        }
+        let scope_id = format!("for:{owner_element_id}");
+        if scope_id != self.selector.scope_id {
+            return false;
+        }
+        self.root_invocations = (self.root_invocations + 1).min(2);
+        if self.root_invocations != 1 {
+            self.observed = None;
+            return false;
+        }
+        self.observed = Some(GenericBinderFrame {
+            owner_element_id: owner_element_id.to_owned(),
+            instance_element_id: instance_element_id.to_owned(),
+            scope_id,
+            iteration_binding_id: iteration_binding_id.to_owned(),
+            value: None,
+        });
+        true
+    }
+
+    pub(crate) fn begin_iteration(
+        &mut self,
+        iteration_index: usize,
+        value: f64,
+    ) -> Option<Rc<GenericLoopConstProbe>> {
+        self.iteration_starts = (self.iteration_starts + 1).min(2);
+        let frame = self.observed.as_mut()?;
+        frame.value = (self.iteration_starts == 1 && iteration_index == 0 && value.is_finite())
+            .then_some(value);
+        if frame.value.is_none() || self.selector.kind == LoopSelectorKind::Binder {
+            self.producer = None;
+            return None;
+        }
+        let probe = Rc::new(GenericLoopConstProbe {
+            loop_selector: self.selector.clone(),
+            starts: Cell::new(0),
+            settled: RefCell::new(None),
+        });
+        self.producer = Some(Rc::clone(&probe));
+        Some(probe)
+    }
+
+    pub(crate) fn complete_root(&mut self) {
+        self.completed = true;
+    }
+
+    pub(crate) fn result(&self) -> Option<Value> {
+        if self.root_invocations != 1 || self.iteration_starts != 1 || !self.completed {
+            return None;
+        }
+        let frame = self.observed.as_ref()?;
+        let value = frame.value?;
+        if self.selector.kind != LoopSelectorKind::Binder {
+            return self.producer.as_ref()?.result(frame);
+        }
+        let witness_bound = object_bound(&[
+            ("route", string_bound("generic")?),
+            ("ownerElementId", string_bound(&frame.owner_element_id)?),
+            (
+                "instanceElementId",
+                string_bound(&frame.instance_element_id)?,
+            ),
+            ("scopeId", string_bound(&frame.scope_id)?),
+            (
+                "iterationBindingId",
+                string_bound(&frame.iteration_binding_id)?,
+            ),
+            ("iterationIndex", NUMBER_BOUND),
+            ("rootInvocations", NUMBER_BOUND),
+            ("iterationStarts", NUMBER_BOUND),
+            ("terminal", string_bound("completed")?),
+        ])?;
+        if object_bound(&[
+            ("selector", self.selector.wire_bound),
+            ("status", string_bound("ok")?),
+            ("witness", witness_bound),
+            (
+                "value",
+                object_bound(&[("kind", string_bound("number")?), ("value", NUMBER_BOUND)])?,
+            ),
+        ])? > MAX_BYTES
+        {
+            return None;
+        }
+        let result = json!({
+            "selector": self.selector, "status": "ok", "witness": {
+                "route": "generic", "ownerElementId": frame.owner_element_id,
+                "instanceElementId": frame.instance_element_id, "scopeId": frame.scope_id,
+                "iterationBindingId": frame.iteration_binding_id, "iterationIndex": 0,
+                "rootInvocations": self.root_invocations, "iterationStarts": self.iteration_starts,
+                "terminal": "completed",
+            },
+            "value": { "kind": "number", "value": value },
+        });
+        (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
+    }
+}
+
+/// Retained by only the selected native iteration resolver. A resumed
+/// ExpressionEvaluation reuses its original proof frame and never starts again.
+pub(crate) struct GenericLoopConstProbe {
+    loop_selector: LoopInspectionSelector,
+    starts: Cell<u8>,
+    settled: RefCell<Option<(InspectionFrame, Value)>>,
+}
+
+impl GenericLoopConstProbe {
+    pub(crate) fn begin(
+        &self,
+        statement: &ValidatedScalarProgramStatement,
+        state: &EvaluationState,
+    ) -> Option<InspectionFrame> {
+        let selector = &self.loop_selector;
+        if statement.binding_id != selector.binding_id
+            || statement.scope_id != selector.scope_id
+            || Some(statement.source_order) != selector.source_order
+            || statement.binding_id.strip_prefix("binding:") != selector.statement_id.as_deref()
+        {
+            return None;
+        }
+        self.starts.set((self.starts.get() + 1).min(2));
+        self.settled.borrow_mut().take();
+        if self.starts.get() != 1 || Primitive::from(&statement.declared_type).is_none() {
+            return None;
+        }
+        InspectionFrame::with_address(
+            selector.root_span?,
+            selector.target_path.as_ref()?,
+            selector.target_span?,
+            statement.initializer.as_ref().ok()?,
+            drawable_provenance(state),
+            InspectionLane::Ordinary,
+        )
+    }
+
+    pub(crate) fn settle(&self, frame: InspectionFrame, evaluation: &ScalarEvaluation) {
+        let ScalarEvaluation::Ok { r#type, value } = evaluation else {
+            return;
+        };
+        if self.starts.get() != 1 || !value_bound(value).is_some_and(|bound| bound <= MAX_BYTES) {
+            return;
+        }
+        let Some(kind) = Primitive::from(r#type).and_then(|primitive| {
+            primitive.value(evaluation)?;
+            Some(match primitive {
+                Primitive::Number => "number",
+                Primitive::Boolean => "boolean",
+                Primitive::String => "string",
+            })
+        }) else {
+            return;
+        };
+        let owner = json!({"status": "ok", "type": {"kind": kind}, "value": value_json(value)});
+        *self.settled.borrow_mut() = Some((frame, owner));
+    }
+
+    fn result(&self, actual: &GenericBinderFrame) -> Option<Value> {
+        let settled = self.settled.borrow();
+        let (frame, owner) = settled.as_ref()?;
+        if self.starts.get() != 1 {
+            return None;
+        }
+        let selector = &self.loop_selector;
+        let producer_bound = object_bound(&[
+            ("bindingId", string_bound(&selector.binding_id)?),
+            ("scopeId", string_bound(&actual.scope_id)?),
+            ("sourceOrder", NUMBER_BOUND),
+            ("starts", NUMBER_BOUND),
+            ("outcome", string_bound("stable")?),
+        ])?;
+        let witness_bound = object_bound(&[
+            ("route", string_bound("generic")?),
+            ("ownerElementId", string_bound(&actual.owner_element_id)?),
+            (
+                "instanceElementId",
+                string_bound(&actual.instance_element_id)?,
+            ),
+            ("scopeId", string_bound(&actual.scope_id)?),
+            (
+                "iterationBindingId",
+                string_bound(&actual.iteration_binding_id)?,
+            ),
+            ("iterationIndex", NUMBER_BOUND),
+            ("rootInvocations", NUMBER_BOUND),
+            ("iterationStarts", NUMBER_BOUND),
+            ("terminal", string_bound("completed")?),
+            ("producer", producer_bound),
+        ])?;
+        let witness = json!({
+            "route": "generic", "ownerElementId": actual.owner_element_id, "instanceElementId": actual.instance_element_id,
+            "scopeId": actual.scope_id, "iterationBindingId": actual.iteration_binding_id, "iterationIndex": 0,
+            "rootInvocations": 1, "iterationStarts": 1, "terminal": "completed",
+            "producer": {"bindingId": selector.binding_id, "scopeId": actual.scope_id,
+                "sourceOrder": selector.source_order?, "starts": 1, "outcome": "stable"}
+        });
+        frame.result_for(
+            selector,
+            selector.wire_bound,
+            owner,
+            Some((witness, witness_bound)),
+        )
+    }
+}
+
+/// Ordered observation requires the actual plan, production version history,
+/// and the completed root after frame retirement and outer commit.
+pub(crate) struct OrderedLoopCapture {
+    selector: LoopInspectionSelector,
+    roots: u8,
+    starts: u8,
+    exits: u8,
+    producer_starts: u8,
+    value: Option<f64>,
+    completed: bool,
+    captured: Option<(InspectionFrame, Value)>,
+}
+
+impl LoopInspectionSelector {
+    pub(crate) fn ordered_capture(&self) -> Option<OrderedLoopCapture> {
+        (self.route == LoopSelectorRoute::Ordered).then(|| OrderedLoopCapture {
+            selector: self.clone(),
+            roots: 0,
+            starts: 0,
+            exits: 0,
+            producer_starts: 0,
+            value: None,
+            completed: false,
+            captured: None,
+        })
+    }
+}
+
+impl OrderedLoopCapture {
+    pub(crate) fn is_selected_template(&self, id: &str) -> bool {
+        id == self.selector.owner_element_id
+    }
+
+    pub(crate) fn begin_root(
+        &mut self,
+        owner: &ValidatedForGroupOwner,
+        element_id: &str,
+        statements: &[ForGroupExecutionStatement],
+    ) -> bool {
+        let selector = &self.selector;
+        let Some(sequence) = selector.template_sequence.as_ref() else {
+            return false;
+        };
+        if !self.is_selected_template(element_id) || owner.owner_statement_id != selector.owner_statement_id
+            || owner.scope_id != selector.scope_id || owner.iteration_binding_id != selector.iteration_binding_id
+            || Some(owner.exit_source_order) != selector.exit_source_order || owner.record_projection.is_some()
+            || statements.len() != sequence.len() + 1
+            || !matches!(statements.last(), Some(ForGroupExecutionStatement::Exit { source_order })
+                if *source_order == owner.exit_source_order)
+            || !sequence.iter().zip(statements).all(|(expected, actual)|
+                matches!(actual, ForGroupExecutionStatement::Element { source_order, template_element_id }
+                    if *source_order == expected.source_order && *template_element_id == expected.element_id))
+        {
+            return false;
+        }
+        self.roots = (self.roots + 1).min(2);
+        self.roots == 1
+    }
+
+    pub(crate) fn begin_iteration(&mut self, index: usize, value: f64) {
+        self.starts = (self.starts + 1).min(2);
+        self.value = (self.starts == 1 && index == 0 && value.is_finite()).then_some(value);
+    }
+
+    pub(crate) fn begin_version(
+        &mut self,
+        version: &ValidatedBindingVersion,
+        initializer: &Node,
+        state: &EvaluationState,
+    ) -> Option<InspectionFrame> {
+        let selector = &self.selector;
+        if selector.kind == LoopSelectorKind::Binder
+            || self.value.is_none()
+            || Some(version.version_id.as_str()) != selector.version_id.as_deref()
+            || Some(version.statement_id.as_str()) != selector.statement_id.as_deref()
+            || version.binding_id != selector.binding_id
+            || Some(version.source_order) != selector.source_order
+            || version.control.get("scopeId")?.as_str()? != selector.scope_id
+        {
+            return None;
+        }
+        let chain = version.control.get("ownerChain")?.as_array()?;
+        if chain.len() != 1
+            || chain[0].get("kind")?.as_str()? != "forGroup"
+            || chain[0].get("ownerStatementId")?.as_str()? != selector.owner_statement_id
+        {
+            return None;
+        }
+        self.producer_starts = (self.producer_starts + 1).min(2);
+        self.captured = None;
+        if self.producer_starts != 1 || Primitive::from(&version.declared_type).is_none() {
+            return None;
+        }
+        InspectionFrame::with_address(
+            selector.root_span?,
+            selector.target_path.as_ref()?,
+            selector.target_span?,
+            initializer,
+            drawable_provenance(state),
+            InspectionLane::OrderedLocal,
+        )
+    }
+
+    pub(crate) fn commit_version(&mut self, frame: InspectionFrame, value: Value) {
+        if self.producer_starts == 1 {
+            self.captured = Some((frame, value));
+        }
+    }
+
+    pub(crate) fn observe_exit(&mut self) {
+        self.exits = (self.exits + 1).min(2);
+    }
+    pub(crate) fn complete_root(&mut self) {
+        self.completed = true;
+    }
+
+    pub(crate) fn result(&self, history: Option<&[Value]>) -> Option<Value> {
+        if self.roots != 1 || self.starts != 1 || self.exits != 1 || !self.completed {
+            return None;
+        }
+        let value = self.value?;
+        let selector = &self.selector;
+        let mut witness = json!({
+            "route": "ordered", "ownerElementId": selector.owner_element_id, "instanceElementId": selector.owner_element_id,
+            "scopeId": selector.scope_id, "iterationBindingId": selector.iteration_binding_id,
+            "iterationIndex": 0, "rootInvocations": self.roots, "iterationStarts": self.starts, "terminal": "completed"
+        });
+        let mut witness_bound = object_bound(&[
+            ("route", string_bound("ordered")?),
+            ("ownerElementId", string_bound(&selector.owner_element_id)?),
+            (
+                "instanceElementId",
+                string_bound(&selector.owner_element_id)?,
+            ),
+            ("scopeId", string_bound(&selector.scope_id)?),
+            (
+                "iterationBindingId",
+                string_bound(&selector.iteration_binding_id)?,
+            ),
+            ("iterationIndex", NUMBER_BOUND),
+            ("rootInvocations", NUMBER_BOUND),
+            ("iterationStarts", NUMBER_BOUND),
+            ("terminal", string_bound("completed")?),
+        ])?;
+        if selector.kind == LoopSelectorKind::Binder {
+            if object_bound(&[
+                ("selector", selector.wire_bound),
+                ("status", string_bound("ok")?),
+                ("witness", witness_bound),
+                ("value", value_bound(&ScalarValue::Number(value))?),
+            ])? > MAX_BYTES
+            {
+                return None;
+            }
+            let result = json!({"selector": selector, "status": "ok", "witness": witness,
+                "value": value_json(&ScalarValue::Number(value))});
+            return (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result);
+        }
+        let (frame, captured_value) = self.captured.as_ref()?;
+        if self.producer_starts != 1 {
+            return None;
+        }
+        let version_id = selector.version_id.as_deref()?;
+        let statement_id = selector.statement_id.as_deref()?;
+        let mut matching = history?
+            .iter()
+            .filter(|row| row.get("versionId").and_then(Value::as_str) == Some(version_id));
+        let actual = matching.next()?;
+        if matching.next().is_some()
+            || actual.get("bindingId")?.as_str()? != selector.binding_id
+            || actual.get("statementId")?.as_str()? != statement_id
+            || actual.get("status")?.as_str()? != "executed"
+            || actual.pointer("/evaluation/value")? != captured_value
+        {
+            return None;
+        }
+        let producer_bound = object_bound(&[
+            ("bindingId", string_bound(&selector.binding_id)?),
+            ("scopeId", string_bound(&selector.scope_id)?),
+            ("sourceOrder", NUMBER_BOUND),
+            ("starts", NUMBER_BOUND),
+            ("outcome", string_bound("committed")?),
+            ("statementId", string_bound(statement_id)?),
+            ("versionId", string_bound(version_id)?),
+        ])?;
+        witness_bound = witness_bound
+            .checked_add(string_bound("producer")?)?
+            .checked_add(2)?
+            .checked_add(producer_bound)?;
+        witness.as_object_mut()?.insert("producer".to_owned(), json!({
+            "bindingId": selector.binding_id, "scopeId": selector.scope_id, "sourceOrder": selector.source_order?,
+            "starts": self.producer_starts, "outcome": "committed", "statementId": statement_id, "versionId": version_id
+        }));
+        frame.result_for(
+            selector,
+            selector.wire_bound,
+            actual.get("evaluation")?,
+            Some((witness, witness_bound)),
+        )
     }
 }
 
@@ -1501,7 +1970,7 @@ impl InspectionFrame {
         selector: &InspectionSelector,
         published_owner: &Value,
     ) -> Option<Value> {
-        self.result_for(selector, selector.bound()?, published_owner)
+        self.result_for(selector, selector.bound()?, published_owner, None)
     }
 
     pub(crate) fn drawable_numeric_result(
@@ -1513,7 +1982,7 @@ impl InspectionFrame {
             return None;
         }
         let published = json!({"status":"ok", "type":{"kind":"number"}, "value":{"kind":"number", "value": applied}});
-        self.result_for(selector, selector.bound()?, &published)
+        self.result_for(selector, selector.bound()?, &published, None)
     }
 
     fn result_for(
@@ -1521,6 +1990,7 @@ impl InspectionFrame {
         selector: &impl Serialize,
         selector_bytes: usize,
         published_owner: &Value,
+        witness: Option<(Value, usize)>,
     ) -> Option<Value> {
         let owner = self.nodes.get(&self.root)?.value.as_ref()?;
         let mut bytes = object_bound(&[
@@ -1529,6 +1999,12 @@ impl InspectionFrame {
             ("ownerRoot", value_bound(owner)?),
             ("nodes", 2),
         ])?;
+        if let Some((_, witness_bound)) = &witness {
+            bytes = bytes
+                .checked_add(string_bound("witness")?)?
+                .checked_add(2)?
+                .checked_add(*witness_bound)?;
+        }
         if bytes > MAX_BYTES {
             return None;
         }
@@ -1654,8 +2130,13 @@ impl InspectionFrame {
                 pending.push((child, child_path));
             }
         }
-        let result =
+        let mut result =
             json!({ "selector": selector, "status": "ok", "ownerRoot": owner_json, "nodes": rows });
+        if let Some((witness, _)) = witness {
+            result
+                .as_object_mut()?
+                .insert("witness".to_owned(), witness);
+        }
         (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
     }
 }

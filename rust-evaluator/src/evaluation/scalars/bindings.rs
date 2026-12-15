@@ -1,6 +1,6 @@
 //! Runtime evaluation for an already-resolved nui1 scalar program.
 
-use super::inspection::{InspectionFrame, InspectionSelector};
+use super::inspection::{GenericLoopConstProbe, InspectionFrame, InspectionSelector};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -179,6 +179,7 @@ pub(crate) trait ScalarDocumentBindingResolver {
         &'frame self,
         _scopes: HashSet<String>,
         _binders: HashMap<BindingId, ScalarEvaluation>,
+        _inspection: Option<Rc<GenericLoopConstProbe>>,
     ) -> Option<Box<dyn ScalarDocumentBindingResolver + 'frame>> {
         None
     }
@@ -375,6 +376,7 @@ struct IterationDeclarationFrame<'a> {
     document: &'a dyn ScalarDocumentBindingResolver,
     scopes: HashSet<String>,
     binders: HashMap<BindingId, ScalarEvaluation>,
+    inspection: Option<Rc<GenericLoopConstProbe>>,
 }
 
 pub(crate) struct ScalarBindingResolver<'a> {
@@ -574,6 +576,13 @@ impl<'a> ScalarBindingResolver<'a> {
                 .and_then(|selector| {
                     self.inspection.borrow_mut().take();
                     InspectionFrame::new(selector, statement.initializer.as_ref().ok()?, state)
+                })
+                .or_else(|| {
+                    self.iteration
+                        .as_ref()?
+                        .inspection
+                        .as_ref()?
+                        .begin(statement, state)
                 });
             (
                 statement,
@@ -657,7 +666,15 @@ impl<'a> ScalarBindingResolver<'a> {
                     if let Some(capture) = capture.take() {
                         #[cfg(test)]
                         super::inspection::record_test_count(2);
-                        *self.inspection.borrow_mut() = Some(capture);
+                        if let Some(probe) = self
+                            .iteration
+                            .as_ref()
+                            .and_then(|iteration| iteration.inspection.as_ref())
+                        {
+                            probe.settle(capture, &evaluation);
+                        } else {
+                            *self.inspection.borrow_mut() = Some(capture);
+                        }
                     }
                 }
             }
@@ -1595,6 +1612,7 @@ impl ScalarDocumentBindingResolver for ScalarBindingResolver<'_> {
         &'frame self,
         scopes: HashSet<String>,
         binders: HashMap<BindingId, ScalarEvaluation>,
+        inspection: Option<Rc<GenericLoopConstProbe>>,
     ) -> Option<Box<dyn ScalarDocumentBindingResolver + 'frame>> {
         if !scopes
             .iter()
@@ -1610,6 +1628,7 @@ impl ScalarDocumentBindingResolver for ScalarBindingResolver<'_> {
                 document: self,
                 scopes,
                 binders,
+                inspection,
             }),
         )))
     }

@@ -1,3 +1,5 @@
+import type { createOrderedLoopInspectionCapture } from "./loopScalarInspectionCapture";
+import type { ScalarInspectionFrame } from "./scalarInspection";
 import type { ScalarInspectionCapture } from "./scalarInspection";
 // Incremental Task 31/33 mutation evaluator. It consumes Task 30's completed
 // graph and runtime Task 25 statement-branch results. Frame prerequisite
@@ -94,6 +96,7 @@ export type ForGroupExecutionExecutionPlan = {
   iterationValueOverrides?: readonly ScalarEvaluation[];
   iterationRecordFieldOverrides?: readonly ReadonlyMap<BindingId, ScalarEvaluation>[];
   statements: readonly ForGroupExecutionStatement[];
+  inspection?: ReturnType<typeof createOrderedLoopInspectionCapture>;
   /** The document owner refreshes frame-local geometry before scalar execution. */
   onIterationStart?: () => void;
   /** Called after the loop body's immutable carry snapshot has been committed. */
@@ -550,9 +553,11 @@ export const createIncrementalLinearMutationEvaluator = (
 
   const evaluateFrameExpression = (
     expression: TypedScalarExpression, sourceOrder: number,
-    locals?: ReadonlyMap<BindingId, ScalarEvaluation>
+    locals?: ReadonlyMap<BindingId, ScalarEvaluation>,
+    observe?: ScalarInspectionFrame["observe"]
   ): ScalarEvaluation =>
     evaluateTypedExpression(expression, {
+      ...(observe ? { onExpressionEvaluated: observe } : {}),
       ...(collectionResolver ? collectionResolver.environmentFor(sourceOrder) : {}),
       lookupBinding: bindingId => locals?.get(bindingId) ?? resolveCurrent(bindingId),
       ...(resolveCollectionLength ? {
@@ -564,7 +569,11 @@ export const createIncrementalLinearMutationEvaluator = (
       ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, sourceOrder) } : {})
     });
 
-  const executeLoopVersion = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
+  const executeLoopVersion = (
+    version: BindingVersion,
+    frame: ForGroupExecutionFrame<ScalarEvaluation>,
+    inspection?: ForGroupExecutionExecutionPlan["inspection"]
+  ) => {
     const control = activeControl(version, true);
     if (control !== "active") {
       historyByVersionId.set(version.id, {
@@ -573,9 +582,12 @@ export const createIncrementalLinearMutationEvaluator = (
       });
       return;
     }
+    const versionInspection = version.initialState.kind !== "poisoned" && version.initializer
+      ? inspection?.beginVersion(version, statementIdFor(version)) : undefined;
     const evaluation = version.initialState.kind === "poisoned" || !version.initializer
       ? poisoned(version)
-      : resultForDeclaredType(evaluateFrameExpression(version.initializer, version.sourceOrder), version.declaredType);
+      : resultForDeclaredType(evaluateFrameExpression(version.initializer, version.sourceOrder, undefined,
+          versionInspection?.observe), version.declaredType);
     const isLoopLocal = version.control.ownerChain.length > 0;
     if (isLoopLocal) frame.declareLocal(version.bindingId, evaluation);
     else frame.commit(version.bindingId, evaluation);
@@ -583,6 +595,7 @@ export const createIncrementalLinearMutationEvaluator = (
       versionId: version.id, statementId: statementIdFor(version), bindingId: version.bindingId,
       status: evaluation.status === "error" ? "poisoned" : "executed", evaluation
     });
+    versionInspection?.commit(evaluation);
   };
 
   const advanceTo = (
@@ -717,7 +730,7 @@ export const createIncrementalLinearMutationEvaluator = (
     const executeOnce = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
       if (!loopBindingVersions || !executed.has(version.id)) {
         if (loopBindingVersions) executed.add(version.id);
-        executeLoopVersion(version, frame);
+        executeLoopVersion(version, frame, plan.inspection);
       }
     };
     // Resolve the compiler's guards using this iteration's bindings. A
@@ -873,6 +886,7 @@ export const createIncrementalLinearMutationEvaluator = (
         // generated payload carries an environment; the core frame is shared.
         if (activeIterationIndex !== context.iterationIndex) {
           activeIterationIndex = context.iterationIndex;
+          plan.inspection?.beginIteration(context.iterationIndex, context.iterationValue);
           plan.onIterationStart?.();
           versionIndex = 0;
           executed.clear();
@@ -880,7 +894,9 @@ export const createIncrementalLinearMutationEvaluator = (
         }
         runVersionsBefore(context.statement.sourceOrder, _frame);
         if (context.statement.templateElementId) prepareFrameInputs(`element:${context.statement.templateElementId}`, context.statement.sourceOrder, _frame);
-        return executeStatement(context.statement, context);
+        const status = executeStatement(context.statement, context);
+        if (context.statement.kind === "exit" && status === "completed") plan.inspection?.observeExit();
+        return status;
       });
       if (!outerEnvironment) {
         for (const [bindingId, value] of environment.finalValues()) currentByBindingId.set(bindingId, value);

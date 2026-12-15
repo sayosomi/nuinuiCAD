@@ -4,6 +4,8 @@ import {
   queryDslDrawableNumericEvaluationResult,
   queryDslDrawableNumericLiteralEvaluationResult,
   queryDslEvaluationResult,
+  queryDslLoopEvaluationResult,
+  readDslLoopEvaluationResult,
   queryDslDrawableEvaluationResult,
   queryDslDirectConstructionEvaluationResult,
   queryDslMaterializedGeometryOperandEvaluationResult,
@@ -16,13 +18,14 @@ import {
   readDslScalarInspectionRows,
   geometryValueOccurrenceKey,
   type ScalarInspectionSelector,
+  type LoopScalarInspectionSelector,
   type NuiEvaluableDocumentSnapshot,
   type NuiLanguageSession
 } from "@nuinuicad/nui-language";
 import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, geometryLengthKindFor, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, type DrawableResultRow, type GeometryLengthKind } from "../../src/geometry/geometryEvaluationResultPresentation";
 import { sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import { nativeCreateQuickPick } from "./nativeQuickInput";
-import { createNuiRuntimeEvaluationService, sameSelectedModuleInstances, type NuiRuntimeEvaluationServiceDependencies,
+import { createNuiRuntimeEvaluationService, sameOptionalLoopSelector, sameSelectedModuleInstances, type NuiRuntimeEvaluationServiceDependencies,
   type NuiRuntimeEvaluationSnapshot } from "./runtimeEvaluationService";
 import { normalizedSourceFor } from "./sourceOffsetAdapter";
 import type { VscodeGraphScalarEvaluationAuthority } from "./multiDocumentHost";
@@ -181,7 +184,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
   let disposed = false;
   let closeActive: (() => void) | undefined;
   let flight: {
-    captured: Capture; selector?: ScalarInspectionSelector; allowRustFallback: boolean;
+    captured: Capture; selector?: ScalarInspectionSelector; loopSelector?: LoopScalarInspectionSelector; allowRustFallback: boolean;
     selectedModuleInstanceIds?: readonly string[];
     waiter: () => boolean; joinable: boolean; result: Promise<NuiRuntimeEvaluationSnapshot | undefined>;
   } | undefined;
@@ -222,7 +225,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
   };
 
   const start = (
-    captured: Capture, selector: ScalarInspectionSelector | undefined,
+    captured: Capture, selector: ScalarInspectionSelector | undefined, loopSelector: LoopScalarInspectionSelector | undefined,
     allowRustFallback: boolean, waiter: () => boolean, selectedModuleInstanceIds?: readonly string[]
   ): NonNullable<typeof flight> => {
     const service = createNuiRuntimeEvaluationService({
@@ -254,6 +257,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
         ...(graph ? { graphAuthority: graph } : {}),
         ...(allowRustFallback ? {} : { allowRustFallback: false }),
         ...(selector ? { inspectionSelector: selector } : {}),
+        ...(loopSelector ? { loopInspectionSelector: loopSelector } : {}),
         ...(selectedModuleInstanceIds ? { selectedModuleInstanceIds } : {})
       });
       if (graph && (!evaluated || !await verify())) {
@@ -269,7 +273,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       service.dispose();
       if (flight?.result === result) flight = undefined;
     });
-    const active = { captured, selector, allowRustFallback, waiter, joinable: true, result, selectedModuleInstanceIds };
+    const active = { captured, selector, loopSelector, allowRustFallback, waiter, joinable: true, result, selectedModuleInstanceIds };
     flight = active;
     return active;
   };
@@ -377,6 +381,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const caret = { line, character };
     const declaration = queryDslEvaluationResult(semantic, caret);
     const graph = proof.graphAuthority;
+    const loop = !graph && !declaration ? queryDslLoopEvaluationResult(semantic, caret) : null;
     const condition = declaration || graph ? null : queryDslConditionEvaluationResult(semantic, caret);
     const drawable = declaration || condition || graph ? null : queryDslDrawableNumericEvaluationResult(semantic, caret);
     const literal = declaration || condition || drawable || graph ? null : queryDslDrawableNumericLiteralEvaluationResult(semantic, caret);
@@ -390,7 +395,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const materialized = graph ? null : queryDslMaterializedGeometryOperandEvaluationResult(semantic, caret);
     const directConstruction = graph ? null : queryDslDirectConstructionEvaluationResult(semantic, caret);
     const geometryOffset = namedDrawable?.offset ?? immutable?.offset ?? materialized?.offset ?? directConstruction?.offset;
-    const target = geometryOffset === undefined ? scalarTarget : selectDslEvaluationResultCandidate([
+    const target = loop ? { kind: "loop" as const, value: loop }
+      : geometryOffset === undefined ? scalarTarget : selectDslEvaluationResultCandidate([
       ...(namedDrawable ? [{ kind: "namedDrawable" as const, value: namedDrawable }] : []),
       ...(immutable ? [{ kind: "immutablePoint" as const, value: immutable }] : []),
       ...(materialized ? [{ kind: "materializedOperand" as const, value: materialized }] : []),
@@ -400,11 +406,13 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (!target) return setReason(text.unsupported);
     const geometryTarget = target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction";
     const allowRustFallback = !graph && !geometryTarget;
-    const selector = geometryTarget ? undefined : target.value.selector;
+    const selector = geometryTarget || target.kind === "loop" ? undefined : target.value.selector;
+    const loopSelector = target.kind === "loop" ? target.value.selector : undefined;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
 
     while (flight && (!flight.joinable || !sameCapture(flight.captured, proof) ||
       flight.allowRustFallback !== allowRustFallback || !sameScalarInspectionSelector(flight.selector, selector) ||
+      !sameOptionalLoopSelector(flight.loopSelector, loopSelector) ||
       !sameSelectedModuleInstances(flight.selectedModuleInstanceIds, selectedModuleInstanceIds))) {
       await flight.result;
       if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
@@ -414,7 +422,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     }
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
-    const active = flight ?? start(proof, selector, allowRustFallback, selectionIsCurrent, selectedModuleInstanceIds);
+    const active = flight ?? start(proof, selector, loopSelector, allowRustFallback, selectionIsCurrent, selectedModuleInstanceIds);
     active.waiter = selectionIsCurrent;
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
@@ -430,6 +438,10 @@ export const registerVscodeShowEvaluationResultFeature = ({
             ? materializedLinearOperandEvaluationResultRows(evaluated.evaluation, target.value)
             : materializedPointOperandEvaluationResultRows(evaluated.evaluation, target.value);
       return rows ? setResults(rows.map(row => successRowForDrawable(row, locale))) : setReason(text.noValue);
+    }
+    if (target.kind === "loop") {
+      const row = readDslLoopEvaluationResult(semantic, target.value, evaluated.evaluation.loopInspectionResult);
+      return row ? setResults([successRowFor(row.value, { expression: row.expression })]) : setReason(text.noValue);
     }
     if (target.kind === "condition") {
       const value = readDslConditionEvaluationResult(target.value, evaluated.evaluation.conditionEvaluationTraces);

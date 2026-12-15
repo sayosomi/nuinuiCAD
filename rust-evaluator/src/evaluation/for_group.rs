@@ -20,6 +20,18 @@ pub(crate) struct PreparedForGroupIterations {
     pub(crate) geometry_members: Vec<Option<GeometryInputTarget>>,
 }
 
+pub(crate) fn has_for_group_collection_metadata(element: &Value) -> bool {
+    [
+        "iterationSource",
+        "iterationSourceValueId",
+        "iterationSourceOrder",
+        "iterationElementValueType",
+        "iterationElementType",
+    ]
+    .iter()
+    .any(|field| element.get(field).is_some())
+}
+
 /// Selects one of the two compiled statement-for sources and prepares the
 /// iteration data shared by mutation and generic execution. Collection member
 /// values never replace numeric occurrence indexes.
@@ -30,16 +42,7 @@ pub(crate) fn prepare_for_group_iterations(
     current_source_order: Option<f64>,
     state: &mut EvaluationState,
 ) -> Option<PreparedForGroupIterations> {
-    let has_collection_metadata = [
-        "iterationSource",
-        "iterationSourceValueId",
-        "iterationSourceOrder",
-        "iterationElementValueType",
-        "iterationElementType",
-    ]
-    .iter()
-    .any(|field| element.get(field).is_some());
-    if !has_collection_metadata {
+    if !has_for_group_collection_metadata(element) {
         return for_group_loop_values(element, local_variables, state).map(|iteration_values| {
             PreparedForGroupIterations {
                 iteration_value_overrides: vec![None; iteration_values.len()],
@@ -243,7 +246,11 @@ impl<'a> IterationScalarBindingResolver<'a> {
         self.typed_values.extend(fields.iter().cloned());
         self
     }
-    pub(crate) fn with_local_declarations(mut self, iteration_binding_ids: &[String]) -> Self {
+    pub(crate) fn with_local_declarations(
+        mut self,
+        iteration_binding_ids: &[String],
+        inspection: Option<std::rc::Rc<super::scalars::inspection::GenericLoopConstProbe>>,
+    ) -> Self {
         let scopes = iteration_binding_ids
             .iter()
             .filter_map(|id| id.strip_prefix("binding:iteration:"))
@@ -267,7 +274,9 @@ impl<'a> IterationScalarBindingResolver<'a> {
                     .map(|value| (id.clone(), value))
             })
             .collect();
-        self.declarations = self.base.iteration_declaration_resolver(scopes, binders);
+        self.declarations = self
+            .base
+            .iteration_declaration_resolver(scopes, binders, inspection);
         self
     }
 

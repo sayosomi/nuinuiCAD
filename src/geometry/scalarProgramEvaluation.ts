@@ -1,3 +1,4 @@
+import type { IterationScalarInspection } from "../scalars/loopScalarInspectionCapture";
 import type { ScalarInspectionCapture } from "../scalars/scalarInspection";
 import type { CadElement, ComputedGeometry, ElementId } from "../types/geometry";
 import type { ComputedGeometryValue } from "./evaluationTypes";
@@ -46,7 +47,8 @@ export type ScalarBindingResolver = {
   resolveBinding: (bindingId: BindingId) => ScalarEvaluation;
   forIteration?: (
     scopes: ReadonlySet<string>,
-    binders: ReadonlyMap<BindingId, ScalarEvaluation>
+    binders: ReadonlyMap<BindingId, ScalarEvaluation>,
+    inspection?: IterationScalarInspection
   ) => (bindingId: BindingId) => ScalarEvaluation;
   resolveGeometryCollectionEndpoint?: (
     target: Extract<ScalarExpressionResolvedGeometryTarget, { kind: "geometryCollectionIndex" }>,
@@ -793,10 +795,11 @@ export const createDocumentScalarBindingResolver = (
 
   return {
     resolveBinding: evaluator.resolve,
-    forIteration: (scopes, binders) => {
+    forIteration: (scopes, binders, inspection) => {
       if (![...scopes].some(scope => forScopes.has(scope))) return evaluator.resolve;
       return makeEvaluator(undefined, {
         scopes,
+        ...(inspection ? { inspection } : {}),
         lookupOutsideFrame: (bindingId) => {
           const binder = binders.get(bindingId);
           if (binder) return binder;

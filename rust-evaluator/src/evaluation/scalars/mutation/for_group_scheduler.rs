@@ -4,6 +4,7 @@
 
 use super::super::bindings::select_collection_match_arm;
 use super::super::bindings::ScalarDocumentBindingResolver;
+use super::super::inspection::{InspectionFrame, OrderedLoopCapture};
 use super::*;
 use crate::evaluation::conditional_dependency_runtime::ConditionalDependencyGraph;
 use crate::evaluation::for_group::PreparedForGroupIterations;
@@ -632,6 +633,7 @@ impl ScalarMutationResolver<'_> {
         source_order: usize,
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
+        mut inspection: Option<&mut OrderedLoopCapture>,
     ) -> Result<(), ForGroupExecutionError> {
         if loop_bindings.is_empty() {
             return Ok(());
@@ -723,7 +725,12 @@ impl ScalarMutationResolver<'_> {
             }
             for index in ordered {
                 if executed.insert(index) {
-                    self.execute_for_group_version(index, environment, state)?;
+                    self.execute_for_group_version(
+                        index,
+                        environment,
+                        state,
+                        inspection.as_deref_mut(),
+                    )?;
                 }
             }
             if blocked.is_empty()
@@ -747,6 +754,7 @@ impl ScalarMutationResolver<'_> {
         state: &mut EvaluationState,
         dependency_graph: Option<&ConditionalDependencyGraph>,
         branch_selections: &HashMap<String, String>,
+        inspection: Option<&mut OrderedLoopCapture>,
         mut execute_statement: F,
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError>
     where
@@ -768,6 +776,22 @@ impl ScalarMutationResolver<'_> {
             .get(element_id)
             .expect("validated forGroup mutation payload must contain the owner")
             .clone();
+        let mut inspection = inspection.and_then(|capture| {
+            (!iteration_value_overrides.iter().any(Option::is_some)
+                && !geometry_members.iter().any(Option::is_some)
+                && !self
+                    .program
+                    .immutable_for_groups
+                    .get(&owner.owner_statement_id)
+                    .is_some_and(|plan| {
+                        !plan.carries.is_empty()
+                            || !plan.geometry_carries.is_empty()
+                            || !plan.collection_carries.is_empty()
+                            || !plan.geometry_collection_carries.is_empty()
+                    })
+                && capture.begin_root(&owner, element_id, &statements))
+            .then_some(capture)
+        });
         let loop_versions = self.loop_versions_for(&owner.owner_statement_id);
         let loop_bindings: HashMap<String, usize> = if dependency_graph.is_some()
             && loop_versions.iter().any(|&index| {
@@ -890,6 +914,9 @@ impl ScalarMutationResolver<'_> {
                         .retain(|error| error.occurrence != occurrence);
                     self.geometry_requests.refresh_frame_occurrence(&occurrence);
                 }
+                if let Some(capture) = inspection.as_deref_mut() {
+                    capture.begin_iteration(context.iteration_index, context.iteration_value);
+                }
                 version_index = 0;
                 executed.clear();
                 self.reset_loop_conditional_results();
@@ -917,10 +944,16 @@ impl ScalarMutationResolver<'_> {
                         self.program.versions[version_index_in_program].source_order,
                         environment,
                         state,
+                        inspection.as_deref_mut(),
                     )?;
                     executed.insert(version_index_in_program);
                 }
-                self.execute_for_group_version(version_index_in_program, environment, state)?;
+                self.execute_for_group_version(
+                    version_index_in_program,
+                    environment,
+                    state,
+                    inspection.as_deref_mut(),
+                )?;
             }
             if let (
                 Some(graph),
@@ -942,6 +975,7 @@ impl ScalarMutationResolver<'_> {
                     context.statement.source_order(),
                     environment,
                     state,
+                    inspection.as_deref_mut(),
                 )?;
             }
             if matches!(context.statement, ForGroupExecutionStatement::Exit { .. }) {
@@ -952,7 +986,14 @@ impl ScalarMutationResolver<'_> {
                     state,
                 )?;
             }
-            execute_statement(self, environment, context, state)
+            let exit = matches!(context.statement, ForGroupExecutionStatement::Exit { .. });
+            let outcome = execute_statement(self, environment, context, state)?;
+            if exit && outcome == ForGroupExecutionRunOutcome::Completed {
+                if let Some(capture) = inspection.as_deref_mut() {
+                    capture.observe_exit();
+                }
+            }
+            Ok(outcome)
         });
         if let Some((binding_id, previous)) = previous_geometry_binder.take() {
             state.geometry_value_binders.remove(&binding_id);
@@ -1010,6 +1051,7 @@ impl ScalarMutationResolver<'_> {
         version_index: usize,
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
+        mut inspection: Option<&mut OrderedLoopCapture>,
     ) -> Result<(), ForGroupExecutionError> {
         let version = &self.program.versions[version_index];
         if !self.for_group_control_active(version) {
@@ -1021,6 +1063,7 @@ impl ScalarMutationResolver<'_> {
             }));
             return Ok(());
         }
+        let mut captured = None;
         let evaluation = match (&version.initial_state, &version.kind) {
             (InitialState::Poisoned, _)
             | (_, ValidatedBindingVersionKind::Declare { initializer: None }) => {
@@ -1036,26 +1079,41 @@ impl ScalarMutationResolver<'_> {
                 ValidatedBindingVersionKind::Declare {
                     initializer: Some(expression),
                 },
-            ) => self.evaluate_for_group(
-                expression,
-                &version.declared_type,
-                &version.binding_id,
-                version.source_order,
-                environment,
-                state,
-            ),
+            ) => {
+                captured = inspection
+                    .as_deref_mut()
+                    .and_then(|capture| capture.begin_version(version, expression, state));
+                let evaluation = self.evaluate_observed_frame_expression(
+                    expression,
+                    version.source_order,
+                    environment,
+                    state,
+                    None,
+                    captured.as_mut(),
+                );
+                result_for_declared_type(evaluation, &version.declared_type, &version.binding_id)
+            }
         };
         let version_id = version.version_id.clone();
         let statement_id = version.statement_id.clone();
         let binding_id = version.binding_id.clone();
         environment.declare_local(&binding_id, evaluation.clone())?;
-        self.record_history(json!({
+        let entry = json!({
             "versionId": version_id,
             "statementId": statement_id,
             "bindingId": binding_id,
             "status": if matches!(evaluation, ScalarEvaluation::Error { .. }) { "poisoned" } else { "executed" },
             "evaluation": scalar_evaluation_json(&evaluation)
-        }));
+        });
+        let proof = captured
+            .as_ref()
+            .filter(|_| matches!(evaluation, ScalarEvaluation::Ok { .. }))
+            .and_then(|_| entry.pointer("/evaluation/value"))
+            .and_then(super::super::inspection::bounded_published_value);
+        self.record_history(entry);
+        if let (Some(probe), Some(frame), Some(value)) = (inspection, captured, proof) {
+            probe.commit_version(frame, value);
+        }
         Ok(())
     }
 
@@ -1103,6 +1161,25 @@ impl ScalarMutationResolver<'_> {
         state: &mut EvaluationState,
         locals: Option<&HashMap<String, ScalarEvaluation>>,
     ) -> ScalarEvaluation {
+        self.evaluate_observed_frame_expression(
+            expression,
+            source_order,
+            environment,
+            state,
+            locals,
+            None,
+        )
+    }
+
+    fn evaluate_observed_frame_expression(
+        &self,
+        expression: &super::super::types::TypedScalarExpression,
+        source_order: usize,
+        environment: &ForGroupExecutionEnvironment<ScalarEvaluation>,
+        state: &mut EvaluationState,
+        locals: Option<&HashMap<String, ScalarEvaluation>>,
+        mut inspection: Option<&mut InspectionFrame>,
+    ) -> ScalarEvaluation {
         let resolver = ForGroupExecutionBindingResolver {
             resolver: self,
             environment,
@@ -1120,7 +1197,13 @@ impl ScalarMutationResolver<'_> {
                     source_order,
                     locals,
                 };
-                execution.resume(&lookup)
+                if let Some(frame) = inspection.as_deref_mut() {
+                    execution.resume_with_observer(&lookup, &mut |node, evaluation| {
+                        frame.observe(node, evaluation)
+                    })
+                } else {
+                    execution.resume(&lookup)
+                }
             },
         )
     }
