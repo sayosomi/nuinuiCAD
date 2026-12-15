@@ -613,3 +613,44 @@ it.each(["total", "::total"])("spells the escaped post-loop scalar carry, not th
     expect(queryDslReferenceSpellingEdits(source, compiled, caret)).toEqual({});
   }
 });
+
+it("spells the selected value-for source, refuses binder capture in its body, and spells a different external name", () => {
+  const { source, compiled } = fixture([
+    "const item: number = 7",
+    "const increment: number = 2",
+    "const input: number[] = [1, 2]",
+    "const mapped: number[] = for item in ::input { ::item + item + ::increment }",
+    "const destination: number = mapped[0]"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const result = (token: string) => queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.indexOf(token) + 1);
+  expect(result("::input").shorten?.newText).toBe("input");
+  expect(result("::item")).toEqual({});
+  expect(result("::increment").shorten?.newText).toBe("increment");
+});
+
+it("matches each authored map to its own finalized runtime slot across siblings and coalesce", () => {
+  const { source, compiled } = fixture([
+    "const item: number = 70",
+    "const addend: number = 2",
+    "const input: number[] = [1, 2]",
+    "const gate: boolean = true",
+    "const maybe: number[]? = none",
+    "const branched: number[] = if (gate) { for item in input { ::item + item + ::addend } } else { for other in input { ::item + other + ::addend } }",
+    "const folded: number[] = maybe ?? for item in input { item + ::addend }"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const roots = [...source.normalizedSource.matchAll(/::item/g)].map(match => match.index);
+  expect(roots).toHaveLength(2);
+  expect(queryDslReferenceSpellingEdits(source, compiled, roots[0]! + 1)).toEqual({});
+  expect(queryDslReferenceSpellingEdits(source, compiled, roots[1]! + 1).shorten?.newText).toBe("item");
+  const addends = [...source.normalizedSource.matchAll(/::addend/g)].map(match => match.index);
+  expect(addends).toHaveLength(3);
+  const graph = compiled.typedDependencyGraph!;
+  expect(graph.scalarCollectionOccurrences).toBeDefined();
+  expect(Object.keys(graph)).not.toContain("scalarCollectionOccurrences");
+  for (const from of addends) {
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten?.newText).toBe("addend");
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: { ...graph } }, from + 1)).toEqual({});
+  }
+});

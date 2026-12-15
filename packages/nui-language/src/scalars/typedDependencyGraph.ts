@@ -143,6 +143,8 @@ export type TypedDependencyGraph = {
   /** Compiler-owned baseline endpoint rank for each immutable geometry value.
    * Runtime conditional activation projects the selected rank from this graph. */
   geometryValueExecutionPositionByOccurrence: ReadonlyMap<string, number>;
+  /** The graph's existing final-program index, borrowed for exact source-slot queries. */
+  readonly scalarCollectionOccurrences?: ReadonlyMap<string, ScalarProgramCollection>;
 };
 
 export type TypedDependencyBranchSelection = ReadonlyMap<string, string>;
@@ -3021,7 +3023,7 @@ export const buildTypedDependencyGraph = ({
     const position = dependencyPositionByEndpointId.get(endpointId(endpoint));
     if (position !== undefined) geometryValueExecutionPositionByOccurrence.set(occurrenceKey, position);
   }
-  return {
+  const result: TypedDependencyGraph = {
     edges,
     directByEndpointId,
     reverseByEndpointId,
@@ -3030,6 +3032,9 @@ export const buildTypedDependencyGraph = ({
     transformationPlans,
     geometryValueExecutionPositionByOccurrence
   };
+  if (scalarCollectionsById.size)
+    Object.defineProperty(result, "scalarCollectionOccurrences", { value: scalarCollectionsById });
+  return result;
 };
 
 export const typedDependencyEndpointId = endpointId;

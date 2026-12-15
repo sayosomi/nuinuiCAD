@@ -1,3 +1,5 @@
+import type { ScalarProgramCollection } from "../scalars/scalarProgram";
+import type { DslArraySemanticValue } from "./geometryArraySemantics";
 import { dslRequiredValueTypeOf } from "./dslValueTypes";
 import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
 import { recordComputedReceiverKeyFor, recordDefaultKeyFor, recordFieldCollectionValueIdFor, recordScalarBindingIdForPath, recordValueCollectionIdFor } from "../scalars/recordScalarLowering";
@@ -37,7 +39,7 @@ const shadows = (binder: LocalBinder | null, candidate: string): boolean => {
 
 const scalarSite = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number,
-  ast: TypedScalarExpression, offset = 0
+  ast: TypedScalarExpression, offset = 0, initialBinder: LocalBinder | null = null
 ) => {
   const use = compiled.statements[useIndex]!;
   const length = source.normalizedSource.length;
@@ -84,7 +86,7 @@ const scalarSite = (
         break;
     }
   };
-  visit(ast, null);
+  visit(ast, initialBinder);
   return selectDslCaretTarget(hits, caret, length);
 };
 
@@ -774,6 +776,91 @@ const collectionSpellingAt = (
   return { declaration, reference, range, bindingProof };
 };
 
+const collectionMapSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, statementId: string, caret: number
+) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = namespace?.geometryArraySemanticAnalysis;
+  const catalog = compiled.bindingAnalysis?.catalog;
+  const graph = compiled.bindingVersions;
+  const map = compiled.statementMap;
+  const value = analysis?.genericValuesByStatementIndex.get(useIndex);
+  if (!namespace || !analysis || !value?.value || !map || !graph || !catalog ||
+      value.statementId !== statementId || value.statementIndex !== useIndex || value.ownerModuleDefinitionStatementIndex !== null ||
+      analysis.genericValuesByStatementId.get(statementId) !== value) return null;
+  const hitsSpan = (span: DslSpan) => {
+    const physical = exactPhysicalSpan(compiled.spans, use, span);
+    return physical?.sourceRevision === source.sourceRevision && physical.segments.some(range =>
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) !== "none");
+  };
+  const program = compiled.typedDependencyGraph?.scalarCollectionOccurrences;
+  if (!program) return null;
+  const find = <T>(node: DslArraySemanticValue<T>, runtime: ScalarProgramCollection | undefined, binder: LocalBinder | null):
+    { mapped: Extract<DslArraySemanticValue<T>, { kind: "map" }>; actual: Extract<ScalarProgramCollection, { kind: "map" }>;
+      binder: LocalBinder | null } | null => {
+    if (node.kind === "map") {
+      return runtime?.kind === "map" && runtime.binderId === node.binderId && runtime.sourceValueId === node.sourceValueId &&
+        (hitsSpan(node.bodySpan) || hitsSpan(node.sourceSpan)) ? { mapped: node, actual: runtime, binder } : null;
+    }
+    if (node.kind === "if" && runtime?.kind === "if") return find(node.thenValue, program.get(runtime.thenValueId), binder) ??
+      find(node.elseValue, program.get(runtime.elseValueId), binder);
+    if (node.kind === "coalesce" && runtime?.kind === "coalesce") return find(node.left, program.get(runtime.leftValueId), binder) ??
+      find(node.right, program.get(runtime.rightValueId), binder);
+    if (node.kind === "match" && runtime?.kind === "match") {
+      for (const arm of node.arms) {
+        const actualArm = runtime.arms.find(candidate => candidate.label === arm.label);
+        if (!actualArm || (arm.binderId && (actualArm.binderId ?? actualArm.collectionBinderId) !== arm.binderId)) continue;
+        const selected = find(arm.value, program.get(actualArm.valueId), arm.binder && arm.binderId ? { name: arm.binder, parent: binder } : binder);
+        if (selected) return selected;
+      }
+    }
+    return null;
+  };
+  const selectedMap = find(value.value, program.get(statementId), null);
+  if (!selectedMap) return null;
+  const { mapped, actual, binder } = selectedMap;
+  if (hitsSpan(mapped.sourceSpan)) {
+    const physical = exactPhysicalSpan(compiled.spans, use, mapped.sourceSpan);
+    const range = physical?.segments[0];
+    if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1) return null;
+    const raw = source.normalizedSource.slice(range.from, range.to);
+    const parsed = parseDslSourceReference(raw);
+    if (parsed.kind !== "valid" || parsed.reference.pathText !== raw) return null;
+    const reference = parsed.reference;
+    const lookup = resolveSourceLexicalPath(namespace, useIndex, reference.path);
+    if (lookup.kind !== "resolved") return null;
+    const { declaration } = lookup;
+    if (declaration.kind !== "typedDeclaration" || declaration.statementId !== mapped.sourceValueId ||
+        map.statementIdByStatementIndex?.get(declaration.statementIndex) !== declaration.statementId ||
+        map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex) return null;
+    const original = collectionValueSemanticForStatement(analysis, declaration.statementIndex);
+    const originalType = original && dslRequiredValueTypeOf(original.declaredValueType);
+    if (!original?.value || original.statementId !== mapped.sourceValueId || originalType?.kind !== "array" ||
+        JSON.stringify(originalType.elementType) !== JSON.stringify(mapped.sourceElementType)) return null;
+    // The newly introduced map binder is not in scope in its source.
+    return { declaration, reference, range, bindingProof: (candidate: string) => !shadows(binder, candidate) };
+  }
+  if (!mapped.body || !Number.isFinite(actual.sourceOrder) || !sameSpan(mapped.body.span, actual.body.span) ||
+      actual.body.span.start < mapped.bodySpan.start || actual.body.span.end > mapped.bodySpan.end) return null;
+  const owner = catalog.bindingsById.get(mapped.binderId);
+  if (owner?.kind !== "typed" || owner.statementIndex !== useIndex || owner.resolutionMode !== "preResolvedOnly" ||
+      owner.mutability !== "readonly" || owner.name !== mapped.binder || !owner.nameSpan ||
+      !sameSpan(owner.nameSpan, mapped.binderSpan)) return null;
+  const selected = scalarSite(source, compiled, useIndex, caret, actual.body, 0, { name: mapped.binder, parent: binder });
+  if (!selected || selected.node.kind !== "reference" || !selected.node.bindingId ||
+      selected.node.bindingId === mapped.binderId || !selected.node.type) return null;
+  const { name, bindingId } = selected.node;
+  const parsed = parseDslSourceReference(name);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== name) return null;
+  const reference = parsed.reference;
+  const lookup = resolveSourceLexicalPath(namespace, useIndex, reference.path);
+  if (lookup.kind !== "resolved") return null;
+  const { declaration } = lookup;
+  const bindingProof = boundedConstProof(compiled, declaration, bindingId, actual.sourceOrder, selected.binder,
+    { statementIndex: useIndex, scopeId: owner.effectiveScopeId }, { kind: "initializer", bindingId: owner.id });
+  return bindingProof ? { declaration, reference, range: selected.span, bindingProof } : null;
+};
+
 const rootRecordSpellingSite = (compiled: CompiledDslDocument, useIndex: number, statementId: string) => {
   const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const records = compiled.sourceLexicalNamespace?.recordSemanticAnalysis;
@@ -1101,7 +1188,8 @@ export const typedReferenceSpellingSiteAt = (
       const whole = wholeRecordSpellingAt(source, compiled, use, useIndex, statementId, caret);
       if (whole) return whole;
       occurrence = recordConstructorScalarOccurrence(source, compiled, use, useIndex, statementId, caret);
-      if (!occurrence) return constructionScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId);
+      if (!occurrence) return constructionScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId) ??
+        collectionMapSpellingAt(source, compiled, use, useIndex, statementId, caret);
     } else {
       const selected = scalarSite(source, compiled, useIndex, caret, useVersion.initializer);
       if (!selected) return optionalRecordSpellingAt(source, compiled, use, useIndex, caret, site.expression, useVersion.initializer) ??
