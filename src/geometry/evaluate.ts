@@ -20,6 +20,7 @@ import type { ArcDirection } from "../types/geometry";
 import {
   isConditionalGroupElement,
   isForGroupElement,
+  isLineLikeElement,
   isContainerElement,
   elementTypesWithoutOwnDrawableGeometry,
   moduleRecordCollectionBinderFieldIdForPath,
@@ -99,7 +100,7 @@ import type {
 } from "./evaluationTypes";
 import { arcGeometryKernel, bezierBulgePointGeometryKernel, bezierExtremePointGeometryKernel, bezierGeometryKernel, commonTangentGeometryKernel, coordinateGeometryKernel, divisionPointGeometryKernel, offsetLineGeometryValueKernel, offsetPointGeometryKernel, polarLineGeometryKernel, polarPointGeometryKernel, polylineGeometryKernel, segmentGeometryKernel, tangentOffsetPointGeometryKernel, throughArcGeometryKernel, type StructuralPoint } from "./geometryValueKernels";
 import { buildOffsetLineGeometry } from "./offsetPaths";
-import { isFillEligibleClosedPath, isLineLikeGeometryInput, pointAtDistanceFromEndpoint } from "./linePaths";
+import { isFillEligibleClosedPath, isLineLikeGeometry, isLineLikeGeometryInput, pointAtDistanceFromEndpoint } from "./linePaths";
 import { copyPathGeometry } from "./copyPathGeometry";
 import { sourceSegmentsForGeometry } from "./offsetSourceSegments";
 import { joinedPathGeometryValueKernel } from "./joinedPathGeometryValue";
@@ -686,6 +687,12 @@ export const evaluateElements = (
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
   const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById) : undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;
+  const transformationInspection = inspectionSelector?.mode === "transformation" ? inspectionSelector : undefined;
+  let committedTransformationInspection: {
+    value: ScalarEvaluation;
+    targets: NonNullable<typeof transformationInspection>["targets"];
+    checkpoints: readonly { key: string; geometry: ComputedGeometry }[];
+  } | undefined;
   const linearMutationResolver = linearMutationEnabled
     ? createDocumentLinearScalarBindingResolver(
         options.bindingVersions!,
@@ -2524,7 +2531,8 @@ export const evaluateElements = (
     }
     effectiveEnabledIds.add(element.id);
 
-    const selectedCoordinate = inspectionSelector?.ownerKind !== undefined &&
+    const selectedCoordinate = (inspectionSelector?.ownerKind === "drawableNumeric" ||
+      inspectionSelector?.ownerKind === "drawableNumericLiteral") &&
       inspectionSelector.elementId === element.id &&
       inspectionSelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
       acceptsDrawableNumericInspectionKey(element, inspectionSelector.parameterKey) &&
@@ -2603,8 +2611,9 @@ export const evaluateElements = (
         sourceElement,
         geometryRuntime.serviceGeometryDemand,
         selectedCoordinate?.ownerKind === "drawableNumeric" && inspection ? {
-          key: selectedCoordinate.parameterKey,
-          capture: inspection,
+          frame: (entry, node) => entry.parameterKey === selectedCoordinate.parameterKey
+            ? inspection.frame({ elementId: element.id, parameterKey: entry.parameterKey }, node)
+            : undefined,
           applied: (frame, value) => { inspectedCoordinate = { frame, value }; }
         } : undefined
       );
@@ -3580,6 +3589,9 @@ export const evaluateElements = (
     targets: readonly RuntimeRecipeTarget[],
     bindingLookup = scalarBindingResolver?.resolveBinding ?? (() => unavailableScalarBinding())
   ) => {
+    const selected = transformationInspection?.recipeId === recipe.id ? transformationInspection : undefined;
+    const firstSelectedAttempt = selected ? inspection?.beginTransformationAttempt(recipe.id) : false;
+    if (selected) committedTransformationInspection = undefined;
     if (targets.length === 0) return;
     const inputByRuntimeId = new Map<ElementId, ComputedGeometry>();
     for (const target of targets) {
@@ -3639,6 +3651,29 @@ export const evaluateElements = (
     const rawSynthetic = transformationSyntheticElement(recipe, targets);
     const scalarSourceOrder = recipe.runtimeSourceOrder ?? recipe.sourceStatementIndex;
     const recipeEntries = transformationNumericBindingsByRecipeId.get(recipe.id);
+    const admitsInspection = selected && firstSelectedAttempt && recipe.enabled && recipe.construction === selected.construction &&
+      recipe.operation.kind === selected.construction && recipe.sourceStatementId === selected.sourceStatementId &&
+      recipe.sourceStatementIndex === selected.sourceStatementIndex && scalarSourceOrder === selected.sourceOrder &&
+      recipe.stageName === selected.stageName && recipe.recipeOwnerPath.length === 0 && recipe.runtimeInstancePath === undefined &&
+      targets.length === selected.targets.length && recipe.targets.length === selected.targets.length &&
+      !options.moduleMaterialization && selected.targets.every(({ ownerId, endpointKey }, index) => {
+        const actual = targets[index];
+        const source = recipe.targets[index];
+        const authored = elementsById.get(ownerId);
+        const runtime = runtimeElementsById.get(ownerId);
+        return !!actual && !!source && actual.ownerId === ownerId && actual.runtimeOwnerId === ownerId && source.ownerId === ownerId &&
+          actual.endpointKey === endpointKey && source.endpointKey === endpointKey &&
+          actual.stagePath.length === 0 && source.stagePath.length === 0 &&
+          actual.occurrenceIndex === undefined && source.occurrenceIndex === undefined && !generatedOwnerIds.has(ownerId) &&
+          !!authored && !!runtime && isLineLikeElement(authored) && isLineLikeElement(runtime);
+      });
+    const selectedEntry = admitsInspection && recipeEntries && recipeEntries.length <= (selected.construction === "edge" ? 1 : 6)
+      ? recipeEntries.filter(entry => entry.parameterPath === selected.parameterPath || entry.parameterKey === selected.parameterKey)
+      : undefined;
+    const typedEntry = selectedEntry?.length === 1 && selectedEntry[0]?.typedExpression &&
+      selectedEntry[0].parameterPath === selected?.parameterPath && selectedEntry[0].parameterKey === selected.parameterKey
+      ? selectedEntry[0] : undefined;
+    let observed: { frame: ScalarInspectionFrame; value: ScalarEvaluation } | undefined;
     const numericMaterialization = materializeNumericBindingElement(
       rawSynthetic,
       recipeEntries,
@@ -3655,7 +3690,12 @@ export const evaluateElements = (
       runtimeElements,
       collectionLookupsForEvaluation(scalarSourceOrder),
       undefined,
-      geometryRuntime.serviceGeometryDemand
+      geometryRuntime.serviceGeometryDemand,
+      typedEntry && inspection ? {
+        frame: (entry, node) => entry === typedEntry
+          ? inspection.frame({ recipeId: recipe.id, parameterKey: entry.parameterKey }, node) : undefined,
+        applied: (frame, value) => { observed = { frame, value }; }
+      } : undefined
     );
     if (!numericMaterialization.ok) {
       errors.push(...numericMaterialization.errors);
@@ -3676,8 +3716,12 @@ export const evaluateElements = (
     const synthetic = materializeTransformationValue(numericMaterialization.element) as CadElement;
     runtimeElementsById.set(synthetic.id, synthetic);
     const errorCountBefore = errors.length;
+    let kernelCommits = 0;
     if (recipe.enabled) {
       evaluateElement(synthetic, {
+        ...(observed ? { observeTransformationCommit: (committed: CadElement) => {
+          kernelCommits = committed === synthetic ? kernelCommits + 1 : 2;
+        } } : {}),
         computedGeometry,
         resolveGeometrySnapshot: selectedTransformationGeometry,
         computedGeometryValues,
@@ -3706,6 +3750,9 @@ export const evaluateElements = (
       return;
     }
 
+    const checkpoints: { key: string; geometry: ComputedGeometry }[] | undefined =
+      kernelCommits === 1 && observed && selected ? [] : undefined;
+    let terminalTargets = 0;
     for (const target of targets) {
       const output = computedGeometry.get(target.runtimeOwnerId);
       if (!output) continue;
@@ -3715,34 +3762,32 @@ export const evaluateElements = (
           stage => stage.ownerId === target.ownerId && stage.stagePath.length === 1 && stage.stagePath[0] === alias
         );
         if (publishesAlias) {
-          transformationStageGeometry.set(transformationStageKey(target.runtimeOwnerId, undefined, [alias]), structuredClone(output));
+          const key = transformationStageKey(target.runtimeOwnerId, undefined, [alias]);
+          const geometry = structuredClone(output);
+          transformationStageGeometry.set(key, geometry);
+          checkpoints?.push({ key, geometry });
         }
-        transformationStageGeometry.set(
-          transformationStageKey(
-            target.runtimeOwnerId,
-            undefined,
-            [...target.stagePath, recipe.stageName]
-          ),
-          structuredClone(output)
-        );
-        transformationStageGeometry.set(
-          transformationStageKey(
-            target.runtimeOwnerId,
-            undefined,
-            [...target.stagePath, recipe.stageName, "final"]
-          ),
-          structuredClone(output)
-        );
+        const key = transformationStageKey(target.runtimeOwnerId, undefined, [...target.stagePath, recipe.stageName]);
+        const geometry = structuredClone(output);
+        transformationStageGeometry.set(key, geometry);
+        checkpoints?.push({ key, geometry });
+        const finalKey = transformationStageKey(target.runtimeOwnerId, undefined, [...target.stagePath, recipe.stageName, "final"]);
+        const final = structuredClone(output);
+        transformationStageGeometry.set(finalKey, final);
+        if (checkpoints && isLineLikeGeometry(output)) {
+          checkpoints.push({ key: finalKey, geometry: final });
+          terminalTargets++;
+        }
       } else if (target.stagePath.length > 0) {
         transformationStageGeometry.set(
-          transformationStageKey(
-            target.runtimeOwnerId,
-            undefined,
-            [...target.stagePath, "final"]
-          ),
+          transformationStageKey(target.runtimeOwnerId, undefined, [...target.stagePath, "final"]),
           structuredClone(output)
         );
       }
+    }
+    if (checkpoints && observed && selected && terminalTargets === selected.targets.length) {
+      inspection?.accept(observed.frame, true);
+      committedTransformationInspection = { value: observed.value, targets: selected.targets, checkpoints };
     }
     for (const target of targets) {
       if (target.stagePath.length > 0) {
@@ -4446,7 +4491,12 @@ export const evaluateElements = (
     : undefined;
 
   let inspectionResult;
-  if (inspection && inspectionSelector?.ownerKind !== undefined) {
+  if (inspection && transformationInspection) {
+    const committed = committedTransformationInspection;
+    const survived = committed && committed.targets.every(target => isLineLikeGeometry(computedGeometry.get(target.ownerId))) &&
+      committed.checkpoints.every(({ key, geometry }) => transformationStageGeometry.get(key) === geometry);
+    inspectionResult = inspection.result(survived ? committed.value : undefined);
+  } else if (inspection && inspectionSelector?.ownerKind !== undefined) {
     inspectionResult = inspection.result(publishedDrawableInspection);
   } else if (inspection && inspectionSelector?.ownerKind === undefined && inspectionSelector) {
     const binding = publishedComputedScalarBindings?.get(inspectionSelector.bindingId);

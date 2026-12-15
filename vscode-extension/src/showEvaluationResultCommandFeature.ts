@@ -3,6 +3,7 @@ import {
   queryDslConditionEvaluationResult,
   queryDslDrawableNumericEvaluationResult,
   queryDslDrawableNumericLiteralEvaluationResult,
+  queryDslTransformationNumericEvaluationResult,
   queryDslEvaluationResult,
   queryDslDrawableEvaluationResult,
   queryDslDirectConstructionEvaluationResult,
@@ -14,6 +15,7 @@ import {
   readDslEvaluationResult,
   readDslDrawableNumericLiteralInspectionRows,
   readDslScalarInspectionRows,
+  readDslTransformationNumericInspection,
   geometryValueOccurrenceKey,
   type ScalarInspectionSelector,
   type NuiEvaluableDocumentSnapshot,
@@ -154,13 +156,13 @@ const messages = {
   en: {
     title: "Show Evaluation Result", busy: "Calculating…", close: "Close",
     unavailable: "The current Source document is not ready for evaluation.",
-    unsupported: "Place the cursor on a supported const name, drawable name, or expression token, such as a coordinate argument.",
+    unsupported: "Place the cursor on a supported const name, drawable name, or expression token, such as a coordinate or transformation argument.",
     noValue: "No current evaluated value is available."
   },
   ja: {
     title: "計算結果を表示", busy: "計算中…", close: "閉じる",
     unavailable: "現在のソースは計算できる状態ではありません。",
-    unsupported: "対応する図形やconstの名前、または座標引数などの式のトークンにカーソルを置いてください。",
+    unsupported: "対応する図形やconstの名前、または座標や変形の引数など、式のトークンにカーソルを置いてください。",
     noValue: "現在の計算結果を取得できませんでした。"
   }
 } as const;
@@ -380,10 +382,13 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const condition = declaration || graph ? null : queryDslConditionEvaluationResult(semantic, caret);
     const drawable = declaration || condition || graph ? null : queryDslDrawableNumericEvaluationResult(semantic, caret);
     const literal = declaration || condition || drawable || graph ? null : queryDslDrawableNumericLiteralEvaluationResult(semantic, caret);
+    const transformation = declaration || condition || drawable || literal || graph ? null :
+      queryDslTransformationNumericEvaluationResult(semantic, caret);
     const scalarTarget = declaration ? { kind: "declaration" as const, value: declaration }
       : condition ? { kind: "condition" as const, value: condition }
       : drawable ? { kind: "drawableNumeric" as const, value: drawable }
-      : literal ? { kind: "drawableNumericLiteral" as const, value: literal } : null;
+      : literal ? { kind: "drawableNumericLiteral" as const, value: literal }
+      : transformation ? { kind: "transformationNumeric" as const, value: transformation } : null;
     const namedDrawable = graph ? null : queryDslDrawableEvaluationResult(semantic, caret);
     // Only the current local diagnostics owner can supply standalone Source.
     const immutable = graph ? null : queryDslLocalImmutablePointEvaluationResult(semantic, caret);
@@ -399,7 +404,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     ], geometryOffset, proof.semantic.sourceText.length);
     if (!target) return setReason(text.unsupported);
     const geometryTarget = target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction";
-    const allowRustFallback = !graph && !geometryTarget;
+    const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric";
     const selector = geometryTarget ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
 
@@ -444,6 +449,10 @@ export const registerVscodeShowEvaluationResultFeature = ({
       const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult, undefined, { includeLength: true });
       const selected = rows?.[0];
       return selected ? setResults([successRowForSelectedInspection(selected, evaluated.evaluation, locale)]) : setReason(text.noValue);
+    }
+    if (target.kind === "transformationNumeric") {
+      const selected = readDslTransformationNumericInspection(semantic, target.value, evaluated.evaluation.inspectionResult);
+      return selected ? setResults([successRowFor(selected.value, { expression: selected.expression })]) : setReason(text.noValue);
     }
     const value = readDslEvaluationResult(target.value, evaluated.evaluation);
     if (!value) return setReason(text.noValue);

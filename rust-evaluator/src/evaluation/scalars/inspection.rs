@@ -9,7 +9,7 @@ use super::types::{
 use crate::evaluation::types::{element_type, EvaluationState, GeometryValueOccurrence};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 thread_local! {
@@ -118,6 +118,247 @@ pub(crate) struct InspectionSelector {
     root_span: Span,
     target_path: Vec<Role>,
     target_span: Span,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct TransformationInspectionTarget {
+    pub(crate) owner_id: String,
+    stage_path: [String; 0],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) endpoint_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct TransformationNumericInspectionSelector {
+    mode: String,
+    owner_kind: String,
+    pub(crate) recipe_id: String,
+    pub(crate) source_statement_id: String,
+    pub(crate) source_statement_index: usize,
+    pub(crate) source_order: usize,
+    pub(crate) construction: String,
+    pub(crate) stage_name: String,
+    pub(crate) targets: Vec<TransformationInspectionTarget>,
+    parameter_path: String,
+    pub(crate) parameter_key: String,
+    root_span: Span,
+    target_path: Vec<Role>,
+    target_span: Span,
+}
+
+impl TransformationNumericInspectionSelector {
+    pub(super) fn bounded_wire_shape(input: &Value) -> Option<()> {
+        let fields = input.as_object()?;
+        if fields.len() != 14 {
+            return None;
+        }
+        let string = |name| fields.get(name)?.as_str();
+        let mode = string("mode")?;
+        let owner_kind = string("ownerKind")?;
+        if mode != "transformation" || owner_kind != "transformationNumeric" {
+            return None;
+        }
+        let route = fields.get("targetPath")?.as_array()?;
+        let targets = fields.get("targets")?.as_array()?;
+        let construction = string("construction")?;
+        let endpoint = matches!(construction, "edge" | "extend");
+        let allowed = match construction {
+            "edge" => targets.len() == 2,
+            "extend" => targets.len() == 1,
+            "move" | "mirrorMove" => !targets.is_empty(),
+            _ => false,
+        };
+        if !allowed || targets.len().checked_add(route.len())? >= MAX_NODES {
+            return None;
+        }
+        let mut path_bytes = 2;
+        for (index, step) in route.iter().enumerate() {
+            let role = Role::from_closed_json(step)?;
+            if role == Role::Index {
+                return None;
+            }
+            path_bytes = append_role_bound(path_bytes, role, index > 0)?;
+            if path_bytes > MAX_BYTES {
+                return None;
+            }
+        }
+        let mut target_bytes = 2usize;
+        let mut conservative_target_bytes = 2usize;
+        let mut owners = HashSet::new();
+        for (index, target) in targets.iter().enumerate() {
+            let object = target.as_object()?;
+            let owner = object.get("ownerId")?.as_str()?;
+            if owner.is_empty()
+                || object.len() != if endpoint { 3 } else { 2 }
+                || !object.get("stagePath")?.as_array()?.is_empty()
+            {
+                return None;
+            }
+            let endpoint_key = if endpoint {
+                let key = object.get("endpointKey")?.as_str()?;
+                if !matches!(key, "start" | "end") {
+                    return None;
+                }
+                Some(key)
+            } else {
+                None
+            };
+            conservative_target_bytes = conservative_target_bytes
+                .checked_add(96)?
+                .checked_add(owner.len().checked_mul(6)?)?;
+            if conservative_target_bytes > MAX_BYTES || !owners.insert(owner) {
+                return None;
+            }
+            let mut parts = [
+                ("ownerId", string_bound(owner)?),
+                ("stagePath", 2),
+                ("endpointKey", 0),
+            ];
+            if let Some(key) = endpoint_key {
+                parts[2].1 = string_bound(key)?;
+            }
+            target_bytes = target_bytes
+                .checked_add(usize::from(index > 0))?
+                .checked_add(object_bound(&parts[..if endpoint { 3 } else { 2 }])?)?;
+        }
+        let root_span = Span::deserialize(fields.get("rootSpan")?).ok()?;
+        let target_span = Span::deserialize(fields.get("targetSpan")?).ok()?;
+        let index = fields.get("sourceStatementIndex")?.as_u64()?;
+        let order = fields.get("sourceOrder")?.as_u64()?;
+        let recipe_id = string("recipeId")?;
+        let source_id = string("sourceStatementId")?;
+        let stage = string("stageName")?;
+        let parameter_path = string("parameterPath")?;
+        let parameter_key = string("parameterKey")?;
+        if recipe_id.is_empty()
+            || source_id != recipe_id
+            || index > MAX_SAFE_INTEGER
+            || order != index
+            || stage != format!("$prefix:{index}")
+            || root_span.end as u64 > MAX_SAFE_INTEGER
+            || !root_span.contains(target_span)
+            || !Self::canonical_slot(construction, parameter_path, parameter_key)
+            || transformation_selector_bound(
+                [
+                    ("mode", mode),
+                    ("ownerKind", owner_kind),
+                    ("recipeId", recipe_id),
+                    ("sourceStatementId", source_id),
+                    ("construction", construction),
+                    ("stageName", stage),
+                    ("parameterPath", parameter_path),
+                    ("parameterKey", parameter_key),
+                ],
+                target_bytes,
+                path_bytes,
+            )? > MAX_BYTES
+        {
+            return None;
+        }
+        Some(())
+    }
+
+    pub(crate) fn parse(input: &Value) -> Option<Self> {
+        // Reject on the borrowed wire tree before serde produces any owned
+        // field or target. The result bound follows the identical field list.
+        Self::bounded_wire_shape(input)?;
+        let selector = Self::deserialize(input).ok()?;
+        (serde_json::to_vec(&selector).ok()?.len() <= MAX_BYTES).then_some(selector)
+    }
+
+    fn canonical_slot(construction: &str, parameter_path: &str, parameter_key: &str) -> bool {
+        matches!(
+            (construction, parameter_path, parameter_key),
+            ("move", "startPoint.x", "startPoint:x")
+                | ("move", "startPoint.y", "startPoint:y")
+                | ("move", "endPoint.x", "endPoint:x")
+                | ("move", "endPoint.y", "endPoint:y")
+                | ("move", "angleDeg", "angleDeg")
+                | ("move", "scale", "scale")
+                | ("extend", "point.x", "point:x")
+                | ("extend", "point.y", "point:y")
+                | ("mirrorMove", "axisPoint1.x", "axisPoint1:x")
+                | ("mirrorMove", "axisPoint1.y", "axisPoint1:y")
+                | ("mirrorMove", "axisPoint2.x", "axisPoint2:x")
+                | ("mirrorMove", "axisPoint2.y", "axisPoint2:y")
+                | ("edge", "intersectionIndex", "intersectionIndex")
+        )
+    }
+
+    fn bound(&self) -> Option<usize> {
+        let path = self
+            .target_path
+            .iter()
+            .enumerate()
+            .try_fold(2, |bytes, (index, role)| {
+                append_role_bound(bytes, *role, index > 0)
+            })?;
+        let targets =
+            self.targets
+                .iter()
+                .enumerate()
+                .try_fold(2usize, |total, (index, target)| {
+                    let mut fields = vec![
+                        ("ownerId", string_bound(&target.owner_id)?),
+                        ("stagePath", 2),
+                    ];
+                    if let Some(endpoint) = target.endpoint_key.as_deref() {
+                        fields.push(("endpointKey", string_bound(endpoint)?));
+                    }
+                    total
+                        .checked_add(usize::from(index > 0))?
+                        .checked_add(object_bound(&fields)?)
+                })?;
+        transformation_selector_bound(
+            [
+                ("mode", &self.mode),
+                ("ownerKind", &self.owner_kind),
+                ("recipeId", &self.recipe_id),
+                ("sourceStatementId", &self.source_statement_id),
+                ("construction", &self.construction),
+                ("stageName", &self.stage_name),
+                ("parameterPath", &self.parameter_path),
+                ("parameterKey", &self.parameter_key),
+            ],
+            targets,
+            path,
+        )
+    }
+
+    pub(crate) fn unavailable(&self) -> Option<Value> {
+        if object_bound(&[
+            ("selector", self.bound()?),
+            ("status", string_bound("unavailable")?),
+            ("reason", string_bound("not-provable")?),
+        ])? > MAX_BYTES
+        {
+            return None;
+        }
+        let result = json!({ "selector": self, "status": "unavailable", "reason": "not-provable" });
+        (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
+    }
+}
+
+fn transformation_selector_bound(
+    strings: [(&str, &str); 8],
+    targets: usize,
+    path: usize,
+) -> Option<usize> {
+    let mut fields = [("", 0usize); 14];
+    for (index, (name, value)) in strings.into_iter().enumerate() {
+        fields[index] = (name, string_bound(value)?);
+    }
+    fields[8..].copy_from_slice(&[
+        ("sourceStatementIndex", 32),
+        ("sourceOrder", 32),
+        ("targets", targets),
+        ("rootSpan", span_bound()?),
+        ("targetSpan", span_bound()?),
+        ("targetPath", path),
+    ]);
+    object_bound(&fields)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -573,7 +814,7 @@ fn ordinary_geometry_call(name: BuiltinFunctionName, args: &[TypedBuiltinArgumen
         })
 }
 
-fn drawable_provenance<'state>(
+pub(crate) fn drawable_provenance<'state>(
     state: &'state EvaluationState,
 ) -> impl FnMut(&str) -> bool + 'state {
     let mut checked = HashMap::new();
@@ -1035,6 +1276,7 @@ enum InspectionLane {
     Ordered,
     OrderedLocal,
     Drawable,
+    Transformation,
 }
 
 impl InspectionFrame {
@@ -1070,6 +1312,7 @@ impl InspectionFrame {
             root,
             prove_drawable,
             lane,
+            MAX_NODES,
         )
     }
 
@@ -1090,6 +1333,25 @@ impl InspectionFrame {
             root,
             drawable_provenance(state),
             InspectionLane::Drawable,
+            MAX_NODES,
+        )
+    }
+
+    pub(crate) fn for_transformation_numeric(
+        selector: &TransformationNumericInspectionSelector,
+        root: &Node,
+    ) -> Option<Self> {
+        if super::expression_evaluator::static_expression_type(root) != Some(ScalarType::Number) {
+            return None;
+        }
+        Self::with_address(
+            selector.root_span,
+            &selector.target_path,
+            selector.target_span,
+            root,
+            |_| false,
+            InspectionLane::Transformation,
+            MAX_NODES.checked_sub(selector.targets.len())?,
         )
     }
 
@@ -1100,6 +1362,7 @@ impl InspectionFrame {
         root: &Node,
         mut prove_drawable: impl FnMut(&str) -> bool,
         lane: InspectionLane,
+        node_budget: usize,
     ) -> Option<Self> {
         let static_drawable_only = matches!(lane, InspectionLane::Drawable);
         let allow_collection =
@@ -1120,14 +1383,23 @@ impl InspectionFrame {
         while let Some((node, parent)) = pending.pop() {
             let (span, ty, children) =
                 shape(node, ordinary_numeric, allow_collection, allow_optional)?;
+            let prohibited_transform_node = matches!(lane, InspectionLane::Transformation)
+                && match node {
+                    Node::GeometryProperty { .. } | Node::CollectionIndex { .. } => true,
+                    Node::Call { args, .. } => args
+                        .iter()
+                        .any(|arg| !matches!(arg, TypedBuiltinArgument::Scalar { .. })),
+                    _ => false,
+                };
             if static_drawable_only && !is_static_drawable_numeric_node(node)
+                || prohibited_transform_node
                 || !parent.contains(span)
                 || ordinary_numeric
                     && !(allow_collection && collection_length_node(node))
                     && !geometry_provenance(node, &mut prove_drawable)
                 || control_witnesses.contains_key(&identity(node))
                 || nodes.len() + control_witnesses.len() + pending.len() + children.len()
-                    >= MAX_NODES
+                    >= node_budget
             {
                 return None;
             }
@@ -1314,6 +1586,18 @@ impl InspectionFrame {
     pub(crate) fn drawable_numeric_result(
         &self,
         selector: &DrawableNumericInspectionSelector,
+        applied: f64,
+    ) -> Option<Value> {
+        if !applied.is_finite() {
+            return None;
+        }
+        let published = json!({"status":"ok", "type":{"kind":"number"}, "value":{"kind":"number", "value": applied}});
+        self.result_for(selector, selector.bound()?, &published)
+    }
+
+    pub(crate) fn transformation_numeric_result(
+        &self,
+        selector: &TransformationNumericInspectionSelector,
         applied: f64,
     ) -> Option<Value> {
         if !applied.is_finite() {

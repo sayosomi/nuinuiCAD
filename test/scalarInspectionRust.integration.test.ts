@@ -6,7 +6,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
-import { queryDslDirectConstructionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
@@ -15,6 +15,276 @@ import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationE
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, pointEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
+
+it("#1943 observes the actual Rust move for compound input and a carrier-relative coordinate", async () => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    for (const [clause, token, raw, root, end] of [
+      ["move L (from: (0, 0), to: (3, 0), scale: factor + 1)", "factor", 2, 3, [9, 0]],
+      ["move L (from: (0, 0), to: (3, 0), scale: factor + 1)", "+", 3, 3, [9, 0]],
+      ["move L (from: (0, 0), to: (factor, 10))", "factor", 2, 2, [4, 10]],
+      ["move L (from: (0, factor), to: (5, 7))", "factor", 2, 2, [7, 5]],
+      ["move L (from: (factor, 0), to: (5, 7))", "factor", 2, 2, [5, 7]],
+      ["move L (from: (0, 0), to: (3, factor))", "factor", 2, 2, [5, 2]],
+      ["move L (from: (0, 0), to: (1, 0), angleDeg: factor * 45)", "factor", 2, 90, [1, 2]],
+      ["move L (from: (0, 0), to: (0, 0), scale: factor - 1)", "-", 1, 1, [2, 0]]
+    ] as const) {
+      const source = ["nui 1", "const factor: number = 2", "line L = segment(start: (0, 0), end: (2, 0))", clause].join("\n");
+      const fixture = fixtureFromSource(source, true);
+      const selection = queryDslTransformationNumericEvaluationResult(fixture.compiled!.doc,
+        { line: 3, character: clause.indexOf(token) });
+      if (!selection) throw new Error("missing canonical move selection");
+      const { selector } = selection;
+      const elements = fixture.elements;
+      const options = optionsFor(fixture);
+      const normalInput = buildRustEvaluationInput(elements, options);
+      expect(normalInput).not.toHaveProperty("inspectionSelector");
+      const baseline = await rust.evaluateInput(normalInput);
+      expect(baseline.errors).toEqual([]);
+      expect(baseline).not.toHaveProperty("inspectionResult");
+      const input = buildRustEvaluationInput(elements, { ...options, inspectionSelector: selector });
+      expect(input.inspectionSelector).toEqual(selector);
+      const evaluated = await rust.evaluateInput(input);
+      const ts = evaluateElementsReferencePayload(elements, { ...options, inspectionSelector: selector });
+      expect(evaluated.inspectionResult).toEqual(ts.inspectionResult);
+      const { inspectionResult, ...other } = evaluated;
+      expect(other).toEqual(baseline);
+      expect(inspectionResult).toMatchObject({ selector, status: "ok", ownerRoot: { kind: "number", value: root },
+        nodes: expect.arrayContaining([{ path: [], span: selector.targetSpan, value: { kind: "number", value: raw } }]) });
+      const geometry = evaluationPayloadToResult(evaluated).computedGeometry.get(selector.targets[0].ownerId);
+      expect(geometry?.kind).toBe("line");
+      if (geometry?.kind !== "line") throw new Error("missing concrete line");
+      expect(geometry.end.x).toBeCloseTo(end[0], 10);
+      expect(geometry.end.y).toBeCloseTo(end[1], 10);
+      const wrong = { ...selector, targets: [{ ownerId: "some-other-line", stagePath: [] }] } as const;
+      const unavailable = await rust.evaluateInput({ ...input, inspectionSelector: wrong });
+      expect(unavailable.inspectionResult).toMatchObject({ selector: wrong, status: "unavailable" });
+    }
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it("#1943 selects actual extend and mirrorMove input after atomic endpoint or transform success", async () => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    for (const { clause, lineSource, token, raw, values, final } of [
+      { clause: "extend L#end (to: (x, y))", lineSource: "line L = segment(start: (0, 0), end: (2, 2))",
+        token: "x", raw: 5, values: [5, 5], final: { start: { x: 0, y: 0 }, end: { x: 5, y: 5 } } },
+      { clause: "extend L#start (to: (x, y))", lineSource: "line L = segment(start: (0, 0), end: (2, 2))",
+        token: "y", raw: -1, values: [-1, -1], final: { start: { x: -1, y: -1 }, end: { x: 2, y: 2 } } },
+      { clause: "mirrorMove L (axis1: (y, 0), axis2: (y, 3))", lineSource: "line L = segment(start: (2, 1), end: (4, 1))",
+        token: "y", raw: 1, values: [1, 1], final: { start: { x: 0, y: 1 }, end: { x: -2, y: 1 } } }
+    ]) {
+      const source = ["nui 1", `const x: number = ${values[0]}`, `const y: number = ${values[1]}`, lineSource, clause].join("\n");
+      const fixture = fixtureFromSource(source, true);
+      const options = optionsFor(fixture);
+      const targets = fixture.compiled!.doc.transformationRecipes![0]!.targets;
+      const index = clause.lastIndexOf(token);
+      const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+      expect(baseline.errors).toEqual([]);
+      expect(evaluationPayloadToResult(baseline).computedGeometry.get(targets[0]!.ownerId)).toMatchObject(final);
+      const target = queryDslTransformationNumericEvaluationResult(fixture.compiled!.doc, { line: 4, character: index });
+      if (!target) throw new Error("missing actual transform slot");
+      const opts = { ...options, inspectionSelector: target.selector };
+      const actual = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, opts));
+      const expected = evaluateElementsReferencePayload(fixture.elements, opts);
+      expect(actual.inspectionResult).toEqual(expected.inspectionResult);
+      const { inspectionResult, ...normal } = actual;
+      expect(normal).toEqual(baseline);
+      expect(inspectionResult).toMatchObject({ selector: target.selector, status: "ok", ownerRoot: { kind: "number", value: raw } });
+      if (target.selector.construction === "extend") {
+        const owner = target.selector.targets[0];
+        const wrong = { ...target.selector, targets: [{ ...owner, endpointKey: owner.endpointKey === "end" ? "start" : "end" }] } as const;
+        const rejected = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...options, inspectionSelector: wrong }));
+        expect(rejected.inspectionResult).toMatchObject({ selector: wrong, status: "unavailable" });
+      }
+    }
+    const axis = "mirrorMove L(axis1: (axisX, firstY), axis2: (axisX, lastY))";
+    const axisRows = ["nui 1", "const axisX: number = 1", "const firstY: number = 0", "const lastY: number = 3",
+      "line L = segment(start: (2, 1), end: (4, 1))", axis];
+    const axisFixture = fixtureFromSource(axisRows.join("\n"), true);
+    for (const [column, path, expected] of [
+      [axis.indexOf("axisX"), "axisPoint1.x", 1], [axis.indexOf("firstY"), "axisPoint1.y", 0],
+      [axis.lastIndexOf("axisX"), "axisPoint2.x", 1], [axis.indexOf("lastY"), "axisPoint2.y", 3]
+    ] as const) {
+      const target = queryDslTransformationNumericEvaluationResult(axisFixture.compiled!.doc, { line: 5, character: column });
+      if (!target) throw new Error("missing distinct authored axis coordinate");
+      expect(target.selector.parameterPath).toBe(path);
+      const options = { ...optionsFor(axisFixture), inspectionSelector: target.selector };
+      const result = await rust.evaluateInput(buildRustEvaluationInput(axisFixture.elements, options));
+      expect(result.inspectionResult).toEqual(evaluateElementsReferencePayload(axisFixture.elements, options).inspectionResult);
+      expect(result.inspectionResult).toMatchObject({ selector: target.selector, status: "ok", ownerRoot: { kind: "number", value: expected } });
+    }
+    for (const clause of ["extend L#end (to: (x, y))", "mirrorMove L (axis1: (x, y), axis2: (x, y))"]) {
+      const source = ["nui 1", "const x: number = 5", "const y: number = 1",
+        "line L = segment(start: (0, 0), end: (2, 0))", clause].join("\n");
+      const fixture = fixtureFromSource(source, true);
+      const target = queryDslTransformationNumericEvaluationResult(fixture.compiled!.doc, { line: 4, character: clause.lastIndexOf("y") });
+      if (!target) throw new Error("canonical carrier is present despite later rejection");
+      const options = { ...optionsFor(fixture), inspectionSelector: target.selector };
+      const expected = evaluateElementsReferencePayload(fixture.elements, options);
+      const actual = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+      expect(actual.errors).toHaveLength(1);
+      expect(expected.errors).toHaveLength(1);
+      expect(actual.inspectionResult).toMatchObject({ selector: target.selector, status: "unavailable" });
+      expect(actual.inspectionResult).toEqual(expected.inspectionResult);
+    }
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it("#1943 requires the whole ordered edge pair to commit atomically", async () => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    const clause = "edge [A#end, B#start](index: indexValue)";
+    for (const [indexValue, endY] of [[0, 50], [-1, 50], [0.5, 50], [20, 50], [0, 0]] as const) {
+      const succeeds = indexValue === 0 && endY === 50;
+      const text = ["nui 1", `const indexValue: number = ${indexValue}`,
+        "line A = segment(start: (0, 0), end: (100, 0))",
+        `line B = segment(start: (50, -50), end: (50, ${endY}))`, clause].join("\n");
+      const fixture = fixtureFromSource(text, true);
+      const options = optionsFor(fixture);
+      const elements = fixture.elements;
+      const baseline = await rust.evaluateInput(buildRustEvaluationInput(elements, options));
+      expect(baseline.errors.length).toBe(succeeds ? 0 : 1);
+      const target = queryDslTransformationNumericEvaluationResult(fixture.compiled!.doc, { line: 4, character: clause.lastIndexOf("indexValue") });
+      if (!target) throw new Error("missing canonical edge index carrier");
+      expect(target.selector.targets.map(entry => entry.endpointKey)).toEqual(["end", "start"]);
+      const evaluationOptions = { ...options, inspectionSelector: target.selector };
+      const actual = await rust.evaluateInput(buildRustEvaluationInput(elements, evaluationOptions));
+      const reference = evaluateElementsReferencePayload(elements, evaluationOptions);
+      expect(actual.inspectionResult).toEqual(reference.inspectionResult);
+      const { inspectionResult, ...normal } = actual;
+      expect(normal).toEqual(baseline);
+      if (succeeds) {
+        expect(inspectionResult).toMatchObject({ selector: target.selector, status: "ok", ownerRoot: { kind: "number", value: 0 } });
+        const geometry = evaluationPayloadToResult(actual).computedGeometry;
+        const [first, second] = target.selector.targets;
+        expect(geometry.get(first!.ownerId)).toMatchObject({ start: { x: 0, y: 0 }, end: { x: 50, y: 0 } });
+        expect(geometry.get(second!.ownerId)).toMatchObject({ start: { x: 50, y: 0 }, end: { x: 50, y: 50 } });
+        const wrong = { ...target.selector, targets: [...target.selector.targets].reverse() };
+        const denied = await rust.evaluateInput(buildRustEvaluationInput(elements, { ...options, inspectionSelector: wrong }));
+        expect(denied.inspectionResult).toMatchObject({ selector: wrong, status: "unavailable" });
+      } else {
+        expect(inspectionResult).toMatchObject({ selector: target.selector, status: "unavailable" });
+        const [first, second] = target.selector.targets;
+        const geometry = evaluationPayloadToResult(actual).computedGeometry;
+        expect(geometry.get(first!.ownerId)).toMatchObject({ end: { x: 100, y: 0 } });
+        expect(geometry.get(second!.ownerId)).toMatchObject({ start: { x: 50, y: -50 } });
+      }
+    }
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it.each([
+  { kind: "arcLine", lines: ["arc L = arc(center: (0, 0), radius: 2, start: 0, end: 90)"],
+    clause: "move L(from: (0, 0), to: (dx, 0))", endpoints: [[5, 0, 3, 2]] },
+  { kind: "bezierCurve", lines: ["curve L = bezier(start: (0, 0), end: (2, 1), startAngle: 0, startLength: 1, endAngle: 180, endLength: 1)"],
+    clause: "move L(from: (0, 0), to: (dx, 0))", endpoints: [[3, 0, 5, 1]] },
+  { kind: "polyline", lines: ["line L = polyline(points: [(0, 0), (2, 0), (2, 2)], closed: false)"],
+    clause: "move L(from: (0, 0), to: (dx, 0))", endpoints: [[3, 0, 5, 2]] },
+  { kind: "offsetLine", lines: ["line B = segment(start: (0, 0), end: (2, 0))", "line L = offset(sources: [B], distance: 1, side: @left, closed: false)"],
+    clause: "move L(from: (0, 0), to: (dx, 0))", endpoints: [[3, 1, 5, 1]] },
+  { kind: "line", lines: ["line A = segment(start: (0, 0), end: (2, 0))", "line B = segment(start: (0, 1), end: (2, 1))"],
+    clause: "move [A, B](from: (0, 0), to: (dx, 0))", endpoints: [[3, 0, 5, 0], [3, 1, 5, 1]] },
+  { kind: "line", lines: ["line A = segment(start: (0, 0), end: (2, 0))", "line B = segment(start: (0, 1), end: (2, 1))"],
+    clause: "mirrorMove [A, B](axis1: (dx, 0), axis2: (dx, 2))", endpoints: [[6, 0, 4, 0], [6, 1, 4, 1]] }
+])("#1943 proves actual $kind geometry and ordered targets: $clause", async ({ kind, lines, clause, endpoints }) => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    const rows = ["nui 1", "const dx: number = 3", ...lines, clause];
+    const fixture = fixtureFromSource(rows.join("\n"), true);
+    const options = optionsFor(fixture);
+    const target = queryDslTransformationNumericEvaluationResult(fixture.compiled!.doc,
+      { line: rows.length - 1, character: clause.indexOf("dx") });
+    if (!target) throw new Error("missing exact authored path or pair");
+    const selected = { ...options, inspectionSelector: target.selector };
+    const input = buildRustEvaluationInput(fixture.elements, selected);
+    const actual = await rust.evaluateInput(input);
+    const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const ts = evaluateElementsReferencePayload(fixture.elements, selected);
+    expect(actual.errors).toEqual([]);
+    expect(actual.inspectionResult).toEqual(ts.inspectionResult);
+    const { inspectionResult, ...unchanged } = actual;
+    expect(unchanged).toEqual(baseline);
+    expect(inspectionResult).toMatchObject({ selector: target.selector, status: "ok", ownerRoot: { kind: "number", value: 3 },
+      nodes: [{ path: [], span: target.selector.targetSpan, value: { kind: "number", value: 3 } }] });
+    expect(target.selector.targets).toHaveLength(endpoints.length);
+    for (const result of [actual, ts]) {
+      const geometry = evaluationPayloadToResult(result).computedGeometry;
+      for (const [index, { ownerId }] of target.selector.targets.entries()) {
+        const value = geometry.get(ownerId);
+        expect(value?.kind).toBe(kind);
+        const ends = value?.kind === "bezierCurve" ? value.segments[0] : value;
+        if (!ends || !("start" in ends) || !("end" in ends) || !ends.start || !ends.end) throw new Error("missing writable endpoints");
+        const [sx, sy, ex, ey] = endpoints[index]!;
+        expect(ends.start.x).toBeCloseTo(sx!, 10);
+        expect(ends.start.y).toBeCloseTo(sy!, 10);
+        expect(ends.end.x).toBeCloseTo(ex!, 10);
+        expect(ends.end.y).toBeCloseTo(ey!, 10);
+      }
+    }
+    if (endpoints.length === 2) {
+      const { selector } = target;
+      const wrong = { ...selector, targets: [...selector.targets].reverse() };
+      const fail = await rust.evaluateInput({ ...input, inspectionSelector: wrong });
+      expect(fail.inspectionResult).toMatchObject({ status: "unavailable", selector: wrong });
+      const duplicate = { ...selector, targets: [selector.targets[0]!, selector.targets[0]!] };
+      expect((await rust.evaluateInput({ ...input, inspectionSelector: duplicate })).inspectionResult).toBeUndefined();
+    }
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it.each([
+  ["polyline", "line L = polyline(points: [(0, 0), (2, 0), (2, 2)], closed: false)", 2, 5, false],
+  ["arcLine", "arc L = arc(center: (0, 0), radius: 2, start: 0, end: 90)", -2, 0, true]
+] as const)("#1943 respects the existing %s endpoint kernel", async (kind, line, x, y, succeeds) => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const clause = "extend L#end(to: (x, y))";
+    const source = ["nui 1", `const x: number = ${x}`, `const y: number = ${y}`, line, clause].join("\n");
+    const fixture = fixtureFromSource(source, true);
+    const target = queryDslTransformationNumericEvaluationResult(fixture.compiled!.doc, { line: 4, character: clause.lastIndexOf("y") });
+    if (!target) throw new Error("missing ordinary authored endpoint");
+    const baselineOptions = optionsFor(fixture);
+    const options = { ...baselineOptions, inspectionSelector: target.selector };
+    const actual = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const reference = evaluateElementsReferencePayload(fixture.elements, options);
+    expect(actual.inspectionResult).toEqual(reference.inspectionResult);
+    if (!succeeds) {
+      expect(actual.errors).toHaveLength(1);
+      expect(reference.errors).toHaveLength(1);
+      const { inspectionResult, ...normal } = actual;
+      expect(inspectionResult).toMatchObject({ selector: target.selector, status: "unavailable" });
+      expect(normal).toEqual(await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, baselineOptions)));
+      return;
+    }
+    expect(actual.errors).toEqual([]);
+    expect(actual.inspectionResult).toMatchObject({ selector: target.selector, status: "ok", ownerRoot: { kind: "number", value: y } });
+    const geometry = evaluationPayloadToResult(actual).computedGeometry.get(target.selector.targets[0]!.ownerId);
+    if (geometry?.kind !== kind) throw new Error("expected the original kind of endpoint output");
+    expect(geometry.end?.x).toBeCloseTo(x, 10);
+    expect(geometry.end?.y).toBeCloseTo(y, 10);
+  } finally {
+    await rust.dispose();
+  }
+});
 
 describe("#2167 explicit scalar inspection through a real saved Module graph", () => {
   it.each([false, true])("reads root and group const values from both actual producers (ordered=%s)", async ordered => {
