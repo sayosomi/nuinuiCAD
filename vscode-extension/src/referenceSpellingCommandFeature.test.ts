@@ -34,8 +34,7 @@ const fixture = (reference = "::Front::A") =>
   ["nui 1", "group Front {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 5, y: 0)",
     `  line L = segment(start: ${reference}, end: B) // untouched`, "}", ""].join("\r\n");
 
-const host = () => {
-  const initial = fixture();
+const host = (initial = fixture(), targetText = "::Front::A") => {
   let source = initial;
   let version = 1;
   const positionAt = (offset: number) => {
@@ -52,7 +51,7 @@ const host = () => {
     getText: (range?: Range) => range ? source.slice(offsetAt(range.start), offsetAt(range.end)) : source,
     positionAt, offsetAt
   };
-  const start = positionAt(source.indexOf("::Front::A"));
+  const start = positionAt(source.indexOf(targetText));
   const selection = { active: start, anchor: start };
   const replace = vi.fn((range: Range, text: string) => {
     source = source.slice(0, offsetAt(range.start)) + text + source.slice(offsetAt(range.end));
@@ -186,4 +185,26 @@ describe("#1838 S1 native reference spelling commands", () => {
     expect(h.edit).not.toHaveBeenCalled();
     expect(mocks.notify).toHaveBeenCalledTimes(3);
   });
+});
+
+it("#2430 uses the native commands to round-trip only the optional-record condition receiver", async () => {
+  const original = [
+    "nui 1", "record Pair(x: number)", "record Box(inner: Pair?)",
+    "const pair: Pair = Pair(x: 7)", "const maybe: Box = Box(inner: pair)", "const xs: number[] = [7]",
+    "const out: number[] = if ((::maybe.inner?.x ?? 0) > 0) { [(::maybe.inner?.x ?? 0) + 1] } else { xs } // untouched",
+    "point Probe = coordinate(x: out[0], y: 0)", ""
+  ].join("\r\n");
+  const h = host(original, "::maybe");
+  const first = original.indexOf("::maybe");
+  expect(h.available().map(choice => choice.direction)).toEqual(["shorten"]);
+  await mocks.commands.get(referenceSpellingCommandId.shorten)!();
+  expect(h.document.getText()).toBe(original.slice(0, first) + "maybe" + original.slice(first + "::maybe".length));
+  expect(h.replace).toHaveBeenCalledTimes(1);
+  expect(h.edit).toHaveBeenLastCalledWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+  h.session.replaceSource(h.document.getText());
+  h.select(first + 1);
+  await mocks.commands.get(referenceSpellingCommandId.expand)!();
+  expect(h.document.getText()).toBe(original);
+  expect(h.replace).toHaveBeenCalledTimes(2);
+  h.feature.dispose();
 });

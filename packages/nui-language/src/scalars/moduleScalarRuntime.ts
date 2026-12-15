@@ -4061,6 +4061,14 @@ export const compileModuleScalarRuntime = ({
   };
 
   let appendGeometryRecordFieldProjection: ((expression: ModuleScalarExpressionSemantic, context: InstanceContext | null) => void) | undefined;
+  // Only ordinary scalar if-conditions with resolved members need the
+  // canonical adapters that the earlier document-only collection pass lacks.
+  const rootCollectionConditions = new Map<string, TypedScalarExpression>();
+  const requiresRootCollectionMemberLowering = (expression: ModuleScalarExpressionSemantic) =>
+    expression.references.some(({ target }) => target?.kind === "recordField") ||
+    expression.optionalMembers?.some(({ target }) => target?.kind === "recordField") ||
+    expression.geometryProperties.some(({ target }) => target?.kind === "geometryValueProperty") ||
+    expression.geometryBuiltinArguments.some(({ reference }) => reference.target?.kind === "geometryValue");
   const buildModuleCollectionValues = (): ScalarProgramCollection[] => {
     const moduleCollectionValues: ScalarProgramCollection[] = [];
     const registeredRecordValueIds = new Set<string>();
@@ -5189,7 +5197,10 @@ export const compileModuleScalarRuntime = ({
     ): boolean => {
       if (!value.members.some(member => member.expression)) return false;
       const type = scalarTypeOfDslValueType(value.valueType.elementType);
-      for (const member of value.members) appendRecordFieldProjection(member.expression ?? null, context);
+      for (const member of value.members) {
+        appendRecordFieldProjection(member.expression ?? null, context);
+        if (!context) appendOptionalMemberProjection(member.expression ?? null, null);
+      }
       const expressions = value.members.map(member => member.expression ? lowerExpression(
         member.expression,
         target => context ? resolvedBindingForContext(target, context) : rootBindingForTarget(target, member.sourceSpan.start),
@@ -5752,16 +5763,24 @@ export const compileModuleScalarRuntime = ({
         appendRootConditional(value.thenValue, thenValueId, sourceOrder);
         appendRootConditional(value.elseValue, elseValueId, sourceOrder);
         if (!value.condition) return;
+        const requiresCanonicalCondition = !isDslGeometryValueType(value.valueType.elementType) &&
+          value.valueType.elementType.kind !== "record" && requiresRootCollectionMemberLowering(value.condition);
+        if (requiresCanonicalCondition) {
+          appendRecordFieldProjection(value.condition, null);
+          appendOptionalMemberProjection(value.condition, null);
+        }
         const condition = lowerExpression(
           value.condition,
-          (target) => rootBindingForTarget(target, value.condition?.ast.span.start ?? sourceOrder),
+          (target) => rootBindingForTarget(target,
+            requiresCanonicalCondition ? sourceOrder : value.condition?.ast.span.start ?? sourceOrder),
           bindingsById,
           rootGeometryPropertyFor,
           rootCollectionLengthFor,
           resolvedGeometryBuiltinForRoot,
           (id) => collectionValueIdFor(id, null),
-          (order) => order
+          (order) => requiresCanonicalCondition && order >= 0 ? executionPositionForValue([], order) : order
         ).expression;
+        if (requiresCanonicalCondition) rootCollectionConditions.set(valueId, condition);
         moduleCollectionValues.push({ valueId, kind: "if", condition, thenValueId, elseValueId, sourceOrder });
         return;
       }
@@ -5881,7 +5900,8 @@ export const compileModuleScalarRuntime = ({
     for (const value of sourceNamespace?.geometryArraySemanticAnalysis?.genericValues ?? []) {
       if (value.ownerModuleDefinitionStatementIndex !== null || !value.value) continue;
       const valueId = value.statementId;
-      if (hasExpressionMembers(value.value)) {
+      if (hasExpressionMembers(value.value) || value.value.kind === "if" && value.value.condition &&
+          requiresRootCollectionMemberLowering(value.value.condition)) {
         appendRootConditional(value.value, valueId, value.statementIndex);
         continue;
       }
@@ -9118,7 +9138,7 @@ export const compileModuleScalarRuntime = ({
     if (value.kind === "if") {
       return {
         ...value,
-        condition: remapTypedExpressionCollectionValueIds(
+        condition: rootCollectionConditions.get(value.valueId) ?? remapTypedExpressionCollectionValueIds(
           remapTypedExpressionSourceOrders(value.condition, (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder),
           (valueId) => collectionValueIdFor(valueId, null)
         ),

@@ -1,3 +1,4 @@
+import { isSingletonScalarExpressionMember } from "./scalarExpressionCollection";
 // Static typed dependency projection for Task 36. This consumes compiler
 // records only: it deliberately never parses DSL source || resolves names.
 import type { DslSpan } from "../dsl/dslTypes";
@@ -262,10 +263,19 @@ const scopeActivationToSource = (
     }
   : undefined;
 
+type CollectionExpressionProjection = (expression: TypedScalarExpression, activation?: TypedDependencyActivation) => void;
+
 export const referencesIn = (
   expression: TypedScalarExpression,
   collections: ReadonlyMap<string, ScalarProgramCollection> = new Map(),
   canonicalRootText = false
+): readonly TypedDependencyReferenceNode[] => referencesInSelectedCollections(expression, collections, canonicalRootText);
+
+const referencesInSelectedCollections = (
+  expression: TypedScalarExpression,
+  collections: ReadonlyMap<string, ScalarProgramCollection>,
+  canonicalRootText: boolean,
+  projectCollectionExpression?: CollectionExpressionProjection
 ): readonly TypedDependencyReferenceNode[] => {
   const result: TypedDependencyReferenceNode[] = [];
   const visit = (
@@ -363,6 +373,7 @@ export const referencesIn = (
     if (value.kind === "alias") follow(value.targetValueId);
     else if (value.kind === "recordField") follow(value.sourceValueId, activation, { ...value.field, bindingId: "" });
     else if (value.kind === "if") {
+      projectCollectionExpression?.(value.condition, activation);
       visit(value.condition, lazy, activation, locals);
       follow(value.thenValueId, guard("then", value.condition));
       follow(value.elseValueId, guard("else", value.condition));
@@ -389,7 +400,14 @@ export const referencesIn = (
           default: return node;
         }
       };
-      visit(replace(value.body), lazy, activation, locals);
+      const body = replace(value.body);
+      // Scalar expression members are represented as a map over a fixed
+      // literal ordinal source. Use the same chosen branch/member, not a
+      // second collection traversal or an evaluator probe.
+      if (projectCollectionExpression && isSingletonScalarExpressionMember(value, collections.get(value.sourceValueId), index)) {
+        projectCollectionExpression?.(body, activation);
+      }
+      visit(body, lazy, activation, locals);
     } else if (value.kind === "literal" && index) {
       value.members.forEach((member, ordinal) => {
         if (index.kind === "numberLiteral" && index.value !== ordinal) return;
@@ -2268,12 +2286,38 @@ export const buildTypedDependencyGraph = ({
       if (argument.target) addResolvedGeometryTargetDependency(from, argument.target, guards);
     }
   }
+  const materializedModuleElementIds = new Set(moduleMaterialization?.executionStatements.flatMap(entry =>
+    entry.instancePath.length > 0 ? [entry.runtimeElementId] : []) ?? []);
   for (const { elementId, source, namespace } of numericOccurrences.values()) {
     if (!source.typedExpression) continue;
     const from = elementEndpoint(elementsById, elementId, elementStatementIndex.get(elementId) ?? 0);
     for (const { argument, guards } of geometryMeasurementArgumentsIn(source.typedExpression)) {
       if (argument.target) addResolvedGeometryTargetDependency(from, argument.target, guards, namespace);
     }
+    const owner = elementsById.get(elementId);
+    const parent = owner?.parentGroupId && elementsById.get(owner.parentGroupId);
+    if (materializedModuleElementIds.has(elementId)) continue;
+    if (!owner || owner.parentGroupId && (!parent || parent.type !== "group" || parent.parentGroupId) ||
+        source.typedExpression.kind !== "collectionIndex" || !source.typedExpression.collectionValueId ||
+        source.typedExpression.index.kind !== "numberLiteral" || source.typedExpression.index.value !== 0 ||
+        scalarCollectionsById.get(source.typedExpression.collectionValueId)?.kind !== "if") continue;
+    referencesInSelectedCollections(source.typedExpression, scalarCollectionsById, false, (member, activation) => {
+      for (const property of geometryPropertiesIn(member)) {
+        if (!property.geometryValueOccurrence || property.geometryValueOccurrence.instancePath.length !== 0) continue;
+        const guards = [...(activation?.guards ?? []), ...(property.activation?.guards ?? [])];
+        addGeometryValueDependency(from, property.geometryValueOccurrence, property.span, guards, namespace);
+      }
+      const operands = geometryMeasurementArgumentsIn(member);
+      if (operands.some(({ argument }) =>
+        argument.target?.kind === "geometryValue" && argument.target.occurrence.instancePath.length === 0)) {
+        for (const { argument, guards } of operands) {
+          const target = argument.target;
+          if (!target || !(target.kind === undefined || target.kind === "drawable" ||
+              target.kind === "geometryValue" && target.occurrence.instancePath.length === 0)) continue;
+          addResolvedGeometryTargetDependency(from, target, [...(activation?.guards ?? []), ...guards], namespace);
+        }
+      }
+    });
   }
 
   for (const [key, template] of textTemplates ?? []) {

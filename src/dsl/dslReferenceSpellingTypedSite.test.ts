@@ -1036,13 +1036,14 @@ it("shares collection-index proof in a value-for body without mistaking its bind
 it.each([
   ["drawable", "Origin", "#x"], ["immutable", "Anchor", "#x"],
   ["record", "pair", ".x"], ["optional record", "maybe", ".inner?.x ?? 0"],
-  ["ordinary collection length", "xs", ".length"], ["geometry builtin", "Origin", ""]
+  ["ordinary collection length", "xs", ".length"], ["geometry builtin", "Origin", ""], ["geometry builtin", "Anchor", ""]
 ] as const)("shares the %s receiver proof across collection control and literal slots", (kind, bare, suffix) => {
   for (const absolute of [false, true]) {
     const token = absolute ? `::${bare}` : bare;
-    const value = kind === "geometry builtin" ? `distance(${token}, Anchor)` : token + suffix;
-    const conditionOwnsReceiver = kind === "drawable" || kind === "ordinary collection length";
-    const conditionText = conditionOwnsReceiver ? `(${value}) > 0` : "true";
+    const value = kind === "geometry builtin"
+      ? bare === "Origin" ? `distance(${token}, Anchor)` : `distance(Origin, ${token})`
+      : token + suffix;
+    const conditionText = `(${value}) > 0`;
     const { source, compiled } = fixture([
       "point Origin = coordinate(x: 7, y: 0)",
       "const Anchor: point = coordinate(x: 7, y: 1)",
@@ -1055,7 +1056,7 @@ it.each([
     expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
     const declaration = source.normalizedSource.indexOf("const out:");
     const first = source.normalizedSource.indexOf(token, declaration);
-    const ranges = conditionOwnsReceiver ? [first, source.normalizedSource.indexOf(token, first + token.length)] : [first];
+    const ranges = [first, source.normalizedSource.indexOf(token, first + token.length)];
     for (const from of ranges) {
       expect(queryDslReferenceSpellingEdits(source, compiled, from + 1)[absolute ? "shorten" : "expand"]).toEqual({
         from, to: from + token.length, expectedText: token, newText: absolute ? bare : `::${bare}`
