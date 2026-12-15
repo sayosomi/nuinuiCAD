@@ -50,6 +50,8 @@ type CanvasOverlayProps = {
   selectedBezierEditingHelper: BezierEditingHelperOverlay | null;
   selectedExtractEditingHelper?: { points: ScreenPoint[] } | null;
   selectedBezierHandles: BezierHandleOverlay[];
+  draggablePointIds?: ReadonlySet<ElementId>;
+  draggableHandleIds?: ReadonlySet<string>;
   overlayPointPickCandidates: PointPickCandidate[];
   selectedElementIdSet: Set<ElementId>;
   draftLinePickElementIds: Set<ElementId>;
@@ -101,6 +103,8 @@ export const CanvasOverlay = ({
   selectedBezierEditingHelper,
   selectedExtractEditingHelper,
   selectedBezierHandles,
+  draggablePointIds,
+  draggableHandleIds,
   overlayPointPickCandidates,
   selectedElementIdSet,
   draftLinePickElementIds,
@@ -355,7 +359,8 @@ export const CanvasOverlay = ({
       />
     ) : null}
     {selectedBezierHandles.map((handle) => (
-      <g key={handle.id} className="overlay-bezier-handle">
+      <g key={handle.id} className="overlay-bezier-handle"
+        data-draggable-handle={draggableHandleIds?.has(handle.id) ? handle.id : undefined}>
         <line
           x1={handle.anchor.x}
           y1={handle.anchor.y}
@@ -402,9 +407,12 @@ export const CanvasOverlay = ({
       const isSelected = selectedElementIdSet.has(point.elementId);
       const isPrimarySelected = point.elementId === selectedElementId;
       const isPickSelected = pickSelected(point.elementId);
-      const shouldShowPoint = showCanvasPoints || isSelected || isPointPickActive || isPickSelected;
+      const draggable = draggablePointIds?.has(point.elementId) === true;
+      const shouldShowPoint = showCanvasPoints || draggable || isSelected || isPointPickActive || isPickSelected;
       return (
         <g key={point.elementId}>
+          {draggable ? <circle cx={screen.x} cy={screen.y} r={9}
+            className="overlay-draggable-target-ring" data-draggable-point={point.elementId} /> : null}
           {shouldShowPoint ? (
             <>
               {isSelected ? (

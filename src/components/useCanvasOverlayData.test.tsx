@@ -440,3 +440,46 @@ describe("useCanvasOverlayData", () => {
     expect(result.current.overlayNumericReferenceCandidates.some(({ line }) => line.elementId === "curve")).toBe(true);
   });
 });
+
+it("#2401 admits only visible proven points and real Bezier slots, with no proof work on pan or while off", async () => {
+  const { compileFreshCanonicalText, geometryDragSourceProofFor } = await import("@nuinuicad/nui-language/document");
+  const { buildEvaluationOptions } = await import("../geometry/productionEvaluationContext");
+  const { projectCanvasLayerPresentation } = await import("../model/canvasLayerPresentation");
+  const source = [
+    "nui 1", "layer Off(visible: false)",
+    "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 20, y: 0)",
+    "point M = between(start: A, end: B, ratio: 0.5)",
+    "point Locked = onLine(from: AB#start, distance: 1)",
+    "line AB = segment(start: A, end: B)",
+    "point Hidden in Off = coordinate(x: 7, y: 6)",
+    "curve C = bezier(start: A, end: B, startAngle: 30, startLength: 5, endAngle: 320, endLength: 6, intermediates: [knot(point: M, angle: 20, incoming: 2, outgoing: 3)])"
+  ].join("\n");
+  const compiled = compileFreshCanonicalText(source);
+  expect(compiled.status).toBe("valid");
+  const { elements } = compiled.doc.document;
+  const evaluation = evaluateElements(elements, buildEvaluationOptions({ compiledDocument: compiled.doc, evaluationLimitIndex: undefined }));
+  const canvasLayerPresentation = projectCanvasLayerPresentation({ compiledDocument: compiled.doc, elements, evaluation, sourceVisibility: true });
+  const proof = vi.fn(geometryDragSourceProofFor(compiled.doc, "root"));
+  const resolveImageSourceUrl = vi.fn(() => "");
+  const names = new Map(elements.map(element => [element.id, element.name]));
+  const { result, rerender } = renderHook(({ on, panX }: { on: boolean; panX: number }) => useCanvasOverlayData({
+    compiledDocument: compiled.doc, evaluation, elements, selectedElementId: null, pointPickCandidates: [],
+    canvasViewport: { ...DEFAULT_CANVAS_VIEWPORT, panX }, viewportSize: { width: 500, height: 400 },
+    showCanvasPoints: false, canvasLayerPresentation, resolveImageSourceUrl, draggableSourceProof: on ? proof : undefined
+  }), { initialProps: { on: false, panX: 0 } });
+  expect(proof).not.toHaveBeenCalled();
+  expect(result.current.selectedBezierHandles).toEqual([]);
+  rerender({ on: true, panX: 0 });
+  expect([...result.current.draggablePointIds!].map(id => names.get(id))).toEqual(["A", "B", "M"]);
+  expect(result.current.selectedBezierHandles.map(handle => handle.role)).toEqual(["start", "intermediateIncoming", "intermediateOutgoing", "end"]);
+  expect(result.current.selectionEligibleElementIds.has(elements.find(element => element.name === "Locked")!.id)).toBe(false);
+  const previous = result.current.selectedBezierHandles[0]!.control.x;
+  const calls = proof.mock.calls.length;
+  rerender({ on: true, panX: 25 });
+  expect(result.current.selectedBezierHandles[0]!.control.x).toBe(previous + 25);
+  expect(proof).toHaveBeenCalledTimes(calls);
+  rerender({ on: false, panX: 25 });
+  expect(result.current.selectedBezierHandles).toEqual([]);
+  expect(result.current.draggablePointIds).toBeUndefined();
+  expect(proof).toHaveBeenCalledTimes(calls);
+});

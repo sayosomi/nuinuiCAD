@@ -1693,6 +1693,7 @@ instance N = probe::Probe(x: 10)
       "nuinuiCAD.showCanvasPoints": true,
       "nuinuiCAD.showCanvasDirectionArrows": false,
       "nuinuiCAD.showCanvasFills": true,
+      "nuinuiCAD.showCanvasDraggableTargets": false,
       "nuinuiCAD.canvasGridEnabled": true,
       "nuinuiCAD.canvasGridSnapEnabled": false,
       preventDefaultContextMenuItems: true

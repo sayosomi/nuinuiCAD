@@ -262,3 +262,29 @@ describe("Module source owner patch", () => {
     expect(fixture.document.getSource()).toBe(source);
   });
 });
+
+it("#2401 proves root expression offsets but not module expression rewrites before computing a patch", async () => {
+  const { compileFreshCanonicalText, geometryDragSourceProofFor, commitModelBridge } = await import("@nuinuicad/nui-language/document");
+  const root = compileFreshCanonicalText("nui 1\nconst X: number = 10\npoint P = coordinate(x: X, y: 20)\n");
+  expect(root.status).toBe("valid");
+  const point = root.doc.document.elements[0]!;
+  expect(geometryDragSourceProofFor(root.doc, "root")(point, ["x", "y"])).toBe(true);
+  expect(geometryDragSourceProofFor(root.doc, "module")(point, ["x", "y"])).toBe(false);
+  expect(geometryDragSourceProofFor(root.doc, "module")(point, ["y"])).toBe(true);
+  const moved = movePointElementByDeltaInElements(root.doc.document.elements, point.id, { dx: 5 });
+  expect(moved).not.toBeNull();
+  const commit = commitModelBridge(root, { ...root.doc.document, elements: moved! });
+  expect(commit.status).toBe("committed");
+  if (commit.status !== "committed") throw new Error("Expected exact root source commit");
+  expect(commit.value.sourceText).toContain("const X: number = 10");
+  expect(commit.value.sourceText).toMatch(/x: \(?X\)? \+ 5/);
+
+  const lib = await buildIssue1651ImportedModuleCanvasEditFixture(true);
+  const imported = lib.compiled.document.elements.find(element => element.name === "Imported");
+  const caller = lib.compiled.document.elements.find(element => element.name === "A");
+  expect(imported).toBeDefined();
+  expect(caller).toBeDefined();
+  const moduleProof = geometryDragSourceProofFor(lib.compiled, "module");
+  expect(moduleProof(imported!, ["x", "y"])).toBe(false);
+  expect(moduleProof(caller!, ["x", "y"])).toBe(true);
+});

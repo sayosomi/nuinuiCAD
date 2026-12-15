@@ -333,24 +333,43 @@ const sourceArgumentName = (element: CadElement, parameterKey: string) => {
   return argNameForParameter(element.type, coordinate?.[1] ?? parameterKey);
 };
 
-const statementCallClose = (sourceLines: readonly string[], source: DslStatement): number | null => {
+const statementCallCloseInText = (sourceText: string, source: DslStatement): number | null => {
   const segments = source.physicalSpan.segments;
   if (segments.length === 0) return null;
-  const sourceText = sourceLines.join("\n");
   const from = segments[0].from;
   const to = segments[segments.length - 1].to;
   const close = sourceText.lastIndexOf(")", to);
   return close >= from ? close : null;
 };
 
-const statementOpenBrace = (sourceLines: readonly string[], source: DslStatement): number | null => {
+const statementCallClose = (sourceLines: readonly string[], source: DslStatement): number | null =>
+  statementCallCloseInText(sourceLines.join("\n"), source);
+
+const statementOpenBraceInText = (sourceText: string, source: DslStatement): number | null => {
   const segments = source.physicalSpan.segments;
   if (segments.length === 0) return null;
-  const sourceText = sourceLines.join("\n");
   const from = segments[0].from;
   const to = segments[segments.length - 1].to;
   const open = sourceText.indexOf("{", from);
   return open >= from && open < to ? open : null;
+};
+
+const statementOpenBrace = (sourceLines: readonly string[], source: DslStatement): number | null =>
+  statementOpenBraceInText(sourceLines.join("\n"), source);
+
+type ArgumentInsertionSite = { kind: "call" | "group"; offset: number };
+const argumentInsertionSite = (sourceText: string, source: DslStatement): ArgumentInsertionSite | "unsupported" | "missing" => {
+  const construction = source.kind === "element" ? constructionFor(source.category, source.construction) : null;
+  const supportsPositionalContainer = construction?.category === "if" || construction?.category === "for";
+  const hasPositionalPayload = construction?.args.some(argument => argument.positional) ?? false;
+  if ((source.kind !== "element" && source.kind !== "group") || (hasPositionalPayload && !supportsPositionalContainer)) {
+    return "unsupported";
+  }
+  const close = statementCallCloseInText(sourceText, source);
+  if (close !== null) return { kind: "call", offset: close };
+  if (source.kind !== "group") return "missing";
+  const open = statementOpenBraceInText(sourceText, source);
+  return open === null ? "missing" : { kind: "group", offset: open };
 };
 
 const insertArgumentEdit = (
@@ -359,42 +378,20 @@ const insertArgumentEdit = (
   argumentName: string,
   replacement: string
 ): ParameterEditResult => {
-  const construction = source.kind === "element"
-    ? constructionFor(source.category, source.construction)
-    : null;
-  const supportsPositionalContainer = construction?.category === "if" || construction?.category === "for";
-  const hasPositionalPayload = construction?.args.some((argument) => argument.positional) ?? false;
-  if (source.kind !== "element" && source.kind !== "group") {
+  const site = argumentInsertionSite(sourceLines.join("\n"), source);
+  if (site === "unsupported") {
     return { status: "unapplied", reason: `要素 ${source.name || ""} の省略引数 ${argumentName} は安全に追加できません。` };
   }
-  if (hasPositionalPayload && !supportsPositionalContainer) {
-    return { status: "unapplied", reason: `要素 ${source.name || ""} の省略引数 ${argumentName} は安全に追加できません。` };
-  }
-  const close = statementCallClose(sourceLines, source);
-  if (close !== null) {
-    return {
-      status: "ready",
-      edit: {
-        from: close,
-        to: close,
-        replacement: `${source.attrs.length > 0 ? ", " : ""}${argumentName}: ${replacement}`
-      }
-    };
-  }
-  if (source.kind !== "group") {
-    return { status: "unapplied", reason: `要素 ${source.name || ""} の引数リスト終端を解決できません。` };
-  }
-  const open = statementOpenBrace(sourceLines, source);
-  if (open === null) {
-    return { status: "unapplied", reason: `要素 ${source.name || ""} のgroup argument insertion位置を解決できません。` };
+  if (site === "missing") {
+    return { status: "unapplied", reason: source.kind === "group"
+      ? `要素 ${source.name || ""} のgroup argument insertion位置を解決できません。`
+      : `要素 ${source.name || ""} の引数リスト終端を解決できません。` };
   }
   return {
     status: "ready",
-    edit: {
-      from: open,
-      to: open,
-      replacement: `(${argumentName}: ${replacement}) `
-    }
+    edit: { from: site.offset, to: site.offset, replacement: site.kind === "call"
+      ? `${source.attrs.length > 0 ? ", " : ""}${argumentName}: ${replacement}`
+      : `(${argumentName}: ${replacement}) ` }
   };
 };
 
@@ -465,6 +462,63 @@ const parameterEditFor = (
   return { status: "ready", edit: { from: segment.from, to: segment.to, replacement } };
 };
 
+const knotParameterSite = (compiled: CompiledDslDocument, source: DslStatement, element: CadElement, key: string) => {
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(source.documentRange.from)?.logicalText;
+  const editable = logical?.slice(source.keywordSpan.start);
+  const span = editable ? resolveParameterValueSpan(editable, { ...element, name: source.name }, key, { committedLineText: editable }) : null;
+  if (!span || !logical) return null;
+  const shifted = { start: span.start + source.keywordSpan.start, end: span.end + source.keywordSpan.start };
+  const physical = singlePhysicalSegment(exactPhysicalSpan(compiled.spans, source, shifted));
+  return physical ? { ...physical, authoredValue: logical.slice(shifted.start, shifted.end) } : null;
+};
+
+/** Check the existing Source owner and authored numeric sites without
+ * constructing a candidate or a patch. Caller proves the current frame; a
+ * saved external definition or a missing/ambiguous span is not edit authority. */
+export const geometryDragSourceProofFor = (
+  compiled: CompiledDslDocument,
+  route: "root" | "module"
+) => {
+  const map = compiled.statementMap;
+  const sourceMap = compiled.spans.sourceMap;
+  const runtimeContext = compiled.moduleRuntimeContext;
+  const ownerDocument = map && map.sourceRevision === sourceMap.sourceRevision ? { ...compiled, statementMap: map } : null;
+  return (element: CadElement, parameterKeys: readonly string[]): boolean => {
+    if (!ownerDocument || !parameterKeys.length) return false;
+    const owner = sourceOwnerForRuntimeElementId(ownerDocument, element.id);
+    if (!owner || owner.kind === "moduleInstance" || owner.source?.kind === "dependency-saved" ||
+        (runtimeContext && owner.sourceDocumentId !== undefined && owner.sourceDocumentId !== runtimeContext.rootDocumentId)) return false;
+    const source = compiled.statements[owner.sourceStatementIndex];
+    if (source?.kind !== "element" || source.sourceRevision !== sourceMap.sourceRevision) return false;
+    return parameterKeys.every(key => {
+      const definition = findParameterDefinition(element, key);
+      if (definition?.kind !== "number") return false;
+      if (element.type === "bezierCurve" && key.startsWith("intermediate:")) {
+        const site = knotParameterSite(compiled, source, element, key);
+        return !!site && authoredNumericLiteralParts(site.authoredValue) !== null;
+      }
+      const argumentName = sourceArgumentName(element, key);
+      if (!argumentName) return false;
+      const attributes = source.attrs.filter(candidate => candidate.key === argumentName);
+      if (attributes.length === 0) {
+        // The existing call owner must be able to express an omitted numeric
+        // argument; no assumed insertion site for a recovered statement.
+        return typeof argumentInsertionSite(sourceMap.source, source) !== "string";
+      }
+      if (attributes.length !== 1) return false;
+      const attribute = attributes[0]!;
+      if (attribute.physicalSpan?.sourceRevision !== sourceMap.sourceRevision ||
+          !singlePhysicalSegment(attribute.physicalSpan)) return false;
+      if (authoredNumericLiteralParts(attribute.value) !== null) return true;
+      // The ordinary TextPatch path already represents numeric offsets as
+      // authored expressions; the Module exact-literal writer refuses these.
+      const value = getParameterValue(element, key);
+      return route === "root" && (element.type === "freePoint" || element.type === "offsetPoint") &&
+        typeof value === "object" && value !== null && "kind" in value && value.kind === "expression";
+    });
+  };
+};
+
 /** Serialize one resolved authored owner while preserving its source spans and
  * rejecting any change that cannot be represented as a safe statement edit. */
 export const serializeOwnedElement = (
@@ -505,16 +559,12 @@ export const serializeOwnedElement = (
   const edits: CharacterEdit[] = [];
   for (const parameterKey of changedKeys) {
     if (before.type === "bezierCurve" && after.type === "bezierCurve" && parameterKey.startsWith("intermediate:")) {
-      const logical = compiled.spans.logicalStatementByRangeFrom.get(source.documentRange.from)?.logicalText;
-      const editable = logical?.slice(source.keywordSpan.start);
-      const span = editable ? resolveParameterValueSpan(editable, { ...before, name: source.name }, parameterKey, { committedLineText: editable }) : null;
-      const shifted = span ? { start: span.start + source.keywordSpan.start, end: span.end + source.keywordSpan.start } : null;
-      const physical = shifted ? singlePhysicalSegment(exactPhysicalSpan(compiled.spans, source, shifted)) : null;
+      const site = knotParameterSite(compiled, source, before, parameterKey);
       const definition = findParameterDefinition(after, parameterKey);
-      const replacement = definition && shifted && logical
-        ? safeLiteralFor(definition.kind, getParameterValue(after, parameterKey), logical.slice(shifted.start, shifted.end)) : null;
-      if (!physical || replacement === null) return { status: "unapplied", reason: `Knot target ${parameterKey} has no unique current source proof.` };
-      edits.push({ from: physical.from, to: physical.to, replacement });
+      const replacement = definition && site
+        ? safeLiteralFor(definition.kind, getParameterValue(after, parameterKey), site.authoredValue) : null;
+      if (!site || replacement === null) return { status: "unapplied", reason: `Knot target ${parameterKey} has no unique current source proof.` };
+      edits.push({ from: site.from, to: site.to, replacement });
       continue;
     }
     const result = parameterEditFor(compiled.sourceLines, source, after, parameterKey,

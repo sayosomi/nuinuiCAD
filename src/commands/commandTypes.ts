@@ -114,6 +114,7 @@ export type CommandId =
   | "toggleCanvasGeometryNames"
   | "toggleCanvasDirectionArrows"
   | "toggleCanvasFills"
+  | "toggleCanvasDraggableTargets"
   /** @deprecated Compatibility alias for toggleCanvasPointNames. */
   | "toggleCanvasElementNames"
   | "toggleCanvasPoints"

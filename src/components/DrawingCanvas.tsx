@@ -52,6 +52,7 @@ import type { ScreenPoint } from "./DrawingCanvasHitTest";
 import { canvasSelectionContainsReadOnly, useCadUiStore, type CanvasViewport } from "../state/cadUiStore";
 import {
   hitTestBezierHandle,
+  hitTestBezierHandles,
   hitTestPointPickCandidates
 } from "./canvasInteractionHitTest";
 import {
@@ -579,6 +580,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     useState<CanvasRectangleSelectionSessionState | null>(null);
   const [hoverIdentityState, setHoverIdentityState] = useState<CanvasHoverIdentityState>(null);
   const overlapCandidateSessionRef = useRef<CanvasOverlapSessionState | null>(null);
+  const confirmedDragOverlapRef = useRef<{
+    elementId: ElementId;
+    handleId?: string;
+    evaluation: EvaluationResult;
+    sourceRevision: number;
+  } | null>(null);
   const canvasInvalidationInputsRef = useRef<{
     evaluation: EvaluationResult | null;
     visibleElementIds: ReadonlySet<ElementId> | null;
@@ -612,6 +619,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     showCanvasPoints,
     showCanvasDirectionArrows = false,
     showCanvasFills = true,
+    showCanvasDraggableTargets = false,
     activePointPickTarget,
     activeNumericReferencePickTarget,
     activeLinePickTarget
@@ -823,6 +831,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     return selected;
   }, [numericPickCandidates, pickModeSession?.draft, sharedPickCandidates]);
   const [imageRenderVersion, scheduleImageRender] = useReducer((version: number) => version + 1, 0);
+  const activeProvenPointDrag = showCanvasDraggableTargets && isPointDragging && !canvasModalMode
+    ? pointDragRef.current : null;
+  const activeDragDocument = activeProvenPointDrag ? hostAdapter.getCurrentCanonicalDocument() : null;
+  const activeAdmittedPointId = activeProvenPointDrag &&
+    activeDragDocument?.sourceRevision === activeProvenPointDrag.sourceRevision &&
+    activeDragDocument.sourceText === activeProvenPointDrag.sourceText ? activeProvenPointDrag.elementId : undefined;
   const {
     lines,
     arcs,
@@ -847,7 +861,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     overlayNumericReferenceCandidates,
     selectedBezierEditingHelper,
     selectedExtractEditingHelper,
-    selectedBezierHandles
+    selectedBezierHandles,
+    draggablePointIds,
+    draggableHandleIds
   } = useCanvasOverlayData({
     compiledDocument: hostAdapter.compiledDocument,
     evaluation,
@@ -860,6 +876,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     canvasLayerPresentation: hostAdapter.canvasLayerPresentation,
     moduleMaterialization: canvasModuleMaterialization ?? moduleSemanticContext.moduleMaterialization,
     showCanvasPoints,
+    activeAdmittedPointId,
+    // The active gesture uses its admitted snapshot. Do not rebuild the
+    // operation menu while transient preview geometry tracks pointer motion.
+    draggableSourceProof: showCanvasDraggableTargets && !canvasModalMode && !selectStaleReference &&
+      !isPointDragging && !isBezierHandleDragging &&
+      evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) ? hostAdapter.draggableSourceProof : undefined,
     resolveImageSourceUrl: retainedImageSourceUrl ?? hostAdapter.resolveImageSourceUrl
   });
   const mirrorCopyPreviewLabels = useMemo<MirrorCopyPreviewLabel[]>(() => {
@@ -1877,18 +1899,28 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (!session || session.menuIdentity !== menuIdentity || !Number.isInteger(index) || index < 0 || index >= session.candidates.length) return;
     const candidate = session.candidates[index];
     if (!candidate || !overlapAuthorityIsCurrent(session) || !overlapGeneratedProofsAreCurrent(session) ||
+        (candidate.bezierHandle && !draggableHandleIds?.has(candidate.bezierHandle.id)) ||
         (!selectionEligibleElementIds.has(candidate.elementId) && !session.generatedVisibilityTokens?.has(candidate.elementId))) {
       cancelOverlapSession();
       return;
     }
     if (index !== session.activeIndex) activateOverlapCandidate(index);
     finishOverlapSession(true);
+    if (session.candidates.some(choice => choice.bezierHandle)) {
+      confirmedDragOverlapRef.current = {
+        elementId: candidate.elementId,
+        handleId: candidate.bezierHandle?.id,
+        evaluation,
+        sourceRevision: session.authority.sourceRevision
+      };
+      return;
+    }
     const frame = session.referenceCopyFrame;
     if (session.selectionMode === "replace" && frame?.evaluation === evaluation &&
         frame.viewport === canvasViewport && frame.size === viewportSize) {
       rememberReferenceCopyClick(candidate.elementId, session.anchor);
     }
-  }, [activateOverlapCandidate, cancelOverlapSession, canvasViewport, evaluation, finishOverlapSession, overlapAuthorityIsCurrent,
+  }, [activateOverlapCandidate, cancelOverlapSession, canvasViewport, draggableHandleIds, evaluation, finishOverlapSession, overlapAuthorityIsCurrent,
     overlapGeneratedProofsAreCurrent, rememberReferenceCopyClick, selectionEligibleElementIds, viewportSize]);
 
   const cycleOverlapCandidate = useCallback((offset: number) => {
@@ -1944,6 +1976,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     setOverlapSession,
     viewportSize
   ]);
+
+  useLayoutEffect(() => {
+    const session = overlapCandidateSessionRef.current;
+    if (session?.candidates.some(candidate => candidate.bezierHandle && !draggableHandleIds?.has(candidate.bezierHandle.id))) {
+      cancelOverlapSession();
+    }
+  }, [cancelOverlapSession, draggableHandleIds]);
 
   const canvasReferenceCopyReady = !canvasModalMode &&
     !isPanning && !isPointDragging && !isBezierHandleDragging && !rectangleSelectionSession &&
@@ -2302,7 +2341,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       };
       return;
     }
-    const handle = hitTestBezierHandle(
+    let handle = hitTestBezierHandle(
       screen,
       deferredBlank?.preserveSelectionOnClick
         ? selectedBezierHandles.filter(candidate => candidate.curveId === hostAdapter.getCanvasSelectionSnapshot().selectedElementId)
@@ -2359,6 +2398,40 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     setPointPickCandidateMenu(null);
     setLinePickCandidateMenu(null);
     setMeasurementCandidateMenu(null);
+    const chosenDrag = confirmedDragOverlapRef.current;
+    confirmedDragOverlapRef.current = null;
+    let confirmedElementId: ElementId | undefined;
+    if (draggableHandleIds?.size && !deferredBlank?.preserveSelectionOnClick) {
+      const provenHits = hitTestBezierHandles(screen, selectedBezierHandles, BEZIER_HANDLE_HIT_RADIUS_PX)
+        .filter(candidate => draggableHandleIds.has(candidate.id));
+      if (provenHits.length) {
+        const handleOwners = new Set(provenHits.map(candidate => candidate.curveId));
+        const geometryHits = hitCandidatesAt(screen, false);
+        const otherHits = identityCandidatesForHits(geometryHits).filter(candidate => !handleOwners.has(candidate.elementId));
+        const liveChoice = chosenDrag?.evaluation === evaluation &&
+          chosenDrag.sourceRevision === hostAdapter.getCurrentCanonicalDocument().sourceRevision &&
+          chosenDrag.elementId === hostAdapter.getCanvasSelectionSnapshot().selectedElementId ? chosenDrag : null;
+        const chosenHandle = liveChoice?.handleId ? provenHits.find(candidate => candidate.id === liveChoice.handleId) : undefined;
+        const chosenGeometry = !chosenHandle && liveChoice && !liveChoice.handleId
+          ? otherHits.find(candidate => candidate.elementId === liveChoice.elementId) : undefined;
+        if (chosenHandle) handle = chosenHandle;
+        else if (chosenGeometry) {
+          handle = null;
+          confirmedElementId = chosenGeometry.elementId;
+        } else if (provenHits.length + otherHits.length > 1) {
+          focusCanvas();
+          const handles = provenHits.map((candidate): CanvasIdentityCandidate => ({
+            elementId: candidate.curveId,
+            name: interactiveOverlayIdentityCandidatesById.get(candidate.curveId)?.name ?? null,
+            kind: "bezierCurve",
+            representativeScreen: candidate.control,
+            bezierHandle: candidate
+          }));
+          openOverlapSession(screen, [...handles, ...otherHits], selectionModeFor(intent));
+          return;
+        } else handle = provenHits[0]!;
+      }
+    }
     if (handle) {
       focusCanvas();
       if (canvasSelectionContainsReadOnly(useCadUiStore.getState(), handle.curveId)) return;
@@ -2425,7 +2498,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const selectionMode = selectionModeFor(intent);
     const includeGenerated = allowGenerated && !intent.pointerReleased;
     const shortClick = Math.max(movement, deferredBlank?.peakHeldDistance ?? 0) < POINT_DRAG_THRESHOLD_PX;
-    const hitCandidates = hitCandidatesAt(screen, includeGenerated, !selectStaleReference && shortClick);
+    const allHits = hitCandidatesAt(screen, includeGenerated, !selectStaleReference && shortClick);
+    const hitCandidates = confirmedElementId ? allHits.filter(candidate => candidate.elementId === confirmedElementId) : allHits;
     const identityCandidates = identityCandidatesForHits(hitCandidates, includeGenerated);
     const frontmostCandidate = hitCandidates[0];
     if (frontmostCandidate && !intent.pointerReleased && showCanvasFills &&
@@ -2603,6 +2677,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     selectStaleReference,
     selectedBezierHandles,
     hostAdapter,
+    draggableHandleIds,
+    interactiveOverlayIdentityCandidatesById,
     openOverlapSession,
     previewOverlapSelection,
     viewportSize.height,
@@ -3071,7 +3147,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           const current = overlapCandidateSessionRef.current;
           const active = current?.candidates[current.activeIndex];
           const menu = focusedOverlapRow.closest(".canvas-overlap-candidate-menu--ordinary");
-          const row = active && focusedOverlapRow.ownerDocument.getElementById(`canvas-overlap-candidate-${active.elementId}`);
+          const row = active && focusedOverlapRow.ownerDocument.getElementById(`canvas-overlap-candidate-${active.bezierHandle?.id ?? active.elementId}`);
           if (row && menu?.contains(row)) row.focus({ preventScroll: true });
         }
         return;
@@ -3193,6 +3269,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         event.stopPropagation();
         hostAdapter.cancelCanvasPickOperation();
       }
+      return;
+    }
+    if (showCanvasDraggableTargets && !selectStaleReference && !canvasModalMode && hostAdapter.hideCanvasDraggableTargets &&
+        !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      hostAdapter.hideCanvasDraggableTargets();
       return;
     }
     event.preventDefault();
@@ -3672,6 +3755,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             overlayTexts={displayOverlayTexts}
             ordinaryLabelsPainted
             selectedBezierHandles={displayBezierHandles}
+            draggablePointIds={draggablePointIds}
+            draggableHandleIds={draggableHandleIds}
             selectedBezierEditingHelper={displayBezierEditingHelper}
             selectedExtractEditingHelper={selectedExtractEditingHelper}
             overlayPointPickCandidates={overlayPointPickCandidates}

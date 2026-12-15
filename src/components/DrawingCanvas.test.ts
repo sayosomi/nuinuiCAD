@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement, createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerSourceEditSession } from "../editor/sourceEditSession";
@@ -5240,4 +5240,77 @@ describe("DrawingCanvas pending pointer intents", () => {
     expect(releasePointerCaptureSpy().mock.calls.length).toBe(releaseCallsBeforeUnmount + 1);
     expect(releasePointerCaptureSpy()).toHaveBeenCalledWith(1);
   });
+});
+
+it("#2401 resolves a point and an unselected Bezier handle through the existing overlap menu before the next drag", () => {
+  const original = bezierShiftTestElements();
+  const evaluation = evaluateElements(original);
+  const curve = evaluation.preMutationGeometry?.get("curve-ac");
+  if (curve?.kind !== "bezierCurve") throw new Error("Expected actual pre-mutation Bezier geometry");
+  const at = curve.segments[0]!.control1;
+  const elements: CadElement[] = [...original, { id: "overlap-point", name: "Coincident", type: "freePoint",
+    activity: "visible", x: at.x, y: at.y }];
+  useCadUiStore.setState({ selectedElementId: null, selectedElementIds: [], selectionSubject: { kind: "elements" } });
+  const moveBezierHandleByDelta = vi.fn<CanvasHostAdapter["moveBezierHandleByDelta"]>(() => ({ status: "applied" }));
+  const movePointElementByDelta = vi.fn<CanvasHostAdapter["movePointElementByDelta"]>(() => ({ status: "applied" }));
+  const previewCanvasSelection = vi.fn<CanvasHostAdapter["previewCanvasSelection"]>((_before, elementId) => {
+    useCadUiStore.setState({ selectedElementId: elementId, selectedElementIds: [elementId], selectionSubject: { kind: "elements" } });
+  });
+  const { container, viewport } = renderWithHostAdapter({
+    elements, canonicalElements: elements, selectedElementId: null, selectedElementIds: [],
+    showCanvasPoints: false, showCanvasDraggableTargets: true,
+    draggableSourceProof: element => element.id === "curve-ac" || element.id === "overlap-point",
+    moveBezierHandleByDelta, movePointElementByDelta, previewCanvasSelection,
+    getCurrentCanonicalDocument: () => ({ elements, sourceRevision: 1, compiledDocumentRevision: 0,
+      sourceText: "nui 1", docText: "nui 1" })
+  });
+  const handle = container.querySelector('[data-draggable-handle="curve-ac:start"] .overlay-bezier-handle-point')!;
+  expect(handle).toBeInTheDocument();
+  expect(container.querySelector('[data-draggable-point="overlap-point"]')).toBeInTheDocument();
+  const x = Number(handle.getAttribute("cx")), y = Number(handle.getAttribute("cy"));
+  fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: x, clientY: y, pointerId: 1 });
+  fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: x, clientY: y, pointerId: 1 });
+  const menu = screen.getByRole("listbox", { name: "重なった要素の選択候補" });
+  expect(within(menu).getByRole("option", { name: /Coincident/ })).toBeInTheDocument();
+  fireEvent.click(within(menu).getByRole("option", { name: /start/ }));
+  expect(moveBezierHandleByDelta).not.toHaveBeenCalled();
+  expect(movePointElementByDelta).not.toHaveBeenCalled();
+  fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: x, clientY: y, pointerId: 2 });
+  fireEvent.pointerMove(viewport, { buttons: 1, clientX: x + 9, clientY: y + 4, pointerId: 2 });
+  fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: x + 9, clientY: y + 4, pointerId: 2 });
+  expect(moveBezierHandleByDelta).toHaveBeenCalledWith(expect.objectContaining({
+    elementId: "curve-ac", bezierHandleRole: "start", commitMode: "commit"
+  }));
+  expect(movePointElementByDelta).not.toHaveBeenCalled();
+});
+
+it("#2401 Escape dismisses draggable targets without clearing the existing selection", () => {
+  const hideCanvasDraggableTargets = vi.fn();
+  const clearCanvasSelection = vi.fn();
+  const { viewport } = renderWithHostAdapter({ showCanvasDraggableTargets: true, hideCanvasDraggableTargets, clearCanvasSelection });
+  viewport.focus();
+  fireEvent.keyDown(viewport, { key: "Escape" });
+  expect(hideCanvasDraggableTargets).toHaveBeenCalledTimes(1);
+  expect(clearCanvasSelection).not.toHaveBeenCalled();
+});
+
+it("#2401 drags a proved point with ordinary point display off without losing its admission during the gesture", () => {
+  const elements: CadElement[] = [{ id: "explicit-drag", name: "Marker", type: "freePoint", activity: "visible", x: 4, y: 8 }];
+  const proof = vi.fn(() => true);
+  const movePointElementByDelta = vi.fn<CanvasHostAdapter["movePointElementByDelta"]>(() => ({ status: "applied" }));
+  const { viewport, container } = renderWithHostAdapter({
+    elements, canonicalElements: elements, selectedElementId: null, selectedElementIds: [],
+    showCanvasPoints: false, showCanvasDraggableTargets: true, draggableSourceProof: proof, movePointElementByDelta
+  });
+  const marker = container.querySelector('[data-draggable-point="explicit-drag"]')!;
+  const x = Number(marker.getAttribute("cx")), y = Number(marker.getAttribute("cy"));
+  const proofCalls = proof.mock.calls.length;
+  fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: x, clientY: y, pointerId: 4 });
+  fireEvent.pointerMove(viewport, { buttons: 1, clientX: x + 12, clientY: y + 8, pointerId: 4 });
+  expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has("explicit-drag")).toBe(true);
+  expect(proof).toHaveBeenCalledTimes(proofCalls);
+  fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: x + 12, clientY: y + 8, pointerId: 4 });
+  expect(movePointElementByDelta).toHaveBeenCalledWith(expect.objectContaining({
+    elementId: "explicit-drag", commitMode: "commit"
+  }));
 });

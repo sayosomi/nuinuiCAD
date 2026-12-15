@@ -85,12 +85,17 @@ export const CanvasCandidateMenus = ({
   const ordinaryOverlapMenu = overlapCandidateSession ? (
     <CanvasOverlapCandidateMenu
       anchor={overlapCandidateSession.anchor}
-      candidates={overlapCandidateSession.candidates.map(({ elementId, name, kind }) => ({
-        id: elementId,
-        name,
-        detail: kind,
-        groupPath: overlapGroupPathFor(elementId, overlapNameContext)
-      }))}
+      candidates={overlapCandidateSession.candidates.map(({ elementId, name, kind, bezierHandle }) => {
+        const element = overlapNameContext?.elementsById.get(elementId);
+        const knot = bezierHandle?.intermediatePointId && element?.type === "bezierCurve"
+          ? element.intermediatePoints.findIndex(point => point.id === bezierHandle.intermediatePointId) + 1
+          : 0;
+        const detail = bezierHandle
+          ? presentation?.text(`canvas.draggableHandle.${bezierHandle.role}`, bezierHandle.role) ?? bezierHandle.role
+          : kind;
+        return { id: bezierHandle?.id ?? elementId, name, detail: knot > 0 ? `${detail} ${knot}` : detail,
+          groupPath: overlapGroupPathFor(elementId, overlapNameContext) };
+      })}
       className="canvas-overlap-candidate-menu--ordinary"
       activeIndex={overlapCandidateSession.activeIndex}
       viewportSize={viewportSize}
