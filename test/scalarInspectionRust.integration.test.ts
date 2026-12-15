@@ -7,7 +7,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
-import { queryDslDirectConstructionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslLoopEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslDirectConstructionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslLoopEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslLoopEvaluationResult, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../src/geometry/evaluate";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -5062,3 +5062,96 @@ describe("#1946 S2a primitive collection producer admission", () => {
     } finally { rust.dispose(); }
   }, 60_000);
 });
+
+const inspectedCollectionCases = (["number", "boolean", "string"] as const).flatMap(type =>
+  [false, true].flatMap(ordered => (type === "number" ? [false, true] : [true])
+    .map(alias => ({ type, ordered, alias }))));
+it.each(inspectedCollectionCases)("#1946 S2b returns the prepared $type collection value, not its ordinal (ordered=$ordered, alias=$alias)", async ({ type, ordered, alias }) => {
+  const primitive = { number: 42, boolean: false, string: "" }[type];
+  const read = { number: "local", boolean: "if (local) { 7 } else { 3 }",
+    string: 'if (local == "") { 11 } else { 13 }' }[type];
+  const lines = [
+    "nui 1",
+    ...(ordered ? ["for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"] : []),
+    `const entries: ${type}[] = ${JSON.stringify([primitive])}`,
+    "for item in entries {",
+    ...(alias ? [`  const local: ${type} = item`] : []),
+    `  point P = coordinate(x: ${alias ? read : "item"}, y: 0)`,
+    "}"
+  ];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const ordinaryTs = evaluateElements(fixture.elements, options);
+  expect(ordinaryTs.errors).toEqual([]);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio snapshot");
+  const rust = new RustEvaluationProcess(binary);
+  const header = lines.indexOf("for item in entries {");
+  const oracle = { kind: type, value: primitive };
+  const expectedRoute = ordered && alias ? "ordered" : "generic";
+  try {
+    const ordinaryRust = await rust.request(buildRustEvaluationInput(fixture.elements, options));
+    expect(ordinaryRust).not.toHaveProperty("inspectionResult");
+    const selections: Array<readonly [number, string]> = [[header, "item"]];
+    if (alias) selections.push([header + 1, "local"], [header + 1, "item"]);
+    for (const [line, token] of selections) {
+      const target = queryDslLoopEvaluationResult(fixture.compiled!.doc, { line, character: lines[line]!.indexOf(token) });
+      expect(target?.selector.route, `Source selection for ${token} at line ${line}`).toBe(expectedRoute);
+      if (!target) throw new Error("Missing proved collection target");
+      const loopInspectionSelector = target.selector;
+      const { loopInspectionResult, ...ts } = evaluateElements(fixture.elements, { ...options, loopInspectionSelector });
+      expect(ts).toEqual(ordinaryTs);
+      const selected = await rust.request(buildRustEvaluationInput(fixture.elements, { ...options, loopInspectionSelector }));
+      if (!selected || typeof selected !== "object" || Array.isArray(selected)) throw new Error("Missing selected native payload");
+      const { inspectionResult, ...ordinary } = selected as Record<string, unknown>;
+      expect(ordinary).toEqual(ordinaryRust);
+      expect(inspectionResult).toEqual(loopInspectionResult);
+      expect(loopInspectionResult).toMatchObject({ status: "ok", witness: { iterationIndex: 0, terminal: "completed" },
+        ...(line === header ? { value: oracle } : { ownerRoot: oracle }) });
+      expect(readDslLoopEvaluationResult(fixture.compiled!.doc, target, loopInspectionResult)?.value).toEqual(oracle);
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+const collectionRefusalCases = [false, true].flatMap(ordered => [0, 1, 2].map(count => ({ ordered, count })));
+it.each(collectionRefusalCases)("#1946 S2b withholds ambiguous/incorrect collection evidence (ordered=$ordered, count=$count)", async ({ ordered, count }) => {
+  const lines = ["nui 1", ...(ordered ? [
+    "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {", "  next total = total + 1", "}"
+  ] : []), `const entries: number[] = ${JSON.stringify(Array.from({ length: count }, () => 42))}`,
+  "for item in entries {", "  const local: number = item", "  point P = coordinate(x: local, y: 0)", "}"];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const line = lines.indexOf("for item in entries {");
+  const options = optionsFor(fixture);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio snapshot");
+  const rust = new RustEvaluationProcess(binary);
+  const target = queryDslLoopEvaluationResult(fixture.compiled!.doc, { line, character: 4 });
+  if (!target?.selector.collection) throw new Error("Missing the compiler collection identity");
+  const { selector } = target;
+  const collection = selector.collection;
+  const ordinaryTs = evaluateElements(fixture.elements, options);
+  expect(ordinaryTs.errors).toEqual([]);
+  try {
+    const ordinaryRust = await rust.request(buildRustEvaluationInput(fixture.elements, options));
+    const deniedSelectors = count !== 1 ? [selector] : [
+      { ...selector, collection: { ...collection, valueId: "wrong-collection" } },
+      { ...selector, collection: { ...collection, sourceOrder: collection.sourceOrder + 1 } },
+      { ...selector, collection: { ...collection, elementType: "string" as const } }
+    ];
+    for (const loopInspectionSelector of deniedSelectors) {
+      const { loopInspectionResult, ...ts } = evaluateElements(fixture.elements, { ...options, loopInspectionSelector });
+      const selected = await rust.request(buildRustEvaluationInput(fixture.elements, { ...options, loopInspectionSelector }));
+      if (!selected || typeof selected !== "object" || Array.isArray(selected)) throw new Error("Missing selected native payload");
+      const { inspectionResult, ...ordinary } = selected as Record<string, unknown>;
+      expect(ts).toEqual(ordinaryTs);
+      expect(ordinary).toEqual(ordinaryRust);
+      const denied = { selector: loopInspectionSelector, status: "unavailable", reason: "not-provable" };
+      expect(loopInspectionResult).toEqual(denied);
+      expect(inspectionResult).toEqual(denied);
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);

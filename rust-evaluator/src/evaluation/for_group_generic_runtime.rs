@@ -8,9 +8,8 @@
 use super::*;
 use crate::evaluation::for_group::{
     expand_for_group_iteration_from_template, for_group_owned_template_ids,
-    has_for_group_collection_metadata, iteration_local_variables, prepare_for_group_iterations,
-    record_for_group_expected_occurrences, IterationScalarBindingResolver,
-    PreparedForGroupIterations,
+    iteration_local_variables, prepare_for_group_iterations, record_for_group_expected_occurrences,
+    IterationScalarBindingResolver, PreparedForGroupIterations,
 };
 use crate::evaluation::types::element_name;
 
@@ -132,7 +131,10 @@ impl<'a> GenericForGroupRuntime<'a> {
                 || template_for_group
                     .get("parentGroupId")
                     .is_some_and(|value| !value.is_null())
-                || has_for_group_collection_metadata(template_for_group)
+                || !capture.matches_iteration_source(
+                    template_for_group,
+                    iteration_value_overrides.iter().any(Option::is_some),
+                )
                 || self.original_elements.iter().any(|template| {
                     template.get("parentGroupId").and_then(Value::as_str)
                         == Some(template_for_group_id.as_str())
@@ -149,9 +151,15 @@ impl<'a> GenericForGroupRuntime<'a> {
         let ancestor_record_field_count = self.record_fields.len();
         for (iteration_index, variable_value) in iteration_values.iter().copied().enumerate() {
             let probe = if observe_loop {
-                self.loop_capture
-                    .as_mut()
-                    .and_then(|capture| capture.begin_iteration(iteration_index, variable_value))
+                self.loop_capture.as_mut().and_then(|capture| {
+                    capture.begin_iteration(
+                        iteration_index,
+                        variable_value,
+                        iteration_value_overrides
+                            .get(iteration_index)
+                            .and_then(Option::as_ref),
+                    )
+                })
             } else {
                 None
             };

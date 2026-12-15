@@ -777,8 +777,7 @@ impl ScalarMutationResolver<'_> {
             .expect("validated forGroup mutation payload must contain the owner")
             .clone();
         let mut inspection = inspection.and_then(|capture| {
-            (!iteration_value_overrides.iter().any(Option::is_some)
-                && !geometry_members.iter().any(Option::is_some)
+            (!geometry_members.iter().any(Option::is_some)
                 && !self
                     .program
                     .immutable_for_groups
@@ -915,7 +914,15 @@ impl ScalarMutationResolver<'_> {
                     self.geometry_requests.refresh_frame_occurrence(&occurrence);
                 }
                 if let Some(capture) = inspection.as_deref_mut() {
-                    capture.begin_iteration(context.iteration_index, context.iteration_value);
+                    let actual = match environment.read(&geometry_binding_id) {
+                        Some(LoopRead::TypedIteration(value)) => Some(value),
+                        _ => None,
+                    };
+                    capture.begin_iteration(
+                        context.iteration_index,
+                        context.iteration_value,
+                        actual.as_ref(),
+                    );
                 }
                 version_index = 0;
                 executed.clear();

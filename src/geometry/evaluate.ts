@@ -1,4 +1,4 @@
-import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
+import { acceptsDrawableNumericInspectionKey, getParameterValue, sameLoopCollectionIdentity, type LoopCollectionIdentity } from "@nuinuicad/nui-language";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import {
   createScalarInspectionCapture, isLoopScalarInspectionSelector, isScalarInspectionSelector,
@@ -3112,6 +3112,20 @@ export const evaluateElements = (
       };
       initializeGeometryCarries();
       initializeGeometryCollectionCarries();
+      const inspectionSource = loopInspectionSelector?.ownerElementId === forGroupElement.id ? (() => {
+        if (iterationRecordFieldOverrides || iterationGeometryMembersForLoop) return undefined;
+        const { iterationSource, iterationSourceValueId: valueId, iterationSourceOrder: sourceOrder,
+          iterationElementValueType, iterationElementType } = forGroupElement;
+        if (!loopInspectionSelector.collection) return iterationSource === undefined && valueId === undefined &&
+          sourceOrder === undefined && iterationElementValueType === undefined && iterationElementType === undefined &&
+          !iterationValueOverrides ? {} : undefined;
+        const elementType = iterationElementType?.kind;
+        if (!iterationSource || !valueId || sourceOrder === undefined || !iterationValueOverrides ||
+            (elementType !== "number" && elementType !== "boolean" && elementType !== "string") ||
+            iterationElementValueType?.kind !== elementType) return undefined;
+        const collection: LoopCollectionIdentity = { valueId, sourceOrder, elementType };
+        return sameLoopCollectionIdentity(collection, loopInspectionSelector.collection) ? { collection } : undefined;
+      })() : undefined;
       if (linearMutationResolver && mutationOwner) {
         if (!options.statementInfoByElementId) {
           throw new Error("evaluateElements: forGroup mutation requires compiled generated statement mapping");
@@ -3131,16 +3145,13 @@ export const evaluateElements = (
         const observeOrderedLoop = loopInspectionSelector?.ownerElementId === (sourceElement ?? element).id &&
           !sourceElement && !ancestorOccurrencePath.length && !ancestorIterationVariables.length &&
           forGroupElement.parentGroupId == null &&
-          forGroupElement.iterationSource === undefined && forGroupElement.iterationSourceValueId === undefined &&
-          forGroupElement.iterationSourceOrder === undefined && forGroupElement.iterationElementValueType === undefined &&
-          forGroupElement.iterationElementType === undefined &&
-          !iterationValueOverrides && !iterationRecordFieldOverrides && !iterationGeometryMembersForLoop &&
+          inspectionSource !== undefined &&
           !moduleMutationOwner && !immutableForGroupPlan?.carries.length &&
           !immutableForGroupPlan?.geometryCarries?.length && !immutableForGroupPlan?.collectionCarries?.length &&
           !immutableForGroupPlan?.geometryCollectionCarries?.length &&
           templates.every(template => template.type === "freePoint" || template.type === "line") &&
           orderedLoopInspection?.beginRoot(mutationOwner.ownerStatementId, forGroupElement.id,
-            element.id, mutationOwner.scopeId, iterationBindingId, statements);
+            element.id, mutationOwner.scopeId, iterationBindingId, statements, inspectionSource.collection);
         let expandedIteration = -1;
         let generatedByTemplateId = new Map<ElementId, CadElement>();
         let rowByTemplateId = new Map<ElementId, ForGroupGeneratedRow>();
@@ -3292,13 +3303,10 @@ export const evaluateElements = (
         loopInspectionSelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
         !sourceElement && !ancestorOccurrencePath.length && !ancestorIterationVariables.length &&
         forGroupElement.parentGroupId == null &&
-        forGroupElement.iterationSource === undefined && forGroupElement.iterationSourceValueId === undefined &&
-        forGroupElement.iterationSourceOrder === undefined && forGroupElement.iterationElementValueType === undefined &&
-        forGroupElement.iterationElementType === undefined &&
-        !iterationValueOverrides && !iterationRecordFieldOverrides && !iterationGeometryMembersForLoop &&
+        inspectionSource !== undefined &&
         !moduleMutationOwner && !immutableForGroupPlan &&
         ownedTemplates.every(template => template.type === "freePoint" || template.type === "line") &&
-        loopInspection?.beginRoot(ownerId, forGroupElement.id, iterationBindingId);
+        loopInspection?.beginRoot(ownerId, forGroupElement.id, iterationBindingId, inspectionSource.collection);
 
       const numericRecordFieldIds = forGroupElement.iterationRecordProjection
         ? new Set(forGroupElement.iterationRecordProjection.fields.filter((field) => field.type.kind === "number").map((field) => field.bindingId))
@@ -3325,7 +3333,8 @@ export const evaluateElements = (
           numericRecordFields?.size ? { ...iterationVariable, numericRecordFields } : iterationVariable
         ];
         const inspection = observeLoop
-          ? loopInspection?.beginIteration(iterationIndex, iterationVariable.bindingId, iterationVariable.value) : undefined;
+          ? loopInspection?.beginIteration(iterationIndex, iterationVariable.bindingId, iterationVariable.value,
+              iterationVariable.scalarValueOverride) : undefined;
         if (inspection) selectedLoopFrame = { variables: childAncestorIterationVariables, inspection };
         const childAncestorElementIdMap = new Map(ancestorElementIdMap);
         for (const [generatedId, templateElementId] of templateElementIdByGeneratedId) {

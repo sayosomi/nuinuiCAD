@@ -2409,3 +2409,25 @@ it("#1946 does not publish a mismatched loop response or copy after an outdated 
   picker.accept();
   expect(mocks.clipboard).not.toHaveBeenCalled();
 });
+
+it.each([
+  { type: "boolean", initializer: "false", read: "if (local) { 7 } else { 3 }", label: "false", copy: "false" },
+  { type: "string", initializer: '""', read: 'if (local == "") { 11 } else { 13 }', label: '""', copy: "" }
+])("#1946 S2b preserves $type collection labels and raw clipboard values", async ({ type, initializer, read, label, copy }) => {
+  const lines = ["nui 1", `const entries: ${type}[] = [${initializer}]`, "for item in entries {",
+    `  const local: ${type} = item`, `  point P = coordinate(x: ${read}, y: 0)`, "}"];
+  const { fixture, run, request, pickers } = setup(lines.join("\n"));
+  for (const [line, token] of [[2, "item"], [3, "item"]] as const) {
+    fixture.editor.selection.active = { line, character: lines[line]!.lastIndexOf(token) };
+    await run();
+    const picker = pickers.at(-1)!;
+    expect(picker.items).toEqual([{ label, description: "= item", copy }]);
+    expect(request.mock.calls.at(-1)?.[0].inspectionSelector).toMatchObject({
+      collection: { elementType: type }
+    });
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenLastCalledWith(copy);
+  }
+  expect(request).toHaveBeenCalledTimes(2);
+});

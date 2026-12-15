@@ -886,7 +886,11 @@ export const createIncrementalLinearMutationEvaluator = (
         // generated payload carries an environment; the core frame is shared.
         if (activeIterationIndex !== context.iterationIndex) {
           activeIterationIndex = context.iterationIndex;
-          plan.inspection?.beginIteration(context.iterationIndex, context.iterationValue);
+          if (plan.inspection) {
+            const actual = _frame.read(plan.iterationBindingId);
+            plan.inspection.beginIteration(context.iterationIndex, context.iterationValue,
+              typeof actual === "number" ? undefined : actual);
+          }
           plan.onIterationStart?.();
           versionIndex = 0;
           executed.clear();

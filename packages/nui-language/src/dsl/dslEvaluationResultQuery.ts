@@ -90,7 +90,15 @@ export type ScalarInspectionResult =
   | { selector: ScalarInspectionSelector; status: "unavailable"; reason: "not-provable" }
   | { selector: ScalarInspectionSelector; status: "ok"; ownerRoot: EvaluationValue; nodes: readonly ScalarInspectionNode[] };
 
+export type LoopCollectionIdentity = {
+  valueId: string;
+  sourceOrder: number;
+  elementType: Primitive;
+};
+
 type LoopWireIdentity = {
+  /** Absent for the existing numeric-range wire variant. */
+  collection?: LoopCollectionIdentity;
   ownerStatementId: string;
   ownerElementId: string;
   scopeId: string;
@@ -117,6 +125,7 @@ type LoopConstSelector = LoopWireIdentity & LoopWireAddress & { kind: "loop-cons
 export type LoopScalarInspectionSelector = LoopBinderSelector | LoopConstSelector;
 
 export type LoopWireWitness = {
+  collection?: LoopCollectionIdentity;
   route: "generic" | "ordered";
   ownerElementId: string;
   instanceElementId: string;
@@ -135,7 +144,7 @@ export type LoopWireProducer = {
 } & ({ outcome: "stable" } | { outcome: "committed"; statementId: string; versionId: string });
 export type LoopScalarInspectionResult =
   | { selector: LoopScalarInspectionSelector; status: "unavailable"; reason: "not-provable" }
-  | { selector: LoopBinderSelector; status: "ok"; witness: LoopWireWitness; value: Extract<EvaluationValue, { kind: "number" }> }
+  | { selector: LoopBinderSelector; status: "ok"; witness: LoopWireWitness; value: EvaluationValue }
   | { selector: LoopConstSelector; status: "ok"; witness: LoopWireWitness & { producer: LoopWireProducer };
       ownerRoot: EvaluationValue; nodes: readonly ScalarInspectionNode[] };
 
@@ -2558,8 +2567,14 @@ export const readDslScalarInspectionRows = (
   return rows.length === result.nodes.length ? rows : null;
 };
 
+export const sameLoopCollectionIdentity = (
+  a: LoopCollectionIdentity | undefined, b: LoopCollectionIdentity | undefined
+): boolean => a === undefined ? b === undefined :
+  b !== undefined && a.valueId === b.valueId && a.sourceOrder === b.sourceOrder && a.elementType === b.elementType;
+
 export const sameLoopScalarInspectionSelector = (a: LoopScalarInspectionSelector, b: LoopScalarInspectionSelector): boolean =>
-  a.kind === b.kind && a.mode === b.mode && a.route === b.route && (a.ownerStatementId === b.ownerStatementId && a.ownerElementId === b.ownerElementId &&
+  a.kind === b.kind && a.mode === b.mode && a.route === b.route &&
+  sameLoopCollectionIdentity(a.collection, b.collection) && (a.ownerStatementId === b.ownerStatementId && a.ownerElementId === b.ownerElementId &&
     a.scopeId === b.scopeId && a.iterationBindingId === b.iterationBindingId && a.bindingId === b.bindingId) &&
   (a.route !== "ordered" || (b.route === "ordered" && a.exitSourceOrder === b.exitSourceOrder &&
     a.templateSequence.length === b.templateSequence.length && a.templateSequence.every((entry, index) =>
@@ -2578,7 +2593,7 @@ export type DslLoopEvaluationResultTarget = {
   ownerType: Primitive;
 };
 
-/** Locates only an authored local numeric root's binder or a direct required const. */
+/** Locates an admitted authored local loop binder or direct required const. */
 export const queryDslLoopEvaluationResult = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
 ): DslLoopEvaluationResultTarget | null => {
@@ -2593,7 +2608,7 @@ export const queryDslLoopEvaluationResult = (
   const headerIndex = isBinder ? site.start : statement.enclosing?.statementIndex;
   const header = headerIndex === undefined ? undefined : statements[headerIndex];
   if (headerIndex === undefined || header?.kind !== "element" || header.type !== "forGroup" ||
-      header.category !== "for" || header.enclosing || header.forSource !== undefined ||
+      header.category !== "for" || header.enclosing ||
       header.forCarries?.length || !header.opensBlock) return null;
   const ownerStatementId = statementMap.statementIdByStatementIndex?.get(headerIndex);
   const ownerElementId = statementMap.elementIdByStatementIndex.get(headerIndex);
@@ -2601,6 +2616,26 @@ export const queryDslLoopEvaluationResult = (
   if (!ownerStatementId || !ownerElementId || loop?.type !== "forGroup" || loop.id !== ownerElementId ||
       statementMap.statementIndexByStatementId?.get(ownerStatementId) !== headerIndex ||
       statementMap.byElementId.get(ownerElementId)?.statementIndex !== headerIndex) return null;
+  let collection: LoopCollectionIdentity | undefined;
+  if (header.forSource !== undefined) {
+    const { iterationSourceValueId: valueId, iterationSourceOrder: sourceOrder,
+      iterationElementType, iterationElementValueType } = loop;
+    const elementType = iterationElementType?.kind;
+    if (!valueId || sourceOrder === undefined || !Number.isSafeInteger(sourceOrder) || sourceOrder < 0 ||
+        !primitive(elementType) || iterationElementValueType?.kind !== elementType ||
+        !loop.iterationSource || loop.iterationRecordProjection) return null;
+    const collectionIndex = statementMap.statementIndexByStatementId?.get(valueId);
+    if (collectionIndex === undefined || collectionIndex >= headerIndex ||
+        statementMap.statementIdByStatementIndex?.get(collectionIndex) !== valueId) return null;
+    const declaration = statements[collectionIndex];
+    if (declaration?.kind !== "typedDeclaration" || declaration.enclosing || declaration.bindingKind !== "const" ||
+        declaration.valueType?.kind !== "array" || declaration.valueType.elementType.kind !== elementType ||
+        !compiled.scalarProgram?.collectionValues?.some(value => value.valueId === valueId)) return null;
+    collection = { valueId, sourceOrder, elementType };
+  } else if (loop.iterationSource !== undefined || loop.iterationSourceValueId !== undefined ||
+      loop.iterationSourceOrder !== undefined || loop.iterationElementValueType !== undefined ||
+      loop.iterationElementType !== undefined) return null;
+  const binderType = collection?.elementType ?? "number";
   const scopeId = `for:${ownerStatementId}`;
   const scope = catalog.scopeIndex.scopes.get(scopeId);
   const slot = catalog.scopeIndex.forGroupIterationSlots.get(scopeId);
@@ -2610,7 +2645,7 @@ export const queryDslLoopEvaluationResult = (
       scope.openingStatementIndex !== headerIndex || scope.exitStatementIndex === undefined ||
       scope.exitStatementIndex - headerIndex > maxInspectionNodes ||
       slot?.statementIndex !== headerIndex || !slot.nameSpan || binder?.kind !== "iteration" ||
-      binder.effectiveScopeId !== scopeId || binder.declaredType?.kind !== "number" ||
+      binder.effectiveScopeId !== scopeId || binder.declaredType?.kind !== binderType ||
       binder.name !== slot.name || !binder.nameSpan || !sameSpan(binder.nameSpan, slot.nameSpan)) return null;
   const orderedDocument = bindingVersions.requiresExecutionOrdering === true;
   const templateSequence: Array<{ elementId: string; sourceOrder: number }> = [];
@@ -2652,10 +2687,13 @@ export const queryDslLoopEvaluationResult = (
       templateSequence.push({ elementId, sourceOrder: compiled.scalarExecutionPositionByRuntimeElementId?.get(elementId) ?? i });
     } else return null;
   }
+  // Only the proved typed-local path admits nonnumeric collection frames.
+  // In particular the ownerless direct drawing-if/label defects are not inspection coverage.
+  if (collection && collection.elementType !== "number" && !executionOwner) return null;
   const route = orderedDocument && executionOwner
     ? { mode: "ordered" as const, route: "ordered" as const, templateSequence, exitSourceOrder: executionOwner.exitSourceOrder }
     : { mode: orderedDocument ? "ordered" as const : "ordinary" as const, route: "generic" as const };
-  const identity = { ownerStatementId, ownerElementId, scopeId, iterationBindingId };
+  const identity = { ownerStatementId, ownerElementId, scopeId, iterationBindingId, ...(collection ? { collection } : {}) };
   const tokenFor = (span: DslSpan) => {
     const physical = physicalSpanForLogicalRange(site.map, site.logical, span);
     return physical?.segments.length === 1 ? physical.segments[0]! : undefined;
@@ -2665,7 +2703,7 @@ export const queryDslLoopEvaluationResult = (
         site.logical.logicalText.slice(slot.nameSpan.start, slot.nameSpan.end) !== slot.name) return null;
     const token = tokenFor(slot.nameSpan);
     return token ? { selector: { ...identity, ...route, kind: "loop-binder", bindingId: iterationBindingId },
-      token, expression: slot.name, sourceRevision: site.map.sourceRevision, ownerType: "number" } : null;
+      token, expression: slot.name, sourceRevision: site.map.sourceRevision, ownerType: binderType } : null;
   }
   if (statement.kind !== "typedDeclaration" || statement.bindingKind !== "const" || !statement.nameSpan ||
       !statement.payloadSpans.initializer || spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== site.logical) return null;
@@ -2704,8 +2742,14 @@ export const readDslLoopEvaluationResult = (
   if (result?.status !== "ok" || target.sourceRevision !== compiled.spans.sourceMap.sourceRevision) return null;
   const selector = target.selector;
   if (!sameLoopScalarInspectionSelector(selector, result.selector)) return null;
-  if ("value" in result) return selector.kind === "loop-binder" && Number.isFinite(result.value.value)
-    ? { value: result.value, expression: target.expression } : null;
+  if ("value" in result) {
+    const { value, witness } = result;
+    if (selector.kind !== "loop-binder" || value.kind !== target.ownerType ||
+        value.kind !== (selector.collection?.elementType ?? "number") ||
+        !sameLoopCollectionIdentity(witness.collection, selector.collection) ||
+        (value.kind === "number" && !Number.isFinite(value.value))) return null;
+    return { value, expression: target.expression };
+  }
   if (selector.kind === "loop-binder" || !target.authored || result.ownerRoot.kind !== target.ownerType) return null;
   const declaration: DeclarationScalarInspectionSelector = selector.route === "ordered"
     ? { mode: "ordered", versionId: selector.versionId, statementId: selector.statementId, bindingId: selector.bindingId,

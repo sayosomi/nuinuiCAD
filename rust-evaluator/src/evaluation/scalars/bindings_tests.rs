@@ -789,7 +789,7 @@ fn generic_loop_probe_reads_only_the_retired_stable_cache() {
             .generic_loop_capture(InspectionMode::Ordinary)
             .unwrap();
         assert!(capture.begin_root("loop", "loop", ITERATION));
-        let probe = capture.begin_iteration(0, 5.0).unwrap();
+        let probe = capture.begin_iteration(0, 5.0, None).unwrap();
         let resolver = document
             .iteration_declaration_resolver(
                 ["for:loop".into()].into_iter().collect(),

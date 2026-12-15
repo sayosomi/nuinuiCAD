@@ -1,5 +1,5 @@
 import type { BindingVersionRuntimeHistory } from "./linearMutationEvaluator";
-import { bindingIdForStableStatementId, type BindingVersion, type CadElement, type ScalarEvaluation, type ScalarProgramStatement, type LoopWireProducer, type LoopWireWitness } from "@nuinuicad/nui-language";
+import { bindingIdForStableStatementId, type BindingVersion, type CadElement, type ScalarEvaluation, type ScalarProgramStatement, type LoopCollectionIdentity, type LoopWireProducer, type LoopWireWitness } from "@nuinuicad/nui-language";
 import {
   createScalarInspectionCapture,
   loopConstResultShellBytes,
@@ -18,6 +18,18 @@ export type IterationScalarInspection = {
   } | undefined;
 };
 
+type LoopBinderValue = Extract<Extract<ScalarEvaluation, { status: "ok" }>["value"], { kind: "number" | "boolean" | "string" }>;
+
+const admittedIterationValue = (
+  collection: LoopCollectionIdentity | undefined, ordinalOrRangeValue: number, actual: ScalarEvaluation | undefined
+): LoopBinderValue | undefined => {
+  if (!collection) return actual === undefined && Number.isFinite(ordinalOrRangeValue)
+    ? { kind: "number", value: ordinalOrRangeValue } : undefined;
+  if (actual?.status !== "ok" || actual.type.kind !== collection.elementType || actual.value.kind !== collection.elementType ||
+      (actual.value.kind === "number" && !Number.isFinite(actual.value.value))) return undefined;
+  return actual.value;
+};
+
 /** Observe the actual generic frame; never resolve a binding to supply an inspection value. */
 export const createGenericLoopInspectionCapture = (
   selector: LoopScalarInspectionSelector, elements: ReadonlyMap<string, CadElement>
@@ -25,25 +37,25 @@ export const createGenericLoopInspectionCapture = (
   let roots = 0;
   let starts = 0;
   let producerStarts = 0;
-  let value: number | undefined;
+  let value: LoopBinderValue | undefined;
   let completed = false;
-  let root: { ownerElementId: string; instanceElementId: string; scopeId: string; iterationBindingId: string } | undefined;
+  let root: { ownerElementId: string; instanceElementId: string; scopeId: string; iterationBindingId: string; collection?: LoopCollectionIdentity } | undefined;
   let selected: Extract<ReturnType<ScalarInspectionFrame["finish"]>, { status: "ok" }> | undefined;
   return {
-    beginRoot(ownerElementId: string, instanceElementId: string, iterationBindingId: string): boolean {
+    beginRoot(ownerElementId: string, instanceElementId: string, iterationBindingId: string, collection?: LoopCollectionIdentity): boolean {
       const scopeId = `for:${ownerElementId}`;
       if (selector.route !== "generic" || ownerElementId !== selector.ownerElementId ||
           ownerElementId !== selector.ownerStatementId || instanceElementId !== ownerElementId ||
           scopeId !== selector.scopeId || iterationBindingId !== selector.iterationBindingId) return false;
       roots = Math.min(2, roots + 1);
       if (roots !== 1) return false;
-      root = { ownerElementId, instanceElementId, scopeId, iterationBindingId };
+      root = { ownerElementId, instanceElementId, scopeId, iterationBindingId, ...(collection ? { collection } : {}) };
       return true;
     },
-    beginIteration(index: number, actualBindingId: string, actualValue: number): IterationScalarInspection | undefined {
+    beginIteration(index: number, actualBindingId: string, actualValue: number, actual?: ScalarEvaluation): IterationScalarInspection | undefined {
       starts = Math.min(2, starts + 1);
-      value = starts === 1 && index === 0 && actualBindingId === root?.iterationBindingId &&
-        Number.isFinite(actualValue) ? actualValue : undefined;
+      value = starts === 1 && index === 0 && root && actualBindingId === root.iterationBindingId
+        ? admittedIterationValue(root.collection, actualValue, actual) : undefined;
       if (value === undefined || selector.kind === "loop-binder" || !root) return undefined;
       const witness: LoopWireWitness = { ...root, route: "generic", iterationIndex: 0,
         rootInvocations: 1, iterationStarts: 1, terminal: "completed" };
@@ -95,7 +107,7 @@ export const createGenericLoopInspectionCapture = (
             iterationStarts: starts, terminal: "completed" }
         : undefined;
       const success = witness && (selector.kind === "loop-binder"
-        ? parseLoopScalarInspectionResult({ selector, status: "ok", witness, value: { kind: "number", value } })
+        ? parseLoopScalarInspectionResult({ selector, status: "ok", witness, value })
         : selected && producerStarts === 1
           ? parseLoopScalarInspectionResult({ selector, status: "ok",
               witness: { ...witness, producer: { scopeId: selector.scopeId, bindingId: selector.bindingId,
@@ -115,13 +127,15 @@ export const createOrderedLoopInspectionCapture = (
   let starts = 0;
   let exits = 0;
   let producerStarts = 0;
-  let binderValue: number | undefined;
+  let binderValue: LoopBinderValue | undefined;
+  let collection: LoopCollectionIdentity | undefined;
   let completed = false;
   let accepted: { capture: ScalarInspectionFrame; evaluation: ScalarEvaluation } | undefined;
   return {
     beginRoot(
       ownerStatementId: string, ownerElementId: string, instanceElementId: string, scopeId: string, iterationBindingId: string,
-      plan: readonly { kind: "element" | "exit"; sourceOrder: number; templateElementId?: string }[]
+      plan: readonly { kind: "element" | "exit"; sourceOrder: number; templateElementId?: string }[],
+      actualCollection?: LoopCollectionIdentity
     ): boolean {
       if (selector.route !== "ordered" || selector.ownerStatementId !== ownerStatementId ||
           selector.ownerElementId !== ownerElementId || instanceElementId !== ownerElementId ||
@@ -131,12 +145,12 @@ export const createOrderedLoopInspectionCapture = (
           !selector.templateSequence.every((entry, index) => plan[index]?.kind === "element" &&
             plan[index]?.sourceOrder === entry.sourceOrder && plan[index]?.templateElementId === entry.elementId)) return false;
       roots = Math.min(2, roots + 1);
+      if (roots === 1) collection = actualCollection;
       return roots === 1;
     },
-    beginIteration(index: number, value: number): void {
+    beginIteration(index: number, value: number, actual?: ScalarEvaluation): void {
       starts = Math.min(2, starts + 1);
-      if (starts === 1 && index === 0 && Number.isFinite(value)) binderValue = value;
-      else binderValue = undefined;
+      binderValue = starts === 1 && index === 0 ? admittedIterationValue(collection, value, actual) : undefined;
     },
     beginVersion(version: BindingVersion, statementId: string) {
       if (selector.route !== "ordered" || selector.kind === "loop-binder" || starts !== 1 || binderValue === undefined ||
@@ -151,6 +165,7 @@ export const createOrderedLoopInspectionCapture = (
           !["number", "boolean", "string"].includes(version.declaredType.kind)) return undefined;
       const witness: LoopWireWitness = { route: "ordered", ownerElementId: selector.ownerElementId,
         instanceElementId: selector.ownerElementId, scopeId: selector.scopeId, iterationBindingId: selector.iterationBindingId,
+        ...(collection ? { collection } : {}),
         iterationIndex: 0, rootInvocations: 1, iterationStarts: 1, terminal: "completed" };
       const producer: LoopWireProducer = { bindingId: version.bindingId, scopeId: selector.scopeId,
         sourceOrder: version.sourceOrder, starts: 1, outcome: "committed", statementId, versionId: version.id };
@@ -174,10 +189,11 @@ export const createOrderedLoopInspectionCapture = (
           binderValue === undefined) return unavailable();
       const witness: LoopWireWitness = { route: "ordered", ownerElementId: selector.ownerElementId,
         instanceElementId: selector.ownerElementId, scopeId: selector.scopeId, iterationBindingId: selector.iterationBindingId,
+        ...(collection ? { collection } : {}),
         iterationIndex: 0, rootInvocations: roots, iterationStarts: starts, terminal: "completed" };
       if (selector.kind === "loop-binder") {
         return parseLoopScalarInspectionResult({ selector, status: "ok", witness,
-          value: { kind: "number", value: binderValue } }) ?? unavailable();
+          value: binderValue }) ?? unavailable();
       }
       const final = history?.get(selector.versionId);
       if (producerStarts !== 1 || !accepted || final?.status !== "executed" || final.versionId !== selector.versionId ||

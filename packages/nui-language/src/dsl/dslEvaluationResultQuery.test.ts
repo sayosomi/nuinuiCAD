@@ -2183,9 +2183,18 @@ describe("#1946 S2a primitive collection Source admission", () => {
         .toEqual([{ from: logicalFrom, to: logicalFrom + name.length }]);
     };
     assertSpan(index, 4, slot!.nameSpan, "item");
+    const collectionId = records.statementIdByStatementIndex!.get(index - 1)!;
     for (const character of [4, 5, 7]) {
-      expect(queryDslLoopEvaluationResult(doc, { line: index, character })).toBeNull();
+      const target = queryDslLoopEvaluationResult(doc, { line: index, character });
+      if (!alias && type !== "number") expect(target).toBeNull();
+      else expect(target?.selector).toMatchObject({
+        kind: "loop-binder", scopeId, ownerElementId: element, bindingId: `binding:iteration:${owner}`,
+        route: ordered && alias ? "ordered" : "generic",
+        mode: ordered ? "ordered" : "ordinary",
+        collection: { valueId: collectionId, elementType: type }
+      });
     }
+    expect(queryDslLoopEvaluationResult(doc, { line: index, character: lines[index]!.indexOf("entries") })).toBeNull();
     if (alias) {
       const line = index + 1;
       const constId = records.statementIdByStatementIndex!.get(line)!;
@@ -2195,7 +2204,10 @@ describe("#1946 S2a primitive collection Source admission", () => {
         effectiveScopeId: scopeId, statementIndex: line });
       assertSpan(line, 8, binding!.nameSpan, "v");
       for (const character of [8, lines[line]!.lastIndexOf("item") + 1]) {
-        expect(queryDslLoopEvaluationResult(doc, { line, character })).toBeNull();
+        expect(queryDslLoopEvaluationResult(doc, { line, character })?.selector).toMatchObject({
+          bindingId: `binding:${constId}`, statementId: constId, scopeId,
+          collection: { valueId: collectionId, elementType: type }
+        });
       }
     }
   });

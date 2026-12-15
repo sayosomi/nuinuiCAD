@@ -608,6 +608,34 @@ describe("#1946 initial local direct-body loop wire", () => {
     expect(inspection.parseLoopScalarInspectionResult({ ...result, value: { kind: "boolean", value: true } })).toBeUndefined();
   });
 
+  it("checks the closed collection identity, terminal and primitive wire value independently", () => {
+    const collection = { valueId: "entries", sourceOrder: 1, elementType: "string" } as const;
+    const selector = { ...binder, collection };
+    const witness = {
+      route: "generic", ownerElementId: "for-element", instanceElementId: "for-element",
+      scopeId: "body", iterationBindingId: "loop-i", iterationIndex: 0,
+      rootInvocations: 1, iterationStarts: 1, terminal: "completed", collection
+    } as const;
+    const result = { selector, status: "ok", witness, value: { kind: "string", value: "" } } as const;
+    expect(inspection.isLoopScalarInspectionSelector(selector)).toBe(true);
+    expect(inspection.sameLoopScalarInspectionSelector(binder, selector)).toBe(false);
+    expect(inspection.parseLoopScalarInspectionResult(result)).toEqual(result);
+    expect(inspection.isLoopScalarInspectionSelector({ ...selector, collection: { ...collection, extra: true } })).toBe(false);
+    expect(inspection.isLoopScalarInspectionSelector({ ...selector, collection: { ...collection, elementType: "record" } })).toBe(false);
+    expect(inspection.parseLoopScalarInspectionResult({
+      ...result, witness: { ...witness, collection: { ...collection, sourceOrder: 2 } }
+    })).toBeUndefined();
+    expect(inspection.parseLoopScalarInspectionResult({
+      ...result, witness: { ...witness, terminal: "stopped" }
+    })).toBeUndefined();
+    expect(inspection.parseLoopScalarInspectionResult({
+      ...result, value: { kind: "number", value: 0 }
+    })).toBeUndefined();
+    expect(inspection.parseLoopScalarInspectionResult({
+      ...result, value: { kind: "string", value: "界".repeat(300_000) }
+    })).toBeUndefined();
+  });
+
   it("requires an ordered const echo to retain the exact producer and selected subtree", () => {
     const witness = {
       route: "ordered", ownerElementId: "for-element", instanceElementId: "for-element",

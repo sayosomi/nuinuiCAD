@@ -407,10 +407,79 @@ struct LoopTemplateStep {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct LoopCollectionIdentity {
+    value_id: String,
+    source_order: u64,
+    element_type: String,
+}
+
+impl LoopCollectionIdentity {
+    fn bound(&self) -> Option<usize> {
+        if self.value_id.is_empty()
+            || self.source_order > MAX_SAFE_INTEGER
+            || !matches!(self.element_type.as_str(), "number" | "boolean" | "string")
+        {
+            return None;
+        }
+        object_bound(&[
+            ("valueId", string_bound(&self.value_id)?),
+            ("sourceOrder", NUMBER_BOUND),
+            ("elementType", string_bound(&self.element_type)?),
+        ])
+    }
+}
+
+fn loop_iteration_value(
+    collection: Option<&LoopCollectionIdentity>,
+    range_value: f64,
+    actual: Option<&ScalarEvaluation>,
+) -> Option<ScalarValue> {
+    let Some(collection) = collection else {
+        return (actual.is_none() && range_value.is_finite())
+            .then_some(ScalarValue::Number(range_value));
+    };
+    let Some(ScalarEvaluation::Ok { r#type, value }) = actual else {
+        return None;
+    };
+    match (collection.element_type.as_str(), r#type, value) {
+        ("number", ScalarType::Number, ScalarValue::Number(value)) if value.is_finite() => {
+            Some(ScalarValue::Number(*value))
+        }
+        ("boolean", ScalarType::Boolean, ScalarValue::Boolean(value)) => {
+            Some(ScalarValue::Boolean(*value))
+        }
+        ("string", ScalarType::String, ScalarValue::String(value))
+            if string_bound(value)? <= MAX_BYTES =>
+        {
+            Some(ScalarValue::String(value.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn attach_loop_collection_witness(
+    selector: &LoopInspectionSelector,
+    witness: &mut Value,
+    bytes: usize,
+) -> Option<usize> {
+    if let Some(collection) = &selector.collection {
+        witness
+            .as_object_mut()?
+            .insert("collection".to_owned(), json!(collection));
+        bytes.checked_add(object_bound(&[("collection", collection.bound()?)])?.checked_sub(1)?)
+    } else {
+        Some(bytes)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct LoopInspectionSelector {
     kind: LoopSelectorKind,
     mode: InspectionMode,
     route: LoopSelectorRoute,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    collection: Option<LoopCollectionIdentity>,
     owner_statement_id: String,
     owner_element_id: String,
     scope_id: String,
@@ -478,6 +547,10 @@ impl LoopInspectionSelector {
             ("bindingId", string_bound(binding)?),
         ];
 
+        if let Some(raw) = fields.get("collection") {
+            let collection = LoopCollectionIdentity::deserialize(raw).ok()?;
+            bounds.push(("collection", collection.bound()?));
+        }
         let mut exit = None;
         if ordered {
             let end = order("exitSourceOrder")?;
@@ -560,6 +633,33 @@ impl LoopInspectionSelector {
         (serde_json::to_vec(&selected).ok()?.len() <= MAX_BYTES).then_some(selected)
     }
 
+    fn matches_iteration_source(&self, element: &Value, prepared_typed_slot: bool) -> bool {
+        let Some(collection) = &self.collection else {
+            return !prepared_typed_slot
+                && !crate::evaluation::for_group::has_for_group_collection_metadata(element);
+        };
+        prepared_typed_slot
+            && element
+                .get("iterationSource")
+                .and_then(Value::as_str)
+                .is_some_and(|source| !source.is_empty())
+            && element
+                .get("iterationSourceValueId")
+                .and_then(Value::as_str)
+                == Some(collection.value_id.as_str())
+            && element.get("iterationSourceOrder").and_then(Value::as_u64)
+                == Some(collection.source_order)
+            && ["iterationElementType", "iterationElementValueType"]
+                .iter()
+                .all(|key| {
+                    element
+                        .get(key)
+                        .and_then(|value| value.get("kind"))
+                        .and_then(Value::as_str)
+                        == Some(collection.element_type.as_str())
+                })
+    }
+
     pub(crate) fn unavailable(&self) -> Option<Value> {
         if object_bound(&[
             ("selector", self.wire_bound),
@@ -590,7 +690,7 @@ struct GenericBinderFrame {
     instance_element_id: String,
     scope_id: String,
     iteration_binding_id: String,
-    value: Option<f64>,
+    value: Option<ScalarValue>,
 }
 
 impl LoopInspectionSelector {
@@ -612,6 +712,15 @@ impl LoopInspectionSelector {
 }
 
 impl GenericLoopCapture {
+    pub(crate) fn matches_iteration_source(
+        &self,
+        element: &Value,
+        prepared_typed_slot: bool,
+    ) -> bool {
+        self.selector
+            .matches_iteration_source(element, prepared_typed_slot)
+    }
+
     pub(crate) fn is_selected_template(&self, id: &str) -> bool {
         id == self.selector.owner_element_id
     }
@@ -654,11 +763,13 @@ impl GenericLoopCapture {
         &mut self,
         iteration_index: usize,
         value: f64,
+        actual: Option<&ScalarEvaluation>,
     ) -> Option<Rc<GenericLoopConstProbe>> {
         self.iteration_starts = (self.iteration_starts + 1).min(2);
         let frame = self.observed.as_mut()?;
-        frame.value = (self.iteration_starts == 1 && iteration_index == 0 && value.is_finite())
-            .then_some(value);
+        frame.value = (self.iteration_starts == 1 && iteration_index == 0)
+            .then(|| loop_iteration_value(self.selector.collection.as_ref(), value, actual))
+            .flatten();
         if frame.value.is_none() || self.selector.kind == LoopSelectorKind::Binder {
             self.producer = None;
             return None;
@@ -682,7 +793,7 @@ impl GenericLoopCapture {
             return None;
         }
         let frame = self.observed.as_ref()?;
-        let value = frame.value?;
+        let value = frame.value.as_ref()?;
         if self.selector.kind != LoopSelectorKind::Binder {
             return self.producer.as_ref()?.result(frame);
         }
@@ -703,27 +814,26 @@ impl GenericLoopCapture {
             ("iterationStarts", NUMBER_BOUND),
             ("terminal", string_bound("completed")?),
         ])?;
+        let mut witness = json!({
+            "route": "generic", "ownerElementId": frame.owner_element_id,
+            "instanceElementId": frame.instance_element_id, "scopeId": frame.scope_id,
+            "iterationBindingId": frame.iteration_binding_id, "iterationIndex": 0,
+            "rootInvocations": self.root_invocations, "iterationStarts": self.iteration_starts,
+            "terminal": "completed",
+        });
+        let witness_bound =
+            attach_loop_collection_witness(&self.selector, &mut witness, witness_bound)?;
         if object_bound(&[
             ("selector", self.selector.wire_bound),
             ("status", string_bound("ok")?),
             ("witness", witness_bound),
-            (
-                "value",
-                object_bound(&[("kind", string_bound("number")?), ("value", NUMBER_BOUND)])?,
-            ),
+            ("value", value_bound(value)?),
         ])? > MAX_BYTES
         {
             return None;
         }
         let result = json!({
-            "selector": self.selector, "status": "ok", "witness": {
-                "route": "generic", "ownerElementId": frame.owner_element_id,
-                "instanceElementId": frame.instance_element_id, "scopeId": frame.scope_id,
-                "iterationBindingId": frame.iteration_binding_id, "iterationIndex": 0,
-                "rootInvocations": self.root_invocations, "iterationStarts": self.iteration_starts,
-                "terminal": "completed",
-            },
-            "value": { "kind": "number", "value": value },
+            "selector": self.selector, "status": "ok", "witness": witness, "value": value_json(value),
         });
         (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
     }
@@ -829,13 +939,14 @@ impl GenericLoopConstProbe {
             ("terminal", string_bound("completed")?),
             ("producer", producer_bound),
         ])?;
-        let witness = json!({
+        let mut witness = json!({
             "route": "generic", "ownerElementId": actual.owner_element_id, "instanceElementId": actual.instance_element_id,
             "scopeId": actual.scope_id, "iterationBindingId": actual.iteration_binding_id, "iterationIndex": 0,
             "rootInvocations": 1, "iterationStarts": 1, "terminal": "completed",
             "producer": {"bindingId": selector.binding_id, "scopeId": actual.scope_id,
                 "sourceOrder": selector.source_order?, "starts": 1, "outcome": "stable"}
         });
+        let witness_bound = attach_loop_collection_witness(selector, &mut witness, witness_bound)?;
         frame.result_for(
             selector,
             selector.wire_bound,
@@ -853,7 +964,7 @@ pub(crate) struct OrderedLoopCapture {
     starts: u8,
     exits: u8,
     producer_starts: u8,
-    value: Option<f64>,
+    value: Option<ScalarValue>,
     completed: bool,
     captured: Option<(InspectionFrame, Value)>,
 }
@@ -874,6 +985,15 @@ impl LoopInspectionSelector {
 }
 
 impl OrderedLoopCapture {
+    pub(crate) fn matches_iteration_source(
+        &self,
+        element: &Value,
+        prepared_typed_slot: bool,
+    ) -> bool {
+        self.selector
+            .matches_iteration_source(element, prepared_typed_slot)
+    }
+
     pub(crate) fn is_selected_template(&self, id: &str) -> bool {
         id == self.selector.owner_element_id
     }
@@ -904,9 +1024,16 @@ impl OrderedLoopCapture {
         self.roots == 1
     }
 
-    pub(crate) fn begin_iteration(&mut self, index: usize, value: f64) {
+    pub(crate) fn begin_iteration(
+        &mut self,
+        index: usize,
+        value: f64,
+        actual: Option<&ScalarEvaluation>,
+    ) {
         self.starts = (self.starts + 1).min(2);
-        self.value = (self.starts == 1 && index == 0 && value.is_finite()).then_some(value);
+        self.value = (self.starts == 1 && index == 0)
+            .then(|| loop_iteration_value(self.selector.collection.as_ref(), value, actual))
+            .flatten();
     }
 
     pub(crate) fn begin_version(
@@ -963,7 +1090,7 @@ impl OrderedLoopCapture {
         if self.roots != 1 || self.starts != 1 || self.exits != 1 || !self.completed {
             return None;
         }
-        let value = self.value?;
+        let value = self.value.as_ref()?;
         let selector = &self.selector;
         let mut witness = json!({
             "route": "ordered", "ownerElementId": selector.owner_element_id, "instanceElementId": selector.owner_element_id,
@@ -987,18 +1114,19 @@ impl OrderedLoopCapture {
             ("iterationStarts", NUMBER_BOUND),
             ("terminal", string_bound("completed")?),
         ])?;
+        witness_bound = attach_loop_collection_witness(selector, &mut witness, witness_bound)?;
         if selector.kind == LoopSelectorKind::Binder {
             if object_bound(&[
                 ("selector", selector.wire_bound),
                 ("status", string_bound("ok")?),
                 ("witness", witness_bound),
-                ("value", value_bound(&ScalarValue::Number(value))?),
+                ("value", value_bound(value)?),
             ])? > MAX_BYTES
             {
                 return None;
             }
             let result = json!({"selector": selector, "status": "ok", "witness": witness,
-                "value": value_json(&ScalarValue::Number(value))});
+                "value": value_json(value)});
             return (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result);
         }
         let (frame, captured_value) = self.captured.as_ref()?;

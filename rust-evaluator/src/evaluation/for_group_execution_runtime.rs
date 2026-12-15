@@ -6,8 +6,8 @@
 use super::*;
 use crate::evaluation::for_group::{
     expand_for_group_iteration_from_template, for_group_owned_template_ids,
-    has_for_group_collection_metadata, iteration_local_variables, prepare_for_group_iterations,
-    record_for_group_expected_occurrences, PreparedForGroupIterations,
+    iteration_local_variables, prepare_for_group_iterations, record_for_group_expected_occurrences,
+    PreparedForGroupIterations,
 };
 use crate::evaluation::scalars::{ForGroupExecutionEnvironment, ForGroupExecutionError};
 use crate::evaluation::types::element_name;
@@ -137,7 +137,13 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 && !template_for_group
                     .get("parentGroupId")
                     .is_some_and(|value| !value.is_null())
-                && !has_for_group_collection_metadata(template_for_group)
+                && capture.matches_iteration_source(
+                    template_for_group,
+                    prepared_iterations
+                        .iteration_value_overrides
+                        .iter()
+                        .any(Option::is_some),
+                )
                 && statements.len() == owned_template_ids.len() + 1
                 && self
                     .original_elements
