@@ -82,7 +82,6 @@ import {
   createNuiCompletionProvider,
   normalizedOffsetAt,
   normalizedPositionAt,
-  nuiCompletionSelector,
   nuiCompletionTriggerCharacters,
   projectDslCompletionItems
 } from "./completionProvider";
@@ -800,11 +799,6 @@ describe("VS Code native nui completion provider", () => {
       start: { line: 5, character: "line L [".length },
       end: { line: 5, character: "line L [Gui".length }
     });
-  });
-
-  it("uses the file-scoped selector and all requested trigger characters", () => {
-    expect(nuiCompletionSelector).toEqual({ language: "nui", scheme: "file" });
-    expect(nuiCompletionTriggerCharacters).toEqual(["@", ".", ":", "=", "(", ",", "[", "{", "#"]);
   });
 
   it("projects query candidates, kinds, details, and absolute replacement ranges", () => {

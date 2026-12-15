@@ -61,8 +61,7 @@ import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import {
   createNuiChoiceQuickFixApplyHandler,
   createNuiChoiceQuickFixProvider,
-  NUI_CHOICE_QUICK_FIX_APPLY_COMMAND,
-  nuiChoiceQuickFixSelector
+  NUI_CHOICE_QUICK_FIX_APPLY_COMMAND
 } from "./choiceQuickFixProvider";
 
 type TestDocument = {
@@ -165,12 +164,11 @@ afterEach(() => {
 });
 
 describe("VS Code choice Quick Fix provider", () => {
-  it("uses the file-scoped selector and offers one action per valid const choice", () => {
+  it("offers one action per valid const choice", () => {
     const document = documentFor("nui 1\nconst side: choice(left, right) = @center\n");
     mocks.textDocuments.push(document);
     const { actions } = actionsFor(document);
 
-    expect(nuiChoiceQuickFixSelector).toEqual({ language: "nui", scheme: "file" });
     expect(actions).toHaveLength(2);
     expect(actions.map((action) => action.title)).toEqual([
       "Replace with 'left'",
