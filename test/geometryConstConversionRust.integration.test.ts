@@ -464,6 +464,45 @@ describe("geometry/const conversion through production Rust", () => {
     expect(proof).toEqual({ status: "rejected", reason: "runtime-proof-failed", changed: true });
   });
 
+  it.each(["missing-candidate", "unsupported-shape", "unattributed-issue"] as const)(
+    "#2388 keeps an incomplete actual Rust proof generic: %s", async mode => {
+      const change = planFor(fixture("point Subject = coordinate(x: 2, y: 5)"), "to-const");
+      expect(change.header).toMatchObject({construction:"coordinate", expectedText:"point Subject"});
+      expect(await proveGeometryConstConversion(change, input => rust.evaluateInput(input), () => true))
+        .toEqual({status:"proven"});
+      let perturbations = 0;
+      let calls = 0;
+      const proof = await proveGeometryConstConversion(change, async input => {
+        const payload = await rust.evaluateInput(input);
+        const call = ++calls;
+        if (mode === "missing-candidate" && call === 2) {
+          const values = payload.computedGeometryValues ?? [];
+          const relevant = values.filter(item => item.occurrence.sourceStatementId === change.header.statementId);
+          expect(relevant).toHaveLength(1);
+          expect(relevant[0]?.value.kind).toBe("point");
+          payload.computedGeometryValues = values.filter(item=>item!==relevant[0]);
+          perturbations++;
+        } else if (mode === "unsupported-shape" && call === 1) {
+          const i = payload.computedGeometry.findIndex(item => item.elementId === change.drawableId);
+          const existing = payload.computedGeometry[i]!;
+          expect(existing.kind).toBe("point");
+          payload.computedGeometry[i] = {
+            kind:"text", elementId:existing.elementId, name:existing.name, anchor:null, text:"control", fontSize:3
+          };
+          perturbations++;
+        } else if (mode === "unattributed-issue" && call === 2) {
+          expect(payload.errors).toEqual([]);
+          payload.errors.push({elementId:"unattributed",elementName:"unattributed",missingDependencyId:"missing"});
+          perturbations++;
+        }
+        return payload;
+      }, () => true);
+      expect(calls).toBe(2);
+      expect(perturbations).toBe(1);
+      expect(proof).toEqual({status:"rejected",reason:"runtime-proof-failed"});
+    }
+  );
+
   it("rejects if the snapshot goes stale after dispatch, or the transport fails", async () => {
     const plan = planFor(fixture("point Subject = coordinate(x: 2, y: 5)"), "to-const");
     let current = true;

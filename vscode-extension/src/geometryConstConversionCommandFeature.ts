@@ -38,9 +38,10 @@ const writable = (editor: vscode.TextEditor | undefined): editor is vscode.TextE
   vscode.workspace.fs?.isWritableFileSystem(editor.document.uri.scheme) !== false;
 
 type CoreRejection = Extract<ReturnType<typeof verifyGeometryConstConversionSemantics>, { status: "rejected" }>;
-type SourceRange = { from: number; to: number };
+type CoreDetail = NonNullable<CoreRejection["detail"]>;
+type NavigationEvidence = Omit<Extract<CoreDetail, { kind: "transformation" }>["locations"][number], "operation">;
 type RefusalAction =
-  | { kind: "navigate"; label: string; locations: readonly { label: string; range: SourceRange }[] }
+  | { kind: "navigate"; label: string; locations: readonly (NavigationEvidence & { label: string })[] }
   | { kind: "retry"; label: string }
   | { kind: "copy"; label: string };
 type NoticeReason = CoreRejection["reason"] | "stale" | "rust-unavailable" | "runtime-proof-failed";
@@ -56,8 +57,8 @@ const coreNotice = (direction: GeometryConstConversionDirection, ja: boolean, fa
   }
   const detail = failure.detail;
   if (!detail) return unprovedNotice(ja, reason);
-  const single = (label: string, range: SourceRange | undefined): RefusalAction | undefined =>
-    range ? { kind: "navigate", label, locations: [{ label, range }] } : undefined;
+  const single = (label: string, location: NavigationEvidence | undefined): RefusalAction | undefined =>
+    location ? { kind: "navigate", label, locations: [{ ...location, label }] } : undefined;
   switch (detail.kind) {
     case "transformation": {
       const operation = detail.locations[0]?.operation;
@@ -72,7 +73,7 @@ const coreNotice = (direction: GeometryConstConversionDirection, ja: boolean, fa
           label: detail.locations.length > 1
             ? ja ? "関連する変形操作を選択" : "Select a related transformation"
             : ja ? `${operationJa[operation]}へ移動` : `Go to ${operation} transformation`,
-          locations: detail.locations.map(location => ({ label: location.operation, range: location.range }))
+          locations: detail.locations.map(location => ({ ...location, label: location.operation }))
         } };
     }
     case "unsupported-construction":
@@ -84,7 +85,7 @@ const coreNotice = (direction: GeometryConstConversionDirection, ja: boolean, fa
       return { reason, detail: detail.kind, message: ja
         ? "別の図形を参照しているconstは、現在描画ジオメトリへの変換に対応していません。"
         : "A const that references another geometry cannot currently be converted to drawable geometry." };
-    case "exported":
+    case "exported-target":
       return { reason, detail: detail.kind, message: ja
         ? direction === "to-const" ? "Moduleの公開図形は、外部からの参照に影響する可能性があるため変換できません。"
           : "Moduleの公開図形constは、外部からの参照に影響する可能性があるため変換できません。"
@@ -93,17 +94,17 @@ const coreNotice = (direction: GeometryConstConversionDirection, ja: boolean, fa
       return { reason, detail: detail.kind, message: ja
         ? `図形『${detail.name}』は出力レイアウトの基準として使用されているため、constに変換できません。`
         : `Geometry ‘${detail.name}’ is used as an output layout origin and cannot be converted to const.`,
-        action: single(ja ? "出力設定へ移動" : "Go to output setting", detail.range) };
+        action: single(ja ? "出力設定へ移動" : "Go to output setting", detail.location) };
     case "drawable-dependency":
       return { reason, detail: detail.kind, message: ja
         ? `図形『${detail.consumer}』が図形『${detail.name}』の描画ジオメトリ固有の情報を参照しています。この参照を保持したままconstに変換できません。`
         : `Geometry ‘${detail.consumer}’ references information specific to drawable geometry ‘${detail.name}’. Cannot convert to const while preserving this reference.`,
-        action: single(ja ? "参照箇所へ移動" : "Go to reference", detail.range) };
+        action: single(ja ? "参照箇所へ移動" : "Go to reference", detail.location) };
     case "unresolved-reference":
       return { reason, detail: detail.kind, message: ja
         ? `図形『${detail.name}』が参照している『${detail.reference}』を解決できません。参照エラーを修正してから再試行してください。`
         : `Cannot resolve ‘${detail.reference}’, referenced by geometry ‘${detail.name}’. Fix the reference error and try again.`,
-        action: single(ja ? "参照エラーへ移動" : "Go to reference error", detail.range) };
+        action: single(ja ? "参照エラーへ移動" : "Go to reference error", detail.location) };
   }
 };
 
@@ -133,6 +134,8 @@ export const registerVscodeGeometryConstConversionFeature = ({
       const request = ++latest;
       const { document } = editor;
       const raw = document.getText();
+      let normalized: string | undefined;
+      const source = () => normalized ??= normalizedSourceFor(raw);
       const captured = conversionTicketFor(editor);
       const anchor = document.offsetAt(editor.selection.anchor);
       const ja = displayLanguageFor().toLowerCase().startsWith("ja");
@@ -167,7 +170,7 @@ export const registerVscodeGeometryConstConversionFeature = ({
         lifecycle.cancelled = () => token.isCancellationRequested;
         if (!await saved()) return staleNotice(ja, changed());
         const result = verifyGeometryConstConversionSemantics(
-          { normalizedSource: normalizedSourceFor(raw), sourceRevision: authority.sourceRevision },
+          { normalizedSource: source(), sourceRevision: authority.sourceRevision },
           authority.compiled, normalizedOffsetFromRaw(raw, captured.caret), direction
         );
         if (result.status !== "candidate") return coreNotice(direction, ja, result);
@@ -194,11 +197,27 @@ export const registerVscodeGeometryConstConversionFeature = ({
       if (!notice || lifecycle.cancelled() || latest !== request) return;
       const active = current();
       if (!active && notice.reason !== "stale") return;
+      const validLocation = (location: NavigationEvidence) => {
+        const index = location.statementIndex;
+        const map = authority.compiled.statementMap;
+        const normalized = source();
+        const { from, to } = location.range;
+        const statement = authority.compiled.statements[index];
+        return location.sourceRevision === authority.sourceRevision && map?.sourceRevision === authority.sourceRevision &&
+          map.statementIdByStatementIndex?.get(index) === location.statementId &&
+          map.statementIndexByStatementId?.get(location.statementId) === index &&
+          authority.compiled.spans.sourceMap.source === normalized &&
+          statement?.physicalSpan.sourceRevision === authority.sourceRevision &&
+          Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 0 && from < to && to <= normalized.length &&
+          statement.physicalSpan.segments.some(segment => segment.from <= from && to <= segment.to) &&
+          normalized.slice(from, to) === location.expectedText;
+      };
       const action = active ? notice.action : undefined;
-      if (!action) { showPlain(notice); return; }
+      if (!action || action.kind === "navigate" && !action.locations.every(validLocation)) { showPlain(notice); return; }
       // Do not hold the cancellable progress open for notification dismissal.
       void (async () => {
-        if (await vscode.window.showInformationMessage(notice.message, action.label) !== action.label || !await saved()) return;
+        if (await vscode.window.showInformationMessage(notice.message, action.label) !== action.label ||
+            !await saved() || !current()) return;
         if (action.kind === "copy") {
           await vscode.env.clipboard.writeText(JSON.stringify({
             direction, reason: notice.reason, ...(notice.detail ? { category: notice.detail } : {})
@@ -217,7 +236,9 @@ export const registerVscodeGeometryConstConversionFeature = ({
           })), { placeHolder: ja ? "関連する変形操作を選択" : "Select a related transformation" });
           if (!target || !await saved()) return;
         }
-        if (!target || !current()) return;
+        if (!target || !current() || !validLocation(target) || !action.locations.some(location =>
+          location.statementId === target.statementId && location.range.from === target.range.from &&
+          location.range.to === target.range.to && location.expectedText === target.expectedText)) return;
         const range = vscodeRangeForNormalized(document, raw, target.range);
         editor.selection = new vscode.Selection(range.start, range.end);
         editor.revealRange(range);

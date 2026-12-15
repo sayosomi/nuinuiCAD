@@ -215,7 +215,10 @@ describe("geometry const conversion compiler proof", () => {
     const move = text.indexOf("move A");
     expect(verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("A in"), "to-const"))
       .toEqual({ status: "rejected", reason: "candidate-unavailable", detail: {
-        kind: "transformation", name: "A", locations: [{ operation: "move", range: { from: move, to: text.length } }]
+        kind: "transformation", name: "A", locations: [{
+          operation: "move", statementIndex: 3, statementId: input.compiled.statementMap!.statementIdByStatementIndex!.get(3),
+          sourceRevision: 1, expectedText: "move", range: { from: move, to: move + 4 }
+        }]
       } });
   });
 
@@ -592,7 +595,7 @@ describe("#2388 evidence is classified only for the exact original conversion re
     ], "unsupported-or-stale", {kind:"alias"}, null],
     ["exported geometry", "A =", "to-const", [
       "module Panel() {", "  point A = coordinate(x: 3, y: 4)", "  export { Shared: A }", "}", "instance I = Panel()"
-    ], "semantic-proof-failed", {kind:"exported"}, null],
+    ], "semantic-proof-failed", {kind:"exported-target"}, null],
     ["private geometry", "A =", "to-const", [
       "module Panel() {", "  point A = coordinate(x: 3, y: 4)", "}", "instance I = Panel()"
     ], "semantic-proof-failed", undefined, null],
@@ -626,7 +629,8 @@ describe("#2388 evidence is classified only for the exact original conversion re
     expect(result).toMatchObject({status:"rejected",reason,detail});
     if (token) {
       const from = normalizedSource.indexOf(token);
-      expect(result).toMatchObject({detail:{range:{from,to:from+(token==="A#" ? 1 : token.length)}}});
+      expect(result).toMatchObject({detail:{location:{sourceRevision:1,expectedText:token==="A#" ? "A" : token,
+        range:{from,to:from+(token==="A#" ? 1 : token.length)}}}});
     }
     if (_label === "unresolved prerequisite") {
       const control = normalizedSource.replace("x: broken", "x: 3");
@@ -646,4 +650,33 @@ it("#2388 proves the operation token for a multiline transformation without inve
   expect(verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("A ="), "to-const"))
     .toMatchObject({ status:"rejected",reason:"candidate-unavailable",
       detail:{kind:"transformation",name:"A",locations:[{operation:"move",range:{from:at,to:at+4}}]} });
+});
+
+it("#2388 does not substitute a later missing diagnostic for the first graph refusal", () => {
+  const text = ["nui 1","const broken: number = missing","point A = coordinate(x: broken, y: 4)"].join("\n");
+  const {source,compiled}=compile(text,1);
+  const graph=compiled.typedDependencyGraph!;
+  const missing=graph.edges.find(edge=>edge.reason==="missing" && edge.from.kind==="binding");
+  expect(compiled.document).not.toBeNull();
+  expect(missing).toBeDefined();
+  expect(verifyGeometryConstConversionSemantics(source,compiled,text.indexOf("A ="),"to-const"))
+    .toMatchObject({status:"rejected",reason:"semantic-proof-failed",detail:{kind:"unresolved-reference"}});
+  const competing: typeof compiled = {...compiled,typedDependencyGraph:{
+    ...graph,edges:[{...missing!,reason:"invalid"},...graph.edges]
+  }};
+  expect(verifyGeometryConstConversionSemantics(source,competing,text.indexOf("A ="),"to-const"))
+    .toEqual({status:"rejected",reason:"semantic-proof-failed"});
+});
+
+it("#2388 leaves a first unowned diagnostic generic even when a later missing binding is affected", () => {
+  const text = ["nui 1","const broken: number = missing","point A = coordinate(x: broken, y: 4)"].join("\n");
+  const {source,compiled}=compile(text,1);
+  const graph=compiled.typedDependencyGraph!;
+  expect(compiled.bindingIssueDiagnostics).toHaveLength(1);
+  const competing: typeof compiled = {...compiled,
+    typedDependencyGraph:{...graph,edges:graph.edges.map(edge=>({...edge,reason:undefined}))},
+    diagnostics:[{severity:"error",code:"proof-control",message:"unowned test evidence",line:1,column:1},...compiled.diagnostics]
+  };
+  expect(verifyGeometryConstConversionSemantics(source,competing,text.indexOf("A ="),"to-const"))
+    .toEqual({status:"rejected",reason:"semantic-proof-failed"});
 });

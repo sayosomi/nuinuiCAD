@@ -66,11 +66,13 @@ const setup = (initial = "nui 1\r\npoint Subject = coordinate(x: 3, y: 4)\r\nlin
   const savedDependenciesAreCurrent = vi.fn(async () => true);
   readAuthority.mockReturnValue({ sourceRevision: source.sourceRevision, compiled, isCurrent: () => true, savedDependenciesAreCurrent });
   const transport = vi.fn();
-  const feature = registerVscodeGeometryConstConversionFeature({ activeSourceEditor: () => editor, readAuthority, transport,
+  let active: vscode.TextEditor | undefined = editor;
+  const feature = registerVscodeGeometryConstConversionFeature({ activeSourceEditor: () => active, readAuthority, transport,
     displayLanguageFor: () => options.locale ?? "en" });
   const execute = (ticket?: ReturnType<typeof conversionTicketFor>) =>
     mocks.commands.get(geometryConstConversionCommands[options.direction ?? "to-const"])!(...(ticket ? [ticket as never] : []));
-  return { document, editor, edit, replace, revealRange, transport, readAuthority, savedDependenciesAreCurrent, feature, execute };
+  return { document, editor, edit, replace, revealRange, transport, readAuthority, savedDependenciesAreCurrent, feature, execute,
+    deactivate: () => { active = undefined; } };
 };
 
 beforeEach(() => {
@@ -312,8 +314,8 @@ describe("#2388 native rejection actions with exact captured ownership", () => {
       mocks.information.mockResolvedValueOnce("Go to move transformation");
       await state.execute();
       const from = moved.indexOf("move A");
-      await vi.waitFor(() => expect(state.revealRange).toHaveBeenCalledExactlyOnceWith({start:from,end:moved.length}));
-      expect(state.editor.selection).toEqual({anchor:from,active:moved.length});
+      await vi.waitFor(() => expect(state.revealRange).toHaveBeenCalledExactlyOnceWith({start:from,end:from+4}));
+      expect(state.editor.selection).toEqual({anchor:from,active:from+4});
       expect(state.edit).not.toHaveBeenCalled();
       expect(state.document.getText()).toBe(moved);
       expect(mocks.proof).not.toHaveBeenCalled();
@@ -440,7 +442,7 @@ describe("#2388 registered rejection text and navigation classification", () => 
       await vi.waitFor(() => expect(mocks.choose).toHaveBeenCalledOnce());
       expect(mocks.choose.mock.calls[0]![0]).toHaveLength(2);
       if (choose) await vi.waitFor(() => expect(state.revealRange).toHaveBeenCalledExactlyOnceWith({
-        start:original.lastIndexOf("move A"),end:original.length
+        start:original.lastIndexOf("move A"),end:original.lastIndexOf("move A")+4
       }));
       else {
         await new Promise<void>(resolve=>setImmediate(resolve));
@@ -474,4 +476,60 @@ describe("#2388 registered rejection text and navigation classification", () => 
       expect(state.edit).not.toHaveBeenCalled();
     } finally { state.feature.dispose(); }
   });
+});
+
+it.each(["copy","retry"] as const)("#2388 rechecks %s after the last awaited guard", async action => {
+  const source = "nui 1\npoint A = coordinate(x: 3, y: 4)";
+  const state = setup(source, { caret:source.indexOf("A ="), direction:action==="copy" ? "to-drawable" : "to-const" });
+  try {
+    if (action === "retry") mocks.proof.mockResolvedValueOnce({status:"rejected", reason:"rust-unavailable"});
+    mocks.information.mockResolvedValueOnce(action==="copy" ? "Copy diagnostic information" : "Retry");
+    state.savedDependenciesAreCurrent.mockResolvedValueOnce(true).mockImplementationOnce(() => {
+      // Invalidate the ticket after saved() has checked currentness but before
+      // the detached notification continuation can dispatch the selected action.
+      queueMicrotask(() => queueMicrotask(() => { state.document.version++; }));
+      return Promise.resolve(true);
+    });
+    await state.execute();
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    expect(state.document.version).toBe(8);
+    expect(mocks.writeText).not.toHaveBeenCalled();
+    expect(mocks.executeCommand).not.toHaveBeenCalled();
+    expect(state.edit).not.toHaveBeenCalled();
+  } finally { state.feature.dispose(); }
+});
+
+it.each(["supersede","close","deactivate"] as const)("#2388 ignores selection from Quick Pick after %s", async invalidation => {
+  const original = ["nui 1","line A = segment(start: (0, 0), end: (3, 4))",
+    "move A (from: (0, 0), to: (1, 0))","move A (from: (1, 0), to: (2, 0))"].join("\r\n");
+  const state = setup(original,{caret:original.indexOf("A ="),authored:true});
+  try {
+    let select!: (value: {label:string}) => void;
+    mocks.information.mockResolvedValueOnce("Select a related transformation");
+    mocks.choose.mockImplementationOnce(() => new Promise<{label:string}>(resolve=>{select=resolve;}));
+    await state.execute();
+    await vi.waitFor(() => expect(mocks.choose).toHaveBeenCalledOnce());
+    if (invalidation === "supersede") await state.execute();
+    else if (invalidation === "close") state.document.isClosed = true;
+    else state.deactivate();
+    select(mocks.choose.mock.calls[0]![0][1]);
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    expect(state.revealRange).not.toHaveBeenCalled();
+    expect(state.edit).not.toHaveBeenCalled();
+    expect(state.document.getText()).toBe(original);
+  } finally { state.feature.dispose(); }
+});
+
+it("#2388 navigates to the original operation token in a multiline CRLF move", async () => {
+  const original = ["nui 1","line A = segment(start: (0, 0), end: (3, 4))","move A (",
+    "  from: (0, 0),","  to: (1, 0)",")"].join("\r\n");
+  const state = setup(original,{caret:original.indexOf("A ="),locale:"ja",authored:true});
+  try {
+    mocks.information.mockResolvedValueOnce("移動操作へ移動");
+    await state.execute();
+    const start=original.indexOf("move");
+    await vi.waitFor(() => expect(state.revealRange).toHaveBeenCalledExactlyOnceWith({start,end:start+4}));
+    expect(state.document.getText()).toBe(original);
+    expect(state.edit).not.toHaveBeenCalled();
+  } finally { state.feature.dispose(); }
 });
