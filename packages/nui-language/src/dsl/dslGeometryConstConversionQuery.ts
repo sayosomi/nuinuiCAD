@@ -1,5 +1,5 @@
 import { dslAuthoredStatementOwnsCaret } from "./dslCaretTarget";
-import { DEFAULT_SOURCE_LAYER_ID } from "./sourceLexicalNamespaceIndex";
+import { DEFAULT_SOURCE_LAYER_ID, resolveSourceStyleDeclaration } from "./sourceLexicalNamespaceIndex";
 import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { OutputLayerReference } from "../model/cadDocumentTypes";
@@ -62,6 +62,60 @@ const authoredLayerAssignment = (compiled: CompiledDslDocument, index: number, s
     source.normalizedSource.slice(range.from, range.to) === statement.layerReference ? { row, range } : null;
 };
 
+const authoredStyleSelectors = (compiled: CompiledDslDocument, index: number, source: SourceSnapshot, target: boolean) => {
+  const statement = compiled.statements[index];
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const owner = map?.statementIdByStatementIndex?.get(index);
+  if (!statement || !namespace || !owner || map?.sourceRevision !== source.sourceRevision ||
+      map.statementIndexByStatementId?.get(owner) !== index || statement.sourceRevision !== source.sourceRevision) return null;
+  const rows = namespace.styleSelectorsByStatementIndex.get(index) ?? [];
+  const lists = [{ data: statement, partIndex: null as number | null }];
+  // The parser projects extract part tokens through their owning extract
+  // statement, not through the generated drawable for that part.
+  const authoredLists: readonly { data: Pick<typeof statement, "modifierNames" | "modifierNameSpans" | "modifierNamePhysicalSpans">; partIndex: number | null }[] =
+    statement.kind === "extract" ? [...lists, ...statement.parts.map((data, partIndex) => ({ data, partIndex }))] : lists;
+  const proof = [];
+  let rowIndex = 0;
+  let previousEnd = -1;
+  for (const { data, partIndex } of authoredLists) {
+    const names = data.modifierNames ?? [];
+    const spans = data.modifierNameSpans ?? [];
+    const physical = data.modifierNamePhysicalSpans ?? [];
+    if (names.length !== spans.length || names.length !== physical.length) return null;
+    for (const [slot, name] of names.entries()) {
+      const row = rows[rowIndex++];
+      const span = spans[slot];
+      if (!row || !span || row.name !== name || row.partIndex !== partIndex || row.slot !== slot ||
+          row.span.start !== span.start || row.span.end !== span.end) return null;
+      const range = oneRange(physical[slot], source);
+      const recorded = oneRange(row.physicalSpan, source);
+      const projected = oneRange(exactPhysicalSpan(compiled.spans, statement, span), source);
+      if (!range || !recorded || !projected || !sameRange(range, recorded) || !sameRange(range, projected) ||
+          range.from < previousEnd || source.normalizedSource.slice(range.from, range.to) !== name) return null;
+      previousEnd = range.to;
+
+      const lexical = resolveSourceStyleDeclaration(namespace, compiled.statements, index, name);
+      const resolution = lexical.kind === "resolved" ? "resolved" : lexical.kind === "ambiguous" ? "ambiguous" : "unresolved";
+      if (row.resolution !== resolution) return null;
+      const declaration = row.declaration;
+      if (lexical.kind === "resolved") {
+        if (!declaration || declaration !== lexical.declaration || declaration.kind !== "style" ||
+            declaration.name !== name || !namespace.styleDeclarations.includes(declaration) ||
+            compiled.statements[declaration.statementIndex] !== declaration.statement ||
+            declaration.statement.kind !== "modifierDefinition" || declaration.statement.name !== name ||
+            declaration.statement.sourceRevision !== source.sourceRevision ||
+            map.statementIdByStatementIndex?.get(declaration.statementIndex) !== declaration.statementId ||
+            map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex ||
+            namespace.scopeIndex.scopeOfStatement.get(declaration.statementIndex) !== declaration.scopeId) return null;
+      } else if (target || declaration !== null) return null;
+
+      proof.push({ owner, partIndex, slot, name, resolution, declarationId: declaration?.statementId ?? null, range });
+    }
+  }
+  return rowIndex === rows.length ? proof : null;
+};
+
 const acceptedSpec = (spec: DslConstructionSpec | null): spec is DslConstructionSpec & {
   category: "point" | "line" | "arc" | "curve";
   pureValueInterface: "point" | "line" | "path";
@@ -111,7 +165,7 @@ const selectGeometryConstConversionHeader = (
   if (owners.length !== 1) return null;
   const { statement, index } = owners[0]!;
   const statementId = compiled.statementMap.statementIdByStatementIndex?.get(index);
-  if (!statementId || statement.opensBlock || statement.modifierNames?.length ||
+  if (!statementId || statement.opensBlock ||
       !compiled.sourceLexicalNamespace || !authoredLayerAssignment(compiled, index, source)) return null;
   const keyword = oneRange(statement.keywordPhysicalSpan, source);
   const name = oneRange(statement.namePhysicalSpan, source);
@@ -144,6 +198,8 @@ const selectGeometryConstConversionHeader = (
     to = annotation.to;
     newText = `${spec.category}${separator}${statement.name}`;
   }
+  const selectors = authoredStyleSelectors(compiled, index, source, true);
+  if (!selectors || selectors.some(({ range }) => range.from < to)) return null;
   return {
     statementIndex: index,
     statementId,
@@ -190,6 +246,27 @@ const mapHeaderRange = (range: { from: number; to: number }, edit: GeometryConst
   if (range.from < edit.to) return null;
   const shift = edit.newText.length - edit.expectedText.length;
   return { from: range.from + shift, to: range.to + shift };
+};
+
+const preservesStyleSelectors = (before: LastGoodDslDocument, after: LastGoodDslDocument, edit: GeometryConstConversionHeader) => {
+  const sourceOf = (doc: LastGoodDslDocument): SourceSnapshot => ({
+    normalizedSource: doc.spans.sourceMap.source,
+    sourceRevision: doc.spans.sourceMap.sourceRevision
+  });
+  const oldSource = sourceOf(before), newSource = sourceOf(after);
+  const keys = new Set([
+    ...before.sourceLexicalNamespace!.styleSelectorsByStatementIndex.keys(),
+    ...after.sourceLexicalNamespace!.styleSelectorsByStatementIndex.keys(), edit.statementIndex
+  ]);
+  for (const index of keys) {
+    const target = index === edit.statementIndex;
+    const a = authoredStyleSelectors(before, index, oldSource, target);
+    const b = authoredStyleSelectors(after, index, newSource, target);
+    if (!a || !b) return false;
+    const mapped = a.map(row => ({ ...row, range: mapHeaderRange(row.range, edit) }));
+    if (mapped.some(row => !row.range) || JSON.stringify(mapped) !== JSON.stringify(b)) return false;
+  }
+  return true;
 };
 
 const preservesLayerAssignments = (
@@ -429,7 +506,7 @@ export const verifyGeometryConstConversionSemantics = (
   }
   const reject = { status: "rejected", reason: "semantic-proof-failed" } as const;
   if (!preservesSavedGraph(compiled, after)) return reject;
-  if (!preservesOutputOwners(compiled, after, edit)) return reject;
+  if (!preservesOutputOwners(compiled, after, edit) || !preservesStyleSelectors(compiled, after, edit)) return reject;
   const index = edit.statementIndex;
   const drawable = direction === "to-const" ? compiled : after;
   const constant = direction === "to-const" ? after : compiled;

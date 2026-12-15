@@ -58,16 +58,41 @@ describe("geometry const conversion header proposal", () => {
   });
 
   it.each([
-    ["const A: point", "to-drawable"], ["point A", "to-const"]
-  ] as const)("#2386 does not silently discard Style when converting %s", (header, direction) => {
-    const text = ["nui 1", "style Guide {", "  width: 2px,", "}", "layer Ink",
-      `${header}[Guide] in Ink = coordinate(x: 3, y: 4)`].join("\n");
+    ["const A: point", "point A", "to-drawable", "[Guide]", ["Guide"]],
+    ["point A", "const A: point", "to-const", "[Guide]", ["Guide"]],
+    ["const A: point", "point A", "to-drawable", "[ Guide,\n  Accent ]", ["Guide", "Accent"]],
+    ["point A", "const A: point", "to-const", "[ Guide,\n  Accent ]", ["Guide", "Accent"]]
+  ] as const)("#2387 preserves exact authored Style when converting %s (%s, %s, %s)", (header, other, direction, list, names) => {
+    const prefix = ["nui 1", "layer Ink", "layer Guide", ""].join("\n");
+    const tail = ["", "style Guide {", "  width: 2px,", "}", "style Accent {", "  color: #386A96,", "}"].join("\n");
+    const suffix = list + " in Ink = coordinate(x: 3, y: 4) // keep" + tail;
+    const text = prefix + header + suffix;
+    const expected = prefix + other + suffix;
     const input = compile(text, 1);
-    expect(input.compiled.diagnostics).toEqual([]);
-    const target = input.compiled.statements.find(statement => statement.name === "A");
-    expect(target?.modifierNames).toEqual(["Guide"]);
-    const change = verifyGeometryConstConversionSemantics(input.source, input.compiled, text.lastIndexOf("A"), direction);
-    expect(change.status).toBe("rejected");
+    expect(input.compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const change = verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf(header) + header.indexOf(" A") + 1, direction);
+    if (change.status !== "candidate") throw new Error(`missing exact conversion: ${change.reason}`);
+    expect(change.change.header).toMatchObject({
+      from: prefix.length, to: prefix.length + header.length, expectedText: header, newText: other
+    });
+    expect(change.change.proposedSource).toBe(expected);
+    const { header: target, candidate } = change.change;
+    const rows = candidate.sourceLexicalNamespace!.styleSelectorsByStatementIndex.get(target.statementIndex);
+    expect(rows).toEqual(names.map((name, slot) => {
+      const from = prefix.length + other.length + list.indexOf(name);
+      const declaration = input.compiled.statements.findIndex(s => s.name === name && s.kind === "modifierDefinition");
+      expect(declaration).toBeGreaterThan(0);
+      return expect.objectContaining({
+        name, slot, partIndex: null, resolution: "resolved",
+        declaration: expect.objectContaining({ statementId: `proof:${declaration}`, statementIndex: declaration }),
+        physicalSpan: { sourceRevision: 2, segments: [{ from, to: from + name.length }] }
+      });
+    }));
+    const inverse = verifyGeometryConstConversionSemantics(
+      { normalizedSource: expected, sourceRevision: 2 }, candidate, expected.indexOf(other),
+      direction === "to-const" ? "to-drawable" : "to-const"
+    );
+    expect(inverse.status === "candidate" && inverse.change.proposedSource).toBe(text);
   });
 
   it("keeps the unannotated conversion routes", () => {
@@ -442,4 +467,95 @@ it("#2166 keeps the existing refusal for a Module body with only an instance-sco
     .toEqual([{ sourceStatementId: id, instancePath: [instanceId] }]);
   expect(verifyGeometryConstConversionSemantics(before.source, before.compiled, text.indexOf("A ="), "to-const"))
     .toEqual({ status: "rejected", reason: "semantic-proof-failed" });
+});
+
+describe("#2387 Style selector authority", () => {
+  const stroke = (name: string, width: number) => [`style ${name} {`, `  width: ${width}px,`, "}"];
+  const base = (header: string, selector = "[Guide, Accent]") => [
+    "nui 1", ...stroke("Guide", 2), ...stroke("Accent", 5), "group G {",
+    ...stroke("Guide", 7).map(line => "  " + line),
+    `  ${header}${selector} = coordinate(x: 3, y: 4)`,
+    "}", "line Other[Guide] = segment(start: (0, 0), end: (10, 0))"
+  ].join("\n");
+
+  it.each(["to-const", "to-drawable"] as const)("resolves Group shadowing and rejects forged evidence (%s)", direction => {
+    const header = direction === "to-const" ? "point A" : "const A: point";
+    const text = base(header);
+    const { source, compiled } = compile(text, 1);
+    const namespace = compiled.sourceLexicalNamespace!;
+    const target = compiled.statements.findIndex(s => s.name === "A");
+    const caret = text.indexOf(header) + header.indexOf(" A") + 1;
+    const rows = namespace.styleSelectorsByStatementIndex.get(target)!;
+    const [guide, accent] = rows;
+    const result = verifyGeometryConstConversionSemantics(source, compiled, caret, direction);
+    if (result.status !== "candidate") throw new Error(result.reason);
+    const resultRows = result.change.candidate.sourceLexicalNamespace!.styleSelectorsByStatementIndex;
+    expect(resultRows.get(target)?.map(r => r.declaration?.statementId)).toEqual(["proof:8", "proof:4"]);
+    const other = compiled.statements.findIndex(s => s.name === "Other");
+    expect(resultRows.get(other)?.map(r => r.declaration?.statementId)).toEqual(["proof:1"]);
+    const outer = namespace.styleDeclarations.find(row => row.statementId === "proof:1")!;
+    expect(outer.name).toBe("Guide");
+    const replacements = [
+      [], [guide!], [guide!, accent!, accent!], [accent!, guide!],
+      [{ ...guide!, declaration: outer }, accent!],
+      [{ ...guide!, partIndex: 0 }, accent!],
+      [{ ...guide!, physicalSpan: accent!.physicalSpan }, accent!],
+      [{ ...guide!, physicalSpan: { ...guide!.physicalSpan!, sourceRevision: 0 } }, accent!]
+    ];
+    for (const replacement of replacements) {
+      const map = new Map(namespace.styleSelectorsByStatementIndex);
+      map.set(target, replacement);
+      expect(verifyGeometryConstConversionSemantics(source, {
+        ...compiled, sourceLexicalNamespace: { ...namespace, styleSelectorsByStatementIndex: map }
+      }, caret, direction)).toMatchObject({ status: "rejected" });
+    }
+    expect(verifyGeometryConstConversionSemantics({ ...source, sourceRevision: 10 }, compiled, caret, direction))
+      .toMatchObject({ status: "rejected" });
+  });
+
+  it.each(["to-const", "to-drawable"] as const)("refuses invalid authored selectors but preserves an unrelated diagnostic (%s)", direction => {
+    const header = direction === "to-const" ? "point A" : "const A: point";
+    for (const list of ["[Missing]", "[G]", "[Guide, , Accent]"]) {
+      const invalid = compile(base(header, list), 1);
+      expect(invalid.compiled.diagnostics.some(d => d.severity === "error")).toBe(true);
+      expect(verifyGeometryConstConversionSemantics(invalid.source, invalid.compiled,
+        invalid.source.normalizedSource.indexOf(header), direction)).toMatchObject({ status: "rejected" });
+    }
+    for (const [tail, selector] of [
+      [["group OtherScope {", ...stroke("Hidden", 5).map(line => "  " + line), "}"], "Hidden"],
+      [[...stroke("Duplicate", 1), ...stroke("Duplicate", 2)], "Duplicate"]
+    ] as const) {
+      const text = ["nui 1", `${header}[${selector}] = coordinate(x: 3, y: 4)`, ...tail].join("\n");
+      const input = compile(text, 1);
+      expect(input.compiled.diagnostics.some(d => d.severity === "error")).toBe(true);
+      expect(verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf(header), direction))
+        .toMatchObject({ status: "rejected" });
+    }
+    const text = base(header, "[Guide]") + "\nconst Broken: number = missing";
+    const { source, compiled } = compile(text, 1);
+    expect(compiled.bindingIssueDiagnostics?.map(d => d.code)).toContain("undefined-binding");
+    const result = verifyGeometryConstConversionSemantics(source, compiled, text.indexOf(header), direction);
+    if (result.status !== "candidate") throw new Error(result.reason);
+    expect(result.change.candidate.bindingIssueDiagnostics?.map(d => d.code)).toEqual(compiled.bindingIssueDiagnostics?.map(d => d.code));
+  });
+
+  it("keeps Group, Module instance and extract selectors while converting an inherited-only member", () => {
+    const text = ["nui 1", ...stroke("Guide", 3), "module Shape() {",
+      "  line Child = segment(start: (0, 0), end: (5, 0))", "}",
+      "group G[Guide] {", "  point A = coordinate(x: 3, y: 4)", "}",
+      "instance Use[Guide] = Shape()", "line Base = segment(start: (0, 0), end: (8, 0))",
+      "extract E[Guide](source: Base, parts: [Cut[Guide]: start..end])"
+    ].join("\n");
+    const { source, compiled } = compile(text, 1);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const result = verifyGeometryConstConversionSemantics(source, compiled, text.indexOf("point A"), "to-const");
+    if (result.status !== "candidate") throw new Error(result.reason);
+    expect(result.change.proposedSource).toBe(text.replace("point A", "const A: point"));
+    expect(result.change.candidate.sourceLexicalNamespace!.styleSelectorsByStatementIndex.get(result.change.header.statementIndex)).toBeUndefined();
+    const entries = [...result.change.candidate.sourceLexicalNamespace!.styleSelectorsByStatementIndex];
+    expect(entries.map(([owner, rows]) => [
+      result.change.candidate.statements[owner]!.name, rows.map(r => [r.partIndex, r.slot, r.declaration?.statementId])
+    ])).toEqual([["G", [[null, 0, "proof:1"]]], ["Use", [[null, 0, "proof:1"]]],
+      ["E", [[null, 0, "proof:1"], [0, 0, "proof:1"]]]]);
+  });
 });

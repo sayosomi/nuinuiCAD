@@ -681,3 +681,103 @@ it.each([[true, true], [false, true], [true, false], [false, false]] as const)(
     }
   }
 );
+
+it.each([
+  ["point", "point", "coordinate(x: 3, y: 4)", "segment(start: (0, 0), end: Subject)", point(3, 4), "[First, Last]"],
+  ["line", "line", "segment(start: (0, 0), end: (3, 4))", "segment(start: (0, 0), end: Subject#end)", line(0, 0, 3, 4), "[First, Last]"],
+  ["line", "path", "join(paths: [Base], closed: false)", "segment(start: (0, 0), end: (3, 4))",
+    { kind: "joinedPath", start: xy(0, 0), end: xy(3, 4), length: 5 }, ""]
+] as const)("#2387 preserves %s %s values, authored vs inherited paint and selected output through actual Rust", async (category, type, initializer, consumer, expected, selectors) => {
+  const original = [
+    "nui 1", "style First {", "  color: #AF2311,", "  width: 5px,", "}",
+    "style Last {", "  color: #3A729B,", "  width: 2px,", "}",
+    "style Wrapper {", "  color: #572C83,", "  width: 4px,", "}",
+    "layer Ink", "group Pattern[Wrapper] {",
+    "  line Base in Ink = segment(start: (0, 0), end: (3, 4))",
+    `  ${category} Subject${selectors} in Ink = ${initializer}`,
+    `  line Consumer in Ink = ${consumer}`,
+    "}", "layout L {", "  place Pattern(at: (10, 20))", "}",
+    "print Print(layout: L, layers: [Ink], paper: a4, overlap: 0)",
+    "svg Vector(layout: L, layers: [Ink], margin: 0)"
+  ].join("\n");
+  const forward = planFor(original, "to-const");
+  expect(forward.proposedSource).toBe(original.replace(`${category} Subject`, `const Subject: ${type}`));
+  const inverse = verifyGeometryConstConversionSemantics(
+    { normalizedSource: forward.proposedSource, sourceRevision: 2 }, forward.candidate,
+    forward.proposedSource.indexOf("Subject"), "to-drawable"
+  );
+  if (inverse.status !== "candidate") throw new Error(inverse.reason);
+  expect(inverse.change.proposedSource).toBe(original);
+  const [before, constant] = await evaluateBoth(forward);
+  const [, restored] = await evaluateBoth(inverse.change);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string") throw new Error("expected a provisioned Rust executable");
+  const exporter = new RustEvaluationProcess(binary);
+  const directory = mkdtempSync(join(tmpdir(), "n2387-"));
+  try {
+    for (const [artifact, payload, drawn, stage] of [
+      [forward.before, before, true, "before"], [forward.candidate, constant, false, "constant"],
+      [inverse.change.candidate, restored, true, "restored"]
+    ] as const) {
+      const id = forward.header.statementId;
+      const color = selectors ? "#3a729b" : "#572c83";
+      const options = buildEvaluationOptions({ compiledDocument: artifact, evaluationLimitIndex: artifact.document.evaluationLimitIndex });
+      for (const engine of [payload, evaluateElementsReferencePayload(artifact.document.elements, options)]) {
+        checkPayload(engine, id, drawn, expected);
+        expect(engine.computedGeometry.filter(e => e.name === "Consumer" || e.name === "Base")).toHaveLength(2);
+        const result = evaluationPayloadToResult(engine);
+        const ink = artifact.sourceLexicalNamespace!.layerDeclarations.find(d => d.name === "Ink")!;
+        expect(artifact.document.sourceLayerMembershipsByElementId?.has(id)).toBe(drawn);
+        const presentation = projectCanvasLayerPresentation({
+          compiledDocument: artifact, elements: artifact.document.elements, evaluation: result, sourceVisibility: true
+        });
+        const visible = canvasLayerVisibleElementIds(new Set(engine.effectiveVisibleElementIds), presentation);
+        const names = engine.computedGeometry.filter(e => visible.has(e.elementId)).map(e => e.name).sort();
+        expect(names).toEqual(drawn ? ["Base", "Consumer", "Subject"] : ["Base", "Consumer"]);
+        if (drawn) {
+          expect(artifact.document.sourceLayerMembershipsByElementId?.get(id)).toMatchObject({ layerIdentity: ink.statementId });
+          expect(result.effectiveDrawingModifierStrokes?.get(id)).toMatchObject({
+            widthPx: selectors ? 2 : 4, color: { kind: "fixed", hex: color }
+          });
+        } else expect(result.effectiveDrawingModifierStrokes?.get(id)).toBeUndefined();
+        for (const name of ["Base", "Consumer"]) {
+          const geometry = engine.computedGeometry.find(e => e.name === name)!;
+          expect(geometry).toMatchObject(line(0, 0, 3, 4));
+          expect(result.effectiveDrawingModifierStrokes?.get(geometry.elementId)).toMatchObject({
+            widthPx: 4, color: { kind: "fixed", hex: "#572c83" }
+          });
+        }
+      }
+      for (const output of [...artifact.document.printOutputs, ...artifact.document.svgOutputs]) {
+        const plan = await evaluateOutputPlan({ compiledDocument: artifact, output, evaluate: async (elements, opts) => {
+          const prepared = prepareRustEvaluation(elements, opts);
+          expect(prepared.rustEligible).toBe(true);
+          const result = await evaluatePreparedRust(prepared, input => rust.evaluateInput(input));
+          expect(result.errors).toEqual([]);
+          return result;
+        } });
+        const printable = drawn && category !== "point";
+        expect(plan.placements[0]).toMatchObject({ at: { x: 10, y: 20 }, scale: 1, angleDeg: 0 });
+        expect(plan.drawables.map(d => d.name).sort()).toEqual(printable ? ["Base", "Consumer", "Subject"] : ["Base", "Consumer"]);
+        for (const name of ["Base", "Consumer"]) {
+          expect(plan.drawables.find(d => d.name === name)).toMatchObject({
+            start: xy(10, 20), end: xy(13, 24), stroke: { colorHex: "#572c83" }
+          });
+        }
+        if (printable) expect(plan.drawables.find(d => d.name === "Subject")).toMatchObject({ stroke: { colorHex: color } });
+        if (plan.kind === "svg") {
+          const file = join(directory, `${stage}.svg`);
+          expect(await exporter.exportOutput({ path: file, payload: plan.rustPayload })).toEqual({ exported: true });
+          const emitted = readFileSync(file, "utf8").toLowerCase();
+          expect(emitted.match(/<(?:line|path) /g)).toHaveLength(printable ? 3 : 2);
+          expect(emitted.match(/stroke="#572c83"/g)).toHaveLength(printable && !selectors ? 3 : 2);
+          expect(emitted.includes('stroke="#3a729b"')).toBe(printable && !!selectors);
+          expect(emitted).not.toContain('stroke="#af2311"');
+        }
+      }
+    }
+  } finally {
+    exporter.dispose();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 60_000);
