@@ -2686,7 +2686,6 @@ struct TransformationInspection {
 struct CommittedTransformationInspection {
     frame: InspectionFrame,
     value: f64,
-    target_id: ElementId,
     checkpoints: Vec<(String, Value)>,
 }
 
@@ -2695,12 +2694,14 @@ impl TransformationInspection {
         let selector = &self.selector;
         let committed = self.committed.filter(|candidate| {
             self.attempts == 1
-                && state
-                    .computed_geometry
-                    .get(&candidate.target_id)
-                    .and_then(|geometry| geometry.get("kind"))
-                    .and_then(Value::as_str)
-                    == Some("line")
+                && selector.targets.iter().all(|target| {
+                    state
+                        .computed_geometry
+                        .get(&target.owner_id)
+                        .and_then(|geometry| geometry.get("kind"))
+                        .and_then(Value::as_str)
+                        == Some("line")
+                })
                 && candidate.checkpoints.iter().all(|(key, geometry)| {
                     state.transformation_stage_geometry.get(key) == Some(geometry)
                 })
@@ -2817,15 +2818,7 @@ fn execute_transformation_invocation(
         .map(|order| order as usize);
     let selection = selected.filter(|request| {
         let selector = &request.selector;
-        let requested = &selector.targets[0];
-        let owner = requested.owner_id.as_str();
         let Some(source_targets) = recipe.get("targets").and_then(Value::as_array) else {
-            return false;
-        };
-        let [source] = source_targets.as_slice() else {
-            return false;
-        };
-        let [target] = targets else {
             return false;
         };
         recipe.get("construction").and_then(Value::as_str) == Some(selector.construction.as_str())
@@ -2843,24 +2836,34 @@ fn execute_transformation_invocation(
                 .and_then(Value::as_array)
                 .is_some_and(Vec::is_empty)
             && recipe.get("runtimeInstancePath").is_none()
-            && source.get("ownerId").and_then(Value::as_str) == Some(owner)
-            && source
-                .get("stagePath")
-                .and_then(Value::as_array)
-                .is_some_and(Vec::is_empty)
-            && source.get("occurrenceIndex").is_none()
-            && source.get("endpointKey").and_then(Value::as_str)
-                == requested.endpoint_key.as_deref()
-            && target.owner_id == owner
-            && target.runtime_owner_id == owner
-            && target.stage_path.is_empty()
-            && target.endpoint_key == requested.endpoint_key
-            && state
-                .elements_by_id
-                .get(owner)
-                .and_then(|index| state.elements.get(*index))
-                .and_then(element_type)
-                == Some("line")
+            && source_targets.len() == selector.targets.len()
+            && targets.len() == selector.targets.len()
+            && selector
+                .targets
+                .iter()
+                .zip(source_targets)
+                .zip(targets)
+                .all(|((requested, source), target)| {
+                    let owner = requested.owner_id.as_str();
+                    source.get("ownerId").and_then(Value::as_str) == Some(owner)
+                        && source
+                            .get("stagePath")
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty)
+                        && source.get("occurrenceIndex").is_none()
+                        && source.get("endpointKey").and_then(Value::as_str)
+                            == requested.endpoint_key.as_deref()
+                        && target.owner_id == owner
+                        && target.runtime_owner_id == owner
+                        && target.stage_path.is_empty()
+                        && target.endpoint_key == requested.endpoint_key
+                        && state
+                            .elements_by_id
+                            .get(owner)
+                            .and_then(|index| state.elements.get(*index))
+                            .and_then(element_type)
+                            == Some("line")
+                })
     });
     let mut observed = None;
     let scalar_materialized = if let Some(entries) = numeric_entries_by_element_id.get(recipe_id) {
@@ -2954,7 +2957,8 @@ fn execute_transformation_invocation(
         .get("id")
         .and_then(Value::as_str)
         .map(|id| format!("$recipe-prefix:{id}"));
-    let mut observed_checkpoints = observed.as_ref().map(|_| Vec::with_capacity(3));
+    let mut observed_checkpoints = observed.as_ref().map(|_| Vec::new());
+    let mut terminal_targets = 0;
     for target in targets {
         let Some(output) = state
             .computed_geometry
@@ -3003,6 +3007,11 @@ fn execute_transformation_invocation(
                 output.clone(),
                 &mut observed_checkpoints,
             );
+            if observed_checkpoints.is_some()
+                && output.get("kind").and_then(Value::as_str) == Some("line")
+            {
+                terminal_targets += 1;
+            }
             path.push("final".to_owned());
             record_transformation_checkpoint(
                 state,
@@ -3019,23 +3028,13 @@ fn execute_transformation_invocation(
             );
         }
     }
-    if let (Some(request), Some((frame, value)), Some(checkpoints), [target]) =
-        (selection, observed, observed_checkpoints, targets)
+    if let (Some(request), Some((frame, value)), Some(checkpoints)) =
+        (selection, observed, observed_checkpoints)
     {
-        let id = &target.runtime_owner_id;
-        if kernel_committed
-            && checkpoints.len() >= 2
-            && state
-                .computed_geometry
-                .get(id)
-                .and_then(|geometry| geometry.get("kind"))
-                .and_then(Value::as_str)
-                == Some("line")
-        {
+        if kernel_committed && terminal_targets == request.selector.targets.len() {
             request.committed = Some(CommittedTransformationInspection {
                 frame,
                 value,
-                target_id: id.clone(),
                 checkpoints,
             });
         }

@@ -2203,14 +2203,15 @@ const typedDrawableHits = (compiled: CompiledDslDocument, site: DrawableCaretSit
 };
 
 /** Compiled address for an authored transformation argument, not a declaration result. */
-type InspectedTransformation = "move" | "extend" | "mirrorMove";
+type InspectedTransformation = "move" | "extend" | "mirrorMove" | "edge";
 
-const transformationInspectionSlotLimits = { move: 6, extend: 2, mirrorMove: 4 } as const;
+const transformationInspectionSlotLimits = { move: 6, extend: 2, mirrorMove: 4, edge: 1 } as const;
 const isInspectedTransformation = (value: unknown): value is InspectedTransformation =>
   typeof value === "string" && Object.hasOwn(transformationInspectionSlotLimits, value);
 
 export const isCanonicalTransformationInspectionSlot = (construction: unknown, path: unknown, key: unknown): boolean => {
   if (construction === "move" && (path === "scale" || path === "angleDeg")) return key === path;
+  if (construction === "edge") return path === "intersectionIndex" && key === path;
   if (typeof path !== "string" || key !== path.replace(".", ":")) return false;
   switch (construction) {
     case "move": return /^(startPoint|endPoint)\.[xy]$/.test(path);
@@ -2229,7 +2230,7 @@ export type TransformationNumericInspectionSelector = ScalarInspectionAddress & 
   sourceOrder: number;
   construction: InspectedTransformation;
   stageName: string;
-  targets: readonly [{ ownerId: string; stagePath: readonly []; endpointKey?: "start" | "end" }];
+  targets: readonly { ownerId: string; stagePath: readonly []; endpointKey?: "start" | "end" }[];
   parameterPath: string;
   parameterKey: string;
 };
@@ -2283,19 +2284,26 @@ const currentTransformationNumericSlots = (compiled: CompiledDslDocument, index:
       recipe.sourceStatementIndex !== index || recipe.construction !== statement.construction ||
       recipe.operation.kind !== statement.construction ||
       !recipe.enabled || recipe.runtimeInstancePath !== undefined || recipe.recipeOwnerPath.length !== 0 ||
-      recipe.stageName !== transformationPrefixName(index) || recipe.targets.length !== 1) return null;
+      recipe.stageName !== transformationPrefixName(index) ||
+      recipe.targets.length !== (statement.construction === "edge" ? 2 : 1)) return null;
   const sourceOrder = recipe.runtimeSourceOrder ?? index;
   if (sourceOrder !== index) return null;
-  const target = recipe.targets[0]!;
-  const owner = compiled.statementMap?.byElementId.get(target.ownerId);
-  if (target.stagePath.length !== 0 || target.occurrenceIndex !== undefined ||
-      (statement.construction === "extend" ? target.endpointKey !== "start" && target.endpointKey !== "end" : target.endpointKey !== undefined) ||
-      !owner || owner.sourceRevision !== revision || reverse.get(target.ownerId) !== owner.statementIndex ||
-      forward.get(owner.statementIndex) !== target.ownerId ||
-      compiled.statementMap?.elementIdByStatementIndex.get(owner.statementIndex) !== target.ownerId ||
-      !provenOrdinaryScope(compiled, owner.statementIndex, revision)) return null;
-  const line = compiled.sourceElementsByStatementIndex.get(owner.statementIndex);
-  if (line?.id !== target.ownerId || line.type !== "line" || compiled.statements[owner.statementIndex]?.kind !== "element") return null;
+  const seenTargets = new Set<string>();
+  const targets: TransformationNumericInspectionSelector["targets"][number][] = [];
+  for (const target of recipe.targets) {
+    const endpoint = statement.construction === "extend" || statement.construction === "edge";
+    const owner = compiled.statementMap?.byElementId.get(target.ownerId);
+    if (seenTargets.has(target.ownerId) || target.stagePath.length !== 0 || target.occurrenceIndex !== undefined ||
+        (endpoint ? target.endpointKey !== "start" && target.endpointKey !== "end" : target.endpointKey !== undefined) ||
+        !owner || owner.sourceRevision !== revision || reverse.get(target.ownerId) !== owner.statementIndex ||
+        forward.get(owner.statementIndex) !== target.ownerId ||
+        compiled.statementMap?.elementIdByStatementIndex.get(owner.statementIndex) !== target.ownerId ||
+        !provenOrdinaryScope(compiled, owner.statementIndex, revision)) return null;
+    const line = compiled.sourceElementsByStatementIndex.get(owner.statementIndex);
+    if (line?.id !== target.ownerId || line.type !== "line" || compiled.statements[owner.statementIndex]?.kind !== "element") return null;
+    seenTargets.add(target.ownerId);
+    targets.push({ ownerId: target.ownerId, stagePath: [], ...(target.endpointKey ? { endpointKey: target.endpointKey } : {}) });
+  }
 
   let invalidProbe = false;
   const order = (position: number) => {
@@ -2335,7 +2343,7 @@ const currentTransformationNumericSlots = (compiled: CompiledDslDocument, index:
     slots.push({ root, value, base: {
       mode: "transformation", ownerKind: "transformationNumeric", recipeId: id, sourceStatementId: id,
       sourceStatementIndex: index, sourceOrder, construction: statement.construction, stageName: recipe.stageName,
-      targets: [{ ownerId: target.ownerId, stagePath: [], ...(target.endpointKey ? { endpointKey: target.endpointKey } : {}) }],
+      targets,
       parameterPath: input.parameterPath, parameterKey: input.parameterKey, rootSpan: root.span
     } });
   }
@@ -2348,10 +2356,12 @@ const sameTransformationOwner = (
 ) => left.mode === right.mode && left.ownerKind === right.ownerKind && left.recipeId === right.recipeId &&
   left.sourceStatementId === right.sourceStatementId && left.sourceStatementIndex === right.sourceStatementIndex &&
   left.sourceOrder === right.sourceOrder && left.construction === right.construction && left.stageName === right.stageName &&
-  left.targets[0].ownerId === right.targets[0].ownerId && left.targets[0].endpointKey === right.targets[0].endpointKey &&
+  left.targets.length === right.targets.length &&
+  left.targets.every((target, index) => target.ownerId === right.targets[index]?.ownerId &&
+    target.endpointKey === right.targets[index]?.endpointKey) &&
   left.parameterPath === right.parameterPath && left.parameterKey === right.parameterKey && sameSpan(left.rootSpan, right.rootSpan);
 
-const sameTransformationInspectionAddress = (
+export const sameTransformationInspectionAddress = (
   left: TransformationNumericInspectionSelector, right: TransformationNumericInspectionSelector
 ) => sameTransformationOwner(left, right) && sameSpan(left.targetSpan, right.targetSpan) &&
   left.targetPath.length === right.targetPath.length &&

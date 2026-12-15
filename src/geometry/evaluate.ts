@@ -689,7 +689,7 @@ export const evaluateElements = (
   const transformationInspection = inspectionSelector?.mode === "transformation" ? inspectionSelector : undefined;
   let committedTransformationInspection: {
     value: ScalarEvaluation;
-    targetId: ElementId;
+    targets: NonNullable<typeof transformationInspection>["targets"];
     checkpoints: readonly { key: string; geometry: ComputedGeometry }[];
   } | undefined;
   const linearMutationResolver = linearMutationEnabled
@@ -3650,22 +3650,21 @@ export const evaluateElements = (
     const rawSynthetic = transformationSyntheticElement(recipe, targets);
     const scalarSourceOrder = recipe.runtimeSourceOrder ?? recipe.sourceStatementIndex;
     const recipeEntries = transformationNumericBindingsByRecipeId.get(recipe.id);
-    const actual = targets[0];
-    const source = recipe.targets[0];
-    const selectedTarget = selected?.targets[0];
     const admitsInspection = selected && firstSelectedAttempt && recipe.enabled && recipe.construction === selected.construction &&
       recipe.operation.kind === selected.construction && recipe.sourceStatementId === selected.sourceStatementId &&
       recipe.sourceStatementIndex === selected.sourceStatementIndex && scalarSourceOrder === selected.sourceOrder &&
       recipe.stageName === selected.stageName && recipe.recipeOwnerPath.length === 0 && recipe.runtimeInstancePath === undefined &&
-      targets.length === 1 && recipe.targets.length === 1 && !!actual && !!source &&
-      actual.ownerId === selectedTarget?.ownerId && actual.runtimeOwnerId === selectedTarget.ownerId &&
-      source.ownerId === selectedTarget.ownerId && actual.endpointKey === selectedTarget.endpointKey &&
-      actual.stagePath.length === 0 && source.stagePath.length === 0 && actual.occurrenceIndex === undefined &&
-      source.occurrenceIndex === undefined && source.endpointKey === selectedTarget.endpointKey &&
-      !options.moduleMaterialization && !generatedOwnerIds.has(actual.ownerId) &&
-      runtimeElementsById.get(actual.runtimeOwnerId)?.type === "line" &&
-      elementsById.get(actual.ownerId)?.type === "line";
-    const selectedEntry = admitsInspection && recipeEntries && recipeEntries.length <= 6
+      targets.length === selected.targets.length && recipe.targets.length === selected.targets.length &&
+      !options.moduleMaterialization && selected.targets.every(({ ownerId, endpointKey }, index) => {
+        const actual = targets[index];
+        const source = recipe.targets[index];
+        return !!actual && !!source && actual.ownerId === ownerId && actual.runtimeOwnerId === ownerId && source.ownerId === ownerId &&
+          actual.endpointKey === endpointKey && source.endpointKey === endpointKey &&
+          actual.stagePath.length === 0 && source.stagePath.length === 0 &&
+          actual.occurrenceIndex === undefined && source.occurrenceIndex === undefined && !generatedOwnerIds.has(ownerId) &&
+          runtimeElementsById.get(ownerId)?.type === "line" && elementsById.get(ownerId)?.type === "line";
+      });
+    const selectedEntry = admitsInspection && recipeEntries && recipeEntries.length <= (selected.construction === "edge" ? 1 : 6)
       ? recipeEntries.filter(entry => entry.parameterPath === selected.parameterPath || entry.parameterKey === selected.parameterKey)
       : undefined;
     const typedEntry = selectedEntry?.length === 1 && selectedEntry[0]?.typedExpression &&
@@ -3748,6 +3747,9 @@ export const evaluateElements = (
       return;
     }
 
+    const checkpoints: { key: string; geometry: ComputedGeometry }[] | undefined =
+      kernelCommits === 1 && observed && selected ? [] : undefined;
+    let terminalTargets = 0;
     for (const target of targets) {
       const output = computedGeometry.get(target.runtimeOwnerId);
       if (!output) continue;
@@ -3757,55 +3759,32 @@ export const evaluateElements = (
           stage => stage.ownerId === target.ownerId && stage.stagePath.length === 1 && stage.stagePath[0] === alias
         );
         if (publishesAlias) {
-          transformationStageGeometry.set(transformationStageKey(target.runtimeOwnerId, undefined, [alias]), structuredClone(output));
+          const key = transformationStageKey(target.runtimeOwnerId, undefined, [alias]);
+          const geometry = structuredClone(output);
+          transformationStageGeometry.set(key, geometry);
+          checkpoints?.push({ key, geometry });
         }
-        transformationStageGeometry.set(
-          transformationStageKey(
-            target.runtimeOwnerId,
-            undefined,
-            [...target.stagePath, recipe.stageName]
-          ),
-          structuredClone(output)
-        );
-        transformationStageGeometry.set(
-          transformationStageKey(
-            target.runtimeOwnerId,
-            undefined,
-            [...target.stagePath, recipe.stageName, "final"]
-          ),
-          structuredClone(output)
-        );
+        const key = transformationStageKey(target.runtimeOwnerId, undefined, [...target.stagePath, recipe.stageName]);
+        const geometry = structuredClone(output);
+        transformationStageGeometry.set(key, geometry);
+        checkpoints?.push({ key, geometry });
+        const finalKey = transformationStageKey(target.runtimeOwnerId, undefined, [...target.stagePath, recipe.stageName, "final"]);
+        const final = structuredClone(output);
+        transformationStageGeometry.set(finalKey, final);
+        if (checkpoints && output.kind === "line") {
+          checkpoints.push({ key: finalKey, geometry: final });
+          terminalTargets++;
+        }
       } else if (target.stagePath.length > 0) {
         transformationStageGeometry.set(
-          transformationStageKey(
-            target.runtimeOwnerId,
-            undefined,
-            [...target.stagePath, "final"]
-          ),
+          transformationStageKey(target.runtimeOwnerId, undefined, [...target.stagePath, "final"]),
           structuredClone(output)
         );
       }
     }
-    if (kernelCommits === 1 && observed && selected && actual && recipe.stageName) {
-      const id = actual.runtimeOwnerId;
-      if (computedGeometry.get(id)?.kind === "line") {
-        const checkpoints: { key: string; geometry: ComputedGeometry }[] = [];
-        const paths = [[recipe.stageName], [recipe.stageName, "final"]];
-        const alias = `$recipe-prefix:${recipe.id}`;
-        if (transformationPlanByRecipeIndex.get(recipeIndex)?.outputStages.some(
-          stage => stage.ownerId === actual.ownerId && stage.stagePath.length === 1 && stage.stagePath[0] === alias
-        )) paths.push([alias]);
-        for (const path of paths) {
-          const key = transformationStageKey(id, undefined, path);
-          const geometry = transformationStageGeometry.get(key);
-          if (geometry?.kind !== "line") break;
-          checkpoints.push({ key, geometry });
-        }
-        if (checkpoints.length === paths.length) {
-          inspection?.accept(observed.frame, true);
-          committedTransformationInspection = { value: observed.value, targetId: id, checkpoints };
-        }
-      }
+    if (checkpoints && observed && selected && terminalTargets === selected.targets.length) {
+      inspection?.accept(observed.frame, true);
+      committedTransformationInspection = { value: observed.value, targets: selected.targets, checkpoints };
     }
     for (const target of targets) {
       if (target.stagePath.length > 0) {
@@ -4511,7 +4490,7 @@ export const evaluateElements = (
   let inspectionResult;
   if (inspection && transformationInspection) {
     const committed = committedTransformationInspection;
-    const survived = committed && computedGeometry.get(committed.targetId)?.kind === "line" &&
+    const survived = committed && committed.targets.every(target => computedGeometry.get(target.ownerId)?.kind === "line") &&
       committed.checkpoints.every(({ key, geometry }) => transformationStageGeometry.get(key) === geometry);
     inspectionResult = inspection.result(survived ? committed.value : undefined);
   } else if (inspection && inspectionSelector?.ownerKind !== undefined) {

@@ -2,7 +2,7 @@ import type {
   CadElement, ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
   ScalarInspectionSelector, ScalarValue, TypedScalarExpression
 } from "@nuinuicad/nui-language";
-import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isCanonicalTransformationInspectionSlot, isDrawableNumericInspectionKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, isStaticDrawableNumericInspectionNode, isStaticTransformationNumericInspectionNode, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
+import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isCanonicalTransformationInspectionSlot, isDrawableNumericInspectionKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, sameTransformationInspectionAddress, isStaticDrawableNumericInspectionNode, isStaticTransformationNumericInspectionNode, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
 
 const MAX_NODES = 20_000;
 const MAX_BYTES = 1_048_576;
@@ -51,8 +51,10 @@ const selectorBytes = (selector: ScalarInspectionSelector) => jsonObjectBytes([
         ["sourceStatementId", jsonStringBytes(selector.sourceStatementId)], ["sourceStatementIndex", jsonNumberBytes],
         ["sourceOrder", jsonNumberBytes], ["construction", jsonStringBytes(selector.construction)],
         ["stageName", jsonStringBytes(selector.stageName)],
-        ["targets", 2 + jsonObjectBytes([["ownerId", jsonStringBytes(selector.targets[0].ownerId)], ["stagePath", 2],
-          ...(selector.targets[0].endpointKey ? [["endpointKey", jsonStringBytes(selector.targets[0].endpointKey)]] as const : [])])],
+        ["targets", selector.targets.reduce((bytes, target, index) => bytes + (index > 0 ? 1 : 0) + jsonObjectBytes([
+          ["ownerId", jsonStringBytes(target.ownerId)], ["stagePath", 2],
+          ...(target.endpointKey ? [["endpointKey", jsonStringBytes(target.endpointKey)]] as const : [])
+        ]), 2)],
         ["parameterPath", jsonStringBytes(selector.parameterPath)], ["parameterKey", jsonStringBytes(selector.parameterKey)]] as const
     : selector.ownerKind !== undefined
     ? [["ownerKind", jsonStringBytes(selector.ownerKind)], ["elementId", jsonStringBytes(selector.elementId)],
@@ -94,12 +96,16 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
         typeof wire.recipeId !== "string" || !wire.recipeId || wire.recipeId !== wire.sourceStatementId ||
         !natural(wire.sourceStatementIndex) || wire.sourceOrder !== wire.sourceStatementIndex ||
         wire.stageName !== `$prefix:${wire.sourceStatementIndex}` ||
-        !isCanonicalTransformationInspectionSlot(wire.construction, wire.parameterPath, wire.parameterKey) || !Array.isArray(wire.targets) || wire.targets.length !== 1) return false;
-    const target: unknown = wire.targets[0];
-    const endpoint = wire.construction === "extend";
-    if (!keys(target, endpoint ? ["ownerId", "stagePath", "endpointKey"] : ["ownerId", "stagePath"]) ||
-        typeof target.ownerId !== "string" || !target.ownerId || !Array.isArray(target.stagePath) || target.stagePath.length ||
-        endpoint && target.endpointKey !== "start" && target.endpointKey !== "end") return false;
+        !isCanonicalTransformationInspectionSlot(wire.construction, wire.parameterPath, wire.parameterKey) ||
+        !Array.isArray(wire.targets) || wire.targets.length !== (wire.construction === "edge" ? 2 : 1)) return false;
+    const endpoint = wire.construction === "extend" || wire.construction === "edge";
+    const owners = new Set<string>();
+    for (const target of wire.targets as unknown[]) {
+      if (!keys(target, endpoint ? ["ownerId", "stagePath", "endpointKey"] : ["ownerId", "stagePath"]) ||
+          typeof target.ownerId !== "string" || !target.ownerId || !Array.isArray(target.stagePath) || target.stagePath.length ||
+          endpoint && target.endpointKey !== "start" && target.endpointKey !== "end" || owners.has(target.ownerId)) return false;
+      owners.add(target.ownerId);
+    }
   } else if (drawable) {
     if (wire.ownerKind !== "drawableNumeric" && wire.ownerKind !== "drawableNumericLiteral" || typeof wire.elementId !== "string" || !wire.elementId ||
         !isDrawableNumericInspectionKey(wire.parameterKey)) return false;
@@ -419,12 +425,7 @@ export const sameScalarInspectionSelector = (
   left === right || !!left && !!right &&
   left.mode === right.mode &&
   (left.mode === "transformation"
-    ? right.mode === "transformation" && left.recipeId === right.recipeId && left.sourceStatementId === right.sourceStatementId &&
-      left.sourceStatementIndex === right.sourceStatementIndex && left.sourceOrder === right.sourceOrder &&
-      left.construction === right.construction && left.stageName === right.stageName &&
-      left.targets[0].ownerId === right.targets[0].ownerId && left.targets[0].endpointKey === right.targets[0].endpointKey &&
-      left.parameterPath === right.parameterPath &&
-      left.parameterKey === right.parameterKey
+    ? right.mode === "transformation" && sameTransformationInspectionAddress(left, right)
     : left.ownerKind !== undefined
     ? right.ownerKind === left.ownerKind && left.elementId === right.elementId && left.parameterKey === right.parameterKey
     : right.ownerKind === undefined && left.bindingId === right.bindingId && left.sourceOrder === right.sourceOrder &&
