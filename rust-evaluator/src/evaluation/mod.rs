@@ -518,9 +518,7 @@ fn scoped_string_iteration_binding_ids<'a>(
     binding_versions: Option<&ValidatedBindingVersions>,
     declared_ids: &HashSet<&str>,
 ) -> HashSet<&'a str> {
-    let (Some(program), None, Some(entries)) =
-        (scalar_program, binding_versions, payload.as_array())
-    else {
+    let Some(entries) = payload.as_array() else {
         return HashSet::new();
     };
     if !entries.iter().any(|entry| {
@@ -531,6 +529,11 @@ fn scoped_string_iteration_binding_ids<'a>(
     }) {
         return HashSet::new();
     }
+    let string_collections = match (scalar_program, binding_versions) {
+        (Some(program), None) => program.string_collection_value_ids(),
+        (None, Some(versions)) => versions.string_collection_value_ids(),
+        _ => return HashSet::new(),
+    };
     let mut elements = HashMap::new();
     for element in &input.elements {
         let Some(id) = element.get("id").and_then(Value::as_str) else {
@@ -541,7 +544,6 @@ fn scoped_string_iteration_binding_ids<'a>(
             .and_modify(|entry| *entry = None)
             .or_insert(Some(element));
     }
-    let string_collections = program.string_collection_value_ids();
     let element_for = |id: &str| elements.get(id).and_then(|value| *value);
     let has_owner = |entry: &Value, binding_id: &str| {
         let Some(mut element) = entry
@@ -564,7 +566,13 @@ fn scoped_string_iteration_binding_ids<'a>(
         }
         let mut visited = HashSet::new();
         let mut owns_id = false;
-        while let Some(owner_id) = element.get("parentGroupId").and_then(Value::as_str) {
+        while let Some(parent) = element
+            .get("parentGroupId")
+            .filter(|value| !value.is_null())
+        {
+            let Some(owner_id) = parent.as_str().filter(|id| !id.is_empty()) else {
+                return false;
+            };
             if !visited.insert(owner_id) {
                 return false;
             }
@@ -580,7 +588,13 @@ fn scoped_string_iteration_binding_ids<'a>(
             if element_type(owner) == Some("forGroup")
                 && binding_id == format!("binding:iteration:{owner_id}")
             {
-                owns_id = owner
+                // Real ordered owners have their own binding admission. Only
+                // a generic for-group may contribute a supplemental ID here.
+                owns_id = !binding_versions.is_some_and(|versions| {
+                    versions
+                        .for_group_owners_by_element_id
+                        .contains_key(owner_id)
+                }) && owner
                     .get("iterationSourceValueId")
                     .and_then(Value::as_str)
                     .is_some_and(|collection| string_collections.contains(collection))
@@ -817,6 +831,82 @@ mod scoped_string_iteration_property_tests {
             false_admissions.is_empty(),
             "unexpected decoder admissions: {false_admissions:?}"
         );
+    }
+
+    #[test]
+    fn ordered_string_admission_uses_decoded_collection_producer_types() {
+        let mut input = fixture();
+        let payload = json!([binding("label", "loop", "string")]);
+        input.property_bindings = Some(payload.clone());
+        input.text_property_bindings = Some(payload);
+        let source_orders: Vec<_> = input
+            .elements
+            .iter()
+            .enumerate()
+            .map(|(source_order, element)| {
+                json!({
+                    "elementId": element["id"],
+                    "sourceOrder": source_order
+                })
+            })
+            .collect();
+        let empty = json!({"valueId":"words","kind":"literal","members":[]});
+        let literal = json!({"valueId":"source","kind":"literal","members":[
+            {"kind":"literal","type":{"kind":"string"},"value":{"kind":"string","value":"word"}}
+        ]});
+        let numeric = json!({"valueId":"source","kind":"literal","members":[
+            {"kind":"literal","type":{"kind":"number"},"value":{"kind":"number","value":7}}
+        ]});
+        let alias = json!({"valueId":"words","kind":"alias","targetValueId":"source"});
+        let cycle = json!({"valueId":"source","kind":"alias","targetValueId":"words"});
+        let mapped = json!({"valueId":"words","kind":"map","sourceValueId":"source",
+            "sourceElementType":{"kind":"number"},"resultElementType":{"kind":"string"},
+            "binderId":"local","sourceOrder":0,"body":{"kind":"stringLiteral","type":{"kind":"string"},
+                "value":"mapped","span":{"start":0,"end":1}}});
+        for (label, collections, expected) in [
+            ("empty", vec![empty], true),
+            (
+                "alias with String source",
+                vec![alias.clone(), literal.clone()],
+                true,
+            ),
+            (
+                "alias with Number source",
+                vec![alias.clone(), numeric.clone()],
+                false,
+            ),
+            ("absent source", vec![alias.clone()], false),
+            ("cyclic source", vec![alias, cycle], false),
+            (
+                "typed numeric-to-string producer",
+                vec![mapped.clone(), numeric],
+                true,
+            ),
+            ("map source type disagreement", vec![mapped, literal], false),
+        ] {
+            let versions = scalars::validate_binding_versions_payload(
+                &json!({"versions":[],"elementSourceOrders":source_orders,"collectionValues":collections}),
+                &input.elements,
+            ).expect("collection fixture has a valid decoded ordered envelope");
+            for result in [
+                decode_property_bindings(&input, None, Some(&versions)),
+                decode_text_property_bindings(&input, None, Some(&versions)),
+            ] {
+                if expected {
+                    let entries = result.expect(label).unwrap();
+                    assert_eq!(
+                        entries[0].binding_id.as_deref(),
+                        Some("binding:iteration:loop")
+                    );
+                } else {
+                    let error = result.expect_err(label);
+                    assert!(
+                        error.code.ends_with("invalid-binding-id"),
+                        "{label}: {error:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
