@@ -244,11 +244,6 @@ impl<'a> IterationScalarBindingResolver<'a> {
         self
     }
     pub(crate) fn with_local_declarations(mut self, iteration_binding_ids: &[String]) -> Self {
-        let scopes = iteration_binding_ids
-            .iter()
-            .filter_map(|id| id.strip_prefix("binding:iteration:"))
-            .map(|owner| format!("for:{owner}"))
-            .collect();
         let binders = iteration_binding_ids
             .iter()
             .filter_map(|id| {
@@ -267,7 +262,10 @@ impl<'a> IterationScalarBindingResolver<'a> {
                     .map(|value| (id.clone(), value))
             })
             .collect();
-        self.declarations = self.base.iteration_declaration_resolver(scopes, binders);
+        self.declarations = self.base.iteration_declaration_resolver(
+            iteration_binding_ids.iter().cloned().collect(),
+            binders,
+        );
         self
     }
 

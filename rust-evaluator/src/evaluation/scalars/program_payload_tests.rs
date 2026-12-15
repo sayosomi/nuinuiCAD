@@ -97,6 +97,29 @@ fn accepts_task_19_program_wire_shape_and_task_17_ast_spans() {
 }
 
 #[test]
+fn ordinary_iteration_owner_is_explicit_not_a_lexical_scope_prefix() {
+    let mut wire = valid_program();
+    wire["statements"][0]["scopeId"] = json!("group:local");
+    wire["statements"][0]["iterationOwnerBindingId"] = json!("binding:iteration:outer");
+    let checked = validate_scalar_program_payload(&wire).unwrap();
+    assert_eq!(
+        checked.statements[0].iteration_owner_binding_id.as_deref(),
+        Some("binding:iteration:outer")
+    );
+    wire["statements"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("iterationOwnerBindingId");
+    wire["statements"][0]["scopeId"] = json!("for:lexical-only");
+    let checked = validate_scalar_program_payload(&wire).unwrap();
+    assert!(checked.statements[0].iteration_owner_binding_id.is_none());
+    for invalid in [json!(null), json!(123), json!("")] {
+        wire["statements"][0]["iterationOwnerBindingId"] = invalid;
+        assert!(validate_scalar_program_payload(&wire).is_err());
+    }
+}
+
+#[test]
 fn rejects_invalid_envelope_and_duplicate_binding_ids() {
     let mut duplicate = valid_program();
     let repeated_statement = duplicate["statements"][0].clone();

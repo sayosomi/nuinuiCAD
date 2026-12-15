@@ -909,14 +909,8 @@ export const evaluateElements = (
 
     const iterationValue = (binding: ForGroupIterationBinding): ScalarEvaluation =>
       binding.scalarValueOverride ?? { status: "ok", type: { kind: "number" }, value: { kind: "number", value: binding.value } };
-    const prefix = "binding:iteration:";
-    const scopes = new Set<string>();
-    const binders = new Map<BindingId, ScalarEvaluation>();
-    for (const binding of iterationVariables) {
-      if (binding.bindingId.startsWith(prefix)) scopes.add(`for:${binding.bindingId.slice(prefix.length)}`);
-      binders.set(binding.bindingId, iterationValue(binding));
-    }
-    const resolve = declarationResolver?.forIteration?.(scopes, binders) ?? base;
+    const binders = new Map(iterationVariables.map(binding => [binding.bindingId, iterationValue(binding)]));
+    const resolve = declarationResolver?.forIteration?.(new Set(binders.keys()), binders) ?? base;
     const lookup = (bindingId: BindingId): ScalarEvaluation => {
       for (let index = iterationVariables.length - 1; index >= 0; index--) {
         const candidate = iterationVariables[index]!;
