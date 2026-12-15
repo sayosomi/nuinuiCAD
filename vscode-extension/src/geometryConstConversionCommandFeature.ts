@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { verifyGeometryConstConversionSemantics, type GeometryConstConversionDirection, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { proveGeometryConstConversion } from "../../src/geometry/geometryConstConversionProof";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
+import { nativeShowQuickPick } from "./nativeQuickInput";
 import { normalizedOffsetFromRaw, normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
 
 export const geometryConstConversionCommands = {
@@ -230,7 +231,7 @@ export const registerVscodeGeometryConstConversionFeature = ({
         }
         let target: (typeof action.locations)[number] | undefined = action.locations[0];
         if (action.locations.length > 1) {
-          target = await vscode.window.showQuickPick(action.locations.map(item => ({
+          target = await nativeShowQuickPick(action.locations.map(item => ({
             ...item,
             description: `L${vscodeRangeForNormalized(document, raw, item.range).start.line + 1}`
           })), { placeHolder: ja ? "関連する変形操作を選択" : "Select a related transformation" });

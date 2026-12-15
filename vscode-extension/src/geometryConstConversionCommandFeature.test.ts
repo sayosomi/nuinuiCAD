@@ -441,6 +441,7 @@ describe("#2388 registered rejection text and navigation classification", () => 
       await state.execute();
       await vi.waitFor(() => expect(mocks.choose).toHaveBeenCalledOnce());
       expect(mocks.choose.mock.calls[0]![0]).toHaveLength(2);
+      expect(mocks.choose.mock.calls[0]![1]).toMatchObject({ignoreFocusOut:true});
       if (choose) await vi.waitFor(() => expect(state.revealRange).toHaveBeenCalledExactlyOnceWith({
         start:original.lastIndexOf("move A"),end:original.lastIndexOf("move A")+4
       }));
