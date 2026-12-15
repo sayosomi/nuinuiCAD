@@ -2512,17 +2512,24 @@ describe("Canvas drag frame continuity", () => {
       if (command === "movePointElementByDelta") return movePointElementByDelta(context);
       if (command === "moveBezierHandleByDelta") return moveBezierHandleByDelta(context);
     });
+    const fillText = vi.fn<(text: string, x: number, y: number) => void>();
     const drawingContext = {
       arc: vi.fn(),
       bezierCurveTo: vi.fn(),
       beginPath: vi.fn(),
-      clearRect: vi.fn(),
+      clearRect: vi.fn(() => fillText.mockClear()),
+      fillText,
       fill: vi.fn(),
       fillRect: vi.fn(),
       lineTo: vi.fn(),
       moveTo: vi.fn(),
       setLineDash: vi.fn(),
       setTransform: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      strokeText: vi.fn(),
       stroke: vi.fn()
     };
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
@@ -2743,7 +2750,7 @@ describe("Canvas drag frame continuity", () => {
     };
     const view = render(<VSCodeDrawingCanvas {...props} />);
     const viewport = preparePointerCapture(canvasFocusRef.current!);
-    const label = () => view.container.querySelector(".overlay-text")?.textContent;
+    const label = () => drawing.fillText.mock.calls.find(([text]) => text.startsWith("direct="))?.[0];
     expect(label()).toBe(initial.label);
     expect(acquire).not.toHaveBeenCalled();
     const editSourceNormally = (text: string) => {
@@ -2800,7 +2807,7 @@ describe("Canvas drag frame continuity", () => {
     expect(listGraphEdges).not.toHaveBeenCalled();
     expect(project.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(project.mock.calls.every(([plan]) => plan.size === 1)).toBe(true);
-    expect(view.container.textContent).toContain("fixed-23");
+    expect(drawing.fillText.mock.calls.map(([text]) => text)).toContain("fixed-23");
     fireEvent.keyDown(viewport, { key: "Shift", shiftKey: true });
     expect(label()).toBe(initial.label);
     fireEvent.pointerMove(viewport, { buttons: 1, clientX: 250, clientY: 200, pointerId: 1, shiftKey: true });
@@ -2914,7 +2921,7 @@ describe("Canvas drag frame continuity", () => {
     expect(expected).not.toBe(initial.label);
     const ref = createRef<HTMLDivElement>();
     const postCanonicalSourceText = vi.fn();
-    const view = render(<VSCodeDrawingCanvas
+    render(<VSCodeDrawingCanvas
       evaluation={initial.evaluation}
       evaluationState={makeEvaluationState(initial.evaluation, initial.state.compiledDocumentRevision, { status: "ready" })}
       canvasFocusRef={ref}
@@ -2923,7 +2930,7 @@ describe("Canvas drag frame continuity", () => {
       documentVersion={9}
     />);
     const viewport = preparePointerCapture(ref.current!);
-    const label = () => view.container.querySelector(".overlay-text")?.textContent;
+    const label = () => drawing.fillText.mock.calls.at(-1)?.[0];
     expect(label()).toBe(initial.label);
     act(() => useCadUiStore.getState().setSelectedElementId(initial.state.elements.find(el => el.name === "Bend")!.id));
     const handle = [...viewport.querySelectorAll(".overlay-bezier-handle-point")].find(point =>

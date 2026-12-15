@@ -765,7 +765,11 @@ host surface
 ```
 
 `DrawingCanvas` owns host-neutral interaction/render coordination.
-`canvasRenderer` owns main geometry presentation.
+`canvasRenderer` owns normal drawing, including text and reflected preview
+paint. Canvas and output share authored occurrence ordering in
+`authoredDrawingOrder.ts`. Canvas prepares that order from the presented runtime
+snapshot; ordinary hit testing reads its reverse while editor-only images,
+points, selection and Pick keep their presentation and interaction roles.
 `CanvasOverlay` and related helpers own interactive overlay presentation.
 
 Drag/gesture previews are ephemeral. Canonical source changes occur only at the

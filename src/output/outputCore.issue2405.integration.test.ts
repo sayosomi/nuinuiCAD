@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CanvasOverlay } from "../components/CanvasOverlay";
 import { LEGACY_CANVAS_THEME } from "../components/canvasTheme";
-import { renderCanvasGeometry } from "../components/canvasRenderer";
+import { renderCanvasGeometryFixture as renderCanvasGeometry } from "../../test/canvasRendererFixture";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";

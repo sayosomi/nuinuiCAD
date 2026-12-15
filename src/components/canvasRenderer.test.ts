@@ -14,7 +14,7 @@ import type {
 import type { MirrorCopyPreview } from "../geometry/evaluationTypes";
 import { canvasSelectionEligibleElementIds } from "../geometry/canvasSelectionEligibility";
 import { LEGACY_CANVAS_THEME, type CanvasTheme } from "./canvasTheme";
-import { renderCanvasGeometry } from "./canvasRenderer";
+import { renderCanvasGeometryFixture as renderCanvasGeometry } from "../../test/canvasRendererFixture";
 import { hitTestCanvasGeometry } from "./DrawingCanvasHitTest";
 
 const point = (elementId: string, x: number, y: number): ComputedPoint => ({
@@ -1299,4 +1299,24 @@ describe("renderCanvasGeometry", () => {
 
     expect(ctx.arc).toHaveBeenCalled();
   });
+});
+
+it("#2445 paints an authored foreground line after an earlier polyline even with Fill off", () => {
+  const back = polyline("Back", point("a", 0, 0), point("b", 20, 0), point("c", 20, 20));
+  const front = line("Front", point("d", 0, 3), point("e", 20, 3));
+  const { ctx, snapshots } = strokeContext();
+  renderCanvasGeometry({
+    ctx, size: { width: 100, height: 100 }, viewport: { panX: 0, panY: 0, zoom: 1 },
+    lines: [front], arcs: [], curves: [], offsetLines: [], polylines: [back], points: [],
+    drawingOrder: { ids: ["Back", "Front"], rankById: new Map([["Back", 0], ["Front", 1]]) },
+    effectiveDrawingModifierStrokes: new Map([
+      ["Back", { color: { kind: "fixed", hex: "#0000ff" }, style: "solid", widthPx: 1 }],
+      ["Front", { color: { kind: "fixed", hex: "#ff0000" }, style: "solid", widthPx: 1 }]
+    ]),
+    visibleElementIds: new Set(["Back", "Front"]), selectedElementIdSet: new Set(), selectedElementId: null,
+    canvasGridSettings: { enabled: false, spacingMm: 10, majorEvery: 5, snapEnabled: false },
+    showCanvasFills: false, showCanvasPoints: false, isPointPickActive: false,
+    isNumericReferencePickActive: false, isLinePickActive: false
+  });
+  expect(snapshots.map(call => call.strokeStyle)).toEqual(["#0000ff", "#ff0000"]);
 });

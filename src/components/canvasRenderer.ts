@@ -17,9 +17,10 @@ import {
   LEGACY_CANVAS_THEME,
   type CanvasTheme
 } from "./canvasTheme";
-import type { CanvasOverlayImage } from "./DrawingCanvasTypes";
+import type { CanvasOverlayImage, CanvasOverlayText } from "./DrawingCanvasTypes";
 import { paintCanvasFill, traceCanvasArc, traceCanvasSegments, type CanvasFillPresentation } from "./canvasFillPresentation";
-import { CANVAS_BASE_DRAW_ORDER } from "./canvasDrawOrder";
+import type { CanvasPaintOrder } from "./canvasDrawOrder";
+import { TEXT_LAYOUT_ASCENT_EM, TEXT_LAYOUT_LINE_HEIGHT_EM } from "../geometry/textLayout";
 import {
   DEFAULT_CANVAS_GRID_SETTINGS,
   normalizeCanvasGridSettings,
@@ -105,6 +106,9 @@ type RenderCanvasGeometryArgs = {
   mirrorCopyPreviews?: ReadonlyMap<ElementId, MirrorCopyPreview>;
   images?: CanvasOverlayImage[];
   points: ComputedPoint[];
+  drawingOrder: CanvasPaintOrder;
+  texts?: readonly CanvasOverlayText[];
+  fontFamily?: string;
   visibleElementIds: Set<ElementId>;
   selectedElementIdSet: Set<ElementId>;
   selectedElementId: ElementId | null;
@@ -329,6 +333,9 @@ export const renderCanvasGeometry = ({
   mirrorCopyPreviews,
   images = [],
   points,
+  drawingOrder,
+  texts = [],
+  fontFamily = "system-ui, sans-serif",
   visibleElementIds,
   selectedElementIdSet,
   selectedElementId,
@@ -357,10 +364,6 @@ export const renderCanvasGeometry = ({
   const mirrorFill = (group: MirrorCopyPreview["groups"][number]) =>
     showCanvasFills && group.closed && group.fill && group.fill.opacity > 0 && group.fill.opacity <= 1
       ? group.fill : null;
-  const foregroundEmphasis = showCanvasFills && (
-    Array.from(canvasFills?.keys() ?? []).some(id => visibleElementIds.has(id)) ||
-    mirrorGroups.some(({ groups }) => groups.some(mirrorFill))
-  );
   const finalOutlines: Array<() => void> = [];
   const drawGeometryPath = (elementId: ElementId, trace: () => void, mayFill = false) => {
     const isSelected = selectedElementIdSet.has(elementId);
@@ -379,8 +382,8 @@ export const renderCanvasGeometry = ({
     trace();
     const fill = showCanvasFills && mayFill ? canvasFills?.get(elementId) : undefined;
     if (fill) paintCanvasFill(ctx, fill.paint, canvasTheme);
-    const needsOverlay = foregroundEmphasis && (isSelected || isPrimarySelected || isPointPickActive ||
-      isNumericReferencePickActive || isLinePickActive);
+    const needsOverlay = isSelected || isPrimarySelected || isPointPickActive ||
+      isNumericReferencePickActive || isLinePickActive;
     drawStroke(!needsOverlay);
     if (needsOverlay) finalOutlines.push(() => {
       ctx.beginPath();
@@ -427,12 +430,11 @@ export const renderCanvasGeometry = ({
         ctx.stroke();
         ctx.setLineDash([]);
       };
-      if (foregroundEmphasis) finalOutlines.push(outline);
-      else outline();
+      finalOutlines.push(outline);
     }
   }};
 
-  const drawLines = () => { for (const line of lines) {
+  const drawLines = (items = lines) => { for (const line of items) {
     if (!visibleElementIds.has(line.elementId)) continue;
     drawGeometryPath(line.elementId, () => {
       const start = worldToScreen(line.start, size, viewport);
@@ -442,12 +444,12 @@ export const renderCanvasGeometry = ({
     });
   }};
 
-  const drawArcs = () => { for (const arc of arcs) {
+  const drawArcs = (items = arcs) => { for (const arc of items) {
     if (!visibleElementIds.has(arc.elementId)) continue;
     drawGeometryPath(arc.elementId, () => traceCanvasArc(ctx, size, viewport, arc));
   }};
 
-  const drawCurves = () => { for (const curve of curves) {
+  const drawCurves = (items = curves) => { for (const curve of items) {
     if (!visibleElementIds.has(curve.elementId)) continue;
     drawGeometryPath(curve.elementId, () => traceCanvasSegments(ctx, size, viewport, curve.segments));
   }};
@@ -465,7 +467,7 @@ export const renderCanvasGeometry = ({
     const isPrimarySelected = point.elementId === selectedElementId;
     if (!showCanvasPoints && !isSelected && !isPointPickActive) continue;
     const emphasized = isSelected || isPrimarySelected || isPointPickActive || isNumericReferencePickActive || isLinePickActive;
-    if (foregroundEmphasis && overlay !== emphasized) continue;
+    if (overlay !== emphasized) continue;
     const screen = worldToScreen(point, size, viewport);
     const pointStroke = effectiveDrawingModifierStrokes?.get(point.elementId);
     const pointColor = pointStroke
@@ -518,18 +520,6 @@ export const renderCanvasGeometry = ({
     if (pointLineWidth > 0) ctx.stroke();
   }};
 
-  for (const kind of CANVAS_BASE_DRAW_ORDER) {
-    if (kind === "image") drawImages();
-    else if (kind === "line") drawLines();
-    else if (kind === "arcLine") drawArcs();
-    else if (kind === "bezierCurve") drawCurves();
-    else if (kind === "offsetLine") drawSegmentedPaths(offsetLines);
-    else if (kind === "joinedPath") drawSegmentedPaths(joinedPaths);
-    else if (kind === "polyline") drawSegmentedPaths(polylines);
-    else if (kind === "text") continue;
-    else drawPoints();
-  }
-
   const drawErrorOverlay = () => {
     for (const shape of retainedErrorGeometry) {
       if (!visibleElementIds.has(shape.elementId) || (shape.kind === "point" && !showCanvasPoints)) continue;
@@ -537,12 +527,11 @@ export const renderCanvasGeometry = ({
         shape.kind === "point" ? showCanvasPointNames : showCanvasGeometryNames);
     }
   };
-  if (!foregroundEmphasis) drawErrorOverlay();
-
-  if (mirrorGroups.length) {
+  const drawMirrors = (items = mirrorGroups) => {
+    if (!items.length) return;
     ctx.save();
     try {
-      for (const { ownerElementId, groups } of mirrorGroups) {
+      for (const { ownerElementId, groups } of items) {
         for (const group of groups) {
           const fill = mirrorFill(group);
           ctx.beginPath();
@@ -567,10 +556,42 @@ export const renderCanvasGeometry = ({
     } finally {
       ctx.restore();
     }
+  };
+
+  const drawText = ({ text, screen, fontSizePx }: CanvasOverlayText) => {
+    if (!visibleElementIds.has(text.elementId) || fontSizePx <= 0) return;
+    const stroke = effectiveDrawingModifierStrokes?.get(text.elementId);
+    ctx.save();
+    ctx.translate(screen.x, screen.y);
+    if (text.angleDeg) ctx.rotate(-((text.angleDeg % 360) * Math.PI / 180));
+    ctx.font = `${fontSizePx}px ${fontFamily}`;
+    ctx.textAlign = "start";
+    ctx.textBaseline = "alphabetic";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = canvasTheme.background;
+    ctx.fillStyle = stroke ? drawingModifierColor(stroke, canvasTheme) : canvasTheme.foreground;
+    ctx.setLineDash([]);
+    for (const [line, contents] of text.text.replace(/\r\n?/g, "\n").split("\n").entries()) {
+      const y = (TEXT_LAYOUT_ASCENT_EM + line * TEXT_LAYOUT_LINE_HEIGHT_EM) * fontSizePx;
+      ctx.strokeText(contents, 0, y);
+      ctx.fillText(contents, 0, y);
+    }
+    ctx.restore();
+  };
+
+  drawImages();
+  const drawing = new Map<ElementId, () => void>();
+  for (const line of lines) drawing.set(line.elementId, () => drawLines([line]));
+  for (const arc of arcs) drawing.set(arc.elementId, () => drawArcs([arc]));
+  for (const curve of curves) drawing.set(curve.elementId, () => drawCurves([curve]));
+  for (const paths of [polylines, offsetLines, joinedPaths]) {
+    for (const path of paths) drawing.set(path.elementId, () => drawSegmentedPaths([path]));
   }
-  if (foregroundEmphasis) {
-    finalOutlines.forEach(draw => draw());
-    drawPoints(true);
-    drawErrorOverlay();
-  }
+  for (const mirror of mirrorGroups) drawing.set(mirror.ownerElementId, () => drawMirrors([mirror]));
+  for (const label of texts) drawing.set(label.text.elementId, () => drawText(label));
+  for (const id of drawingOrder.ids) drawing.get(id)?.();
+  drawPoints();
+  finalOutlines.forEach(draw => draw());
+  drawPoints(true);
+  drawErrorOverlay();
 };

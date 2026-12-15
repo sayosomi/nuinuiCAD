@@ -4,7 +4,7 @@ import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import type { ComputedPolyline } from "../types/geometry";
 import { canvasFillInteriorHitTest, projectCanvasFills, traceCanvasSegments } from "./canvasFillPresentation";
-import { renderCanvasGeometry } from "./canvasRenderer";
+import { renderCanvasGeometryFixture as renderCanvasGeometry } from "../../test/canvasRendererFixture";
 import { hitTestCanvasGeometryAll } from "./DrawingCanvasHitTest";
 
 const canvasFixture = () => {

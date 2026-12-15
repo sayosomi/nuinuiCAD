@@ -594,6 +594,34 @@ beforeEach(() => {
 });
 
 describe("DrawingCanvas rendering", () => {
+  it("#2445 selects the authored foreground line over the earlier filled path", async () => {
+    const priorPath2D = globalThis.Path2D;
+    const screen = screenFor({ x: 20, y: 20 });
+    const ctx = { ...mockCanvasContext(), isPointInPath: vi.fn(() => true), globalAlpha: 1 };
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    vi.stubGlobal("Path2D", class {
+      moveTo = vi.fn();
+      lineTo = vi.fn();
+    });
+    try {
+      const source = [
+        "nui 1", "style Blue {", "  width: 0px,", "  fill: #0000ff,", "}",
+        "line Back [Blue] = polyline(points: [(0,0), (40,0), (40,40), (0,40)], closed: true)",
+        "line Front = segment(start: (5,20), end: (35,20))"
+      ].join("\n");
+      const view = renderSourceBackedCanvas({ source, showCanvasGeometryNames: false });
+      const viewport = view.container.querySelector(".canvas-viewport")!;
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: screen.x, clientY: screen.y, pointerId: 2445 });
+      fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: screen.x, clientY: screen.y, pointerId: 2445 });
+      const choices = await view.findAllByRole("option");
+      expect(choices.map(choice => choice.querySelector("strong")?.textContent)).toEqual(["Front", "Back"]);
+      expect(choices[0]).toHaveAttribute("aria-selected", "true");
+      expect(ctx.isPointInPath).toHaveBeenCalled();
+    } finally {
+      vi.stubGlobal("Path2D", priorPath2D);
+    }
+  });
+
   it("#2404 selects the drawn interior on ordinary clicks without changing Source or modality", async () => {
     const point = screenFor({x: 20, y: 20});
     const isPointInPath = vi.fn((_path: unknown, x: number, y: number, rule: string) =>

@@ -64,6 +64,7 @@ import {
 } from "./canvasViewport";
 import { VIEWPORT_ZOOM_STEP } from "../geometry/viewport";
 import { renderCanvasGeometry, visibleMirrorCopyPreviewGroups } from "./canvasRenderer";
+import { canvasAuthoredPaintOrder } from "./canvasDrawOrder";
 import { canvasFillInteriorHitTest, projectCanvasFills } from "./canvasFillPresentation";
 import { useCanvasOverlayData } from "./useCanvasOverlayData";
 import type {
@@ -1137,11 +1138,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       : overlapCandidateSession,
   [displayIdentityName, generatedDisplayNames, overlapCandidateSession]);
   const canvasFills = useMemo(() => projectCanvasFills(evaluation), [evaluation]);
+  const canvasPaintOrder = useMemo(() => canvasAuthoredPaintOrder(elements, evaluation), [elements, evaluation]);
   const isFilledInterior = useMemo(() => canvasFillInteriorHitTest(
     canvasFills, viewportSize, canvasViewport, () => canvasRef.current?.getContext("2d") ?? null
   ), [canvasFills, viewportSize, canvasViewport]);
   const hitCandidatesAt = useCallback((screen: ScreenPoint, includeGenerated = false, includeFilledInterior = false) => hitTestCanvasGeometryAll({
     screen,
+    ...(!canvasModalMode ? { paintRank: canvasPaintOrder.rankById } : {}),
     ...(includeFilledInterior && showCanvasFills && !canvasModalMode &&
       evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) ? { isFilledInterior } : {}),
     ...(includeGenerated && generatedAndAuthoredHitOverlays ? generatedAndAuthoredHitOverlays : {
@@ -1155,7 +1158,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       texts: interactiveOverlayTexts,
       points: interactiveOverlayPoints
     })
-  }), [canvasModalMode, compiledDocumentRevision, evaluationState, isFilledInterior, showCanvasFills, generatedAndAuthoredHitOverlays, interactiveOverlayArcs, interactiveOverlayCurves, interactiveOverlayImages,
+  }), [canvasModalMode, canvasPaintOrder, compiledDocumentRevision, evaluationState, isFilledInterior, showCanvasFills, generatedAndAuthoredHitOverlays, interactiveOverlayArcs, interactiveOverlayCurves, interactiveOverlayImages,
     interactiveOverlayJoinedPaths, interactiveOverlayLines, interactiveOverlayOffsetLines, interactiveOverlayPoints,
     interactiveOverlayPolylines, interactiveOverlayTexts]);
   const generatedIdentityCandidatesById = useMemo(() => new Map(computedOverlayIdentityCandidates
@@ -1278,6 +1281,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           mirrorCopyPreviews: evaluation.mirrorCopyPreviews,
           images: overlayImages,
           points: projectedDrawing?.points ?? points,
+          drawingOrder: canvasPaintOrder,
+          texts: displayOverlayTexts,
+          fontFamily: window.getComputedStyle(canvas).fontFamily || undefined,
           visibleElementIds,
           selectedElementIdSet: paintedSelection,
           selectedElementId: readOnlyHighlight ?? selectedElementId,
@@ -1335,6 +1341,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     canvasTheme,
     canvasGridSettings,
     canvasFills,
+    canvasPaintOrder,
+    displayOverlayTexts,
     showCanvasFills,
     curves,
     evaluation.effectiveDrawingModifierStrokes,
@@ -3668,6 +3676,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             } : null}
             overlayPoints={displayOverlayPoints}
             overlayTexts={displayOverlayTexts}
+            ordinaryLabelsPainted
             selectedBezierHandles={displayBezierHandles}
             selectedBezierEditingHelper={displayBezierEditingHelper}
             selectedExtractEditingHelper={selectedExtractEditingHelper}

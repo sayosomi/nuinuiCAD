@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { evaluatePreparedRust, prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
-import { renderCanvasGeometry } from "../src/components/canvasRenderer";
+import { renderCanvasGeometryFixture as renderCanvasGeometry } from "./canvasRendererFixture";
+import { canvasAuthoredPaintOrder } from "../src/components/canvasDrawOrder";
+import { buildOutputPlan } from "../src/output/outputCore";
 import { canvasFillInteriorHitTest, projectCanvasFills } from "../src/components/canvasFillPresentation";
 import { DEFAULT_CANVAS_GRID_SETTINGS } from "../src/components/canvasGrid";
 import { hitTestCanvasGeometry } from "../src/components/DrawingCanvasHitTest";
@@ -39,6 +41,63 @@ describe("Issue 1583 production Rust and Canvas reproduction controls", () => {
   let rust: ReturnType<typeof createRustStdioParityClient>;
   beforeAll(() => { rust = createRustStdioParityClient(process.cwd()); }, 60000);
   afterAll(() => { rust?.dispose(); });
+
+  it("#2445 uses authored order for a native mixed Canvas and Output frame, not evaluation order", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "style Blue {", "  width: 0px,", "  fill: #0000ff,", "}",
+      "style Red {", "  width: 2px,", "  color: #ff0000,", "}",
+      "group Figure {",
+      "  line Back [Blue] = polyline(points: [(0, 0), (30, 0), (30, 30), (0, 30)], closed: true)",
+      "  line Reflected = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Back])",
+      '  text Caption = label(text: "Caption", anchor: (10, 10), size: 6)',
+      "  line Fore [Red] = segment(start: Later, end: (25, 15))",
+      "  point Later = coordinate(x: 5, y: 15)",
+      "}",
+      "layout L {", "  place Figure(at: (0, 0))", "}",
+      "svg PrintIt(layout: L, layers: [default], margin: 0)"
+    ].join("\n"), true);
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const evaluation = evaluationPayloadToResult(await rust.evaluate(fixture.elements, optionsFor(fixture)));
+    expect(evaluation.errors).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    expect(buildOutputPlan({ compiledDocument: doc, output: doc.document.svgOutputs[0]!, evaluation })
+      .drawables.map(item => item.name)).toEqual(["Back", "Reflected", "Caption", "Fore"]);
+    const expectedIds = ["Back", "Reflected", "Caption", "Fore"].map(name => fixture.elements.find(e => e.name === name)!.id);
+    // Reversing the geometry Map must not move any authored or reflected item.
+    const reversed = { ...evaluation, computedGeometry: new Map([...evaluation.computedGeometry].reverse()) };
+    const drawingOrder = canvasAuthoredPaintOrder(fixture.elements, reversed);
+    expect(drawingOrder.ids).toEqual(expectedIds);
+    const geometries = [...reversed.computedGeometry.values()];
+    const events: string[] = [];
+    const context = {
+      globalAlpha: 1, fillStyle: "", strokeStyle: "",
+      beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), arc: vi.fn(), bezierCurveTo: vi.fn(),
+      setLineDash: vi.fn(), clearRect: vi.fn(), fillRect: vi.fn(), save: vi.fn(), restore: vi.fn(), translate: vi.fn(),
+      fill() { events.push(`fill:${this.fillStyle}`); },
+      fillText(text: string) { events.push(`text:${text}`); },
+      strokeText: vi.fn(), stroke() { events.push(`stroke:${this.strokeStyle}`); }
+    };
+    for (const showCanvasFills of [true, false]) {
+      renderCanvasGeometry({
+        ctx: context as unknown as CanvasRenderingContext2D, size: viewportSize, viewport: canvasViewport,
+        drawingOrder, offsetLines: [], arcs: [], curves: [], points: [],
+        lines: geometries.filter(geometry => geometry.kind === "line"),
+        polylines: geometries.filter(geometry => geometry.kind === "polyline"),
+        texts: geometries.flatMap(text => text.kind === "text" && text.anchor
+          ? [{ text, screen: worldToScreen(text.anchor, viewportSize, canvasViewport), fontSizePx: text.fontSize }] : []),
+        mirrorCopyPreviews: evaluation.mirrorCopyPreviews,
+        effectiveDrawingModifierStrokes: evaluation.effectiveDrawingModifierStrokes,
+        canvasFills: projectCanvasFills(evaluation), showCanvasFills,
+        visibleElementIds: new Set(expectedIds), selectedElementIdSet: new Set(), selectedElementId: null,
+        canvasGridSettings: { ...DEFAULT_CANVAS_GRID_SETTINGS, enabled: false },
+        showCanvasPoints: false, isPointPickActive: false, isNumericReferencePickActive: false, isLinePickActive: false
+      });
+      expect(events.splice(0)).toEqual([
+        ...(showCanvasFills ? ["fill:#0000ff", "fill:#0000ff"] : []), "text:Caption", "stroke:#ff0000"
+      ]);
+    }
+  });
 
   it("#2404 paints actual Rust-evaluated closed styles without implying openness from stroke width", async () => {
     const fixture = fixtureFromSource([
@@ -145,6 +204,7 @@ describe("Issue 1583 production Rust and Canvas reproduction controls", () => {
       offsetLines: paths.filter(geometry => geometry.kind === "offsetLine"),
       joinedPaths: paths.filter(geometry => geometry.kind === "joinedPath"),
       polylines: paths.filter(geometry => geometry.kind === "polyline"),
+      drawingOrder: canvasAuthoredPaintOrder(fixture.elements, evaluation),
       mirrorCopyPreviews: evaluation.mirrorCopyPreviews, visibleElementIds: ids,
       selectedElementIdSet: new Set(), selectedElementId: null, effectiveDrawingModifierStrokes: evaluation.effectiveDrawingModifierStrokes,
       canvasGridSettings: { ...DEFAULT_CANVAS_GRID_SETTINGS, enabled: false },
@@ -257,6 +317,7 @@ describe("Issue 1583 production Rust and Canvas reproduction controls", () => {
       renderCanvasGeometry({
         ctx, size: viewportSize, viewport: canvasViewport,
         lines, arcs: [], curves: [], offsetLines: [], polylines, points: [],
+        drawingOrder: canvasAuthoredPaintOrder(fixture.elements, evaluation),
         visibleElementIds: overlay.visibleElementIds,
         selectedElementIdSet: new Set([borders[0]!.id]), selectedElementId: borders[0]!.id,
         effectiveDrawingModifierStrokes: evaluation.effectiveDrawingModifierStrokes,
@@ -264,7 +325,9 @@ describe("Issue 1583 production Rust and Canvas reproduction controls", () => {
         showCanvasPoints: false, isPointPickActive: false,
         isLinePickActive: false, isNumericReferencePickActive: false
       });
-      expect(ctx.lineTo).toHaveBeenCalledTimes(hidden ? 0 : segments);
+      // The selected outline is painted once more above all normal shapes.
+      const selectedSegments = borders.length === 1 ? segments : 1;
+      expect(ctx.lineTo).toHaveBeenCalledTimes(hidden ? 0 : segments + selectedSegments);
       evaluatedSegments.forEach((segment, index) => {
         const screen = worldToScreen({
           x: (segment.start.x + segment.end.x) / 2,
