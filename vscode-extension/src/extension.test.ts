@@ -197,7 +197,7 @@ const mocks = vi.hoisted(() => ({
   activeEditorListeners: [] as Array<(editor?: TestEditor) => void>,
   tabListeners: [] as Array<() => void>,
   tabGroupListeners: [] as Array<(event?: vscode.TabGroupChangeEvent) => void>,
-  selectionChangeListeners: [] as Array<(event: { textEditor: TestEditor; kind?: number }) => void>,
+  selectionChangeListeners: [] as Array<(event: { textEditor: TestEditor; kind?: number; selections?: TestEditor["selections"] }) => void>,
   activeColorThemeListeners: [] as Array<() => void>,
   documentOpenListeners: [] as Array<(document: TestDocument) => void>,
   documentSaveListeners: [] as Array<(document: TestDocument) => void>,
@@ -1214,7 +1214,7 @@ const setup = (
     return disposable();
   });
   mocks.onDidChangeTextEditorSelection.mockImplementation(
-    (listener: (event: { textEditor: TestEditor; kind?: number }) => void) => {
+    (listener: (event: { textEditor: TestEditor; kind?: number; selections?: TestEditor["selections"] }) => void) => {
       mocks.selectionChangeListeners.push(listener);
       return disposable();
     }
@@ -23595,7 +23595,7 @@ it.each([
   }
 }, 15_000);
 
-it.each(["new graph", "silent saved change", "silent saved deletion", "anchor drift", "same URI reopen", "same document different editor"] as const)(
+it.each(["new graph", "silent saved change", "silent saved deletion", "anchor drift", "same URI reopen", "same document different editor", "selection leaves and returns during proof", "focus leaves and returns during proof"] as const)(
   "#2124 graph tickets reject %s after passive listing", async scenario => {
     const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2124-ticket-"));
     const path = join(folder, "root.nui");
@@ -23650,6 +23650,20 @@ it.each(["new graph", "silent saved change", "silent saved deletion", "anchor dr
         expect(JSON.parse(JSON.stringify(listed.arguments))).toEqual(listed.arguments);
         if (scenario === "anchor drift") {
           editor.selection.anchor = doc.positionAt(offset - 1);
+        } else if (scenario === "selection leaves and returns during proof") {
+          observe.afterProof(() => {
+            editor.selection.anchor = doc.positionAt(offset - 1);
+            mocks.selectionChangeListeners.forEach(listener => listener({ textEditor: editor, selections: editor.selections }));
+            editor.selection.anchor = at;
+            mocks.selectionChangeListeners.forEach(listener => listener({ textEditor: editor, selections: editor.selections }));
+          });
+        } else if (scenario === "focus leaves and returns during proof") {
+          observe.afterProof(() => {
+            mocks.activeTextEditor = null;
+            emitActiveEditorChange();
+            mocks.activeTextEditor = editor;
+            emitActiveEditorChange(editor);
+          });
         } else if (scenario === "same document different editor") {
           const otherEditor = editorFor(doc);
           otherEditor.selection = {start: at, end: at, active: at, anchor: at};
@@ -23689,11 +23703,15 @@ it.each(["new graph", "silent saved change", "silent saved deletion", "anchor dr
           }
         }
         const result = await observe.run(() => commandHandlerFor(listed.command)!(...listed.arguments!));
+        if (scenario.endsWith("during proof")) {
+          expect(mocks.onDidChangeActiveTextEditor.mock.results.at(-1)?.value.dispose).toHaveBeenCalledOnce();
+          expect(mocks.onDidChangeTextEditorSelection.mock.results.at(-1)?.value.dispose).toHaveBeenCalledOnce();
+        }
         expect(editor.edit).not.toHaveBeenCalled();
         expect(activeEditor.edit).not.toHaveBeenCalled();
         expect(target.getText()).toBe(source);
         expect(result.spelling).toEqual([]);
-        expect(result.proofOrder).toEqual(scenario.startsWith("silent saved") ? ["start", "done"] : []);
+        expect(result.proofOrder).toEqual(scenario.startsWith("silent saved") || scenario.endsWith("during proof") ? ["start", "done"] : []);
         expect(mocks.showInformationMessage).toHaveBeenCalledWith(expect.stringMatching(/^Cannot verify the reference/));
       } finally {
         io.mockRestore();

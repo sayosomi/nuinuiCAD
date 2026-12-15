@@ -93,11 +93,12 @@ export const registerVscodeReferenceSpellingFeature = ({
     const caret = document.offsetAt(editor.selection.active);
     const anchor = document.offsetAt(editor.selection.anchor);
     const raw = document.getText();
+    const selectionIsCurrent = () => editor.selections.length === 1 &&
+      document.offsetAt(editor.selection.active) === caret &&
+      document.offsetAt(editor.selection.anchor) === anchor;
     const editorIsCurrent = () =>
       activeSourceEditor() === editor && editor.document === document && isWritableSource(editor) &&
-      editor.selections.length === 1 && document.version === version && document.uri.toString() === uri &&
-      document.offsetAt(editor.selection.active) === caret &&
-      document.offsetAt(editor.selection.anchor) === anchor && document.getText() === raw;
+      document.version === version && document.uri.toString() === uri && selectionIsCurrent() && document.getText() === raw;
     if (ticket && (ticket.uri !== uri || ticket.version !== version || ticket.caret !== caret || ticket.anchor !== anchor ||
         ticket.editorStamp !== editorStamps.get(editor))) {
       notify("stale");
@@ -115,13 +116,28 @@ export const registerVscodeReferenceSpellingFeature = ({
         notify("stale");
         return;
       }
+      // A departure and return may leave identical snapshots. Listen only
+      // during this explicit asynchronous proof, never during listing or idle.
+      let departed = false;
+      const focus = vscode.window.onDidChangeActiveTextEditor(active => {
+        if (active !== editor) departed = true;
+      });
+      const selection = vscode.window.onDidChangeTextEditorSelection(event => {
+        if (event.textEditor !== editor) return;
+        const [observed] = event.selections;
+        if (event.selections.length !== 1 || !observed || document.offsetAt(observed.active) !== caret ||
+            document.offsetAt(observed.anchor) !== anchor) departed = true;
+      });
       try {
         savedGraphIsCurrent = await authority.verifySavedGraph();
       } catch {
         notify("stale");
         return;
+      } finally {
+        focus.dispose();
+        selection.dispose();
       }
-      if (!savedGraphIsCurrent || !editorIsCurrent() || !authority.isCurrent() || !savedGraphIsCurrent()) {
+      if (departed || !savedGraphIsCurrent || !editorIsCurrent() || !authority.isCurrent() || !savedGraphIsCurrent()) {
         notify("stale");
         return;
       }
