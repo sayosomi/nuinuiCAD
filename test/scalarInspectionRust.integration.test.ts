@@ -3918,3 +3918,79 @@ it("#2418 S2 publishes dependent paint for each generated recipient", async () =
     }
   } finally { await rust.dispose(); }
 }, 60_000);
+
+describe("#1946 S0: current range-loop carriers and real evaluator routes", () => {
+  it.each([
+    { name: "origin singleton", min: 0, max: 0, step: 1, ordered: false, xs: [12] },
+    { name: "nonzero singleton", min: 5, max: 5, step: 1, ordered: false, xs: [17] },
+    { name: "stride singleton", min: 5, max: 6, step: 2, ordered: false, xs: [17] },
+    { name: "ordinary repeat", min: 0, max: 1, step: 1, ordered: false, xs: [12, 13] },
+    { name: "ordered repeat", min: 0, max: 1, step: 1, ordered: true, xs: [12, 13] }
+  ])("records the actual selected owner, route and generated points ($name)", async ({
+    min, max, step, ordered, xs
+  }) => {
+    const lines = [
+      "nui 1", "const rootOnly: number = 12",
+      ...(ordered ? ["for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+        "  next total = total + 1", "}"] : []),
+      `for i in range(min: ${min}, max: ${max}, step: ${step}, showGenerated: true) {`,
+      "  const v: number = i + 12",
+      "  point P = coordinate(x: v, y: 0)",
+      "}"
+    ];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const index = lines.findIndex(line => line.startsWith("for i "));
+    const sourceLoopId = doc.statementMap.statementIdByStatementIndex?.get(index);
+    const localId = doc.statementMap.statementIdByStatementIndex?.get(index + 1);
+    const groupId = doc.statementMap.elementIdByStatementIndex.get(index);
+    const templateId = doc.statementMap.elementIdByStatementIndex.get(index + 2);
+    if (!sourceLoopId || !localId || !groupId || !templateId) throw new Error("missing authored carriers");
+    const binderId = `binding:iteration:${sourceLoopId}`;
+    const localBindingId = `binding:${localId}`;
+    const binder = doc.bindingAnalysis?.catalog.bindingsById.get(binderId);
+    expect(binder).toMatchObject({kind: "iteration", name: "i", statementIndex: index});
+    expect(doc.bindingAnalysis?.catalog.bindingsById.get(localBindingId)).toMatchObject({
+      kind: "typed", name: "v", statementIndex: index + 1, effectiveScopeId: binder?.effectiveScopeId
+    });
+    expect(queryDslEvaluationResult(doc, {line: index, character: "for ".length})).toBeNull();
+    expect(queryDslEvaluationResult(doc, {line: index + 1, character: "  const ".length})).toBeNull();
+    expect(queryDslEvaluationResult(doc, {line: 1, character: "const ".length})).toMatchObject({expression: "12"});
+
+    const options = optionsFor(fixture);
+    expect(options.bindingVersions?.requiresExecutionOrdering ?? false).toBe(ordered);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    expect(input).not.toHaveProperty("inspectionSelector");
+    if (ordered) {
+      expect(input.bindingVersions).toBeDefined();
+    } else {
+      expect(input.bindingVersions).toBeUndefined();
+      expect(input.scalarProgram?.statements.find(entry => entry.bindingId === localBindingId)).toMatchObject({
+        scopeId: binder?.effectiveScopeId,
+        declaration: {initializer: {kind: "binary", operator: "+", left: {kind: "reference", bindingId: binderId}}}
+      });
+    }
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio snapshot");
+    const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath: binary});
+    try {
+      const actual = [
+        ["TS reference", evaluateElementsReferencePayload(fixture.elements, options)],
+        ["Rust stdio", await rust.evaluateInput(input)]
+      ] as const;
+      for (const [engine, payload] of actual) {
+        expect(payload.errors ?? [], engine).toEqual([]);
+        expect(payload, engine).not.toHaveProperty("inspectionResult");
+        const points = (payload.forGroupGeneratedRows ?? []).filter(row => row.templateElementId === templateId);
+        expect(points.map(row => row.occurrencePath), engine).toEqual(xs.map((_, iterationIndex) => [
+          {templateForGroupId: groupId, iterationIndex}
+        ]));
+        const geometry = evaluationPayloadToResult(payload).computedGeometry;
+        expect(points.map(row => geometry.get(row.generatedElementId)), engine)
+          .toEqual(xs.map(x => expect.objectContaining({kind: "point", x, y: 0})));
+      }
+    } finally { await rust.dispose(); }
+  }, 60_000);
+});
