@@ -1,5 +1,4 @@
 import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
-import type { EvaluateDocumentInput } from "../../src/geometry/rustEvaluationInput";
 import type { VscodeMultiDocumentCanvasRuntimeSnapshot } from "../../src/vscode/multiDocumentRuntimeTransport";
 
 export const isReferencePickGraphRuntimeReusable = (
@@ -9,7 +8,7 @@ export const isReferencePickGraphRuntimeReusable = (
   savedDependencyCount > 0 && !!runtime?.preparedRustEvaluation.rustEligible &&
   !runtime.rootOnly && !runtime.identityOnly && !runtime.evaluationOnly && !runtime.partialEvaluation && !runtime.staleForCurrent;
 
-export const referencePickEvaluationWire = (input: EvaluateDocumentInput): string | null => {
+export const referencePickEvaluationWire = (input: unknown): string | null => {
   try {
     return JSON.stringify(input) ?? null;
   } catch {
