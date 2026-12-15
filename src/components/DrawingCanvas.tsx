@@ -549,6 +549,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const pendingPointerStateRef = useRef(initialPendingCanvasPointerState());
   const deferredBlankGestureRef = useRef<DeferredBlankGesture | null>(null);
   const rectangleSelectionRef = useRef<CanvasRectangleSelectionSessionState | null>(null);
+  // An interior-only hit is a click target, not a rectangle/drag target.
+  const filledInteriorClickRef = useRef<(() => void) | null>(null);
   const [captureLedger] = useState(createCanvasPointerCaptureLedger);
   const syntheticPointerEventRef = useRef(false);
   const [pendingPointerState, setPendingPointerState] = useState(initialPendingCanvasPointerState);
@@ -2113,7 +2115,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     intent: PendingCanvasPointerIntent,
     start: ScreenPoint,
     canClearOnClick: boolean,
-    peakHeldDistance: number
+    peakHeldDistance: number,
+    onInteriorClick?: () => void
   ) => {
     if (intent.pointerReleased) return;
     capturePointer(viewport, intent.pointerId);
@@ -2129,6 +2132,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       ) >= POINT_DRAG_THRESHOLD_PX
     } satisfies CanvasRectangleSelectionSessionState;
     rectangleSelectionRef.current = session;
+    filledInteriorClickRef.current = onInteriorClick ?? null;
     setRectangleSelectionSession(session);
     clearHoveredElement();
   }, [capturePointer, clearHoveredElement]);
@@ -2138,6 +2142,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (!session) return;
     captureLedger.release(session.pointerId);
     rectangleSelectionRef.current = null;
+    filledInteriorClickRef.current = null;
     setRectangleSelectionSession(null);
   }, [captureLedger]);
 
@@ -2155,10 +2160,15 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     };
     captureLedger.release(event.pointerId);
     rectangleSelectionRef.current = null;
+    const onInteriorClick = filledInteriorClickRef.current;
+    filledInteriorClickRef.current = null;
     setRectangleSelectionSession(null);
     if (!commit) return;
     if (nextSession.activated) {
       commitRectangleSelectionAt(nextSession.start, nextSession.current, nextSession.updateMode);
+    } else if (onInteriorClick && event.type === "pointerup" && event.button === 0 &&
+               !canvasModalMode && !isCoordinatePointCreationActive && !selectStaleReference) {
+      onInteriorClick();
     } else if (event.type === "pointerup" && event.button === 0 && nextSession.canClearOnClick &&
                !event.shiftKey && !event.metaKey && !event.ctrlKey &&
                !canvasModalMode && !isCoordinatePointCreationActive && !selectStaleReference) {
@@ -2404,9 +2414,39 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
 
     const selectionMode = selectionModeFor(intent);
     const includeGenerated = allowGenerated && !intent.pointerReleased;
-    const hitCandidates = hitCandidatesAt(screen, includeGenerated, !selectStaleReference);
+    const shortClick = Math.max(movement, deferredBlank?.peakHeldDistance ?? 0) < POINT_DRAG_THRESHOLD_PX;
+    const hitCandidates = hitCandidatesAt(screen, includeGenerated, !selectStaleReference && shortClick);
     const identityCandidates = identityCandidatesForHits(hitCandidates, includeGenerated);
     const frontmostCandidate = hitCandidates[0];
+    if (frontmostCandidate && !intent.pointerReleased && showCanvasFills &&
+        hitCandidatesAt(screen, includeGenerated).length === 0) {
+      focusCanvas();
+      // Until release, keep the same rectangle gesture as an unfilled interior.
+      // Reuse the ordinary click candidates, but never create a copy/drag proof
+      // from a fill-only target. Any presentation change invalidates the click.
+      const presentation = canvasInvalidationInputsRef.current;
+      const generated = includeGenerated ? generatedHitEligibility?.get(frontmostCandidate.elementId) : undefined;
+      beginRectangleSelection(viewport, intent, screen, false, deferredBlank?.peakHeldDistance ?? 0, () => {
+        const current = canvasInvalidationInputsRef.current;
+        if (current.evaluation !== presentation.evaluation || current.visibleElementIds !== presentation.visibleElementIds ||
+            current.selectionEligibleElementIds !== presentation.selectionEligibleElementIds ||
+            current.showCanvasFills !== presentation.showCanvasFills ||
+            current.canvasViewport?.panX !== presentation.canvasViewport?.panX ||
+            current.canvasViewport?.panY !== presentation.canvasViewport?.panY ||
+            current.canvasViewport?.zoom !== presentation.canvasViewport?.zoom ||
+            current.viewportSize?.width !== presentation.viewportSize?.width ||
+            current.viewportSize?.height !== presentation.viewportSize?.height) return;
+        if (identityCandidates.length > 1) openOverlapSession(screen, identityCandidates, selectionMode);
+        else if (generated) hostAdapter.generatedSelection?.onSelect(
+          generated.generatedElementId, selectionMode === "replace" ? undefined : selectionMode
+        );
+        else {
+          hostAdapter.selectElement(frontmostCandidate.elementId, selectionMode);
+          scheduleEditorFocus(intent.pointerId, true);
+        }
+      });
+      return;
+    }
     if (!frontmostCandidate) {
       focusCanvas();
       const mode = rectangleSelectionModeFor(intent);
@@ -2525,6 +2565,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     applyLinePickCandidate,
     applyPointPickCandidate,
     beginRectangleSelection,
+    showCanvasFills,
     canvasViewport.zoom,
     canvasGridSettings.snapEnabled,
     canvasGridSettings.spacingMm,
@@ -3423,13 +3464,15 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           generated.visibilityToken &&
           generatedHitEligibility?.get(generated.elementId)?.visibilityToken === generated.visibilityToken) {
         const screen = screenPointForPointerEvent({ currentTarget: event.currentTarget, clientX, clientY });
-        const hits = hitCandidatesAt(screen, true);
+        const hits = hitCandidatesAt(screen, true, true);
         if (hits[0]?.elementId !== generated.elementId) return;
         const candidates = identityCandidatesForHits(hits, true);
         if (candidates.length > 1) openOverlapSession(screen, candidates, generated.selectionMode);
         else if (generated.selectionMode === "replace") {
           hostAdapter.generatedSelection?.onSelect(generated.elementId);
-          rememberReferenceCopyClick(generated.elementId, screen);
+          if (hitCandidatesAt(screen, true).some(candidate => candidate.elementId === generated.elementId)) {
+            rememberReferenceCopyClick(generated.elementId, screen);
+          }
         } else {
           hostAdapter.generatedSelection?.onSelect(generated.elementId, generated.selectionMode);
         }

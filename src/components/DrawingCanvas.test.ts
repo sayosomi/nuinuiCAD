@@ -619,6 +619,11 @@ describe("DrawingCanvas rendering", () => {
       await waitFor(() => expect(view.hostAdapter.selectElement).toHaveBeenCalledWith(id, "replace"));
       expect(isPointInPath).toHaveBeenCalled();
       expect(ctx.fill).toHaveBeenCalledWith("nonzero");
+      vi.mocked(view.hostAdapter.selectElement).mockClear();
+      dragPoint(viewport as HTMLElement, { fromX: point.x, fromY: point.y, toX: point.x + 35,
+        toY: point.y + 35, pointerId: 121 });
+      await waitFor(() => expect(view.hostAdapter.commitCanvasRectangleSelection).toHaveBeenCalled());
+      expect(view.hostAdapter.selectElement).not.toHaveBeenCalled();
       const coordinate = vi.fn();
       vi.mocked(view.hostAdapter.selectElement).mockClear();
       isPointInPath.mockClear();
