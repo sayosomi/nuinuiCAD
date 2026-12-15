@@ -147,6 +147,15 @@ export const viewModeCommandDefinitions = {
       useCadUiStore.getState().setShowCanvasDirectionArrows(!showCanvasDirectionArrows);
     }
   },
+  toggleCanvasFills: {
+    id: "toggleCanvasFills",
+    label: "Toggle Canvas Fills",
+    flushPolicy: "editor-owned",
+    run: () => {
+      const { showCanvasFills, setShowCanvasFills } = useCadUiStore.getState();
+      setShowCanvasFills(!showCanvasFills);
+    }
+  },
   focusCanvas: {
     id: "focusCanvas",
     label: "キャンバスへフォーカス",

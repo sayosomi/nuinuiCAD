@@ -53,12 +53,12 @@ describe("VSCodeCanvasRibbonOverlay", () => {
     const view = renderOverlay({ onCommand });
     const ribbons = [...view.container.querySelectorAll<HTMLElement>(".command-ribbon")];
     expect(ribbons.map((ribbon) => ribbon.dataset.ribbonId)).toEqual(["viewport", "display", "grid"]);
-    expect(ribbons.map((ribbon) => ribbon.querySelectorAll("[data-command-id]").length)).toEqual([4, 4, 3]);
+    expect(ribbons.map((ribbon) => ribbon.querySelectorAll("[data-command-id]").length)).toEqual([4, 5, 3]);
     expect(ribbons[0]?.querySelector("[role=status]")).toHaveTextContent("100%");
     expect([...ribbons[0]!.querySelectorAll("[data-command-id]")].map((node) => node.getAttribute("data-command-id")))
       .toEqual(["zoomOutCanvas", "zoomInCanvas", "resetCanvasView", "fitDrawing"]);
     expect([...ribbons[1]!.querySelectorAll("[data-command-id]")].map((node) => node.getAttribute("data-command-id")))
-      .toEqual(["toggleCanvasPoints", "toggleCanvasPointNames", "toggleCanvasGeometryNames", "toggleCanvasDirectionArrows"]);
+      .toEqual(["toggleCanvasPoints", "toggleCanvasPointNames", "toggleCanvasGeometryNames", "toggleCanvasDirectionArrows", "toggleCanvasFills"]);
     expect([...ribbons[2]!.querySelectorAll("[data-command-id]")].map((node) => node.getAttribute("data-command-id")))
       .toEqual(["toggleCanvasGrid", "configureCanvasGrid", "toggleCanvasGridSnap"]);
     expect(ribbons[0]?.querySelector("[data-command-id='resetCanvasView'] svg")).toBeInTheDocument();
@@ -68,6 +68,11 @@ describe("VSCodeCanvasRibbonOverlay", () => {
     expect(screen.getByRole("button", { name: "Geometry Names" })).toHaveAccessibleDescription(/State: Off$/);
     expect(screen.getByRole("button", { name: "Points" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "Direction" })).toHaveAttribute("aria-pressed", "false");
+    const fills = screen.getByRole("button", { name: "Fill" });
+    expect(fills).toHaveAttribute("aria-pressed", "true");
+    expect(fills).toHaveAccessibleDescription(/State: On$/);
+    expect(fills.querySelector("svg")).toBeInTheDocument();
+    expect(fills).not.toHaveTextContent("Fill");
     expect(screen.getByRole("button", { name: "Grid Settings: 10 mm · ×5" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Grid" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "Grid Snap" })).toHaveAttribute("aria-pressed", "true");

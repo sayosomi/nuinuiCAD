@@ -144,6 +144,7 @@ export type CanvasHostAdapter = {
   showCanvasPoints: boolean;
   /** Whether the Canvas-only direction-arrow overlay is enabled. */
   showCanvasDirectionArrows?: boolean;
+  showCanvasFills?: boolean;
   /** Whether the host wants the shared fixed Canvas controls/status chrome. */
   renderFixedCanvasChrome?: boolean;
   /** Enables Space-primary temporary pan for this DrawingCanvas host. */
@@ -248,6 +249,7 @@ export type CanvasHostAdapter = {
   toggleCanvasPointNames?: () => unknown;
   toggleCanvasGeometryNames?: () => unknown;
   toggleCanvasDirectionArrows?: () => unknown;
+  toggleCanvasFills?: () => unknown;
   toggleCanvasPoints: () => unknown;
   resolveImageSourceUrl: (sourcePath: string, elementId?: ElementId) => string;
   /** Shared Canvas mode status row rendered above the clipped world-space layer. */

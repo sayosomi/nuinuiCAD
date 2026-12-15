@@ -247,6 +247,7 @@ type CanvasGeometryHitTestInput = {
   images?: Array<{ image: { elementId: ElementId; name?: string }; corners: ScreenPoint[] }>;
   texts?: Array<{ text: { elementId: ElementId; name?: string; text: string; angleDeg?: number }; screen: ScreenPoint; fontSizePx: number }>;
   points: Array<{ point: ComputedPoint; screen: ScreenPoint }>;
+  isFilledInterior?: (elementId: ElementId, screen: ScreenPoint) => boolean;
 };
 
 export const hitTestCanvasGeometryAll = ({
@@ -259,7 +260,8 @@ export const hitTestCanvasGeometryAll = ({
   polylines = [],
   images = [],
   texts = [],
-  points
+  points,
+  isFilledInterior
 }: CanvasGeometryHitTestInput): CanvasGeometryHitCandidate[] => {
   const candidates: Array<CanvasGeometryHitCandidate & { arrayIndex: number }> = [];
   const add = (candidate: CanvasGeometryHitCandidate, arrayIndex: number) => {
@@ -280,19 +282,19 @@ export const hitTestCanvasGeometryAll = ({
   }
   for (let index = 0; index < offsetLines.length; index += 1) {
     const item = offsetLines[index]!;
-    if (distanceToPolyline(screen, item.points) <= LINE_HIT_DISTANCE_PX) {
+    if (distanceToPolyline(screen, item.points) <= LINE_HIT_DISTANCE_PX || isFilledInterior?.(item.line.elementId, screen)) {
       add({ elementId: item.line.elementId, kind: "offsetLine", name: item.line.name }, index);
     }
   }
   for (let index = 0; index < polylines.length; index += 1) {
     const item = polylines[index]!;
-    if (distanceToPolyline(screen, item.points) <= LINE_HIT_DISTANCE_PX) {
+    if (distanceToPolyline(screen, item.points) <= LINE_HIT_DISTANCE_PX || isFilledInterior?.(item.polyline.elementId, screen)) {
       add({ elementId: item.polyline.elementId, kind: "polyline", name: item.polyline.name }, index);
     }
   }
   for (let index = 0; index < joinedPaths.length; index += 1) {
     const item = joinedPaths[index]!;
-    if (distanceToPolyline(screen, item.points) <= LINE_HIT_DISTANCE_PX) {
+    if (distanceToPolyline(screen, item.points) <= LINE_HIT_DISTANCE_PX || isFilledInterior?.(item.line.elementId, screen)) {
       add({ elementId: item.line.elementId, kind: "joinedPath", name: item.line.name }, index);
     }
   }

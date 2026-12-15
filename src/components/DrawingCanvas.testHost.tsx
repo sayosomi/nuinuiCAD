@@ -65,6 +65,7 @@ export const DrawingCanvasTestHost = forwardRef<DrawingCanvasHandle, DrawingCanv
     const showCanvasGeometryNames = useCadUiStore((state) => state.showCanvasGeometryNames);
     const showCanvasPoints = useCadUiStore((state) => state.showCanvasPoints);
     const showCanvasDirectionArrows = useCadUiStore((state) => state.showCanvasDirectionArrows);
+    const showCanvasFills = useCadUiStore((state) => state.showCanvasFills);
     const activePointPickTarget = useCadUiStore((state) => state.activePointPickTarget);
     const activeNumericReferencePickTarget = useCadUiStore((state) => state.activeNumericReferencePickTarget);
     const activeLinePickTarget = useCadUiStore((state) => state.activeLinePickTarget);
@@ -113,6 +114,7 @@ export const DrawingCanvasTestHost = forwardRef<DrawingCanvasHandle, DrawingCanv
       showCanvasGeometryNames,
       showCanvasPoints,
       showCanvasDirectionArrows,
+      showCanvasFills,
       renderFixedCanvasChrome: true,
       activePointPickTarget,
       activeNumericReferencePickTarget,
@@ -162,6 +164,7 @@ export const DrawingCanvasTestHost = forwardRef<DrawingCanvasHandle, DrawingCanv
       toggleCanvasPointNames: () => dispatchCommand("toggleCanvasPointNames"),
       toggleCanvasGeometryNames: () => dispatchCommand("toggleCanvasGeometryNames"),
       toggleCanvasDirectionArrows: () => dispatchCommand("toggleCanvasDirectionArrows"),
+      toggleCanvasFills: () => dispatchCommand("toggleCanvasFills"),
       toggleCanvasPoints: () => dispatchCommand("toggleCanvasPoints"),
       resolveImageSourceUrl: (sourcePath) => sourcePath
     }), [
@@ -179,7 +182,8 @@ export const DrawingCanvasTestHost = forwardRef<DrawingCanvasHandle, DrawingCanv
       showCanvasPointNames,
       showCanvasGeometryNames,
       showCanvasPoints,
-      showCanvasDirectionArrows
+      showCanvasDirectionArrows,
+      showCanvasFills
     ]);
 
     return (
