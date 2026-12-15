@@ -2426,10 +2426,8 @@ describe("VS Code production document lifecycle", () => {
     setup();
 
     expect(mocks.signatureHelpRegistrations).toHaveLength(1);
-    expect(mocks.signatureHelpRegistrations[0]).toMatchObject({
-      selector: { language: "nui", scheme: "file" },
-      triggerCharacters: ["(", ",", ":"]
-    });
+    expect(mocks.signatureHelpRegistrations[0]!.selector).toEqual({ language: "nui", scheme: "file" });
+    expect(mocks.signatureHelpRegistrations[0]!.triggerCharacters).toEqual(["(", ",", ":"]);
   });
 
   it("publishes Module diagnostic related information through the current document URI", () => {
@@ -19154,10 +19152,10 @@ describe("VS Code native Refactor Code Action lifecycle", () => {
 
     expect(quickFixRegistrations).toHaveLength(1);
     expect(refactorRegistrations).toHaveLength(1);
-    expect(refactorRegistrations[0]).toMatchObject({
-      selector: { language: "nui", scheme: "file" },
-      providedCodeActionKinds: ["refactor.extract", "refactor.inline", "refactor.move", "refactor.rewrite"]
-    });
+    expect(refactorRegistrations[0]!.selector).toEqual({ language: "nui", scheme: "file" });
+    expect(refactorRegistrations[0]!.providedCodeActionKinds).toEqual([
+      "refactor.extract", "refactor.inline", "refactor.move", "refactor.rewrite"
+    ]);
     expect(refactorRegistrations[0]?.provider).toEqual(expect.objectContaining({
       provideCodeActions: expect.any(Function)
     }));
