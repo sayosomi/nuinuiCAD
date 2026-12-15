@@ -1048,8 +1048,11 @@ it("#2403 keeps name disclosure, reset and whole-panel collapse separate from So
         const [setting, setSetting] = useState(undefined);
         const rows = [
           { id:"front", name:"Seam", label:"Front / Seam", isDefault:false, sourceVisible:true, effectiveSourceVisible:setting ?? true,
-            sourceTarget:{kind:"declaration",statementId:"front"} },
-          { id:"under", name:"Seam", label:"Back::Inner / Seam", isDefault:false, sourceVisible:false, effectiveSourceVisible:setting ?? false }
+            sourceTarget:{kind:"declaration",statementId:"front"}, sourceGroup:{bindingId:"show",name:"Show",impact:"nonLayer"} },
+          { id:"under", name:"Seam", label:"Back::Inner / Seam", isDefault:false, sourceVisible:false, effectiveSourceVisible:setting ?? false },
+          { id:"unknown", name:"Seam", label:"Unknown / Seam", isDefault:false, sourceVisible:null, effectiveSourceVisible:setting ?? null },
+          ...Array.from({length:8}, (_, i) => ({id:"peer"+i, name:"Seam", label:"Peer "+i, isDefault:false,
+            sourceVisible:false, effectiveSourceVisible:setting ?? false}))
         ];
         const namedGroups = [{ name:"Seam", editableName:true, state:setting === undefined ? "mixed" : setting ? "on" : "off", setting, rows }];
         return <><div className="canvas-viewport">
@@ -1058,7 +1061,8 @@ it("#2403 keeps name disclosure, reset and whole-panel collapse separate from So
           <CanvasLayerPanel layers={rows} namedGroups={namedGroups} sourceEdits hiddenLayerIds={new Set()}
             onToggle={id => root.dataset.ops += "individual:" + id + " "}
             onNamedToggle={name => root.dataset.ops += "toggle:" + name + " "}
-            onNamedReset={name => root.dataset.ops += "reset:" + name + " "}/>
+            onNamedReset={name => root.dataset.ops += "reset:" + name + " "}
+            onGroupDefinition={id => root.dataset.definitions = id}/>
         </div><button id="echo" onClick={() => setSetting(false)}>Authoritative response</button></>;
       }
       createRoot(root).render(<Surface />);
@@ -1077,6 +1081,9 @@ it("#2403 keeps name disclosure, reset and whole-panel collapse separate from So
         const panel = page.locator(".canvas-layer-panel");
         const control = page.getByRole("checkbox", { name: ja ? "Seamのレイヤーをまとめて表示" : "Show all layers named Seam" });
         const individual = panel.getByRole("checkbox", { name: ja ? "Front / Seamを表示（個別）" : "Show layer Front / Seam", includeHidden: true });
+        const hidden = panel.getByRole("checkbox", { name: ja ? "Back::Inner / Seamを表示（個別）" : "Show layer Back::Inner / Seam", includeHidden: true });
+        const unknown = panel.getByRole("checkbox", { name: ja ? "Unknown / Seamを表示（個別）" : "Show layer Unknown / Seam", includeHidden: true });
+        const list = panel.locator(".canvas-layer-list");
         const details = panel.getByRole("button", { name: ja ? "Seamの個別レイヤー" : "Individual layers for Seam" });
         const disclosure = panel.getByRole("button", { name: ja ? "レイヤーパネル" : "Layers panel", exact: true });
         const ribbon = page.locator("[data-ribbon-id=tools]");
@@ -1095,6 +1102,17 @@ it("#2403 keeps name disclosure, reset and whole-panel collapse separate from So
         await page.keyboard.press("Enter");
         expect(await details.getAttribute("aria-expanded")).toBe("true");
         expect(await individual.isVisible()).toBe(true);
+        expect(await list.evaluate(el => el.scrollHeight > el.clientHeight && el.scrollWidth === el.clientWidth)).toBe(true);
+        // Real wheel input scrolls the named details, not the surrounding viewport.
+        await list.hover();
+        await page.mouse.wheel(0, 120);
+        await page.waitForFunction(() => (document.querySelector(".canvas-layer-list")?.scrollTop ?? 0) > 0);
+        await list.evaluate(el => { el.scrollTop = 0; });
+        const impact = panel.getByRole("button", { name: ja ? "Show の影響" : "Impact of Show" });
+        await impact.hover();
+        const definition = page.getByRole("button", { name: ja ? "定義へ移動" : "Go to Definition" });
+        await definition.click();
+        expect(await page.locator("#root").getAttribute("data-definitions")).toBe("show");
         await disclosure.focus();
         await page.keyboard.press("Space");
         expect(await disclosure.getAttribute("aria-expanded")).toBe("false");
@@ -1104,6 +1122,14 @@ it("#2403 keeps name disclosure, reset and whole-panel collapse separate from So
         expect((await panel.boundingBox())?.width).toBe(layout?.width);
         expect(await ribbon.boundingBox()).toEqual(ribbonBounds);
         expect(await operations()).toBe("");
+        const grip = (await panel.getByRole("button", { name: "Move Layers panel" }).boundingBox())!;
+        const beforeDrag = (await panel.boundingBox())!;
+        await page.mouse.move(grip.x + grip.width / 2, grip.y + 8);
+        await page.mouse.down();
+        await page.mouse.move(grip.x + grip.width / 2 + (beforeDrag.x > 30 ? -22 : 22), grip.y + 27, { steps: 5 });
+        await page.mouse.up();
+        expect((await panel.boundingBox())?.x).not.toBe(beforeDrag.x);
+        expect(await ribbon.boundingBox()).toEqual(ribbonBounds);
         await control.press("Space");
         expect(await operations()).toBe("toggle:Seam ");
         expect(await control.evaluate(input => (input as HTMLInputElement).indeterminate)).toBe(true);
@@ -1111,6 +1137,12 @@ it("#2403 keeps name disclosure, reset and whole-panel collapse separate from So
         expect(await control.getAttribute("aria-checked")).toBe("false");
         expect(await individual.isChecked()).toBe(true);
         expect(await individual.isDisabled()).toBe(true);
+        expect(await hidden.isChecked()).toBe(false);
+        expect(await hidden.evaluate(input => (input as HTMLInputElement).indeterminate)).toBe(false);
+        expect(await unknown.isDisabled()).toBe(true);
+        expect(await unknown.evaluate(input => (input as HTMLInputElement).indeterminate)).toBe(true);
+        expect(await unknown.getAttribute("aria-description")).toContain(ja ? "個別設定: 不明" : "Individual setting: unknown");
+        expect(await unknown.getAttribute("aria-description")).toContain(ja ? "実効: 非表示" : "Effective: hidden");
         await control.press("Shift+F10");
         const reset = page.getByRole("menuitem", { name: ja ? "Seamを個別設定に戻す" : "Restore individual settings for Seam" });
         await reset.press("Enter");

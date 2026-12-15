@@ -751,6 +751,8 @@ export const CanvasLayerPanel = ({
   const resetLabel = resetSubject && (ja ? `${resetSubject}を${resetAction}` : `${resetAction} for ${resetSubject}`);
   const renderRow = (layer: CanvasLayerRow, detail = false) => {
     const overridden = detail && namedSettingFor(layer.name) !== undefined;
+    const originalUnknown = detail && layer.sourceVisible === null;
+    const originalDescription = originalUnknown ? (ja ? "個別設定: 不明" : "Individual setting: unknown") : undefined;
     const reason = !sourceEdits ? undefined : overridden
       ? (ja ? "名前の設定が優先されています。" : "The name setting takes precedence.")
       : layer.sourceVisible === null
@@ -769,7 +771,9 @@ export const CanvasLayerPanel = ({
       <div className={impact ? "canvas-layer-impact-row" : undefined}>
         <label className="canvas-layer-row" title={reason} {...nameHandlers(layer.label)}>
           <input type="checkbox" aria-label={detail && ja ? `${layer.label}を表示（個別）` : `Show layer ${layer.label}`}
-            aria-description={[reason, gate].filter(Boolean).join(" ") || undefined}
+            aria-checked={originalUnknown ? "mixed" : undefined}
+            aria-description={[originalDescription, reason, gate].filter(Boolean).join(" ") || undefined}
+            ref={control => { if (control && detail) control.indeterminate = originalUnknown; }}
             checked={detail ? layer.sourceVisible === true : !hiddenLayerIds.has(layer.id)}
             disabled={sourceEdits && (sourceEditsDisabled || !!reason)}
             onKeyDown={event => {
@@ -784,7 +788,7 @@ export const CanvasLayerPanel = ({
         </label>
         {impact && <LayerImpactInfo name={impact.name} ja={ja} onDefinition={definition} />}
       </div>
-      {gate && <small className="canvas-layer-gate">{gate}</small>}
+      {gate && <small className="canvas-layer-gate">{[originalDescription, gate].filter(Boolean).join(" · ")}</small>}
     </div>;
   };
 

@@ -1286,12 +1286,15 @@ itself remains an ordinary Layer name in `layer all` and
 Canvas visibility does not change Layer membership, geometry evaluation, or
 which items formal Output Preview, SVG, and PDF include. The Canvas edits
 the authoritative Source when toggled; it does not persist a separate list of
-hidden Layer names. An editable shared Boolean and its direct aliases appear
-as one control; editing it can also change other Source expressions that use
-it. Computed caller controls cannot be inverted. A Module argument is edited
-at the call site, while an internal Module default is overridden only at an
-exposed caller Layer. Returning a Layer to the Module default deletes that
-override without editing the definition or a sibling instance.
+hidden Layer names. The Layers panel groups by exact declaration name; the
+name toggle never edits an individual declaration, shared Boolean, or Module
+argument. Individual rows remain in each name's details. Editing an individual
+row that uses an editable shared Boolean or its alias can also change other
+Source expressions that use the same binding. Computed caller controls cannot
+be inverted. A Module argument is edited at the call site, while an internal
+Module default is overridden only at an exposed caller Layer. Returning a Layer
+to the Module default deletes that override without editing the definition or a
+sibling instance.
 
 An optional `in LAYER` clause assigns a drawable declaration to exactly one
 resolved layer. It follows the optional `[Style]` selector and precedes `=`:
