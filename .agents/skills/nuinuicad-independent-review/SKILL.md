@@ -26,9 +26,10 @@ include previous exact pair and applicable independent review records.
    independence, provenance, access, or necessary evidence as BLOCKED. Do not
    silently review another pair; an authorized follow-up for a refreshed pair
    is a separate inspection.
-3. **Test the reasoning.** Inspect writable paths, exclusions, behavior and
-   owner boundaries, implementation paths, and whether tests detect a wrong
-   result against independently derived expectations. Check affected regression
+3. **Test the reasoning.** Inspect actual changes against the approved
+   semantic scope, explicit path restrictions, exclusions, behavior and owner
+   boundaries, implementation paths, and whether tests detect a wrong result
+   against independently derived expectations. Check affected regression
    and interface paths. List unassigned or unproven coverage explicitly.
    Neither CI nor the implementer's assertions are review proof. Keep unrelated
    issues, optional cleanup and taste out of blocking findings. For documentation
