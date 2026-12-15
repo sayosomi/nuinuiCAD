@@ -680,7 +680,7 @@ const geometryBuiltinSpellingAt = (
 
 const collectionSpellingAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
-  occurrence: ScalarOccurrence
+  occurrence: Pick<ScalarOccurrence, "selected" | "nameSpan" | "sourceExpression">
 ) => {
   const { selected: { node, span: range, binder }, nameSpan, sourceExpression } = occurrence;
   if (node.kind === "reference" || !node.type || !node.collectionValueId ||
@@ -816,7 +816,13 @@ const collectionValueSpellingAt = (
     if (!authored?.type || scopeId === undefined || !Number.isFinite(sourceOrder) ||
         !sameSpan(authored.ast.span, lowered.span) || !hitsSpan(authored.ast.span)) return null;
     const actual = scalarSite(source, compiled, useIndex, caret, lowered, 0, binder);
-    if (actual?.node.kind !== "reference" || !actual.node.type || !actual.node.bindingId) return null;
+    if (!actual?.node.type) return null;
+    if (actual.node.kind !== "reference") {
+      return collectionSpellingAt(source, compiled, use, useIndex, {
+        selected: actual, nameSpan: nameAndSpan(actual.node).nameSpan, sourceExpression: authored
+      });
+    }
+    if (!actual.node.bindingId) return null;
     const { name, nameSpan, bindingId } = actual.node;
     const parsed = parseDslSourceReference(name);
     if (parsed.kind !== "valid" || parsed.reference.pathText !== name || shadows(actual.binder, name)) return null;
@@ -885,20 +891,7 @@ const collectionValueSpellingAt = (
       ast = ast.elseBranch;
     }
     if (!sameSpan(ast.span, member.sourceSpan)) return null;
-    const selected = scalarSite(source, compiled, useIndex, caret, ast, 0, binder);
-    if (selected?.node.kind !== "reference" || !selected.node.bindingId || !selected.node.type ||
-        selected.node.bindingId === current.binderId) return null;
-    const { name, bindingId, nameSpan } = selected.node;
-    const parsed = parseDslSourceReference(name);
-    if (parsed.kind !== "valid" || parsed.reference.pathText !== name) return null;
-    const reference = parsed.reference;
-    const lookup = resolveSourceLexicalPath(namespace, useIndex, reference.path);
-    if (lookup.kind !== "resolved") return null;
-    const { declaration } = lookup;
-    if (!originalBindingMatches(member.expression, name, nameSpan, declaration, bindingId, documentId)) return null;
-    const bindingProof = boundedConstProof(compiled, declaration, bindingId, current.sourceOrder, selected.binder,
-      { statementIndex: useIndex, scopeId }, { kind: "ownerless" });
-    return bindingProof ? { declaration, reference, range: selected.span, bindingProof } : null;
+    return controlScalar(member.expression, ast, current.sourceOrder, { name: current.binderId, parent: binder });
   };
   type CollectionSpelling = NonNullable<ReturnType<typeof collectionName>>;
   type SelectedMap<T> = { mapped: Extract<DslArraySemanticValue<T>, { kind: "map" }>;
@@ -937,7 +930,16 @@ const collectionValueSpellingAt = (
     }
     return null;
   };
-  const selectedMap = find(value.value, current, null);
+  // An unconsumed coalesce can be absent from the execution program.
+  // Its already resolved ordinary source aliases still have typed owner
+  // IDs. This fallback cannot introduce a scalar slot or a binder overlay.
+  const inactiveAlias = (node: DslArraySemanticValue<unknown>): CollectionSpelling | null => {
+    if (node.kind === "alias") return collectionName(node.sourceSpan, node.targetValueId, node.valueType, null);
+    if (node.kind === "coalesce") return inactiveAlias(node.left) ?? inactiveAlias(node.right);
+    return null;
+  };
+  const selectedMap = !current && value.value.kind === "coalesce"
+    ? inactiveAlias(value.value) : find(value.value, current, null);
   if (!selectedMap) return null;
   if ("declaration" in selectedMap) return selectedMap;
   const { mapped, actual, binder } = selectedMap;
@@ -968,9 +970,19 @@ const collectionValueSpellingAt = (
   if (owner?.kind !== "typed" || owner.statementIndex !== useIndex || owner.resolutionMode !== "preResolvedOnly" ||
       owner.mutability !== "readonly" || owner.name !== mapped.binder || !owner.nameSpan ||
       !sameSpan(owner.nameSpan, mapped.binderSpan)) return null;
-  const selected = scalarSite(source, compiled, useIndex, caret, actual.body, 0, { name: mapped.binder, parent: binder });
-  if (!selected || selected.node.kind !== "reference" || !selected.node.bindingId ||
-      selected.node.bindingId === mapped.binderId || !selected.node.type) return null;
+  const overlay = { name: mapped.binder, parent: binder };
+  const selected = scalarSite(source, compiled, useIndex, caret, actual.body, 0, overlay);
+  if (!selected?.node.type) return null;
+  if (selected.node.kind !== "reference") {
+    const original = scalarSite(source, compiled, useIndex, caret, mapped.body, 0, overlay);
+    const node = selected.node;
+    if (!original || original.node.kind === "reference" || original.node.kind !== node.kind ||
+        original.node.collectionValueId !== node.collectionValueId || original.node.collectionLength !== node.collectionLength ||
+        !sameSpan(nameAndSpan(original.node).nameSpan, nameAndSpan(node).nameSpan) ||
+        nameAndSpan(original.node).name !== nameAndSpan(node).name) return null;
+    return collectionSpellingAt(source, compiled, use, useIndex, { selected, nameSpan: nameAndSpan(node).nameSpan });
+  }
+  if (!selected.node.bindingId || selected.node.bindingId === mapped.binderId) return null;
   const { name, bindingId } = selected.node;
   const parsed = parseDslSourceReference(name);
   if (parsed.kind !== "valid" || parsed.reference.pathText !== name) return null;

@@ -968,3 +968,67 @@ it("refuses binder capture when shortening a match arm's rooted collection refer
     expect(queryDslReferenceSpellingEdits(source, compiled, from + 1)).toEqual({});
   }
 });
+
+it.each([false, true])("proves ordinary collection and index reads inside a condition and literal expression (rooted=%s)", absolute => {
+  const name = (name: string) => absolute ? `::${name}` : name;
+  const { source, compiled } = fixture([
+    "const input: number[] = [7]",
+    "const idx: number = 0",
+    `const r: number[] = if (${name("input")}[${name("idx")}] > 0) { [${name("input")}[${name("idx")}] + 1] } else { [0] }`,
+    "point Probe = coordinate(x: r[0], y: 0)"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const program = compiled.typedDependencyGraph?.scalarCollectionOccurrences;
+  const read = {kind: "collectionIndex", collectionValueId: "typed-spelling:1", collectionLength: 1,
+    index: {kind: "reference", bindingId: "binding:typed-spelling:2"}};
+  expect(program?.get("typed-spelling:3")).toMatchObject({kind: "if", condition: {kind: "binary", left: read}});
+  expect(program?.get("typed-spelling:3:then")).toMatchObject({kind: "map", body: {kind: "binary", left: read}});
+  const body = source.normalizedSource.slice(source.normalizedSource.indexOf("const r:"));
+  for (const [index, bare] of ["input", "idx"].entries()) {
+    const token = name(bare);
+    const start = source.normalizedSource.length - body.length;
+    const occurrences = [...body.matchAll(new RegExp(index === 0 ? `${token}\\[` : `${token}\\]`, "g"))];
+    expect(occurrences).toHaveLength(2);
+    for (const occurrence of occurrences) {
+      const from = start + occurrence.index;
+      expect(queryDslReferenceSpellingEdits(source, compiled, from + 1)[absolute ? "shorten" : "expand"]).toEqual({
+        from, to: from + token.length, expectedText: token, newText: absolute ? bare : `::${bare}`
+      });
+    }
+  }
+});
+
+it.each([false, true])("spells a branch alias even without an execution consumer (rooted=%s)", absolute => {
+  const name = absolute ? "::input" : "input";
+  const { compiled, edit, from } = use([
+    "const input: number[]? = [7]", "const separate: number[] = [7]",
+    `const out: number[] = ${name} ?? separate`
+  ].join("\n"), name);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(compiled.typedDependencyGraph?.scalarCollectionOccurrences?.get("typed-spelling:3")).toBeUndefined();
+  expect(compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.genericValuesByStatementId.get("typed-spelling:3")?.value)
+    .toMatchObject({kind: "coalesce", left: {kind: "alias", targetValueId: "typed-spelling:1"},
+      right: {kind: "alias", targetValueId: "typed-spelling:2"}});
+  expect(edit[absolute ? "shorten" : "expand"]).toEqual({
+    from, to: from + name.length, expectedText: name, newText: absolute ? "input" : "::input"
+  });
+});
+
+it("shares collection-index proof in a value-for body without mistaking its binder for a declaration", () => {
+  const { source, compiled } = fixture([
+    "const input: number[] = [7]",
+    "const idx: number = 0",
+    "const out: number[] = for input in input { ::input[::idx] + input }",
+    "point Probe = coordinate(x: out[0], y: 0)"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(compiled.typedDependencyGraph?.scalarCollectionOccurrences?.get("typed-spelling:3")).toMatchObject({
+    kind: "map", body: {kind: "binary", left: {kind: "collectionIndex", collectionValueId: "typed-spelling:1",
+      index: {kind: "reference", bindingId: "binding:typed-spelling:2"}}}
+  });
+  const rooted = source.normalizedSource.indexOf("::input");
+  const idx = source.normalizedSource.indexOf("::idx");
+  expect(queryDslReferenceSpellingEdits(source, compiled, rooted + 1)).toEqual({});
+  expect(queryDslReferenceSpellingEdits(source, compiled, idx + 1).shorten?.newText).toBe("idx");
+  expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.lastIndexOf("input") + 1)).toEqual({});
+});
