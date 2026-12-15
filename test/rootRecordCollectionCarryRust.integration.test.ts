@@ -491,33 +491,78 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
   }, 60_000);
 
   it.each([
-    { site: "inside the inner loop", direct: [], innerX: "item.value" },
-    { site: "beside the inner loop", direct: ["  point Direct = coordinate(x: item.value, y: 2)"], innerX: "3" }
-  ])("#2414 refuses record field admission $site when a nested ordered frame has no owner", async ({ direct, innerX }) => {
-    const fixture = fixtureFromSource([
+    { innerX: "3", direct: [], values: [7, 23], entry: 10, exit: 13, points: [[3, 0], [3, 1], [3, 0], [3, 1]] },
+    { innerX: "item.value", direct: [], values: [7, 23], entry: 4, exit: 6, points: [[7, 0], [7, 1], [23, 0], [23, 1]] },
+    { innerX: "3", direct: ["  point Direct = coordinate(x: item.value, y: 2)"], values: [], entry: 3, exit: 5, points: [] }
+  ])("#2414 schedules a plain range in an ordered record iteration ($innerX / $values)", async ({
+    direct, innerX, values, entry, exit, points
+  }) => {
+    const source = [
       "nui 1",
       "record Sample(value: number)",
-      "const items: Sample[] = [Sample(value: 3)]",
+      `const items: Sample[] = [${values.map(value => `Sample(value: ${value})`).join(", ")}]`,
       "for item in items carry count: number = 0 {",
       ...direct,
       "  for i in range(min: 0, max: 1, step: 1) {",
-      `    point Nested = coordinate(x: ${innerX}, y: i)`,
+      `    point Out = coordinate(x: ${innerX}, y: i)`,
       "  }",
       "  next count = count + 1",
-      "}"
-    ].join("\n"));
-    expect(fixture.compiled?.doc.diagnostics).toEqual([]);
-    expect(isRustEligibleFixture(fixture)).toBe(true);
-    const wire = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
-    const [outer, inner] = wire.elements.filter(element => element.type === "forGroup");
-    expect(outer?.iterationRecordProjection?.fields).toHaveLength(1);
-    expect(inner).toBeDefined();
-    expect(wire.bindingVersions?.forGroupOwners.map(owner => owner.elementId)).toEqual([outer?.id]);
-    // Full mixed-loop execution is not fixed; do not extend the old admission
-    // boundary so that this now reaches a scheduler that cannot enter the frame.
-    await expect(rustStdio!.evaluateInput(wire)).rejects.toThrow(
-      /numeric-binding-payload-invalid: .*record iteration field cannot be admitted with an ownerless nested ordered loop/
-    );
+      "}",
+      "point After = coordinate(x: 47, y: 5)"
+    ];
+    for (const staged of [undefined, true] as const) {
+      const fixture = fixtureFromSource(source.join("\n"), staged);
+      expect(fixture.compiled?.doc.diagnostics).toEqual([]);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const options = optionsFor(fixture);
+      const wire = buildRustEvaluationInput(fixture.elements, options);
+      const [outer, inner] = wire.elements.filter(element => element.type === "forGroup");
+      if (!outer || !inner) throw new Error("expected both source loops");
+      const versions = wire.bindingVersions;
+      if (!versions) throw new Error("expected bindingVersions");
+      expect(outer.iterationRecordProjection?.fields).toHaveLength(1);
+      expect(inner.parentGroupId).toBe(outer.id);
+      expect(versions.forGroupOwners.find(owner => owner.elementId === inner.id)).toEqual({
+        ownerStatementId: inner.id, elementId: inner.id, scopeId: `for:${inner.id}`,
+        iterationBindingId: `binding:iteration:${inner.id}`, exitSourceOrder: exit
+      });
+      expect(versions.elementSourceOrders.find(position => position.elementId === inner.id)?.sourceOrder).toBe(entry);
+      expect(versions.immutableForGroups?.find(plan => plan.ownerStatementId === inner.id)).toEqual({
+        ownerStatementId: inner.id, carries: []
+      });
+      const check = (payload: EvaluationPayload) => {
+        expect(payload.errors).toEqual([]);
+        expect(payload.computedGeometry.flatMap(point => point.kind === "point" ? [[point.x, point.y]] : [])).toEqual([...points, [47, 5]]);
+        const out = wire.elements.find(element => element.name === "Out");
+        expect((payload.forGroupGeneratedRows ?? []).filter(row => row.templateElementId === out?.id)
+          .map(row => row.occurrencePath?.map(step => step.iterationIndex))).toEqual(
+          values.flatMap((_, index) => [[index, 0], [index, 1]])
+        );
+      };
+      check(evaluateElementsReferencePayload(fixture.elements, options));
+      check(await rustStdio!.evaluateInput(wire));
+      if (innerX === "item.value") {
+        const malformed = structuredClone(wire);
+        Object.assign(malformed.bindingVersions!, {
+          forGroupOwners: versions.forGroupOwners.filter(owner => owner.elementId !== inner.id),
+          immutableForGroups: versions.immutableForGroups?.filter(plan => plan.ownerStatementId !== inner.id)
+        });
+        await expect(rustStdio!.evaluateInput(malformed)).rejects.toThrow(/ownerless nested ordered loop/);
+        check(await rustStdio!.evaluateInput(wire));
+      }
+      const carryFixture = fixtureFromSource([...source, "const finalCount: number = count"].join("\n"), staged);
+      expect(carryFixture.compiled?.doc.diagnostics).toEqual([]);
+      const carryOptions = optionsFor(carryFixture);
+      for (const payload of [
+        evaluateElementsReferencePayload(carryFixture.elements, carryOptions),
+        await rustStdio!.evaluate(carryFixture.elements, carryOptions)
+      ]) {
+        expect(payload.errors).toEqual([]);
+        expect(scalarFor(carryFixture, payload, "finalCount")).toMatchObject({
+          status: "ok", value: { kind: "number", value: values.length }
+        });
+      }
+    }
   }, 60_000);
 
   it("allows same-source-order escaped carry access and preserves the forward-reference error", async () => {
