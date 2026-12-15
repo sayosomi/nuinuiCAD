@@ -4465,7 +4465,7 @@ describe("#1946 S1a initial range carrier admission through actual TS and Rust",
     const binderId = `binding:iteration:${authored}`;
     const binder = catalog.bindingsById.get(binderId);
     expect(slot).toMatchObject({ scopeId, statementIndex: index, name: "i" });
-    expect(binder).toMatchObject({ kind: "iteration", effectiveScopeId: scopeId, statementIndex: index, name: "i" });
+    expect(binder).toMatchObject({ kind: "iteration", effectiveScopeId: scopeId, statementIndex: index, name: "i", declaredType: { kind: "number" } });
     expect(binder?.nameSpan).toEqual(slot?.nameSpan);
     expect(scope).toMatchObject({ kind: "forGroup", parentId: catalog.scopeIndex.rootScopeId, openingStatementIndex: index, exitStatementIndex: lines.length - 1 });
     const sourceLine = doc.spans.sourceMap.statements.find(site => site.range.startLine === index + 1)!;
@@ -4478,6 +4478,21 @@ describe("#1946 S1a initial range carrier admission through actual TS and Rust",
     expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
     const input = buildRustEvaluationInput(fixture.elements, options);
     expect(input).not.toHaveProperty("inspectionSelector");
+    if (ordered) {
+      const carryStatementId = map.statementIdByStatementIndex?.get(1);
+      const carryTemplateId = map.elementIdByStatementIndex.get(1);
+      expect(carryStatementId).toBeTruthy();
+      expect(carryTemplateId).toBeTruthy();
+      expect(input.scalarProgram).toBeUndefined();
+      expect(input.bindingVersions?.forGroupOwners).toContainEqual(expect.objectContaining({
+        ownerStatementId: carryStatementId, elementId: carryTemplateId
+      }));
+      if (body === "binder") expect(input.bindingVersions!.forGroupOwners.some(candidate => candidate.elementId === loopElementId || candidate.ownerStatementId === authored)).toBe(false);
+    } else {
+      expect(input.bindingVersions).toBeUndefined();
+      expect(input.scalarProgram).toBeDefined();
+      if (body === "binder") expect(input.scalarProgram?.statements).toEqual([]);
+    }
     const owner = options.forGroupMutationOwnerByElementId?.get(loopElementId);
     expect(Boolean(owner)).toBe(body !== "binder");
     if (owner) expect(owner).toMatchObject({ elementId: loopElementId, ownerStatementId: authored, scopeId });
@@ -4487,7 +4502,7 @@ describe("#1946 S1a initial range carrier admission through actual TS and Rust",
     const localBindingId = localStatementId ? `binding:${localStatementId}` : undefined;
     if (body !== "binder") {
       expect(localStatementId).toBeTruthy();
-      expect(catalog.bindingsById.get(localBindingId!)).toMatchObject({ name: "v", kind: "typed", effectiveScopeId: scopeId, statementIndex: index + 1 });
+      expect(catalog.bindingsById.get(localBindingId!)).toMatchObject({ name: "v", kind: "typed", effectiveScopeId: scopeId, statementIndex: index + 1, declaredType: { kind: "number" } });
     }
     const pIndex = lines.findIndex(line => line.startsWith("  point P"));
     const pTemplateId = pIndex < 0 ? undefined : map.elementIdByStatementIndex.get(pIndex);
