@@ -4032,3 +4032,242 @@ it.each([
     await rust.dispose();
   }
 });
+
+describe("#2159 S0 canonical generated and escaped-carry owners", () => {
+  const orderControl = ["for tick in range(min: 0, max: 0, step: 1) carry clock: number = 0 {",
+    "  next clock = clock + 1", "}"];
+  const lineRead = (min: number, max: number, step: number) => [
+    "nui 1", `for i in range(min: ${min}, max: ${max}, step: ${step}) {`,
+    "  line H = segment(start: (0, i * 10), end: (10 + 10 * i, i * 10))", "}",
+    "const first: number = H[0]#length", "const second: number = H[1]#length",
+    "const expressionIndex: number = H[0 + 1]#length",
+    "const ordinal: number = 1", "const dynamic: number = H[ordinal]#length"];
+  const staged = [
+    "nui 1", "line Axis = segment(start: (100, 40), end: (110, 40))",
+    "for i in range(min: 0, max: 1, step: 1) {",
+    "  line L = polar(start: (i * 20, 0), angle: 25 + i * 10, length: 10)",
+    "  line L_base = from(source: L[((i - (0)) / (1))])",
+    "  move L(from: (0, 0), to: (0, 0), angleDeg: 30)", "}",
+    "const baseline: number = lineAngle(L_base[1]#start, Axis#start)",
+    "const finalAngle: number = lineAngle(L[1]#start, Axis#start)",
+    "const occurrence: number = 1", "const selected: number = lineAngle(L_base[occurrence]#start, Axis#start)",
+    "line Ordinary = polar(start: (20, 0), angle: 35, length: 10)",
+    "line Ordinary_base = from(source: Ordinary)",
+    "move Ordinary(from: (0, 0), to: (0, 0), angleDeg: 30)",
+    "const ordinary: number = lineAngle(Ordinary_base#start, Axis#start)"];
+  const nested = [
+    "nui 1", "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+    "  for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+    "    point P = coordinate(x: i * 10 + j, y: 5)",
+    "    point Q = coordinate(x: i * 10 + j, y: 5)", "  }", "}",
+    "const first: number = P[0]#x", "const last: number = P[3]#x",
+    "const sameValue: number = Q[0]#x"];
+  const escaped = (next: "Curve25" | "Curve40" | "Broken") => [
+    "nui 1", "line Axis = segment(start: (30, 30), end: (40, 30))",
+    "curve Curve25 = bezier(start: (0, 0), end: (20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
+    "curve Curve40 = bezier(start: (0, 0), end: (20, 5), startAngle: 40, startLength: 12, endAngle: 145, endLength: 8)",
+    ...(next === "Broken" ? [
+      "curve Broken = bezier(start: (0, 0), end: (20, 5), startAngle: 1 / 0, startLength: 12, endAngle: 145, endLength: 8)"
+    ] : []),
+    "const ticks: number[] = [1]", "for i in ticks carry Edge: path = Curve25 {", `  next Edge = ${next}`, "}",
+    "const builtin: number = lineAngle(Edge#start, Axis#start)", "const property: number = Edge#startAngleDeg"];
+  const zero = ["nui 1", "const seed: line = segment(start: (2, 2), end: (2, 2))",
+    "const empty: number[] = []", "for n in empty carry Edge: line = seed {", "  next Edge = Edge", "}",
+    "const angle: number = Edge#startAngleDeg", "const length: number = Edge#length",
+    "const startX: number = Edge#start#x", "const startY: number = Edge#start#y",
+    "const endX: number = Edge#end#x", "const endY: number = Edge#end#y"];
+  const plain = ["nui 1", "line AB = segment(start: (0, 0), end: (3, 4))",
+    "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 3, y: 4)",
+    "const scalar: number = 3 + 4", "const geometry: number = AB#length",
+    "const builtin: number = distance(A, B)"];
+  type Witness = readonly [name: string, value: number | null, carrier?: string, ordinal?: number];
+  const controls: { label: string; lines: string[]; values: readonly Witness[]; kind: "generated" | "plain" | "carry" | "invalid" }[] = [
+    { label: "ordinal and computed index", lines: lineRead(0, 1, 1), kind: "generated",
+      values: [["first", 10, "H", 0], ["second", 20, "H", 1], ["expressionIndex", 20, "H", 1], ["dynamic", 20, "H", 1]] },
+    { label: "nonzero binder is not the ordinal", lines: lineRead(2, 4, 2), kind: "generated",
+      values: [["first", 30, "H", 0], ["second", 50, "H", 1], ["expressionIndex", 50, "H", 1], ["dynamic", 50, "H", 1]] },
+    { label: "actual generated endpoint vs authored copy", lines: staged, kind: "generated",
+      values: [["baseline", 35, "L_base", 1], ["finalAngle", 65, "L", 1], ["selected", 35, "L_base", 1], ["ordinary", 35]] },
+    { label: "nested generated path plus same-value sibling", lines: nested, kind: "generated",
+      values: [["first", 0, "P", 0], ["last", 11, "P", 3], ["sameValue", 0, "Q", 0]] },
+    { label: "plain ordinary route", lines: plain, kind: "plain",
+      values: [["scalar", 7], ["geometry", 5], ["builtin", 5]] }
+  ];
+  const carryCases: typeof controls = [
+    { label: "escaped stable 25", lines: escaped("Curve25"), kind: "carry", values: [["builtin", 25], ["property", 25]] },
+    { label: "escaped commit 40 differs from seed", lines: escaped("Curve40"), kind: "carry",
+      values: [["builtin", 40], ["property", 40]] },
+    { label: "failed next does not publish seed", lines: escaped("Broken"), kind: "carry",
+      values: [["builtin", null], ["property", null]] },
+    { label: "zero-iteration seed", lines: zero, kind: "carry",
+      values: [["angle", null], ["length", 0], ["startX", 2], ["startY", 2], ["endX", 2], ["endY", 2]] },
+    { label: "same-named carries in distinct scopes", kind: "carry",
+      lines: [...escaped("Curve40"), "group Local {", "  const ticks: number[] = [1]",
+        "  for i in ticks carry Edge: path = Curve40 {", "    next Edge = Curve25", "  }",
+        "  const inner: number = Edge#startAngleDeg", "}"],
+      values: [["builtin", 40], ["property", 40], ["inner", 25]] }
+  ];
+  const invalidCases: typeof controls = [
+    ...["-1", "0.5", "9"].map(index => ({ label: `invalid index ${index}`, kind: "invalid" as const,
+      lines: [...lineRead(0, 1, 1).slice(0, 4), `const invalid: number = H[${index}]#length`],
+      values: [["invalid", null]] as const })),
+    { label: "disabled generated producer", kind: "invalid",
+      lines: [...lineRead(0, 1, 1).slice(0, 4).map(line => line.includes("line H") ?
+        line.replace("i * 10))", "i * 10), enabled: false)") : line), "const invalid: number = H[0]#length"],
+      values: [["invalid", null]] }
+  ];
+  const cases = [
+    ...controls.flatMap(test => [false, true].map(addCarry => ({
+      ...test, label: `${test.label}; independent carry=${addCarry}`,
+      lines: addCarry ? [test.lines[0]!, ...orderControl, ...test.lines.slice(1)] : test.lines,
+      ordered: test.kind === "generated" || addCarry
+    }))),
+    ...carryCases.map(test => ({ ...test, ordered: true })),
+    ...invalidCases.map(test => ({ ...test, ordered: true }))
+  ];
+  it.each(cases)("$label", async ({ lines, values, kind, ordered }) => {
+    const fixture = fixtureFromSource(lines.join("\r\n"), true);
+    const compiled = fixture.compiled!.doc;
+    const options = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    expect(Boolean(options.bindingVersions?.requiresExecutionOrdering)).toBe(ordered);
+    expect(Boolean(wire.bindingVersions)).toBe(ordered);
+    expect(Boolean(wire.scalarProgram)).toBe(!ordered);
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const baselines = [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(wire)];
+      const carryPlans = wire.bindingVersions?.immutableForGroups?.flatMap(plan => plan.geometryCarries ?? []);
+      if (kind === "carry") {
+        expect(carryPlans).toHaveLength(lines.some(line => line.startsWith("group Local")) ? 2 : 1);
+      }
+      const carryByConsumer = new Map<string, string>();
+      for (const [name, expected, templateName, ordinal] of values) {
+        const line = lines.findIndex(text => text.trimStart().startsWith(`const ${name}:`));
+        const declaration = queryDslEvaluationResult(compiled, { line, character: lines[line]!.indexOf(`const ${name}`) + 6 });
+        if (!declaration) throw new Error(`missing declaration proof for ${name}`);
+        expect(declaration.selector).toBeUndefined();
+        const owner = declaration.owner;
+        const version = compiled.bindingVersions?.versionsById.get(owner.versionId);
+        const root = version?.initializer;
+        const semantic = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)
+          ?.rootScalarExpressionsByStatementId.get(owner.statementId)?.expression;
+        const baselineNegative = templateName !== undefined || kind === "carry";
+        let templateId: string | undefined;
+        if (baselineNegative) {
+          if (!version || !root) throw new Error(`missing canonical ordered owner ${name}`);
+          expect(wire.bindingVersions?.versions.find(entry => entry.versionId === owner.versionId ||
+            entry.statementId === owner.statementId)).toMatchObject({
+            statementId: owner.statementId, bindingId: owner.bindingId, initializer: root
+          });
+          if (templateName !== undefined) {
+            const element = fixture.elements.find(candidate => candidate.name === templateName);
+            if (!element) throw new Error(`missing template ${templateName}`);
+            templateId = element.id;
+            if (root.kind === "geometryProperty") {
+              expect(root).toMatchObject({ forGroupOccurrenceTemplateElementId: templateId, targetSourceOrder: expect.any(Number),
+                forGroupOccurrenceIndex: expect.objectContaining({ type: { kind: "number" } }) });
+              expect(semantic?.geometryProperties).toContainEqual(expect.objectContaining({ resolution: "resolved",
+                span: root.span, target: expect.objectContaining({ kind: "forGroupOccurrenceProperty",
+                  statementId: templateId, occurrenceIndexSpan: root.forGroupOccurrenceIndex?.span }) }));
+            } else if (root.kind === "call") {
+              const endpoint = root.args[0];
+              expect(endpoint).toMatchObject({ kind: "geometryEndpoint", endpointKey: "start",
+                target: { kind: "forGroupOccurrence", templateElementId: templateId, targetSourceOrder: expect.any(Number) } });
+              if (endpoint?.kind !== "geometryEndpoint" || endpoint.target.kind !== "forGroupOccurrence") {
+                throw new Error("missing generated endpoint target");
+              }
+              expect(semantic?.geometryBuiltinArguments).toContainEqual(expect.objectContaining({
+                argumentIndex: 0, endpointKey: "start", reference: expect.objectContaining({ resolution: "resolved",
+                  target: expect.objectContaining({ kind: "forGroupOccurrence", statementId: templateId,
+                    occurrenceIndexSpan: endpoint.target.index?.span }) })
+              }));
+            } else throw new Error("unexpected generated carrier");
+          } else if (root.kind === "call") {
+            const endpoint = root.args[0];
+            if (endpoint?.kind !== "geometryEndpoint" || endpoint.target.kind !== "geometryCarry") {
+              throw new Error("missing escaped carry endpoint");
+            }
+            const { bindingId } = endpoint.target;
+            carryByConsumer.set(name, bindingId);
+            expect(carryPlans?.filter(plan => plan.bindingId === bindingId)).toHaveLength(1);
+            expect(semantic?.geometryBuiltinArguments).toContainEqual(expect.objectContaining({
+              argumentIndex: 0, reference: expect.objectContaining({ resolution: "resolved",
+                target: expect.objectContaining({ kind: "geometryCarry", bindingId }) })
+            }));
+          } else {
+            if (root.kind !== "geometryProperty" || !root.geometryCarryBindingId) throw new Error("missing escaped carry property");
+            const bindingId = root.geometryCarryBindingId;
+            carryByConsumer.set(name, bindingId);
+            expect(carryPlans?.filter(plan => plan.bindingId === bindingId)).toHaveLength(1);
+            expect(semantic?.geometryProperties).toContainEqual(expect.objectContaining({
+              span: root.span, resolution: "resolved", target: expect.objectContaining({ kind: "geometryCarry", bindingId })
+            }));
+          }
+          const character = root.kind === "call" ? lines[line]!.indexOf(" = ") + 3 : lines[line]!.lastIndexOf("#") + 1;
+          expect(queryDslEvaluationResult(compiled, { line, character })).toBeNull();
+          if (expected !== null) {
+            const selector = { bindingId: owner.bindingId, versionId: owner.versionId, statementId: owner.statementId,
+              mode: "ordered" as const, sourceOrder: version.sourceOrder, rootSpan: root.span,
+              targetSpan: root.span, targetPath: [] };
+            const candidate = { ...options, inspectionSelector: selector };
+            for (const [index, result] of [
+              evaluateElementsReferencePayload(fixture.elements, candidate),
+              await rust.evaluateInput({ ...wire, inspectionSelector: selector })
+            ].entries()) {
+              const { inspectionResult, ...original } = result;
+              expect(inspectionResult).toMatchObject({ selector, status: "unavailable" });
+              expect(original).toEqual(baselines[index]);
+            }
+          }
+        }
+        if (kind === "plain" && name === "scalar") {
+          const selected = queryDslEvaluationResult(compiled, { line, character: lines[line]!.indexOf("+") });
+          if (!selected?.selector) throw new Error("missing ordinary expression control");
+          expect(selected.selector.mode).toBe(ordered ? "ordered" : "ordinary");
+          const candidate = { ...options, inspectionSelector: selected.selector };
+          for (const result of [evaluateElementsReferencePayload(fixture.elements, candidate),
+            await rust.evaluateInput({ ...wire, inspectionSelector: selected.selector })]) {
+            expect(result.inspectionResult).toMatchObject({ status: "ok", ownerRoot: { kind: "number", value: 7 } });
+          }
+        }
+        for (const payload of baselines) {
+          const result = evaluationPayloadToResult(payload);
+          if (expected === null) {
+            expect(readDslEvaluationResult(declaration, result)).toBeNull();
+            expect(result.computedScalarBindings?.get(owner.bindingId)).toMatchObject({ status: "error" });
+          } else {
+            expect(readDslEvaluationResult(declaration, result)).toEqual({ kind: "number", value: expected });
+            expect(result.computedScalarBindings?.get(owner.bindingId)).toMatchObject({
+              status: "ok", value: { kind: "number", value: expected }
+            });
+            if (ordered) expect(result.computedScalarBindingVersions?.get(owner.versionId)).toMatchObject({
+              status: "executed", statementId: owner.statementId, bindingId: owner.bindingId
+            });
+          }
+          if (templateId) {
+            const generated = result.forGroupGeneratedRows?.filter(row => row.templateElementId === templateId);
+            expect(new Set(generated?.map(row => row.generatedElementId)).size).toBe(generated?.length);
+            const selected = generated?.[ordinal!];
+            expect(selected?.templateElementId).toBe(templateId);
+            const geometry = result.computedGeometry.get(selected!.generatedElementId);
+            expect(geometry).toBeDefined();
+            if (templateName === "P" || templateName === "Q") {
+              expect(generated?.map(row => row.occurrencePath.map(step => step.iterationIndex))).toEqual([
+                [0, 0], [0, 1], [1, 0], [1, 1]
+              ]);
+              expect(geometry).toMatchObject({ kind: "point", x: expected, y: 5 });
+            }
+          }
+        }
+      }
+      if (carryByConsumer.has("inner")) {
+        expect(carryByConsumer.get("builtin")).toBe(carryByConsumer.get("property"));
+        expect(carryByConsumer.get("inner")).not.toBe(carryByConsumer.get("property"));
+      }
+    } finally { await rust.dispose(); }
+  });
+});
