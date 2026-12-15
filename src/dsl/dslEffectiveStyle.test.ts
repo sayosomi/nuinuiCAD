@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, createNuiLanguageSession, parseDslSnapshot } from "@nuinuicad/nui-language";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { evaluateElementsReference } from "../geometry/evaluationEngine";
 
 const ownerSource = [
   "nui 1",
@@ -65,4 +68,35 @@ describe("#2418 effective Style editor semantics", () => {
     const position = ownerSource.length + "\nconst Result: number = ".length + expression.length;
     expect(read(expression).completion(position)?.candidates.map(candidate => candidate.label) ?? []).not.toContain("width");
   });
+});
+
+it("#2418 renames the real paint supplier and drawable without losing paint or label provenance", () => {
+  let source = [
+    "nui 1", 'const Thread: string = "#6F2F00"',
+    "style Ink {", "  fill: Thread,", "}",
+    "line Patch[Ink] = polyline(points: [(0, 0), (20, 0), (20, 20)], closed: true)",
+    "style Annotation {", '  color: Patch#style#fill ?? "#000000",', "}",
+    'text Tag[Annotation] = label(text: sourceName(Patch#style#fill) ?? "", anchor: (0, -5), size: 3)'
+  ].join("\n");
+  for (const [old, renamed, count] of [["Thread", "Silk", 2], ["Patch", "Shape", 3]] as const) {
+    const query = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
+    const rename = query.rename(source.indexOf(old) + 1, renamed);
+    expect(rename.status, old).toBe("ok");
+    if (rename.status !== "ok") throw new Error(`Cannot rename ${old}`);
+    expect(rename.plan.edits, old).toHaveLength(count);
+    for (const edit of [...rename.plan.edits].sort((a, b) => b.from - a.from)) {
+      source = source.slice(0, edit.from) + edit.newText + source.slice(edit.to);
+    }
+  }
+  expect(source).toContain('  color: Shape#style#fill ?? "#000000",');
+  const compiled = compileDslDocument(source);
+  expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Invalid renamed source");
+  const elements = compiled.document.elements;
+  const label = elements.find(element => element.name === "Tag")!;
+  const evaluation = evaluateElementsReference(elements,
+    buildEvaluationOptions({compiledDocument: compiled, evaluationLimitIndex: undefined}));
+  expect(evaluation.errors).toEqual([]);
+  expect(evaluation.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: "Silk" });
+  expect(evaluation.effectiveDrawingModifierStrokes?.get(label.id)?.color).toEqual({kind: "fixed", hex: "#6f2f00"});
 });

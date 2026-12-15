@@ -140,6 +140,8 @@ const modifierDefinitionsFromStatements = (
 ): DrawingModifierDefinition[] => {
   let propertyIndices: Map<DslModifierProperty, number> | undefined;
   const declarations = new Map(sourceNamespace?.styleDeclarations.map(declaration => [declaration.statementIndex, declaration]));
+  const dependentOwners = new Map(moduleAnalysis?.stylePaintSites?.flatMap(site =>
+    site.ownerDefinitionStatementId ? [[site.ownerStatementId, site.ownerDefinitionStatementId] as const] : []));
   return statements.flatMap((statement, ownerIndex) => {
     if (statement.kind !== "modifierDefinition") return [];
     const declaration = declarations.get(ownerIndex);
@@ -242,8 +244,10 @@ const modifierDefinitionsFromStatements = (
     }
     const base = { name: statement.name, sourceIdentity: sourceStyleIdentity(declaration!.statementId, documentId), ...properties,
       ...(Object.keys(scalarSources).length ? { scalarSources } : {}) };
-    if (dependentColors.length && dependentStyles) {
-      dependentStyles.push({ base, documentId, colors: dependentColors });
+    const ownerDefinitionStatementId = dependentColors[0]?.slot.definition.statementId ??
+      dependentOwners.get(declaration!.statementId);
+    if (ownerDefinitionStatementId && dependentStyles) {
+      dependentStyles.push({ base, documentId, ownerDefinitionStatementId, colors: dependentColors });
       return [];
     }
     return deferredPaint ? [] : [base];

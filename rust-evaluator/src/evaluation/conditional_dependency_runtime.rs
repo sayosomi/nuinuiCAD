@@ -491,6 +491,20 @@ fn geometry_property_prerequisites_are_ready(
                         .strip_prefix("module-occurrence:")
                         .unwrap_or(&endpoint.id),
                 ),
+                "style-property" => context
+                    .outgoing_edges
+                    .get(endpoint_id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|edge| edge_is_active(edge, context.branch_selections))
+                    .all(|edge| {
+                        geometry_property_prerequisites_are_ready(
+                            &endpoint_key(&edge.to),
+                            context,
+                            readiness_by_endpoint,
+                            visiting,
+                        )
+                    }),
                 "binding" => {
                     let prerequisites_ready = context
                         .outgoing_edges
@@ -594,7 +608,8 @@ impl ConditionalDependencyGraph {
                 continue;
             }
             match edge.to.kind.as_str() {
-                "element" | "geometry-value" | "geometry-stage" | "module-occurrence" => {
+                "element" | "geometry-value" | "geometry-stage" | "module-occurrence"
+                | "style-property" => {
                     geometry_dependent_bindings.insert(edge.from.id.clone());
                 }
                 "binding" => binding_dependents
@@ -644,6 +659,7 @@ impl ConditionalDependencyGraph {
                                     | "geometry-value"
                                     | "geometry-stage"
                                     | "module-occurrence"
+                                    | "style-property"
                             )
                     })
                     .then(|| binding_id.to_owned())
@@ -1462,7 +1478,7 @@ impl ConditionalDependencyGraph {
                     .strip_prefix("module-occurrence:")
                     .unwrap_or(&endpoint.id),
             ),
-            "binding" => {
+            "binding" | "style-property" => {
                 self.active_geometry_prerequisites_are_ready(endpoint_index, context, visiting)
             }
             _ => true,
@@ -1512,6 +1528,16 @@ impl ConditionalDependencyGraph {
                     .strip_prefix("module-occurrence:")
                     .unwrap_or(&endpoint.id),
             ),
+            "style-property" => self
+                .edges
+                .iter()
+                .filter(|edge| {
+                    endpoint_key(&edge.from) == endpoint_id
+                        && edge_is_active(edge, context.branch_selections)
+                })
+                .all(|edge| {
+                    self.endpoint_is_ready_inner(&endpoint_key(&edge.to), context, visiting)
+                }),
             "binding" => {
                 let prerequisites_ready = self
                     .edges

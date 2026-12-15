@@ -396,7 +396,20 @@ role, not a theme-dependent RGB result. An explicitly cleared fill is
 or turning its Layer off does not change these values. An unavailable or
 disabled drawable, inaccessible public name, ambiguous occurrence, or pure
 geometry value is not a valid Style owner. No visibility property is exposed.
-These reads do not add new expressions to Style declarations.
+A Style declaration's `color` or `fill` may use an explicit
+`#style#color` or `#style#fill` read. `color` requires a nonoptional paint;
+coalesce an optional fill with a quoted six-digit hex literal, as in
+`color: Patch#style#fill ?? "#000000"`. `fill` also accepts an optional
+paint and uses its `none` result to clear the fill. A fallback handles only
+an actual `none`, not an unavailable reference. Other Style expressions
+are not enabled by this rule.
+
+`sourceName(Geometry#style#property)` reads the authored supplier of the
+winning property, not the Style declaration's name. A const or public slot
+follows the ordinary `sourceName` rules, including Module forwarding and
+defaults. A literal, an anonymous value, or a cleared fill has no name;
+a dependent paint transfers the selected property's supplier (and a
+fixed-literal fallback has no supplier).
 
 ### Scalar geometry-property reads
 

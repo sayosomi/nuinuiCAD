@@ -2012,6 +2012,12 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       addSpecialScalarOccurrences(statementIndex, expression);
     }
   }
+  for (const site of analysis.stylePaintSites ?? []) {
+    for (const reference of site.expression.geometryProperties) {
+      addGeometry(site.statementIndex, reference);
+    }
+    addSpecialScalarOccurrences(site.statementIndex, site.expression);
+  }
   for (const [statementId, sites] of analysis.rootOptionalTextHolesByStatementId ?? []) {
     const statementIndex = statementIndexForId(compiled, statementId);
     if (statementIndex === undefined) continue;

@@ -54,6 +54,7 @@ import {
   geometryCollectionLengthForNode,
   resolveGeometryCollectionMemberForNode,
   resolveDocumentGeometryProperty,
+  resolveDependentStylePaint,
   generatedOccurrenceRowFor,
   resolveDocumentGeometryTarget
 } from "./scalarProgramEvaluation";
@@ -4008,6 +4009,10 @@ export const evaluateElements = (
       return completedModuleInstanceIds.has(instanceId) &&
         !failedModuleInstanceIds.has(instanceId) && instanceBaseGeometry.has(instanceId);
     }
+    if (endpoint.kind === "style-property") {
+      const links = options.typedDependencyGraph?.directByEndpointId.get(endpointId) ?? [];
+      return links.filter(graphEdgeIsActive).every(edge => endpointIsReady(typedDependencyEndpointId(edge.to), nextVisiting));
+    }
     if (endpoint.kind === "missing") return false;
     if (endpoint.kind === "version") return false;
     if (!scalarBindingResolver) return false;
@@ -4509,6 +4514,41 @@ export const evaluateElements = (
     if (stroke) effectiveDrawingModifierStrokes.set(row.generatedElementId, { ...stroke, color: { ...stroke.color } });
     const resolution = effectiveDrawingModifierResolutions.get(row.templateElementId);
     if (resolution) effectiveDrawingModifierResolutions.set(row.generatedElementId, structuredClone(resolution));
+  }
+
+  // Paint materialization consumes the same typed property demand as scalar
+  // reads; the maps below only publish its outcome to the existing hosts.
+  if (options.drawingModifiers?.some(modifier => modifier.paintReads)) {
+    const templateByGeneratedId = new Map(forGroupGeneratedRows.map(row => [row.generatedElementId, row.templateElementId]));
+    for (const [elementId, geometry] of computedGeometry) {
+      const templateId = templateByGeneratedId.get(elementId) ?? elementId;
+      const runtime = drawingModifierRuntime.get(templateId);
+      const existing = effectiveDrawingModifierResolutions.get(elementId);
+      if (!runtime || !existing) continue;
+      let resolution = existing;
+      for (const key of ["color", "fill"] as const) {
+        if (!runtime.paintReads[key]) continue;
+        const result = resolveDependentStylePaint({
+          geometry: geometryRuntime, sourceOrder: Number.POSITIVE_INFINITY,
+          resolveOccurrenceIndex: (expression, order) => evaluateOccurrenceIndexForEvaluation(
+            expression, order, scalarBindingLookupFor([])
+          )
+        }, elementId, runtime, key);
+        if (!result.ok || (key === "color" && (result.paint === null || result.paint.kind === "none"))) {
+          const element = runtimeElementsById.get(elementId) ?? elementsById.get(templateId);
+          if (element) errors.push(geometryError(element, `${geometry.name} の実効Style ${key} を評価できません。`));
+          continue;
+        }
+        if (key === "fill") {
+          resolution = { ...resolution, fill: { ...resolution.fill, value: result.paint } };
+        } else if (result.paint && result.paint.kind !== "none") {
+          resolution = { ...resolution, color: { ...resolution.color, value: result.paint } };
+          const stroke = effectiveDrawingModifierStrokes.get(elementId);
+          if (stroke) effectiveDrawingModifierStrokes.set(elementId, { ...stroke, color: result.paint });
+        }
+      }
+      if (resolution !== existing) effectiveDrawingModifierResolutions.set(elementId, resolution);
+    }
   }
 
   // A self-intersecting closed path remains valid geometry and keeps its

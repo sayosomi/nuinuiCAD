@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::super::scalar_expression_runtime::{
     lookup_for_group_geometry_property, lookup_geometry_collection_length,
     lookup_geometry_collection_presence, lookup_geometry_property,
-    lookup_geometry_property_at_stage, lookup_geometry_value_property,
+    lookup_geometry_property_with_resolver, lookup_geometry_value_property,
     resolve_for_group_geometry_builtin_target, resolve_geometry_collection_endpoint_target,
     ForGroupGeometryPropertyRequest,
 };
@@ -1872,16 +1872,15 @@ impl ScalarEvaluationEnvironment for ResolvingEnvironment<'_, '_, '_, '_> {
         element_id: &str,
         stage_path: Option<&[String]>,
         property: &str,
-        target_source_order: f64,
+        _target_source_order: f64,
         property_type: &ScalarType,
     ) -> ScalarEvaluation {
-        lookup_geometry_property_at_stage(
+        lookup_geometry_property_with_resolver(
             self.state,
+            Some(self.resolver),
             element_id,
             stage_path,
             property,
-            target_source_order,
-            Some(self.source_order),
             property_type,
         )
     }

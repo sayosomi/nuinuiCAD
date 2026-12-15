@@ -1,3 +1,4 @@
+import { modifierStylePaintRead } from "./dslModifierAuthoring";
 import { styleReadPropertyType } from "../model/drawingModifierInspection";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { bezierPriorParentSlots, hasBezierParentLocalArgument, geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
@@ -8718,6 +8719,44 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
   }
 
+  const stylePaintSites: import("./moduleSemanticTypes").ModuleStylePaintSite[] = [];
+  if (input.stagedRootScalarReferenceRoles) for (const [statementIndex, statement] of statements.entries()) {
+    if (statement.kind !== "modifierProperty" || (statement.property.key !== "color" && statement.property.key !== "fill")) continue;
+    const paint = modifierStylePaintRead(statement.property.key, statement.property.value);
+    if (!paint) continue;
+    const styleIndex = statement.enclosing?.statementIndex;
+    const ownerId = styleIndex === undefined ? undefined : stableStatementIdByIndex.get(styleIndex);
+    if (!ownerId || styleIndex === undefined || statements[styleIndex]?.kind !== "modifierDefinition") continue;
+    const owner = moduleOwnerIndexOf(statements, statementIndex);
+    const start = statement.property.valueSpan.start;
+    const span = { start: start + paint.reference.fullRange.start, end: start + paint.reference.fullRange.end };
+    const expected = styleReadPropertyType(`style.${paint.property}`);
+    const diagnosticCount = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;
+    const expression = analyzeExpression(statementIndex, owner,
+      statement.property.value.slice(paint.reference.fullRange.start, paint.reference.fullRange.end), span, expected,
+      reference => owner === null ? resolveSourceScalar(statementIndex, null, reference.name, null, reference.span)
+        : resolveBodyScalar(statementIndex, owner, reference),
+      undefined, reference => resolveGeometryProperty(statementIndex, owner, reference));
+    const read = expression?.geometryProperties[0];
+    if (!expression?.type || expression.geometryProperties.length !== 1 || !read?.target ||
+        (read.resolution !== "resolved" && read.resolution !== "deferred")) {
+      if ((localDiagnosticsByStatement.get(statementIndex)?.length ?? 0) === diagnosticCount) {
+        addLocal(statementIndex, issue("module-geometry-property-reference", span,
+          "実効Styleの参照先を特定できません。"));
+      }
+      continue;
+    }
+    const fallback = paint.fallback;
+    stylePaintSites.push({
+      ownerStatementId: ownerId,
+      ...(owner === null ? {} : { ownerDefinitionStatementId: statementIdAt(stableStatementIdByIndex, owner) }),
+      statementIndex, key: statement.property.key, expression,
+      ...(fallback ? { fallback: { color: fallback.color, span: {
+        start: start + fallback.span.start, end: start + fallback.span.end
+      } } } : {})
+    });
+  }
+
   const rootOptionalTextHolesByStatementId = new Map<StatementIdentity, ModuleTextTemplateHoleSite[]>();
   if (input.stagedRootScalarReferenceRoles) for (const [statementIndex, statement] of statements.entries()) {
     if (statement.kind !== "element" || statement.type !== "text" || moduleOwnerIndexOf(statements, statementIndex) !== null) continue;
@@ -9701,6 +9740,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     callEdges,
     rootScalarExpressionsByStatementId,
     rootElementScalarExpressionsByStatementId,
+    ...(stylePaintSites.length ? { stylePaintSites } : {}),
     ...(rootOptionalTextHolesByStatementId.size ? { rootOptionalTextHolesByStatementId } : {}),
     rootGeometryReferencesByStatementId,
     rootRecordValuesByStatementId,
@@ -10054,6 +10094,9 @@ export const decorateDocumentQualifiedModuleSemantics = (
     callEdges,
     rootScalarExpressionsByStatementId,
     rootElementScalarExpressionsByStatementId,
+    ...(analysis.stylePaintSites ? {
+      stylePaintSites: analysis.stylePaintSites.map(site => ({ ...site, expression: mapExpression(site.expression) }))
+    } : {}),
     ...(analysis.rootOptionalTextHolesByStatementId ? {
       rootOptionalTextHolesByStatementId: new Map([...analysis.rootOptionalTextHolesByStatementId].map(([id, sites]) =>
         [id, sites.map(site => ({ ...site, expression: mapExpression(site.expression) }))]))

@@ -119,7 +119,8 @@ import { scanScalarSourceLiteral } from "./literalScanner";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { optionalMatchBinderId } from "./optionalMatchBinder";
 import { parseDslSourceReference } from "../dsl/dslReferenceTokens";
-import { resolveSourceLexicalPath } from "../dsl/sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalPath, sourceStyleIdentity } from "../dsl/sourceLexicalNamespaceIndex";
+import { stylePaintIdentity } from "../dsl/dslModuleStyleParameterResolution";
 
 const optionalCollectionMatchBinderType = (
   scrutinee: TypedScalarExpression
@@ -178,6 +179,13 @@ type LoweredRootOptionalTextHole = {
   references: ReturnType<typeof lowerExpression>["references"];
 };
 
+export type MaterializedStylePaintSite = {
+  styleIdentity: string;
+  key: "color" | "fill";
+  read: Extract<TypedScalarExpression, { kind: "geometryProperty" }>;
+  fallback?: NonNullable<import("../dsl/moduleSemanticTypes").ModuleStylePaintSite["fallback"]>["color"];
+};
+
 export type ModuleScalarRuntimeCompilation = {
   diagnostics: readonly DslDiagnostic[];
   bindingAnalysis: BindingAnalysis;
@@ -190,6 +198,7 @@ export type ModuleScalarRuntimeCompilation = {
   materializedNumericBindings: readonly MaterializedNumericBindingSource[];
   materializedTransformationNumericBindings: readonly CompiledTransformationNumericBinding[];
   materializedTextTemplates: readonly MaterializedTextTemplateSource[];
+  materializedStylePaintSites: readonly MaterializedStylePaintSite[];
   rootOptionalTextHolesByStatementIndex: ReadonlyMap<number, readonly LoweredRootOptionalTextHole[]>;
   materializedForGroupCollectionSourcesByElementId: ReadonlyMap<ElementId, MaterializedForGroupCollectionSource>;
   materializedConditionalGroupConditions: readonly { elementId: ElementId; expression: TypedScalarExpression }[];
@@ -9747,6 +9756,41 @@ export const compileModuleScalarRuntime = ({
     scalarExecutionPositionByRuntimeElementId.set(entry.runtimeElementId, lastScalarExecutionPosition);
   }
 
+  const materializedStylePaintSites: MaterializedStylePaintSite[] = [];
+  const appendStylePaintSite = (site: import("../dsl/moduleSemanticTypes").ModuleStylePaintSite, context?: InstanceContext) => {
+    if (site.ownerDefinitionStatementId !== context?.definition.statementId) return;
+    const read = lowerCollectionScalar(site.expression, context);
+    if (read.kind !== "geometryProperty" || !read.type ||
+        (read.property !== "style.color" && read.property !== "style.fill") ||
+        (!read.elementId && !read.forGroupOccurrenceTemplateElementId) || read.targetSourceOrder === null) {
+      const source = context && moduleRuntimeContext?.documentFor(context.definitionDocumentId);
+      const owner = (source?.statements ?? statements)[site.statementIndex];
+      const physicalSpan = owner?.payloadPhysicalSpans?.value;
+      const range = physicalSpan?.segments.length === 1 ? physicalSpan.segments[0] : undefined;
+      unavailableAuthoredReadDiagnostics.push({
+        severity: "error", code: "module-geometry-property-reference",
+        message: "実効Styleを実行可能な参照先に解決できません。",
+        line: owner?.line ?? 1, column: site.expression.ast.span.start + 1,
+        ...(source?.sourceIdentity.kind === "dependency-saved"
+          ? { exactSpanOnly: true, ...(range ? { location: { source: source.sourceIdentity, range } } : {}) }
+          : { statementIndex: site.statementIndex, logicalSpan: site.expression.ast.span })
+      });
+      return;
+    }
+    const authored = sourceStyleIdentity(site.ownerStatementId, context?.definitionDocumentId ?? rootDocumentId);
+    materializedStylePaintSites.push({
+      styleIdentity: context ? stylePaintIdentity(authored, context.path) : authored,
+      key: site.key,
+      read,
+      ...(site.fallback ? { fallback: site.fallback.color } : {})
+    });
+  };
+  for (const site of moduleSemanticAnalysis.stylePaintSites ?? []) appendStylePaintSite(site);
+  for (const context of contextsByKey.values()) {
+    const analysis = moduleRuntimeContext?.analysisFor(context.definitionDocumentId) ?? moduleSemanticAnalysis;
+    for (const site of analysis.stylePaintSites ?? []) appendStylePaintSite(site, context);
+  }
+
   const diagnostics: DslDiagnostic[] = recordDefaultDiagnostics.concat(unavailableAuthoredReadDiagnostics, [...unresolvedGeometryEndpointArguments.values()].map(({ occurrence, owner }) => {
     const statement = owner?.documentStatementIndex === undefined
       ? undefined
@@ -9777,6 +9821,7 @@ export const compileModuleScalarRuntime = ({
     materializedNumericBindings,
     materializedTransformationNumericBindings,
     materializedTextTemplates,
+    materializedStylePaintSites,
     rootOptionalTextHolesByStatementIndex,
     materializedForGroupCollectionSourcesByElementId,
     materializedConditionalGroupConditions,

@@ -88,6 +88,7 @@ type DependentColor = { key: ColorProperty; property: DslModifierProperty; slot:
 export type DependentStylePaint = {
   base: DrawingModifierDefinition;
   documentId?: DocumentId;
+  ownerDefinitionStatementId: StatementIdentity;
   colors: readonly DependentColor[];
 };
 
@@ -233,7 +234,7 @@ export const projectModuleStylePaints = (
     if (!current) continue;
     for (const style of styles) {
       const authoredId = style.base.sourceIdentity;
-      if (!authoredId || style.colors[0]?.slot.definition.statementId !== current.definition.statementId ||
+      if (!authoredId || style.ownerDefinitionStatementId !== current.definition.statementId ||
           style.documentId !== current.definition.documentId) continue;
       const id = stylePaintIdentity(authoredId, paintPath(entry));
       const paint = { ...style.base, sourceIdentity: id };

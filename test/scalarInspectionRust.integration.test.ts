@@ -3764,3 +3764,157 @@ it("#2418 S2 preserves the public slot and exact forwarded supplier across Modul
     }
   } finally { await rust.dispose(); }
 }, 60_000);
+
+it.each([
+  ["DMC300", "DMC300", "#6f2f00", { kind: "fixed", hex: "#6f2f00" }],
+  ["DMC14", "DMC14", "#d0fbb2", { kind: "fixed", hex: "#d0fbb2" }],
+  ["none", "", "#000000", { kind: "none" }]
+] as const)("#2418 S2 keeps the dependent label paint and supplier in sync when fill is %s", async (
+  fill, expectedName, expectedLabelColor, expectedShapeFill
+) => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    'const DMC300: string = "#6F2F00"',
+    'const DMC14: string = "#D0FBB2"',
+    "style Hair {", `  fill: ${fill},`, "  width: 0px,", "}",
+    "line HairShape[Hair] = polyline(points: [(0, 0), (20, 0), (20, 20)], closed: true)",
+    "style Annotation {", '  color: HairShape#style#fill ?? "#000000",', "}",
+    'text HairColor[Annotation] = label(text: sourceName(HairShape#style#fill) ?? "", anchor: (0, -5), size: 3)'
+  ].join("\n"), true);
+  const label = fixture.elements.find(element => element.name === "HairColor")!;
+  const shape = fixture.elements.find(element => element.name === "HairShape")!;
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const [engine, payload] of [["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
+      ["Rust", await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]] as const) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect(evaluated.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: expectedName });
+      expect(evaluated.effectiveDrawingModifierResolutions?.get(label.id), engine).toMatchObject({
+        color: { value: { kind: "fixed", hex: expectedLabelColor } }
+      });
+      expect(evaluated.effectiveDrawingModifierResolutions?.get(shape.id)).toMatchObject({
+        fill: { value: expectedShapeFill }
+      });
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it("#2418 S2 ties dependent Style paints to each concrete Module call", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    'const First: string = "#6F2F00"',
+    'const Second: string = "#D0FBB2"',
+    "module Sample(tint: string, dx: number) {",
+    "  style Hair {", "    fill: tint,", "  }",
+    "  line Patch[Hair] = polyline(points: [(dx, 0), (dx + 20, 0), (dx + 20, 20)], closed: true)",
+    "  style Annotation {", '    color: Patch#style#fill ?? "#000000",', "  }",
+    '  text Tag[Annotation] = label(text: sourceName(Patch#style#fill) ?? "", anchor: (dx, -5), size: 3)',
+    "}",
+    "instance A = Sample(tint: First, dx: 0)",
+    "instance B = Sample(tint: Second, dx: 40)"
+  ].join("\n"), true);
+  const labels = fixture.elements.filter(element => element.name === "Tag");
+  expect(labels).toHaveLength(2);
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const [engine, payload] of [["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
+      ["Rust", await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]] as const) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors, engine).toEqual([]);
+      const actual = labels.map(({ id }) => {
+        const text = evaluated.computedGeometry.get(id);
+        const color = evaluated.effectiveDrawingModifierResolutions?.get(id)?.color.value;
+        return [text?.kind === "text" ? text.text : null, color] as const;
+      }).sort(([a], [b]) => (a ?? "").localeCompare(b ?? ""));
+      expect(actual, engine).toEqual([
+        ["First", { kind: "fixed", hex: "#6f2f00" }],
+        ["Second", { kind: "fixed", hex: "#d0fbb2" }]
+      ]);
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it.each(["1", "Ordinal"])("#2418 S2 propagates a generated drawable paint and its provenance through a Style chain (ordinal %s)", async ordinal => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    'const Thread: string = "#6F2F00"',
+    ...(ordinal === "Ordinal" ? ["const Ordinal: number = 1"] : []),
+    "style Ink {", "  fill: Thread,", "}",
+    "for i in range(min: 0, max: 1, step: 1) {",
+    "  line Edge[Ink] = segment(start: (0, i), end: (20, i))",
+    "}",
+    "style Derived {", `  color: Edge[${ordinal}]#style#fill ?? "#000000",`, "}",
+    "line Relay[Derived] = segment(start: (0, 3), end: (20, 3))",
+    "style Annotation {", "  color: Relay#style#color,", "}",
+    'text Tag[Annotation] = label(text: sourceName(Relay#style#color) ?? "-", anchor: (0, -5), size: 3)'
+  ].join("\n"), true);
+  const label = fixture.elements.find(element => element.name === "Tag")!;
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const [engine, payload] of [["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
+      ["Rust", await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]] as const) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors, engine).toEqual([]);
+      expect(evaluated.computedGeometry.get(label.id), engine).toMatchObject({ kind: "text", text: "Thread" });
+      expect(evaluated.effectiveDrawingModifierResolutions?.get(label.id), engine).toMatchObject({
+        color: { value: { kind: "fixed", hex: "#6f2f00" } }
+      });
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it("#2418 S2 diagnoses a cycle between exact Style paint slots", () => {
+  const source = [
+    "nui 1",
+    "style One {", "  color: B#style#color,", "}",
+    "style Two {", "  color: A#style#color,", "}",
+    "line A[One] = segment(start: (0, 0), end: (20, 0))",
+    "line B[Two] = segment(start: (0, 1), end: (20, 1))"
+  ].join("\n");
+  expect(() => fixtureFromSource(source, true)).toThrow(/A#style#color|B#style#color/);
+});
+
+it("#2418 S2 publishes dependent paint for each generated recipient", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    'const Thread: string = "#6F2F00"',
+    "style Ink {", "  fill: Thread,", "}",
+    "line Patch[Ink] = polyline(points: [(0, 0), (20, 0), (20, 20)], closed: true)",
+    "style Annotation {", '  color: Patch#style#fill ?? "#000000",', "}",
+    "for i in range(min: 0, max: 1, step: 1) {",
+    '  text Tag[Annotation] = label(text: sourceName(Patch#style#fill) ?? "", anchor: (i, -5), size: 3)',
+    "}"
+  ].join("\n"), true);
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const [engine, payload] of [["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
+      ["Rust", await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]] as const) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors, engine).toEqual([]);
+      const labels = [...evaluated.computedGeometry].filter(([, geometry]) => geometry.kind === "text");
+      expect(labels, engine).toHaveLength(2);
+      for (const [id, label] of labels) {
+        expect(label, engine).toMatchObject({ kind: "text", text: "Thread" });
+        expect(evaluated.effectiveDrawingModifierResolutions?.get(id)?.color.value, engine)
+          .toEqual({ kind: "fixed", hex: "#6f2f00" });
+      }
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);

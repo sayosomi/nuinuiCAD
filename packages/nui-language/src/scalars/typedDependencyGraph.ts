@@ -1,7 +1,8 @@
 // Static typed dependency projection for Task 36. This consumes compiler
 // records only: it deliberately never parses DSL source || resolves names.
 import type { DslSpan } from "../dsl/dslTypes";
-import { effectiveElementActivityById } from "../model/elementActivity";
+import { styleOriginValueSelector } from "../model/drawingModifierInspection";
+import { effectiveDrawingModifierRuntimeById, effectiveElementActivityById } from "../model/elementActivity";
 import type {
   CadElement,
   DrawingModifierDefinition,
@@ -82,6 +83,7 @@ export type TypedDependencyEndpoint =
     }
   | { kind: "module-occurrence"; id: string; name: string; statementIndex: number }
   | { kind: "geometry-value"; id: string; name: string; statementIndex: number }
+  | { kind: "style-property"; id: string; ownerId: ElementId; name: string; statementIndex: number }
   | { kind: "missing"; id: string; name: string; statementIndex: number };
 
 export type TypedDependencyEdge = {
@@ -1256,6 +1258,7 @@ export const buildTypedDependencyGraph = ({
     requiredness: TypedDependencyRequiredness;
     activation?: TypedDependencyActivation;
     occurrenceNamespace?: string;
+    styleProperty?: string;
   }> = [];
   const deferredGeometryValueEdges: Array<{
     from: TypedDependencyEndpoint;
@@ -1347,6 +1350,7 @@ export const buildTypedDependencyGraph = ({
           from,
           ownerId,
           stagePath: reference.stagePath ?? ["final"],
+          styleProperty: reference.property,
           span: reference.span,
           requiredness,
           ...(reference.activation ? { activation: reference.activation } : {})
@@ -1403,6 +1407,7 @@ export const buildTypedDependencyGraph = ({
         from,
         ownerId: reference.elementId,
         stagePath: reference.stagePath ?? ["final"],
+        styleProperty: reference.property,
         span: reference.span,
         requiredness: reference.lazy ? "conditional" : "required",
         ...(reference.activation ? { activation: reference.activation } : {}),
@@ -1655,6 +1660,7 @@ export const buildTypedDependencyGraph = ({
         from: elementEndpoint(elementsById, elementId, statementIndex),
         ownerId: reference.elementId,
         stagePath: reference.stagePath ?? ["final"],
+        styleProperty: reference.property,
         span: reference.span,
         requiredness: reference.lazy ? "conditional" : "required",
         ...(reference.activation ? { activation: reference.activation } : {}),
@@ -1695,6 +1701,7 @@ export const buildTypedDependencyGraph = ({
           from: elementEndpoint(elementsById, elementId, statementIndex),
           ownerId,
           stagePath: reference.stagePath ?? ["final"],
+          styleProperty: reference.property,
           span: reference.span,
           requiredness: reference.lazy ? "conditional" : "required",
           ...(reference.activation ? { activation: reference.activation } : {}),
@@ -1752,6 +1759,7 @@ export const buildTypedDependencyGraph = ({
             from,
             ownerId: reference.elementId,
             stagePath: reference.stagePath ?? ["final"],
+            styleProperty: reference.property,
             span: reference.span,
             requiredness: reference.lazy ? "conditional" : "required",
             ...(reference.activation ? { activation: reference.activation } : {}),
@@ -1981,6 +1989,7 @@ export const buildTypedDependencyGraph = ({
           from,
           ownerId: reference.elementId,
           stagePath: reference.stagePath ?? ["final"],
+          styleProperty: reference.property,
           span: reference.span,
           requiredness,
           ...(mergedGuards.length ? { activation: { guards: mergedGuards } } : {}),
@@ -2006,6 +2015,7 @@ export const buildTypedDependencyGraph = ({
             from,
             ownerId: reference.forGroupOccurrenceTemplateElementId,
             stagePath: reference.stagePath ?? ["final"],
+            styleProperty: reference.property,
             span: reference.span,
             requiredness,
             ...(mergedGuards.length ? { activation: { guards: mergedGuards } } : {}),
@@ -2021,6 +2031,27 @@ export const buildTypedDependencyGraph = ({
       }
     }
   };
+  // The same cascade that owns paint presentation selects the winning read.
+  // A Style cell is independent of its recipient's computed geometry.
+  const styleRuntime = drawingModifiers?.some(modifier => modifier.paintReads)
+    ? effectiveDrawingModifierRuntimeById(elements, drawingModifiers) : undefined;
+  const paintEndpoint = (id: ElementId, property: string | undefined):
+    Extract<TypedDependencyEndpoint, { kind: "style-property" }> | undefined => {
+    if (!property) return undefined;
+    const valueProperty = styleOriginValueSelector(property) ?? property;
+    const key = valueProperty === "style.color" ? "color" : valueProperty === "style.fill" ? "fill" : undefined;
+    const element = elementsById.get(id);
+    if (!key || !element || !styleRuntime?.get(id)?.paintReads[key]) return undefined;
+    return { kind: "style-property", id: encodeIdentityTuple([id, key]), ownerId: id,
+      name: `${element.name}#style#${key}`, statementIndex: elementStatementIndex.get(id) ?? 0 };
+  };
+  for (const [id, runtime] of styleRuntime ?? []) {
+    for (const key of ["color", "fill"] as const) {
+      const read = runtime.paintReads[key]?.read;
+      const from = read && paintEndpoint(id, `style.${key}`);
+      if (read && from) addScalarProgramDependencies(from, read, []);
+    }
+  }
   const addProgramTargetDependency = (
     from: TypedDependencyEndpoint,
     target: GeometryValueProgramTarget,
@@ -2460,6 +2491,12 @@ export const buildTypedDependencyGraph = ({
     }, deferred.occurrenceNamespace);
   }
   for (const deferred of deferredStageEdges) {
+    const paint = paintEndpoint(deferred.ownerId, deferred.styleProperty);
+    if (paint) add({
+      kind: "geometry-property", from: deferred.from, to: paint, span: deferred.span,
+      requiredness: deferred.requiredness,
+      ...(deferred.activation ? { activation: deferred.activation } : {})
+    }, deferred.occurrenceNamespace);
     add({
       kind: deferred.kind,
       from: deferred.from,
@@ -2660,7 +2697,7 @@ export const buildTypedDependencyGraph = ({
       return endpoint.id === snapshot.instanceId || snapshot.descendantIds.includes(endpoint.id) ||
         pathStartsWith(instancePathById.get(endpoint.id), instancePath);
     }
-    if (endpoint.kind === "geometry-stage" || endpoint.kind === "transformation-recipe") {
+    if (endpoint.kind === "geometry-stage" || endpoint.kind === "transformation-recipe" || endpoint.kind === "style-property") {
       return snapshot.descendantIds.includes(endpoint.ownerId) ||
         pathStartsWith(instancePathById.get(endpoint.ownerId), instancePath);
     }

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -48,6 +49,44 @@ struct ModifierPropertyContribution {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct StylePaintRead {
+    pub(crate) read: Arc<super::scalars::TypedScalarExpression>,
+    pub(crate) fallback: Option<Value>,
+}
+
+fn style_paint_read(modifier: &Value, key: &str) -> Option<StylePaintRead> {
+    let input = modifier.get("paintReads")?.get(key)?;
+    let read = super::scalars::validate_typed_expression_payload(input.get("read")?).ok()?;
+    if !matches!(&read, super::scalars::TypedScalarExpression::GeometryProperty {
+        property, ..
+    } if matches!(property.as_str(), "style.color" | "style.fill"))
+    {
+        return None;
+    }
+    let fallback = input
+        .get("fallback")
+        .filter(|v| {
+            v.get("kind").and_then(Value::as_str) == Some("fixed")
+                && v.get("hex")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_normalized_style_hex)
+        })
+        .cloned();
+    Some(StylePaintRead {
+        read: Arc::new(read),
+        fallback,
+    })
+}
+
+pub(crate) fn is_normalized_style_hex(value: &str) -> bool {
+    value.len() == 7
+        && value.starts_with('#')
+        && value.as_bytes()[1..]
+            .iter()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[derive(Clone, Debug)]
 struct DrawingModifierContribution<'a> {
     name: &'a str,
     source_identity: Option<&'a str>,
@@ -57,12 +96,15 @@ struct DrawingModifierContribution<'a> {
     color: Option<ModifierPropertyContribution>,
     fill: Option<ModifierPropertyContribution>,
     fill_opacity: Option<ModifierPropertyContribution>,
+    color_read: Option<StylePaintRead>,
+    fill_read: Option<StylePaintRead>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct EffectiveDrawingModifierRuntime {
     pub(crate) resolution: Value,
     pub(crate) scalar_source_names: HashMap<&'static str, String>,
+    pub(crate) paint_reads: HashMap<&'static str, StylePaintRead>,
     pub(crate) activity: EffectiveElementActivity,
     pub(crate) has_modifier: bool,
     pub(crate) stroke: Value,
@@ -151,6 +193,8 @@ fn drawing_modifier_contributions(
                     color: property_contribution(modifier, "color"),
                     fill: property_contribution(modifier, "fill"),
                     fill_opacity: property_contribution(modifier, "fillOpacity"),
+                    color_read: style_paint_read(modifier, "color"),
+                    fill_read: style_paint_read(modifier, "fill"),
                 },
             ))
         })
@@ -237,8 +281,9 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
         let mut fill_opacity = Value::from(1.0);
         let mut fill_opacity_winner: Option<DrawingModifierPropertyWinner> = None;
         let mut scalar_source_names = HashMap::new();
-        let mut apply_origin = |key, property: &ModifierPropertyContribution| {
-            if let Some(name) = property.scalar_source_name.as_ref() {
+        let mut paint_reads = HashMap::new();
+        let mut apply_origin = |key, property: Option<&ModifierPropertyContribution>| {
+            if let Some(name) = property.and_then(|value| value.scalar_source_name.as_ref()) {
                 scalar_source_names.insert(key, name.clone());
             } else {
                 scalar_source_names.remove(key);
@@ -257,26 +302,36 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
             if let Some(property) = contribution.width_px.as_ref() {
                 width = property.value.clone();
                 width_winner = Some(winner.clone());
-                apply_origin("widthPx", property);
+                apply_origin("widthPx", Some(property));
             }
             if let Some(property) = contribution.line_type.as_ref() {
                 style = property.value.clone();
                 style_winner = Some(winner.clone());
             }
-            if let Some(property) = contribution.color.as_ref() {
+            if let Some(read) = &contribution.color_read {
+                paint_reads.insert("color", read.clone());
+                color_winner = Some(winner.clone());
+                apply_origin("color", None);
+            } else if let Some(property) = contribution.color.as_ref() {
+                paint_reads.remove("color");
                 color = property.value.clone();
                 color_winner = Some(winner.clone());
-                apply_origin("color", property);
+                apply_origin("color", Some(property));
             }
-            if let Some(property) = contribution.fill.as_ref() {
+            if let Some(read) = &contribution.fill_read {
+                paint_reads.insert("fill", read.clone());
+                fill_winner = Some(winner.clone());
+                apply_origin("fill", None);
+            } else if let Some(property) = contribution.fill.as_ref() {
+                paint_reads.remove("fill");
                 fill = property.value.clone();
                 fill_winner = Some(winner.clone());
-                apply_origin("fill", property);
+                apply_origin("fill", Some(property));
             }
             if let Some(property) = contribution.fill_opacity.as_ref() {
                 fill_opacity = property.value.clone();
                 fill_opacity_winner = Some(winner.clone());
-                apply_origin("fillOpacity", property);
+                apply_origin("fillOpacity", Some(property));
             }
         };
         if let Some((source_identity, bindings)) = example_style {
@@ -379,6 +434,7 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
             EffectiveDrawingModifierRuntime {
                 resolution,
                 scalar_source_names,
+                paint_reads,
                 activity,
                 has_modifier,
                 stroke,

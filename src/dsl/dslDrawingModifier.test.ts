@@ -963,3 +963,16 @@ describe("#2418 dependent Style paint syntax", () => {
     expect(modifierStylePaintRead(key, value)).toBeNull();
   });
 });
+
+it.each([
+  "Missing#style#color",
+  'Missing#style#fill ?? "#000000"',
+  "NumberValue#style#color"
+])("#2418 refuses unresolved or non-drawable Style reads without falling back: %s", value => {
+  const compiled = compileDslDocument([
+    "nui 1", "const NumberValue: number = 1",
+    "style Ink {", `  color: ${value},`, "}",
+    "line Edge[Ink] = segment(start: (0, 0), end: (20, 0))"
+  ].join("\n"));
+  expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
+});

@@ -4027,7 +4027,7 @@ fn evaluate_document_input_with_scalar_program(
             .filter(|id| evaluated_ids.contains(id))
             .collect();
     let original_elements = state.elements.clone();
-    let source_effective_drawing_modifier_strokes =
+    let mut source_effective_drawing_modifier_strokes =
         effective_drawing_modifier_stroke_by_runtime(&state.effective_style);
     let mut source_effective_drawing_modifier_resolutions =
         effective_drawing_modifier_resolution_by_runtime(&state.effective_style);
@@ -6046,6 +6046,92 @@ fn evaluate_document_input_with_scalar_program(
         effective_visible_element_ids = final_visible;
     }
 
+    // Publish the same compiler-owned paint cells read by the scalar runtime.
+    if state
+        .effective_style
+        .values()
+        .any(|style| !style.paint_reads.is_empty())
+    {
+        let resolver = scalar_mutation_resolver
+            .as_ref()
+            .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+            .or_else(|| {
+                scalar_binding_resolver
+                    .as_ref()
+                    .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+            })
+            .unwrap_or(&empty_geometry_value_resolver);
+        let generated = state.for_group_generated_rows.iter().filter_map(|row| {
+            let template_index = state.elements_by_id.get(&row.template_element_id)?;
+            let template = state.elements.get(*template_index)?;
+            Some((
+                row.generated_element_id.clone(),
+                Some(row.template_element_id.clone()),
+                template.clone(),
+            ))
+        });
+        let originals = original_elements
+            .iter()
+            .filter_map(|element| Some((element_id(element)?, None, element.clone())));
+        let targets = originals.chain(generated).collect::<Vec<_>>();
+        for (id, template_id, mut element) in targets {
+            let owner = template_id.as_deref().unwrap_or(&id);
+            let Some(style) = state.effective_style.get(owner) else {
+                continue;
+            };
+            if !state.computed_geometry.contains_key(&id) || style.paint_reads.is_empty() {
+                continue;
+            }
+            if let Some(template_id) = &template_id {
+                if let Some(resolution) = source_effective_drawing_modifier_resolutions
+                    .get(template_id)
+                    .cloned()
+                {
+                    source_effective_drawing_modifier_resolutions.insert(id.clone(), resolution);
+                }
+                if let Some(stroke) = source_effective_drawing_modifier_strokes
+                    .get(template_id)
+                    .cloned()
+                {
+                    source_effective_drawing_modifier_strokes.insert(id.clone(), stroke);
+                }
+                element["id"] = Value::String(id.clone());
+            }
+            for slot in ["color", "fill"] {
+                if !style.paint_reads.contains_key(slot) {
+                    continue;
+                }
+                let result = scalar_expression_runtime::resolve_effective_style_paint(
+                    &state,
+                    resolver,
+                    &id,
+                    slot,
+                    None,
+                    &mut HashSet::new(),
+                );
+                if let Some((paint, _)) = result {
+                    if let Some(resolution) =
+                        source_effective_drawing_modifier_resolutions.get_mut(&id)
+                    {
+                        resolution[slot]["value"] = paint.clone();
+                    }
+                    if slot == "color" {
+                        if let Some(stroke) = source_effective_drawing_modifier_strokes.get_mut(&id)
+                        {
+                            stroke["color"] = paint;
+                        }
+                    }
+                } else {
+                    let name = element_display_name(&element);
+                    state.errors.push(geometry_error(
+                        &element,
+                        format!("{name} の実効Style {slot} を評価できません。"),
+                    ));
+                }
+            }
+        }
+    }
+
     let mut effective_drawing_modifier_strokes = original_elements
         .iter()
         .filter_map(|element| {
@@ -6075,7 +6161,8 @@ fn evaluate_document_input_with_scalar_program(
     // instead of inferring a template from the generated id string.
     for row in &state.for_group_generated_rows {
         if let Some(stroke) = source_effective_drawing_modifier_strokes
-            .get(&row.template_element_id)
+            .get(&row.generated_element_id)
+            .or_else(|| source_effective_drawing_modifier_strokes.get(&row.template_element_id))
             .cloned()
         {
             effective_drawing_modifier_strokes.push(EffectiveDrawingModifierStroke {
@@ -6084,7 +6171,8 @@ fn evaluate_document_input_with_scalar_program(
             });
         }
         if let Some(resolution) = source_effective_drawing_modifier_resolutions
-            .get(&row.template_element_id)
+            .get(&row.generated_element_id)
+            .or_else(|| source_effective_drawing_modifier_resolutions.get(&row.template_element_id))
             .cloned()
         {
             effective_drawing_modifier_resolutions.push(serde_json::json!({
