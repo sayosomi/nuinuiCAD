@@ -82,7 +82,11 @@ export type TypedDependencyEndpoint =
       statementIndex: number;
     }
   | { kind: "module-occurrence"; id: string; name: string; statementIndex: number }
-  | { kind: "geometry-value"; id: string; name: string; statementIndex: number }
+  | {
+      kind: "geometry-value"; id: string; name: string; statementIndex: number;
+      /** Scalar event clock of this occurrence, not its dependency rank. */
+      readonly sourceExecutionPosition?: number;
+    }
   | { kind: "style-property"; id: string; ownerId: ElementId; name: string; statementIndex: number }
   | { kind: "missing"; id: string; name: string; statementIndex: number };
 
@@ -1797,7 +1801,9 @@ export const buildTypedDependencyGraph = ({
       kind: "geometry-value",
       id: key,
       name: entry.sourceStatementId,
-      statementIndex: entry.sourceStatementIndex
+      statementIndex: entry.sourceStatementIndex,
+      ...(entry.occurrence.instancePath.length === 0 && entry.occurrence.mappedMemberIndex === undefined &&
+        entry.sourceExecutionPosition !== undefined ? { sourceExecutionPosition: entry.sourceExecutionPosition } : {})
     };
     geometryValueEndpointsByOccurrence.set(key, endpoint);
     endpointById.set(endpointId(endpoint), endpoint);

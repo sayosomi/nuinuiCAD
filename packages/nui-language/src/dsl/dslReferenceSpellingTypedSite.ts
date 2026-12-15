@@ -282,23 +282,26 @@ const boundedConstProof = (
   };
 };
 
-const inlineOffsetScalarSpellingAt = (
-  source: SourceSnapshot, compiled: CompiledDslDocument, use: Extract<DslStatement, { kind: "element" }>,
+const offsetScalarSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement,
   useIndex: number, statementId: string, caret: number, documentId: DocumentId | undefined
 ) => {
   const namespace = compiled.sourceLexicalNamespace;
   const offset = pointOffsetSpellingSiteAt(compiled, use, useIndex, statementId, caret, documentId);
-  if (!namespace || !offset?.parameterKey) return null;
-  const elementId = compiled.statementMap?.elementIdByStatementIndex.get(useIndex);
-  if (!elementId || compiled.statementMap?.byElementId.get(elementId)?.statementIndex !== useIndex) return null;
-  const input = compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(elementId)?.get(offset.parameterKey) ??
-    compiled.geometryInputTargetsByElementId?.get(elementId)?.get(offset.parameterKey);
-  if (!input || !("kind" in input) || input.kind !== "geometryValue" || input.geometryType !== "point" ||
-      input.occurrence.sourceStatementId !== offset.valueId || input.occurrence.instancePath.length !== 0 ||
-      input.occurrence.mappedMemberIndex !== undefined || input.occurrence.runtimeGeneration !== undefined) return null;
-  const sourceOrder = compiled.scalarExecutionPositionByRuntimeElementId?.get(elementId);
+  if (!namespace || !offset) return null;
+  let inlineElementId: string | undefined;
+  if (use.kind === "element") {
+    if (!offset.parameterKey) return null;
+    inlineElementId = compiled.statementMap?.elementIdByStatementIndex.get(useIndex);
+    if (!inlineElementId || compiled.statementMap?.byElementId.get(inlineElementId)?.statementIndex !== useIndex) return null;
+    const input = compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(inlineElementId)?.get(offset.parameterKey) ??
+      compiled.geometryInputTargetsByElementId?.get(inlineElementId)?.get(offset.parameterKey);
+    if (!input || !("kind" in input) || input.kind !== "geometryValue" || input.geometryType !== "point" ||
+        input.occurrence.sourceStatementId !== offset.valueId || input.occurrence.instancePath.length !== 0 ||
+        input.occurrence.mappedMemberIndex !== undefined || input.occurrence.runtimeGeneration !== undefined) return null;
+  } else if (use.kind !== "typedDeclaration" || offset.parameterKey !== null || offset.valueId !== statementId) return null;
   const scopeId = compiled.bindingAnalysis?.catalog.scopeIndex.scopeOfStatement.get(useIndex);
-  if (sourceOrder === undefined || scopeId === undefined) return null;
+  if (scopeId === undefined) return null;
   const dx = offset.construction.dx;
   const dy = offset.construction.dy;
   const left = dx?.type?.kind === "number" ? authoredScalarReadAt(source, compiled, use, caret, dx) : undefined;
@@ -306,7 +309,7 @@ const inlineOffsetScalarSpellingAt = (
   if (left && right) return null;
   const read = left ?? right;
   const expression = left ? dx : dy;
-  if (!read || !expression || compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== elementId) return null;
+  if (!read || !expression || (inlineElementId && compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== inlineElementId)) return null;
   const { name, nameSpan } = read.node;
   const parsed = parseDslSourceReference(name);
   if (parsed.kind !== "valid" || parsed.reference.pathText !== name) return null;
@@ -316,11 +319,19 @@ const inlineOffsetScalarSpellingAt = (
   const { declaration } = original;
   const id = bindingIdForStableStatementId(declaration.statementId);
   if (!originalBindingMatches(expression, name, nameSpan, declaration, id, documentId)) return null;
-  const key = geometryValueOccurrenceKey(input.occurrence);
+  const key = geometryValueOccurrenceKey({ sourceStatementId: offset.valueId, instancePath: [] });
   const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`geometry-value:${key}`);
-  if (!edges?.some(edge => edge.kind === "initializer" && !edge.reason &&
-      edge.from.kind === "geometry-value" && edge.from.id === key && edge.from.statementIndex === useIndex &&
-      edge.to.kind === "binding" && edge.to.id === id && edge.span && sameSpan(edge.span, nameSpan))) return null;
+  const matches = edges?.filter(edge => edge.kind === "initializer" && !edge.reason &&
+    edge.from.kind === "geometry-value" && edge.from.id === key && edge.from.name === offset.valueId &&
+    edge.from.statementIndex === useIndex && edge.to.kind === "binding" && edge.to.id === id &&
+    edge.span && sameSpan(edge.span, nameSpan));
+  const endpoint = matches?.length === 1 ? matches[0]?.from : undefined;
+  if (endpoint?.kind !== "geometry-value") return null;
+  const sourceOrder = endpoint.sourceExecutionPosition;
+  if (sourceOrder === undefined || !Number.isFinite(sourceOrder) || sourceOrder < 0 ||
+      (inlineElementId && compiled.scalarExecutionPositionByRuntimeElementId?.get(inlineElementId) !== sourceOrder)) return null;
+  // The consuming owner is a geometry value, not an ordinary scalar
+  // initializer catalog entry. The exact typed geometry edge proves the use.
   const bindingProof = boundedConstProof(compiled, declaration, id, sourceOrder, read.binder,
     { scopeId, statementIndex: useIndex }, { kind: "ownerless" });
   return bindingProof ? { declaration, reference, range: read.span, bindingProof } : null;
@@ -359,7 +370,8 @@ export const typedReferenceSpellingSiteAt = (
     if (!owner || owner.kind !== "typed" || owner.mutability !== "const" ||
         owner.statementIndex !== useIndex || owner.resolutionMode !== "sourceLookup" ||
         !useVersion?.initializer || !site?.expression.type || !use.payloadSpans.initializer ||
-        !sameSpan(site.span, use.payloadSpans.initializer)) return null;
+        !sameSpan(site.span, use.payloadSpans.initializer))
+      return offsetScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId);
     const selected = scalarSite(source, compiled, useIndex, caret, useVersion.initializer);
     occurrence = selected ? { selected, nameSpan: nameAndSpan(selected.node).nameSpan, sourceExpression: site.expression,
       resolutionSite: { scopeId: owner.effectiveScopeId, statementIndex: useIndex },
@@ -367,8 +379,7 @@ export const typedReferenceSpellingSiteAt = (
   } else {
     occurrence = use.kind === "element" ? elementOccurrence(source, compiled, use, statementId, useIndex, caret) : null;
   }
-  if (!occurrence) return use.kind === "element"
-    ? inlineOffsetScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId) : null;
+  if (!occurrence) return offsetScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId);
   const { selected: { node, span: range, binder }, nameSpan, sourceExpression, ownerSite, resolutionSite, sourceOrder } = occurrence;
   if (!node.type) return null;
   const { name } = nameAndSpan(node);

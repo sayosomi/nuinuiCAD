@@ -278,3 +278,37 @@ it("refuses a nearer immutable alias even when it has the very same backing draw
   expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
   expect(edit).toEqual({});
 });
+
+it("uses a declared point offset's scalar clock, not its geometry rank or authored statement index", () => {
+  const { source, compiled } = fixture([
+    "point Origin = coordinate(x: 100, y: 50)",
+    "const horizontal: number = 5", "const vertical: number = 6",
+    "const moved: point = Origin - (::horizontal, vertical)",
+    'text Tag = label(text: "close", anchor: moved, size: 3)'
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const from = source.normalizedSource.lastIndexOf("::horizontal");
+  expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten?.newText).toBe("horizontal");
+  const second = source.normalizedSource.lastIndexOf("vertical");
+  expect(queryDslReferenceSpellingEdits(source, compiled, second + 1).expand?.newText).toBe("::vertical");
+  const entry = compiled.geometryValueProgram?.find(value => value.sourceStatementIndex === 4);
+  expect(entry?.sourceExecutionPosition).toBeDefined();
+  expect(entry?.sourceExecutionPosition).not.toBe(entry?.sourceStatementIndex);
+  expect(entry?.sourceExecutionPosition).not.toBe(entry?.executionPosition);
+  const rewritten = fixture(source.normalizedSource.slice("nui 1\n".length).replace(
+    "(::horizontal, vertical)", "(horizontal, ::vertical)")).compiled;
+  expect(rewritten.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(rewritten.geometryValueProgram?.find(value => value.sourceStatementIndex === 4)?.construction).toMatchObject({
+    kind: "offsetPoint",
+    dx: { kind: "unary", operand: { bindingId: "binding:typed-spelling:2" } },
+    dy: { kind: "unary", operand: { bindingId: "binding:typed-spelling:3" } }
+  });
+  const graph = compiled.typedDependencyGraph!;
+  const dependencies = new Map(graph.directByEndpointId);
+  for (const [owner, edges] of dependencies) {
+    dependencies.set(owner, edges.map(edge => edge.from.kind === "geometry-value"
+      ? { ...edge, from: { ...edge.from, sourceExecutionPosition: 0 } } : edge));
+  }
+  expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: { ...graph, directByEndpointId: dependencies } },
+    from + 1)).toEqual({});
+});
