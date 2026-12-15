@@ -2,7 +2,7 @@ import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { resolveCurrentBindingReference, type BindingReferenceSite } from "../scalars/bindingResolution";
 import { beforeStatement, readBindingVersionAtPosition } from "../scalars/bindingVersions";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
-import { inheritedCallLocalArgument, type TypedScalarExpression, type TypedScalarReferenceNode } from "../scalars/typedExpressionAst";
+import { inheritedCallLocalArgument, type TypedScalarExpression, type TypedScalarReferenceNode, type TypedScalarGeometryPropertyReferenceNode } from "../scalars/typedExpressionAst";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { constructionFor } from "./dslConstructions";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
@@ -14,6 +14,11 @@ import type { ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 
 const sameSpan = (a: DslSpan, b: DslSpan): boolean => a.start === b.start && a.end === b.end;
+
+type SpellingNode = TypedScalarReferenceNode | TypedScalarGeometryPropertyReferenceNode;
+const nameAndSpan = (node: SpellingNode) => node.kind === "reference"
+  ? { name: node.name, nameSpan: node.nameSpan }
+  : { name: node.elementName, nameSpan: node.elementNameSpan };
 
 type LocalBinder = { name: string; parent: LocalBinder | null };
 const shadows = (binder: LocalBinder | null, candidate: string): boolean => {
@@ -27,7 +32,7 @@ const scalarSite = (
 ) => {
   const use = compiled.statements[useIndex]!;
   const length = source.normalizedSource.length;
-  const hits: { node: TypedScalarReferenceNode; span: { from: number; to: number }; binder: LocalBinder | null }[] = [];
+  const hits: { node: SpellingNode; span: { from: number; to: number }; binder: LocalBinder | null }[] = [];
   const project = (span: DslSpan) => exactPhysicalSpan(compiled.spans, use, { start: span.start + offset, end: span.end + offset });
   const hit = (span: DslSpan) => {
     const physical = project(span);
@@ -42,9 +47,11 @@ const scalarSite = (
     if (physical?.sourceRevision !== source.sourceRevision ||
         !physical.segments.some(segment => classifyDslCaretHit(segment, caret, length) !== "none")) return;
     switch (node.kind) {
-      case "reference": {
-        const span = hit(node.nameSpan);
-        if (span && source.normalizedSource.slice(span.from, span.to) === node.name) hits.push({ node, span, binder });
+      case "reference":
+      case "geometryProperty": {
+        const { name, nameSpan } = nameAndSpan(node);
+        const span = hit(nameSpan);
+        if (span && source.normalizedSource.slice(span.from, span.to) === name) hits.push({ node, span, binder });
         break;
       }
       case "unary": visit(node.operand, binder); break;
@@ -106,12 +113,11 @@ const elementOccurrence = (
 ): ScalarOccurrence | null => {
   const map = compiled.statementMap;
   const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  const catalog = compiled.bindingAnalysis?.catalog;
-  const scopeId = catalog?.scopeIndex.scopeOfStatement.get(useIndex);
+  const scopeId = compiled.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(useIndex);
   const elementId = map?.elementIdByStatementIndex.get(useIndex);
   const statementInfo = elementId ? map?.byElementId.get(elementId) : undefined;
   if (!elementId || statementInfo?.sourceRevision !== source.sourceRevision || statementInfo.statementIndex !== useIndex ||
-      compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== elementId || scopeId === undefined || use.extractPart) return null;
+      scopeId === undefined || use.extractPart) return null;
   // This is the same exact element-to-execution join as evaluation. Only the
   // declarative compiler domain uses its published source ordinal directly.
   const sourceOrder = compiled.scalarExecutionPositionByRuntimeElementId?.get(elementId) ??
@@ -125,8 +131,8 @@ const elementOccurrence = (
     const hole = slotAt(templates.segments, compiled, use, caret);
     if (hole?.kind === "hole" && hole.holeKind !== "numeric") {
       const selected = scalarSite(source, compiled, useIndex, caret, hole.expression);
-      if (!selected) return null;
-      const nameSpan = selected.node.nameSpan;
+      if (!selected || compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== elementId) return null;
+      const { nameSpan } = nameAndSpan(selected.node);
       if (nameSpan.start < hole.contentSpan.start || nameSpan.end > hole.contentSpan.end) return null;
       const optional = semantic?.rootOptionalTextHolesByStatementId?.get(statementId);
       const semanticHole = optional && slotAt(optional, compiled, use, caret);
@@ -158,14 +164,18 @@ const elementOccurrence = (
   // span agrees: inherited Bezier dependencies deliberately have no span.
   const offset = slotSpan.start;
   const selected = scalarSite(source, compiled, useIndex, caret, numeric.typedExpression, offset);
-  if (!selected) return null;
+  if (!selected || compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== elementId) return null;
   const { node, span } = selected;
-  const nameSpan = { start: node.nameSpan.start + offset, end: node.nameSpan.end + offset };
+  const { nameSpan: localNameSpan } = nameAndSpan(node);
+  const nameSpan = { start: localNameSpan.start + offset, end: localNameSpan.end + offset };
+  if (nameSpan.end > slotSpan.end) return null;
+  if (node.kind === "geometryProperty") return sourceSite
+    ? { selected, nameSpan, sourceExpression: sourceSite.expression, resolutionSite, ownerSite, sourceOrder } : null;
   const refs = numeric.references.filter(ref => ref.name === node.name && sameSpan(ref.nameSpan, nameSpan) &&
     ref.site.statementIndex === useIndex && ref.site.scopeId === scopeId && ref.bindingId === node.bindingId &&
     ref.physicalNameSpan?.sourceRevision === source.sourceRevision && ref.physicalNameSpan.segments.length === 1 &&
     ref.physicalNameSpan.segments[0]?.from === span.from && ref.physicalNameSpan.segments[0]?.to === span.to);
-  if (refs.length !== 1 || nameSpan.end > slotSpan.end) return null;
+  if (refs.length !== 1) return null;
   return { selected, nameSpan, sourceExpression: sourceSite?.expression, resolutionSite, ownerSite, sourceOrder };
 };
 
@@ -181,22 +191,22 @@ export const typedReferenceSpellingSiteAt = (
   const use = compiled.statements[useIndex];
   const catalog = compiled.bindingAnalysis?.catalog;
   const graph = compiled.bindingVersions;
-  if (!catalog || !graph || !namespace || !semantic || !map || map.sourceRevision !== source.sourceRevision ||
+  if (!namespace || !semantic || !map || map.sourceRevision !== source.sourceRevision ||
       semantic.documentId !== documentId || !use ||
       use.sourceRevision !== source.sourceRevision || use.documentRange.to < caret) return null;
   const statementId = map.statementIdByStatementIndex?.get(useIndex);
   if (!statementId || map.statementIndexByStatementId?.get(statementId) !== useIndex) return null;
   const versionFor = (bindingId: string) => {
-    const ids = graph.versionIdsByBindingId.get(bindingId);
+    const ids = graph?.versionIdsByBindingId.get(bindingId);
     if (ids?.length !== 1) return null;
-    const version = graph.versionsById.get(ids[0]!);
+    const version = graph?.versionsById.get(ids[0]!);
     return version?.kind === "declare" && version.bindingId === bindingId &&
       version.initialState.kind === "uncomputed" && version.initializer ? version : null;
   };
   let occurrence: ScalarOccurrence | null;
   if (use.kind === "typedDeclaration" && use.bindingKind === "const") {
     const ownerId = bindingIdForStableStatementId(statementId);
-    const owner = catalog.bindingsById.get(ownerId);
+    const owner = catalog?.bindingsById.get(ownerId);
     const useVersion = versionFor(ownerId);
     const site = semantic.rootScalarExpressionsByStatementId.get(statementId);
     if (!owner || owner.kind !== "typed" || owner.mutability !== "const" ||
@@ -204,7 +214,7 @@ export const typedReferenceSpellingSiteAt = (
         !useVersion?.initializer || !site?.expression.type || !use.payloadSpans.initializer ||
         !sameSpan(site.span, use.payloadSpans.initializer)) return null;
     const selected = scalarSite(source, compiled, useIndex, caret, useVersion.initializer);
-    occurrence = selected ? { selected, nameSpan: selected.node.nameSpan, sourceExpression: site.expression,
+    occurrence = selected ? { selected, nameSpan: nameAndSpan(selected.node).nameSpan, sourceExpression: site.expression,
       resolutionSite: { scopeId: owner.effectiveScopeId, statementIndex: useIndex },
       ownerSite: { kind: "initializer", bindingId: ownerId }, sourceOrder: useVersion.sourceOrder } : null;
   } else {
@@ -212,13 +222,44 @@ export const typedReferenceSpellingSiteAt = (
   }
   if (!occurrence) return null;
   const { selected: { node, span: range, binder }, nameSpan, sourceExpression, ownerSite, resolutionSite, sourceOrder } = occurrence;
-  if (!node.bindingId || !node.type || node.optionalCollectionMatch) return null;
-  const parsed = parseDslSourceReference(node.name);
-  if (parsed.kind !== "valid" || parsed.reference.pathText !== node.name) return null;
+  if (!node.type) return null;
+  const { name } = nameAndSpan(node);
+  const parsed = parseDslSourceReference(name);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== name) return null;
   const reference = parsed.reference;
   const original = resolveSourceLexicalPath(namespace, useIndex, reference.path);
-  if (original.kind !== "resolved" || original.declaration.kind !== "typedDeclaration") return null;
+  if (original.kind !== "resolved") return null;
   const { declaration } = original;
+  if (node.kind === "geometryProperty") {
+    // A drawable property has its own compiler authority. Never substitute
+    // the drawable backing an immutable point, an element of a collection,
+    // a carry slot, or a generated Module member for the authored receiver.
+    const targetId = map.elementIdByStatementIndex.get(declaration.statementIndex);
+    if (declaration.kind !== "geometry" || !targetId || node.elementId !== targetId ||
+        node.collectionValueId !== undefined || node.geometryValueOccurrence || node.geometryCarryBindingId ||
+        node.geometryValueBinderId || node.geometryCollectionPropertyArgument || node.forGroupOccurrenceTemplateElementId ||
+        map.byElementId.get(targetId)?.statementIndex !== declaration.statementIndex ||
+        compiled.sourceElementsByStatementIndex.get(declaration.statementIndex)?.id !== targetId ||
+        map.statementIdByStatementIndex?.get(declaration.statementIndex) !== declaration.statementId) return null;
+
+    const offset = nameSpan.start - node.elementNameSpan.start;
+    const useLogical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
+    const propertySpan = { start: node.propertySpan.start + offset, end: node.propertySpan.end + offset };
+    if (!useLogical || useLogical.logicalText.slice(nameSpan.end, propertySpan.end) !== "#" + node.property) return null;
+    if (sourceExpression) {
+      const props = sourceExpression.geometryProperties.filter(property => property.geometryName === name &&
+        sameSpan(property.elementNameSpan, nameSpan) && sameSpan(property.propertySpan, propertySpan));
+      const ref = props.length === 1 ? props[0] : undefined;
+      const target = ref?.target;
+      if (ref?.resolution !== "resolved" || target?.kind !== "sourceGeometryProperty" ||
+          target.statementId !== declaration.statementId || target.statementIndex !== declaration.statementIndex ||
+          (target.identity && target.identity.documentId !== documentId) || target.property !== node.property ||
+          JSON.stringify(target.stagePath ?? []) !== JSON.stringify(node.stagePath ?? [])) return null;
+    }
+    const bindingProof = (candidate: string) => !shadows(binder, candidate);
+    return { declaration, reference, range, bindingProof };
+  }
+  if (!catalog || !graph || !node.bindingId || node.optionalCollectionMatch || declaration.kind !== "typedDeclaration") return null;
   const bindingId = bindingIdForStableStatementId(declaration.statementId);
   if (bindingId !== node.bindingId || map.statementIdByStatementIndex?.get(declaration.statementIndex) !== declaration.statementId ||
       map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex) return null;

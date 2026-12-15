@@ -149,3 +149,40 @@ describe("typed reference spelling: ordinary element expressions", () => {
     expect(queryDslReferenceSpellingEdits(source, compiled, later + 1).expand?.newText).toBe("::len");
   });
 });
+
+describe("typed reference spelling: direct drawable properties", () => {
+  it("edits the receiver only, not its property or a co-located immutable alias", () => {
+    const { source, compiled } = fixture([
+      "point P = coordinate(x: 100, y: 50)",
+      "const p: point = P",
+      "const sample: number = ::P#x + ::p#y"
+    ].join("\n"));
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const drawable = source.normalizedSource.indexOf("::P#x");
+    const alias = source.normalizedSource.indexOf("::p#y");
+    expect(queryDslReferenceSpellingEdits(source, compiled, drawable + 1).shorten)
+      .toEqual({ from: drawable, to: drawable + 3, expectedText: "::P", newText: "P" });
+    expect(queryDslReferenceSpellingEdits(source, compiled, drawable + 4)).toEqual({});
+    expect(queryDslReferenceSpellingEdits(source, compiled, alias + 1)).toEqual({});
+  });
+
+  it("does not shorten to a closer drawable with the same geometry", () => {
+    const { edit, compiled } = use([
+      "point P = coordinate(x: 100, y: 50)", "group Inner {",
+      "  point P = coordinate(x: 100, y: 50)", "  const sample: number = ::P#x", "}"
+    ].join("\n"), "::P");
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(edit).toEqual({});
+  });
+});
+
+it("preserves a drawable property's slot in a typed text hole without const declarations", () => {
+  const { source, compiled, from, edit } = use([
+    "point P = coordinate(x: 100, y: 50)",
+    'text Tag = label(text: "${::P#x} ${P#y}", anchor: none)'
+  ].join("\n"), "::P");
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(edit.shorten).toEqual({ from, to: from + 3, expectedText: "::P", newText: "P" });
+  const relative = source.normalizedSource.lastIndexOf("P#y");
+  expect(queryDslReferenceSpellingEdits(source, compiled, relative).expand?.newText).toBe("::P");
+});
