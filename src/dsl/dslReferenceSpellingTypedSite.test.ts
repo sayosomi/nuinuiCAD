@@ -654,3 +654,19 @@ it("matches each authored map to its own finalized runtime slot across siblings 
     expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: { ...graph } }, from + 1)).toEqual({});
   }
 });
+
+it("preserves the different source owners of a drawable alias and the const that references it", () => {
+  const { source, compiled } = fixture([
+    "point A = coordinate(x: 0, y: 0)",
+    "const p: point = A",
+    "const q: point = ::p",
+    "point Probe = from(source: p)"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const q = source.normalizedSource.indexOf("::p");
+  const probe = source.normalizedSource.lastIndexOf("p)");
+  expect(queryDslReferenceSpellingEdits(source, compiled, q + 1).shorten)
+    .toEqual({ from: q, to: q + 3, expectedText: "::p", newText: "p" });
+  expect(queryDslReferenceSpellingEdits(source, compiled, probe).expand?.newText).toBe("::p");
+  expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: undefined }, q + 1)).toEqual({});
+});
