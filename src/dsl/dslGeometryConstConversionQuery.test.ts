@@ -212,8 +212,11 @@ describe("geometry const conversion compiler proof", () => {
       "move A (from: (0, 0), to: (1, 0))"].join("\n");
     const input = compile(text, 1);
     expect(input.compiled.diagnostics).toEqual([]);
+    const move = text.indexOf("move A");
     expect(verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("A in"), "to-const"))
-      .toEqual({ status: "rejected", reason: "candidate-unavailable" });
+      .toEqual({ status: "rejected", reason: "candidate-unavailable", detail: {
+        kind: "transformation", name: "A", locations: [{ operation: "move", range: { from: move, to: text.length } }]
+      } });
   });
 
   it("rejects an ambiguous authored use instead of routing it to a different owner (N3)", () => {
@@ -575,4 +578,72 @@ describe("#2387 Style selector authority", () => {
     ])).toEqual([["G", [[null, 0, "proof:1"]]], ["Use", [[null, 0, "proof:1"]]],
       ["E", [[null, 0, "proof:1"], [0, 0, "proof:1"]]]]);
   });
+});
+
+describe("#2388 evidence is classified only for the exact original conversion refusal", () => {
+  const cases = [
+    ["constructor", "R =", "to-const", [
+      "line A = segment(start: (0, 0), end: (100, 0))",
+      "line B = segment(start: (100, 0), end: (100, 10))",
+      "arc R = corner(end1: A#end, end2: B#start, radius: 10)"
+    ], "unsupported-or-stale", {kind:"unsupported-construction", construction:"corner"}, null],
+    ["alias", "A: point", "to-drawable", [
+      "const Origin: point = coordinate(x: 0, y: 0)", "const A: point = Origin"
+    ], "unsupported-or-stale", {kind:"alias"}, null],
+    ["exported geometry", "A =", "to-const", [
+      "module Panel() {", "  point A = coordinate(x: 3, y: 4)", "  export { Shared: A }", "}", "instance I = Panel()"
+    ], "semantic-proof-failed", {kind:"exported"}, null],
+    ["private geometry", "A =", "to-const", [
+      "module Panel() {", "  point A = coordinate(x: 3, y: 4)", "}", "instance I = Panel()"
+    ], "semantic-proof-failed", undefined, null],
+    ["layout origin", "A =", "to-const", [
+      "group Pattern {", "  point A = coordinate(x: 3, y: 4)", "}", "layout L {",
+      "  place Pattern(origin: Pattern::A, at: (10, 20))", "}",
+      "print Paper(layout: L, layers: [default], paper: a4, overlap: 0)"
+    ], "candidate-unavailable", {kind:"layout-origin", name:"A"}, "Pattern::A"],
+    ["drawable-only read", "A =", "to-const", [
+      "line A = segment(start: (0, 0), end: (3, 4))", "point B = coordinate(x: A#style#width, y: 0)"
+    ], "candidate-unavailable", {kind:"drawable-dependency", name:"A", consumer:"B"}, "A#"],
+    ["unresolved prerequisite", "A =", "to-const", [
+      "const broken: number = missing", "point A = coordinate(x: broken, y: 4)"
+    ], "semantic-proof-failed", {kind:"unresolved-reference", name:"A", reference:"missing"}, "missing"],
+  ] as const;
+  it.each(cases)("keeps the %s refusal and proves only its own detail", (_label, marker, direction, lines, reason, detail, token) => {
+    const normalizedSource = ["nui 1",...lines].join("\n");
+    const source = { normalizedSource, sourceRevision: 1 };
+    const preparsed = parseDslSnapshot(source, true);
+    const compiled = compileDslDocument(normalizedSource, {
+      preparsed, assignedStatementIds: new Map(preparsed.statements.map((_,i)=>[i,`reason:${i}`])),
+      stagedRootScalarReferenceRoles: true
+    });
+    expect(compiled.document).not.toBeNull();
+    expect(compiled.diagnostics).toEqual([]);
+    const result = verifyGeometryConstConversionSemantics(source,compiled,normalizedSource.indexOf(marker),direction);
+    if (!detail) {
+      expect(result).toEqual({status:"rejected",reason});
+      return;
+    }
+    expect(result).toMatchObject({status:"rejected",reason,detail});
+    if (token) {
+      const from = normalizedSource.indexOf(token);
+      expect(result).toMatchObject({detail:{range:{from,to:from+(token==="A#" ? 1 : token.length)}}});
+    }
+    if (_label === "unresolved prerequisite") {
+      const control = normalizedSource.replace("x: broken", "x: 3");
+      const built = compile(control, 1);
+      expect(verifyGeometryConstConversionSemantics(built.source,built.compiled,control.indexOf(marker),direction).status)
+        .toBe("candidate");
+    }
+  });
+});
+
+it("#2388 proves the operation token for a multiline transformation without inventing a continuous span", () => {
+  const text = ["nui 1", "line A = segment(start: (0, 0), end: (3, 4))", "move A (",
+    "  from: (0, 0),", "  to: (1, 0)", ")"].join("\n");
+  const input = compile(text, 1);
+  expect(input.compiled.diagnostics).toEqual([]);
+  const at = text.indexOf("move");
+  expect(verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("A ="), "to-const"))
+    .toMatchObject({ status:"rejected",reason:"candidate-unavailable",
+      detail:{kind:"transformation",name:"A",locations:[{operation:"move",range:{from:at,to:at+4}}]} });
 });

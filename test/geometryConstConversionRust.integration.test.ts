@@ -461,7 +461,7 @@ describe("geometry/const conversion through production Rust", () => {
       return payload;
     }, () => true);
     expect(mutations).toBe(1);
-    expect(proof).toEqual({ status: "rejected", reason: "runtime-proof-failed" });
+    expect(proof).toEqual({ status: "rejected", reason: "runtime-proof-failed", changed: true });
   });
 
   it("rejects if the snapshot goes stale after dispatch, or the transport fails", async () => {

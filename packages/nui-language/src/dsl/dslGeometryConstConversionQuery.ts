@@ -6,7 +6,7 @@ import type { OutputLayerReference } from "../model/cadDocumentTypes";
 import type { TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
 import { compileDslDocument } from "./dslDocument";
 import type { LastGoodDslDocument } from "../document/canonicalDocument";
-import type { DslDiagnostic } from "./dslTypes";
+import type { DslDiagnostic, DslStatement } from "./dslTypes";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey } from "./dslSemanticOccurrenceIndex";
 import { parseDslConstructionInvocation } from "./dslCallParser";
@@ -123,6 +123,17 @@ const acceptedSpec = (spec: DslConstructionSpec | null): spec is DslConstruction
   spec.category === "point" || spec.category === "line" || spec.category === "arc" || spec.category === "curve"
 );
 
+type SourceRange = { from: number; to: number };
+type TransformConstruction = Extract<DslStatement, { kind: "transformation" }>["construction"];
+type RefusalDetail =
+  | { kind: "transformation"; name: string; locations: readonly { operation: TransformConstruction; range: SourceRange }[] }
+  | { kind: "unsupported-construction"; construction: string }
+  | { kind: "alias" }
+  | { kind: "exported" }
+  | { kind: "layout-origin"; name: string; range?: SourceRange }
+  | { kind: "drawable-dependency"; name: string; consumer: string; range?: SourceRange }
+  | { kind: "unresolved-reference"; name: string; reference: string; range: SourceRange };
+type HeaderRefusal = { refusal: RefusalDetail };
 const outsideAuthoredStatement = Symbol("outside-authored-statement");
 
 const selectGeometryConstConversionHeader = (
@@ -130,7 +141,7 @@ const selectGeometryConstConversionHeader = (
   compiled: CompiledDslDocument,
   caretOffset: number,
   direction: GeometryConstConversionDirection
-): GeometryConstConversionHeader | typeof outsideAuthoredStatement | null => {
+): GeometryConstConversionHeader | HeaderRefusal | typeof outsideAuthoredStatement | null => {
   const text = source.normalizedSource;
   if (!Number.isSafeInteger(caretOffset) || caretOffset < 0 || caretOffset > text.length || text.includes("\r") ||
     !compiled.document || !compiled.statementMap || compiled.majorVersion !== 1 ||
@@ -176,20 +187,31 @@ const selectGeometryConstConversionHeader = (
   let to: number;
   let newText: string;
   if (direction === "to-const") {
-    if (statement.kind !== "element" || statement.extractPart || statement.exported ||
+    if (statement.kind !== "element" || statement.extractPart ||
       text.slice(keyword.from, keyword.to) !== statement.category) return null;
+    if (statement.exported) return { refusal: { kind: "exported" } };
     spec = constructionFor(statement.category, statement.construction);
-    if (!acceptedSpec(spec) || spec.elementType !== statement.type) return null;
+    if (!acceptedSpec(spec) || spec.elementType !== statement.type) {
+      return spec && spec.elementType === statement.type && !spec.pureValueInterface
+        ? { refusal: { kind: "unsupported-construction", construction: spec.construction } }
+        : null;
+    }
     to = name.to;
     newText = `const${separator}${statement.name}: ${spec.pureValueInterface}`;
   } else {
-    if (statement.kind !== "typedDeclaration" || statement.exported ||
+    if (statement.kind !== "typedDeclaration" ||
       text.slice(keyword.from, keyword.to) !== "const" || !statement.valueType) return null;
+    if (statement.exported) return { refusal: { kind: "exported" } };
     const annotation = oneRange(statement.payloadPhysicalSpans?.type, source);
     if (!annotation || annotation.from < name.to ||
       !/^[\t ]*:[\t ]*$/.test(text.slice(name.to, annotation.from))) return null;
     const parsed = parseDslConstructionInvocation(statement.initializer);
-    if (!parsed.invocation || parsed.invocation.callSpan.end !== statement.initializer.trimEnd().length - 1) return null;
+    if (!parsed.invocation || parsed.invocation.callSpan.end !== statement.initializer.trimEnd().length - 1) {
+      const values = (compiled.geometryValueProgram ?? []).filter(entry => entry.sourceStatementId === statementId);
+      return values.length === 1 && values[0]!.construction.kind === "reference"
+        ? { refusal: { kind: "alias" } }
+        : null;
+    }
     const specs = constructionSpecsFor(parsed.invocation.construction)
       .filter(acceptedSpec).filter(candidate => candidate.pureValueInterface === statement.valueType?.kind);
     if (specs.length !== 1) return null;
@@ -220,7 +242,7 @@ export const proposeGeometryConstConversionHeader = (
   direction: GeometryConstConversionDirection
 ): GeometryConstConversionHeader | null => {
   const selected = selectGeometryConstConversionHeader(source, compiled, caretOffset, direction);
-  return selected === outsideAuthoredStatement ? null : selected;
+  return !selected || selected === outsideAuthoredStatement || "refusal" in selected ? null : selected;
 };
 
 export type GeometryConstConversionSemanticCandidate = {
@@ -235,8 +257,8 @@ export type GeometryConstConversionSemanticCandidate = {
 
 export type GeometryConstConversionSemanticResult =
   | { status: "candidate"; change: GeometryConstConversionSemanticCandidate }
-  | { status: "rejected"; reason: "unsupported-or-stale"; ownership?: "outside-authored-statement" }
-  | { status: "rejected"; reason: "candidate-unavailable" | "semantic-proof-failed" };
+  | { status: "rejected"; reason: "unsupported-or-stale"; ownership?: "outside-authored-statement"; detail?: RefusalDetail }
+  | { status: "rejected"; reason: "candidate-unavailable" | "semantic-proof-failed"; detail?: RefusalDetail };
 
 const exactDocument = (compiled: CompiledDslDocument | null): compiled is LastGoodDslDocument =>
   !!(compiled?.document && compiled.majorVersion === 1 && compiled.statementMap && compiled.typedDependencyGraph && compiled.sourceLexicalNamespace);
@@ -470,6 +492,140 @@ const preservesSavedGraph = (before: LastGoodDslDocument, after: LastGoodDslDocu
   return oldKeys !== null && keys !== null && JSON.stringify(oldKeys) === JSON.stringify(keys);
 };
 
+const detailForLayoutOrigin = (
+  source: SourceSnapshot, before: LastGoodDslDocument, edit: GeometryConstConversionHeader,
+  failedCandidate?: CompiledDslDocument
+): RefusalDetail | undefined => {
+  const authored = before.statements[edit.statementIndex];
+  const id = before.statementMap.elementIdByStatementIndex.get(edit.statementIndex);
+  if (authored?.kind !== "element" || !id) return;
+  const lookup = before.statementMap.statementIndexByStatementId;
+  const places = before.document.layouts.flatMap(layout => layout.placements.flatMap(place => {
+    if (place.origin?.kind !== "point" || place.origin.pointId !== id) return [];
+    const index = lookup?.get(place.id);
+    const statement = index === undefined ? undefined : before.statements[index];
+    if (statement?.kind !== "place" || statement.sourceRevision !== source.sourceRevision) return [];
+    const range = oneRange(statement.payloadPhysicalSpans?.origin, source);
+    const spelling = range && source.normalizedSource.slice(range.from, range.to);
+    if (!range || !spelling || (failedCandidate && !failedCandidate.diagnostics.some(diagnostic =>
+      diagnostic.code === "place-origin-not-point" && diagnostic.line === statement.line &&
+      diagnostic.presentation?.parameters?.reference === spelling))) return [];
+    return [range];
+  })).sort((a,b) => a.from - b.from);
+  return places.length ? { kind: "layout-origin", name: authored.name, range: places[0] } : undefined;
+};
+
+const detailForDrawableDependency = (
+  source: SourceSnapshot, before: LastGoodDslDocument, edit: GeometryConstConversionHeader,
+  failedCandidate: CompiledDslDocument
+): RefusalDetail | undefined => {
+  const authored = before.statements[edit.statementIndex];
+  const analysis = before.moduleSemanticAnalysis ?? before.sourceSemanticAnalysis;
+  if (authored?.kind !== "element" || !analysis) return;
+  for (const [index, statement] of before.statements.entries()) {
+    if (statement.kind !== "element" || !statement.name || index === edit.statementIndex) continue;
+    const id = before.statementMap.statementIdByStatementIndex?.get(index);
+    if (!id) continue;
+    const sites = [...(analysis.rootElementScalarExpressionsByStatementId.get(id) ?? []),
+      ...(analysis.rootOptionalTextHolesByStatementId?.get(id) ?? [])];
+    for (const site of sites) {
+      for (const use of site.expression.geometryProperties) {
+        const target = use.target;
+        if (use.resolution !== "resolved" || target?.kind !== "sourceGeometryProperty" ||
+            target.statementId !== edit.statementId || target.statementIndex !== edit.statementIndex ||
+            !use.property.startsWith("style.")) continue;
+        const range = oneRange(exactPhysicalSpan(before.spans, statement, use.elementNameSpan), source);
+        const mapped = range && mapHeaderRange(range, edit);
+        if (!range || !mapped || !failedCandidate.diagnostics.some(diagnostic =>
+          (diagnostic.code === "geometry-property-invalid" || diagnostic.code === "text-template-hole-invalid" ||
+            diagnostic.code === "numeric-binding-unresolved") &&
+          diagnostic.physicalSpan?.sourceRevision === failedCandidate.spans.sourceMap.sourceRevision &&
+          diagnostic.physicalSpan.segments.length === 1 && sameRange(diagnostic.physicalSpan.segments[0]!, mapped)
+        )) continue;
+        return { kind: "drawable-dependency", name: authored.name, consumer: statement.name, range };
+      }
+    }
+  }
+};
+
+const detailForUnresolvedReference = (
+  source: SourceSnapshot, before: LastGoodDslDocument, edit: GeometryConstConversionHeader,
+  affected: ReadonlySet<number>
+): RefusalDetail | undefined => {
+  const name = before.statements[edit.statementIndex]?.name;
+  if (!name) return;
+  const matches = [...before.diagnostics, ...(before.bindingIssueDiagnostics ?? [])].flatMap(diagnostic => {
+    if (diagnostic.severity !== "error" || diagnostic.code !== "undefined-binding" ||
+        !diagnostic.bindingId) return [];
+    const range = oneRange(diagnostic.physicalSpan, source);
+    const binding = before.bindingAnalysis?.catalog.bindingsById.get(diagnostic.bindingId);
+    const statement = binding && before.statements[binding.statementIndex];
+    const spelling = diagnostic.presentation?.parameters?.referencedName;
+    if (!range || !binding || !affected.has(binding.statementIndex) ||
+        !statement?.physicalSpan.segments.some(segment => segment.from <= range.from && range.to <= segment.to) ||
+        typeof spelling !== "string" || spelling !== source.normalizedSource.slice(range.from, range.to)) return [];
+    return [{ range, reference: spelling }];
+  });
+  return matches.length === 1 ? { kind: "unresolved-reference", name, ...matches[0]! } : undefined;
+};
+
+const detailForExport = (before: LastGoodDslDocument, edit: GeometryConstConversionHeader): RefusalDetail | undefined => {
+  const analysis = before.moduleSemanticAnalysis ?? before.sourceSemanticAnalysis;
+  const target = before.statements[edit.statementIndex];
+  if (!target || !analysis) return;
+  return analysis.definitions.some(definition => {
+    if (definition.documentId !== analysis.documentId ||
+        before.statementMap.statementIdByStatementIndex?.get(definition.statementIndex) !== definition.statementId) return false;
+    return definition.sourceExportEntries?.some(entry =>
+      entry.targetStatementIndex === edit.statementIndex && entry.targetStatementId === edit.statementId &&
+      before.statementMap.statementIdByStatementIndex?.get(entry.blockStatementIndex) === entry.blockStatementId);
+  }) ? { kind: "exported" } : undefined;
+};
+
+const detailForTransformation = (
+  source: SourceSnapshot,
+  before: LastGoodDslDocument,
+  edit: GeometryConstConversionHeader,
+  failedCandidate?: CompiledDslDocument
+): RefusalDetail | undefined => {
+  const authored = before.statements[edit.statementIndex];
+  if (authored?.kind !== "element" ||
+      before.statementMap.statementIdByStatementIndex?.get(edit.statementIndex) !== edit.statementId) return;
+  const id = before.statementMap.elementIdByStatementIndex.get(edit.statementIndex);
+  if (!id) return;
+  const seen = new Set<number>();
+  const locations = before.typedDependencyGraph?.transformationPlans.flatMap(plan => {
+    const index = plan.statementIndex;
+    if (!plan.ownerIds.includes(id) || seen.has(index)) return [];
+    const statement = before.statements[index];
+    if (statement?.kind !== "transformation" ||
+        before.statementMap.statementIdByStatementIndex?.get(index) !== plan.recipeId) return [];
+    const physical = statement.physicalSpan;
+    if (physical.sourceRevision !== source.sourceRevision) return [];
+    const range = oneRange(physical, source) ?? oneRange(statement.keywordPhysicalSpan, source);
+    if (!range || !physical.segments.some(fragment => fragment.from <= range.from && range.to <= fragment.to)) return [];
+    if (failedCandidate) {
+      const fragments = physical.segments.map(fragment => mapHeaderRange(fragment, edit));
+      if (fragments.some(fragment => !fragment) || !failedCandidate.diagnostics.some(diagnostic => {
+        const span = diagnostic.physicalSpan;
+        const target = span?.segments.length === 1 ? span.segments[0] : undefined;
+        return diagnostic.code === "unresolved-transformation-target" &&
+          diagnostic.presentation?.parameters?.target === authored.name && target &&
+          span?.sourceRevision === failedCandidate.spans.sourceMap.sourceRevision &&
+          fragments.some(fragment => fragment && fragment.from <= target.from && target.to <= fragment.to);
+      })) return [];
+    }
+    seen.add(index);
+    return [{ operation: statement.construction, range }];
+  }).sort((a,b) => a.range.from - b.range.from);
+  return locations?.length ? { kind: "transformation", name: authored.name, locations } : undefined;
+};
+
+const rejected = <T extends "unsupported-or-stale" | "candidate-unavailable" | "semantic-proof-failed">(
+  reason: T, detail?: RefusalDetail
+): { status: "rejected"; reason: T; detail?: RefusalDetail } =>
+  detail ? { status: "rejected", reason, detail } : { status: "rejected", reason };
+
 /** Proves the compiler boundary only. The caller must still obtain the
  * independent Rust geometry/error proof against both artifacts before editing. */
 export const verifyGeometryConstConversionSemantics = (
@@ -483,6 +639,7 @@ export const verifyGeometryConstConversionSemantics = (
   if (edit === outsideAuthoredStatement) return {
     status: "rejected", reason: "unsupported-or-stale", ownership: "outside-authored-statement"
   };
+  if ("refusal" in edit) return rejected("unsupported-or-stale", edit.refusal);
   const proposedSource = source.normalizedSource.slice(0, edit.from) + edit.newText +
     source.normalizedSource.slice(edit.to);
   const revision = source.sourceRevision + 1;
@@ -502,18 +659,28 @@ export const verifyGeometryConstConversionSemantics = (
       after.spans.sourceMap.source !== proposedSource ||
       after.statements.length !== compiled.statements.length ||
       [...ids].some(([i, id]) => after.statementMap.statementIdByStatementIndex?.get(i) !== id)) {
-    return { status: "rejected", reason: "candidate-unavailable" };
+    return rejected("candidate-unavailable", direction === "to-const" && after &&
+      after.spans.sourceMap.sourceRevision === revision && after.spans.sourceMap.source === proposedSource
+      ? detailForTransformation(source, compiled, edit, after) ??
+        detailForLayoutOrigin(source, compiled, edit, after) ??
+        detailForDrawableDependency(source, compiled, edit, after)
+      : undefined);
   }
-  const reject = { status: "rejected", reason: "semantic-proof-failed" } as const;
+  const reject = rejected("semantic-proof-failed");
   if (!preservesSavedGraph(compiled, after)) return reject;
-  if (!preservesOutputOwners(compiled, after, edit) || !preservesStyleSelectors(compiled, after, edit)) return reject;
+  if (!preservesOutputOwners(compiled, after, edit)) return rejected("semantic-proof-failed", direction === "to-const"
+    ? detailForLayoutOrigin(source, compiled, edit)
+    : undefined);
+  if (!preservesStyleSelectors(compiled, after, edit)) return reject;
   const index = edit.statementIndex;
   const drawable = direction === "to-const" ? compiled : after;
   const constant = direction === "to-const" ? after : compiled;
   const drawableId = drawable.statementMap.elementIdByStatementIndex.get(index);
   const immutable = constant.geometryValueProgram?.filter(entry => entry.sourceStatementId === edit.statementId);
   if (!drawableId || immutable?.length !== 1 || immutable[0]!.occurrence.instancePath.length ||
-    constant.statementMap.elementIdByStatementIndex.has(index)) return reject;
+    constant.statementMap.elementIdByStatementIndex.has(index)) {
+    return rejected("semantic-proof-failed", detailForExport(compiled, edit));
+  }
   if (!preservesLayerAssignments(compiled, after, edit, drawable, constant, drawableId)) return reject;
   const valueKey = geometryValueOccurrenceKey(immutable[0]!.occurrence);
   const counterpart = proposeGeometryConstConversionHeader(
@@ -524,10 +691,20 @@ export const verifyGeometryConstConversionSemantics = (
   const affected = new Set([...closure(compiled, index), ...closure(after, index)]);
   const beforeGraph = graphKeys(compiled, index, drawableId, valueKey, affected);
   const afterGraph = graphKeys(after, index, drawableId, valueKey, affected);
-  if (!beforeGraph || !afterGraph || JSON.stringify(beforeGraph) !== JSON.stringify(afterGraph)) return reject;
+  if (!beforeGraph || !afterGraph || JSON.stringify(beforeGraph) !== JSON.stringify(afterGraph)) {
+    if (beforeGraph) return reject;
+    const transform = direction === "to-const" ? detailForTransformation(source, compiled, edit) : undefined;
+    const cyclic = compiled.typedDependencyGraph?.cycles.some(cycle => cycle.statementIndices.some(i => affected.has(i)));
+    return rejected("semantic-proof-failed",
+      transform ?? (cyclic ? undefined : detailForUnresolvedReference(source, compiled, edit, affected)));
+  }
   const beforeDiagnostics = keepDiagnosticKeys(compiled, affected, edit);
   const afterDiagnostics = keepDiagnosticKeys(after, affected, null);
-  if (!beforeDiagnostics || !afterDiagnostics || JSON.stringify(beforeDiagnostics) !== JSON.stringify(afterDiagnostics)) return reject;
+  if (!beforeDiagnostics || !afterDiagnostics || JSON.stringify(beforeDiagnostics) !== JSON.stringify(afterDiagnostics)) {
+    return rejected("semantic-proof-failed", !beforeDiagnostics
+      ? detailForUnresolvedReference(source, compiled, edit, affected)
+      : undefined);
+  }
 
   // The existing drawable occurrence index does not emit polyline point
   // array slots. Prove the same ordered point owners using the compiler's
