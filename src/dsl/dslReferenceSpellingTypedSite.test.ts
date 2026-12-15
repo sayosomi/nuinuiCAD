@@ -506,3 +506,54 @@ it("spells only the authored nominal record receiver, even when aliases share a 
     expect(typed.left.bindingId).toEqual(typed.right.bindingId);
   }
 });
+
+it.each(["base", "::base"])("keeps the exact standalone whole-record alias and runtime field identity when spelling %s", name => {
+  const text = [
+    "record Pair(width: number)",
+    "const base: Pair = Pair(width: 5)",
+    "const other: Pair = Pair(width: 5)",
+    `const alias: Pair = ${name}`,
+    "const sample: number = alias.width"
+  ].join("\n");
+  const { source, compiled } = fixture(text);
+  const from = source.normalizedSource.indexOf(name, source.normalizedSource.indexOf("const alias"));
+  const edit = queryDslReferenceSpellingEdits(source, compiled, from + 1)[name === "base" ? "expand" : "shorten"];
+  expect(edit?.newText).toBe(name === "base" ? "::base" : "base");
+  const after = fixture(text.replace("= " + name, "= " + edit!.newText)).compiled;
+  for (const candidate of [compiled, after]) {
+    expect(candidate.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const sem = candidate.moduleSemanticAnalysis ?? candidate.sourceSemanticAnalysis;
+    expect(sem?.rootRecordValuesByStatementId.get("typed-spelling:4")?.valueExpression).toMatchObject({
+      kind: "reference", reference: { target: { kind: "recordValue", statementId: "typed-spelling:2" } }
+    });
+    expect(candidate.bindingVersions?.versionsById.get("typed-spelling:5")?.initializer).toMatchObject({
+      kind: "reference", bindingId: "record-field-binding:16:typed-spelling:216:typed-spelling:11:0"
+    });
+  }
+});
+
+it("offers an edit at the authored scalar constructor value, not its field label or omitted default", () => {
+  const { source, compiled, from, edit } = use([
+    "const size: number = 3",
+    "record Pair(width: number, height: number = 4)",
+    "const p: Pair = Pair(width: ::size)",
+    "const sample: number = p.width"
+  ].join("\n"), "::size");
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(edit.shorten).toEqual({ from, to: from + 6, expectedText: "::size", newText: "size" });
+  expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.lastIndexOf("width:") + 1)).toEqual({});
+});
+
+it("does not shorten a whole-record reference to a distinct same-type record in the nearer Group", () => {
+  const { compiled, edit } = use([
+    "record Pair(width: number)",
+    "const base: Pair = Pair(width: 5)",
+    "group G {",
+    "  const base: Pair = Pair(width: 5)",
+    "  const alias: Pair = ::base",
+    "  const sample: number = alias.width",
+    "}"
+  ].join("\n"), "::base");
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(edit).toEqual({});
+});
