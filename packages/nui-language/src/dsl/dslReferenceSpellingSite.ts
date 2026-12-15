@@ -240,17 +240,49 @@ const namedOperands = (
 type OffsetConstruction = Extract<ModuleGeometryConstructionSemantic, { kind: "offsetPoint" }>;
 type OffsetSite = { construction: OffsetConstruction; valueId: string; parameterKey: string | null };
 
+const touchesSpellingCaret = (compiled: CompiledDslDocument, use: DslStatement, span: DslSpan, caret: number) => {
+  const projection = exactPhysicalSpan(compiled.spans, use, span);
+  return projection?.sourceRevision === use.sourceRevision && projection.segments.some(segment =>
+    classifyDslCaretHit(segment, caret, compiled.spans.sourceMap.source.length) !== "none");
+};
+
+type GeometryConstructionBranch = "left" | "right" | "thenBranch" | "elseBranch";
+
+export const authoredGeometryConstructionAt = (
+  compiled: CompiledDslDocument, use: DslStatement, useIndex: number, statementId: string,
+  caret: number, documentId: DocumentId | undefined
+): { construction: ModuleGeometryConstructionSemantic; branch: readonly GeometryConstructionBranch[] } | null => {
+  if (use.kind !== "typedDeclaration") return null;
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const value = semantic?.geometryValuesByStatementIndex.get(useIndex);
+  if (!semantic?.stagedRootScalarReferenceRoles || !value || value.statementId !== statementId ||
+      value.statementIndex !== useIndex || value.inlinePointOffset ||
+      semantic.geometryValuesByStatementId.get(statementId) !== value ||
+      value.ownerModuleDefinitionStatementId !== null || value.ownerModuleDefinitionStatementIndex !== null ||
+      (value.identity && (value.identity.localIdentity !== statementId || value.identity.documentId !== documentId))) return null;
+  const exact = (span: DslSpan) => touchesSpellingCaret(compiled, use, span, caret);
+  const find = (expression: ModuleGeometryValueExpressionSemantic | null,
+    branch: readonly GeometryConstructionBranch[]): ReturnType<typeof authoredGeometryConstructionAt> => {
+    if (!expression || !exact(expression.span)) return null;
+    if (expression.kind === "construction") return { construction: expression.construction, branch };
+    if (expression.kind === "coalesce") return find(expression.left, [...branch, "left"]) ?? find(expression.right, [...branch, "right"]);
+    if (expression.kind === "if") return find(expression.thenBranch, [...branch, "thenBranch"]) ??
+      find(expression.elseBranch, [...branch, "elseBranch"]);
+    // Match arms can introduce an overlay. Do not offer a spelling without
+    // an owner for that selected arm; ordinary if/coalesce arms do not bind.
+    return null;
+  };
+  return value.construction && exact(value.construction.span)
+    ? { construction: value.construction, branch: [] } : find(value.valueExpression, []);
+};
+
 export const pointOffsetSpellingSiteAt = (
   compiled: CompiledDslDocument, use: DslStatement, useIndex: number, statementId: string,
   caret: number, rootDocumentId: DocumentId | undefined
 ): OffsetSite | null => {
   const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   if (!semantic?.stagedRootScalarReferenceRoles) return null;
-  const exact = (span: DslSpan) => {
-    const projection = exactPhysicalSpan(compiled.spans, use, span);
-    return projection?.sourceRevision === use.sourceRevision && projection.segments.some(segment =>
-      classifyDslCaretHit(segment, caret, compiled.spans.sourceMap.source.length) !== "none");
-  };
+  const exact = (span: DslSpan) => touchesSpellingCaret(compiled, use, span, caret);
   const proof = (value: ModuleGeometryValueSemantic, construction: OffsetConstruction, parameterKey: string | null): OffsetSite | null => {
     const { from } = construction;
     if (value.statementIndex !== useIndex || value.ownerModuleDefinitionStatementId !== null ||
@@ -260,21 +292,10 @@ export const pointOffsetSpellingSiteAt = (
         !exact(construction.span)) return null;
     return { construction, valueId: value.statementId, parameterKey };
   };
-  if (use.kind === "typedDeclaration" && use.valueType?.kind === "point") {
+  if (use.kind === "typedDeclaration") {
+    const construction = authoredGeometryConstructionAt(compiled, use, useIndex, statementId, caret, rootDocumentId)?.construction;
     const value = semantic.geometryValuesByStatementIndex.get(useIndex);
-    if (!value || value.statementId !== statementId || value.inlinePointOffset ||
-        semantic.geometryValuesByStatementId.get(statementId) !== value) return null;
-    const find = (expression: ModuleGeometryValueExpressionSemantic | null): OffsetSite | null => {
-      if (!expression || !exact(expression.span)) return null;
-      if (expression.kind === "construction") return expression.construction.kind === "offsetPoint"
-        ? proof(value, expression.construction, null) : null;
-      if (expression.kind === "coalesce") return find(expression.left) ?? find(expression.right);
-      if (expression.kind === "if") return find(expression.thenBranch) ?? find(expression.elseBranch);
-      // Match arms may introduce local geometry binders. Their candidate
-      // capture proof belongs to the selected arm's overlay, not this route.
-      return null;
-    };
-    return value.construction?.kind === "offsetPoint" ? proof(value, value.construction, null) : find(value.valueExpression);
+    return value && construction?.kind === "offsetPoint" ? proof(value, construction, null) : null;
   }
   if (use.kind !== "element" || use.extractPart) return null;
   const sites = semantic.rootGeometryReferencesByStatementId.get(statementId);

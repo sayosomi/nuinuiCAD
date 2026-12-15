@@ -10,11 +10,12 @@ import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { constructionFor } from "./dslConstructions";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
-import { pointOffsetSpellingSiteAt } from "./dslReferenceSpellingSite";
+import { authoredGeometryConstructionAt, pointOffsetSpellingSiteAt } from "./dslReferenceSpellingSite";
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
+import type { GeometryValueProgramNode } from "./moduleGeometryValueProgram";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
-import type { ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
+import type { ModuleGeometryConstructionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
 import { resolveSourceLexicalPath, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 const sameSpan = (a: DslSpan, b: DslSpan): boolean => a.start === b.start && a.end === b.end;
@@ -92,9 +93,9 @@ type ScalarOccurrence = {
   sourceOrder: number;
 };
 
-const slotAt = <T extends { span: DslSpan }>(
+const slotIndexAt = <T extends { span: DslSpan }>(
   entries: readonly T[], compiled: CompiledDslDocument, use: DslStatement, caret: number
-): T | undefined => {
+): number | undefined => {
   // Both published carriers are in authored source order. Only the selected
   // slot/hole is inspected; the array is not an occurrence inventory.
   let low = 0;
@@ -108,7 +109,14 @@ const slotAt = <T extends { span: DslSpan }>(
   }
   const chosen = entries[low - 1];
   return chosen && exactPhysicalSpan(compiled.spans, use, chosen.span)?.segments.some(segment =>
-    classifyDslCaretHit(segment, caret, compiled.spans.sourceMap.source.length) !== "none") ? chosen : undefined;
+    classifyDslCaretHit(segment, caret, compiled.spans.sourceMap.source.length) !== "none") ? low - 1 : undefined;
+};
+
+const slotAt = <T extends { span: DslSpan }>(
+  entries: readonly T[], compiled: CompiledDslDocument, use: DslStatement, caret: number
+): T | undefined => {
+  const i = slotIndexAt(entries, compiled, use, caret);
+  return i === undefined ? undefined : entries[i];
 };
 
 const elementOccurrence = (
@@ -282,34 +290,91 @@ const boundedConstProof = (
   };
 };
 
-const offsetScalarSpellingAt = (
+const scalarSlots = (construction: ModuleGeometryConstructionSemantic): readonly (ModuleScalarExpressionSemantic | null)[] => {
+  switch (construction.kind) {
+    case "coordinate": return [construction.x, construction.y];
+    case "offsetPoint": return [construction.dx, construction.dy];
+    case "polarPoint": return [construction.angle, construction.distance];
+    case "between":
+    case "onLine": return [construction.placement.value];
+    case "intersection": return [construction.index, construction.extensions];
+    case "commonTangent": return [construction.tangentKind, construction.side];
+    case "tangentOffset": return [construction.angle, construction.curveSide, construction.distance];
+    case "bezierExtremePoint": return [construction.segmentIndex, construction.direction];
+    case "bezierBulgePoint": return [construction.segmentIndex];
+    case "polarLine": return [construction.angle, construction.length];
+    case "arc": return [construction.radius, construction.start, construction.end, construction.direction];
+    case "through": return [construction.start, construction.end];
+    case "bezier": return [construction.startAngle, construction.startLength, construction.endAngle, construction.endLength];
+    case "polyline":
+    case "joinedPath": return [construction.closed];
+    case "offsetPath": return [construction.distance, construction.side, construction.closed, construction.suppressTrimWarnings];
+    default: return [];
+  }
+};
+
+const typedScalarSlots = (construction: GeometryValueProgramNode): readonly (TypedScalarExpression | null)[] => {
+  switch (construction.kind) {
+    case "coordinate": return [construction.x, construction.y];
+    case "offsetPoint": return [construction.dx, construction.dy];
+    case "polarPoint": return [construction.angleDeg, construction.distance];
+    case "between":
+    case "onLine": return [construction.placement.value];
+    case "intersection": return [construction.index, construction.extensions];
+    case "commonTangent": return [construction.tangentKind, construction.side];
+    case "tangentOffset": return [construction.angleDeg, construction.curveSide, construction.distance];
+    case "bezierExtremePoint": return [construction.segmentIndex, construction.direction];
+    case "bezierBulgePoint": return [construction.segmentIndex];
+    case "polarLine": return [construction.angleDeg, construction.length];
+    case "arc": return [construction.radius, construction.startAngleDeg, construction.endAngleDeg, construction.direction];
+    case "through": return [construction.startAngleDeg, construction.endAngleDeg];
+    case "bezier": return [construction.startAngleDeg, construction.startLength, construction.endAngleDeg, construction.endLength];
+    case "polyline":
+    case "joinedPath": return [construction.closed];
+    case "offsetPath": return [construction.distance, construction.side, construction.closed, construction.suppressTrimWarnings];
+    default: return [];
+  }
+};
+
+const constructionScalarSpellingAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement,
   useIndex: number, statementId: string, caret: number, documentId: DocumentId | undefined
 ) => {
   const namespace = compiled.sourceLexicalNamespace;
-  const offset = pointOffsetSpellingSiteAt(compiled, use, useIndex, statementId, caret, documentId);
-  if (!namespace || !offset) return null;
+  if (!namespace) return null;
+  const offset = use.kind === "element"
+    ? pointOffsetSpellingSiteAt(compiled, use, useIndex, statementId, caret, documentId) : null;
+  const authored = use.kind === "typedDeclaration"
+    ? authoredGeometryConstructionAt(compiled, use, useIndex, statementId, caret, documentId) : null;
+  const construction = authored?.construction ?? offset?.construction;
+  const valueId = use.kind === "typedDeclaration" ? statementId : offset?.valueId;
+  if (!construction || !valueId) return null;
   let inlineElementId: string | undefined;
   if (use.kind === "element") {
-    if (!offset.parameterKey) return null;
+    if (!offset?.parameterKey) return null;
     inlineElementId = compiled.statementMap?.elementIdByStatementIndex.get(useIndex);
     if (!inlineElementId || compiled.statementMap?.byElementId.get(inlineElementId)?.statementIndex !== useIndex) return null;
     const input = compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(inlineElementId)?.get(offset.parameterKey) ??
       compiled.geometryInputTargetsByElementId?.get(inlineElementId)?.get(offset.parameterKey);
     if (!input || !("kind" in input) || input.kind !== "geometryValue" || input.geometryType !== "point" ||
-        input.occurrence.sourceStatementId !== offset.valueId || input.occurrence.instancePath.length !== 0 ||
+        input.occurrence.sourceStatementId !== valueId || input.occurrence.instancePath.length !== 0 ||
         input.occurrence.mappedMemberIndex !== undefined || input.occurrence.runtimeGeneration !== undefined) return null;
-  } else if (use.kind !== "typedDeclaration" || offset.parameterKey !== null || offset.valueId !== statementId) return null;
+  }
   const scopeId = compiled.bindingAnalysis?.catalog.scopeIndex.scopeOfStatement.get(useIndex);
   if (scopeId === undefined) return null;
-  const dx = offset.construction.dx;
-  const dy = offset.construction.dy;
-  const left = dx?.type?.kind === "number" ? authoredScalarReadAt(source, compiled, use, caret, dx) : undefined;
-  const right = dy?.type?.kind === "number" ? authoredScalarReadAt(source, compiled, use, caret, dy) : undefined;
-  if (left && right) return null;
-  const read = left ?? right;
-  const expression = left ? dx : dy;
-  if (!read || !expression || (inlineElementId && compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== inlineElementId)) return null;
+  let slots = scalarSlots(construction);
+  let knotIndex: number | undefined;
+  if (construction.kind === "bezier" && construction.intermediates.length) {
+    knotIndex = slotIndexAt(construction.intermediates, compiled, use, caret);
+    const knot = knotIndex === undefined ? undefined : construction.intermediates[knotIndex];
+    if (knot) slots = [knot.angle, knot.incomingLength, knot.outgoingLength];
+  }
+  const hits = slots.flatMap((expression, slotIndex) => {
+    const read = expression?.type ? authoredScalarReadAt(source, compiled, use, caret, expression) : undefined;
+    return read && expression ? [{ read, expression, slotIndex }] : [];
+  });
+  if (hits.length !== 1 || (inlineElementId && compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== inlineElementId)) return null;
+  const { read, expression, slotIndex } = hits[0]!;
   const { name, nameSpan } = read.node;
   const parsed = parseDslSourceReference(name);
   if (parsed.kind !== "valid" || parsed.reference.pathText !== name) return null;
@@ -319,14 +384,28 @@ const offsetScalarSpellingAt = (
   const { declaration } = original;
   const id = bindingIdForStableStatementId(declaration.statementId);
   if (!originalBindingMatches(expression, name, nameSpan, declaration, id, documentId)) return null;
-  const key = geometryValueOccurrenceKey({ sourceStatementId: offset.valueId, instancePath: [] });
+  const key = geometryValueOccurrenceKey({ sourceStatementId: valueId, instancePath: [] });
   const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`geometry-value:${key}`);
+  // Dependency edges deliberately coalesce repeated reads of the same
+  // binding. They locate the owner; its actual typed slot proves each token.
   const matches = edges?.filter(edge => edge.kind === "initializer" && !edge.reason &&
-    edge.from.kind === "geometry-value" && edge.from.id === key && edge.from.name === offset.valueId &&
-    edge.from.statementIndex === useIndex && edge.to.kind === "binding" && edge.to.id === id &&
-    edge.span && sameSpan(edge.span, nameSpan));
-  const endpoint = matches?.length === 1 ? matches[0]?.from : undefined;
-  if (endpoint?.kind !== "geometry-value") return null;
+    edge.from.kind === "geometry-value" && edge.from.id === key && edge.from.name === valueId &&
+    edge.from.statementIndex === useIndex && edge.to.kind === "binding" && edge.to.id === id);
+  const endpoint = matches?.[0]?.from;
+  if (endpoint?.kind !== "geometry-value" || matches?.some(edge => edge.from !== endpoint)) return null;
+  let program = endpoint.rootConstruction;
+  for (const arm of authored?.branch ?? []) {
+    if ((arm === "left" || arm === "right") && program?.kind === "coalesce") program = program[arm];
+    else if ((arm === "thenBranch" || arm === "elseBranch") && program?.kind === "if") program = program[arm];
+    else return null;
+  }
+  if (program?.kind !== construction.kind) return null;
+  const knot = knotIndex === undefined || program.kind !== "bezier" ? undefined : program.intermediates[knotIndex];
+  const typedSlot = knotIndex === undefined ? typedScalarSlots(program)[slotIndex]
+    : knot && [knot.angleDeg, knot.incomingLength, knot.outgoingLength][slotIndex];
+  const actual = typedSlot ? scalarSite(source, compiled, useIndex, caret, typedSlot) : undefined;
+  if (actual?.node.kind !== "reference" || actual.node.bindingId !== id ||
+      !sameSpan(actual.node.nameSpan, nameSpan) || actual.node.name !== name || !actual.node.type) return null;
   const sourceOrder = endpoint.sourceExecutionPosition;
   if (sourceOrder === undefined || !Number.isFinite(sourceOrder) || sourceOrder < 0 ||
       (inlineElementId && compiled.scalarExecutionPositionByRuntimeElementId?.get(inlineElementId) !== sourceOrder)) return null;
@@ -371,7 +450,7 @@ export const typedReferenceSpellingSiteAt = (
         owner.statementIndex !== useIndex || owner.resolutionMode !== "sourceLookup" ||
         !useVersion?.initializer || !site?.expression.type || !use.payloadSpans.initializer ||
         !sameSpan(site.span, use.payloadSpans.initializer))
-      return offsetScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId);
+      return constructionScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId);
     const selected = scalarSite(source, compiled, useIndex, caret, useVersion.initializer);
     occurrence = selected ? { selected, nameSpan: nameAndSpan(selected.node).nameSpan, sourceExpression: site.expression,
       resolutionSite: { scopeId: owner.effectiveScopeId, statementIndex: useIndex },
@@ -379,7 +458,7 @@ export const typedReferenceSpellingSiteAt = (
   } else {
     occurrence = use.kind === "element" ? elementOccurrence(source, compiled, use, statementId, useIndex, caret) : null;
   }
-  if (!occurrence) return offsetScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId);
+  if (!occurrence) return constructionScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId);
   const { selected: { node, span: range, binder }, nameSpan, sourceExpression, ownerSite, resolutionSite, sourceOrder } = occurrence;
   if (!node.type) return null;
   const { name } = nameAndSpan(node);

@@ -312,3 +312,43 @@ it("uses a declared point offset's scalar clock, not its geometry rank or author
   expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: { ...graph, directByEndpointId: dependencies } },
     from + 1)).toEqual({});
 });
+
+it("spells ordinary consts in pure geometry construction slots without editing inherited Bezier arguments", () => {
+  const { source, compiled } = fixture([
+    "const len: number = 6",
+    "const P: point = coordinate(x: ::len, y: len)",
+    "const Curve: path = bezier(start: (0, 0), end: (100, 0), startLength: ::len, endLength: .startLength * 0.8 + len)",
+    "const length: number = Curve#length"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const references = [...source.normalizedSource.matchAll(/(?:::)?\blen\b/g)].slice(1);
+  expect(references).toHaveLength(4);
+  for (const { 0: expectedText, index: caret } of references) {
+    const edits = queryDslReferenceSpellingEdits(source, compiled, caret + 1);
+    expect(expectedText === "::len" ? edits.shorten?.newText : edits.expand?.newText)
+      .toBe(expectedText === "::len" ? "len" : "::len");
+  }
+  expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.indexOf(".startLength") + 1)).toEqual({});
+});
+
+it("uses the selected authored branch of a point offset, without evaluating the condition", () => {
+  const { source, compiled } = fixture([
+    "point Origin = coordinate(x: 100, y: 50)",
+    "const width: number = 7", "const takeLeft: boolean = false",
+    "const P: point = if (takeLeft) { Origin + (::width, 0) } else { Origin - (::width, 0) }",
+    'text Tag = label(text: "guard", anchor: P, size: 3)'
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const positions = [...source.normalizedSource.matchAll(/::width/g)].map(match => match.index);
+  for (const caret of positions) {
+    expect(queryDslReferenceSpellingEdits(source, compiled, caret + 1).shorten?.newText).toBe("width");
+  }
+  const graph = compiled.typedDependencyGraph!;
+  const directByEndpointId = new Map(graph.directByEndpointId);
+  for (const [key, edges] of directByEndpointId) {
+    directByEndpointId.set(key, edges.map(edge => edge.from.kind === "geometry-value"
+      ? { ...edge, from: { ...edge.from, rootConstruction: undefined } } : edge));
+  }
+  expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: { ...graph, directByEndpointId } },
+    positions[0]! + 1)).toEqual({});
+});
