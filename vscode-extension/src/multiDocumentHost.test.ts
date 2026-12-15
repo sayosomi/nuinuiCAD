@@ -22,8 +22,9 @@ const mocks = vi.hoisted(() => ({
   writeFile: vi.fn(),
   files: new Map<string, Uint8Array>(),
   publications: [] as Array<{ documentUri: string; publication: unknown }>,
+  workspaceEdits: new WeakMap<object, TestReplacement[]>(),
   openListeners: [] as Array<(document: TestDocument) => void>,
-  changeListeners: [] as Array<(event: { document: TestDocument }) => void>,
+  changeListeners: [] as Array<(event: { document: TestDocument; contentChanges?: readonly unknown[] }) => void>,
   saveListeners: [] as Array<(document: TestDocument) => void>,
   closeListeners: [] as Array<(document: TestDocument) => void>,
   watcherChangeListeners: [] as Array<(uri: TestUri) => void>,
@@ -34,6 +35,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 type TestUri = vscode.Uri;
+type TestReplacement = { uri: TestUri; range: vscode.Range; newText: string };
 type TestDocument = vscode.TextDocument & {
   version: number;
   isDirty: boolean;
@@ -71,8 +73,11 @@ vi.mock("vscode", () => {
     constructor(public readonly uri: TestUri, public readonly range: Range) {}
   }
   class WorkspaceEdit {
-    readonly replacements: unknown[] = [];
-    replace(uri: TestUri, range: Range, newText: string): void {
+    readonly replacements: TestReplacement[] = [];
+    constructor() {
+      mocks.workspaceEdits.set(this, this.replacements);
+    }
+    replace(uri: TestUri, range: vscode.Range, newText: string): void {
       this.replacements.push({ uri, range, newText });
     }
   }
@@ -116,7 +121,7 @@ vi.mock("vscode", () => {
         mocks.openListeners.push(listener);
         return disposable();
       }),
-      onDidChangeTextDocument: vi.fn((listener: (event: { document: TestDocument }) => void) => {
+      onDidChangeTextDocument: vi.fn((listener: (event: { document: TestDocument; contentChanges?: readonly unknown[] }) => void) => {
         mocks.changeListeners.push(listener);
         return disposable();
       }),
@@ -269,6 +274,14 @@ const asTextDocument = (document: TestDocument): vscode.TextDocument => document
 const handledValue = <T>(result: VscodeMultiDocumentHandled<T>): T => {
   if (!result.handled) throw new Error("expected the active host to handle the request");
   return result.value;
+};
+
+const editsFor = (edit: vscode.WorkspaceEdit | undefined | null): readonly TestReplacement[] => {
+  assert.isNotNull(edit);
+  assert.isDefined(edit);
+  const replacements = mocks.workspaceEdits.get(edit);
+  assert.isDefined(replacements);
+  return replacements;
 };
 
 const requiredTargetSelection = (link: vscode.LocationLink): vscode.Range => {
@@ -2003,6 +2016,7 @@ describe("VS Code completion with the active Module host", () => {
       expect(graphPublished).toEqual({
         "./reference.png": "https://file.vscode-resource.test/tmp/reference.png"
       });
+      assert.isNotNull(semantic);
       const publicationEvidence = {
         ...standaloneEvidence,
         standalonePublication: standalonePublished,
@@ -2069,14 +2083,15 @@ describe("VS Code completion with the active Module host", () => {
       });
       const semantic = await host.languageSemanticSnapshotFor(root);
       assert.isNotNull(semantic);
-      if (!semantic) return;
+      if (!isLastGoodDslDocument(semantic.compiled)) throw new Error("Expected accepted image graph compile");
+      const compiled = semantic.compiled;
       const runtimeImages = latestCurrentPublicationFor(rootUri)?.canvasRuntime?.preparedRustEvaluation.input.elements
         .filter((element) => element.type === "image") ?? [];
       const collidingRuntimeImages = runtimeImages.filter((element) => element.sourcePath === "./reference.png");
       expect(collidingRuntimeImages).toHaveLength(2);
       const ownerByImageId = new Map(collidingRuntimeImages.map((element) => [
         element.id,
-        sourceOwnerForRuntimeElementId(semantic.compiled, element.id)
+        sourceOwnerForRuntimeElementId(compiled, element.id)
       ]));
       const importedRuntimeImage = collidingRuntimeImages.find((element) =>
         ownerByImageId.get(element.id)?.sourceDocumentId === `file://${libraryPath}`
@@ -3024,7 +3039,7 @@ describe("VS Code multi-document host lifecycle", () => {
       ...failedBase,
       version: 1,
       getText: () => failedText,
-      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(failedText, position),
+      offsetAt: (position: vscode.Position) => normalizedOffsetAt(failedText, position),
       positionAt: (offset: number) => normalizedPositionAt(failedText, offset)
     } satisfies TestDocument;
     const unaffected = documentFor(
@@ -3088,7 +3103,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const root = {
       ...base,
       getText: () => source,
-      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(source, position),
+      offsetAt: (position: vscode.Position) => normalizedOffsetAt(source, position),
       positionAt: (offset: number) => normalizedPositionAt(source, offset)
     } satisfies TestDocument;
     mocks.textDocuments = [root];
@@ -3154,7 +3169,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const root = {
       ...base,
       getText: () => source,
-      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(source, position),
+      offsetAt: (position: vscode.Position) => normalizedOffsetAt(source, position),
       positionAt: (offset: number) => normalizedPositionAt(source, offset)
     } satisfies TestDocument;
     const neighbor = documentFor("/workspace/async-build-neighbor.nui", "nui 1\npoint B = coordinate(x: 2, y: 0)");
@@ -5986,6 +6001,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const callOffset = callLine.indexOf("Panel") + 2;
     const definition = await host.provideDefinition(root, new vscode.Position(2, callOffset));
     assert.isTrue(definition.handled);
+    assert.isTrue(definition.handled);
     expect(definition.value?.[0]?.targetUri.toString()).toBe(`file://${libraryPath}`);
 
     const semantic = await host.languageSemanticSnapshotFor(root);
@@ -6008,7 +6024,7 @@ describe("VS Code multi-document host lifecycle", () => {
 
     const rename = await host.provideRenameEdits(root, new vscode.Position(2, callOffset), "Renamed");
     assert.isTrue(rename.handled);
-    const replacements = (rename.value as { replacements: Array<{ uri: TestUri; newText: string }> }).replacements;
+    const replacements = editsFor(rename.value);
     expect(replacements.map((replacement) => [replacement.uri.toString(), replacement.newText])).toEqual([
       [`file://${libraryPath}`, "Renamed"],
       [`file://${rootPath}`, "Renamed"]
@@ -6646,7 +6662,7 @@ describe("VS Code multi-document host lifecycle", () => {
     host.start();
     await vi.waitFor(() => {
       const state = host.diagnosticsStateFor(root);
-      assert.strictEqual(state.status, "current");
+      if (state.status !== "current" || !("owner" in state)) throw new Error("Expected a current diagnostics owner");
       expect(state.owner).toBe("multi-document");
     });
 
@@ -6701,9 +6717,9 @@ describe("VS Code multi-document host lifecycle", () => {
     const root = {
       ...rootBase,
       version: 1,
-      isDirty: false,
+      isDirty: rootBase.isDirty,
       getText: () => sourceText,
-      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(sourceText, position),
+      offsetAt: (position: vscode.Position) => normalizedOffsetAt(sourceText, position),
       positionAt: (offset: number) => normalizedPositionAt(sourceText, offset)
     } satisfies TestDocument;
     mocks.files.set(libraryPath, encoder.encode(librarySource));
@@ -6784,7 +6800,7 @@ describe("VS Code multi-document host lifecycle", () => {
       const reopened = {
         ...documentFor(rootPath, sourceText),
         getText: () => sourceText,
-        offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(sourceText, position),
+        offsetAt: (position: vscode.Position) => normalizedOffsetAt(sourceText, position),
         positionAt: (offset: number) => normalizedPositionAt(sourceText, offset)
       } satisfies TestDocument;
       mocks.textDocuments = [reopened];
@@ -6846,7 +6862,7 @@ describe("VS Code multi-document host lifecycle", () => {
     host.start();
     await vi.waitFor(() => {
       const state = host.diagnosticsStateFor(root);
-      assert.strictEqual(state.status, "current");
+      if (state.status !== "current" || !("owner" in state)) throw new Error("Expected a current diagnostics owner");
       expect(state.owner).toBe("multi-document");
     });
 
@@ -6887,7 +6903,7 @@ describe("VS Code multi-document host lifecycle", () => {
     host.start();
     await vi.waitFor(() => {
       const state = host.diagnosticsStateFor(root);
-      assert.strictEqual(state.status, "current");
+      if (state.status !== "current" || !("owner" in state)) throw new Error("Expected a current diagnostics owner");
       expect(state.owner).toBe("multi-document");
     });
 
@@ -6899,7 +6915,8 @@ describe("VS Code multi-document host lifecycle", () => {
       const definition = await host.provideDefinition(asTextDocument(root), position);
       if (!definition.handled) throw new Error("graph did not handle authored member Definition");
       expect(definition.value).toHaveLength(1);
-      expect(definition.value?.[0]?.targetUri.toString()).toBe(`file://${libraryPath}`);
+      assert.isTrue(definition.handled);
+    expect(definition.value?.[0]?.targetUri.toString()).toBe(`file://${libraryPath}`);
       expect(definition.value?.[0]?.targetSelectionRange).toMatchObject({
         start: { line: 3, character: "  export { ".length },
         end: { line: 3, character: "  export { Outline".length }
@@ -6953,11 +6970,13 @@ describe("VS Code multi-document host lifecycle", () => {
     const callLine = rootSource.split("\n")[2]!;
     const callOffset = callLine.indexOf("Panel") + 2;
     const definition = await host.provideDefinition(root, new vscode.Position(2, callOffset));
+    assert.isTrue(definition.handled);
     expect(definition.value?.[0]?.targetUri.toString()).toBe(`file://${libraryPath}`);
 
     const rename = await host.provideRenameEdits(root, new vscode.Position(2, callOffset), "Renamed");
+    assert.isTrue(rename.handled);
     expect(rename.value).toBeDefined();
-    const replacements = (rename.value as { replacements: Array<{ uri: TestUri; newText: string }> }).replacements;
+    const replacements = editsFor(rename.value);
     expect(replacements.map((replacement) => [replacement.uri.toString(), replacement.newText])).toEqual([
       [`file://${facadePath}`, "Renamed"],
       [`file://${libraryPath}`, "Renamed"],
@@ -7022,11 +7041,7 @@ describe("VS Code multi-document host lifecycle", () => {
     });
 
     const edit = await provider.provideRenameEdits!(library, declarationPosition, "Renamed", undefined as never);
-    const replacements = (edit as { replacements: Array<{
-      uri: TestUri;
-      range: { start: { line: number; character: number }; end: { line: number; character: number } };
-      newText: string;
-    }> }).replacements;
+    const replacements = editsFor(edit);
     const sourceByUri = new Map([
       [library.uri.toString(), librarySource],
       [vscode.Uri.file(facadePath).toString(), facadeSource],
@@ -7243,20 +7258,32 @@ describe("VS Code multi-document host lifecycle", () => {
       expect(afterEvaluation.computedGeometry).toEqual(beforeEvaluation.computedGeometry);
       expect(candidate.moduleRuntimeContext?.valid).toBe(true);
       expect(candidate.moduleRuntimeContext?.rootDocumentId).toBe(semantic.compiled.moduleRuntimeContext?.rootDocumentId);
+      const beforeGraph = semantic.compiled.moduleRuntimeContext?.graph;
+      const afterGraph = candidate.moduleRuntimeContext?.graph;
       const beforeImport = semantic.compiled.moduleRuntimeContext?.graph.nodes
         .get(semantic.compiled.moduleRuntimeContext.rootDocumentId)?.artifact.imports[0];
       const afterImport = candidate.moduleRuntimeContext?.graph.nodes
         .get(candidate.moduleRuntimeContext.rootDocumentId)?.artifact.imports[0];
-      expect(afterImport && beforeImport && {
+      assert.isDefined(beforeImport);
+      assert.isDefined(afterImport);
+      const beforeEdge = beforeGraph?.edges.find(edge =>
+        edge.importIdentity.localIdentity === beforeImport.identity.localIdentity &&
+        edge.importerDocumentId === beforeGraph.rootDocumentId && edge.status === "resolved");
+      const afterEdge = afterGraph?.edges.find(edge =>
+        edge.importIdentity.localIdentity === afterImport.identity.localIdentity &&
+        edge.importerDocumentId === afterGraph.rootDocumentId && edge.status === "resolved");
+      assert.isDefined(beforeEdge?.targetDocumentId);
+      assert.isDefined(afterEdge?.targetDocumentId);
+      expect({
         localIdentity: afterImport.identity.localIdentity,
         alias: afterImport.alias,
         importPath: afterImport.importPath,
-        targetDocumentId: afterImport.targetDocumentId
-      }).toEqual(beforeImport && {
+        targetDocumentId: afterEdge.targetDocumentId
+      }).toEqual({
         localIdentity: beforeImport.identity.localIdentity,
         alias: beforeImport.alias,
         importPath: beforeImport.importPath,
-        targetDocumentId: beforeImport.targetDocumentId
+        targetDocumentId: beforeEdge.targetDocumentId
       });
       expect(candidate.document?.elements.find((element) => element.name === "top")?.type)
         .toBe(semantic.compiled.document?.elements.find((element) => element.name === "top")?.type);
@@ -7497,7 +7524,7 @@ export module Helper(x: number) {
       const root = {
         ...documentFor(rootPath, currentText),
         getText: () => currentText,
-        offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(currentText, position),
+        offsetAt: (position: vscode.Position) => normalizedOffsetAt(currentText, position),
         positionAt: (offset: number) => normalizedPositionAt(currentText, offset)
       };
       mocks.textDocuments = [root];
@@ -7655,7 +7682,7 @@ export module Helper(x: number) {
               expect(await rename.prepareRename!(editorDocument, position, undefined as never)).toMatchObject({ placeholder: oldName });
               const edit = await rename.provideRenameEdits!(editorDocument, position, newName, undefined as never);
               expect(edit).toBeInstanceOf(vscode.WorkspaceEdit);
-              const changes = (edit as unknown as { replacements: Array<{ uri: TestUri; range: vscode.Range; newText: string }> }).replacements;
+              const changes = editsFor(edit);
               expect(changes).toHaveLength(offsets.length);
               expect(changes.map(change => [change.uri.fsPath, root.offsetAt(change.range.start), root.offsetAt(change.range.end), change.newText]))
                 .toEqual(offsets.map(from => [rootPath, from, from + oldName.length, newName]));
@@ -7704,7 +7731,7 @@ export module Helper(x: number) {
             const expectCurrentProductionState = async (source: string, headName: string, localName: string) => {
               const active = await projectRoot(source);
               expect(active.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
-              expect(active.document).toBeTruthy();
+              if (!isLastGoodDslDocument(active)) throw new Error("Expected accepted production compile");
               expect(active.moduleRuntimeContext?.valid).toBe(true);
               expect(copyStatementIdentity(active, headName)).toBe(initialCopyStatementIdentity);
               expect(active.moduleRuntimeContext?.rootDocumentId).toBe(initialGraphContext?.rootDocumentId);
@@ -7802,7 +7829,9 @@ export module Helper(x: number) {
               for (const [index, instance] of unrelatedModuleGeometry.entries()) {
                 const edgeElement = changedInstance.input.elements.find(element => element.id === instance.edgeId);
                 expect(edgeElement).toBeDefined();
-                expect(evaluationPayloadToResult(changedPayload).computedGeometry.get(instance.edgeId)?.end.x).toBe(index === 0 ? 15 : 40);
+                const edge = evaluationPayloadToResult(changedPayload).computedGeometry.get(instance.edgeId);
+                if (edge?.kind !== "line") throw new Error("Expected the unrelated instance edge");
+                expect(edge.end.x).toBe(index === 0 ? 15 : 40);
               }
             }
             await projectRoot(rootSource);
@@ -8649,7 +8678,8 @@ export module Helper(x: number) {
 
       const definition = await host.provideDefinition(root, callPosition);
       assert.isTrue(definition.handled);
-      expect(definition.value?.[0]?.targetUri.toString()).toBe(`file://${libraryPath}`);
+      assert.isTrue(definition.handled);
+    expect(definition.value?.[0]?.targetUri.toString()).toBe(`file://${libraryPath}`);
       expect(definition.value?.[0]?.targetSelectionRange?.start.line).toBe(2);
 
       const references = await host.provideReferences(root, callPosition, true);
@@ -8718,7 +8748,7 @@ it.each([1,2,3,4])("#1490 R%i complete saved-workspace reverse discovery preserv
   const lines=files["module.nui"].slice(0,offset).split("\n");
   const provider=createNuiRenameProvider(()=>createLanguageAnalysisSession(files["module.nui"], { stagedRootScalarReferenceRoles: true }));
   const edit=await provider.provideRenameEdits!(module,new vscode.Position(lines.length-1,lines.at(-1)!.length),"PocketRenamed",undefined as never);
-  const replacements=(edit as {replacements:{uri:TestUri;range:{start:{line:number;character:number};end:{line:number;character:number}};newText:string}[]}).replacements;
+  const replacements=editsFor(edit);
   const actual=replacements.map(r=>{
    const file=r.uri.fsPath.split("/").at(-1)!,text=files[file]!;
    const offset=(p:{line:number;character:number})=>text.split("\n").slice(0,p.line).reduce((n,line)=>n+line.length+1,0)+p.character;
@@ -8903,7 +8933,7 @@ it("#2351 publishes reciprocal example roots without lending preview dependencie
     return state.status === "current" && state.owner === "multi-document" ? state.snapshot : null;
   };
   const lengths = (compiled: NonNullable<NonNullable<ReturnType<typeof snapshot>>["compiled"]>) => {
-    if (!compiled.document) throw new Error("missing accepted compile");
+    if (!isLastGoodDslDocument(compiled)) throw new Error("missing accepted compile");
     const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
       compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
     }));
@@ -8911,7 +8941,7 @@ it("#2351 publishes reciprocal example roots without lending preview dependencie
     return [...result.computedGeometry.values()].flatMap(value => value.kind === "line" ? [value.length] : []).sort((a, b) => a - b);
   };
   const rustLengths = async (compiled: NonNullable<NonNullable<ReturnType<typeof snapshot>>["compiled"]>) => {
-    if (!compiled.document) throw new Error("missing accepted Rust compile");
+    if (!isLastGoodDslDocument(compiled)) throw new Error("missing accepted Rust compile");
     const prepared = prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({
       compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
     }));
@@ -8941,7 +8971,8 @@ it("#2351 publishes reciprocal example roots without lending preview dependencie
     const exportDir = mkdtempSync(join(tmpdir(), "nui-2351-output-"));
     const exporter = new RustEvaluationProcess(binary);
     try {
-      const compiled = formalA.compiled!;
+      const compiled = formalA.compiled;
+      if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("missing accepted formal compile");
       const evaluation = evaluateElements(compiled.document!.elements, buildEvaluationOptions({
         compiledDocument: compiled, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
       }));
@@ -9283,9 +9314,7 @@ it.each([false, true])("#2393 native saved-graph F2 expands only the shorthand b
     } });
     const result = await host.provideRenameEdits(root, position, "Moved");
     assert.isTrue(result.handled);
-    const edits = (result.value as { replacements: {
-      uri: TestUri; range: { start: { line: number; character: number }; end: { line: number; character: number } }; newText: string
-    }[] }).replacements;
+    const edits = editsFor(result.value);
     const actual = edits.map(edit => [
       edit.uri.fsPath, edit.range.start.line, edit.range.start.character, edit.range.end.character, edit.newText
     ]).sort((a, b) => Number(a[1]) - Number(b[1]));
