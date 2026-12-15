@@ -1394,7 +1394,8 @@ textarea {
 
 /* Only panels with expandable groups need a width independent of contents.
    Keep the ordinary ungrouped footprint and Canvas hit surface unchanged. */
-.canvas-layer-panel:has(.canvas-layer-binding-group) {
+.canvas-layer-panel:has(.canvas-layer-binding-group),
+.canvas-layer-panel-named {
   width: min(160px, calc(100% - 24px));
 }
 
@@ -1429,6 +1430,38 @@ textarea {
   overflow-x: hidden;
   overscroll-behavior: contain;
   touch-action: pan-y;
+}
+
+.canvas-layer-list[hidden],
+.canvas-layer-details[hidden] {
+  display: none;
+}
+
+.canvas-layer-named-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.canvas-layer-disclosure,
+.canvas-layer-panel-disclosure {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0 3px;
+  min-height: 22px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.canvas-layer-details {
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid #bfc5bb;
+}
+
+.canvas-layer-gate {
+  display: block;
+  padding-inline-start: 19px;
 }
 
 .canvas-layer-row {

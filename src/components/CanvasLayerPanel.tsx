@@ -1,9 +1,10 @@
-import type { CanvasLayerRow } from "../model/canvasLayerPresentation";
+import type { CanvasLayerRow, CanvasNamedLayerGroup } from "../model/canvasLayerPresentation";
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-type LayerResetMenu = { layer: CanvasLayerRow; anchor: HTMLElement; restoreFocus: HTMLElement };
+type LayerResetTarget = { kind: "layer"; layer: CanvasLayerRow } | { kind: "name"; name: string; setting: boolean };
+type LayerResetMenu = LayerResetTarget & { anchor: HTMLElement; restoreFocus: HTMLElement };
 type LayerNamePreview = { label: string; anchor: HTMLElement };
 
 type CanvasLayerPanelPosition = { left: number; top: number };
@@ -50,7 +51,7 @@ const RIBBON_CLEARANCE = 8;
 const rectFor = (element: HTMLElement): DOMRect => element.getBoundingClientRect();
 
 const placeLayerOverlay = (anchor: HTMLElement, overlay: HTMLElement, viewport: Window): boolean => {
-  if (!anchor.isConnected || anchor.closest("details")?.open === false) return false;
+  if (!anchor.isConnected || anchor.closest("[hidden]") || anchor.closest("details")?.open === false) return false;
   const rect = rectFor(anchor);
   const clip = anchor.closest(".canvas-layer-list")?.getBoundingClientRect();
   if (clip && clip.height > 0 && (rect.bottom <= clip.top || rect.top >= clip.bottom)) return false;
@@ -333,10 +334,13 @@ const LayerImpactInfo = ({ name, ja, onDefinition }: { name: string; ja: boolean
 
 export const CanvasLayerPanel = ({
   layers,
+  namedGroups,
   hiddenLayerIds,
   onToggle,
   onResetToModuleDefault,
   onGroupToggle,
+  onNamedToggle,
+  onNamedReset,
   onGroupDefinition,
   sourceEdits = false,
   sourceEditsDisabled = false,
@@ -344,10 +348,13 @@ export const CanvasLayerPanel = ({
   topInset = 0
 }: {
   layers: readonly CanvasLayerRow[];
+  namedGroups?: readonly CanvasNamedLayerGroup[];
   hiddenLayerIds: ReadonlySet<string>;
   onToggle: (layerId: string) => void;
   onResetToModuleDefault?: (layerId: string) => void;
   onGroupToggle?: (layers: readonly CanvasLayerRow[]) => void;
+  onNamedToggle?: (name: string) => void;
+  onNamedReset?: (name: string) => void;
   onGroupDefinition?: (bindingId: string) => void;
   sourceEdits?: boolean;
   sourceEditsDisabled?: boolean;
@@ -361,6 +368,9 @@ export const CanvasLayerPanel = ({
   const labelActivation = useRef<LayerLabelActivation | null>(null);
   const manuallyPositionedRef = useRef(false);
   const [position, setPosition] = useState(INITIAL_POSITION);
+  const panelId = useId();
+  const [panelExpanded, setPanelExpanded] = useState(true);
+  const [expandedNames, setExpandedNames] = useState<ReadonlySet<string>>(() => new Set());
   const [resetMenu, setResetMenu] = useState<LayerResetMenu | null>(null);
   const [focusedName, setFocusedName] = useState<LayerNamePreview | null>(null);
   const [hoveredName, setHoveredName] = useState<LayerNamePreview | null>(null);
@@ -368,9 +378,16 @@ export const CanvasLayerPanel = ({
   const namePreviewRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const actionRef = useRef<HTMLButtonElement>(null);
-  const canReset = (layer: CanvasLayerRow) => Boolean(sourceEdits && !sourceEditsDisabled && onResetToModuleDefault &&
-    !layer.sourceReadOnly && layer.sourceVisible !== null && layer.hasPublicOverride && layer.sourceTarget?.kind === "public");
-  const currentReset = resetMenu && layers.includes(resetMenu.layer) && canReset(resetMenu.layer) ? resetMenu : null;
+  const namedMode = sourceEdits && namedGroups !== undefined;
+  const namedSettingFor = (name: string) => namedGroups?.find(group => group.name === name)?.setting;
+  const canReset = (target: LayerResetTarget) => {
+    if (!sourceEdits || sourceEditsDisabled || !panelExpanded) return false;
+    if (target.kind === "name") return namedMode && !!onNamedReset && namedSettingFor(target.name) === target.setting;
+    const { layer } = target;
+    return !!onResetToModuleDefault && layers.includes(layer) && namedSettingFor(layer.name) === undefined &&
+      !layer.sourceReadOnly && layer.sourceVisible !== null && layer.hasPublicOverride && layer.sourceTarget?.kind === "public";
+  };
+  const currentReset = resetMenu && canReset(resetMenu) && !resetMenu.anchor.closest("[hidden]") ? resetMenu : null;
   const closeReset = (menu: LayerResetMenu, restore: boolean) => {
     setResetMenu(null);
     if (restore && menu.restoreFocus.isConnected) menu.restoreFocus.focus({ preventScroll: true });
@@ -681,23 +698,23 @@ export const CanvasLayerPanel = ({
     toggle();
     if (completedWithMouse) onMouseToggleComplete?.(control);
   };
-  const resetRowHandlers = (layer: CanvasLayerRow) => ({
+  const resetRowHandlers = (target: LayerResetTarget) => ({
     onContextMenu: (event: ReactMouseEvent<HTMLElement>) => {
-      if (!canReset(layer)) return;
+      if (!canReset(target)) return;
       event.preventDefault();
       event.stopPropagation();
       const anchor = event.currentTarget;
       setHoveredName(null);
-      setResetMenu({ layer, anchor, restoreFocus: anchor.querySelector("input") ?? anchor });
+      setResetMenu({ ...target, anchor, restoreFocus: anchor.querySelector("input") ?? anchor });
     },
     onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
       if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
-      if (!canReset(layer)) return;
+      if (!canReset(target)) return;
       event.preventDefault();
       event.stopPropagation();
       const anchor = event.currentTarget;
       setHoveredName(null);
-      setResetMenu({ layer, anchor, restoreFocus: event.target instanceof HTMLElement ? event.target : anchor });
+      setResetMenu({ ...target, anchor, restoreFocus: event.target instanceof HTMLElement ? event.target : anchor });
     }
   });
   const previewAnchor = (target: HTMLElement) =>
@@ -727,32 +744,103 @@ export const CanvasLayerPanel = ({
       }
     };
   };
-  const resetLabel = currentReset && (ja ? `${currentReset.layer.label}をModuleの既定に戻す`
-    : `Use Module default for ${currentReset.layer.label}`);
-  const renderRow = (layer: CanvasLayerRow) => {
-    const reason = !sourceEdits ? undefined : layer.sourceVisible === null
+  const resetSubject = currentReset?.kind === "name" ? currentReset.name : currentReset?.layer.label;
+  const resetAction = currentReset?.kind === "name"
+    ? (ja ? "個別設定に戻す" : "Restore individual settings")
+    : (ja ? "Moduleの既定に戻す" : "Use Module default");
+  const resetLabel = resetSubject && (ja ? `${resetSubject}を${resetAction}` : `${resetAction} for ${resetSubject}`);
+  const renderRow = (layer: CanvasLayerRow, detail = false) => {
+    const overridden = detail && namedSettingFor(layer.name) !== undefined;
+    const originalUnknown = detail && layer.sourceVisible === null;
+    const originalDescription = originalUnknown ? (ja ? "個別設定: 不明" : "Individual setting: unknown") : undefined;
+    const reason = !sourceEdits ? undefined : overridden
+      ? (ja ? "名前の設定が優先されています。" : "The name setting takes precedence.")
+      : layer.sourceVisible === null
       ? (ja ? "現在のSourceでは表示を確認できません。" : "Visibility unavailable in the current Source.")
       : layer.sourceReadOnly || (layer.sourceControl?.kind === "binding" && !layer.sourceGroup)
       ? (ja ? "このSourceの値はCanvasから変更できません。" : "This Source value cannot be changed from Canvas.")
       : !layer.sourceTarget
       ? (ja ? "この文書からはこのLayerを変更できません。" : "This Layer cannot be changed from this document.")
       : undefined;
-    return <div key={layer.id} className="canvas-layer-entry" {...resetRowHandlers(layer)}>
-      <label className="canvas-layer-row" title={reason} {...nameHandlers(layer.label)}>
-        <input type="checkbox" aria-label={`Show layer ${layer.label}`} aria-description={reason}
-          checked={!hiddenLayerIds.has(layer.id)}
-          disabled={sourceEdits && (sourceEditsDisabled || !!reason)}
-          onChange={(event) => completedToggle(event, () => onToggle(layer.id))}
-        />
-        <span className="canvas-layer-name">{layer.label}</span>{reason && <small>{reason}</small>}
-      </label>
+    const impact = detail || (namedMode && layer.isDefault) ? layer.sourceGroup : undefined;
+    const gate = detail ? (layer.effectiveSourceVisible === null
+      ? (ja ? "実効: 不明" : "Effective: unknown")
+      : layer.effectiveSourceVisible ? (ja ? "実効: 表示" : "Effective: shown") : (ja ? "実効: 非表示" : "Effective: hidden")) : undefined;
+    const definition = impact && onGroupDefinition && !sourceEditsDisabled ? () => onGroupDefinition(impact.bindingId) : undefined;
+    return <div key={layer.id} className="canvas-layer-entry" {...resetRowHandlers({ kind: "layer", layer })}>
+      <div className={impact ? "canvas-layer-impact-row" : undefined}>
+        <label className="canvas-layer-row" title={reason} {...nameHandlers(layer.label)}>
+          <input type="checkbox" aria-label={detail && ja ? `${layer.label}を表示（個別）` : `Show layer ${layer.label}`}
+            aria-checked={originalUnknown ? "mixed" : undefined}
+            aria-description={[originalDescription, reason, gate].filter(Boolean).join(" ") || undefined}
+            ref={control => { if (control && detail) control.indeterminate = originalUnknown; }}
+            checked={detail ? layer.sourceVisible === true : !hiddenLayerIds.has(layer.id)}
+            disabled={sourceEdits && (sourceEditsDisabled || !!reason)}
+            onKeyDown={event => {
+              if (event.key !== "F12" || !definition) return;
+              event.preventDefault();
+              event.stopPropagation();
+              definition();
+            }}
+            onChange={event => completedToggle(event, () => onToggle(layer.id))}
+          />
+          <span className="canvas-layer-name">{layer.label}</span>{reason && <small>{reason}</small>}
+        </label>
+        {impact && <LayerImpactInfo name={impact.name} ja={ja} onDefinition={definition} />}
+      </div>
+      {gate && <small className="canvas-layer-gate">{[originalDescription, gate].filter(Boolean).join(" · ")}</small>}
+    </div>;
+  };
+
+  const renderNamedGroup = (group: CanvasNamedLayerGroup, index: number) => {
+    const open = expandedNames.has(group.name);
+    const indeterminate = group.state === "mixed" || group.state === "unavailable";
+    const detailsId = `${panelId}-layer-${index}`;
+    const detailsLabel = ja ? `${group.name}の個別レイヤー` : `Individual layers for ${group.name}`;
+    const status = !group.editableName ? (ja ? "この名前には一括設定を使えません。" : "This name cannot be changed as a group.")
+      : group.state === "mixed" ? (ja ? "混在" : "Mixed")
+      : group.state === "unavailable" ? (ja ? "表示状態が不明" : "Visibility unknown")
+      : group.rows.length === 0 ? (ja ? "設定のみ" : "Setting only") : undefined;
+    return <div key={group.name} className="canvas-layer-named-group">
+      <div className="canvas-layer-named-header">
+        <label className="canvas-layer-row" title={status} {...nameHandlers(group.name)}
+          {...(group.setting === undefined ? {} : resetRowHandlers({ kind: "name", name: group.name, setting: group.setting }))}>
+          <input type="checkbox" aria-label={ja ? `${group.name}のレイヤーをまとめて表示` : `Show all layers named ${group.name}`}
+            aria-checked={indeterminate ? "mixed" : group.state === "on"}
+            aria-description={status}
+            checked={group.state === "on"} disabled={sourceEditsDisabled || !onNamedToggle || !group.editableName}
+            ref={control => { if (control) control.indeterminate = indeterminate; }}
+            onChange={event => {
+              completedToggle(event, () => onNamedToggle?.(group.name));
+              event.currentTarget.indeterminate = indeterminate;
+            }}
+          />
+          <span className="canvas-layer-name">{group.name}</span>
+        </label>
+        {group.rows.length > 0 && <button type="button" className="canvas-layer-disclosure"
+          aria-label={detailsLabel} title={detailsLabel} aria-expanded={open} aria-controls={detailsId}
+          onClick={() => {
+            setResetMenu(null);
+            setFocusedName(null);
+            setHoveredName(null);
+            setExpandedNames(previous => {
+              const next = new Set(previous);
+              if (next.has(group.name)) next.delete(group.name);
+              else next.add(group.name);
+              return next;
+            });
+          }}>{open ? "▾" : "▸"}</button>}
+      </div>
+      {group.rows.length > 0 && <div id={detailsId} className="canvas-layer-details" hidden={!open}>
+        {group.rows.map(row => renderRow(row, true))}
+      </div>}
     </div>;
   };
 
   return (
     <fieldset
       ref={panelRef}
-      className="canvas-layer-panel"
+      className={namedMode ? "canvas-layer-panel canvas-layer-panel-named" : "canvas-layer-panel"}
       aria-label="Canvas layer visibility"
       style={{ left: `${position.left}px`, top: `${position.top}px` }}
       onPointerDownCapture={startLayerMouse}
@@ -786,7 +874,14 @@ export const CanvasLayerPanel = ({
               event.relatedTarget === panelRef.current?.closest(".canvas-viewport"))) cancelLayerMouse();
       }}
     >
-      <legend>Layers</legend>
+      <legend>{namedMode ? <button type="button" className="canvas-layer-panel-disclosure"
+        aria-label={ja ? "レイヤーパネル" : "Layers panel"} aria-expanded={panelExpanded} aria-controls={panelId}
+        onClick={() => {
+          setResetMenu(null);
+          setFocusedName(null);
+          setHoveredName(null);
+          setPanelExpanded(value => !value);
+        }}>{panelExpanded ? "▾" : "▸"} {ja ? "レイヤー" : "Layers"}</button> : "Layers"}</legend>
       <button
         type="button"
         className="canvas-layer-move-handle command-ribbon-handle"
@@ -797,8 +892,9 @@ export const CanvasLayerPanel = ({
       >
         <span className="command-ribbon-grip" aria-hidden="true">⋮⋮</span>
       </button>
-      <div className="canvas-layer-list" role="group" aria-label="Layer visibility list">
-        {layers.map(layer => {
+      <div id={panelId} className="canvas-layer-list" role="group" aria-label="Layer visibility list" hidden={namedMode && !panelExpanded}>
+        {namedMode ? <>{layers.filter(layer => layer.isDefault).map(layer => renderRow(layer))}
+          {namedGroups.map(renderNamedGroup)}</> : layers.map(layer => {
           const group = layer.sourceGroup;
           const children = group ? groups.get(group.bindingId) : undefined;
           if (!group || !children?.length) return renderRow(layer);
@@ -829,7 +925,7 @@ export const CanvasLayerPanel = ({
             <details>
               <summary>{ja ? "対象Layer" : "Controlled Layers"}</summary>
               {children.map(child => <span key={child.id} className="canvas-layer-child canvas-layer-name" tabIndex={0}
-                {...nameHandlers(child.label)} {...resetRowHandlers(child)}>{child.label}</span>)}
+                {...nameHandlers(child.label)} {...resetRowHandlers({ kind: "layer", layer: child })}>{child.label}</span>)}
             </details>
           </div>;
         })}
@@ -858,7 +954,7 @@ export const CanvasLayerPanel = ({
             closeReset(currentReset, true);
           }} />
         <div ref={menuRef} className="canvas-layer-context-menu" role="menu"
-        aria-label={currentReset.layer.label}
+        aria-label={resetSubject}
         onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setResetMenu(null); }}
         onPointerDown={event => event.stopPropagation()}
         onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
@@ -873,10 +969,11 @@ export const CanvasLayerPanel = ({
           onClick={event => {
             event.stopPropagation();
             if (!currentReset.anchor.isConnected || currentReset.anchor.closest("details")?.open === false ||
-                !canReset(currentReset.layer)) return;
+                !canReset(currentReset)) return;
             closeReset(currentReset, true);
-            onResetToModuleDefault?.(currentReset.layer.id);
-          }}>{ja ? "Moduleの既定に戻す" : "Use Module default"}</button>
+            if (currentReset.kind === "name") onNamedReset?.(currentReset.name);
+            else onResetToModuleDefault?.(currentReset.layer.id);
+          }}>{resetAction}</button>
         </div>
       </>, currentReset.anchor.ownerDocument.body)}
     </fieldset>

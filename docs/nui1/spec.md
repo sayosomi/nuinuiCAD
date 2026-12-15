@@ -1270,15 +1270,31 @@ A public selector must resolve through the existing public Layer namespace:
 private and unknown Layers, indexed and nested selectors, duplicate settings,
 and non-Boolean values are not accepted.
 
+At document root, `layer all Seam(visible: false)` sets one Canvas visibility
+gate for Layers whose declaration name is exactly `Seam`. It matches the
+case-sensitive declaration name, not a public alias or a qualified reference.
+It is not a Layer declaration, does not assign membership, and does not expose
+private Layers. A saved dependency's root settings do not transfer to the
+caller. The named setting takes precedence over individual Layer settings and
+public overrides; removing it restores those settings. It does not bypass
+other Canvas safety or availability checks. The setting accepts only a Boolean
+literal and one bare Layer name other than `default`. An unused name is valid;
+a second setting for the same name in one document is not. The name `all`
+itself remains an ordinary Layer name in `layer all` and
+`layer all(visible: false)`.
+
 Canvas visibility does not change Layer membership, geometry evaluation, or
 which items formal Output Preview, SVG, and PDF include. The Canvas edits
 the authoritative Source when toggled; it does not persist a separate list of
-hidden Layer names. An editable shared Boolean and its direct aliases appear
-as one control; editing it can also change other Source expressions that use
-it. Computed caller controls cannot be inverted. A Module argument is edited
-at the call site, while an internal Module default is overridden only at an
-exposed caller Layer. Returning a Layer to the Module default deletes that
-override without editing the definition or a sibling instance.
+hidden Layer names. The Layers panel groups by exact declaration name; the
+name toggle never edits an individual declaration, shared Boolean, or Module
+argument. Individual rows remain in each name's details. Editing an individual
+row that uses an editable shared Boolean or its alias can also change other
+Source expressions that use the same binding. Computed caller controls cannot
+be inverted. A Module argument is edited at the call site, while an internal
+Module default is overridden only at an exposed caller Layer. Returning a Layer
+to the Module default deletes that override without editing the definition or a
+sibling instance.
 
 An optional `in LAYER` clause assigns a drawable declaration to exactly one
 resolved layer. It follows the optional `[Style]` selector and precedes `=`:

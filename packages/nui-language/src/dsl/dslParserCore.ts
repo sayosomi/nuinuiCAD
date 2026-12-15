@@ -16,7 +16,7 @@ import type {
   DrawingModifierStrokeStyle,
   DrawingModifierStrokeColor
 } from "../types/geometry";
-import { isBareDslIdentifierChar, isDslSymbolicOperatorChar, splitDslTerms, unquoteDslString } from "./dslTokens";
+import { isBareDslIdentifierChar, isDslNamedLayerVisibilityName, isDslSymbolicOperatorChar, splitDslTerms, unquoteDslString } from "./dslTokens";
 import {
   createLogicalStatementSourceMap,
   logicalSubstatement,
@@ -825,8 +825,15 @@ const parseSourceLayerDeclaration = (
   while (afterName < end && (isBareDslIdentifierChar(logicalText[afterName]!) || logicalText.slice(afterName, afterName + 2) === "::")) {
     afterName += logicalText.slice(afterName, afterName + 2) === "::" ? 2 : 1;
   }
+  const firstTokenEnd = afterName;
   while (afterName < end && /\s/.test(logicalText[afterName]!)) afterName += 1;
-  const opening = logicalText[afterName] === "(" ? afterName : -1;
+  // Only the contextual two-token form is a name configuration. A declaration
+  // called all, including its own visible option, keeps its existing meaning.
+  const namedSetting = logicalText.slice(start, firstTokenEnd) === "all" &&
+    afterName > firstTokenEnd && afterName < end && logicalText[afterName] !== "(";
+  const qualifier = namedSetting ? { start, end: firstTokenEnd } : undefined;
+  if (namedSetting) start = afterName;
+  const opening = namedSetting ? logicalText.indexOf("(", start) : logicalText[afterName] === "(" ? afterName : -1;
   let nameEnd = opening < 0 ? end : opening;
   while (nameEnd > start && /\s/.test(logicalText[nameEnd - 1]!)) nameEnd -= 1;
   const nameSpan = { start, end: nameEnd };
@@ -835,7 +842,24 @@ const parseSourceLayerDeclaration = (
   const attrs: DslAttribute[] = [];
   const payloadSpans: Record<string, DslSpan> = start === nameEnd ? {} : { name: nameSpan };
   let configuration: DslLayerConfiguration | undefined;
-  if (opening >= 0 && rawName === "default") {
+  if (qualifier) {
+    payloadSpans.layerNameQualifier = qualifier;
+    if (rawName === "default") {
+      configuration = { kind: "invalid" };
+      diagnostics.push(diagnostic(line, "既定レイヤーは layer default で設定してください。", "layer-name-setting-default",
+        project(nameSpan) ?? undefined));
+    } else if (!isDslNamedLayerVisibilityName(rawName)) {
+      configuration = { kind: "invalid" };
+      diagnostics.push(diagnostic(line, "layer all には通常のレイヤー名を指定してください。", "layer-name-setting-invalid-name",
+        project(nameSpan) ?? undefined));
+    } else {
+      configuration = { kind: "name" };
+      if (opening < 0) {
+        diagnostics.push(diagnostic(line, "layer all の表示設定には visible を一度だけ指定します。",
+          "layer-invalid-visibility-options", project(nameSpan) ?? undefined));
+      }
+    }
+  } else if (opening >= 0 && rawName === "default") {
     configuration = { kind: "default" };
   } else if (opening >= 0 && (rawName.includes(".") || rawName.includes("::"))) {
     const reference = parseDslAuthoredGeometryOperandReference(rawName);

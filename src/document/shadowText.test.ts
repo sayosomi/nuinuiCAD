@@ -46,6 +46,22 @@ describe("snapshotToDslData", () => {
     expect(dslData).toEqual(document);
   });
 
+  it("#2403 preserves named settings separately from declarations through shadow serialization", () => {
+    const document = compileOrThrow([
+      "nui 1", "layer Seam", "point Mark in Seam = coordinate(x: 3, y: 4)",
+      "layer all Seam(visible: false)", "layer all Future(visible: true)"
+    ].join("\n"));
+    const projected = snapshotToDslData(document);
+    expect(projected.sourceNamedLayerVisibilitySettings).toEqual(document.sourceNamedLayerVisibilitySettings);
+    const shadow = generateShadowFromModel(projected, 1);
+    expect(shadow.text).toContain("layer all Seam(visible: false)");
+    expect(shadow.text).toContain("layer all Future(visible: true)");
+    expect(shadow.compiled.document?.sourceNamedLayerVisibilitySettings).toMatchObject([
+      { name: "Seam", visibility: false }, { name: "Future", visibility: true }
+    ]);
+    expect(shadow.compiled.sourceLexicalNamespace?.layerDeclarations.map(layer => layer.name)).toEqual(["Seam"]);
+  });
+
   it("preserves source layer identities and authored memberships through shadow serialization", () => {
     const document = compileOrThrow([
       "nui 1",

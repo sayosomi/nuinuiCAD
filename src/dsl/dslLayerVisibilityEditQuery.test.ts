@@ -297,3 +297,37 @@ it("#2310 atomically adds and restores both public settings of an example-local 
   expect(reapply?.edits).toEqual([{ from: resetText.indexOf("} // keep close"), to: resetText.indexOf("} // keep close"), expectedText: "", newText }]);
   expect(await compileDslLayerVisibilityCandidate(reapply!.sourceText, resetCandidate, { priorSourceText: resetText, operation })).not.toBeNull();
 });
+
+it.each(["\n", "\r\n"])("#2403 proves exact named setting edits (%j)", async eol => {
+  const source = ["nui 1", "layer Seam", "layer default(visible: false)",
+    "layer all seam(visible: true)", "point Mark in Seam = coordinate(x: 2, y: 3)"].join(eol);
+  const target = { kind: "name", name: "Seam" } as const;
+  const apply = async (text: string, visible: boolean, resetToDefault = false) => {
+    const input = fixture(text);
+    const operation = { targets: [target], visible, resetToDefault };
+    const plan = planDslLayerVisibilityOperation({ ...input, operation });
+    expect(plan?.edits).toHaveLength(1);
+    const proof = await compileDslLayerVisibilityCandidate(plan!.sourceText, input.compiled, {
+      priorSourceText: text, operation
+    });
+    expect(proof?.diagnostics).toEqual([]);
+    expect(proof?.sourceLexicalNamespace?.layerDeclarations.map(layer => layer.name)).toEqual(["Seam"]);
+    return plan!.sourceText;
+  };
+  const added = await apply(source, false);
+  expect(added).toBe(source + eol + "layer all Seam(visible: false)" + eol);
+  const commented = added.replace("Seam(visible: false)", "Seam(visible: false) // retained");
+  const changed = await apply(commented, true);
+  expect(changed).toBe(commented.replace("Seam(visible: false)", "Seam(visible: true)"));
+  expect(await apply(changed, true, true)).toBe(source + eol + " // retained" + eol);
+
+  const input = fixture(source);
+  const operation = { targets: [target], visible: false };
+  expect(planDslLayerVisibilityOperation({ ...input, sourceRevision: 55, operation })).toBeNull();
+  expect(planDslLayerVisibilityOperation({ ...input, operation: {
+    ...operation, targets: [target, { kind: "default" }]
+  } })).toBeNull();
+  expect(planDslLayerVisibilityOperation({ ...input, operation: { ...operation, resetToDefault: true } })).toBeNull();
+  expect(await compileDslLayerVisibilityCandidate(added.replace("seam(visible: true)", "seam(visible: false)"),
+    input.compiled, { priorSourceText: source, operation })).toBeNull();
+});
