@@ -218,3 +218,21 @@ it("accepts ordinary scalar references in the condition but not in the controlle
   const body = source.normalizedSource.lastIndexOf("::enabled");
   expect(queryDslReferenceSpellingEdits(source, compiled, body + 3)).toEqual({});
 });
+
+it("preserves the distinct immutable point occurrence in a property access", () => {
+  const text = [
+    "point P = coordinate(x: 100, y: 50)",
+    "const p: point = coordinate(x: 100, y: 50)",
+    "const sample: number = ::p#y"
+  ].join("\n");
+  const { compiled, from, edit } = use(text, "::p");
+  const after = fixture(text.replace("::p#y", "p#y")).compiled;
+  expect(edit.shorten).toEqual({ from, to: from + 3, expectedText: "::p", newText: "p" });
+  for (const candidate of [compiled, after]) {
+    expect(candidate.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(candidate.bindingVersions?.versionsById.get("typed-spelling:3")?.initializer).toMatchObject({
+      kind: "geometryProperty", property: "y", elementId: null,
+      geometryValueOccurrence: { sourceStatementId: "typed-spelling:2", instancePath: [] }
+    });
+  }
+});

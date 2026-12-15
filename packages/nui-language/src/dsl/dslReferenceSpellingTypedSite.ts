@@ -241,16 +241,32 @@ export const typedReferenceSpellingSiteAt = (
   if (original.kind !== "resolved") return null;
   const { declaration } = original;
   if (node.kind === "geometryProperty") {
-    // A drawable property has its own compiler authority. Never substitute
-    // the drawable backing an immutable point, an element of a collection,
-    // a carry slot, or a generated Module member for the authored receiver.
-    const targetId = map.elementIdByStatementIndex.get(declaration.statementIndex);
-    if (declaration.kind !== "geometry" || !targetId || node.elementId !== targetId ||
-        node.collectionValueId !== undefined || node.geometryValueOccurrence || node.geometryCarryBindingId ||
-        node.geometryValueBinderId || node.geometryCollectionPropertyArgument || node.forGroupOccurrenceTemplateElementId ||
-        map.byElementId.get(targetId)?.statementIndex !== declaration.statementIndex ||
-        compiled.sourceElementsByStatementIndex.get(declaration.statementIndex)?.id !== targetId ||
-        map.statementIdByStatementIndex?.get(declaration.statementIndex) !== declaration.statementId) return null;
+    // An immutable geometry value has a different authority from a drawable,
+    // even when both evaluate to the same coordinates. Require the authored
+    // declaration to match the compiler's actual family and occurrence.
+    const targetIndex = declaration.statementIndex;
+    if (map.statementIdByStatementIndex?.get(targetIndex) !== declaration.statementId ||
+        map.statementIndexByStatementId?.get(declaration.statementId) !== targetIndex ||
+        node.collectionValueId !== undefined || node.geometryCarryBindingId || node.geometryValueBinderId ||
+        node.geometryCollectionPropertyArgument || node.forGroupOccurrenceTemplateElementId) return null;
+    const immutable = declaration.kind === "typedDeclaration";
+    if (immutable) {
+      const value = semantic.geometryValuesByStatementIndex.get(targetIndex);
+      const occurrence = node.geometryValueOccurrence;
+      if (!value || value.inlinePointOffset || value.backingTarget ||
+          value.statementId !== declaration.statementId || value.statementIndex !== targetIndex ||
+          semantic.geometryValuesByStatementId.get(declaration.statementId) !== value ||
+          value.ownerModuleDefinitionStatementId !== null || value.ownerModuleDefinitionStatementIndex !== null ||
+          (value.identity && (value.identity.documentId !== documentId || value.identity.localIdentity !== declaration.statementId)) ||
+          node.elementId !== null || occurrence?.sourceStatementId !== declaration.statementId ||
+          occurrence.instancePath.length !== 0 || occurrence.mappedMemberIndex !== undefined ||
+          occurrence.runtimeGeneration !== undefined) return null;
+    } else {
+      const targetId = map.elementIdByStatementIndex.get(targetIndex);
+      if (declaration.kind !== "geometry" || !targetId || node.elementId !== targetId || node.geometryValueOccurrence ||
+          map.byElementId.get(targetId)?.statementIndex !== targetIndex ||
+          compiled.sourceElementsByStatementIndex.get(targetIndex)?.id !== targetId) return null;
+    }
 
     const offset = nameSpan.start - node.elementNameSpan.start;
     const useLogical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
@@ -261,7 +277,8 @@ export const typedReferenceSpellingSiteAt = (
         sameSpan(property.elementNameSpan, nameSpan) && sameSpan(property.propertySpan, propertySpan));
       const ref = props.length === 1 ? props[0] : undefined;
       const target = ref?.target;
-      if (ref?.resolution !== "resolved" || target?.kind !== "sourceGeometryProperty" ||
+      if (ref?.resolution !== "resolved" || !target ||
+          target.kind !== (immutable ? "geometryValueProperty" : "sourceGeometryProperty") ||
           target.statementId !== declaration.statementId || target.statementIndex !== declaration.statementIndex ||
           (target.identity && target.identity.documentId !== documentId) || target.property !== node.property ||
           JSON.stringify(target.stagePath ?? []) !== JSON.stringify(node.stagePath ?? [])) return null;
