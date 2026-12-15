@@ -7,6 +7,8 @@ export const WEBVIEW_CONTEXT_COMMAND_ALIASES = [
   ["nuinuiCAD.webview.hideCanvasGeometryNames", "nuinuiCAD.toggleCanvasGeometryNames"],
   ["nuinuiCAD.webview.showCanvasDirectionArrows", "nuinuiCAD.toggleCanvasDirectionArrows"],
   ["nuinuiCAD.webview.hideCanvasDirectionArrows", "nuinuiCAD.toggleCanvasDirectionArrows"],
+  ["nuinuiCAD.webview.showCanvasFills", "nuinuiCAD.toggleCanvasFills"],
+  ["nuinuiCAD.webview.hideCanvasFills", "nuinuiCAD.toggleCanvasFills"],
   ["nuinuiCAD.webview.showCanvasPoints", "nuinuiCAD.toggleCanvasPoints"],
   ["nuinuiCAD.webview.hideCanvasPoints", "nuinuiCAD.toggleCanvasPoints"],
   ["nuinuiCAD.webview.showCanvasGrid", "nuinuiCAD.toggleCanvasGrid"],

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { renderCanvasGeometry } from "../src/components/canvasRenderer";
+import { projectCanvasFills } from "../src/components/canvasFillPresentation";
 import { DEFAULT_CANVAS_GRID_SETTINGS } from "../src/components/canvasGrid";
 import { hitTestCanvasGeometry } from "../src/components/DrawingCanvasHitTest";
 import { useCanvasOverlayData } from "../src/components/useCanvasOverlayData";
@@ -37,6 +38,45 @@ describe("Issue 1583 production Rust and Canvas reproduction controls", () => {
   let rust: ReturnType<typeof createRustStdioParityClient>;
   beforeAll(() => { rust = createRustStdioParityClient(process.cwd()); }, 60000);
   afterAll(() => { rust?.dispose(); });
+
+  it("#2404 paints actual Rust-evaluated closed styles without implying openness from stroke width", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1", "style Paint {", "  width: 0px,", "  fill: #506070,", "  fillOpacity: 0.5,", "}",
+      "group Figure {",
+      "  line Box [Paint] = polyline(points: [(1, 2), (11, 2), (11, 12), (1, 12)], closed: true)",
+      "  line Open [Paint] = polyline(points: [(21, 22), (31, 22), (31, 32), (21, 22)], closed: false)",
+      "}"
+    ].join("\n"), true);
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const evaluation = evaluationPayloadToResult(await rust.evaluate(fixture.elements, optionsFor(fixture)));
+    expect(evaluation.errors).toEqual([]);
+    const id = fixture.elements.find(element => element.name === "Box")!.id;
+    const openId = fixture.elements.find(element => element.name === "Open")!.id;
+    const fills = projectCanvasFills(evaluation);
+    expect(fills.has(openId)).toBe(false);
+    expect(fills.get(id)?.paint).toEqual({ color: { kind: "fixed", hex: "#506070" }, opacity: 0.5 });
+    expect(evaluation.effectiveDrawingModifierStrokes?.get(id)?.widthPx).toBe(0);
+    const geometry = evaluation.computedGeometry.get(id);
+    if (geometry?.kind !== "polyline") throw new Error("expected actual native polyline");
+    const paint: unknown[] = [];
+    const context = {
+      globalAlpha: 1, fillStyle: "", beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(),
+      setLineDash: vi.fn(), clearRect: vi.fn(), fillRect: vi.fn(), save: vi.fn(), restore: vi.fn(),
+      fill(rule: string) { paint.push([this.fillStyle, this.globalAlpha, rule]); },
+      stroke: vi.fn()
+    };
+    renderCanvasGeometry({
+      ctx: context as unknown as CanvasRenderingContext2D,
+      size: viewportSize, viewport: canvasViewport, canvasFills: fills,
+      lines: [], arcs: [], curves: [], offsetLines: [], points: [], polylines: [geometry],
+      visibleElementIds: new Set([id]), selectedElementIdSet: new Set(), selectedElementId: null,
+      effectiveDrawingModifierStrokes: evaluation.effectiveDrawingModifierStrokes,
+      canvasGridSettings: { ...DEFAULT_CANVAS_GRID_SETTINGS, enabled: false },
+      showCanvasPoints: false, isPointPickActive: false, isNumericReferencePickActive: false, isLinePickActive: false
+    });
+    expect(paint).toEqual([["#506070", 0.5, "nonzero"]]);
+    expect(context.stroke).not.toHaveBeenCalled();
+  });
 
   it.each([
     { name: "four-point nested groups", source: shortSource, layerName: "boxLayer", closed: true, segments: 4 },

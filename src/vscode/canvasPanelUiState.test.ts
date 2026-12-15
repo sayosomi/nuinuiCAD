@@ -10,17 +10,17 @@ const initial = {
   hiddenCanvasLayerIds: new Set<string>(),
   canvasViewport: { panX: 0, panY: 0, zoom: 1 },
   showCanvasPoints: true, showCanvasPointNames: true,
-  showCanvasGeometryNames: false, showCanvasDirectionArrows: false,
+  showCanvasGeometryNames: false, showCanvasDirectionArrows: false, showCanvasFills: true,
 };
 const changed = {
   hiddenCanvasLayerIds: new Set([seam, defaultLayer]),
   canvasViewport: { panX: 137, panY: -53, zoom: 2 },
   showCanvasPoints: false, showCanvasPointNames: false,
-  showCanvasGeometryNames: true, showCanvasDirectionArrows: true,
+  showCanvasGeometryNames: true, showCanvasDirectionArrows: true, showCanvasFills: false,
 };
 const changedDisplay = { canvasViewport: changed.canvasViewport, showCanvasPoints: changed.showCanvasPoints,
   showCanvasPointNames: changed.showCanvasPointNames, showCanvasGeometryNames: changed.showCanvasGeometryNames,
-  showCanvasDirectionArrows: changed.showCanvasDirectionArrows };
+  showCanvasDirectionArrows: changed.showCanvasDirectionArrows, showCanvasFills: changed.showCanvasFills };
 const snapshot = { version: 1, ...changedDisplay };
 const legacySnapshot = { ...snapshot, hiddenCanvasLayerIds: [seam, defaultLayer] };
 
@@ -47,7 +47,7 @@ describe("Canvas panel UI state", () => {
     ui.setCanvasViewport(changed.canvasViewport);
     useCadUiStore.setState({
       showCanvasPoints: false, showCanvasPointNames: false,
-      showCanvasGeometryNames: true, showCanvasDirectionArrows: true,
+      showCanvasGeometryNames: true, showCanvasDirectionArrows: true, showCanvasFills: false,
     });
     expect(panel.setState).toHaveBeenCalledTimes(2);
     expect(panel.setState).toHaveBeenLastCalledWith(snapshot);
@@ -63,6 +63,17 @@ describe("Canvas panel UI state", () => {
     expect(panel.setState).toHaveBeenCalledTimes(3);
     expect(panel.getState()).toEqual({ ...snapshot, canvasViewport: initial.canvasViewport });
     expect(panel.postMessage).not.toHaveBeenCalled();
+  });
+
+  it("fills only the absent fill flag from defaults, retaining other saved display state", () => {
+    const {showCanvasFills: _missing, ...legacyDisplay} = snapshot;
+    const panel = nativePanel(legacyDisplay);
+    stop = bindCanvasPanelUiState(panel, { ...initial, showCanvasFills: false });
+    expect(useCadUiStore.getState()).toMatchObject({ ...changedDisplay, showCanvasFills: false });
+    useCadUiStore.getState().setShowCanvasFills(true);
+    stop();
+    stop = bindCanvasPanelUiState(panel, { ...initial, showCanvasFills: false });
+    expect(useCadUiStore.getState()).toMatchObject({ ...changedDisplay, showCanvasFills: true });
   });
 
   it("keeps native panels isolated and refuses an old renderer's late cleanup", () => {

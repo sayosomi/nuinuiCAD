@@ -242,10 +242,12 @@ style PatternFill {
 }
 ```
 
-Fill is applied only to eligible semantically closed paths in Output Preview,
-SVG, and print/PDF output, below the existing stroke. Open paths and
-self-intersecting paths remain unfilled according to evaluation semantics, and
-the normal construction Canvas is unchanged.
+Fill is drawn underneath the stroke of eligible, semantically closed paths
+in the construction Canvas, Output Preview, SVG, and print/PDF output. Open
+and self-intersecting paths remain unfilled. The Canvas Display ribbon can
+hide fills per Canvas without altering Source or output. Normal Canvas
+selection can hit the visible filled interior; Reference Pick and measurement
+keep their existing target rules.
 
 Immutable single-geometry values use `const name: point|line|path = ...`.
 The initializer may be an existing geometry reference or an implemented pure

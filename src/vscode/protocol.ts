@@ -136,6 +136,7 @@ export type VscodeCanvasDisplayState = {
   showCanvasGeometryNames: boolean;
   showCanvasPoints: boolean;
   showCanvasDirectionArrows?: boolean;
+  showCanvasFills?: boolean;
   canvasGridEnabled?: boolean;
   canvasGridSnapEnabled?: boolean;
 };
@@ -214,6 +215,7 @@ export const vscodeCanvasContextDataFor = (
     ...(displayState.showCanvasDirectionArrows === undefined
       ? {}
       : { "nuinuiCAD.showCanvasDirectionArrows": displayState.showCanvasDirectionArrows }),
+    ...(displayState.showCanvasFills === undefined ? {} : { "nuinuiCAD.showCanvasFills": displayState.showCanvasFills }),
     ...(displayState.canvasGridEnabled === undefined
       ? {}
       : { [VSCODE_CANVAS_GRID_ENABLED_CONTEXT_KEY]: displayState.canvasGridEnabled }),
@@ -454,6 +456,7 @@ export type VscodeCanvasCommandId =
   | "toggleCanvasPointNames"
   | "toggleCanvasGeometryNames"
   | "toggleCanvasDirectionArrows"
+  | "toggleCanvasFills"
   /** @deprecated Compatibility alias for Point Names. */
   | "toggleCanvasElementNames"
   | "toggleCanvasPoints"

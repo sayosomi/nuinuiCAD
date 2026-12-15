@@ -13356,7 +13356,7 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
-  it("#2305 pins resolved window settings per native Canvas before its first render", async () => {
+  it("#2305 / #2404 pin resolved window settings per native Canvas before its first render", async () => {
     const source = "nui 1\npoint P = coordinate(x: 3, y: 4)";
     const a = editorFor(documentFor("/tmp/display-a.nui", "file:///tmp/display-a.nui", source));
     const b = editorFor(documentFor("/tmp/display-b.nui", "file:///tmp/display-b.nui", source));
@@ -13364,7 +13364,7 @@ describe("VS Code production document lifecycle", () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     const prefix = "nuinuiCAD.canvas.display.";
     const user: Record<string, unknown> = { showPoints: false, showPointNames: false, showGeometryNames: true, showDirectionArrows: true };
-    let workspace: Record<string, unknown> = { showPoints: true, showDirectionArrows: false };
+    let workspace: Record<string, unknown> = { showPoints: true, showDirectionArrows: false, showFills: false };
     const original = mocks.getConfiguration.getMockImplementation()!;
     const reads: string[] = [];
     mocks.getConfiguration.mockImplementation((section?: string, scope?: unknown) => {
@@ -13385,7 +13385,7 @@ describe("VS Code production document lifecycle", () => {
     };
     const values = () => {
       const state = useCadUiStore.getState();
-      return [state.showCanvasPoints, state.showCanvasPointNames, state.showCanvasGeometryNames, state.showCanvasDirectionArrows];
+      return [state.showCanvasPoints, state.showCanvasPointNames, state.showCanvasGeometryNames, state.showCanvasDirectionArrows, state.showCanvasFills];
     };
     let snapshot: unknown;
     const api: VscodeWebviewApi = {
@@ -13394,17 +13394,17 @@ describe("VS Code production document lifecycle", () => {
       setState: next => { snapshot = next; }
     };
     const panelA = openPanelFor(a);
-    expect(bootstrap(panelA)).toBe("1010");
+    expect(bootstrap(panelA)).toBe("10100");
     const before = [...reads];
     expect(before).toEqual([
-      prefix + "showPoints", prefix + "showPointNames", prefix + "showGeometryNames", prefix + "showDirectionArrows"
+      prefix + "showPoints", prefix + "showPointNames", prefix + "showGeometryNames", prefix + "showDirectionArrows", prefix + "showFills"
     ]);
     const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     const A = () => prepareVscodeWebviewSurface("canvas", api, bootstrap(panelA));
     let prepared = A();
     let component: ReturnType<typeof render> | undefined;
     try {
-      expect(values()).toEqual([true, false, true, false]);
+      expect(values()).toEqual([true, false, true, false, false]);
       expect(snapshot).toBeUndefined(); // no seed written simply for mounting
       component = render(prepared.surface);
       const viewport = component.container.querySelector("[data-canvas-viewport='true']");
@@ -13413,7 +13413,7 @@ describe("VS Code production document lifecycle", () => {
       const context = JSON.parse(rawContext!);
       expect(context).toMatchObject({
         "nuinuiCAD.showCanvasPoints": true, "nuinuiCAD.showCanvasPointNames": false,
-        "nuinuiCAD.showCanvasGeometryNames": true, "nuinuiCAD.showCanvasDirectionArrows": false
+        "nuinuiCAD.showCanvasGeometryNames": true, "nuinuiCAD.showCanvasDirectionArrows": false, "nuinuiCAD.showCanvasFills": false
       });
       component.unmount();
       component = undefined;
@@ -13425,24 +13425,25 @@ describe("VS Code production document lifecycle", () => {
       expect(reads).toEqual(before);
       prepared.disposeCanvasState?.();
       prepared = A(); // re-created renderer; the HTML is still panel A's
-      expect(values()).toEqual([true, false, true, false]);
+      expect(values()).toEqual([true, false, true, false, false]);
       expect(snapshot).toBeUndefined();
       useCadUiStore.getState().setShowCanvasPoints(false);
       useCadUiStore.getState().setShowCanvasDirectionArrows(true);
+      useCadUiStore.getState().setShowCanvasFills(true);
       prepared.disposeCanvasState?.();
       prepared = A();
-      expect(values()).toEqual([false, false, true, true]); // saved local toggles beat bootstrap
+      expect(values()).toEqual([false, false, true, true, true]); // saved local toggles beat bootstrap
       const panelB = openPanelFor(b);
-      expect(bootstrap(panelB)).toBe("0011");
+      expect(bootstrap(panelB)).toBe("00111");
       expect(panelB).not.toBe(panelA);
-      expect(bootstrap(panelA)).toBe("1010");
+      expect(bootstrap(panelA)).toBe("10100");
       expect(bootstrap(openOutputPreviewPanelFor(a))).toBeNull();
 
       for (const [dispose] of panelA.onDidDispose.mock.calls) dispose();
-      workspace = { showGeometryNames: false, showDirectionArrows: "malformed" };
+      workspace = { showGeometryNames: false, showDirectionArrows: "malformed", showFills: "malformed" };
       const reopened = openPanelFor(a);
       expect(reopened).not.toBe(panelA);
-      expect(bootstrap(reopened)).toBe("0000");
+      expect(bootstrap(reopened)).toBe("00001");
       expect(mocks.configurationUpdates).toEqual([]);
       expect(user).toEqual({ showPoints: false, showPointNames: false, showGeometryNames: true, showDirectionArrows: true });
     } finally {
@@ -21966,8 +21967,8 @@ it("#2161 classifies every native and hidden command registration", async () => 
     "Source": "revealInCanvas pickReferenceFromCanvas replaceGeometryReferences moveElementToGroup convertPointToCoordinate shortenReference expandReference convertGeometryToConst convertConstToDrawableGeometry stepSourceValueForward stepSourceValueBackward showEvaluationResult generateRandomNumber",
     "Open/find": "openCanvas findUnusedItems",
     "Output": "openOutputPreview revealInOutputPreview outputPreviewUndo outputPreviewRedo resetOutputPreviewView fitOutputPreview clearOutputPreviewFocus exportCurrentOutput",
-    "Canvas history/view/create": "canvasUndo canvasRedo zoomInCanvas zoomOutCanvas resetCanvasView fitDrawing toggleCanvasPointNames toggleCanvasGeometryNames toggleCanvasDirectionArrows toggleCanvasElementNames toggleCanvasPoints toggleCanvasGridSnap toggleCanvasGrid configureCanvasGrid createFreePointAtPointer",
-    "Aliases": "webview.showCanvasPointNames webview.hideCanvasPointNames webview.showCanvasGeometryNames webview.hideCanvasGeometryNames webview.showCanvasDirectionArrows webview.hideCanvasDirectionArrows webview.showCanvasPoints webview.hideCanvasPoints webview.showCanvasGrid webview.hideCanvasGrid webview.canvasGridSettings webview.enableCanvasGridSnap webview.disableCanvasGridSnap",
+    "Canvas history/view/create": "canvasUndo canvasRedo zoomInCanvas zoomOutCanvas resetCanvasView fitDrawing toggleCanvasPointNames toggleCanvasGeometryNames toggleCanvasDirectionArrows toggleCanvasFills toggleCanvasElementNames toggleCanvasPoints toggleCanvasGridSnap toggleCanvasGrid configureCanvasGrid createFreePointAtPointer",
+    "Aliases": "webview.showCanvasPointNames webview.hideCanvasPointNames webview.showCanvasGeometryNames webview.hideCanvasGeometryNames webview.showCanvasDirectionArrows webview.hideCanvasDirectionArrows webview.showCanvasFills webview.hideCanvasFills webview.showCanvasPoints webview.hideCanvasPoints webview.showCanvasGrid webview.hideCanvasGrid webview.canvasGridSettings webview.enableCanvasGridSnap webview.disableCanvasGridSnap",
   };
   const manifestIds = Object.values(inventory).flatMap(ids => ids.split(" ").map(id => "nuinuiCAD." + id));
   const hiddenIds = ["explainEmptyCanvasCopyShortcut", "explainEmptyCanvasDefinitionShortcut", "stepSourceValueForward.keybinding", "stepSourceValueBackward.keybinding", "applyChoiceQuickFix"]
@@ -21975,8 +21976,8 @@ it("#2161 classifies every native and hidden command registration", async () => 
   const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
     contributes: { commands: Array<{ command: string }> };
   };
-  expect(manifestIds).toHaveLength(61);
-  expect(new Set(manifestIds).size).toBe(61);
+  expect(manifestIds).toHaveLength(64);
+  expect(new Set(manifestIds).size).toBe(64);
   expect(manifest.contributes.commands.map(item => item.command).sort()).toEqual([...manifestIds].sort());
   setup(false);
   const registered = mocks.registerCommand.mock.calls.map(([id]) => id).filter(id => typeof id === "string" && id.startsWith("nuinuiCAD."));

@@ -594,6 +594,59 @@ beforeEach(() => {
 });
 
 describe("DrawingCanvas rendering", () => {
+  it("#2404 selects the drawn interior on ordinary clicks without changing Source or modality", async () => {
+    const point = screenFor({x: 20, y: 20});
+    const isPointInPath = vi.fn((_path: unknown, x: number, y: number, rule: string) =>
+      x === point.x && y === point.y && rule === "nonzero");
+    const ctx = { ...mockCanvasContext(), isPointInPath, globalAlpha: 1 };
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    vi.stubGlobal("Path2D", class {
+      moveTo = vi.fn();
+      lineTo = vi.fn();
+    });
+    try {
+      const source = ["nui 1", "style Paint {", "  width: 0px,", "  fill: #123456,", "}",
+        "line Box [Paint] = polyline(points: [(0, 0), (40, 0), (40, 40), (0, 40)], closed: true)"].join("\n");
+      const view = renderSourceBackedCanvas({ source, showCanvasGeometryNames: false });
+      const viewport = view.container.querySelector(".canvas-viewport")!;
+      const id = view.elements.find(element => element.name === "Box")!.id;
+      const click = (pointerId: number) => {
+        fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: point.x, clientY: point.y, pointerId });
+        fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: point.x, clientY: point.y, pointerId });
+      };
+      const originalSource = useCadDocumentStore.getState().sourceText;
+      click(118);
+      await waitFor(() => expect(view.hostAdapter.selectElement).toHaveBeenCalledWith(id, "replace"));
+      expect(isPointInPath).toHaveBeenCalled();
+      expect(ctx.fill).toHaveBeenCalledWith("nonzero");
+      const coordinate = vi.fn();
+      vi.mocked(view.hostAdapter.selectElement).mockClear();
+      isPointInPath.mockClear();
+      view.rerender(createElement(DrawingCanvas, {
+        evaluation: view.evaluation,
+        canvasFocusRef: createRef<HTMLDivElement>(),
+        hostAdapter: { ...view.hostAdapter, canvasModalMode: "coordinate-point-creation",
+          createCoordinatePointAtPointer: coordinate }
+      }));
+      click(119);
+      await waitFor(() => expect(coordinate).toHaveBeenCalled());
+      expect(view.hostAdapter.selectElement).not.toHaveBeenCalled();
+      expect(isPointInPath).not.toHaveBeenCalled();
+      view.rerender(createElement(DrawingCanvas, {
+        evaluation: view.evaluation,
+        canvasFocusRef: createRef<HTMLDivElement>(),
+        hostAdapter: { ...view.hostAdapter, showCanvasFills: false }
+      }));
+      click(120);
+      await waitFor(() => expect(view.hostAdapter.clearCanvasSelection).toHaveBeenCalled());
+      expect(isPointInPath).not.toHaveBeenCalled();
+      expect(view.hostAdapter.selectElement).not.toHaveBeenCalled();
+      expect(useCadDocumentStore.getState().sourceText).toBe(originalSource);
+      view.unmount();
+    } finally {
+      vi.stubGlobal("Path2D", undefined);
+    }
+  });
   it("keeps Reference Pick popup and Canvas wheel ownership distinct at the mounted host boundary", () => {
     const candidate: ReferencePickCandidate = {
       elementId: "point-owner",

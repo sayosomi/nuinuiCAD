@@ -1616,6 +1616,11 @@ instance N = probe::Probe(x: 10)
     expect(mocks.dispatchCommand).toHaveBeenCalledWith("fitDrawing", expect.anything());
     expect(mocks.dispatchCommand).toHaveBeenCalledWith("toggleCanvasPointNames", expect.anything());
     expect(mocks.dispatchCommand).toHaveBeenCalledWith("toggleCanvasDirectionArrows", expect.anything());
+    mocks.dispatchCommand.mockClear();
+    fireEvent.click(document.querySelector("[data-command-id='toggleCanvasFills']")!);
+    expect(mocks.dispatchCommand.mock.calls).toEqual([["toggleCanvasFills"]]);
+    expect(useCadUiStore.getState().activePickModeSession?.kind).toBe("point");
+    expect(useCadUiStore.getState().selectedElementIds).toEqual(["selected"]);
     expect(mocks.dispatchCommand).not.toHaveBeenCalledWith("clearCanvasSelection", expect.anything());
   });
 
@@ -1649,6 +1654,7 @@ instance N = probe::Probe(x: 10)
       "nuinuiCAD.showCanvasGeometryNames": false,
       "nuinuiCAD.showCanvasPoints": true,
       "nuinuiCAD.showCanvasDirectionArrows": false,
+      "nuinuiCAD.showCanvasFills": true,
       "nuinuiCAD.canvasGridEnabled": true,
       "nuinuiCAD.canvasGridSnapEnabled": false,
       preventDefaultContextMenuItems: true
@@ -1677,6 +1683,7 @@ instance N = probe::Probe(x: 10)
       "nuinuiCAD.showCanvasGeometryNames": true,
       "nuinuiCAD.showCanvasPoints": false,
       "nuinuiCAD.showCanvasDirectionArrows": true,
+      "nuinuiCAD.showCanvasFills": true,
       "nuinuiCAD.canvasGridEnabled": false,
       "nuinuiCAD.canvasGridSnapEnabled": true
     });
@@ -1693,6 +1700,7 @@ instance N = probe::Probe(x: 10)
       "nuinuiCAD.showCanvasGeometryNames": false,
       "nuinuiCAD.showCanvasPoints": true,
       "nuinuiCAD.showCanvasDirectionArrows": false,
+      "nuinuiCAD.showCanvasFills": true,
       "nuinuiCAD.canvasGridEnabled": false,
       "nuinuiCAD.canvasGridSnapEnabled": true
     });

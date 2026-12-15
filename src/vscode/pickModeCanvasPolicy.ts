@@ -116,6 +116,7 @@ export const pickModeCanvasOperationForCommand = (
     commandId === "toggleCanvasPointNames" ||
     commandId === "toggleCanvasGeometryNames" ||
     commandId === "toggleCanvasDirectionArrows" ||
+    commandId === "toggleCanvasFills" ||
     commandId === "toggleCanvasElementNames" ||
     commandId === "toggleCanvasPoints" ||
     commandId === "toggleCanvasGrid" ||
