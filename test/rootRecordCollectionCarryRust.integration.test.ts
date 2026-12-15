@@ -541,13 +541,28 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
       };
       check(evaluateElementsReferencePayload(fixture.elements, options));
       check(await rustStdio!.evaluateInput(wire));
-      if (innerX === "item.value") {
-        const malformed = structuredClone(wire);
-        Object.assign(malformed.bindingVersions!, {
-          forGroupOwners: versions.forGroupOwners.filter(owner => owner.elementId !== inner.id),
-          immutableForGroups: versions.immutableForGroups?.filter(plan => plan.ownerStatementId !== inner.id)
-        });
-        await expect(rustStdio!.evaluateInput(malformed)).rejects.toThrow(/ownerless nested ordered loop/);
+      const malformed = structuredClone(wire);
+      Object.assign(malformed.bindingVersions!, {
+        forGroupOwners: versions.forGroupOwners.filter(owner => owner.elementId !== inner.id),
+        immutableForGroups: versions.immutableForGroups?.filter(plan => plan.ownerStatementId !== inner.id)
+      });
+      // Reject before the scheduler whether the consumer is a projected read,
+      // a literal-only point, or dormant in an empty outer collection.
+      if (innerX === "3" && direct.length === 0) {
+        const fieldIds = outer.iterationRecordProjection?.fields.map(field => field.bindingId) ?? [];
+        const numeric = JSON.stringify(malformed.scalarExpressionPayload?.numericBindings ?? []);
+        for (const id of fieldIds) expect(numeric).not.toContain(id);
+      }
+      await expect(rustStdio!.evaluateInput(malformed)).rejects.toThrow(
+        /scalar-payload-invalid-control-owner: .*ownerless nested ordered loop/
+      );
+      check(await rustStdio!.evaluateInput(wire));
+      if (innerX === "3" && direct.length === 0) {
+        const noNumericPayload = structuredClone(malformed);
+        delete noNumericPayload.scalarExpressionPayload;
+        await expect(rustStdio!.evaluateInput(noNumericPayload)).rejects.toThrow(
+          /scalar-payload-invalid-control-owner: .*ownerless nested ordered loop/
+        );
         check(await rustStdio!.evaluateInput(wire));
       }
       const carryFixture = fixtureFromSource([...source, "const finalCount: number = count"].join("\n"), staged);

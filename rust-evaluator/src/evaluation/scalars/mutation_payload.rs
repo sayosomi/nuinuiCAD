@@ -2071,6 +2071,37 @@ pub(crate) fn validate_binding_versions_payload(
             "forGroupOwners contains an unused owner",
         ));
     }
+    // The ordered scheduler enters a plain range below a record owner even
+    // when every numeric consumer is literal or the outer collection is empty.
+    // Validate this graph invariant before consulting any expression payload.
+    for (&id, element) in &elements_by_id {
+        if element.get("type").and_then(Value::as_str) != Some("forGroup")
+            || element.get("iterationSource").is_some()
+            || for_group_owners_by_element_id.contains_key(id)
+        {
+            continue;
+        }
+        let mut cursor = *element;
+        let mut visited = HashSet::from([id]);
+        while let Some(parent_id) = cursor.get("parentGroupId").and_then(Value::as_str) {
+            if !visited.insert(parent_id) {
+                break;
+            }
+            if for_group_owners_by_element_id
+                .get(parent_id)
+                .is_some_and(|owner| owner.record_projection.is_some())
+            {
+                return Err(issue(
+                    Code::InvalidControlOwner,
+                    "record iteration contains an ownerless nested ordered loop",
+                ));
+            }
+            let Some(parent) = elements_by_id.get(parent_id) else {
+                break;
+            };
+            cursor = parent;
+        }
+    }
     let mut generic_record_projections = HashMap::new();
     for element in elements {
         let Some(projection) = element.get("iterationRecordProjection") else {
