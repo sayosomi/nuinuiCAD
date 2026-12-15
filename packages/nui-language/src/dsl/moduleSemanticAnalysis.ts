@@ -8713,7 +8713,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
   const rootOptionalTextHolesByStatementId = new Map<StatementIdentity, ModuleTextTemplateHoleSite[]>();
   if (input.stagedRootScalarReferenceRoles) for (const [statementIndex, statement] of statements.entries()) {
-    if (statement.kind !== "element" || statement.type !== "text" || statement.enclosing) continue;
+    if (statement.kind !== "element" || statement.type !== "text" || moduleOwnerIndexOf(statements, statementIndex) !== null) continue;
     const attr = statement.attrs.find(candidate => candidate.key === "text");
     if (!attr) continue;
     const source = " ".repeat(attr.valueStart) + attr.value;
@@ -8722,7 +8722,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     for (const hole of scanned.segments) {
       if (hole.kind !== "hole") continue;
       const raw = source.slice(hole.contentSpan.start, hole.contentSpan.end);
-      if (!raw.includes("?.")) continue;
+      const nameCall = /\b(?:nameOf|sourceName)\s*\(/u.test(raw);
+      if (!nameCall && (!raw.includes("?.") || statement.enclosing)) continue;
       const before = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;
       const expression = analyzeExpression(statementIndex, null, raw, hole.contentSpan,
         hole.stringOperand ? { kind: "string" } : null,
@@ -8733,11 +8734,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (diagnostics?.length === 0) localDiagnosticsByStatement.delete(statementIndex);
       // An invalid or unsupported hole still receives the existing template
       // diagnostic; this narrow handoff publishes only an exact checked proof.
-      if (!expression?.optionalMembers?.length || newDiagnostics.length ||
-          expression.optionalMembers.some(member => member.resolution !== "resolved" || member.target?.kind !== "recordField")) continue;
+      if (!expression || newDiagnostics.length) continue;
+      const publicReferenceName = nameCall && (expression.staticNames?.some(name => name.target.kind === "public") ||
+        expression.references.some(reference => reference.target?.kind === "deferredModuleScalarExport" && reference.resolution === "resolved"));
+      if (!publicReferenceName && (!expression.optionalMembers?.length ||
+          expression.optionalMembers.some(member => member.resolution !== "resolved" || member.target?.kind !== "recordField"))) continue;
       const statementId = statementIdAt(stableStatementIdByIndex, statementIndex);
       const sites = rootOptionalTextHolesByStatementId.get(statementId) ?? [];
-      sites.push({ span: hole.span, contentSpan: hole.contentSpan, expression });
+      sites.push({ span: hole.span, contentSpan: hole.contentSpan, expression,
+        ...(publicReferenceName ? { publicReferenceName: true } : {}) });
       rootOptionalTextHolesByStatementId.set(statementId, sites);
     }
   }

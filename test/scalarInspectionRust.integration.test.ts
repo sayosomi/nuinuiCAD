@@ -3303,7 +3303,7 @@ describe("#2417 authored reference names", () => {
         "  export { Width: Internal, Mark: Guide }",
         "}",
         "instance P = Pattern()",
-        "const Alias: number = P.Width",
+        "const Alias: number = (P.Width)",
         'const PName: string = sourceName(P.Width) ?? "none"',
         'const AliasName: string = sourceName(Alias) ?? "none"',
         'const Caption: string = nameOf(P.Width) + "/" + nameOf(P.Mark) + "/" + PName + "/" + AliasName',
@@ -3318,13 +3318,32 @@ describe("#2417 authored reference names", () => {
         "arc Named = arc(center: (0, 0), radius: Radius, start: 0, end: 90, direction: @counterclockwise)",
         "arc Literal = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
         "arc Formula = arc(center: (0, 0), radius: Radius + 1, start: 0, end: 90, direction: @counterclockwise)",
-        'const A: string = sourceName(Named#input#radius) ?? "none"',
+        "const Alias: number = Named#input#radius",
+        'const A: string = sourceName(Alias) ?? "none"',
         'const B: string = sourceName(Literal#input#radius) ?? "none"',
         'const C: string = sourceName(Formula#input#radius) ?? "none"',
         'text Tag = label(text: A + "/" + B + "/" + C, anchor: (3, 4), size: 2)'
       ],
       expected: "Radius/none/none"
     },
+    ...[
+      ["nameOf(P.Width)", "Width"],
+      ['sourceName(P.Width) ?? "none"', "Width"],
+      ['"name=${nameOf(P.Width)}"', "name=Width"],
+      ['"origin=${sourceName(P.Width) ?? Fallback}"', "origin=Width"]
+    ].map(([expression, expected]) => ({
+      scenario: "public reference name in a label: " + expression,
+      lines: [
+        "module Pattern() {",
+        "  const Secret: number = 10",
+        "  export { Width: Secret }",
+        "}",
+        "instance P = Pattern()",
+        'const Fallback: string = "none"',
+        `text Tag = label(text: ${expression}, anchor: (3, 4), size: 2)`
+      ],
+      expected
+    })),
     {
       scenario: "lexical shadowing and explicit Group qualification",
       lines: [

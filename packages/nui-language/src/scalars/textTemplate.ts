@@ -222,6 +222,7 @@ type AuthoredTextTemplateGeometry = {
       references: readonly InitializerReference[];
     }[];
   };
+  loweredHoles?: NonNullable<NonNullable<AuthoredTextTemplateGeometry["rootTypedValue"]>["optionalHoles"]>;
   resolveReceiver: TypedGeometryPropertyResolutionContext["resolveAuthoredGeometryReceiver"];
   builtinContext?: Pick<ResolveBuiltinGeometryArgumentsInput,
     "sourceDeclarationsByStatementId" | "resolveSourceGeometryPath" | "resolveGeometryStageSelection" | "additionalGeometryResolver">;
@@ -356,7 +357,7 @@ export const analyzeTextTemplate = (
     }
     holeIndex += 1;
     const hole = parsedHoles[holeIndex];
-    const lowered = authoredGeometry?.rootTypedValue?.optionalHoles?.find(site =>
+    const lowered = (authoredGeometry?.loweredHoles ?? authoredGeometry?.rootTypedValue?.optionalHoles)?.find(site =>
       site.span.start === segment.span.start && site.span.end === segment.span.end &&
       site.contentSpan.start === segment.contentSpan.start && site.contentSpan.end === segment.contentSpan.end);
     if (lowered) {

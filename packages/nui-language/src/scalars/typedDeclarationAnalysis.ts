@@ -1,5 +1,5 @@
 import { projectLocalNameOfCall } from "../dsl/dslReferenceNameSemantics";
-import { classifyScalarInitializer, createScalarSourceNameLookup, scalarSourceOriginStep } from "./scalarSourceNames";
+import { classifyScalarInitializer, createScalarSourceNameLookup, scalarSourceOriginStep, unwrapScalarInitializer } from "./scalarSourceNames";
 import { bezierKnotScalarArguments, parseBezierKnots } from "../dsl/dslBezierKnots";
 import { constructionFor } from "../dsl/dslConstructions";
 import { geometryLocalArgumentParameters, containsCallLocalArgument, hasNamedBuiltinLocalArgument, parseCallLocalArgumentExpression } from "./callLocalArgumentReferences";
@@ -1268,15 +1268,23 @@ export const analyzeTypedDeclarations = ({
     if (!parsed) return [];
     const additional = additionalInitializerByBindingId.get(binding.id);
     const resolved = resolvedByBindingId.get(binding.id) ?? [];
-    const authored = !additional ? authoredPublicScalarSourceName?.(binding.statementIndex, parsed.ast.span) : undefined;
-    const origin = authored !== undefined ? { kind: "name" as const, name: authored }
+    const authored = unwrapScalarInitializer(parsed.ast);
+    const publicName = !additional && (authored.kind === "reference" || authored.kind === "referenceAccess")
+      ? authoredPublicScalarSourceName?.(binding.statementIndex, authored.span) : undefined;
+    const inputSlot = !additional && authored.kind === "geometryProperty" && !authored.occurrenceIndex &&
+      authored.property.startsWith("input.")
+      ? additionalRecordPropertyResolver?.({ statementIndex: binding.statementIndex, node: authored }) : undefined;
+    const inputBindingId = inputSlot && !inputSlot.issue && inputSlot.resolution.kind === "resolvedType"
+      ? inputSlot.resolution.bindingId : null;
+    const origin = publicName !== undefined ? { kind: "name" as const, name: publicName }
+      : inputBindingId ? { kind: "alias" as const, bindingId: inputBindingId }
       : additional?.sourceAuthoredExpression === "numericConstructionInput"
-      ? classifyScalarInitializer(parsed.ast, null, node => node.kind === "reference" &&
-          !node.localArgumentDotSpan && resolved.length === 1 && resolved[0]?.kind === "resolved"
-        ? { kind: "alias", bindingId: resolved[0].binding.id } : undefined)
-      : !additional && statements[binding.statementIndex]?.kind === "typedDeclaration"
-        ? scalarSourceOriginStep(binding, parsed.ast, resolved)
-        : undefined;
+        ? classifyScalarInitializer(parsed.ast, null, node => node.kind === "reference" &&
+            !node.localArgumentDotSpan && resolved.length === 1 && resolved[0]?.kind === "resolved"
+          ? { kind: "alias", bindingId: resolved[0].binding.id } : undefined)
+        : !additional && statements[binding.statementIndex]?.kind === "typedDeclaration"
+          ? scalarSourceOriginStep(binding, parsed.ast, resolved)
+          : undefined;
     return origin ? [[binding.id, origin] as const] : [];
   }))) : undefined;
   const sourceDeclarationsByStatementId: ReadonlyMap<string, SourceLexicalDeclaration> = sourceNamespace

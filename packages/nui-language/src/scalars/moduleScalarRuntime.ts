@@ -7554,16 +7554,18 @@ export const compileModuleScalarRuntime = ({
     [...stableStatementIdByIndex].map(([statementIndex, statementId]) => [statementId, statementIndex] as const)
   );
   const rootOptionalTextHolesByStatementIndex = new Map<number, readonly LoweredRootOptionalTextHole[]>();
-  if (!moduleRuntimeContext) for (const [statementId, sites] of moduleSemanticAnalysis.rootOptionalTextHolesByStatementId ?? []) {
+  for (const [statementId, sites] of moduleSemanticAnalysis.rootOptionalTextHolesByStatementId ?? []) {
     const statementIndex = statementIndexByIdentity.get(statementId);
     if (statementIndex === undefined) continue;
     const loweredSites = sites.flatMap(site => {
+      if (moduleRuntimeContext && !site.publicReferenceName) return [];
       const lowered = lowerExpression(site.expression,
         target => rootBindingForTarget(target, statementIndex), bindingsById,
         rootGeometryPropertyFor, rootCollectionLengthFor, resolvedGeometryBuiltinForRoot,
         valueId => collectionValueIdFor(valueId, null),
-        order => order >= 0 ? executionPositionForValue([], order) : order);
-      return !lowered.expression.type || lowered.unavailableAuthoredGuards?.length || lowered.unavailableAuthoredProperties?.length
+        order => order >= 0 ? executionPositionForValue([], order) : order,
+        undefined, undefined, undefined, undefined, runtimeScalarSourceName);
+      return !lowered.expression.type || lowered.unavailableSourceNames?.length || lowered.unavailableAuthoredGuards?.length || lowered.unavailableAuthoredProperties?.length
         ? [] : [{ span: site.span, contentSpan: site.contentSpan, expression: lowered.expression, references: lowered.references }];
     });
     if (loweredSites.length) rootOptionalTextHolesByStatementIndex.set(statementIndex, loweredSites);

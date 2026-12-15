@@ -2012,6 +2012,15 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       addSpecialScalarOccurrences(statementIndex, expression);
     }
   }
+  for (const [statementId, sites] of analysis.rootOptionalTextHolesByStatementId ?? []) {
+    const statementIndex = statementIndexForId(compiled, statementId);
+    if (statementIndex === undefined) continue;
+    for (const site of sites) {
+      if (!site.publicReferenceName) continue;
+      addSpecialScalarOccurrences(statementIndex, site.expression);
+      for (const reference of site.expression.references) addRootScalarReference(statementIndex, reference);
+    }
+  }
   // Pure geometry construction inputs are semantic reference occurrences too.
   // Reuse the existing value-expression traversal and resolved scalar targets.
   for (const value of analysis.geometryValues) {

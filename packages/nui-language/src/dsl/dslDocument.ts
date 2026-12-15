@@ -5545,6 +5545,7 @@ export const compileDslDocument = (
                 }
               } : {}),
               scalarSourceName: documentScalarAnalysis?.scalarSourceName,
+              loweredHoles: moduleScalarCompilation?.rootOptionalTextHolesByStatementIndex.get(statementIndex),
               projectStaticName: sourceLexicalNamespace ? (call, localBinders) => {
                 const id = stableStatementIdByIndex?.get(statementIndex);
                 const sites = id ? moduleSemanticCompilation?.rootElementScalarExpressionsByStatementId.get(id) : undefined;

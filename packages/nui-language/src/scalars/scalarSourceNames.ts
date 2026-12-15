@@ -8,14 +8,19 @@ export type ScalarSourceOriginStep = { readonly kind: "name"; readonly name: str
 
 /** Classify exact authored initializer syntax; the owner supplies the
  * binding/slot proof for a simple alias. Neither side sees runtime values. */
+export const unwrapScalarInitializer = (initializer: ScalarExpressionAst): ScalarExpressionAst => {
+  let expression = initializer;
+  while (expression.kind === "group") expression = expression.expression;
+  return expression;
+};
+
 export const classifyScalarInitializer = (
   initializer: ScalarExpressionAst,
   literalOwnerName: string | null,
   resolveAlias: (reference: Extract<ScalarExpressionAst, { kind: "reference" | "referenceAccess" | "geometryProperty" }>) =>
     ScalarSourceOriginStep | undefined
 ): ScalarSourceOriginStep | undefined => {
-  let node = initializer;
-  while (node.kind === "group") node = node.expression;
+  const node = unwrapScalarInitializer(initializer);
   if (node.kind === "reference" || node.kind === "referenceAccess" || node.kind === "geometryProperty") return resolveAlias(node);
   if ((node.kind === "numberLiteral" || node.kind === "booleanLiteral" ||
       node.kind === "unresolvedChoiceLiteral" || (node.kind === "stringLiteral" && !node.staticNameReference) ||

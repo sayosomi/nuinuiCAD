@@ -1033,6 +1033,7 @@ export type ModuleScalarExpressionSite = {
 
 export type ModuleTextTemplateHoleSite = {
   span: DslSpan;
+  publicReferenceName?: true;
   contentSpan: DslSpan;
   expression: ModuleScalarExpressionSemantic;
 };

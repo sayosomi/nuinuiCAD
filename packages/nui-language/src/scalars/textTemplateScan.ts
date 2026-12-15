@@ -257,8 +257,12 @@ const labelTemplatePlan = (source: string, span: ScalarSpan):
   return { kind: "concatenation", operands };
 };
 
+const isBareReferenceNameTextExpression = (source: string): boolean =>
+  !/^[\s]*["']/u.test(source) && /\b(?:nameOf|sourceName)\s*\(/u.test(source);
+
 export const hasLabelTemplateConcatenation = (source: string): boolean =>
-  labelTemplatePlan(source, { start: 0, end: source.length }).kind === "concatenation";
+  labelTemplatePlan(source, { start: 0, end: source.length }).kind === "concatenation" ||
+  isBareReferenceNameTextExpression(source);
 
 export const isQuotedLabelScalarExpression = (source: string): boolean =>
   isQuoteChar(source[0]) && source.includes("+") &&
@@ -283,7 +287,12 @@ export const scanLabelTextTemplate = (
 ): LabelTemplateScan | TextTemplateScanError | LabelTemplateSyntaxError | null => {
   const plan = labelTemplatePlan(source, span);
   if (plan.kind !== "concatenation") {
-    return plan.kind === "literal" ? scanTextTemplateLiteral(source, span) : null;
+    if (plan.kind === "literal") return scanTextTemplateLiteral(source, span);
+    const raw = source.slice(span.start, span.end);
+    return isBareReferenceNameTextExpression(raw) ? {
+      kind: "string", span, quote: '"', raw, concatenated: true,
+      segments: [{ kind: "hole", span, contentSpan: span, cookedInsertOffset: 0, stringOperand: true }]
+    } : null;
   }
 
   const segments: TextTemplateRawSegment[] = [];
