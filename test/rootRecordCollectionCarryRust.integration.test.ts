@@ -490,14 +490,18 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
     check(await rustStdio!.evaluateInput(wire));
   }, 60_000);
 
-  it("#2414 refuses to admit a record field into an ownerless nested ordered frame", async () => {
+  it.each([
+    { site: "inside the inner loop", direct: [], innerX: "item.value" },
+    { site: "beside the inner loop", direct: ["  point Direct = coordinate(x: item.value, y: 2)"], innerX: "3" }
+  ])("#2414 refuses record field admission $site when a nested ordered frame has no owner", async ({ direct, innerX }) => {
     const fixture = fixtureFromSource([
       "nui 1",
       "record Sample(value: number)",
       "const items: Sample[] = [Sample(value: 3)]",
       "for item in items carry count: number = 0 {",
+      ...direct,
       "  for i in range(min: 0, max: 1, step: 1) {",
-      "    point Nested = coordinate(x: item.value, y: i)",
+      `    point Nested = coordinate(x: ${innerX}, y: i)`,
       "  }",
       "  next count = count + 1",
       "}"
@@ -512,7 +516,7 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
     // Full mixed-loop execution is not fixed; do not extend the old admission
     // boundary so that this now reaches a scheduler that cannot enter the frame.
     await expect(rustStdio!.evaluateInput(wire)).rejects.toThrow(
-      /numeric-binding-payload-invalid: .*record iteration field has invalid type or inactive owner/
+      /numeric-binding-payload-invalid: .*record iteration field cannot be admitted with an ownerless nested ordered loop/
     );
   }, 60_000);
 

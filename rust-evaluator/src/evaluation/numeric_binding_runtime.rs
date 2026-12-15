@@ -247,14 +247,49 @@ fn owns_record_iteration_field(
     owns_field
 }
 
+struct RecordIterationAdmission<'a> {
+    fields: HashMap<&'a str, RecordIterationField<'a>>,
+    versions: Option<&'a ValidatedBindingVersions>,
+    has_unowned_nested_loop: bool,
+}
+
+// A previously rejected request becomes runnable as a whole when its first
+// projected reference is admitted. The ordered scheduler also enters its
+// nested loop templates, even if they do not consume that record field.
+fn has_unowned_nested_ordered_loop(
+    elements_by_id: &HashMap<&str, &Value>,
+    versions: &ValidatedBindingVersions,
+) -> bool {
+    let owners = &versions.for_group_owners_by_element_id;
+    elements_by_id.iter().any(|(&id, element)| {
+        if element_type(element) != Some("forGroup") || owners.contains_key(id) {
+            return false;
+        }
+        let mut visited = HashSet::from([id]);
+        let mut element = *element;
+        while let Some(parent_id) = element.get("parentGroupId").and_then(Value::as_str) {
+            if !visited.insert(parent_id) {
+                break;
+            }
+            if owners.contains_key(parent_id) {
+                return true;
+            }
+            let Some(parent) = elements_by_id.get(parent_id) else {
+                break;
+            };
+            element = parent;
+        }
+        false
+    })
+}
+
 fn validate_typed_expression_runtime_targets(
     expression: &TypedScalarExpression,
     elements_by_id: &HashMap<&str, &Value>,
     valid_binding_ids: &HashSet<&str>,
     consumer_id: &str,
     point_iteration_ids_by_owner: &HashMap<&str, String>,
-    record_iteration_fields: &HashMap<&str, RecordIterationField<'_>>,
-    binding_versions: Option<&ValidatedBindingVersions>,
+    record_iteration: &RecordIterationAdmission<'_>,
 ) -> Result<(), String> {
     let mut pending = vec![(expression, Vec::<&str>::new())];
     let mut declared_local_binding_ids = HashSet::new();
@@ -264,11 +299,16 @@ fn validate_typed_expression_runtime_targets(
                 binding_id, r#type, ..
             } => {
                 if let Some(binding_id) = binding_id {
-                    if let Some(field) = record_iteration_fields.get(binding_id.as_str()) {
+                    if let Some(field) = record_iteration.fields.get(binding_id.as_str()) {
+                        if record_iteration.has_unowned_nested_loop {
+                            return Err(payload_error(
+                                "numeric binding typedExpression record iteration field cannot be admitted with an ownerless nested ordered loop",
+                            ));
+                        }
                         if field.declared_type != &ScalarType::Number
                             || r#type.as_ref() != Some(field.declared_type)
                             || local_binding_ids.contains(&binding_id.as_str())
-                            || !binding_versions.is_some_and(|versions| {
+                            || !record_iteration.versions.is_some_and(|versions| {
                                 owns_record_iteration_field(
                                     consumer_id,
                                     field,
@@ -508,6 +548,13 @@ pub(crate) fn validate_scoped_numeric_bindings_payload(
             }
         }
     }
+    let record_iteration = RecordIterationAdmission {
+        has_unowned_nested_loop: !record_iteration_fields.is_empty()
+            && binding_versions
+                .is_some_and(|versions| has_unowned_nested_ordered_loop(elements_by_id, versions)),
+        fields: record_iteration_fields,
+        versions: binding_versions,
+    };
     let array = payload
         .as_array()
         .ok_or_else(|| payload_error("numericBindings must be an array"))?;
@@ -570,8 +617,7 @@ pub(crate) fn validate_scoped_numeric_bindings_payload(
                 valid_binding_ids,
                 element_id.as_str(),
                 point_iteration_ids_by_owner,
-                &record_iteration_fields,
-                binding_versions,
+                &record_iteration,
             )?;
         }
         let element = elements_by_id
