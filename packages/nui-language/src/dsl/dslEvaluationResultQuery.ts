@@ -1999,7 +1999,12 @@ export const queryDslEvaluationResult = (
         moduleReferenceAt(node)?.resolution === "resolved");
     };
     const optional = sourceOptionalInspectionProof(compiled, owner.proof.statementId);
-    const recordFieldAt = sourceRecordFieldReadProof(compiled, owner.proof, initializer, logical.logicalText);
+    const proveRecordField = sourceRecordFieldReadProof(compiled, owner.proof, initializer, logical.logicalText);
+    const recordFieldAt: RecordFieldReadProofFor | undefined = proveRecordField ? node => {
+      const field = proveRecordField(node);
+      if (field) requiresPublicBinding = true;
+      return field;
+    } : undefined;
     const selected = selectionForInitializer(compiled, logical.logicalText, initializer, root, local,
       !runtime && owner.proof.type === "number" ? sourceDrawableProof(compiled) : undefined,
       false, runtime ? admitsGraphNode : undefined, moduleReferenceAt,
@@ -2391,7 +2396,7 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
       result.conditionInactiveElementIds?.has(id))) return null;
   const canonicalLocal = selector !== undefined && isLocalOptionalInspectionAddress(selector);
   const owner = read(target.owner, selector?.mode === "ordered" && !target.reference &&
-    (!canonicalLocal || target[legacyLocalHistory] === true));
+    target.requiresPublicBinding !== true && (!canonicalLocal || target[legacyLocalHistory] === true));
   if (target.moduleExport) {
     const published = read(target.moduleExport, false);
     const capture = result.inspectionResult;
