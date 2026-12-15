@@ -301,7 +301,7 @@ export const registerVscodeSourceAuthoringPositionFeature = ({
       document,
       documentVersion,
       postPosition
-    }): boolean => {
+    }: Parameters<VscodeSourceAuthoringPositionFeature["completeCommandOwnedEdit"]>[0]): boolean => {
       const pending = pendingCommandOwnedEdits.get(requestId);
       if (!pending || pending.document !== document ||
         pending.sourcePosition.documentVersion + 1 !== documentVersion ||

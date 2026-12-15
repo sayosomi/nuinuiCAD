@@ -147,7 +147,7 @@ vi.mock("vscode", () => {
     SymbolKind: { Module: 1, Function: 2, Variable: 3 },
     FileSystemError: class extends Error {}
   };
-}, { virtual: true });
+});
 
 vi.mock("./languageAnalysisSession", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./languageAnalysisSession")>();

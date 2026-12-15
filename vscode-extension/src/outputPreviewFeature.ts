@@ -471,9 +471,10 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
             String(selectedLocation.source.documentId) === authority.hostDocumentUri &&
             selectedLocation.source.sourceRevision === authority.rootSourceRevision &&
             host.isNormalizedRangeSafe(document, selectedLocation.range)) {
+          const selectedSourceRevision = selectedLocation.source.sourceRevision;
           const diagnosticIdentity = outputPreviewSourceDiagnosticIdentityFor(
             authority.hostDocumentUri,
-            selectedLocation.source.sourceRevision,
+            selectedSourceRevision,
             selectedErrorDiagnostic
           );
           const exactSnapshotDiagnostics = snapshot.diagnostics.filter((diagnostic) => {
@@ -482,7 +483,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
               (diagnostic.code !== undefined || diagnostic.presentation !== undefined) &&
               location.source.kind === "root-current" &&
               String(location.source.documentId) === authority.hostDocumentUri &&
-              location.source.sourceRevision === selectedLocation.source.sourceRevision &&
+              location.source.sourceRevision === selectedSourceRevision &&
               location.range.from === selectedLocation.range.from &&
               location.range.to === selectedLocation.range.to &&
               outputPreviewSourceDiagnosticIdentityFor(
@@ -985,7 +986,9 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       }
       if (isVscodeSurfaceFeedbackIncarnationAcknowledgement(message)) {
         if (!session.surfaceFeedbackSession || !panel.visible) return;
-        const confirmation = host.surfaceFeedbackDiagnostics?.confirmIncarnation(session.surfaceFeedbackSession, message);
+        const surfaceFeedbackDiagnostics = host.surfaceFeedbackDiagnostics;
+        if (!surfaceFeedbackDiagnostics) return;
+        const confirmation = surfaceFeedbackDiagnostics.confirmIncarnation(session.surfaceFeedbackSession, message);
         if (!confirmation) return;
         session.webviewReady = true;
         session.authoritativeDocumentVersion = null;
@@ -1001,7 +1004,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
           type: "webviewPresentation",
           presentation: webviewPresentationFor(displayLanguage())
         } satisfies ExtensionToVscodeMessage);
-        const incarnationId = host.surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
+        const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
         if (incarnationId && session.compilerFailureDocumentVersion === session.document.version && session.compilerFailureMessage) {
           const failure: Extract<ExtensionToVscodeMessage, { type: "surfaceCompilerFailure" }> = {
             type: "surfaceCompilerFailure",

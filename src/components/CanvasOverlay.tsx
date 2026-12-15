@@ -44,6 +44,7 @@ type CanvasOverlayProps = {
   } | null;
   overlayPoints: CanvasOverlayPoint[];
   overlayTexts: CanvasOverlayText[];
+  ordinaryLabelsPainted?: boolean;
   overlayIdentityCandidates?: CanvasIdentityCandidate[];
   mirrorCopyPreviewLabels?: readonly MirrorCopyPreviewLabel[];
   selectedBezierEditingHelper: BezierEditingHelperOverlay | null;
@@ -94,6 +95,7 @@ export const CanvasOverlay = ({
   rectangleSelection = null,
   overlayPoints,
   overlayTexts,
+  ordinaryLabelsPainted = false,
   overlayIdentityCandidates = [],
   mirrorCopyPreviewLabels = [],
   selectedBezierEditingHelper,
@@ -380,7 +382,7 @@ export const CanvasOverlay = ({
         ))}
       </g>
     ) : null}
-    {overlayTexts.map(label => {
+    {(ordinaryLabelsPainted ? selectedLabels : overlayTexts).map(label => {
       const { text } = label;
       const isSelected = selectedElementIdSet.has(text.elementId);
       const modifierStroke = effectiveDrawingModifierStrokes?.get(text.elementId);

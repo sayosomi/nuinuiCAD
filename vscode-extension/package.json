@@ -398,6 +398,10 @@
           "when": "activeWebviewPanelId == 'nuinuiCAD.canvas'"
         },
         {
+          "command": "nuinuiCAD.toggleCanvasFills",
+          "when": "activeWebviewPanelId == 'nuinuiCAD.canvas'"
+        },
+        {
           "command": "nuinuiCAD.toggleCanvasElementNames",
           "when": "false"
         },
@@ -451,6 +455,14 @@
         },
         {
           "command": "nuinuiCAD.webview.hideCanvasDirectionArrows",
+          "when": "false"
+        },
+        {
+          "command": "nuinuiCAD.webview.showCanvasFills",
+          "when": "false"
+        },
+        {
+          "command": "nuinuiCAD.webview.hideCanvasFills",
           "when": "false"
         },
         {
@@ -626,6 +638,16 @@
           "command": "nuinuiCAD.webview.hideCanvasDirectionArrows",
           "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && nuinuiCAD.showCanvasDirectionArrows",
           "group": "1_display@4"
+        },
+        {
+          "command": "nuinuiCAD.webview.showCanvasFills",
+          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && !nuinuiCAD.showCanvasFills",
+          "group": "1_display@5"
+        },
+        {
+          "command": "nuinuiCAD.webview.hideCanvasFills",
+          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && nuinuiCAD.showCanvasFills",
+          "group": "1_display@5"
         }
       ],
       "nuinuiCAD.webview.canvasGrid": [
@@ -960,6 +982,10 @@
         "title": "%command.toggleCanvasDirectionArrows.title%"
       },
       {
+        "command": "nuinuiCAD.toggleCanvasFills",
+        "title": "%command.toggleCanvasFills.title%"
+      },
+      {
         "command": "nuinuiCAD.toggleCanvasElementNames",
         "title": "%command.toggleCanvasElementNames.title%"
       },
@@ -1015,6 +1041,14 @@
       {
         "command": "nuinuiCAD.webview.hideCanvasDirectionArrows",
         "title": "%command.webview.hideCanvasDirectionArrows.title%"
+      },
+      {
+        "command": "nuinuiCAD.webview.showCanvasFills",
+        "title": "%command.webview.showCanvasFills.title%"
+      },
+      {
+        "command": "nuinuiCAD.webview.hideCanvasFills",
+        "title": "%command.webview.hideCanvasFills.title%"
       },
       {
         "command": "nuinuiCAD.webview.showCanvasPoints",
@@ -1092,6 +1126,12 @@
           "default": false,
           "scope": "window",
           "description": "%configuration.canvas.display.showDirectionArrows.description%"
+        },
+        "nuinuiCAD.canvas.display.showFills": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "%configuration.canvas.display.showFills.description%"
         },
         "nuinuiCAD.canvas.grid.enabled": {
           "type": "boolean",

@@ -5,7 +5,7 @@ import {
   currentCompiledSemanticSnapshotFor
 } from "./languageAnalysisSession";
 import { compileDslDocument, parseDslSnapshot, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
-import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { referencePickTargetProofFor } from "../../src/vscode/referencePickProtocol";
 import { referencePickHoverForCanvasOption, startVscodeReferencePickCanvasSession, selectVscodeReferencePickCanvasDraft, confirmVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -324,8 +324,8 @@ curve C = bezier(start: A, end: B, intermediates: [
     const request = bridge.start()!;
     const sourceSnapshot = { normalizedSource: source, sourceRevision: languageSession.getSourceRevision() };
     const compiled = currentCompiledSemanticSnapshotFor(languageSession, sourceSnapshot)!.compiled!;
-    expect(compiled.document).not.toBeNull();
-    const evaluation = evaluateElementsReference(compiled.document!.elements,
+    if (!isLastGoodDslDocument(compiled)) throw new Error("Expected fixture to compile");
+    const evaluation = evaluateElementsReference(compiled.document.elements,
       buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
     expect(evaluation.errors).toEqual([]);
     const started = startVscodeReferencePickCanvasSession({ request,
@@ -374,7 +374,7 @@ line H = segment(start: ${reference}, end: (10, 20))
       postMessage: vi.fn()
     });
     const request = bridge.start();
-    if (!request) throw new Error("Source bridge did not produce a fixed generated endpoint request");
+    if (!request?.targetProof) throw new Error("Source bridge did not produce a fixed generated endpoint proof");
     expect(request.targetProof.oldText).toBe(reference);
     expect(request.targetProof.sourceAnchor.statementIndex).toBeGreaterThan(0);
 
@@ -468,7 +468,7 @@ line H = segment(start: ${reference}, end: (10, 20))
     const bridge = createVscodeReferencePickSourceBridge({
       editor: editor as never,
       stagedAuthoredGeometry: true, languageAnalysisSession: session, requestId: 1820,
-      normalizedSourceOffset: target.range.from, expectedTargetProof: referencePickTargetProofFor(source, target),
+      normalizedSourceOffset: target.range.from, expectedTargetProof: referencePickTargetProofFor(source, target) ?? undefined,
       postMessage: vi.fn()
     });
     const request = bridge.start();
@@ -710,7 +710,7 @@ line H = segment(start: ${reference}, end: (10, 20))
     const request = bridge.start();
 
     expect(request).not.toBeNull();
-    expect(request?.targetProof.activationRange).toEqual({
+    expect(request?.targetProof?.activationRange).toEqual({
       from: broadOffset,
       to: source.indexOf("\n", broadOffset)
     });

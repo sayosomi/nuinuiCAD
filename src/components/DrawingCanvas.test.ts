@@ -594,6 +594,166 @@ beforeEach(() => {
 });
 
 describe("DrawingCanvas rendering", () => {
+  it("#2445 selects the authored foreground line over the earlier filled path", async () => {
+    const priorPath2D = globalThis.Path2D;
+    const screen = screenFor({ x: 20, y: 20 });
+    const ctx = { ...mockCanvasContext(), isPointInPath: vi.fn(() => true), globalAlpha: 1 };
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    vi.stubGlobal("Path2D", class {
+      moveTo = vi.fn();
+      lineTo = vi.fn();
+    });
+    try {
+      const source = [
+        "nui 1", "style Blue {", "  width: 0px,", "  fill: #0000ff,", "}",
+        "line Back [Blue] = polyline(points: [(0,0), (40,0), (40,40), (0,40)], closed: true)",
+        "line Front = segment(start: (5,20), end: (35,20))"
+      ].join("\n");
+      const view = renderSourceBackedCanvas({ source, showCanvasGeometryNames: false });
+      const viewport = view.container.querySelector(".canvas-viewport")!;
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: screen.x, clientY: screen.y, pointerId: 2445 });
+      fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: screen.x, clientY: screen.y, pointerId: 2445 });
+      const choices = await view.findAllByRole("option");
+      expect(choices.map(choice => choice.querySelector("strong")?.textContent)).toEqual(["Front", "Back"]);
+      expect(choices[0]).toHaveAttribute("aria-selected", "true");
+      expect(ctx.isPointInPath).toHaveBeenCalled();
+    } finally {
+      vi.stubGlobal("Path2D", priorPath2D);
+    }
+  });
+
+  it("#2404 selects the drawn interior on ordinary clicks without changing Source or modality", async () => {
+    const point = screenFor({x: 20, y: 20});
+    const isPointInPath = vi.fn((_path: unknown, x: number, y: number, rule: string) =>
+      x === point.x && y === point.y && rule === "nonzero");
+    const ctx = { ...mockCanvasContext(), isPointInPath, globalAlpha: 1 };
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    vi.stubGlobal("Path2D", class {
+      moveTo = vi.fn();
+      lineTo = vi.fn();
+    });
+    try {
+      const source = ["nui 1", "style Paint {", "  width: 0px,", "  fill: #123456,", "}",
+        "line Box [Paint] = polyline(points: [(0, 0), (40, 0), (40, 40), (0, 40)], closed: true)"].join("\n");
+      const view = renderSourceBackedCanvas({ source, showCanvasGeometryNames: false });
+      const viewport = view.container.querySelector(".canvas-viewport")!;
+      const id = view.elements.find(element => element.name === "Box")!.id;
+      const click = (pointerId: number) => {
+        fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: point.x, clientY: point.y, pointerId });
+        fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: point.x, clientY: point.y, pointerId });
+      };
+      const originalSource = useCadDocumentStore.getState().sourceText;
+      click(118);
+      await waitFor(() => expect(view.hostAdapter.selectElement).toHaveBeenCalledWith(id, "replace"));
+      expect(isPointInPath).toHaveBeenCalled();
+      expect(ctx.fill).toHaveBeenCalledWith("nonzero");
+      vi.mocked(view.hostAdapter.selectElement).mockClear();
+      dragPoint(viewport as HTMLElement, { fromX: point.x, fromY: point.y, toX: point.x + 35,
+        toY: point.y + 35, pointerId: 121 });
+      await waitFor(() => expect(view.hostAdapter.commitCanvasRectangleSelection).toHaveBeenCalled());
+      expect(view.hostAdapter.selectElement).not.toHaveBeenCalled();
+      const coordinate = vi.fn();
+      vi.mocked(view.hostAdapter.selectElement).mockClear();
+      isPointInPath.mockClear();
+      view.rerender(createElement(DrawingCanvas, {
+        evaluation: view.evaluation,
+        canvasFocusRef: createRef<HTMLDivElement>(),
+        hostAdapter: { ...view.hostAdapter, canvasModalMode: "coordinate-point-creation",
+          createCoordinatePointAtPointer: coordinate }
+      }));
+      click(119);
+      await waitFor(() => expect(coordinate).toHaveBeenCalled());
+      expect(view.hostAdapter.selectElement).not.toHaveBeenCalled();
+      expect(isPointInPath).not.toHaveBeenCalled();
+      view.rerender(createElement(DrawingCanvas, {
+        evaluation: view.evaluation,
+        canvasFocusRef: createRef<HTMLDivElement>(),
+        hostAdapter: { ...view.hostAdapter, showCanvasFills: false }
+      }));
+      click(120);
+      await waitFor(() => expect(view.hostAdapter.clearCanvasSelection).toHaveBeenCalled());
+      expect(isPointInPath).not.toHaveBeenCalled();
+      expect(view.hostAdapter.selectElement).not.toHaveBeenCalled();
+      expect(useCadDocumentStore.getState().sourceText).toBe(originalSource);
+      view.unmount();
+    } finally {
+      vi.stubGlobal("Path2D", undefined);
+    }
+  });
+  it("#2404 confirms ordinary filled overlaps without creating an off-outline copy anchor", async () => {
+    const source = ["nui 1", "style Paint {", "  fill: #325578,", "}",
+      "line Back [Paint] = polyline(points: [(0, 0), (40, 0), (40, 40), (0, 40)], closed: true)",
+      "line Front [Paint] = polyline(points: [(15, 10), (55, 10), (55, 50), (15, 50)], closed: true)"].join("\n");
+    const result = compileFreshCanonicalText(source);
+    if (result.status === "fatal") throw new Error(JSON.stringify(result.diagnostics));
+    const elements = result.doc.document.elements;
+    const evaluation = evaluateElements(elements, buildEvaluationOptions({
+      compiledDocument: result.doc, evaluationLimitIndex: result.doc.document.evaluationLimitIndex
+    }));
+    const front = elements.find(e => e.name === "Front")!.id;
+    const inside = screenFor({ x: 28, y: 18 });
+    const outline = screenFor({ x: 15, y: 10 });
+    class TestPath {
+      moveTo = vi.fn();
+      lineTo = vi.fn();
+    }
+    const ctx = { ...mockCanvasContext(), globalAlpha: 1,
+      isPointInPath: vi.fn((_path: TestPath, x: number, y: number) => (
+        (x === inside.x && y === inside.y) || (x === outline.x && y === outline.y)
+      ))
+    };
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    const prior = globalThis.Path2D;
+    vi.stubGlobal("Path2D", TestPath);
+    try {
+      const canvasFocusRef = createRef<HTMLDivElement>();
+      const observeAnchor = vi.fn();
+      const defaults = createFakeCanvasHostAdapter({
+        elements, canonicalElements: elements, compiledDocument: result.currentCompiled,
+        showCanvasGeometryNames: false,
+        getCanvasSelectionSnapshot: canvasSelectionSnapshot,
+        previewCanvasSelection: (before, elementId, mode) => previewCanvasSelection(before, elementId, mode, elements),
+        cancelCanvasSelectionSession: (before, eligibility) => cancelCanvasSelectionSession(before, elements, eligibility),
+        finalizeCanvasSelectionSession,
+        publishCanvasReferenceCopyReady: vi.fn(),
+        renderHostDrawingOverlay: (_size, context) => {
+          if (context?.referenceCopyAnchorFor) observeAnchor(context.referenceCopyAnchorFor(front));
+          return null;
+        }
+      });
+      const StatefulCanvas = ({ copy }: { copy: boolean }) => {
+        const selectedElementId = useCadUiStore(state => state.selectedElementId);
+        const selectedElementIds = useCadUiStore(state => state.selectedElementIds);
+        return createElement(DrawingCanvas, { evaluation, canvasFocusRef, hostAdapter: {
+          ...defaults, selectedElementId, selectedElementIds, canvasReferenceCopyPopupOpen: copy
+        } });
+      };
+      const view = render(createElement(StatefulCanvas, { copy: false }));
+      const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+      fireEvent.pointerMove(viewport, { clientX: inside.x, clientY: inside.y });
+      await waitFor(() => expect(viewport.querySelector(".canvas-hover-identity-candidate-menu")).toBeInTheDocument());
+      const chooseFront = (screen: {x: number; y: number}, pointerId: number) => {
+        fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: screen.x, clientY: screen.y, pointerId });
+        fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: screen.x, clientY: screen.y, pointerId });
+        const option = viewport.querySelector<HTMLButtonElement>(`[id="canvas-overlap-candidate-${front}"]`);
+        expect(option).toBeInTheDocument();
+        fireEvent.click(option!);
+      };
+      chooseFront(inside, 222);
+      expect(useCadUiStore.getState().selectedElementId).toBe(front);
+      view.rerender(createElement(StatefulCanvas, { copy: true }));
+      expect(observeAnchor).toHaveBeenLastCalledWith(screenFor({ x: 35, y: 30 }));
+      expect(observeAnchor).not.toHaveBeenCalledWith(inside);
+      view.rerender(createElement(StatefulCanvas, { copy: false }));
+      chooseFront(outline, 223);
+      view.rerender(createElement(StatefulCanvas, { copy: true }));
+      expect(observeAnchor).toHaveBeenLastCalledWith(outline);
+      view.unmount();
+    } finally {
+      vi.stubGlobal("Path2D", prior);
+    }
+  });
+
   it("keeps Reference Pick popup and Canvas wheel ownership distinct at the mounted host boundary", () => {
     const candidate: ReferencePickCandidate = {
       elementId: "point-owner",
@@ -5039,6 +5199,32 @@ describe("DrawingCanvas pending pointer intents", () => {
     await deliverEvaluationState();
     expect(useCadUiStore.getState().commandErrorMessage).toContain("削除");
     expect(useCadStore.getState().selectedElementId).not.toBe(bId);
+  });
+
+  it.each([{ deleted: "foreground", deleteFront: true }, { deleted: "background", deleteFront: false }])(
+    "#2445 guards the deferred authored foreground when the $deleted is deleted", async ({ deleteFront }) => {
+    useCadUiStore.getState().setCommandErrorMessage(null);
+    const back = "line Back = polyline(points: [(0,20), (38,20), (40,20)], closed: false)";
+    const front = "line Front = segment(start: (5,20), end: (35,20))";
+    const world = screenFor({ x: 20, y: 20 });
+    const { viewport, deliverEvaluationState } = renderPendingCanvas({
+      initialText: ["nui 1", back, front].join("\n"),
+      flushText: ["nui 1", deleteFront ? back : "const Ignored: number = 0",
+        deleteFront ? "const Ignored: number = 0" : front].join("\n")
+    });
+    const survivingName = deleteFront ? "Back" : "Front";
+    const survivingId = idByName(survivingName);
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: world.x, clientY: world.y, pointerId: 2445 });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: world.x, clientY: world.y, pointerId: 2445 });
+    expect(idByName(survivingName)).toBe(survivingId);
+    await deliverEvaluationState();
+    if (deleteFront) {
+      expect(useCadUiStore.getState().commandErrorMessage).toContain("削除");
+      expect(useCadStore.getState().selectedElementId).toBeNull();
+    } else {
+      expect(useCadUiStore.getState().commandErrorMessage ?? "").not.toContain("削除");
+      expect(useCadStore.getState().selectedElementId).toBe(survivingId);
+    }
   });
 
   it("releases the waiting capture on unmount", () => {

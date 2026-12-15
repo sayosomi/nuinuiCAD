@@ -358,6 +358,7 @@ export type CadUiState = CadElementSelection & {
   showCanvasGeometryNames: boolean;
   showCanvasPoints: boolean;
   showCanvasDirectionArrows: boolean;
+  showCanvasFills: boolean;
   /** Transient source-layer identities hidden only in the current Canvas session. */
   hiddenCanvasLayerIds: ReadonlySet<string>;
   /** Latest authoritative normal Canvas presentation boundary. */
@@ -387,6 +388,7 @@ export type CadUiState = CadElementSelection & {
   setShowCanvasGeometryNames: (showCanvasGeometryNames: boolean) => void;
   setShowCanvasPoints: (showCanvasPoints: boolean) => void;
   setShowCanvasDirectionArrows: (showCanvasDirectionArrows: boolean) => void;
+  setShowCanvasFills: (showCanvasFills: boolean) => void;
   toggleCanvasLayerVisibility: (layerId: string) => void;
   resetCanvasLayerVisibility: () => void;
   /** Invalidates the last Canvas presentation snapshot without touching selection. */
@@ -451,6 +453,7 @@ export const initialCadUiState = (): Omit<
   | "setShowCanvasGeometryNames"
   | "setShowCanvasPoints"
   | "setShowCanvasDirectionArrows"
+  | "setShowCanvasFills"
   | "toggleCanvasLayerVisibility"
   | "resetCanvasLayerVisibility"
   | "invalidateCanvasSelectionEligibility"
@@ -567,6 +570,7 @@ export const useCadUiStore = create<CadUiState>((set) => ({
       ? {}
       : { showCanvasPoints, canvasSelectionEligibleElementIds: null }),
   setShowCanvasDirectionArrows: (showCanvasDirectionArrows) => set({ showCanvasDirectionArrows }),
+  setShowCanvasFills: (showCanvasFills) => set({ showCanvasFills }),
   toggleCanvasLayerVisibility: (layerId) =>
     set((state) => {
       const hiddenCanvasLayerIds = new Set(state.hiddenCanvasLayerIds);

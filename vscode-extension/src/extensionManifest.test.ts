@@ -105,6 +105,7 @@ const commandIds = [
   "nuinuiCAD.toggleCanvasPointNames",
   "nuinuiCAD.toggleCanvasGeometryNames",
   "nuinuiCAD.toggleCanvasDirectionArrows",
+  "nuinuiCAD.toggleCanvasFills",
   "nuinuiCAD.toggleCanvasElementNames",
   "nuinuiCAD.toggleCanvasPoints",
   "nuinuiCAD.toggleCanvasGridSnap",
@@ -120,6 +121,8 @@ const webviewContextAliasIds = [
   "nuinuiCAD.webview.hideCanvasGeometryNames",
   "nuinuiCAD.webview.showCanvasDirectionArrows",
   "nuinuiCAD.webview.hideCanvasDirectionArrows",
+  "nuinuiCAD.webview.showCanvasFills",
+  "nuinuiCAD.webview.hideCanvasFills",
   "nuinuiCAD.webview.showCanvasPoints",
   "nuinuiCAD.webview.hideCanvasPoints",
   "nuinuiCAD.webview.showCanvasGrid",
@@ -280,12 +283,12 @@ const resolveNlsToken = (value: string, locale: Record<string, unknown>): string
 );
 
 describe("VS Code extension manifest command contributions", () => {
-  it("#2305 contributes four window-scope display booleans with initial-only English and Japanese descriptions", async () => {
+  it("#2305 / #2404 contribute five window-scope display booleans with initial-only English and Japanese descriptions", async () => {
     const props = (await readManifest()).contributes?.configuration?.properties ?? {};
     const en = JSON.parse(await readFile(packageNlsPath, "utf8")) as Record<string, unknown>;
     const ja = JSON.parse(await readFile(packageNlsJaPath, "utf8")) as Record<string, unknown>;
     const expected = {
-      showPoints: true, showPointNames: true, showGeometryNames: false, showDirectionArrows: false,
+      showPoints: true, showPointNames: true, showGeometryNames: false, showDirectionArrows: false, showFills: true,
     };
     const prefix = "nuinuiCAD.canvas.display.";
     expect(Object.keys(props).filter(key => key.startsWith(prefix)).sort())
@@ -570,6 +573,7 @@ describe("VS Code extension manifest command contributions", () => {
       "nuinuiCAD: Toggle Point Names",
       "nuinuiCAD: Toggle Geometry Names",
       "nuinuiCAD: Toggle Canvas Direction Arrows",
+      "nuinuiCAD: Toggle Canvas Fills",
       "nuinuiCAD: Toggle Canvas Element Names (Legacy)",
       "nuinuiCAD: Toggle Canvas Points",
       "nuinuiCAD: Toggle Grid Snap",
@@ -615,6 +619,8 @@ describe("VS Code extension manifest command contributions", () => {
       "Hide Geometry Names",
       "Show Direction Arrows",
       "Hide Direction Arrows",
+      "Show Fills",
+      "Hide Fills",
       "Show Points",
       "Hide Points",
       "Show Grid",
@@ -630,6 +636,8 @@ describe("VS Code extension manifest command contributions", () => {
       "ジオメトリ名を非表示",
       "方向を表示",
       "方向を非表示",
+      "塗りを表示",
+      "塗りを非表示",
       "点を表示",
       "点を非表示",
       "グリッドを表示",
@@ -892,6 +900,7 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.toggleCanvasPointNames", when: canvasPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasGeometryNames", when: canvasPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasDirectionArrows", when: canvasPaletteWhen },
+      { command: "nuinuiCAD.toggleCanvasFills", when: canvasPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasElementNames", when: "false" },
       { command: "nuinuiCAD.toggleCanvasPoints", when: canvasPaletteWhen },
       { command: "nuinuiCAD.duplicateAsSnapshot", when: activeCanvasTabPaletteWhen },
@@ -965,7 +974,9 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.webview.showCanvasGeometryNames", when: `${canvasBlankWhen} && !nuinuiCAD.showCanvasGeometryNames`, group: "1_display@3" },
       { command: "nuinuiCAD.webview.hideCanvasGeometryNames", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasGeometryNames`, group: "1_display@3" },
       { command: "nuinuiCAD.webview.showCanvasDirectionArrows", when: `${canvasBlankWhen} && !nuinuiCAD.showCanvasDirectionArrows`, group: "1_display@4" },
-      { command: "nuinuiCAD.webview.hideCanvasDirectionArrows", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasDirectionArrows`, group: "1_display@4" }
+      { command: "nuinuiCAD.webview.hideCanvasDirectionArrows", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasDirectionArrows`, group: "1_display@4" },
+      { command: "nuinuiCAD.webview.showCanvasFills", when: `${canvasBlankWhen} && !nuinuiCAD.showCanvasFills`, group: "1_display@5" },
+      { command: "nuinuiCAD.webview.hideCanvasFills", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasFills`, group: "1_display@5" }
     ]);
     expect(manifest.contributes?.menus?.["nuinuiCAD.webview.canvasGrid"]).toEqual([
       { command: "nuinuiCAD.webview.showCanvasGrid", when: `${canvasBlankWhen} && !nuinuiCAD.canvasGridEnabled`, group: "1_grid@1" },
@@ -1131,7 +1142,7 @@ describe("VS Code extension manifest keybindings", () => {
     expect(keybindings.some(({ key }) => key === "cmd+shift+z")).toBe(false);
     expect(keybindings.some(({ command }) =>
       command === "nuinuiCAD.toggleCanvasPointNames" || command === "nuinuiCAD.toggleCanvasGeometryNames" ||
-      command === "nuinuiCAD.toggleCanvasDirectionArrows")).toBe(false);
+      command === "nuinuiCAD.toggleCanvasDirectionArrows" || command === "nuinuiCAD.toggleCanvasFills")).toBe(false);
     for (const command of ["nuinuiCAD.stepSourceValueForward.keybinding", "nuinuiCAD.stepSourceValueBackward.keybinding"]) {
       const binding = keybindings.find((candidate) => candidate.command === command);
       expect(binding?.when).not.toContain("sourceValueStepTarget");
@@ -1328,9 +1339,9 @@ describe("VS Code extension manifest keybindings", () => {
       command !== "nuinuiCAD.zoomInCanvas" && command !== "nuinuiCAD.zoomOutCanvas"
     );
     expect(denseLetterBindings.every(({ key, mac }) =>
-      key.split("+").length === 4 && mac.split("+").length === 3
+      key.split("+").length === 4 && typeof mac === "string" && mac.split("+").length === 3
     )).toBe(true);
-    expect(denseLetterBindings.some(({ mac }) => /^shift\+alt\+[a-z]$/.test(mac))).toBe(false);
+    expect(denseLetterBindings.some(({ mac }) => typeof mac === "string" && /^shift\+alt\+[a-z]$/.test(mac))).toBe(false);
     expect(keybindings.some(({ command }) => command.includes("toggle"))).toBe(false);
     expect(denseLetterBindings.filter(({ when }) => when.includes("activeWebviewPanelId"))
       .every(({ when }) => when.includes("!inputFocus") && when.includes("!nuinuiCAD.webviewEditableFocus"))).toBe(true);

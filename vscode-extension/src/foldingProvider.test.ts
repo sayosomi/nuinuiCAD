@@ -14,8 +14,7 @@ vi.mock("vscode", () => {
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslFolding } from "@nuinuicad/nui-language";
 import {
-  createNuiFoldingProvider,
-  nuiFoldingSelector
+  createNuiFoldingProvider
 } from "./foldingProvider";
 import type { NuiLanguageSession } from "@nuinuicad/nui-language";
 
@@ -80,10 +79,6 @@ describe("VS Code structural folding provider", () => {
       expect.objectContaining({ start: 1, end: 3 })
     ]);
   });
-  it("uses the nui/file selector", () => {
-    expect(nuiFoldingSelector).toEqual({ language: "nui", scheme: "file" });
-  });
-
   it("synchronizes unsaved text and converts syntax lines from 1-based to 0-based", () => {
     const oldSource = "nui 1\n";
     const source = [

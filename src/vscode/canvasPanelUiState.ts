@@ -1,10 +1,10 @@
-import type { CanvasDisplayDefaults } from "../state/canvasDisplayDefaults";
+import { DEFAULT_CANVAS_DISPLAY, type CanvasDisplayDefaults } from "../state/canvasDisplayDefaults";
 import { initialCadUiState, useCadUiStore, type CadUiState } from "../state/cadUiStore";
 import type { VscodeWebviewApi } from "./protocol";
 
 type CanvasDisplay = Pick<CadUiState,
   "canvasViewport" | "showCanvasPoints" |
-  "showCanvasPointNames" | "showCanvasGeometryNames" | "showCanvasDirectionArrows">;
+  "showCanvasPointNames" | "showCanvasGeometryNames" | "showCanvasDirectionArrows" | "showCanvasFills">;
 
 const displayFor = (state: CanvasDisplay): CanvasDisplay => ({
   canvasViewport: state.canvasViewport,
@@ -12,6 +12,7 @@ const displayFor = (state: CanvasDisplay): CanvasDisplay => ({
   showCanvasPointNames: state.showCanvasPointNames,
   showCanvasGeometryNames: state.showCanvasGeometryNames,
   showCanvasDirectionArrows: state.showCanvasDirectionArrows,
+  showCanvasFills: state.showCanvasFills,
 });
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -20,17 +21,19 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const finiteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
-const restore = (value: unknown): CanvasDisplay | null => {
+const restore = (value: unknown, initialFills: boolean): CanvasDisplay | null => {
   if (!isObject(value) || value.version !== 1) return null;
   const { canvasViewport, showCanvasPoints, showCanvasPointNames,
-    showCanvasGeometryNames, showCanvasDirectionArrows } = value;
+    showCanvasGeometryNames, showCanvasDirectionArrows, showCanvasFills } = value;
   if (!isObject(canvasViewport) || !finiteNumber(canvasViewport.panX) ||
       !finiteNumber(canvasViewport.panY) || !finiteNumber(canvasViewport.zoom) || canvasViewport.zoom <= 0 ||
       typeof showCanvasPoints !== "boolean" || typeof showCanvasPointNames !== "boolean" ||
-      typeof showCanvasGeometryNames !== "boolean" || typeof showCanvasDirectionArrows !== "boolean") return null;
+      typeof showCanvasGeometryNames !== "boolean" || typeof showCanvasDirectionArrows !== "boolean" ||
+      (showCanvasFills !== undefined && typeof showCanvasFills !== "boolean")) return null;
   return {
     canvasViewport: { panX: canvasViewport.panX, panY: canvasViewport.panY, zoom: canvasViewport.zoom },
     showCanvasPoints, showCanvasPointNames, showCanvasGeometryNames, showCanvasDirectionArrows,
+    showCanvasFills: showCanvasFills ?? initialFills,
   };
 };
 
@@ -39,6 +42,7 @@ const displayIsEqual = (a: CanvasDisplay, b: CanvasDisplay): boolean =>
   a.showCanvasPointNames === b.showCanvasPointNames &&
   a.showCanvasGeometryNames === b.showCanvasGeometryNames &&
   a.showCanvasDirectionArrows === b.showCanvasDirectionArrows &&
+  a.showCanvasFills === b.showCanvasFills &&
   a.canvasViewport.panX === b.canvasViewport.panX &&
   a.canvasViewport.panY === b.canvasViewport.panY &&
   a.canvasViewport.zoom === b.canvasViewport.zoom;
@@ -53,7 +57,7 @@ export const bindCanvasPanelUiState = (
   disposeActiveBinding?.();
   useCadUiStore.setState({
     hiddenCanvasLayerIds: new Set(),
-    ...(restore(api.getState?.()) ?? { ...displayFor(initialCadUiState()), ...initialDisplay })
+    ...(restore(api.getState?.(), initialDisplay?.showCanvasFills ?? DEFAULT_CANVAS_DISPLAY.showCanvasFills) ?? { ...displayFor(initialCadUiState()), ...initialDisplay })
   });
 
   const unsubscribe = useCadUiStore.subscribe((next, previous) => {

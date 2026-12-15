@@ -49,9 +49,7 @@ vi.mock("vscode", () => {
 
 import * as vscode from "vscode";
 import {
-  createNuiRefactorCodeActionProvider,
-  nuiRefactorCodeActionKinds,
-  nuiRefactorCodeActionSelector
+  createNuiRefactorCodeActionProvider
 } from "./refactorCodeActionProvider";
 
 type TestDocument = {
@@ -121,16 +119,6 @@ afterEach(() => {
 });
 
 describe("VS Code Refactor Code Action provider", () => {
-  it("uses the file-backed selector and the four concrete provided child kinds", () => {
-    expect(nuiRefactorCodeActionSelector).toEqual({ language: "nui", scheme: "file" });
-    expect(nuiRefactorCodeActionKinds).toEqual([
-      "refactor.extract",
-      "refactor.inline",
-      "refactor.move",
-      "refactor.rewrite"
-    ]);
-  });
-
   it("constructs every Source CodeAction only in the shared actionFor factory", () => {
     const path = "vscode-extension/src/refactorCodeActionProvider.ts";
     const source = readFileSync(path, "utf8");

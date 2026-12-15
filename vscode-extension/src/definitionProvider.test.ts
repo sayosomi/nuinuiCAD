@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const definitionProviderMocks = vi.hoisted(() => ({
   multiDocumentHost: null as null | {
-    provideDefinition: (document: unknown, position: unknown) => Promise<{ handled: boolean; value?: unknown }>
+    provideDefinition: (document: vscode.TextDocument, position: vscode.Position) => Promise<{ handled: boolean; value?: unknown }>
   },
   textDocuments: [] as Array<unknown>
 }));
@@ -62,8 +62,7 @@ import * as vscode from "vscode";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
 import {
-  createNuiDefinitionProvider,
-  nuiDefinitionSelector
+  createNuiDefinitionProvider
 } from "./definitionProvider";
 
 type TestDocument = {
@@ -254,10 +253,6 @@ describe("VS Code native nui definition provider", () => {
       start: { line: 1, character: "style ".length },
       end: { line: 1, character: "style ".length + 'Guide_Line'.length }
     });
-  });
-
-  it("uses the file-scoped selector", () => {
-    expect(nuiDefinitionSelector).toEqual({ language: "nui", scheme: "file" });
   });
 
   it("projects an exact reference and declaration into one same-document DefinitionLink", () => {

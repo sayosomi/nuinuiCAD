@@ -1,6 +1,7 @@
+import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as vscode from "vscode";
-import { compileDslDocument, createModuleRuntimeContext, createNuiLanguageSession, queryDslLocalImmutablePointEvaluationResult } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, queryDslLocalImmutablePointEvaluationResult } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -80,7 +81,7 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
     getText: () => source
   });
   const doc = createDocument(text);
-  const session = createNuiLanguageSession(text, { stagedRootScalarReferenceRoles: authored });
+  const session = createLanguageAnalysisSession(text, { stagedRootScalarReferenceRoles: authored });
   let liveSession = session;
   const selection: { active: { line: number; character: number }; anchor?: { line: number; character: number } } =
     { active: { line: 1, character: 7 } };
@@ -491,7 +492,7 @@ it.each(["document edit", "editor switch", "close/reopen", "compiled identity"] 
     if (cause === "document edit") {
       fixture.doc.version++;
       fixture.doc.getText = () => `${source}\n// edited`;
-      replaceSession(createNuiLanguageSession(fixture.doc.getText()));
+      replaceSession(createLanguageAnalysisSession(fixture.doc.getText()));
       mocks.changed.emit({ document: fixture.doc as unknown as vscode.TextDocument });
     } else if (cause === "editor switch") {
       fixture.active = false;
@@ -507,9 +508,9 @@ it.each(["document edit", "editor switch", "close/reopen", "compiled identity"] 
       const reopened = createDocument(source);
       fixture.editor.document = reopened;
       mocks.documents = [reopened as unknown as vscode.TextDocument];
-      replaceSession(createNuiLanguageSession(source));
+      replaceSession(createLanguageAnalysisSession(source));
     } else {
-      replaceSession(createNuiLanguageSession(source));
+      replaceSession(createLanguageAnalysisSession(source));
     }
     const current = run();
     expect(previous.dispose).toHaveBeenCalledTimes(1);
@@ -667,7 +668,7 @@ it.each(["missing", "poisoned", "skipped-control", "filtered"] as const)(
     let observedRealHistory: string | undefined;
     request.mockImplementationOnce(async input => {
       const good = payload(input);
-      if (input.inspectionSelector?.mode !== "ordered" || good.inspectionResult?.status !== "ok") {
+      if (input.inspectionSelector?.mode !== "ordered" || !("versionId" in input.inspectionSelector) || good.inspectionResult?.status !== "ok") {
         throw new Error("expected actual ordered capture");
       }
       const selector = input.inspectionSelector;
@@ -881,7 +882,7 @@ it("#2148 refuses an echoed result for a different axis, even if it evaluates eq
     const original = payload(input);
     const result = original.inspectionResult;
     if (result?.status !== "ok" || result.selector.ownerKind !== "drawableNumeric") throw new Error("Missing current coordinate result");
-    return { ...original, inspectionResult: { ...result, selector: { ...result.selector, parameterKey: "y" } } };
+    return { ...original, inspectionResult: { ...result, selector: { ...result.selector, parameterKey: "y" as const } } };
   });
   await run();
   expect(request).toHaveBeenCalledOnce();
@@ -1109,7 +1110,7 @@ it.each(["wrong owner", "malformed nodes"] as const)("#2186 refuses a key-origin
     const value = actual.inspectionResult;
     if (value?.status !== "ok" || value.selector.ownerKind !== "drawableNumericLiteral") throw new Error("Missing key carrier");
     return { ...actual, inspectionResult: corruption === "wrong owner"
-      ? { ...value, selector: { ...value.selector, parameterKey: "y" } }
+      ? { ...value, selector: { ...value.selector, parameterKey: "y" as const } }
       : { ...value, nodes: [] } };
   });
   await run();
@@ -1665,7 +1666,7 @@ it("#2199 refuses unsupported, imported, failed and stale point results without 
   expect(snapshotPicker.items.map(row => row.label)).toEqual(["(3, 4)", "3", "4"]);
   const live = authority()!.session.runtimeEvaluationSnapshot()!.compiled;
   const version = fixture.doc.version, generation = fixture.generation, selection = { ...fixture.editor.selection.active };
-  const replacement = createNuiLanguageSession(fixture.doc.getText(), { stagedRootScalarReferenceRoles: true });
+  const replacement = createLanguageAnalysisSession(fixture.doc.getText(), { stagedRootScalarReferenceRoles: true });
   expect(replacement.runtimeEvaluationSnapshot()!.compiled).not.toBe(live);
   replaceSession(replacement);
   expect([fixture.doc.version, fixture.generation, fixture.editor.selection.active]).toEqual([version, generation, selection]);
@@ -1822,7 +1823,7 @@ it.each(["line", "path"] as const)("#2199 %s command selects the final destinati
   expect(snapshotPicker.items.map(row => row.label)).toEqual(["10 mm", "(20, 0)", "(30, 0)", "0", "180"]);
   const captured = authority()!.session.runtimeEvaluationSnapshot()!.compiled;
   const version = fixture.doc.version, generation = fixture.generation, selection = { ...fixture.editor.selection.active };
-  const replacement = createNuiLanguageSession(fixture.doc.getText(), { stagedRootScalarReferenceRoles: true });
+  const replacement = createLanguageAnalysisSession(fixture.doc.getText(), { stagedRootScalarReferenceRoles: true });
   expect(replacement.runtimeEvaluationSnapshot()!.compiled).not.toBe(captured);
   replaceSession(replacement);
   expect([fixture.doc.version, fixture.generation, fixture.editor.selection.active]).toEqual([version, generation, selection]);
@@ -1964,7 +1965,7 @@ it.each(["edit", "escape", "superseded"] as const)(
       const changed = lines.join("\n").replace("別の公開値。", "編集後の公開値。");
       harness.fixture.doc.getText = () => changed;
       harness.fixture.doc.version++;
-      harness.replaceSession(createNuiLanguageSession(changed));
+      harness.replaceSession(createLanguageAnalysisSession(changed));
       mocks.changed.emit({ document: harness.fixture.doc as unknown as vscode.TextDocument });
     }
     const restart = () => {

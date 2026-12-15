@@ -199,7 +199,7 @@ it.each([
   const spy = spyOnDslTypoSuggestionQuery();
   try {
     const result = provider.provideCodeActions(document as unknown as vscode.TextDocument,
-      diagnostic.range, { diagnostics: [diagnostic], triggerKind },
+      diagnostic.range, { diagnostics: [diagnostic], triggerKind, only: undefined },
       { isCancellationRequested: false } as vscode.CancellationToken) as vscode.CodeAction[];
     expect(result.length, "prove context matched a real diagnostic").toBeGreaterThan(0);
     expect(spy.mock.calls.length, JSON.stringify(spy.mock.calls.map(([request]) => ({

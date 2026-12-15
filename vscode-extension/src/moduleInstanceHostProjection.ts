@@ -8,7 +8,7 @@ export type ModuleInstanceHostProjection = {
 };
 
 const isNonNegativeInteger = (value: unknown): value is number =>
-  Number.isInteger(value) && value >= 0;
+  typeof value === "number" && Number.isInteger(value) && value >= 0;
 
 const sameNumberPath = (left: readonly number[], right: readonly number[]): boolean =>
   left.length === right.length && left.every((value, index) => value === right[index]);

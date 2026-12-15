@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type * as vscode from "vscode";
+import type { VscodeReferencePickAppliedHandoff } from "./referencePickSourceBridge";
+import { sourceEditorTestFixture, sourceTestPanel, sourceTestPosition, sourceTestSelection } from "./sourceEditorTestFixture";
+import { sourcePositionTestDocument } from "./sourcePositionTestDocument";
 import * as nuiLanguage from "@nuinuicad/nui-language";
 import { compileDslDocument, createModuleRuntimeContext, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import {
@@ -29,7 +33,7 @@ const mocks = vi.hoisted(() => ({
   activeTextEditor: undefined as TestEditor | undefined,
   activeEditorListeners: [] as Array<(editor: TestEditor | undefined) => void>,
   selectionListeners: [] as Array<(event: { textEditor: TestEditor }) => void>,
-  documentChangeListeners: [] as Array<(event: { document: TestDocument; contentChanges: readonly unknown[] }) => void>,
+  documentChangeListeners: [] as Array<(event: { document: TestDocument; contentChanges: readonly unknown[]; reason?: number }) => void>,
   documentCloseListeners: [] as Array<(document: TestDocument) => void>,
   multiDocumentHost: null as {
     languageSemanticSnapshotFor: (document: TestDocument) => Promise<unknown>;
@@ -39,30 +43,26 @@ const mocks = vi.hoisted(() => ({
   bridgeFactory: vi.fn()
 }));
 
-type TestPosition = { offset: number };
-type TestSelection = { active: TestPosition };
-type TestDocument = {
-  version: number;
-  fileName: string;
-  uri: { scheme: string; toString: () => string };
-  getText: () => string;
-  offsetAt: (position: TestPosition) => number;
-};
-type TestEditor = {
-  document: TestDocument;
-  selection: TestSelection;
-  viewColumn: number;
+type TestDocument = vscode.TextDocument & { version: number };
+type TestEditor = ReturnType<typeof editorForDocument>;
+
+const selectionAt = (text: string, offset: number) => {
+  const prefix = text.slice(0, offset);
+  const position = sourceTestPosition({ offset, line: prefix.split("\n").length - 1, character: prefix.length - (prefix.lastIndexOf("\n") + 1) });
+  return sourceTestSelection(position, position, position);
 };
 
-type TestWebview = {
-  postMessage: ReturnType<typeof vi.fn>;
-  onDidReceiveMessage: (listener: (message: unknown) => void) => { dispose: () => void };
-};
-type TestPanel = {
-  reveal: ReturnType<typeof vi.fn>;
-  webview: TestWebview;
-  onDidDispose: (listener: () => void) => { dispose: () => void };
-};
+const editorForDocument = (document: TestDocument, offset: number) =>
+  sourceEditorTestFixture(document, selectionAt(document.getText(), offset), 1);
+
+const pickDocumentFor = (readSource: () => string): TestDocument => ({
+  ...sourcePositionTestDocument(7, readSource(), "/tmp/pick.nui"),
+  getText: readSource,
+  offsetAt(position) {
+    if (!("offset" in position) || typeof position.offset !== "number") throw new Error("Expected fixture source offset");
+    return position.offset;
+  }
+});
 
 const disposableFor = (dispose: () => void = () => undefined) => ({ dispose });
 const removeListener = <T,>(listeners: T[], listener: T) => {
@@ -102,7 +102,7 @@ vi.mock("vscode", () => ({
     }
   },
   workspace: {
-    onDidChangeTextDocument: (listener: (event: { document: TestDocument; contentChanges: readonly unknown[] }) => void) => {
+    onDidChangeTextDocument: (listener: (event: { document: TestDocument; contentChanges: readonly unknown[]; reason?: number }) => void) => {
       mocks.documentChangeListeners.push(listener);
       return disposableFor(() => removeListener(mocks.documentChangeListeners, listener));
     },
@@ -140,22 +140,8 @@ const source = [
   "point P = offset(from: A, dx: 0, dy: 0)"
 ].join("\n");
 
-const createEditorForSource = (documentSource: string, offset: number): TestEditor => {
-  const document: TestDocument = {
-    version: 7,
-    fileName: "/tmp/pick.nui",
-    uri: { scheme: "file", toString: () => "file:///tmp/pick.nui" },
-    getText: () => documentSource,
-    offsetAt: (position) => position.offset
-  };
-  return {
-    document,
-    selection: {
-      active: { offset }
-    },
-    viewColumn: 1
-  };
-};
+const createEditorForSource = (documentSource: string, offset: number): TestEditor =>
+  editorForDocument(pickDocumentFor(() => documentSource), offset);
 
 const createEditor = (): TestEditor => createEditorForSource(
   source,
@@ -164,18 +150,8 @@ const createEditor = (): TestEditor => createEditorForSource(
 
 const createMutableEditor = (initialSource = source) => {
   let currentSource = initialSource;
-  const document: TestDocument = {
-    version: 7,
-    fileName: "/tmp/pick.nui",
-    uri: { scheme: "file", toString: () => "file:///tmp/pick.nui" },
-    getText: () => currentSource,
-    offsetAt: (position) => position.offset
-  };
-  const editor: TestEditor = {
-    document,
-    selection: { active: { offset: initialSource.lastIndexOf("from: A") + "from: ".length } },
-    viewColumn: 1
-  };
+  const document = pickDocumentFor(() => currentSource);
+  const editor = editorForDocument(document, initialSource.lastIndexOf("from: A") + "from: ".length);
   return {
     editor,
     setDocument: (nextSource: string, nextVersion: number) => {
@@ -188,21 +164,18 @@ const createMutableEditor = (initialSource = source) => {
 const createPanel = () => {
   const webviewListeners: Array<(message: unknown) => void> = [];
   const disposeListeners: Array<() => void> = [];
-  const webview: TestWebview = {
-    postMessage: vi.fn(),
-    onDidReceiveMessage: (listener) => {
+  const panel = sourceTestPanel(
+    vi.fn<vscode.Webview["postMessage"]>(),
+    vi.fn<vscode.WebviewPanel["reveal"]>(),
+    (listener) => {
       webviewListeners.push(listener);
       return disposableFor(() => removeListener(webviewListeners, listener));
-    }
-  };
-  const panel: TestPanel = {
-    reveal: vi.fn(),
-    webview,
-    onDidDispose: (listener) => {
+    },
+    (listener) => {
       disposeListeners.push(listener);
       return disposableFor(() => removeListener(disposeListeners, listener));
     }
-  };
+  );
   return { panel, webviewListeners, disposeListeners };
 };
 
@@ -213,7 +186,7 @@ const createBridge = () => ({
   dispose: vi.fn(),
   activeRequest: vi.fn(),
   isApplying: vi.fn(() => false),
-  appliedHandoff: vi.fn(() => null)
+  appliedHandoff: vi.fn<() => VscodeReferencePickAppliedHandoff | null>(() => null)
 });
 
 const importedCallerLibrarySource = [
@@ -545,7 +518,7 @@ group Outer {
       await vi.waitFor(() => expect(context(), `${mode} native menu context`).toBe(true));
       if (mode === "C") {
         const originalSelection = editor.selection;
-        editor.selection = { active: { offset: sourceText.indexOf("\n\n") + 1 } };
+        editor.selection = selectionAt(editor.document.getText(), sourceText.indexOf("\n\n") + 1);
         for (const listener of [...mocks.selectionListeners]) listener({ textEditor: editor });
         await vi.waitFor(() => expect(context()).toBe(false));
         editor.selection = originalSelection;
@@ -668,7 +641,7 @@ group Outer {
         query.mockClear();
         resolveOwner.mockClear();
         requestGraph.mockClear();
-        editor.selection = { active: { offset } };
+        editor.selection = selectionAt(editor.document.getText(), offset);
         for (const listener of mocks.selectionListeners) listener({ textEditor: editor });
         const availability = await sourceTargetAvailabilityForEditorAsync(textEditor, session);
         await vi.waitFor(() => expect(context()).not.toBeUndefined());
@@ -959,7 +932,7 @@ group Outer {
       ensureCanvas: () => null
     });
 
-    editor.selection = { active: { offset: 0 } };
+    editor.selection = selectionAt(editor.document.getText(), 0);
     for (const listener of [...mocks.selectionListeners]) listener({ textEditor: editor });
     await flush();
     const staleSnapshot = await graphSemanticSnapshotFor(editor, languageSession);
@@ -1013,7 +986,7 @@ group Outer {
       "instance Direct = lib::Panel(value: 20)"
     ].join("\n");
     const { editor, setDocument } = createMutableEditor(moduleSource);
-    editor.selection = { active: { offset: moduleSource.indexOf("Direct") } };
+    editor.selection = selectionAt(editor.document.getText(), moduleSource.indexOf("Direct"));
     mocks.activeTextEditor = editor;
     const languageSession = createLanguageAnalysisSession(moduleSource);
     const resolvers: Array<(snapshot: unknown) => void> = [];
@@ -1104,7 +1077,7 @@ group Outer {
         ? createMutableEditor(importedSource)
         : null;
       const importedEditor = mutable?.editor ?? createEditorForSource(importedSource, importedSource.indexOf("Direct"));
-      importedEditor.selection = { active: { offset: importedSource.indexOf("Direct") } };
+      importedEditor.selection = selectionAt(importedEditor.document.getText(), importedSource.indexOf("Direct"));
       const inactiveEditor = createEditorForSource(inactiveSource, 0);
       const importedSession = createLanguageAnalysisSession(importedSource);
       const inactiveSession = createLanguageAnalysisSession(inactiveSource);
@@ -1151,7 +1124,7 @@ group Outer {
 
         if (mutable) {
           mutable.setDocument(inactiveSource, importedEditor.document.version + 1);
-          importedEditor.selection = { active: { offset: 0 } };
+          importedEditor.selection = selectionAt(importedEditor.document.getText(), 0);
           for (const listener of [...mocks.documentChangeListeners]) {
             listener({ document: importedEditor.document, contentChanges: [{}] });
           }
@@ -1185,7 +1158,7 @@ group Outer {
     const incompleteSource = "nui 1\npoint P = coordinate(x: 10, y: ";
     const validSource = "nui 1\npoint P = coordinate(x: 10, y: 20)   ";
     const { editor, setDocument } = createMutableEditor(incompleteSource);
-    editor.selection = { active: { offset: incompleteSource.length } };
+    editor.selection = selectionAt(editor.document.getText(), incompleteSource.length);
     mocks.activeTextEditor = editor;
     const languageSession = createLanguageAnalysisSession(incompleteSource);
     const feature = registerVscodeReferencePickFeature({
@@ -1200,7 +1173,7 @@ group Outer {
     expect(initialRevealValues.at(-1)).toBe(false);
 
     setDocument(validSource, editor.document.version + 1);
-    editor.selection = { active: { offset: validSource.length } };
+    editor.selection = selectionAt(editor.document.getText(), validSource.length);
     for (const listener of [...mocks.documentChangeListeners]) {
       listener({ document: editor.document, contentChanges: [{}] });
     }
@@ -1265,7 +1238,7 @@ group Outer {
       true
     );
 
-    editor.selection = { active: { offset: 0 } };
+    editor.selection = selectionAt(editor.document.getText(), 0);
     for (const listener of [...mocks.selectionListeners]) listener({ textEditor: editor });
     await flush();
     expect(mocks.executeCommand).toHaveBeenLastCalledWith(
@@ -1279,7 +1252,7 @@ group Outer {
 
   it("starts Browse from a Source caret without a target", async () => {
     const editor = createEditor();
-    editor.selection = { active: { offset: 0 } };
+    editor.selection = selectionAt(editor.document.getText(), 0);
     mocks.activeTextEditor = editor;
     const languageSession = createLanguageAnalysisSession(source);
     const { panel } = createPanel();
@@ -1625,7 +1598,7 @@ group Outer {
 
   it("explains missing Canvas in Japanese even without a target", async () => {
     const editor = createEditor();
-    editor.selection = { active: { offset: 0 } };
+    editor.selection = selectionAt(editor.document.getText(), 0);
     mocks.activeTextEditor = editor;
     const languageSession = createLanguageAnalysisSession(source);
     const feature = registerVscodeReferencePickFeature({
@@ -1729,7 +1702,7 @@ group Outer {
     const resultListener = webviewListeners[0];
     if (!resultListener) throw new Error("reference pick webview listener was not installed");
 
-    editor.selection = { active: { offset: 0 } };
+    editor.selection = selectionAt(editor.document.getText(), 0);
     resultListener({ type: "referencePickResult", status: "canceled" });
     await flush();
 
@@ -1868,9 +1841,9 @@ group Outer {
 `])("keeps native Undo and Redo in Source without reopening Pick: %s", async (source) => {
     const { editor, setDocument } = createMutableEditor(source);
     const targetPrefix = ["move [", "reverse ", "from: ", "end: Outer::Other"].find(prefix => source.includes(prefix))!;
-    editor.selection.active.offset = source.includes("end: Outer::Other")
+    editor.selection = selectionAt(source, source.includes("end: Outer::Other")
       ? source.indexOf(targetPrefix) + "end: ".length + 1
-      : source.indexOf(targetPrefix) + targetPrefix.length;
+      : source.indexOf(targetPrefix) + targetPrefix.length);
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(source);
@@ -2183,7 +2156,7 @@ it.each((["target-bound", "browse"] as const).flatMap(mode => [true, false].map(
 
 it("#1631 reports an explicit rejected start without diagnosing a Source edit", async () => {
   const editor = createEditor();
-  editor.selection = { active: { offset: 0 } };
+  editor.selection = selectionAt(editor.document.getText(), 0);
   mocks.activeTextEditor = editor;
   const session = createLanguageAnalysisSession(source);
   const { panel } = createPanel();

@@ -6,7 +6,6 @@ import type {
   ComputedJoinedPath,
   ComputedLine,
   ComputedOffsetLine,
-  ComputedOffsetLineSegment,
   ComputedPolyline,
   ComputedPoint,
   DrawingModifierStroke,
@@ -18,8 +17,10 @@ import {
   LEGACY_CANVAS_THEME,
   type CanvasTheme
 } from "./canvasTheme";
-import type { CanvasOverlayImage } from "./DrawingCanvasTypes";
-import { CANVAS_BASE_DRAW_ORDER } from "./canvasDrawOrder";
+import type { CanvasOverlayImage, CanvasOverlayText } from "./DrawingCanvasTypes";
+import { paintCanvasFill, traceCanvasArc, traceCanvasSegments, type CanvasFillPresentation } from "./canvasFillPresentation";
+import type { CanvasPaintOrder } from "./canvasDrawOrder";
+import { TEXT_LAYOUT_ASCENT_EM, TEXT_LAYOUT_LINE_HEIGHT_EM } from "../geometry/textLayout";
 import {
   DEFAULT_CANVAS_GRID_SETTINGS,
   normalizeCanvasGridSettings,
@@ -105,10 +106,15 @@ type RenderCanvasGeometryArgs = {
   mirrorCopyPreviews?: ReadonlyMap<ElementId, MirrorCopyPreview>;
   images?: CanvasOverlayImage[];
   points: ComputedPoint[];
+  drawingOrder: CanvasPaintOrder;
+  texts?: readonly CanvasOverlayText[];
+  fontFamily?: string;
   visibleElementIds: Set<ElementId>;
   selectedElementIdSet: Set<ElementId>;
   selectedElementId: ElementId | null;
   effectiveDrawingModifierStrokes?: ReadonlyMap<ElementId, DrawingModifierStroke>;
+  canvasFills?: ReadonlyMap<ElementId, CanvasFillPresentation>;
+  showCanvasFills?: boolean;
   canvasTheme?: CanvasTheme;
   canvasGridSettings?: CanvasGridSettings;
   showCanvasPoints: boolean;
@@ -249,44 +255,6 @@ const applyGeometryStroke = ({
   return lineWidth > 0;
 };
 
-const traceCanvasArc = (
-  ctx: CanvasRenderingContext2D,
-  size: ViewportSize,
-  viewport: CanvasViewport,
-  arc: Pick<ComputedArcLine, "center" | "radius" | "startAngleDeg" | "sweepAngleDeg">
-) => {
-  const center = worldToScreen(arc.center, size, viewport);
-  ctx.arc(center.x, center.y, Math.max(arc.radius, 0) * viewport.zoom,
-    -(arc.startAngleDeg * Math.PI) / 180,
-    -((arc.startAngleDeg + arc.sweepAngleDeg) * Math.PI) / 180,
-    arc.sweepAngleDeg >= 0);
-};
-
-const traceCanvasSegments = (
-  ctx: CanvasRenderingContext2D,
-  size: ViewportSize,
-  viewport: CanvasViewport,
-  segments: readonly (ComputedOffsetLineSegment | ComputedBezierCurve["segments"][number])[]
-) => {
-  for (const [index, segment] of segments.entries()) {
-    if (index === 0) {
-      const start = worldToScreen(segment.start, size, viewport);
-      ctx.moveTo(start.x, start.y);
-    }
-    if ("control1" in segment) {
-      const control1 = worldToScreen(segment.control1, size, viewport);
-      const control2 = worldToScreen(segment.control2, size, viewport);
-      const end = worldToScreen(segment.end, size, viewport);
-      ctx.bezierCurveTo(control1.x, control1.y, control2.x, control2.y, end.x, end.y);
-    } else if (segment.kind === "arc") {
-      traceCanvasArc(ctx, size, viewport, segment);
-    } else {
-      const end = worldToScreen(segment.end, size, viewport);
-      ctx.lineTo(end.x, end.y);
-    }
-  }
-};
-
 const drawRetainedErrorGeometry = (
   ctx: CanvasRenderingContext2D,
   size: ViewportSize,
@@ -365,10 +333,15 @@ export const renderCanvasGeometry = ({
   mirrorCopyPreviews,
   images = [],
   points,
+  drawingOrder,
+  texts = [],
+  fontFamily = "system-ui, sans-serif",
   visibleElementIds,
   selectedElementIdSet,
   selectedElementId,
   effectiveDrawingModifierStrokes,
+  canvasFills,
+  showCanvasFills = true,
   canvasTheme = LEGACY_CANVAS_THEME,
   canvasGridSettings = DEFAULT_CANVAS_GRID_SETTINGS,
   showCanvasPoints,
@@ -384,6 +357,40 @@ export const renderCanvasGeometry = ({
 
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
+
+  const mirrorGroups = Array.from(mirrorCopyPreviews ?? [], ([ownerElementId, preview]) => ({
+    ownerElementId, groups: visibleMirrorCopyPreviewGroups(ownerElementId, preview, visibleElementIds)
+  }));
+  const mirrorFill = (group: MirrorCopyPreview["groups"][number]) =>
+    showCanvasFills && group.closed && group.fill && group.fill.opacity > 0 && group.fill.opacity <= 1
+      ? group.fill : null;
+  const finalOutlines: Array<() => void> = [];
+  const drawGeometryPath = (elementId: ElementId, trace: () => void, mayFill = false) => {
+    const isSelected = selectedElementIdSet.has(elementId);
+    const isPrimarySelected = elementId === selectedElementId;
+    const drawStroke = (emphasis: boolean) => {
+      const shouldStroke = applyGeometryStroke({
+        ctx, elementId, effectiveDrawingModifierStrokes, defaultColor: canvasTheme.foreground, canvasTheme,
+        isSelected: emphasis && isSelected, isPrimarySelected: emphasis && isPrimarySelected,
+        isPointPickActive: emphasis && isPointPickActive,
+        isNumericReferencePickActive: emphasis && isNumericReferencePickActive,
+        isLinePickActive: emphasis && isLinePickActive
+      });
+      if (shouldStroke) ctx.stroke();
+    };
+    ctx.beginPath();
+    trace();
+    const fill = showCanvasFills && mayFill ? canvasFills?.get(elementId) : undefined;
+    if (fill) paintCanvasFill(ctx, fill.paint, canvasTheme);
+    const needsOverlay = isSelected || isPrimarySelected || isPointPickActive ||
+      isNumericReferencePickActive || isLinePickActive;
+    drawStroke(!needsOverlay);
+    if (needsOverlay) finalOutlines.push(() => {
+      ctx.beginPath();
+      trace();
+      drawStroke(true);
+    });
+  };
 
   const drawImages = () => { for (const item of images) {
     if (!visibleElementIds.has(item.image.elementId)) continue;
@@ -410,135 +417,57 @@ export const renderCanvasGeometry = ({
     ctx.restore();
 
     if (isSelected || isPrimarySelected) {
-      ctx.beginPath();
-      item.corners.forEach((corner, index) => {
-        if (index === 0) ctx.moveTo(corner.x, corner.y);
-        else ctx.lineTo(corner.x, corner.y);
-      });
-      ctx.closePath();
-      ctx.strokeStyle = canvasTheme.selection;
-      ctx.lineWidth = isPrimarySelected ? 1.5 : 1;
-      ctx.setLineDash([6, 4]);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      const outline = () => {
+        ctx.beginPath();
+        item.corners.forEach((corner, index) => {
+          if (index === 0) ctx.moveTo(corner.x, corner.y);
+          else ctx.lineTo(corner.x, corner.y);
+        });
+        ctx.closePath();
+        ctx.strokeStyle = canvasTheme.selection;
+        ctx.lineWidth = isPrimarySelected ? 1.5 : 1;
+        ctx.setLineDash([6, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      };
+      finalOutlines.push(outline);
     }
   }};
 
-  const drawLines = () => { for (const line of lines) {
+  const drawLines = (items = lines) => { for (const line of items) {
     if (!visibleElementIds.has(line.elementId)) continue;
-    const isSelected = selectedElementIdSet.has(line.elementId);
-    const isPrimarySelected = line.elementId === selectedElementId;
-    const start = worldToScreen(line.start, size, viewport);
-    const end = worldToScreen(line.end, size, viewport);
-    ctx.beginPath();
-    ctx.moveTo(start.x, start.y);
-    ctx.lineTo(end.x, end.y);
-    const shouldStroke = applyGeometryStroke({
-      ctx,
-      elementId: line.elementId,
-      effectiveDrawingModifierStrokes,
-      defaultColor: canvasTheme.foreground,
-      isSelected,
-      isPrimarySelected,
-      isPointPickActive,
-      isNumericReferencePickActive,
-      isLinePickActive,
-      canvasTheme
+    drawGeometryPath(line.elementId, () => {
+      const start = worldToScreen(line.start, size, viewport);
+      const end = worldToScreen(line.end, size, viewport);
+      ctx.moveTo(start.x, start.y);
+      ctx.lineTo(end.x, end.y);
     });
-    if (shouldStroke) ctx.stroke();
   }};
 
-  const drawArcs = () => { for (const arc of arcs) {
+  const drawArcs = (items = arcs) => { for (const arc of items) {
     if (!visibleElementIds.has(arc.elementId)) continue;
-    const isSelected = selectedElementIdSet.has(arc.elementId);
-    const isPrimarySelected = arc.elementId === selectedElementId;
-    ctx.beginPath();
-    traceCanvasArc(ctx, size, viewport, arc);
-    const shouldStroke = applyGeometryStroke({
-      ctx,
-      elementId: arc.elementId,
-      effectiveDrawingModifierStrokes,
-      defaultColor: canvasTheme.foreground,
-      isSelected,
-      isPrimarySelected,
-      isPointPickActive,
-      isNumericReferencePickActive,
-      isLinePickActive,
-      canvasTheme
-    });
-    if (shouldStroke) ctx.stroke();
+    drawGeometryPath(arc.elementId, () => traceCanvasArc(ctx, size, viewport, arc));
   }};
 
-  const drawCurves = () => { for (const curve of curves) {
+  const drawCurves = (items = curves) => { for (const curve of items) {
     if (!visibleElementIds.has(curve.elementId)) continue;
-    const isSelected = selectedElementIdSet.has(curve.elementId);
-    const isPrimarySelected = curve.elementId === selectedElementId;
-    ctx.beginPath();
-    traceCanvasSegments(ctx, size, viewport, curve.segments);
-    const shouldStroke = applyGeometryStroke({
-      ctx,
-      elementId: curve.elementId,
-      effectiveDrawingModifierStrokes,
-      defaultColor: canvasTheme.foreground,
-      isSelected,
-      isPrimarySelected,
-      isPointPickActive,
-      isNumericReferencePickActive,
-      isLinePickActive,
-      canvasTheme
-    });
-    if (shouldStroke) ctx.stroke();
+    drawGeometryPath(curve.elementId, () => traceCanvasSegments(ctx, size, viewport, curve.segments));
   }};
 
-  const drawSegmentedPaths = (paths: Array<ComputedOffsetLine | ComputedJoinedPath>) => { for (const line of paths) {
-    if (!visibleElementIds.has(line.elementId)) continue;
-    const isSelected = selectedElementIdSet.has(line.elementId);
-    const isPrimarySelected = line.elementId === selectedElementId;
-    ctx.beginPath();
-    traceCanvasSegments(ctx, size, viewport, line.segments);
-    const shouldStroke = applyGeometryStroke({
-      ctx,
-      elementId: line.elementId,
-      effectiveDrawingModifierStrokes,
-      defaultColor: canvasTheme.foreground,
-      isSelected,
-      isPrimarySelected,
-      isPointPickActive,
-      isNumericReferencePickActive,
-      isLinePickActive,
-      canvasTheme
-    });
-    if (shouldStroke) ctx.stroke();
-  }};
-  const drawOffsetLines = () => drawSegmentedPaths(offsetLines);
-  const drawJoinedPaths = () => drawSegmentedPaths(joinedPaths);
+  const drawSegmentedPaths = (paths: readonly (ComputedOffsetLine | ComputedJoinedPath | ComputedPolyline)[]) => {
+    for (const path of paths) {
+      if (!visibleElementIds.has(path.elementId)) continue;
+      drawGeometryPath(path.elementId, () => traceCanvasSegments(ctx, size, viewport, path.segments), true);
+    }
+  };
 
-  const drawPolylines = () => { for (const polyline of polylines) {
-    if (!visibleElementIds.has(polyline.elementId)) continue;
-    const isSelected = selectedElementIdSet.has(polyline.elementId);
-    const isPrimarySelected = polyline.elementId === selectedElementId;
-    ctx.beginPath();
-    traceCanvasSegments(ctx, size, viewport, polyline.segments);
-    const shouldStroke = applyGeometryStroke({
-      ctx,
-      elementId: polyline.elementId,
-      effectiveDrawingModifierStrokes,
-      defaultColor: canvasTheme.foreground,
-      isSelected,
-      isPrimarySelected,
-      isPointPickActive,
-      isNumericReferencePickActive,
-      isLinePickActive,
-      canvasTheme
-    });
-    if (shouldStroke) ctx.stroke();
-  }};
-
-  const drawPoints = () => { for (const point of points) {
+  const drawPoints = (overlay = false) => { for (const point of points) {
     if (!visibleElementIds.has(point.elementId)) continue;
     const isSelected = selectedElementIdSet.has(point.elementId);
     const isPrimarySelected = point.elementId === selectedElementId;
     if (!showCanvasPoints && !isSelected && !isPointPickActive) continue;
+    const emphasized = isSelected || isPrimarySelected || isPointPickActive || isNumericReferencePickActive || isLinePickActive;
+    if (overlay !== emphasized) continue;
     const screen = worldToScreen(point, size, viewport);
     const pointStroke = effectiveDrawingModifierStrokes?.get(point.elementId);
     const pointColor = pointStroke
@@ -591,30 +520,23 @@ export const renderCanvasGeometry = ({
     if (pointLineWidth > 0) ctx.stroke();
   }};
 
-  for (const kind of CANVAS_BASE_DRAW_ORDER) {
-    if (kind === "image") drawImages();
-    else if (kind === "line") drawLines();
-    else if (kind === "arcLine") drawArcs();
-    else if (kind === "bezierCurve") drawCurves();
-    else if (kind === "offsetLine") drawOffsetLines();
-    else if (kind === "joinedPath") drawJoinedPaths();
-    else if (kind === "polyline") drawPolylines();
-    else if (kind === "text") continue;
-    else drawPoints();
-  }
-
-  for (const shape of retainedErrorGeometry) {
-    if (!visibleElementIds.has(shape.elementId) || (shape.kind === "point" && !showCanvasPoints)) continue;
-    drawRetainedErrorGeometry(ctx, size, viewport, canvasTheme, shape,
-      shape.kind === "point" ? showCanvasPointNames : showCanvasGeometryNames);
-  }
-
-  if (mirrorCopyPreviews?.size) {
+  const drawErrorOverlay = () => {
+    for (const shape of retainedErrorGeometry) {
+      if (!visibleElementIds.has(shape.elementId) || (shape.kind === "point" && !showCanvasPoints)) continue;
+      drawRetainedErrorGeometry(ctx, size, viewport, canvasTheme, shape,
+        shape.kind === "point" ? showCanvasPointNames : showCanvasGeometryNames);
+    }
+  };
+  const drawMirrors = (items = mirrorGroups) => {
+    if (!items.length) return;
     ctx.save();
     try {
-      for (const [ownerElementId, preview] of mirrorCopyPreviews) {
-        const groups = visibleMirrorCopyPreviewGroups(ownerElementId, preview, visibleElementIds);
+      for (const { ownerElementId, groups } of items) {
         for (const group of groups) {
+          const fill = mirrorFill(group);
+          ctx.beginPath();
+          traceCanvasSegments(ctx, size, viewport, group.segments);
+          if (fill) paintCanvasFill(ctx, fill, canvasTheme);
           if (!group.stroke) continue;
           const shouldStroke = applyGeometryStroke({
             ctx,
@@ -628,36 +550,48 @@ export const renderCanvasGeometry = ({
             isLinePickActive: false,
             canvasTheme
           });
-          if (!shouldStroke) continue;
-          ctx.beginPath();
-          group.segments.forEach((segment, index) => {
-            const start = worldToScreen(segment.start, size, viewport);
-            if (index === 0) ctx.moveTo(start.x, start.y);
-            if (segment.kind === "line") {
-              const end = worldToScreen(segment.end, size, viewport);
-              ctx.lineTo(end.x, end.y);
-            } else if (segment.kind === "bezier") {
-              const control1 = worldToScreen(segment.control1, size, viewport);
-              const control2 = worldToScreen(segment.control2, size, viewport);
-              const end = worldToScreen(segment.end, size, viewport);
-              ctx.bezierCurveTo(control1.x, control1.y, control2.x, control2.y, end.x, end.y);
-            } else {
-              const center = worldToScreen(segment.center, size, viewport);
-              ctx.arc(
-                center.x,
-                center.y,
-                Math.max(segment.radius, 0) * viewport.zoom,
-                -((segment.startAngleDeg * Math.PI) / 180),
-                -(((segment.startAngleDeg + segment.sweepAngleDeg) * Math.PI) / 180),
-                segment.sweepAngleDeg >= 0
-              );
-            }
-          });
-          ctx.stroke();
+          if (shouldStroke) ctx.stroke();
         }
       }
     } finally {
       ctx.restore();
     }
+  };
+
+  const drawText = ({ text, screen, fontSizePx }: CanvasOverlayText) => {
+    if (!visibleElementIds.has(text.elementId) || fontSizePx <= 0) return;
+    const stroke = effectiveDrawingModifierStrokes?.get(text.elementId);
+    ctx.save();
+    ctx.translate(screen.x, screen.y);
+    if (text.angleDeg) ctx.rotate(-((text.angleDeg % 360) * Math.PI / 180));
+    ctx.font = `${fontSizePx}px ${fontFamily}`;
+    ctx.textAlign = "start";
+    ctx.textBaseline = "alphabetic";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = canvasTheme.background;
+    ctx.fillStyle = stroke ? drawingModifierColor(stroke, canvasTheme) : canvasTheme.foreground;
+    ctx.setLineDash([]);
+    for (const [line, contents] of text.text.replace(/\r\n?/g, "\n").split("\n").entries()) {
+      const y = (TEXT_LAYOUT_ASCENT_EM + line * TEXT_LAYOUT_LINE_HEIGHT_EM) * fontSizePx;
+      ctx.strokeText(contents, 0, y);
+      ctx.fillText(contents, 0, y);
+    }
+    ctx.restore();
+  };
+
+  drawImages();
+  const drawing = new Map<ElementId, () => void>();
+  for (const line of lines) drawing.set(line.elementId, () => drawLines([line]));
+  for (const arc of arcs) drawing.set(arc.elementId, () => drawArcs([arc]));
+  for (const curve of curves) drawing.set(curve.elementId, () => drawCurves([curve]));
+  for (const paths of [polylines, offsetLines, joinedPaths]) {
+    for (const path of paths) drawing.set(path.elementId, () => drawSegmentedPaths([path]));
   }
+  for (const mirror of mirrorGroups) drawing.set(mirror.ownerElementId, () => drawMirrors([mirror]));
+  for (const label of texts) drawing.set(label.text.elementId, () => drawText(label));
+  for (const id of drawingOrder.ids) drawing.get(id)?.();
+  drawPoints();
+  finalOutlines.forEach(draw => draw());
+  drawPoints(true);
+  drawErrorOverlay();
 };
