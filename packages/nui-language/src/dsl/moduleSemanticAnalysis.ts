@@ -1016,7 +1016,19 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // editor consumers can use them without reconstructing `instance::member`.
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const referenceTextStart = referenceSpan.end - referenceSpan.start === name.length + 1 ? 1 : 0;
-    const qualified = authoredExport ?? resolveQualifiedModuleExport(lookupIndex, ownerIndex, name, referenceSpan, referenceTextStart);
+    const path = parseDslReferenceToken(name);
+    // An absolute ordinary scalar path is rooted, even if a nearer
+    // same-name Module instance exists. Keep actual Module exports on
+    // their existing explicit-member path.
+    const rooted = !authoredExport && input.stagedRootScalarReferenceRoles && ownerIndex === null &&
+      path.absolute && path.segments.length > 1
+      ? resolveModuleLexicalPath(lookupIndex, ownerIndex, path) : null;
+    const rootedScalar = rooted?.kind === "resolved" && rooted.declaration.kind === "typedDeclaration" &&
+      rooted.declaration.statement.kind === "typedDeclaration" &&
+      scalarExpressionTypeOfDslValueType(rooted.declaration.statement.valueType)
+      ? rooted : null;
+    const qualified = authoredExport ?? (rootedScalar ? null :
+      resolveQualifiedModuleExport(lookupIndex, ownerIndex, name, referenceSpan, referenceTextStart));
     if (qualified?.kind === "deferred") {
       const scalarExport = qualifiedScalarExportFor(qualified);
       if (scalarExport?.kind === "scalar") {
@@ -1118,8 +1130,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         })
       };
     }
-    const record = recordSourceLookup(lookupIndex, ownerIndex, name, referenceSpan);
-    if (record.kind === "record") {
+    const record = rootedScalar ? null : recordSourceLookup(lookupIndex, ownerIndex, name, referenceSpan);
+    if (record?.kind === "record") {
       return {
         target: null,
         type: null,
@@ -1132,13 +1144,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         )
       };
     }
-    if (record.kind === "blocked") {
+    if (record?.kind === "blocked") {
       return { target: null, type: null, resolution: record.resolution === "outerCapture" ? "outerCapture" : record.resolution === "ambiguous" ? "invalid" : record.resolution, diagnostic: record.diagnostic };
     }
-    const path = parseDslReferenceToken(name);
-    const lookup = path.absolute || path.segments.length > 1
+    const lookup = rootedScalar ?? (path.absolute || path.segments.length > 1
       ? resolveModuleLexicalPath(lookupIndex, ownerIndex, path)
-      : resolveModuleLexicalDeclaration(lookupIndex, ownerIndex, name);
+      : resolveModuleLexicalDeclaration(lookupIndex, ownerIndex, name));
     if (lookup.kind === "parameter") {
       if (lookup.parameter.parameter.recordTypeIdentity) {
         return {
