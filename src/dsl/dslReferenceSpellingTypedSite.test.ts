@@ -482,3 +482,27 @@ it("uses only the fresh root's record template even when an ordinary saved impor
     ...second.compiled, recordDefinitionScalarTemplates: first.compiled.recordDefinitionScalarTemplates
   }, caret)).toEqual({});
 });
+
+it("spells only the authored nominal record receiver, even when aliases share a scalar backing", () => {
+  const text = [
+    "record Pair(width: number)",
+    "const original: Pair = Pair(width: 5)",
+    "const alias: Pair = original",
+    "const alternate: Pair = original",
+    "const sample: number = ::alias.width + alternate.width"
+  ].join("\n");
+  const { source, compiled, from, edit } = use(text, "::alias");
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(edit.shorten).toEqual({ from, to: from + 7, expectedText: "::alias", newText: "alias" });
+  expect(queryDslReferenceSpellingEdits(source, compiled, from + "::alias.".length + 1)).toEqual({});
+  const relative = source.normalizedSource.lastIndexOf("alternate.width");
+  expect(queryDslReferenceSpellingEdits(source, compiled, relative + 1).expand?.newText).toBe("::alternate");
+  const after = fixture(text.replace("::alias.width", "alias.width")).compiled;
+  expect(after.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const candidate of [compiled, after]) {
+    const typed = candidate.bindingVersions?.versionsById.get("typed-spelling:5")?.initializer;
+    expect(typed).toMatchObject({ kind: "binary", left: { kind: "reference" }, right: { kind: "reference" } });
+    if (typed?.kind !== "binary" || typed.left.kind !== "reference" || typed.right.kind !== "reference") throw new Error("missing field slots");
+    expect(typed.left.bindingId).toEqual(typed.right.bindingId);
+  }
+});
