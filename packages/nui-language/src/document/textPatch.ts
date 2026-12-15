@@ -421,11 +421,17 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
   const oldDocument = old.document!;
   const statementMap = old.statementMap!;
   const authoredEndpoints = authoredEndpointsForPatch(input);
-  const refsNew = documentDslRefs(newDocument.elements, undefined, undefined, undefined, authoredEndpoints);
-  const layout = layoutElementTree(newDocument.elements, refsNew, newDocument.evaluationLimitIndex);
   const newById = new Map(newDocument.elements.map((element) => [element.id, element]));
-  const updates = elementUpdateSet(oldDocument, newDocument, refsNew, authoredEndpoints);
   const preserveAuthoredReferences = sourceNamesAndParentsUnchanged(oldDocument.elements, newDocument.elements);
+  // Existing Source owns the Layer clause for an in-place model edit.
+  // Do not reuse the old lexical membership if a statement crosses scopes.
+  const sourceLayerMemberships = preserveAuthoredReferences && oldDocument.elements.every(element => {
+    const next = newById.get(element.id);
+    return next?.type === element.type && next.conditionalBranch === element.conditionalBranch;
+  }) ? oldDocument.sourceLayerMembershipsByElementId : undefined;
+  const refsNew = documentDslRefs(newDocument.elements, undefined, sourceLayerMemberships, undefined, authoredEndpoints);
+  const layout = layoutElementTree(newDocument.elements, refsNew, newDocument.evaluationLimitIndex);
+  const updates = elementUpdateSet(oldDocument, newDocument, refsNew, authoredEndpoints);
 
   // 文の実際の旧終端行(ヘッダ自身のendLineと、旧文書が次行単独 `{` を
   // 使っていた場合のopenBraceLineの大きい方)。v2正準出力はヘッダ行自身に
