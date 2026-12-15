@@ -6,18 +6,25 @@ const mocks = vi.hoisted(() => ({
   commands: new Map<string, (...args: never[]) => Promise<void>>(),
   proof: vi.fn(),
   information: vi.fn(),
+  choose: vi.fn(),
+  writeText: vi.fn(),
+  executeCommand: vi.fn(),
   token: { isCancellationRequested: false }
 }));
 
 vi.mock("vscode", () => ({
-  env: { language: "en" }, workspace: { fs: { isWritableFileSystem: () => true } },
-  commands: { registerCommand: (id: string, fn: (...args: never[]) => Promise<void>) => {
+  env: { language: "en", clipboard: {writeText: mocks.writeText} }, workspace: { fs: { isWritableFileSystem: () => true } },
+  commands: { executeCommand: mocks.executeCommand, registerCommand: (id: string, fn: (...args: never[]) => Promise<void>) => {
     mocks.commands.set(id, fn); return { dispose: () => mocks.commands.delete(id) };
   } },
   ProgressLocation: { Notification: 15 },
   window: {
     withProgress: (_options: unknown, body: (progress: unknown, token: typeof mocks.token) => Promise<void>) => body({}, mocks.token),
-    showInformationMessage: mocks.information
+    showInformationMessage: mocks.information,
+    showQuickPick: mocks.choose
+  },
+  Selection: class {
+    constructor(public anchor: number, public active: number) {}
   },
   Range: class {
     constructor(public start: number, public end: number) {}
@@ -28,12 +35,13 @@ vi.mock("../../src/geometry/geometryConstConversionProof", () => ({ proveGeometr
 
 import { conversionTicketFor, geometryConstConversionCommands, registerVscodeGeometryConstConversionFeature } from "./geometryConstConversionCommandFeature";
 
-const setup = (initial = "nui 1\r\npoint Subject = coordinate(x: 3, y: 4)\r\nline Edge = segment(start: (0, 0), end: Subject)", options: { caret?: number; direction?: GeometryConstConversionDirection; locale?: string } = {}) => {
+const setup = (initial = "nui 1\r\npoint Subject = coordinate(x: 3, y: 4)\r\nline Edge = segment(start: (0, 0), end: Subject)", options: { caret?: number; direction?: GeometryConstConversionDirection; locale?: string; authored?: true } = {}) => {
   let raw = initial;
   const source = { normalizedSource: raw.replace(/\r\n/g, "\n"), sourceRevision: 31 };
-  const preparsed = parseDslSnapshot(source);
+  const preparsed = parseDslSnapshot(source, options.authored);
   const compiled = compileDslDocument(source.normalizedSource, {
-    preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `host:${i}`]))
+    preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `host:${i}`])),
+    stagedRootScalarReferenceRoles: options.authored
   });
   type Range = { start: number; end: number };
   const document = {
@@ -52,21 +60,27 @@ const setup = (initial = "nui 1\r\npoint Subject = coordinate(x: 3, y: 4)\r\nlin
     document.version++;
     return true;
   });
-  const editor = { document, selection, selections: [selection], edit } as unknown as vscode.TextEditor;
+  const revealRange = vi.fn();
+  const editor = { document, selection, selections: [selection], edit, revealRange } as unknown as vscode.TextEditor;
   const readAuthority = vi.fn();
   const savedDependenciesAreCurrent = vi.fn(async () => true);
   readAuthority.mockReturnValue({ sourceRevision: source.sourceRevision, compiled, isCurrent: () => true, savedDependenciesAreCurrent });
   const transport = vi.fn();
-  const feature = registerVscodeGeometryConstConversionFeature({ activeSourceEditor: () => editor, readAuthority, transport,
+  let active: vscode.TextEditor | undefined = editor;
+  const feature = registerVscodeGeometryConstConversionFeature({ activeSourceEditor: () => active, readAuthority, transport,
     displayLanguageFor: () => options.locale ?? "en" });
   const execute = (ticket?: ReturnType<typeof conversionTicketFor>) =>
     mocks.commands.get(geometryConstConversionCommands[options.direction ?? "to-const"])!(...(ticket ? [ticket as never] : []));
-  return { document, editor, edit, replace, transport, readAuthority, savedDependenciesAreCurrent, feature, execute };
+  return { document, editor, edit, replace, revealRange, transport, readAuthority, savedDependenciesAreCurrent, feature, execute,
+    deactivate: () => { active = undefined; } };
 };
 
 beforeEach(() => {
   mocks.proof.mockReset().mockResolvedValue({ status: "proven" });
-  mocks.information.mockClear();
+  mocks.information.mockReset().mockResolvedValue(undefined);
+  mocks.choose.mockReset().mockResolvedValue(undefined);
+  mocks.writeText.mockReset().mockResolvedValue(undefined);
+  mocks.executeCommand.mockReset().mockImplementation((id, ...args) => mocks.commands.get(id)?.(...args as never[]));
   mocks.token.isCancellationRequested = false;
 });
 
@@ -95,6 +109,24 @@ describe("geometry const conversion Source transaction", () => {
     } finally { state.feature.dispose(); }
   });
 
+  it.each([
+    ["en", "Geometry ‘A’ has a move transformation and cannot be converted to const.", "Go to move transformation"],
+    ["ja", "図形『A』には移動操作（move）が適用されているため、constに変換できません。", "移動操作へ移動"]
+  ] as const)("#2388 explains the exact moved Layer refusal in %s", async (locale, message, action) => {
+    const original = ["nui 1", "layer Ink", "line A in Ink = segment(start: (0, 0), end: (3, 4))",
+      "move A (from: (0, 0), to: (1, 0))"].join("\r\n");
+    const state = setup(original, { caret: original.indexOf("A in"), locale });
+    try {
+      expect(state.readAuthority().compiled.diagnostics).toEqual([]);
+      await state.execute();
+      expect(mocks.information).toHaveBeenCalledExactlyOnceWith(message, action);
+      expect(state.document.getText()).toBe(original);
+      expect(state.edit).not.toHaveBeenCalled();
+      expect(mocks.proof).not.toHaveBeenCalled();
+      expect(state.transport).not.toHaveBeenCalled();
+    } finally { state.feature.dispose(); }
+  });
+
   it.each(["to-const", "to-drawable"] as const)("#2195 still converts at the exact code terminal for %s", async direction => {
     const header = direction === "to-const" ? "point A" : "const A: point";
     const replacement = direction === "to-const" ? "const A: point" : "point A";
@@ -110,11 +142,11 @@ describe("geometry const conversion Source transaction", () => {
   });
 
   it.each([
-    ["unsupported", "Cannot safely convert while preserving references and diagnostics."],
-    ["stale", "Cannot verify current Source or dependencies. Check the document and try again."],
-    ["rust-unavailable", "Rust geometry verification is unavailable; nothing was changed."],
-    ["runtime", "Cannot verify that the geometry and evaluation results are unchanged."]
-  ] as const)("#2195 retains the pre-existing %s rejection notice", async (kind, message) => {
+    ["unsupported", "Cannot verify that references and evaluation results are preserved. Source was not changed.", "Copy diagnostic information"],
+    ["stale", "Cannot verify current Source or dependencies. Check the document and try again.", undefined],
+    ["rust-unavailable", "The calculation engine could not verify the conversion. Source was not changed.", "Retry"],
+    ["runtime", "Cannot verify that references and evaluation results are preserved. Source was not changed.", "Copy diagnostic information"]
+  ] as const)("#2388 reports %s without inventing a more specific cause", async (kind, message, action) => {
     const source = "nui 1\npoint A = coordinate(x: 3, y: 4)  // keep comment";
     const state = setup(source, {
       direction: kind === "unsupported" ? "to-drawable" : "to-const",
@@ -123,12 +155,12 @@ describe("geometry const conversion Source transaction", () => {
     try {
       if (kind === "stale") state.savedDependenciesAreCurrent.mockResolvedValue(false);
       if (kind === "rust-unavailable" || kind === "runtime") {
-        mocks.proof.mockResolvedValue({ status: "rejected", reason: kind });
+        mocks.proof.mockResolvedValue({ status: "rejected", reason: kind === "runtime" ? "runtime-proof-failed" : kind });
       }
       await state.execute();
       expect(state.edit).not.toHaveBeenCalled();
       expect(state.document.getText()).toBe(source);
-      expect(mocks.information).toHaveBeenCalledExactlyOnceWith(message);
+      expect(mocks.information).toHaveBeenCalledExactlyOnceWith(message, ...(action ? [action] : []));
     } finally { state.feature.dispose(); }
   });
 
@@ -268,4 +300,237 @@ it.each([
       mocks.proof.mockReset().mockResolvedValue({ status: "proven" });
     }
   }
+});
+
+describe("#2388 native rejection actions with exact captured ownership", () => {
+  const moved = [
+    "nui 1", "layer Ink", "line A in Ink = segment(start: (0, 0), end: (3, 4))",
+    "move A (from: (0, 0), to: (1, 0))"
+  ].join("\r\n");
+
+  it("navigates to the proven CRLF move after selection without editing", async () => {
+    const state = setup(moved, { caret: moved.indexOf("A in") });
+    try {
+      mocks.information.mockResolvedValueOnce("Go to move transformation");
+      await state.execute();
+      const from = moved.indexOf("move A");
+      await vi.waitFor(() => expect(state.revealRange).toHaveBeenCalledExactlyOnceWith({start:from,end:from+4}));
+      expect(state.editor.selection).toEqual({anchor:from,active:from+4});
+      expect(state.edit).not.toHaveBeenCalled();
+      expect(state.document.getText()).toBe(moved);
+      expect(mocks.proof).not.toHaveBeenCalled();
+    } finally { state.feature.dispose(); }
+  });
+
+  const invalidations = ["version","dependency","dispose","cancel"] as const;
+  it.each(invalidations)("rejects a delayed action after %s changes", async invalidation => {
+      const state = setup(moved, { caret: moved.indexOf("A in") });
+      let choose!: (value:string) => void;
+      const notification = new Promise<string>(resolve => { choose=resolve; });
+      mocks.information.mockReturnValueOnce(notification);
+      try {
+        await state.execute();
+        expect(mocks.information).toHaveBeenCalledOnce();
+        if (invalidation === "version") state.document.version++;
+        if (invalidation === "dependency") state.savedDependenciesAreCurrent.mockResolvedValueOnce(false);
+        if (invalidation === "dispose") state.feature.dispose();
+        if (invalidation === "cancel") mocks.token.isCancellationRequested=true;
+        choose("Go to move transformation");
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(state.revealRange).not.toHaveBeenCalled();
+        expect(state.edit).not.toHaveBeenCalled();
+        expect(state.document.getText()).toBe(moved);
+      } finally { state.feature.dispose(); }
+    });
+
+  it("copies only the refusal classification on explicit request", async () => {
+    const original = "nui 1\npoint SecretName = coordinate(x: 3, y: 4)";
+    const state = setup(original, { caret: original.indexOf("SecretName"), direction: "to-drawable" });
+    try {
+      mocks.information.mockResolvedValueOnce("Copy diagnostic information");
+      await state.execute();
+      await vi.waitFor(() => expect(mocks.writeText).toHaveBeenCalledOnce());
+      expect(JSON.parse(mocks.writeText.mock.calls[0]![0])).toEqual({direction:"to-drawable",reason:"unsupported-or-stale"});
+      expect(state.edit).not.toHaveBeenCalled();
+    } finally { state.feature.dispose(); }
+  });
+
+  it("retries only the original checked command ticket", async () => {
+    const state = setup();
+    try {
+      const ticket = conversionTicketFor(state.editor);
+      mocks.proof.mockResolvedValueOnce({status:"rejected",reason:"rust-unavailable"});
+      mocks.information.mockResolvedValueOnce("Retry");
+      await state.execute();
+      await vi.waitFor(() => expect(state.edit).toHaveBeenCalledOnce());
+      expect(mocks.executeCommand).toHaveBeenCalledExactlyOnceWith(geometryConstConversionCommands["to-const"],ticket);
+      expect(mocks.proof).toHaveBeenCalledTimes(2);
+    } finally { state.feature.dispose(); }
+  });
+});
+
+describe("#2388 registered rejection text and navigation classification", () => {
+  const cases = [
+    {title:"constructor", marker:"R =", dir:"to-const", unproved:false, lines:[
+      "line A = segment(start: (0, 0), end: (100, 0))", "line B = segment(start: (100, 0), end: (100, 10))",
+      "arc R = corner(end1: A#end, end2: B#start, radius: 10)"
+    ], en:"Conversion from corner to const is not supported.",
+    ja:"cornerによる図形構築は、現在constへの変換に対応していません。"},
+    {title:"alias", marker:"A: point", dir:"to-drawable", unproved:false, lines:[
+      "const Origin: point = coordinate(x: 0, y: 0)", "const A: point = Origin"
+    ], en:"A const that references another geometry cannot currently be converted to drawable geometry.",
+    ja:"別の図形を参照しているconstは、現在描画ジオメトリへの変換に対応していません。"},
+    {title:"exported", marker:"A =", dir:"to-const", unproved:false, lines:[
+      "module Panel() {", "  point A = coordinate(x: 3, y: 4)", "  export { Shared: A }", "}", "instance I = Panel()"
+    ], en:"Cannot convert exported Module geometry because external references may be affected.",
+    ja:"Moduleの公開図形は、外部からの参照に影響する可能性があるため変換できません。"},
+    {title:"private occurrence", marker:"A =", dir:"to-const", unproved:true, lines:[
+      "module Panel() {", "  point A = coordinate(x: 3, y: 4)", "}", "instance I = Panel()"
+    ], en:"Cannot verify that references and evaluation results are preserved. Source was not changed.",
+    ja:"変換前後で参照や計算結果が維持されることを確認できませんでした。ソースは変更されていません。"},
+    {title:"layout origin", marker:"A =", dir:"to-const", unproved:false, lines:[
+      "group Pattern {", "  point A = coordinate(x: 3, y: 4)", "}", "layout L {",
+      "  place Pattern(origin: Pattern::A, at: (10, 20))", "}",
+      "print Paper(layout: L, layers: [default], paper: a4, overlap: 0)"
+    ], en:"Geometry ‘A’ is used as an output layout origin and cannot be converted to const.",
+    ja:"図形『A』は出力レイアウトの基準として使用されているため、constに変換できません。",
+    action:{en:"Go to output setting",ja:"出力設定へ移動", token:"Pattern::A"}},
+    {title:"drawable-specific", marker:"A =", dir:"to-const", unproved:false, lines:[
+      "line A = segment(start: (0, 0), end: (3, 4))", "point B = coordinate(x: A#style#width, y: 0)"
+    ], en:"Geometry ‘B’ references information specific to drawable geometry ‘A’. Cannot convert to const while preserving this reference.",
+    ja:"図形『B』が図形『A』の描画ジオメトリ固有の情報を参照しています。この参照を保持したままconstに変換できません。",
+    action:{en:"Go to reference",ja:"参照箇所へ移動",token:"A#"}},
+    {title:"affected missing binding", marker:"A =", dir:"to-const", unproved:false, lines:[
+      "const broken: number = missing", "point A = coordinate(x: broken, y: 4)"
+    ], en:"Cannot resolve ‘missing’, referenced by geometry ‘A’. Fix the reference error and try again.",
+    ja:"図形『A』が参照している『missing』を解決できません。参照エラーを修正してから再試行してください。",
+    action:{en:"Go to reference error",ja:"参照エラーへ移動",token:"missing"}}
+  ] as const;
+  const localized = cases.flatMap(entry => (["en","ja"] as const).map(locale => ({...entry,locale})));
+  it.each(localized)("shows one proved $title notice ($locale)", async entry => {
+      const original = ["nui 1",...entry.lines].join("\r\n");
+      const state = setup(original, { direction:entry.dir, caret:original.indexOf(entry.marker), locale:entry.locale, authored:true });
+      const action = "action" in entry ? entry.action : undefined;
+      const button = action?.[entry.locale] ?? (entry.unproved
+        ? entry.locale==="ja" ? "診断情報をコピー" : "Copy diagnostic information" : undefined);
+      try {
+        expect(state.readAuthority().compiled.document).not.toBeNull();
+        expect(state.readAuthority().compiled.diagnostics).toEqual([]);
+        if (action) mocks.information.mockResolvedValueOnce(button);
+        await state.execute();
+        expect(mocks.information).toHaveBeenCalledExactlyOnceWith(entry[entry.locale], ...(button ? [button] : []));
+        if (action) {
+          const from = original.indexOf(action.token);
+          await vi.waitFor(() => expect(state.revealRange).toHaveBeenCalledExactlyOnceWith({
+            start:from, end:from+(action.token === "A#" ? 1 : action.token.length)
+          }));
+        }
+        expect(state.document.getText()).toBe(original);
+        expect(state.edit).not.toHaveBeenCalled();
+        expect(mocks.proof).not.toHaveBeenCalled();
+      } finally { state.feature.dispose(); }
+    });
+
+  it.each([false,true])("uses native choice for proved multiple moves; selected=%s", async choose => {
+    const original = ["nui 1","line A = segment(start: (0, 0), end: (3, 4))",
+      "move A (from: (0, 0), to: (1, 0))","move A (from: (1, 0), to: (2, 0))"].join("\r\n");
+    const state = setup(original,{caret:original.indexOf("A ="),authored:true});
+    try {
+      mocks.information.mockResolvedValueOnce("Select a related transformation");
+      mocks.choose.mockImplementationOnce(async items => choose ? items[1] : undefined);
+      await state.execute();
+      await vi.waitFor(() => expect(mocks.choose).toHaveBeenCalledOnce());
+      expect(mocks.choose.mock.calls[0]![0]).toHaveLength(2);
+      expect(mocks.choose.mock.calls[0]![1]).toMatchObject({ignoreFocusOut:true});
+      if (choose) await vi.waitFor(() => expect(state.revealRange).toHaveBeenCalledExactlyOnceWith({
+        start:original.lastIndexOf("move A"),end:original.lastIndexOf("move A")+4
+      }));
+      else {
+        await new Promise<void>(resolve=>setImmediate(resolve));
+        expect(state.revealRange).not.toHaveBeenCalled();
+      }
+      expect(state.edit).not.toHaveBeenCalled();
+    } finally { state.feature.dispose(); }
+  });
+
+  it.each(["en","ja"] as const)("uses a proved updated-Source notice, not the unknown-freshness text (%s)", async locale => {
+    const state = setup(undefined,{locale});
+    try {
+      mocks.proof.mockImplementationOnce(async () => {
+        state.document.version++;
+        return {status:"rejected",reason:"stale"};
+      });
+      await state.execute();
+      expect(mocks.information).toHaveBeenCalledExactlyOnceWith(locale==="ja"
+        ? "ソースまたは依存ファイルが更新されたため、変換を中止しました。もう一度実行してください。"
+        : "Source or dependencies changed. Conversion was stopped. Run the command again.");
+      expect(state.edit).not.toHaveBeenCalled();
+    } finally { state.feature.dispose(); }
+  });
+
+  it("distinguishes a proved result change from missing runtime proof", async () => {
+    const state=setup();
+    try {
+      mocks.proof.mockResolvedValueOnce({status:"rejected",reason:"runtime-proof-failed",changed:true});
+      await state.execute();
+      expect(mocks.information).toHaveBeenCalledExactlyOnceWith("Conversion would change geometry or evaluation results. Conversion was stopped.");
+      expect(state.edit).not.toHaveBeenCalled();
+    } finally { state.feature.dispose(); }
+  });
+});
+
+it.each(["copy","retry"] as const)("#2388 rechecks %s after the last awaited guard", async action => {
+  const source = "nui 1\npoint A = coordinate(x: 3, y: 4)";
+  const state = setup(source, { caret:source.indexOf("A ="), direction:action==="copy" ? "to-drawable" : "to-const" });
+  try {
+    if (action === "retry") mocks.proof.mockResolvedValueOnce({status:"rejected", reason:"rust-unavailable"});
+    mocks.information.mockResolvedValueOnce(action==="copy" ? "Copy diagnostic information" : "Retry");
+    state.savedDependenciesAreCurrent.mockResolvedValueOnce(true).mockImplementationOnce(() => {
+      // Invalidate the ticket after saved() has checked currentness but before
+      // the detached notification continuation can dispatch the selected action.
+      queueMicrotask(() => queueMicrotask(() => { state.document.version++; }));
+      return Promise.resolve(true);
+    });
+    await state.execute();
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    expect(state.document.version).toBe(8);
+    expect(mocks.writeText).not.toHaveBeenCalled();
+    expect(mocks.executeCommand).not.toHaveBeenCalled();
+    expect(state.edit).not.toHaveBeenCalled();
+  } finally { state.feature.dispose(); }
+});
+
+it.each(["supersede","close","deactivate"] as const)("#2388 ignores selection from Quick Pick after %s", async invalidation => {
+  const original = ["nui 1","line A = segment(start: (0, 0), end: (3, 4))",
+    "move A (from: (0, 0), to: (1, 0))","move A (from: (1, 0), to: (2, 0))"].join("\r\n");
+  const state = setup(original,{caret:original.indexOf("A ="),authored:true});
+  try {
+    let select!: (value: {label:string}) => void;
+    mocks.information.mockResolvedValueOnce("Select a related transformation");
+    mocks.choose.mockImplementationOnce(() => new Promise<{label:string}>(resolve=>{select=resolve;}));
+    await state.execute();
+    await vi.waitFor(() => expect(mocks.choose).toHaveBeenCalledOnce());
+    if (invalidation === "supersede") await state.execute();
+    else if (invalidation === "close") state.document.isClosed = true;
+    else state.deactivate();
+    select(mocks.choose.mock.calls[0]![0][1]);
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    expect(state.revealRange).not.toHaveBeenCalled();
+    expect(state.edit).not.toHaveBeenCalled();
+    expect(state.document.getText()).toBe(original);
+  } finally { state.feature.dispose(); }
+});
+
+it("#2388 navigates to the original operation token in a multiline CRLF move", async () => {
+  const original = ["nui 1","line A = segment(start: (0, 0), end: (3, 4))","move A (",
+    "  from: (0, 0),","  to: (1, 0)",")"].join("\r\n");
+  const state = setup(original,{caret:original.indexOf("A ="),locale:"ja",authored:true});
+  try {
+    mocks.information.mockResolvedValueOnce("移動操作へ移動");
+    await state.execute();
+    const start=original.indexOf("move");
+    await vi.waitFor(() => expect(state.revealRange).toHaveBeenCalledExactlyOnceWith({start,end:start+4}));
+    expect(state.document.getText()).toBe(original);
+    expect(state.edit).not.toHaveBeenCalled();
+  } finally { state.feature.dispose(); }
 });
