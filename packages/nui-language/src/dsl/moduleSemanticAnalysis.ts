@@ -5648,7 +5648,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             indexedSource,
             indexedSpan,
             elementType.identity,
-            indexedOptionalRecord
+            indexedOptionalRecord,
+            [],
+            collectionValue && hasOrdinaryAbsoluteCollection(lookupIndex, ownerIndex, collectionPath)
+              ? { name: reference.elementName, statementId: collectionValue.statementId } : undefined
           );
           if (recordReference.target?.kind === "recordCollectionIndex") {
             const definition = recordDefinitionFor(elementType.identity);
@@ -6452,7 +6455,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     span: DslSpan,
     expectedTypeIdentity: RecordTypeIdentity | null,
     allowOptionalReference = false,
-    localBindings: readonly CollectionControlFlowBinding[] = []
+    localBindings: readonly CollectionControlFlowBinding[] = [],
+    selectedOrdinaryCollection?: { name: string; statementId: StatementIdentity }
   ): ModuleRecordReferenceSemantic => {
     const invalid = (
       resolution: ModuleRecordReferenceSemantic["resolution"],
@@ -6492,10 +6496,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const path = parseDslReferenceToken(base);
       const physicalSpan = (range: DslSpan) => logicalSource ? range : { start: span.start + range.start, end: span.start + range.end };
       const authored = node.authoredMember;
+      const sameOrdinaryCollection = selectedOrdinaryCollection?.name === base &&
+        ordinaryAbsoluteGroupDeclaration(statementIndex, ownerIndex, path)?.statementId === selectedOrdinaryCollection.statementId;
       const qualified = authored ? resolveAuthoredInstanceExport(statementIndex, ownerIndex,
         { name: authored.receiver.name, nameSpan: physicalSpan(authored.receiver.nameSpan) },
         { name: authored.member.name, nameRange: physicalSpan(authored.member.nameRange) })
-        : path.segments.length > 1 && !hasOrdinaryAbsoluteCollection(statementIndex, ownerIndex, path)
+        : path.segments.length > 1 && !sameOrdinaryCollection
           ? resolveQualifiedModuleExport(statementIndex, ownerIndex, base, baseSpan) : null;
       const deferredQualified = qualified?.kind === "deferred" ? qualified : null;
       if ((authored && !deferredQualified) || (input.stagedRootScalarReferenceRoles && deferredQualified && !authored)) {

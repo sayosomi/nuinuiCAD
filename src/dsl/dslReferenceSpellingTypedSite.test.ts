@@ -904,3 +904,67 @@ it.each([false, true])("selects a collection's base and index inside a point off
     });
   }
 });
+
+it.each([false, true])("spells exact ordinary collection branch, scrutinee and literal slots (rooted=%s)", absolute => {
+  const name = (bare: string) => absolute ? `::${bare}` : bare;
+  const { source, compiled } = fixture([
+    "const gate: boolean = true",
+    "const input: number[] = [7]",
+    "const maybe: number[]? = [7]",
+    "const n: number = 7",
+    `const a: number[] = if (${name("gate")}) { ${name("input")} } else { [${name("n")}] }`,
+    `const b: number[] = match ${name("maybe")} { none => input some values => ${name("maybe")} ?? values }`,
+    `const c: number[] = ${name("maybe")} ?? input`,
+    "point Probe = coordinate(x: a[0] + b[0], y: c[0])"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const program = compiled.typedDependencyGraph?.scalarCollectionOccurrences;
+  expect(program?.get("typed-spelling:5")).toMatchObject({kind: "if", condition: {bindingId: "binding:typed-spelling:1"},
+    thenValueId: "typed-spelling:5:then", elseValueId: "typed-spelling:5:else"});
+  expect(program?.get("typed-spelling:5:then")).toMatchObject({kind: "alias", targetValueId: "typed-spelling:2"});
+  expect(program?.get("typed-spelling:5:else")).toMatchObject({kind: "literal",
+    members: [{kind: "binding", bindingId: "binding:typed-spelling:4"}]});
+  expect(program?.get("typed-spelling:6")).toMatchObject({kind: "match",
+    scrutinee: {kind: "optionalMember", member: "length", target: {kind: "collectionLength", collectionValueId: "typed-spelling:3"}},
+    arms: [{label: "none"}, {label: "some", collectionBinderId: expect.any(String)}]});
+  const match = program?.get("typed-spelling:6");
+  if (match?.kind !== "match" || !match.arms[1]?.collectionBinderId) throw new Error("missing typed optional-match binder");
+  expect(program?.get("typed-spelling:6:arm:none")).toMatchObject({kind: "alias", targetValueId: "typed-spelling:2"});
+  expect(program?.get("typed-spelling:6:arm:some:left")).toMatchObject({kind: "alias", targetValueId: "typed-spelling:3"});
+  expect(program?.get("typed-spelling:6:arm:some:right")).toMatchObject({kind: "alias", targetValueId: match.arms[1].collectionBinderId});
+  expect(program?.get("typed-spelling:7:left")).toMatchObject({kind: "alias", targetValueId: "typed-spelling:3"});
+  expect(program?.get("typed-spelling:7:right")).toMatchObject({kind: "alias", targetValueId: "typed-spelling:2"});
+  const offset = source.normalizedSource.indexOf("const a:");
+  const tail = source.normalizedSource.slice(offset);
+  for (const [pattern, bare] of [
+    [/if \((?:::)?gate\)/, "gate"], [/\{ (?:::)?input \}/, "input"], [/\[(?:::)?n\]/, "n"],
+    [/match (?:::)?maybe/, "maybe"], [/=> (?:::)?maybe \?\? values/, "maybe"], [/= (?:::)?maybe \?\? input/, "maybe"]
+  ] as const) {
+    const hit = tail.match(pattern);
+    if (hit?.index === undefined) throw new Error(`fixture missing ${bare}`);
+    const token = name(bare);
+    const from = offset + hit.index + hit[0].indexOf(token);
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1)[absolute ? "shorten" : "expand"]).toEqual({
+      from, to: from + token.length, expectedText: token, newText: absolute ? bare : `::${bare}`
+    });
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: undefined }, from + 1)).toEqual({});
+  }
+});
+
+it("refuses binder capture when shortening a match arm's rooted collection reference", () => {
+  const { source, compiled } = fixture([
+    "const input: number[]? = [7]",
+    "const separate: number[]? = [7]",
+    "const selected: number[] = match separate { none => [0] some input => ::input ?? input }",
+    "point Probe = coordinate(x: selected[0], y: 0)"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const program = compiled.typedDependencyGraph?.scalarCollectionOccurrences;
+  const match = program?.get("typed-spelling:3");
+  if (match?.kind !== "match" || !match.arms[1]?.collectionBinderId) throw new Error("missing binder");
+  expect(program?.get("typed-spelling:3:arm:some:left")).toMatchObject({kind: "alias", targetValueId: "typed-spelling:1"});
+  expect(program?.get("typed-spelling:3:arm:some:right")).toMatchObject({kind: "alias", targetValueId: match.arms[1].collectionBinderId});
+  for (const from of [source.normalizedSource.indexOf("::input"), source.normalizedSource.lastIndexOf("input")]) {
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1)).toEqual({});
+  }
+});
