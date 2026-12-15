@@ -21,7 +21,7 @@ import * as vscode from "vscode";
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, inject, it, vi } from "vitest";
+import { afterEach, describe, expect, inject, it, vi, type Mock } from "vitest";
 import { AutomationDocument } from "@nuinuicad/nui-language/document";
 import {
   compileDslDocument,
@@ -108,7 +108,7 @@ type TestDocument = {
   languageId?: string;
   version: number;
   readonly lineCount: number;
-  uri: { scheme: string; fsPath: string; toString: () => string };
+  uri: vscode.Uri;
   isDirty?: boolean;
   getText: () => string;
   offsetAt: (position: { line: number; character: number }) => number;
@@ -137,7 +137,7 @@ type TestEditor = {
   selections: MockSelection[];
   edit: ReturnType<typeof vi.fn>;
   editBuilder: { replace: ReturnType<typeof vi.fn>; insert: ReturnType<typeof vi.fn> };
-  revealRange?: ReturnType<typeof vi.fn>;
+  revealRange: Mock<vscode.TextEditor["revealRange"]>;
 };
 
 type TestPanel = {
@@ -156,7 +156,7 @@ type TestPanel = {
     onDidReceiveMessage: ReturnType<typeof vi.fn>;
   };
   reveal: ReturnType<typeof vi.fn>;
-  dispose: ReturnType<typeof vi.fn>;
+  dispose: Mock<() => void>;
   onDidDispose: ReturnType<typeof vi.fn>;
   onDidChangeViewState: ReturnType<typeof vi.fn>;
 };
@@ -184,6 +184,18 @@ type TestStatusBarItem = {
   hide: ReturnType<typeof vi.fn>;
   dispose: ReturnType<typeof vi.fn>;
 };
+
+const testUri = vi.hoisted(() => (value: string, fsPath: string, scheme: string): vscode.Uri => ({
+  scheme,
+  authority: "",
+  path: fsPath,
+  fsPath,
+  query: "",
+  fragment: "",
+  with: () => { throw new Error("Unexpected mutation of a URI in the extension fixture."); },
+  toString: () => value,
+  toJSON: () => ({ scheme, authority: "", path: fsPath, query: "", fragment: "" })
+}));
 
 const mocks = vi.hoisted(() => ({
   writeReferenceClipboard: vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined),
@@ -594,12 +606,10 @@ vi.mock("vscode", () => {
     },
     Uri: {
       joinPath: vi.fn((...parts: unknown[]) => parts.join("/")),
-      file: vi.fn((fsPath: string) => ({ scheme: "file", fsPath, toString: () => `file://${fsPath}` })),
-      parse: vi.fn((value: string) => ({
-        scheme: value.split(":", 1)[0] ?? "",
-        fsPath: value.replace(/^file:\/\//, ""),
-        toString: () => value
-      }))
+      file: vi.fn((fsPath: string) => testUri(`file://${fsPath}`, fsPath, "file")),
+      parse: vi.fn((value: string) => testUri(
+        value, value.replace(/^file:\/\//, ""), value.split(":", 1)[0] ?? ""
+      ))
     },
     ViewColumn: { Beside: 2 },
     ExtensionMode: { Production: 1, Development: 2, Test: 3 },
@@ -774,7 +784,7 @@ const documentFor = (
     fileName,
     version: 1,
     get lineCount() { return lineStartsFor().length; },
-    uri: { scheme: uri.startsWith("file:") ? "file" : "untitled", fsPath: fileName, toString: () => uri },
+    uri: testUri(uri, fileName, uri.startsWith("file:") ? "file" : "untitled"),
     isDirty: false,
     getText: () => {
       document.onGetText?.();
@@ -23173,7 +23183,7 @@ it("#2350 Problems authority preserves ordinary and explicit rows during automat
     const expensiveProof = vi.spyOn(host, "isSavedGraphSnapshotCurrent");
     const ordinaryAuthority = vi.spyOn(host, "diagnosticsStateFor");
     const fromWrite = collection.set.mock.calls.length;
-    const uri = { scheme: "file", fsPath: leafPath, toString: () => leafUri };
+    const uri = testUri(leafUri, leafPath, "file");
     mocks.savedFileWatchers[0]!.change!(uri);
     observation = changes.mock.results[0]!.value;
     await bytesObserved;

@@ -13,5 +13,5 @@
     "outDir": "dist",
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "../src/vite-env.d.ts"]
+  "include": ["src/**/*.ts", "../src/vite-env.d.ts", "../src/test/setup.ts"]
 }
