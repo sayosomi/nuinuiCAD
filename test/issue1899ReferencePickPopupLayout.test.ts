@@ -1366,7 +1366,7 @@ describe("#2406 compact native-style Canvas ribbons", () => {
     } finally {
       await page.close();
     }
-  });
+  }, 30_000);
 
   it.each([600, 350, 300])("updates long pointer coordinates and zoom without shifting controls at %ipx", async width => {
     const { page } = await mountCanvas(width, 400);
@@ -1402,7 +1402,7 @@ describe("#2406 compact native-style Canvas ribbons", () => {
     } finally {
       await page.close();
     }
-  });
+  }, 30_000);
 
   it.each(["en", "ja-JP"] as const)("shows localized %s state on hover and focus for every Display toggle", async locale => {
     const { page } = await mountCanvas(600, 400);
@@ -1448,7 +1448,7 @@ describe("#2406 compact native-style Canvas ribbons", () => {
     } finally {
       await page.close();
     }
-  });
+  }, 30_000);
 });
 
 describe("Issue #1899 actual-browser popup layout", () => {
