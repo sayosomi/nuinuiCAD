@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
+import { evaluatePreparedRust, prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { renderCanvasGeometry } from "../src/components/canvasRenderer";
-import { projectCanvasFills } from "../src/components/canvasFillPresentation";
+import { canvasFillInteriorHitTest, projectCanvasFills } from "../src/components/canvasFillPresentation";
 import { DEFAULT_CANVAS_GRID_SETTINGS } from "../src/components/canvasGrid";
 import { hitTestCanvasGeometry } from "../src/components/DrawingCanvasHitTest";
 import { useCanvasOverlayData } from "../src/components/useCanvasOverlayData";
@@ -76,6 +77,121 @@ describe("Issue 1583 production Rust and Canvas reproduction controls", () => {
     });
     expect(paint).toEqual([["#506070", 0.5, "nonzero"]]);
     expect(context.stroke).not.toHaveBeenCalled();
+  });
+
+  it("#2404 draws curved joins, offsets, and authored/runtime style owners through actual Rust", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "style Paint {",
+      "  fill: #506070,",
+      "  width: 0px,",
+      "}",
+      "module Sample() {",
+      "  style Cloth {",
+      "    fill: #aabb11,",
+      "    width: 0px,",
+      "  }",
+      "  line Piece[Cloth] = polyline(points: [(100, 0), (110, 0), (110, 10)], closed: true)",
+      "}",
+      "instance A = Sample()",
+      "line Base[Paint] = polyline(points: [(10, 20), (20, 20), (20, 30), (10, 30)], closed: true)",
+      "line Offset[Paint] = offset(sources: [Base], distance: 1, side: @right, closed: true, suppressTrimWarnings: false)",
+      "line Floor = segment(start: (0, 0), end: (10, 0))",
+      "arc ArcSide = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+      "curve Return = bezier(start: (0, 10), end: (0, 0), startAngle: 230, startLength: 2, endAngle: 270, endLength: 2)",
+      "line Joined[Paint] = join(paths: [Floor, ArcSide, Return], closed: true)",
+      "transformCopy Copies[Paint](startPoint: (10, 20), endPoint: (40, 20), parts: [Patch: Base])",
+      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "  line Generated[Paint] = polyline(points: [(60 + 20*i, 0), (70 + 20*i, 0), (70 + 20*i, 10)], closed: true)",
+      "}",
+      "line Reflected = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
+    ].join("\n"), true);
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const prepared = prepareRustEvaluation(fixture.elements, optionsFor(fixture));
+    expect(prepared.rustEligible).toBe(true);
+    const evaluation = await evaluatePreparedRust(prepared, input => rust.evaluateInput(input));
+    expect(evaluation.errors).toEqual([]);
+    expect(evaluation.warnings).toEqual([]);
+    const fills = projectCanvasFills(evaluation);
+    const visible = new Set(evaluation.effectiveVisibleElementIds);
+    expect([...fills.values()].map(({ geometry, paint }) =>
+      [geometry.name, geometry.kind, paint.color, visible.has(geometry.elementId)])).toEqual([
+      ["Piece", "polyline", { kind: "fixed", hex: "#aabb11" }, true],
+      ["Base", "polyline", { kind: "fixed", hex: "#506070" }, true],
+      ["Offset", "offsetLine", { kind: "fixed", hex: "#506070" }, true],
+      ["Joined", "joinedPath", { kind: "fixed", hex: "#506070" }, true],
+      ["Patch", "offsetLine", { kind: "fixed", hex: "#506070" }, true],
+      ["[i=0] Generated", "polyline", { kind: "fixed", hex: "#506070" }, true],
+      ["[i=1] Generated", "polyline", { kind: "fixed", hex: "#506070" }, true]
+    ]);
+    const joined = [...fills.values()].find(x => x.geometry.name === "Joined")!.geometry;
+    const base = [...fills.values()].find(x => x.geometry.name === "Base")!.geometry;
+    const reflected = fixture.elements.find(x => x.name === "Reflected")!;
+    const preview = evaluation.mirrorCopyPreviews?.get(reflected.id);
+    if (!preview) throw new Error("missing actual native mirror preview");
+    expect(preview.groups[0]).toMatchObject({ sourceElementId: base.elementId, closed: true,
+      fill: { color: { kind: "fixed", hex: "#506070" }, opacity: 1 } });
+    expect(fills.has(reflected.id)).toBe(false); // Preview is never a selectable drawable.
+    const paths = [...evaluation.computedGeometry.values()];
+    const colors: string[] = [];
+    const context = {
+      globalAlpha: 1, fillStyle: "", beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), arc: vi.fn(), bezierCurveTo: vi.fn(),
+      setLineDash: vi.fn(), clearRect: vi.fn(), fillRect: vi.fn(), save: vi.fn(), restore: vi.fn(), setTransform: vi.fn(),
+      fill() { colors.push(this.fillStyle); }, stroke: vi.fn()
+    };
+    const render = (ids: Set<string>) => renderCanvasGeometry({
+      ctx: context as unknown as CanvasRenderingContext2D, size: viewportSize, viewport: canvasViewport,
+      lines: [], arcs: [], curves: [], points: [], canvasFills: fills,
+      offsetLines: paths.filter(geometry => geometry.kind === "offsetLine"),
+      joinedPaths: paths.filter(geometry => geometry.kind === "joinedPath"),
+      polylines: paths.filter(geometry => geometry.kind === "polyline"),
+      mirrorCopyPreviews: evaluation.mirrorCopyPreviews, visibleElementIds: ids,
+      selectedElementIdSet: new Set(), selectedElementId: null, effectiveDrawingModifierStrokes: evaluation.effectiveDrawingModifierStrokes,
+      canvasGridSettings: { ...DEFAULT_CANVAS_GRID_SETTINGS, enabled: false },
+      showCanvasPoints: false, isPointPickActive: false, isNumericReferencePickActive: false, isLinePickActive: false
+    });
+    render(visible);
+    expect(colors.splice(0)).toEqual(["#aabb11", "#506070", "#506070", "#506070", "#506070", "#506070", "#506070", "#506070"]);
+    expect(context.arc).toHaveBeenCalledTimes(1);
+    expect(context.bezierCurveTo).toHaveBeenCalledTimes(1);
+    expect(context.stroke).not.toHaveBeenCalled();
+    const withoutSource = new Set(visible);
+    withoutSource.delete(base.elementId);
+    render(withoutSource);
+    expect(colors).toHaveLength(6); // The source's own fill and its mirror group's fill both disappear.
+
+    class TracePath {
+      moveTo = vi.fn();
+      lineTo = vi.fn();
+      arc = vi.fn();
+      bezierCurveTo = vi.fn();
+    }
+    const originalPath = globalThis.Path2D;
+    vi.stubGlobal("Path2D", TracePath);
+    try {
+      for (const view of [canvasViewport, { panX: 18, panY: -11, zoom: 2 }]) {
+        const origin = worldToScreen({ x: 0, y: 0 }, viewportSize, view);
+        const hitContext = {
+          ...context,
+          isPointInPath: vi.fn((path: TracePath, x: number, y: number, rule: string) => {
+            expect(path.arc).toHaveBeenCalledWith(origin.x, origin.y, 10 * view.zoom, -0, -Math.PI / 2, true);
+            expect(path.bezierCurveTo).toHaveBeenCalledTimes(1);
+            expect(rule).toBe("nonzero");
+            const dx = (x - origin.x) / view.zoom, dy = (origin.y - y) / view.zoom;
+            // For x > 0 the authored contour is a quadrant of radius 10.
+            return dx > 0 && dy > 0 && dx * dx + dy * dy < 100;
+          })
+        };
+        const hit = canvasFillInteriorHitTest(fills, viewportSize, view,
+          () => hitContext as unknown as CanvasRenderingContext2D);
+        expect(hit(joined.elementId, worldToScreen({ x: 5, y: 4 }, viewportSize, view))).toBe(true);
+        expect(hit(joined.elementId, worldToScreen({ x: 8, y: 8 }, viewportSize, view))).toBe(false);
+        expect(hit(reflected.id, worldToScreen({ x: 5, y: 4 }, viewportSize, view))).toBe(false);
+        expect(hitContext.setTransform).toHaveBeenCalledWith(1, 0, 0, 1, 0, 0);
+      }
+    } finally {
+      vi.stubGlobal("Path2D", originalPath);
+    }
   });
 
   it.each([

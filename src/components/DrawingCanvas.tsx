@@ -1699,7 +1699,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     selectedElementIds: readonly ElementId[];
   } | null>(null);
   const rememberReferenceCopyClick = useCallback((elementId: ElementId, screen: ScreenPoint) => {
-    if (!hostAdapter.publishCanvasReferenceCopyReady) return;
+    if (!hostAdapter.publishCanvasReferenceCopyReady ||
+        !hitCandidatesAt(screen, true).some(candidate => candidate.elementId === elementId)) return;
     const ui = useCadUiStore.getState();
     const selection = ui.selectionSubject;
     const selected = selection.kind === "generated" ? selection.generatedElementId === elementId
@@ -1711,7 +1712,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       revision: hostAdapter.getCurrentCanonicalDocument().sourceRevision,
       selection, selectedElementIds: ui.selectedElementIds
     };
-  }, [canvasViewport, evaluation, hostAdapter, viewportSize]);
+  }, [canvasViewport, evaluation, hitCandidatesAt, hostAdapter, viewportSize]);
   const referenceCopyAnchorFor = (elementId: ElementId): ScreenPoint | null => {
     const geometry = evaluation.computedGeometry.get(elementId);
     if (!geometry || (!visibleElementIds.has(elementId) && !generatedHitEligibility?.has(elementId))) return null;
@@ -2495,9 +2496,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       previewOverlapSelection(overlapSelectionBefore, elementId, selectionMode);
     } else {
       hostAdapter.selectElement(elementId, selectionMode);
-      if (selectionMode === "replace" && hitCandidatesAt(screen, includeGenerated).some(candidate => candidate.elementId === elementId)) {
-        rememberReferenceCopyClick(elementId, screen);
-      }
+      if (selectionMode === "replace") rememberReferenceCopyClick(elementId, screen);
     }
     if (canvasSelectionContainsReadOnly(useCadUiStore.getState(), elementId) ||
         !interactiveOverlayPoints.some(({ point }) => point.elementId === elementId)) {
@@ -3470,9 +3469,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         if (candidates.length > 1) openOverlapSession(screen, candidates, generated.selectionMode);
         else if (generated.selectionMode === "replace") {
           hostAdapter.generatedSelection?.onSelect(generated.elementId);
-          if (hitCandidatesAt(screen, true).some(candidate => candidate.elementId === generated.elementId)) {
-            rememberReferenceCopyClick(generated.elementId, screen);
-          }
+          rememberReferenceCopyClick(generated.elementId, screen);
         } else {
           hostAdapter.generatedSelection?.onSelect(generated.elementId, generated.selectionMode);
         }

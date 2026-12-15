@@ -150,6 +150,7 @@ export const viewModeCommandDefinitions = {
   toggleCanvasFills: {
     id: "toggleCanvasFills",
     label: "Toggle Canvas Fills",
+    flushPolicy: "editor-owned",
     run: () => {
       const { showCanvasFills, setShowCanvasFills } = useCadUiStore.getState();
       setShowCanvasFills(!showCanvasFills);

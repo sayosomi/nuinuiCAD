@@ -652,6 +652,80 @@ describe("DrawingCanvas rendering", () => {
       vi.stubGlobal("Path2D", undefined);
     }
   });
+  it("#2404 confirms ordinary filled overlaps without creating an off-outline copy anchor", async () => {
+    const source = ["nui 1", "style Paint {", "  fill: #325578,", "}",
+      "line Back [Paint] = polyline(points: [(0, 0), (40, 0), (40, 40), (0, 40)], closed: true)",
+      "line Front [Paint] = polyline(points: [(15, 10), (55, 10), (55, 50), (15, 50)], closed: true)"].join("\n");
+    const result = compileFreshCanonicalText(source);
+    if (result.status === "fatal") throw new Error(JSON.stringify(result.diagnostics));
+    const elements = result.doc.document.elements;
+    const evaluation = evaluateElements(elements, buildEvaluationOptions({
+      compiledDocument: result.doc, evaluationLimitIndex: result.doc.document.evaluationLimitIndex
+    }));
+    const front = elements.find(e => e.name === "Front")!.id;
+    const inside = screenFor({ x: 28, y: 18 });
+    const outline = screenFor({ x: 15, y: 10 });
+    class TestPath {
+      moveTo = vi.fn();
+      lineTo = vi.fn();
+    }
+    const ctx = { ...mockCanvasContext(), globalAlpha: 1,
+      isPointInPath: vi.fn((_path: TestPath, x: number, y: number) => (
+        (x === inside.x && y === inside.y) || (x === outline.x && y === outline.y)
+      ))
+    };
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    const prior = globalThis.Path2D;
+    vi.stubGlobal("Path2D", TestPath);
+    try {
+      const canvasFocusRef = createRef<HTMLDivElement>();
+      const observeAnchor = vi.fn();
+      const defaults = createFakeCanvasHostAdapter({
+        elements, canonicalElements: elements, compiledDocument: result.currentCompiled,
+        showCanvasGeometryNames: false,
+        getCanvasSelectionSnapshot: canvasSelectionSnapshot,
+        previewCanvasSelection: (before, elementId, mode) => previewCanvasSelection(before, elementId, mode, elements),
+        cancelCanvasSelectionSession: (before, eligibility) => cancelCanvasSelectionSession(before, elements, eligibility),
+        finalizeCanvasSelectionSession,
+        publishCanvasReferenceCopyReady: vi.fn(),
+        renderHostDrawingOverlay: (_size, context) => {
+          if (context?.referenceCopyAnchorFor) observeAnchor(context.referenceCopyAnchorFor(front));
+          return null;
+        }
+      });
+      const StatefulCanvas = ({ copy }: { copy: boolean }) => {
+        const selectedElementId = useCadUiStore(state => state.selectedElementId);
+        const selectedElementIds = useCadUiStore(state => state.selectedElementIds);
+        return createElement(DrawingCanvas, { evaluation, canvasFocusRef, hostAdapter: {
+          ...defaults, selectedElementId, selectedElementIds, canvasReferenceCopyPopupOpen: copy
+        } });
+      };
+      const view = render(createElement(StatefulCanvas, { copy: false }));
+      const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+      fireEvent.pointerMove(viewport, { clientX: inside.x, clientY: inside.y });
+      await waitFor(() => expect(viewport.querySelector(".canvas-hover-identity-candidate-menu")).toBeInTheDocument());
+      const chooseFront = (screen: {x: number; y: number}, pointerId: number) => {
+        fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: screen.x, clientY: screen.y, pointerId });
+        fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: screen.x, clientY: screen.y, pointerId });
+        const option = viewport.querySelector<HTMLButtonElement>(`[id="canvas-overlap-candidate-${front}"]`);
+        expect(option).toBeInTheDocument();
+        fireEvent.click(option!);
+      };
+      chooseFront(inside, 222);
+      expect(useCadUiStore.getState().selectedElementId).toBe(front);
+      view.rerender(createElement(StatefulCanvas, { copy: true }));
+      expect(observeAnchor).toHaveBeenLastCalledWith(screenFor({ x: 35, y: 30 }));
+      expect(observeAnchor).not.toHaveBeenCalledWith(inside);
+      view.rerender(createElement(StatefulCanvas, { copy: false }));
+      chooseFront(outline, 223);
+      view.rerender(createElement(StatefulCanvas, { copy: true }));
+      expect(observeAnchor).toHaveBeenLastCalledWith(outline);
+      view.unmount();
+    } finally {
+      vi.stubGlobal("Path2D", prior);
+    }
+  });
+
   it("keeps Reference Pick popup and Canvas wheel ownership distinct at the mounted host boundary", () => {
     const candidate: ReferencePickCandidate = {
       elementId: "point-owner",
