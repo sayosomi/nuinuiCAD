@@ -233,3 +233,28 @@ it("refuses F2 rather than capturing a closer Group const used by a fixed Style"
   const context = {source: {normalizedSource: text, sourceRevision}, semantic: {compiled, sourceRevision}};
   expect(planDslRenameEditsResult(context, text.indexOf("hair,") + 1, "shade")).toMatchObject({status: "rejected"});
 });
+
+it("#2416 uses the same concrete Module argument proof for text backgrounds", () => {
+  const text = source("hair")
+    .replace("fill: hair,", "background: hair,")
+    .replace("line Closed[Hair] = polyline(points: [(0,0),(20,0),(20,20)], closed: true)",
+      'text Closed[Hair] = label(text: "A", anchor: (0, 0), size: 4)');
+  const compiled = compileFreshCanonicalText(text, true).currentCompiled;
+  expect(compiled.diagnostics).toEqual([]);
+  for (const [name, hex] of [["Lime","#d0fbb2"],["Brown","#6f2f00"]] as const) {
+    const instance = compiled.document!.elements.find(element => element.name === name)!;
+    const child = compiled.document!.elements.find(element => element.name === "Closed" && element.parentGroupId === instance.id)!;
+    const modifier = compiled.document?.modifiers?.find(style => style.sourceIdentity === child.modifierSourceIdentities?.[0]);
+    expect(modifier?.background).toEqual({kind:"fixed",hex});
+    expect(modifier?.fill).toBeUndefined();
+  }
+  const revision = compiled.spans.sourceMap.sourceRevision;
+  const context = { source:{normalizedSource:text,sourceRevision:revision}, semantic:{compiled,sourceRevision:revision} };
+  const parameter = text.indexOf("hair:");
+  const use = text.indexOf("background: hair") + "background: ".length;
+  expect(queryDslDefinition({...context,position:use+1})).toMatchObject({
+    referenceRange:{from:use,to:use+4}, declarationRange:{from:parameter,to:parameter+4}
+  });
+  expect(planDslRenameEditsResult(context,use+1,"paperTint")).toMatchObject({status:"ok"});
+  expect(planDslRenameEditsResult(context,use+1,"accent").status).not.toBe("ok");
+});

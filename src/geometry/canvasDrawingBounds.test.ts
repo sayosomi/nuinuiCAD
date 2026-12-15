@@ -534,3 +534,16 @@ describe("canvasPresentationEligibleElementIds", () => {
     })).toEqual(new Set(["offscreen"]));
   });
 });
+
+it("#2416 includes rotated visible background in Fit but not ordinary element bounds", () => {
+  const geometry = { ...textGeometry({ text:"AB\n日本",fontSize:4 }), angleDeg:90 } as ComputedGeometry;
+  const elements = [element("text","text")];
+  const evaluation = {
+    ...evaluationFor([geometry], ["text"]),
+    effectiveDrawingModifierResolutions: new Map([["text", { background:{value:{kind:"fixed",hex:"#333333"},winner:null} }]])
+  };
+  expect(currentCanvasFitDrawingBounds({elements,evaluation,showCanvasPoints:false}))
+    .toEqual({minX:9,minY:19,maxX:19.8,maxY:29});
+  expect(canvasElementDrawingBounds({elementId:"text",elements,evaluation}))
+    .toEqual({minX:10,minY:20,maxX:18.8,maxY:28});
+});

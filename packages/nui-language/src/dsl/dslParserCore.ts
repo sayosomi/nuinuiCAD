@@ -370,6 +370,7 @@ type ParsedModifierDefinition = StatementCommonFields & {
   lineType: DrawingModifierStrokeStyle | null;
   color: DrawingModifierStrokeColor | null;
   fill: DrawingModifierFill | null;
+  background: DrawingModifierFill | null;
   fillOpacity: number | null;
 };
 
@@ -441,6 +442,7 @@ const parseModifierDefinition = (
     lineType: null,
     color: null,
     fill: null,
+    background: null,
     fillOpacity: null
   };
 };
@@ -571,11 +573,12 @@ const parseModifierVisible = (
 };
 
 const parseModifierFill = (
+  property: "fill" | "background",
   value: string,
   diagnostics: DslDiagnostic[],
   line: number
 ): DrawingModifierFill | null => {
-  const parsed = parseModifierFillValue(value);
+  const parsed = parseModifierFillValue(value, property);
   if ("message" in parsed) {
     diagnostics.push(diagnostic(line, parsed.message, parsed.code));
     return null;
@@ -666,6 +669,7 @@ const modifierDefinitionToDslStatement = (
   lineType: parsed.lineType,
   color: parsed.color,
   fill: parsed.fill,
+  background: parsed.background,
   fillOpacity: parsed.fillOpacity,
   properties: []
 });
@@ -1273,7 +1277,7 @@ const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnos
     } else if (modifierAncestor && statement.kind === "modifierDefinition") {
       diagnostics.push(diagnostic(statement.line, "style 定義を別のブロック内にネストできません。", "style-nested-definition"));
     } else if (modifierAncestor && statement.kind !== "modifierProperty" && statement.kind !== "modifierProfileBlock") {
-      diagnostics.push(diagnostic(statement.line, "style ブロック内には visible / width / lineType / color / fill / fillOpacity だけを書けます。", "style-block-invalid-statement"));
+      diagnostics.push(diagnostic(statement.line, "style ブロック内には visible / width / lineType / color / fill / fillOpacity / background だけを書けます。", "style-block-invalid-statement"));
     }
     if (
       top?.kind === "layout" &&
@@ -1333,7 +1337,7 @@ const finalizeModifierStatements = (statements: DslStatement[], diagnostics: Dsl
         ));
       }
     }
-    const supportedPropertyKeys = new Set(["visible", "width", "lineType", "color", "fill", "fillOpacity"]);
+    const supportedPropertyKeys = new Set(["visible", "width", "lineType", "color", "fill", "fillOpacity", "background"]);
     if (properties.some((property) => !supportedPropertyKeys.has(property.key))) {
       for (const property of properties.filter((item) => !supportedPropertyKeys.has(item.key))) {
         diagnostics.push(diagnostic(
@@ -1351,8 +1355,9 @@ const finalizeModifierStatements = (statements: DslStatement[], diagnostics: Dsl
     const colorProperties = propertiesByKey.get("color") ?? [];
     const fillProperties = propertiesByKey.get("fill") ?? [];
     const fillOpacityProperties = propertiesByKey.get("fillOpacity") ?? [];
-    if (visibleProperties.length === 0 && widthProperties.length === 0 && lineTypeProperties.length === 0 && colorProperties.length === 0 && fillProperties.length === 0 && fillOpacityProperties.length === 0) {
-      diagnostics.push(diagnostic(definition.line, "style には visible / width / lineType / color / fill / fillOpacity のいずれかが必要です。", "style-empty"));
+    const backgroundProperties = propertiesByKey.get("background") ?? [];
+    if (visibleProperties.length === 0 && widthProperties.length === 0 && lineTypeProperties.length === 0 && colorProperties.length === 0 && fillProperties.length === 0 && fillOpacityProperties.length === 0 && backgroundProperties.length === 0) {
+      diagnostics.push(diagnostic(definition.line, "style には visible / width / lineType / color / fill / fillOpacity / background のいずれかが必要です。", "style-empty"));
     }
     definition.visible = visibleProperties[0] ? parseModifierVisible(visibleProperties[0].value, diagnostics, definition.line) : null;
     definition.widthPx = widthProperties[0] && !modifierConstReference("width", widthProperties[0].value)
@@ -1365,7 +1370,10 @@ const finalizeModifierStatements = (statements: DslStatement[], diagnostics: Dsl
     definition.fill = fillProperties[0] && !modifierConstReference("fill", fillProperties[0].value) &&
       !modifierPublicColorReference("fill", fillProperties[0].value, true) &&
       !modifierStylePaintRead("fill", fillProperties[0].value)
-      ? parseModifierFill(fillProperties[0].value, diagnostics, definition.line) : null;
+      ? parseModifierFill("fill", fillProperties[0].value, diagnostics, definition.line) : null;
+    definition.background = backgroundProperties[0] && !modifierConstReference("background", backgroundProperties[0].value) &&
+      !modifierPublicColorReference("background", backgroundProperties[0].value, true)
+      ? parseModifierFill("background", backgroundProperties[0].value, diagnostics, definition.line) : null;
     definition.fillOpacity = fillOpacityProperties[0] && !modifierConstReference("fillOpacity", fillOpacityProperties[0].value)
       ? parseModifierFillOpacity(fillOpacityProperties[0].value, diagnostics, definition.line) : null;
   }

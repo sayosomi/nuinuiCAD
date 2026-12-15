@@ -3,7 +3,8 @@ import { isContainerElement } from "@nuinuicad/nui-language";
 import { runtimeOnlyElementTypes } from "../types/geometry";
 import { canvasLayerVisibleElementIds, type CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
-import { resolveLogicalTextLayout, rotatedTextBlockOffsets } from "./textLayout";
+import { resolveLogicalTextLayout, rotateTextLayoutOffset, rotatedTextBlockOffsets, textBackgroundBounds } from "./textLayout";
+import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspectionRuntime";
 import type {
   CadElement,
   ComputedArcLine,
@@ -124,7 +125,7 @@ const includeOffsetSegment = (bounds: MutableBounds, segment: ComputedOffsetLine
 const canvasTextDrawableExtent = (text: Pick<ComputedText, "text" | "fontSize">) => {
   if (typeof text.text !== "string" || !Number.isFinite(text.fontSize) || text.fontSize <= 0) return null;
   const layout = resolveLogicalTextLayout(text.text, text.fontSize);
-  return { width: layout.width, height: layout.height };
+  return layout;
 };
 
 /**
@@ -278,7 +279,7 @@ export const currentCanvasFitDrawingBounds = (input: CanvasPresentationEligibili
     // still have current computed geometry, visibility and activity at its own ID.
     isProvenGeneratedOccurrence: (id) => !elementById.has(id) && templateByGeneratedId.get(id) !== undefined
   });
-  return canvasDrawingBoundsForVisibleIds({ evaluation: input.evaluation, visibleIds, elementById });
+  return canvasDrawingBoundsForVisibleIds({ evaluation: input.evaluation, visibleIds, elementById, includeTextBackground: true });
 };
 
 export const visibleCanvasDrawingBounds = ({
@@ -299,7 +300,8 @@ export const visibleCanvasDrawingBounds = ({
   return canvasDrawingBoundsForVisibleIds({
     evaluation,
     visibleIds,
-    elementById
+    elementById,
+    includeTextBackground: true
   });
 };
 
@@ -307,14 +309,17 @@ export const canvasDrawingBoundsForVisibleIds = ({
   evaluation,
   visibleIds,
   elementById,
-  targetElementId
+  targetElementId,
+  includeTextBackground = false
 }: {
   evaluation: EvaluationResult;
   visibleIds: ReadonlySet<string>;
   elementById: ReadonlyMap<string, CadElement>;
   targetElementId?: string;
+  includeTextBackground?: boolean;
 }): CanvasDrawingBounds | null => {
   let bounds: MutableBounds = null;
+  const styles = includeTextBackground ? effectiveDrawingModifierResolutionsFromResult(evaluation) : undefined;
 
   for (const geometry of evaluation.computedGeometry.values()) {
     if (!visibleIds.has(geometry.elementId) || (targetElementId !== undefined && geometry.elementId !== targetElementId)) continue;
@@ -349,8 +354,17 @@ export const canvasDrawingBoundsForVisibleIds = ({
         if (!geometry.anchor) break;
         const extent = canvasTextDrawableExtent(geometry);
         if (!extent) break;
-        for (const corner of rotatedTextBlockOffsets(extent, geometry.angleDeg ?? 0)) {
+        const angle = geometry.angleDeg ?? 0;
+        for (const corner of rotatedTextBlockOffsets(extent, angle)) {
           bounds = includePoint(bounds, geometry.anchor.x + corner.x, geometry.anchor.y + corner.y);
+        }
+        const background = styles?.get(geometry.elementId)?.background?.value;
+        const rect = background && background.kind !== "none" ? textBackgroundBounds(extent) : undefined;
+        if (rect) {
+          for (const x of [rect.minX, rect.maxX]) for (const y of [rect.minY, rect.maxY]) {
+            const corner = rotateTextLayoutOffset({ x, y }, angle);
+            bounds = includePoint(bounds, geometry.anchor.x + corner.x, geometry.anchor.y + corner.y);
+          }
         }
         break;
       }

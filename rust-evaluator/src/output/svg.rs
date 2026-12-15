@@ -296,18 +296,32 @@ fn push_drawable(svg: &mut String, drawable: &OutputDrawable, payload: &Resolved
             rotation_deg,
             mirror_x,
             color_hex,
+            background,
             ..
         } => {
             let (x, y) = svg_point(*anchor, payload);
             let mirror = if *mirror_x { -1 } else { 1 };
+            let rotation = svg_number(-*rotation_deg);
+            let transform = format!("translate({x} {y}) rotate({rotation} 0 0) scale({mirror} 1)");
+            if let Some(background) = background {
+                let bounds = background.bounds;
+                svg.push_str(&format!(
+                    r##"    <rect x="{}" y="{}" width="{}" height="{}" fill="{}" transform="{transform}"/>"##,
+                    svg_number(bounds.min_x),
+                    svg_number(-bounds.max_y),
+                    svg_number(bounds.max_x - bounds.min_x),
+                    svg_number(bounds.max_y - bounds.min_y),
+                    escape_xml(&background.color_hex)
+                ));
+                svg.push('\n');
+            }
             // SVG glyphs already use Y-down local coordinates. Reflect the
             // drafting anchor and rotation, but keep glyph ascent above the
             // baseline and advance subsequent baselines downward.
             svg.push_str(&format!(
-                r##"    <text x="0" y="0" font-size="{}" fill="{}" font-family="{OUTPUT_TEXT_FONT_FAMILY}" dominant-baseline="alphabetic" xml:space="preserve" transform="translate({x} {y}) rotate({} 0 0) scale({mirror} 1)">"##,
+                r##"    <text x="0" y="0" font-size="{}" fill="{}" font-family="{OUTPUT_TEXT_FONT_FAMILY}" dominant-baseline="alphabetic" xml:space="preserve" transform="{transform}">"##,
                 svg_number(*font_size_mm),
-                escape_xml(color_hex),
-                svg_number(-*rotation_deg)
+                escape_xml(color_hex)
             ));
             let normalized_text = text.replace("\r\n", "\n").replace('\r', "\n");
             for (index, line) in normalized_text.split('\n').enumerate() {
@@ -768,6 +782,7 @@ mod tests {
                 line_height_mm,
                 rotation_deg: 30.0,
                 mirror_x: true,
+                background: None,
                 color_hex: "#31322f".to_owned(),
             }],
             width_mm: 100.0,

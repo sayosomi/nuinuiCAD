@@ -419,6 +419,7 @@ const serializeDrawingModifierProperties = (
     lineType?: string;
     color?: { kind: "themeRole"; role: string } | { kind: "fixed"; hex: string };
     fill?: DrawingModifierFill;
+    background?: DrawingModifierFill;
     fillOpacity?: number;
   }
 ): string[] => {
@@ -432,15 +433,14 @@ const serializeDrawingModifierProperties = (
       : properties.color.hex.toLowerCase();
     lines.push(`${DSL_INDENT}color: ${color},`);
   }
-  if (properties.fill) {
-    const fill = properties.fill.kind === "themeRole"
-      ? properties.fill.role
-      : properties.fill.kind === "fixed"
-        ? properties.fill.hex.toLowerCase()
-        : "none";
-    lines.push(`${DSL_INDENT}fill: ${fill},`);
-  }
+  const appendOptionalPaint = (key: "fill" | "background", paint: DrawingModifierFill | undefined) => {
+    if (!paint) return;
+    const spelling = paint.kind === "themeRole" ? paint.role : paint.kind === "fixed" ? paint.hex.toLowerCase() : "none";
+    lines.push(`${DSL_INDENT}${key}: ${spelling},`);
+  };
+  appendOptionalPaint("fill", properties.fill);
   if (properties.fillOpacity !== undefined) lines.push(`${DSL_INDENT}fillOpacity: ${properties.fillOpacity},`);
+  appendOptionalPaint("background", properties.background);
   return lines;
 };
 

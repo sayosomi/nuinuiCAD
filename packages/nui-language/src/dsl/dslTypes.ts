@@ -362,6 +362,7 @@ export type DslStatement =
       lineType: DrawingModifierStrokeStyle | null;
       color: DrawingModifierStrokeColor | null;
       fill: DrawingModifierFill | null;
+      background: DrawingModifierFill | null;
       fillOpacity: number | null;
       properties: readonly DslModifierProperty[];
     })

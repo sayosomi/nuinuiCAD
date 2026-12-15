@@ -121,7 +121,24 @@ pub enum OutputDrawable {
         rotation_deg: f64,
         mirror_x: bool,
         color_hex: String,
+        background: Option<OutputTextBackground>,
     },
+}
+
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OutputTextRect {
+    pub min_x: f64,
+    pub min_y: f64,
+    pub max_x: f64,
+    pub max_y: f64,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OutputTextBackground {
+    pub color_hex: String,
+    pub bounds: OutputTextRect,
 }
 
 #[derive(Debug, Deserialize, Clone, Copy)]
@@ -510,6 +527,7 @@ fn validate_drawable(drawable: &OutputDrawable) -> Result<(), String> {
             line_height_mm,
             rotation_deg,
             color_hex,
+            background,
             ..
         } => {
             validate_point(*anchor, "text.anchor")?;
@@ -525,6 +543,21 @@ fn validate_drawable(drawable: &OutputDrawable) -> Result<(), String> {
             finite(*rotation_deg, "text rotation")?;
             if !valid_hex(color_hex) {
                 return Err(format!("invalid text color: {color_hex}"));
+            }
+            if let Some(background) = background {
+                if !valid_hex(&background.color_hex) {
+                    return Err(format!(
+                        "invalid text background color: {}",
+                        background.color_hex
+                    ));
+                }
+                let bounds = background.bounds;
+                finite(bounds.min_x, "text background minX")?;
+                finite(bounds.min_y, "text background minY")?;
+                finite(bounds.max_x, "text background maxX")?;
+                finite(bounds.max_y, "text background maxY")?;
+                positive(bounds.max_x - bounds.min_x, "text background width")?;
+                positive(bounds.max_y - bounds.min_y, "text background height")?;
             }
         }
     }

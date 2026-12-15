@@ -22,10 +22,14 @@ export const modifierPropertySchema = [
   { key: "lineType", kind: "choice", options: lineTypeOptions },
   { key: "color", kind: "color", options: themeColorOptions },
   { key: "fill", kind: "color", options: [...themeColorOptions, noFill] },
-  { key: "fillOpacity", kind: "numeric", step: 0.1, options: ["0", "0.25", "0.5", "0.75", "1"] }
+  { key: "fillOpacity", kind: "numeric", step: 0.1, options: ["0", "0.25", "0.5", "0.75", "1"] },
+  { key: "background", kind: "color", options: [...themeColorOptions, noFill] }
 ] as const;
 
 export type ModifierPropertyKey = (typeof modifierPropertySchema)[number]["key"];
+export type ModifierColorProperty = "color" | "fill" | "background";
+export const isModifierColorProperty = (key: string): key is ModifierColorProperty =>
+  key === "color" || key === "fill" || key === "background";
 export type ModifierAuthoringTokenKind = "value" | "width" | "unit" | "style" | "themeRole" | "fixedColor";
 export type ModifierAuthoringToken = { kind: ModifierAuthoringTokenKind; span: DslSpan };
 export type ModifierValueParseFailure = { message: string; code: string };
@@ -66,33 +70,34 @@ export const parseModifierColorValue = (value: string): { value: DrawingModifier
   return { message: `style の color は ${themeColorOptions.join(" / ")} または #RRGGBB で指定してください。`, code: "style-color-invalid" };
 };
 
-export const parseModifierFillValue = (value: string): { value: DrawingModifierFill } | ModifierValueParseFailure => {
+export const parseModifierFillValue = (
+  value: string, property: Exclude<ModifierColorProperty, "color"> = "fill"
+): { value: DrawingModifierFill } | ModifierValueParseFailure => {
   if (value === noFill) return { value: { kind: "none" } };
   const parsed = parseModifierColorValue(value);
   return "message" in parsed
-    ? { message: `style の fill は ${themeColorOptions.join(" / ")}、#RRGGBB、または ${noFill} で指定してください。`, code: "style-fill-invalid" }
+    ? { message: `style の ${property} は ${themeColorOptions.join(" / ")}、#RRGGBB、または ${noFill} で指定してください。`, code: `style-${property}-invalid` }
     : { value: parsed.value };
 };
 
 // A direct literal keeps its existing grammar, even if a const has the same
 // name as a reserved color. Only defer a bare Source name to compilation.
 export const modifierConstExpectedType = (key: string): "string" | "number" | null =>
-  key === "color" || key === "fill" ? "string" :
+  isModifierColorProperty(key) ? "string" :
     key === "width" || key === "fillOpacity" ? "number" : null;
 
 export const modifierConstReference = (key: string, value: string): string | null => {
   if (!modifierConstExpectedType(key)) return null;
   const name = value.trim();
   if (IDENTIFIER_PATTERN.exec(name)?.[0] !== name) return null;
-  if ((key === "color" || key === "fill") &&
-      (themeRoles.has(name) || name === noFill)) return null;
+  if (isModifierColorProperty(key) && (themeRoles.has(name) || name === noFill)) return null;
   return name;
 };
 
 /** Color properties may defer exactly one authored public instance member.
  * Parsing preserves the receiver and public slot as separate tokens. */
 export const modifierPublicColorReference = (key: string, value: string, allowIncompleteProperty = false) => {
-  if (key !== "color" && key !== "fill") return null;
+  if (!isModifierColorProperty(key)) return null;
   const start = value.length - value.trimStart().length;
   const end = value.trimEnd().length;
   const read = parseDslSourceReferenceAt(value, start, end, { rolePostfix: true, allowIncompleteProperty });
@@ -217,7 +222,7 @@ export const modifierPropertyAuthoringTokens = (key: string, value: string, valu
     ];
   }
   if (key === "lineType") return [{ kind: "style", span: { start, end: start + trimmed.length } }];
-  if (key === "color" || key === "fill") {
+  if (isModifierColorProperty(key)) {
     return [{ kind: trimmed.startsWith("#") ? "fixedColor" : trimmed === noFill ? "value" : "themeRole", span: { start, end: start + trimmed.length } }];
   }
   if (key === "visible") return [{ kind: "value", span: { start, end: start + trimmed.length } }];
@@ -262,7 +267,7 @@ export const resolveModifierValueStep = (
     return insert && insert !== value ? { insert } : null;
   }
 
-  if ((key === "color" || key === "fill") && metadata.kind === "color" && (tokenKind === "themeRole" || (key === "fill" && tokenKind === "value"))) {
+  if (isModifierColorProperty(key) && metadata.kind === "color" && (tokenKind === "themeRole" || (key !== "color" && tokenKind === "value"))) {
     const insert = choiceAfterStep(value, metadata.options, direction);
     return insert && insert !== value ? { insert } : null;
   }

@@ -20,7 +20,8 @@ import {
 import type { CanvasOverlayImage, CanvasOverlayText } from "./DrawingCanvasTypes";
 import { paintCanvasFill, traceCanvasArc, traceCanvasSegments, type CanvasFillPresentation } from "./canvasFillPresentation";
 import type { CanvasPaintOrder } from "./canvasDrawOrder";
-import { TEXT_LAYOUT_ASCENT_EM, TEXT_LAYOUT_LINE_HEIGHT_EM } from "../geometry/textLayout";
+import { resolveLogicalTextLayout, textBackgroundBounds, TEXT_LAYOUT_ASCENT_EM, TEXT_LAYOUT_LINE_HEIGHT_EM } from "../geometry/textLayout";
+import type { EffectiveDrawingModifierResolution } from "@nuinuicad/nui-language";
 import {
   DEFAULT_CANVAS_GRID_SETTINGS,
   normalizeCanvasGridSettings,
@@ -113,6 +114,7 @@ type RenderCanvasGeometryArgs = {
   selectedElementIdSet: Set<ElementId>;
   selectedElementId: ElementId | null;
   effectiveDrawingModifierStrokes?: ReadonlyMap<ElementId, DrawingModifierStroke>;
+  effectiveDrawingModifierResolutions?: ReadonlyMap<ElementId, EffectiveDrawingModifierResolution>;
   canvasFills?: ReadonlyMap<ElementId, CanvasFillPresentation>;
   showCanvasFills?: boolean;
   canvasTheme?: CanvasTheme;
@@ -159,10 +161,11 @@ export const visibleMirrorCopyPreviewGroups = (
       (!group.sourceElementId || visibleElementIds.has(group.sourceElementId)) && group.segments.length > 0
     );
 
+const canvasPaintColor = (color: DrawingModifierStroke["color"], canvasTheme: CanvasTheme) =>
+  color.kind === "fixed" ? color.hex : canvasThemeColorForRole(canvasTheme, color.role);
+
 const drawingModifierColor = (stroke: DrawingModifierStroke, canvasTheme: CanvasTheme) =>
-  stroke.color.kind === "fixed"
-    ? stroke.color.hex
-    : canvasThemeColorForRole(canvasTheme, stroke.color.role);
+  canvasPaintColor(stroke.color, canvasTheme);
 
 const drawingModifierDash = (style: DrawingModifierStroke["style"], effectiveLineWidth: number) => {
   if (style === "solid") return [];
@@ -340,6 +343,7 @@ export const renderCanvasGeometry = ({
   selectedElementIdSet,
   selectedElementId,
   effectiveDrawingModifierStrokes,
+  effectiveDrawingModifierResolutions,
   canvasFills,
   showCanvasFills = true,
   canvasTheme = LEGACY_CANVAS_THEME,
@@ -569,6 +573,17 @@ export const renderCanvasGeometry = ({
     ctx.textBaseline = "alphabetic";
     ctx.lineWidth = 3;
     ctx.strokeStyle = canvasTheme.background;
+    const background = effectiveDrawingModifierResolutions?.get(text.elementId)?.background?.value;
+    if (background && background.kind !== "none") {
+      const bounds = textBackgroundBounds(resolveLogicalTextLayout(text.text, fontSizePx));
+      if (bounds) {
+        ctx.save();
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = canvasPaintColor(background, canvasTheme);
+        ctx.fillRect(bounds.minX, -bounds.maxY, bounds.maxX - bounds.minX, bounds.maxY - bounds.minY);
+        ctx.restore();
+      }
+    }
     ctx.fillStyle = stroke ? drawingModifierColor(stroke, canvasTheme) : canvasTheme.foreground;
     ctx.setLineDash([]);
     for (const [line, contents] of text.text.replace(/\r\n?/g, "\n").split("\n").entries()) {

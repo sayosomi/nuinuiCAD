@@ -4,6 +4,7 @@ import {
   resolveLogicalTextLayout,
   rotatedTextBlockOffsets,
   rotateTextLayoutOffset,
+  textBackgroundBounds,
   textLayoutCacheSizeForTests
 } from "./textLayout";
 
@@ -98,4 +99,14 @@ describe("shared logical text layout", () => {
     expect(crlf.lines[0]?.width).toBe(2.48);
     expect(lf.lines[0]?.width).toBe(1.24);
   });
+});
+
+it("#2416 builds one protected rectangle; distinguishes empty lines from zero-advance text", () => {
+  const layout = (text: string, size = 4) => textBackgroundBounds(resolveLogicalTextLayout(text, size));
+  expect(layout("AB\r\n日本")).toEqual({minX:-1,maxX:9,minY:-9.8,maxY:1});
+  expect(layout("\r\n\r")).toBeUndefined();
+  expect(layout("A",0)).toBeUndefined();
+  expect(layout("\u0301")).toEqual({minX:-1,maxX:5,minY:-5,maxY:1});
+  expect(layout("   ")).toEqual({minX:-1,maxX:13,minY:-5,maxY:1});
+  expect(layout("AB\n\n")?.minY).toBeCloseTo(-14.6);
 });

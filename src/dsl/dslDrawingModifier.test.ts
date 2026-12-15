@@ -976,3 +976,42 @@ it.each([
   ].join("\n"));
   expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
 });
+
+describe("#2416 independent label background Style", () => {
+  it("accepts literal and theme backgrounds, without changing existing color and fill", () => {
+    const source = sourceLines(
+      "nui 1",
+      "style Painted {", "  color: #FFFFFF,", "  fill: accent,", "  background: #333333,", "}",
+      "style Themed {", "  background: muted,", "}",
+      "style Clear {", "  background: none,", "}",
+      'text A[Painted] = label(text: "A", anchor: (0, 0), size: 4)',
+      'text B[Painted, Themed] = label(text: "B", anchor: (10, 0), size: 4)',
+      'text C[Painted, Clear] = label(text: "C", anchor: (20, 0), size: 4)',
+      'text Plain = label(text: "D", anchor: (30, 0), size: 4)'
+    );
+    expect(errors(source)).toEqual([]);
+    const compiled = asLastGoodDocument(compileWithIds(source));
+    expect(compiled.document.modifiers).toMatchObject([
+      { name: "Painted", color: { kind: "fixed", hex: "#ffffff" }, fill: { kind: "themeRole", role: "accent" },
+        background: { kind: "fixed", hex: "#333333" } },
+      { name: "Themed", background: { kind: "themeRole", role: "muted" } },
+      { name: "Clear", background: { kind: "none" } }
+    ]);
+    const result = evaluateElementsReference(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+    }));
+    const resolutions = effectiveDrawingModifierResolutionsFromResult(result);
+    for (const [name, value, modifierName] of [
+      ["A", { kind:"fixed", hex:"#333333" }, "Painted"],
+      ["B", { kind:"themeRole", role:"muted" }, "Themed"],
+      ["C", { kind:"none" }, "Clear"],
+      ["Plain", { kind:"none" }, null]
+    ] as const) {
+      const element = compiled.document.elements.find(candidate => candidate.name === name)!;
+      expect.soft(resolutions.get(element.id), name).toMatchObject({
+        background: { value, winner: modifierName ? { modifierName, ownerElementId: element.id } : null }
+      });
+    }
+    expect(result.errors).toEqual([]);
+  });
+});

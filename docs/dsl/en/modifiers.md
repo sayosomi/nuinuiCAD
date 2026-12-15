@@ -16,6 +16,8 @@ The common properties are:
 - `color`: a theme role such as `foreground`, or a literal `#RRGGBB`.
 - `fill`: a theme role, a literal `#RRGGBB`, or `none`; `none` clears an inherited fill.
 - `fillOpacity`: a finite number from `0` through `1`.
+- `background`: a theme role, a literal `#RRGGBB`, or `none`. Applies only to
+  text labels; omission contributes nothing and `none` clears inherited paint.
 
 The older combined `stroke` syntax is not part of `nui 1`. The normal drawing
 defaults are `1px`, `solid`, and `foreground` when no more-specific value
@@ -74,13 +76,13 @@ style Ear {
 line Pattern [Ear] = polyline(points: [(0, 0), (10, 0), (8, 7)], closed: true)
 ```
 
-A color or fill const must be initialized to a fixed six-digit hex string,
+A color, fill, or background const must be initialized to a fixed six-digit hex string,
 not a theme-role name. Width and opacity use direct number literals, with
 pixels implied for a width const. Neither expressions nor aliases are
-accepted. Direct theme roles, `fill: none`, and inline pixel widths are
+accepted. Direct theme roles, `none` paint values, and inline pixel widths are
 unchanged.
 
-For `color` and `fill`, an instance can provide a palette through its
+For `color`, `fill`, and `background`, an instance can provide a palette through its
 Module's public export table. The public name can differ from the backing
 const. The same syntax works when the Module comes from a saved import.
 
@@ -106,7 +108,7 @@ public palette entry is not allowed for `width` or `fillOpacity`.
 ## Colors supplied by a Module caller
 
 A Style inside a Module can use that Module's non-optional `string`
-parameter for `color` or `fill`. Each instance can use a different fixed
+parameter for `color`, `fill`, or `background`. Each instance can use a different fixed
 six-digit hex color. A caller may pass a quoted hex literal, a direct
 fixed-color const, or a valid public palette const. Forwarding is allowed
 when the original value is provably one of those fixed colors. An invalid
@@ -128,6 +130,23 @@ instance Brown = Patch()
 
 This does not accept computed strings, theme-role strings, or optional
 parameters as colors, and does not parameterize width or fill opacity.
+
+## Text backgrounds
+
+A text label with a background draws one opaque rectangle behind the full
+text block. It follows the label's angle and placement. The rectangle has no
+selection target of its own and is independent of the Canvas closed-fill
+toggle. Unstyled text and text with `background: none` have no rectangle.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+style LabelWhite {
+  color: #FFFFFF,
+  background: #333333,
+}
+text Note[LabelWhite] = label(text: "前身頃\n縫い代 10 mm", anchor: (10, 10), size: 3)
+```
 
 ## Inheritance and activity
 
