@@ -1,4 +1,4 @@
-import type { DslLayerVisibilityOperation } from "@nuinuicad/nui-language";
+import type { DslLayerVisibilityOperation, DslLocalPublicLayerResetWitness } from "@nuinuicad/nui-language";
 
 export type VscodeCanvasLayerVisibilityEdit = {
   type: "canvasLayerVisibilityEdit";
@@ -8,6 +8,7 @@ export type VscodeCanvasLayerVisibilityEdit = {
   normalizedSource?: string;
   graphRevision?: number;
   operation: DslLayerVisibilityOperation;
+  localPublicResetWitness?: DslLocalPublicLayerResetWitness;
 };
 
 export type VscodeCanvasLayerVisibilityEditResult = {

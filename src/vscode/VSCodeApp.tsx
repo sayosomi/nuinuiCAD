@@ -3789,7 +3789,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const postLayerVisibilityEdit = useCallback((
     operation: import("@nuinuicad/nui-language").DslLayerVisibilityOperation,
     sourceRevision: number,
-    graphRevision?: number
+    graphRevision?: number,
+    localPublicResetWitness?: import("@nuinuicad/nui-language").DslLocalPublicLayerResetWitness
   ) => {
     const hostSource = lastAuthoritativeHostSourceSnapshotRef.current;
     const state = useCadDocumentStore.getState();
@@ -3799,6 +3800,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     if (graphRevision === undefined) {
       if (present || state.sourceText !== state.docText) return;
     } else {
+      if (localPublicResetWitness) return;
       const publication = multiDocumentGraphPublicationRef.current;
       const runtime = publication?.status === "current" ? publication.canvasRuntime : null;
       const sourceEditing = present?.sourceEditing;
@@ -3819,7 +3821,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     }
     api.postMessage({ type: "canvasLayerVisibilityEdit", documentUri: hostSource.hostDocumentUri,
       documentVersion: hostSource.documentVersion, sourceRevision, normalizedSource: hostSource.normalizedSource,
-      graphRevision, operation });
+      graphRevision, operation, ...(localPublicResetWitness ? { localPublicResetWitness } : {}) });
   }, [api]);
 
   const postLayerBindingDefinition = useCallback((

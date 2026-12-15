@@ -217,5 +217,5 @@ export {
 
 export { moduleScalarBindingIdFor, moduleParameterScalarBindingIdFor } from "./scalars/moduleScalarRuntime";
 export { compileDslLayerVisibilityValues } from "./dsl/dslLayerVisibility";
-export { compileDslLayerVisibilityCandidate, planDslLayerVisibilityEdit, planDslLayerVisibilityOperation } from "./dsl/dslLayerVisibilityEditQuery";
-export type { DslLayerVisibilityEditTarget, DslLayerVisibilityOperation, DslLayerVisibilitySourceEdit } from "./dsl/dslLayerVisibilityEditQuery";
+export { compileDslLayerVisibilityCandidate, planDslLayerVisibilityEdit, planDslLayerVisibilityOperation, readDslLocalPublicLayerResetWitness, resolveDslLocalPublicLayerResetTarget } from "./dsl/dslLayerVisibilityEditQuery";
+export type { DslLayerVisibilityEditTarget, DslLayerVisibilityOperation, DslLayerVisibilitySourceEdit, DslLocalPublicLayerResetWitness } from "./dsl/dslLayerVisibilityEditQuery";
