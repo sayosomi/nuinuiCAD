@@ -120,6 +120,123 @@ pub(crate) struct InspectionSelector {
     target_span: Span,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct TransformationInspectionTarget {
+    pub(crate) owner_id: String,
+    stage_path: [String; 0],
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct TransformationNumericInspectionSelector {
+    mode: String,
+    owner_kind: String,
+    pub(crate) recipe_id: String,
+    pub(crate) source_statement_id: String,
+    pub(crate) source_statement_index: usize,
+    pub(crate) source_order: usize,
+    pub(crate) construction: String,
+    pub(crate) stage_name: String,
+    pub(crate) targets: [TransformationInspectionTarget; 1],
+    parameter_path: String,
+    pub(crate) parameter_key: String,
+    root_span: Span,
+    target_path: Vec<Role>,
+    target_span: Span,
+}
+
+impl TransformationNumericInspectionSelector {
+    pub(crate) fn parse(input: &Value) -> Option<Self> {
+        if input.get("mode")?.as_str()? != "transformation"
+            || input.get("ownerKind")?.as_str()? != "transformationNumeric"
+        {
+            return None;
+        }
+        let route = input.get("targetPath")?.as_array()?;
+        if route.len() >= MAX_NODES
+            || route
+                .iter()
+                .any(|step| Role::from_closed_json(step).map_or(true, |role| role == Role::Index))
+        {
+            return None;
+        }
+        let selector = Self::deserialize(input).ok()?;
+        if selector.recipe_id.is_empty()
+            || selector.recipe_id != selector.source_statement_id
+            || selector.source_statement_index as u64 > MAX_SAFE_INTEGER
+            || selector.source_order != selector.source_statement_index
+            || selector.construction != "move"
+            || selector.stage_name != format!("$prefix:{}", selector.source_statement_index)
+            || selector.targets[0].owner_id.is_empty()
+            || selector.root_span.end as u64 > MAX_SAFE_INTEGER
+            || !selector.root_span.contains(selector.target_span)
+            || !matches!(
+                (
+                    selector.parameter_path.as_str(),
+                    selector.parameter_key.as_str()
+                ),
+                ("startPoint.x", "startPoint:x")
+                    | ("startPoint.y", "startPoint:y")
+                    | ("endPoint.x", "endPoint:x")
+                    | ("endPoint.y", "endPoint:y")
+                    | ("angleDeg", "angleDeg")
+                    | ("scale", "scale")
+            )
+            || selector.bound()? > MAX_BYTES
+        {
+            return None;
+        }
+        (serde_json::to_vec(&selector).ok()?.len() <= MAX_BYTES).then_some(selector)
+    }
+
+    fn bound(&self) -> Option<usize> {
+        let path = self
+            .target_path
+            .iter()
+            .enumerate()
+            .try_fold(2, |bytes, (index, role)| {
+                append_role_bound(bytes, *role, index > 0)
+            })?;
+        let target = object_bound(&[
+            ("ownerId", string_bound(&self.targets[0].owner_id)?),
+            ("stagePath", 2),
+        ])?;
+        object_bound(&[
+            ("mode", string_bound(&self.mode)?),
+            ("ownerKind", string_bound(&self.owner_kind)?),
+            ("recipeId", string_bound(&self.recipe_id)?),
+            (
+                "sourceStatementId",
+                string_bound(&self.source_statement_id)?,
+            ),
+            ("sourceStatementIndex", 32),
+            ("sourceOrder", 32),
+            ("construction", string_bound(&self.construction)?),
+            ("stageName", string_bound(&self.stage_name)?),
+            ("targets", target.checked_add(2)?),
+            ("parameterPath", string_bound(&self.parameter_path)?),
+            ("parameterKey", string_bound(&self.parameter_key)?),
+            ("rootSpan", span_bound()?),
+            ("targetSpan", span_bound()?),
+            ("targetPath", path),
+        ])
+    }
+
+    pub(crate) fn unavailable(&self) -> Option<Value> {
+        if object_bound(&[
+            ("selector", self.bound()?),
+            ("status", string_bound("unavailable")?),
+            ("reason", string_bound("not-provable")?),
+        ])? > MAX_BYTES
+        {
+            return None;
+        }
+        let result = json!({ "selector": self, "status": "unavailable", "reason": "not-provable" });
+        (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum DrawableNumericOwnerKind {
@@ -1035,6 +1152,7 @@ enum InspectionLane {
     Ordered,
     OrderedLocal,
     Drawable,
+    Transformation,
 }
 
 impl InspectionFrame {
@@ -1093,6 +1211,23 @@ impl InspectionFrame {
         )
     }
 
+    pub(crate) fn for_transformation_numeric(
+        selector: &TransformationNumericInspectionSelector,
+        root: &Node,
+    ) -> Option<Self> {
+        if super::expression_evaluator::static_expression_type(root) != Some(ScalarType::Number) {
+            return None;
+        }
+        Self::with_address(
+            selector.root_span,
+            &selector.target_path,
+            selector.target_span,
+            root,
+            |_| false,
+            InspectionLane::Transformation,
+        )
+    }
+
     fn with_address(
         root_span: Span,
         target_path: &[Role],
@@ -1120,7 +1255,16 @@ impl InspectionFrame {
         while let Some((node, parent)) = pending.pop() {
             let (span, ty, children) =
                 shape(node, ordinary_numeric, allow_collection, allow_optional)?;
+            let prohibited_transform_node = matches!(lane, InspectionLane::Transformation)
+                && match node {
+                    Node::GeometryProperty { .. } | Node::CollectionIndex { .. } => true,
+                    Node::Call { args, .. } => args
+                        .iter()
+                        .any(|arg| !matches!(arg, TypedBuiltinArgument::Scalar { .. })),
+                    _ => false,
+                };
             if static_drawable_only && !is_static_drawable_numeric_node(node)
+                || prohibited_transform_node
                 || !parent.contains(span)
                 || ordinary_numeric
                     && !(allow_collection && collection_length_node(node))
@@ -1314,6 +1458,18 @@ impl InspectionFrame {
     pub(crate) fn drawable_numeric_result(
         &self,
         selector: &DrawableNumericInspectionSelector,
+        applied: f64,
+    ) -> Option<Value> {
+        if !applied.is_finite() {
+            return None;
+        }
+        let published = json!({"status":"ok", "type":{"kind":"number"}, "value":{"kind":"number", "value": applied}});
+        self.result_for(selector, selector.bound()?, &published)
+    }
+
+    pub(crate) fn transformation_numeric_result(
+        &self,
+        selector: &TransformationNumericInspectionSelector,
         applied: f64,
     ) -> Option<Value> {
         if !applied.is_finite() {

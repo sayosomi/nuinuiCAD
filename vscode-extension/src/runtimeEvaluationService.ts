@@ -1,4 +1,4 @@
-import { isCurrentDrawableNumericInspectionSelector, isCurrentDrawableNumericLiteralInspectionSelector, materializedRuntimeElementId, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
+import { isCurrentDrawableNumericInspectionSelector, isCurrentDrawableNumericLiteralInspectionSelector, isCurrentTransformationNumericInspectionSelector, materializedRuntimeElementId, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { isScalarInspectionSelector, sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
@@ -223,7 +223,9 @@ export class NuiRuntimeEvaluationService {
         request.inspectionSelector?.ownerKind === "drawableNumeric" &&
           !isCurrentDrawableNumericInspectionSelector(compiled, request.inspectionSelector) ||
         request.inspectionSelector?.ownerKind === "drawableNumericLiteral" &&
-          !isCurrentDrawableNumericLiteralInspectionSelector(compiled, request.inspectionSelector)
+          !isCurrentDrawableNumericLiteralInspectionSelector(compiled, request.inspectionSelector) ||
+        request.inspectionSelector?.mode === "transformation" &&
+          !isCurrentTransformationNumericInspectionSelector(compiled, request.inspectionSelector)
     ) return undefined;
 
     return {
@@ -270,6 +272,9 @@ export class NuiRuntimeEvaluationService {
     const options = selector ? { ...baseOptions, inspectionSelector: selector } : baseOptions;
     // Typed drawable inspection still requires its compiler-produced program.
     if (selector?.ownerKind === "drawableNumeric" && !options.scalarProgram) return undefined;
+    const transformation = selector?.mode === "transformation";
+    if (transformation && (!options.transformationRecipes?.length || !options.transformationNumericBindingEntries?.length ||
+        options.moduleMaterialization)) return undefined;
     const prepared = prepareRustEvaluation(elements, options);
     const selected = captured.selectedModuleInstanceIds;
     const accepts = (evaluation: EvaluationResult) => (!selector ||
@@ -280,7 +285,7 @@ export class NuiRuntimeEvaluationService {
 
     if (!prepared.rustEligible) {
       const mode = options.bindingVersions?.requiresExecutionOrdering === true ? "ordered" : "ordinary";
-      if (selector && selector.mode !== mode) return undefined;
+      if (selector && !transformation && selector.mode !== mode) return undefined;
       const evaluation = evaluateElementsReference(elements, options);
       if (!accepts(evaluation)) return undefined;
       return {
@@ -292,7 +297,14 @@ export class NuiRuntimeEvaluationService {
 
     const mode = prepared.input.bindingVersions ? "ordered"
       : prepared.input.scalarProgram || selector?.ownerKind === "drawableNumericLiteral" ? "ordinary" : undefined;
-    if (selector && (selector.mode !== mode || !sameScalarInspectionSelector(selector, prepared.input.inspectionSelector))) return undefined;
+    if (transformation) {
+      const compiledTransformations = prepared.input.transformationRecipes;
+      if (!compiledTransformations || !("recipes" in compiledTransformations) ||
+          compiledTransformations.recipes !== options.transformationRecipes ||
+          compiledTransformations.numericBindings !== options.transformationNumericBindingEntries) return undefined;
+    }
+    if (selector && ((!transformation && selector.mode !== mode) ||
+        !sameScalarInspectionSelector(selector, prepared.input.inspectionSelector))) return undefined;
     const transport: RustEvaluationTransport = async (input) =>
       this.dependencies.rustProcessOwner.get().request(input) as Promise<EvaluationPayload>;
 

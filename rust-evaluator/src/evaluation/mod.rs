@@ -179,8 +179,8 @@ use line_intersections::is_self_intersecting_closed_path;
 use line_tangent_offset_point_evaluator::evaluate_line_tangent_offset_point;
 use numeric_binding_runtime::{
     apply_numeric_bindings, apply_numeric_bindings_for_drawable_inspection,
-    apply_numeric_bindings_in_frame, validate_scoped_numeric_bindings_payload,
-    ValidatedNumericBinding,
+    apply_numeric_bindings_for_transformation_inspection, apply_numeric_bindings_in_frame,
+    validate_scoped_numeric_bindings_payload, ValidatedNumericBinding,
 };
 use numeric_expression::{evaluate_numeric_or_push, numeric_value};
 use offset_line_evaluator::evaluate_offset_line;
@@ -192,7 +192,8 @@ use point_evaluators::{
 };
 use property_binding_runtime::{apply_gate_bindings, apply_property_bindings};
 use scalars::inspection::{
-    bounded_published_value, DrawableNumericInspectionSelector, InspectionMode, InspectionSelector,
+    bounded_published_value, DrawableNumericInspectionSelector, InspectionFrame, InspectionMode,
+    InspectionSelector, TransformationNumericInspectionSelector,
 };
 use scalars::{
     validate_binding_versions_payload, validate_condition_expressions_payload,
@@ -2672,6 +2673,64 @@ fn materialize_transformation_value(value: &Value, state: &EvaluationState) -> V
     value.clone()
 }
 
+struct TransformationInspection {
+    selector: TransformationNumericInspectionSelector,
+    attempts: u8,
+    committed: Option<CommittedTransformationInspection>,
+}
+
+struct CommittedTransformationInspection {
+    frame: InspectionFrame,
+    value: f64,
+    target_id: ElementId,
+    checkpoints: Vec<(String, Value)>,
+}
+
+impl TransformationInspection {
+    fn result(self, state: &EvaluationState) -> Option<Value> {
+        let selector = &self.selector;
+        let committed = self.committed.filter(|candidate| {
+            self.attempts == 1
+                && state
+                    .computed_geometry
+                    .get(&candidate.target_id)
+                    .and_then(|geometry| geometry.get("kind"))
+                    .and_then(Value::as_str)
+                    == Some("line")
+                && candidate.checkpoints.iter().all(|(key, geometry)| {
+                    state.transformation_stage_geometry.get(key) == Some(geometry)
+                })
+        });
+        committed
+            .as_ref()
+            .and_then(|candidate| {
+                candidate
+                    .frame
+                    .transformation_numeric_result(selector, candidate.value)
+            })
+            .or_else(|| selector.unavailable())
+    }
+}
+
+#[derive(Default)]
+struct TransformationDispatch<'a> {
+    candidate_recipe_indices: Option<&'a HashSet<usize>>,
+    scope: Option<&'a HashMap<ElementId, ElementId>>,
+    inspection: Option<&'a mut TransformationInspection>,
+}
+
+fn record_transformation_checkpoint(
+    state: &mut EvaluationState,
+    key: String,
+    geometry: Value,
+    observed_checkpoints: &mut Option<Vec<(String, Value)>>,
+) {
+    if let Some(checkpoints) = observed_checkpoints.as_mut() {
+        checkpoints.push((key.clone(), geometry.clone()));
+    }
+    state.transformation_stage_geometry.insert(key, geometry);
+}
+
 fn execute_transformation_invocation(
     recipe: &Value,
     recipe_index: usize,
@@ -2679,7 +2738,15 @@ fn execute_transformation_invocation(
     numeric_entries_by_element_id: &HashMap<ElementId, Vec<ValidatedNumericBinding>>,
     scalar_binding_resolver: Option<&dyn ScalarDocumentBindingResolver>,
     state: &mut EvaluationState,
+    inspection: Option<&mut TransformationInspection>,
 ) {
+    let recipe_id = recipe.get("id").and_then(Value::as_str).unwrap_or_default();
+    let selected = inspection.filter(|request| request.selector.recipe_id == recipe_id);
+    let selected = selected.and_then(|request| {
+        request.attempts = request.attempts.saturating_add(1);
+        request.committed = None;
+        (request.attempts == 1).then_some(request)
+    });
     if targets.is_empty() {
         return;
     }
@@ -2739,12 +2806,57 @@ fn execute_transformation_invocation(
         return;
     };
     let error_count_before = state.errors.len();
-    let recipe_id = recipe.get("id").and_then(Value::as_str).unwrap_or_default();
     let source_order = recipe
         .get("runtimeSourceOrder")
         .or_else(|| recipe.get("sourceStatementIndex"))
         .and_then(Value::as_u64)
         .map(|order| order as usize);
+    let selection = selected.filter(|request| {
+        let selector = &request.selector;
+        let owner = selector.targets[0].owner_id.as_str();
+        let Some(source_targets) = recipe.get("targets").and_then(Value::as_array) else {
+            return false;
+        };
+        let [source] = source_targets.as_slice() else {
+            return false;
+        };
+        let [target] = targets else {
+            return false;
+        };
+        recipe.get("construction").and_then(Value::as_str) == Some(selector.construction.as_str())
+            && recipe.pointer("/operation/kind").and_then(Value::as_str)
+                == Some(selector.construction.as_str())
+            && recipe.get("enabled").and_then(Value::as_bool) == Some(true)
+            && recipe.get("sourceStatementId").and_then(Value::as_str)
+                == Some(selector.source_statement_id.as_str())
+            && recipe.get("sourceStatementIndex").and_then(Value::as_u64)
+                == Some(selector.source_statement_index as u64)
+            && source_order == Some(selector.source_order)
+            && recipe.get("stageName").and_then(Value::as_str) == Some(selector.stage_name.as_str())
+            && recipe
+                .get("recipeOwnerPath")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+            && recipe.get("runtimeInstancePath").is_none()
+            && source.get("ownerId").and_then(Value::as_str) == Some(owner)
+            && source
+                .get("stagePath")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+            && source.get("occurrenceIndex").is_none()
+            && source.get("endpointKey").is_none()
+            && target.owner_id == owner
+            && target.runtime_owner_id == owner
+            && target.stage_path.is_empty()
+            && target.endpoint_key.is_none()
+            && state
+                .elements_by_id
+                .get(owner)
+                .and_then(|index| state.elements.get(*index))
+                .and_then(element_type)
+                == Some("line")
+    });
+    let mut observed = None;
     let scalar_materialized = if let Some(entries) = numeric_entries_by_element_id.get(recipe_id) {
         let Some(resolver) = scalar_binding_resolver else {
             state.errors.push(geometry_error(
@@ -2761,7 +2873,20 @@ fn execute_transformation_invocation(
             }
             return;
         };
-        match apply_numeric_bindings(&raw_synthetic, Some(entries), resolver, source_order, state) {
+        let materialized = if let Some(request) = selection.as_ref() {
+            apply_numeric_bindings_for_transformation_inspection(
+                &raw_synthetic,
+                entries,
+                resolver,
+                source_order,
+                state,
+                &request.selector,
+                &mut observed,
+            )
+        } else {
+            apply_numeric_bindings(&raw_synthetic, Some(entries), resolver, source_order, state)
+        };
+        match materialized {
             Ok(materialized) => materialized,
             Err(errors) => {
                 state.errors.extend(errors);
@@ -2816,6 +2941,7 @@ fn execute_transformation_invocation(
         .get("id")
         .and_then(Value::as_str)
         .map(|id| format!("$recipe-prefix:{id}"));
+    let mut observed_checkpoints = observed.as_ref().map(|_| Vec::with_capacity(3));
     for target in targets {
         let Some(output) = state
             .computed_geometry
@@ -2849,21 +2975,27 @@ fn execute_transformation_invocation(
                             })
                         })
             }) {
-                state.transformation_stage_geometry.insert(
+                record_transformation_checkpoint(
+                    state,
                     transformation_stage_key(&target.runtime_owner_id, std::slice::from_ref(alias)),
                     output.clone(),
+                    &mut observed_checkpoints,
                 );
             }
             let mut path = target.stage_path.clone();
             path.push(stage_name.to_owned());
-            state.transformation_stage_geometry.insert(
+            record_transformation_checkpoint(
+                state,
                 transformation_stage_key(&target.runtime_owner_id, &path),
                 output.clone(),
+                &mut observed_checkpoints,
             );
             path.push("final".to_owned());
-            state.transformation_stage_geometry.insert(
+            record_transformation_checkpoint(
+                state,
                 transformation_stage_key(&target.runtime_owner_id, &path),
                 output,
+                &mut observed_checkpoints,
             );
         } else if !target.stage_path.is_empty() {
             let mut path = target.stage_path.clone();
@@ -2872,6 +3004,33 @@ fn execute_transformation_invocation(
                 transformation_stage_key(&target.runtime_owner_id, &path),
                 output,
             );
+        }
+    }
+    if let (Some(request), Some((frame, value)), Some(checkpoints), [target]) =
+        (selection, observed, observed_checkpoints, targets)
+    {
+        let id = &target.runtime_owner_id;
+        let changed_line = state
+            .computed_geometry
+            .get(id)
+            .zip(original.get(id).and_then(Option::as_ref))
+            .is_some_and(|(output, input)| {
+                output.get("kind").and_then(Value::as_str) == Some("line")
+                    && input.get("kind").and_then(Value::as_str) == Some("line")
+                    && ["/start/x", "/start/y", "/end/x", "/end/y"]
+                        .iter()
+                        .any(|key| {
+                            output.pointer(key).and_then(Value::as_f64)
+                                != input.pointer(key).and_then(Value::as_f64)
+                        })
+            });
+        if changed_line && checkpoints.len() >= 2 {
+            request.committed = Some(CommittedTransformationInspection {
+                frame,
+                value,
+                target_id: id.clone(),
+                checkpoints,
+            });
         }
     }
     for target in targets {
@@ -2902,8 +3061,10 @@ fn execute_transformation_recipes_through(
         scalar_binding_resolver,
         completion,
         state,
-        None,
-        scope,
+        TransformationDispatch {
+            scope,
+            ..TransformationDispatch::default()
+        },
     );
 }
 
@@ -2913,9 +3074,13 @@ fn execute_transformation_recipes_selected(
     scalar_binding_resolver: Option<&dyn ScalarDocumentBindingResolver>,
     completion: &ElementCompletionFacts<'_>,
     state: &mut EvaluationState,
-    candidate_recipe_indices: Option<&HashSet<usize>>,
-    scope: Option<&HashMap<ElementId, ElementId>>,
+    mut dispatch: TransformationDispatch<'_>,
 ) -> bool {
+    let TransformationDispatch {
+        candidate_recipe_indices,
+        scope,
+        ..
+    } = dispatch;
     for (recipe_index, recipe) in recipes.iter().enumerate() {
         if candidate_recipe_indices.is_some_and(|indices| !indices.contains(&recipe_index)) {
             continue;
@@ -3148,6 +3313,7 @@ fn execute_transformation_recipes_selected(
                             numeric_entries_by_element_id,
                             scalar_binding_resolver,
                             state,
+                            dispatch.inspection.as_deref_mut(),
                         );
                     }
                 }
@@ -3160,6 +3326,7 @@ fn execute_transformation_recipes_selected(
                         numeric_entries_by_element_id,
                         scalar_binding_resolver,
                         state,
+                        dispatch.inspection.as_deref_mut(),
                     );
                 }
             } else {
@@ -3170,6 +3337,7 @@ fn execute_transformation_recipes_selected(
                     numeric_entries_by_element_id,
                     scalar_binding_resolver,
                     state,
+                    dispatch.inspection.as_deref_mut(),
                 );
             }
             state
@@ -3460,6 +3628,16 @@ fn evaluate_document_input_with_scalar_program(
         .inspection_selector
         .as_ref()
         .and_then(DrawableNumericInspectionSelector::parse);
+    let mut transformation_inspection = input
+        .inspection_selector
+        .as_ref()
+        .filter(|_| input.module_materialization.is_none())
+        .and_then(TransformationNumericInspectionSelector::parse)
+        .map(|selector| TransformationInspection {
+            selector,
+            attempts: 0,
+            committed: None,
+        });
     let mut inspected_coordinate = None;
     let mut inspected_literal_coordinate = None;
     let mut coordinate_attempts = 0u8;
@@ -4609,8 +4787,10 @@ fn evaluate_document_input_with_scalar_program(
                         failed: &failed_element_ids,
                     },
                     &mut state,
-                    None,
-                    None,
+                    TransformationDispatch {
+                        inspection: transformation_inspection.as_mut(),
+                        ..TransformationDispatch::default()
+                    },
                 );
                 if completed_body_move {
                     capture_completed_instances(
@@ -5882,8 +6062,11 @@ fn evaluate_document_input_with_scalar_program(
                 failed: &failed_element_ids,
             },
             &mut state,
-            Some(&terminally_unblocked_recipe_indices),
-            None,
+            TransformationDispatch {
+                candidate_recipe_indices: Some(&terminally_unblocked_recipe_indices),
+                inspection: transformation_inspection.as_mut(),
+                ..TransformationDispatch::default()
+            },
         );
     }
     if evaluation_limit_index > 0 {
@@ -6068,7 +6251,9 @@ fn evaluate_document_input_with_scalar_program(
         });
     }
 
-    let inspection_result = if let Some(selector) = drawable_inspection_selector.as_ref() {
+    let inspection_result = if let Some(request) = transformation_inspection {
+        request.result(&state)
+    } else if let Some(selector) = drawable_inspection_selector.as_ref() {
         if coordinate_attempts == 1 && selector.is_literal() {
             inspected_literal_coordinate
                 .and_then(|value| selector.literal_result(value))

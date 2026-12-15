@@ -686,6 +686,12 @@ export const evaluateElements = (
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
   const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById) : undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;
+  const transformationInspection = inspectionSelector?.mode === "transformation" ? inspectionSelector : undefined;
+  let committedTransformationInspection: {
+    value: ScalarEvaluation;
+    targetId: ElementId;
+    checkpoints: readonly { key: string; geometry: ComputedGeometry }[];
+  } | undefined;
   const linearMutationResolver = linearMutationEnabled
     ? createDocumentLinearScalarBindingResolver(
         options.bindingVersions!,
@@ -2524,7 +2530,8 @@ export const evaluateElements = (
     }
     effectiveEnabledIds.add(element.id);
 
-    const selectedCoordinate = inspectionSelector?.ownerKind !== undefined &&
+    const selectedCoordinate = (inspectionSelector?.ownerKind === "drawableNumeric" ||
+      inspectionSelector?.ownerKind === "drawableNumericLiteral") &&
       inspectionSelector.elementId === element.id &&
       inspectionSelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
       acceptsDrawableNumericInspectionKey(element, inspectionSelector.parameterKey) &&
@@ -2603,8 +2610,9 @@ export const evaluateElements = (
         sourceElement,
         geometryRuntime.serviceGeometryDemand,
         selectedCoordinate?.ownerKind === "drawableNumeric" && inspection ? {
-          key: selectedCoordinate.parameterKey,
-          capture: inspection,
+          frame: (entry, node) => entry.parameterKey === selectedCoordinate.parameterKey
+            ? inspection.frame({ elementId: element.id, parameterKey: entry.parameterKey }, node)
+            : undefined,
           applied: (frame, value) => { inspectedCoordinate = { frame, value }; }
         } : undefined
       );
@@ -3580,6 +3588,9 @@ export const evaluateElements = (
     targets: readonly RuntimeRecipeTarget[],
     bindingLookup = scalarBindingResolver?.resolveBinding ?? (() => unavailableScalarBinding())
   ) => {
+    const selected = transformationInspection?.recipeId === recipe.id ? transformationInspection : undefined;
+    const firstSelectedAttempt = selected ? inspection?.beginTransformationAttempt(recipe.id) : false;
+    if (selected) committedTransformationInspection = undefined;
     if (targets.length === 0) return;
     const inputByRuntimeId = new Map<ElementId, ComputedGeometry>();
     for (const target of targets) {
@@ -3639,6 +3650,27 @@ export const evaluateElements = (
     const rawSynthetic = transformationSyntheticElement(recipe, targets);
     const scalarSourceOrder = recipe.runtimeSourceOrder ?? recipe.sourceStatementIndex;
     const recipeEntries = transformationNumericBindingsByRecipeId.get(recipe.id);
+    const actual = targets[0];
+    const source = recipe.targets[0];
+    const selectedOwner = selected?.targets[0].ownerId;
+    const admitsInspection = selected && firstSelectedAttempt && recipe.enabled && recipe.construction === selected.construction &&
+      recipe.operation.kind === selected.construction && recipe.sourceStatementId === selected.sourceStatementId &&
+      recipe.sourceStatementIndex === selected.sourceStatementIndex && scalarSourceOrder === selected.sourceOrder &&
+      recipe.stageName === selected.stageName && recipe.recipeOwnerPath.length === 0 && recipe.runtimeInstancePath === undefined &&
+      targets.length === 1 && recipe.targets.length === 1 && !!actual && !!source &&
+      actual.ownerId === selectedOwner && actual.runtimeOwnerId === selectedOwner && source.ownerId === selectedOwner &&
+      actual.stagePath.length === 0 && source.stagePath.length === 0 && actual.occurrenceIndex === undefined &&
+      source.occurrenceIndex === undefined && actual.endpointKey === undefined && source.endpointKey === undefined &&
+      !options.moduleMaterialization && !generatedOwnerIds.has(actual.ownerId) &&
+      runtimeElementsById.get(actual.runtimeOwnerId)?.type === "line" &&
+      elementsById.get(actual.ownerId)?.type === "line";
+    const selectedEntry = admitsInspection && recipeEntries && recipeEntries.length <= 6
+      ? recipeEntries.filter(entry => entry.parameterPath === selected.parameterPath || entry.parameterKey === selected.parameterKey)
+      : undefined;
+    const typedEntry = selectedEntry?.length === 1 && selectedEntry[0]?.typedExpression &&
+      selectedEntry[0].parameterPath === selected?.parameterPath && selectedEntry[0].parameterKey === selected.parameterKey
+      ? selectedEntry[0] : undefined;
+    let observed: { frame: ScalarInspectionFrame; value: ScalarEvaluation } | undefined;
     const numericMaterialization = materializeNumericBindingElement(
       rawSynthetic,
       recipeEntries,
@@ -3655,7 +3687,12 @@ export const evaluateElements = (
       runtimeElements,
       collectionLookupsForEvaluation(scalarSourceOrder),
       undefined,
-      geometryRuntime.serviceGeometryDemand
+      geometryRuntime.serviceGeometryDemand,
+      typedEntry && inspection ? {
+        frame: (entry, node) => entry === typedEntry
+          ? inspection.frame({ recipeId: recipe.id, parameterKey: entry.parameterKey }, node) : undefined,
+        applied: (frame, value) => { observed = { frame, value }; }
+      } : undefined
     );
     if (!numericMaterialization.ok) {
       errors.push(...numericMaterialization.errors);
@@ -3742,6 +3779,31 @@ export const evaluateElements = (
           ),
           structuredClone(output)
         );
+      }
+    }
+    if (observed && selected && actual && recipe.stageName) {
+      const id = actual.runtimeOwnerId;
+      const input = inputByRuntimeId.get(id);
+      const output = computedGeometry.get(id);
+      if (input?.kind === "line" && output?.kind === "line" &&
+          (output.start.x !== input.start.x || output.start.y !== input.start.y ||
+           output.end.x !== input.end.x || output.end.y !== input.end.y)) {
+        const checkpoints: { key: string; geometry: ComputedGeometry }[] = [];
+        const paths = [[recipe.stageName], [recipe.stageName, "final"]];
+        const alias = `$recipe-prefix:${recipe.id}`;
+        if (transformationPlanByRecipeIndex.get(recipeIndex)?.outputStages.some(
+          stage => stage.ownerId === actual.ownerId && stage.stagePath.length === 1 && stage.stagePath[0] === alias
+        )) paths.push([alias]);
+        for (const path of paths) {
+          const key = transformationStageKey(id, undefined, path);
+          const geometry = transformationStageGeometry.get(key);
+          if (geometry?.kind !== "line") break;
+          checkpoints.push({ key, geometry });
+        }
+        if (checkpoints.length === paths.length) {
+          inspection?.accept(observed.frame, true);
+          committedTransformationInspection = { value: observed.value, targetId: id, checkpoints };
+        }
       }
     }
     for (const target of targets) {
@@ -4446,7 +4508,12 @@ export const evaluateElements = (
     : undefined;
 
   let inspectionResult;
-  if (inspection && inspectionSelector?.ownerKind !== undefined) {
+  if (inspection && transformationInspection) {
+    const committed = committedTransformationInspection;
+    const survived = committed && computedGeometry.get(committed.targetId)?.kind === "line" &&
+      committed.checkpoints.every(({ key, geometry }) => transformationStageGeometry.get(key) === geometry);
+    inspectionResult = inspection.result(survived ? committed.value : undefined);
+  } else if (inspection && inspectionSelector?.ownerKind !== undefined) {
     inspectionResult = inspection.result(publishedDrawableInspection);
   } else if (inspection && inspectionSelector?.ownerKind === undefined && inspectionSelector) {
     const binding = publishedComputedScalarBindings?.get(inspectionSelector.bindingId);

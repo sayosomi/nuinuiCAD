@@ -362,7 +362,7 @@ const controllerReferenceSpansIn = (ast: ScalarExpressionAst | null): ReadonlySe
  * element parameters - `DslAttribute.valueStart/valueEnd` are already
  * logical-text offsets (dslCompiler.ts's `attr()` reads the same fields
  * directly with no coordinate transform). */
-const attributeValueSpan = (statement: DslStatement, attrKey: string): DslSpan | null => {
+export const attributeValueSpan = (statement: DslStatement, attrKey: string): DslSpan | null => {
   const attribute = statement.attrs.find((item) => item.key === attrKey);
   return attribute ? { start: attribute.valueStart, end: attribute.valueEnd } : null;
 };

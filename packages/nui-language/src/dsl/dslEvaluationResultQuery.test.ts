@@ -7,7 +7,7 @@ import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, doc
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot } from "./dslParser";
 import { parseDslCallStatement } from "./dslCallParser";
-import { queryDslDirectConstructionEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
+import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
@@ -16,6 +16,96 @@ const compiled = (text: string, authored?: true) => {
   if (!result) throw new Error("fixture did not compile");
   return result.compiled;
 };
+
+describe("#1943 initial authored move selection", () => {
+  const clause = "move L (from: (0, 0), to: (3, 0), scale: factor + 1)";
+  const rows = ["nui 1", "const factor: number = 2", "line L = segment(start: (0, 0), end: (2, 0))", clause];
+  it.each(["\n", "\r\n"])("projects only the selected typed carrier token on %j", (nl) => {
+    const source = rows.join(nl);
+    const doc = compiled(source, true);
+    const recipe = doc.transformationRecipes![0]!;
+    const at = (column: number) => queryDslTransformationNumericEvaluationResult(doc, { line: 3, character: column });
+    const factor = clause.indexOf("factor");
+    const physical = rows.join("\n").lastIndexOf("factor");
+    const selected = at(factor);
+    expect(selected).toMatchObject({
+      expression: "factor",
+      token: { from: physical, to: physical + 6 },
+      selector: { mode: "transformation", recipeId: recipe.id, sourceStatementId: recipe.sourceStatementId,
+        sourceStatementIndex: 3, sourceOrder: 3, construction: "move", stageName: recipe.stageName,
+        targets: [{ ownerId: recipe.targets[0]!.ownerId, stagePath: [] }], parameterPath: "scale",
+        parameterKey: "scale", rootSpan: { start: 0, end: 10 }, targetSpan: { start: 0, end: 6 },
+        targetPath: [{ role: "left" }] }
+    });
+    expect(at(factor + 2)).toEqual(selected);
+    expect(at(factor + 6)).toEqual(selected);
+    expect(at(clause.indexOf("+"))).toMatchObject({ expression: "factor + 1", selector: { targetPath: [] } });
+    expect(at(clause.lastIndexOf("1"))).toMatchObject({ expression: "1", selector: { targetPath: [{ role: "right" }] } });
+    expect(at(clause.indexOf("scale"))).toBeNull();
+    expect(at(clause.indexOf("(0, 0)") + 1)).toBeNull();
+  });
+  it("bounds ordered recipe and binding probes in a real 128-recipe session", () => {
+    const lines = ["nui 1", "const factor: number = 2"];
+    const targetLines = [];
+    for (let i = 0; i < 128; i++) {
+      lines.push(`line L${i} = segment(start: (0, 0), end: (2, 0))`);
+      targetLines.push(lines.length);
+      lines.push(`move L${i} (from: (0, 0), to: (3, 0), scale: factor)`);
+    }
+    const doc = compiled(lines.join("\n"), true);
+    const document = doc.document!;
+    const actualRecipes = document.transformationRecipes!;
+    const actualBindings = doc.transformationNumericBindings!;
+    expect(actualRecipes).toHaveLength(128);
+    expect(actualBindings).toHaveLength(128);
+    for (const i of [0, 64, 127]) {
+      const at = { line: targetLines[i]!, character: lines[targetLines[i]!]!.lastIndexOf("factor") };
+      const counters = { recipe: 0, binding: 0 };
+      const track = <T,>(items: readonly T[], counter: keyof typeof counters) => new Proxy(items, {
+        get(target, property, receiver) {
+          if (typeof property === "string" && /^\d+$/.test(property)) counters[counter]++;
+          return Reflect.get(target, property, receiver) as unknown;
+        }
+      });
+      const recipes = new Proxy(actualRecipes, {
+        get(target, property, receiver) {
+          if (typeof property === "string" && /^\d+$/.test(property)) counters.recipe++;
+          return Reflect.get(target, property, receiver) as unknown;
+        }
+      });
+      const instrumented = { ...doc, transformationRecipes: recipes, runtimeTransformationRecipes: recipes,
+        document: { ...document, transformationRecipes: recipes }, transformationNumericBindings: track(actualBindings, "binding") };
+      expect(queryDslTransformationNumericEvaluationResult(instrumented, at)?.selector.recipeId).toBe(actualRecipes[i]!.id);
+      expect(counters.recipe).toBeLessThanOrEqual(17);
+      expect(counters.binding).toBeLessThanOrEqual(17);
+      expect(queryDslTransformationNumericEvaluationResult({ ...instrumented, runtimeTransformationRecipes: [...actualRecipes] }, at)).toBeNull();
+      const dropped = new Map(doc.statementMap!.statementIndexByStatementId);
+      dropped.delete(actualRecipes[i]!.id);
+      expect(queryDslTransformationNumericEvaluationResult({ ...doc, statementMap: {
+        ...doc.statementMap!, statementIndexByStatementId: dropped } }, at)).toBeNull();
+      const duplicated = [...actualBindings];
+      duplicated.splice(i, 0, actualBindings[i]!);
+      expect(queryDslTransformationNumericEvaluationResult({ ...doc, transformationNumericBindings: duplicated }, at)).toBeNull();
+    }
+  });
+
+  it("does not admit disabled, multi-target or geometry-dependent initial moves", () => {
+    const sources = [
+      [...rows.slice(0, -1), clause.replace("factor + 1", "factor, enabled: false")],
+      [...rows.slice(0, -1), "line M = segment(start: (2, 0), end: (4, 0))",
+        clause.replace("move L", "move [L, M]")],
+      [...rows.slice(0, -1), "line M = segment(start: (2, 0), end: (4, 0))",
+        clause.replace("factor + 1", "M#length + factor")]
+    ];
+    for (const lines of sources) {
+      const doc = compiled(lines.join("\n"), true);
+      const line = lines.length - 1;
+      expect(doc.transformationRecipes?.length).toBe(1);
+      expect(doc.transformationNumericBindings?.some(slot => slot.parameterPath === "scale")).toBe(true);
+      expect(queryDslTransformationNumericEvaluationResult(doc, { line, character: lines[line]!.lastIndexOf("factor") })).toBeNull();
+    }
+  });
+});
 
 it("#2158 refuses mismatched canonical optional guard, nominal projection and consumer coordinates", () => {
   const text = "const result: number = items[0]?.amount ?? 17";

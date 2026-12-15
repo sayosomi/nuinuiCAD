@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
+import { queryDslTransformationNumericEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { evaluationResultToPayload } from "../geometry/evaluationPayload";
 import { createLazyScalarProgramEvaluator } from "./declarationEvaluator";
 import * as inspection from "./scalarInspection";
-import { isScalarInspectionSelector, parseScalarInspectionResult } from "./scalarInspection";
+import { isScalarInspectionSelector, parseScalarInspectionResult, sameScalarInspectionSelector } from "./scalarInspection";
 import { fixtureFromSource, optionsFor } from "../../test/evaluationParitySupport";
 
 const sourceFor = (ordered: boolean) => [
@@ -18,6 +18,79 @@ const sourceFor = (ordered: boolean) => [
   ] : []),
   "const result: number = abs(a - b)"
 ].join("\n");
+
+it("#1943 TypeScript move uses the assigned value and retained stage, without changing normal evaluation", () => {
+  const rows = ["nui 1", "const factor: number = 2", "line L = segment(start: (0, 0), end: (2, 0))",
+    "move L (from: (0, 0), to: (3, 0), scale: factor + 1)",
+    "move L (from: (0, 0), to: (20, 0), scale: factor)"];
+  const fixture = fixtureFromSource(rows.join("\n"), true);
+  const query = (selected: string) => queryDslTransformationNumericEvaluationResult(fixture.compiled!.doc,
+    { line: 3, character: rows[3]!.indexOf(selected) })!.selector;
+  const options = optionsFor(fixture);
+  const noSelector = evaluateElementsReference(fixture.elements, options);
+  expect(noSelector.errors).toEqual([]);
+  expect(noSelector.inspectionResult).toBeUndefined();
+  for (const [selected, expected] of [["factor", 2], ["+", 3], ["1", 1]] as const) {
+    const selector = query(selected);
+    const { inspectionResult, ...normal } = evaluateElementsReference(fixture.elements, { ...options, inspectionSelector: selector });
+    expect(inspectionResult).toMatchObject({ selector, status: "ok", ownerRoot: { kind: "number", value: 3 },
+      nodes: expect.arrayContaining([{ path: [], span: selector.targetSpan, value: { kind: "number", value: expected } }]) });
+    expect(normal).toEqual(noSelector);
+  }
+  const selector = query("+");
+  const wrongOwner = { ...selector, targets: [{ ownerId: "another-line", stagePath: [] }] } as const;
+  const mismatched = evaluateElementsReference(fixture.elements, { ...options, inspectionSelector: wrongOwner });
+  expect(mismatched.inspectionResult?.status).toBe("unavailable");
+});
+
+it.each([
+  ["identity", "const n: number = 1", "move L (from: (0, 0), to: (0, 0), scale: n)", []],
+  ["failed materialized scale", "const n: number = 0", "move L (from: (0, 0), to: (2, 0), scale: n)", []],
+  ["later failure removes the target", "const n: number = 2", "move L (from: (0, 0), to: (2, 0), scale: n)",
+    ["move L (from: (0, 0), to: (10, 0), scale: 0)"]]
+] as const)("#1943 withholds a syntactically selected move when %s", (_name, declaration, clause, after) => {
+  const fixture = fixtureFromSource(["nui 1", declaration, "line L = segment(start: (0, 0), end: (2, 0))", clause, ...after].join("\n"), true);
+  const selector = queryDslTransformationNumericEvaluationResult(fixture.compiled!.doc,
+    { line: 3, character: clause.lastIndexOf("n") })!.selector;
+  const options = optionsFor(fixture);
+  const producer = vi.spyOn(inspection, "createScalarInspectionCapture");
+  try {
+    expect(evaluateElementsReference(fixture.elements, options).inspectionResult).toBeUndefined();
+    expect(producer).not.toHaveBeenCalled();
+    const result = evaluateElementsReference(fixture.elements, { ...options, inspectionSelector: selector }).inspectionResult;
+    expect(result).toMatchObject({ selector, status: "unavailable" });
+    expect(producer).toHaveBeenCalledTimes(1);
+  } finally {
+    producer.mockRestore();
+  }
+});
+
+it("#1943 closes transformation selector shape, stage, ordered target and exact wire echo", () => {
+  const selector = {
+    mode: "transformation", ownerKind: "transformationNumeric", recipeId: "move-id", sourceStatementId: "move-id",
+    sourceStatementIndex: 3, sourceOrder: 3, construction: "move", stageName: "$prefix:3",
+    targets: [{ ownerId: "authored-line-id", stagePath: [] }],
+    parameterPath: "startPoint.x", parameterKey: "startPoint:x",
+    rootSpan: { start: 0, end: 4 }, targetSpan: { start: 0, end: 4 }, targetPath: []
+  } as const;
+  expect(isScalarInspectionSelector(selector)).toBe(true);
+  for (const wrong of [
+    { recipeId: "different" }, { sourceOrder: 4 }, { stageName: "$prefix:4" },
+    { parameterKey: "startPoint:y" }, { construction: "extend" },
+    { targets: [...selector.targets, ...selector.targets] },
+    { targets: [{ ownerId: "authored-line-id", stagePath: ["base"] }] },
+    { targets: [{ ownerId: "authored-line-id", stagePath: [], endpointKey: "start" }] },
+    { targetPath: [{ role: "index" }] }
+  ]) expect(isScalarInspectionSelector({ ...selector, ...wrong })).toBe(false);
+  if (!isScalarInspectionSelector(selector)) throw new Error("missing wire owner");
+  const echoed = JSON.parse(JSON.stringify(selector)) as unknown;
+  if (!isScalarInspectionSelector(echoed)) throw new Error("echo did not retain the owner");
+  expect(sameScalarInspectionSelector(selector, echoed)).toBe(true);
+  const forged = { ...selector, targets: [{ ownerId: "other-line", stagePath: [] }] } as const;
+  expect(isScalarInspectionSelector(forged)).toBe(true);
+  if (!isScalarInspectionSelector(forged)) throw new Error("expected a structurally valid alternate owner");
+  expect(sameScalarInspectionSelector(selector, forged)).toBe(false);
+});
 
 it("#2155 closes the declaration-only index role and rejects malformed or duplicate rows", () => {
   const rootSpan = { start: 0, end: 8 }, indexSpan = { start: 6, end: 7 };
@@ -254,7 +327,7 @@ it.each([false, true])("#1939 only executes one selected TypeScript observer, wi
       frame: (owner, node) => {
         const frame = producer.frame(owner, node);
         if (!frame) return undefined;
-        startedOwners.push("bindingId" in owner ? owner.bindingId : owner.elementId);
+        startedOwners.push("bindingId" in owner ? owner.bindingId : "elementId" in owner ? owner.elementId : owner.recipeId);
         return {
           ...frame, observe: (actual, evaluation) => {
             observed.push(actual.span.start);

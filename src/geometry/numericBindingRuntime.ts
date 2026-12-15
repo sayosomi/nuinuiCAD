@@ -5,7 +5,7 @@
 // parser runs.  It never inserts a typed value into a name map || resolves a
 // typed name at runtime.
 import type { CadElement, DependencyError, ElementId, NumericValue } from "../types/geometry";
-import type { BindingId, DrawableNumericInspectionKey } from "@nuinuicad/nui-language";
+import type { BindingId } from "@nuinuicad/nui-language";
 import type { CompiledNumericBinding } from "@nuinuicad/nui-language";
 import type { CompiledTransformationNumericBinding } from "@nuinuicad/nui-language";
 import { propertyBindingOccurrenceKey } from "@nuinuicad/nui-language";
@@ -22,7 +22,7 @@ import { getParameterValue, setParameterValue } from "@nuinuicad/nui-language";
 import { isNumericExpression } from "./numericExpressions";
 import { geometryError } from "./evaluationContext";
 import { numericLiteralForExpression } from "@nuinuicad/nui-language";
-import type { ScalarInspectionCapture, ScalarInspectionFrame } from "../scalars/scalarInspection";
+import type { ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { runtimeIssueMessage } from "../scalars/runtimeIssueMessages";
 
 export type NumericBindingRuntimeEntry = {
@@ -197,8 +197,7 @@ export const materializeNumericBindingElement = (
   canonicalSourceElement?: CadElement,
   serviceGeometryDemand?: GeometryMaterializationService,
   inspection?: {
-    key: DrawableNumericInspectionKey;
-    capture: ScalarInspectionCapture;
+    frame: (entry: NumericBindingRuntimeEntry, node: TypedScalarExpression) => ScalarInspectionFrame | undefined;
     applied: (frame: ScalarInspectionFrame, value: ScalarEvaluation) => void;
   }
 ): NumericMaterializationResult => {
@@ -217,9 +216,7 @@ export const materializeNumericBindingElement = (
       return { ok: false, errors };
     }
     if (entry.typedExpression) {
-      const frame = inspection?.key === entry.parameterKey
-        ? inspection.capture.frame({ elementId: element.id, parameterKey: entry.parameterKey }, entry.typedExpression)
-        : undefined;
+      const frame = inspection?.frame(entry, entry.typedExpression);
       const evaluation = evaluateTypedExpressionWithGeometryDemands(entry.typedExpression, {
         ...collectionLookup,
         ...(frame ? { onExpressionEvaluated: frame.observe } : {}),

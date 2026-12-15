@@ -10,7 +10,10 @@ import type { CadElement, GeometryValueOccurrence } from "../model/cadDocumentTy
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { resolveSourceLexicalDeclaration, sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
 import { parseDslCallStatement } from "./dslCallParser";
-import { resolveTransformationStageSelection } from "./transformationRecipes";
+import { resolveTransformationStageSelection, transformationPrefixName } from "./transformationRecipes";
+import { attributeValueSpan, transformationNumericInputs } from "../scalars/numericBindingCompiler";
+import { coordinateComponent } from "./dslParameterSpanScanner";
+import { isNumericExpression } from "../geometry/numericExpressions";
 import { isPointElement } from "../model/pointAnchors";
 import { argNameForParameter, isGeometryDeclarationCategory } from "./dslConstructions";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
@@ -78,7 +81,7 @@ export type DrawableNumericLiteralInspectionSelector = Omit<DrawableNumericInspe
 };
 
 export type ScalarInspectionSelector = DeclarationScalarInspectionSelector | DrawableNumericInspectionSelector |
-  DrawableNumericLiteralInspectionSelector;
+  DrawableNumericLiteralInspectionSelector | TransformationNumericInspectionSelector;
 
 export type ScalarInspectionNode = {
   path: readonly ScalarInspectionRole[];
@@ -2197,6 +2200,231 @@ const typedDrawableHits = (compiled: CompiledDslDocument, site: DrawableCaretSit
     }
   }
   return hits;
+};
+
+/** Compiled address for an authored transformation argument, not a declaration result. */
+export type TransformationNumericInspectionSelector = ScalarInspectionAddress & {
+  mode: "transformation";
+  ownerKind: "transformationNumeric";
+  recipeId: string;
+  sourceStatementId: string;
+  sourceStatementIndex: number;
+  sourceOrder: number;
+  construction: "move";
+  stageName: string;
+  targets: readonly [{ ownerId: string; stagePath: readonly [] }];
+  parameterPath: string;
+  parameterKey: string;
+};
+
+const authoredTransformationInspection = Symbol("authored transformation inspection");
+
+export type DslTransformationNumericEvaluationResultTarget = {
+  selector: TransformationNumericInspectionSelector;
+  token: { from: number; to: number };
+  expression: string;
+  [authoredTransformationInspection]: { compiled: CompiledDslDocument; node: TypedScalarExpression };
+};
+
+export const isStaticTransformationNumericInspectionNode = (node: TypedScalarExpression): boolean =>
+  node.kind !== "geometryProperty" && node.kind !== "collectionIndex" &&
+  (node.kind !== "call" || node.args.every(argument => argument.kind === "scalar"));
+
+const currentTransformationNumericSlots = (compiled: CompiledDslDocument, index: number) => {
+  const recipes = compiled.transformationRecipes;
+  const bindings = compiled.transformationNumericBindings;
+  const forward = compiled.statementMap?.statementIdByStatementIndex;
+  const reverse = compiled.statementMap?.statementIndexByStatementId;
+  // These artefacts identify the canonical non-materialized producer. Only
+  // there are both streams emitted in source order using complete stable IDs.
+  if (!recipes || !bindings || !forward || !reverse || forward.size !== reverse.size ||
+      !compiled.sourceLexicalNamespace || compiled.moduleSemanticAnalysis || compiled.moduleMaterialization ||
+      compiled.moduleGeometryRuntime || compiled.moduleRuntimeContext ||
+      recipes !== compiled.runtimeTransformationRecipes || recipes !== compiled.document?.transformationRecipes) return null;
+  const statement = compiled.statements[index];
+  const { sourceMap, logicalStatementByRangeFrom } = compiled.spans;
+  const revision = sourceMap.sourceRevision;
+  if (statement?.kind !== "transformation" || statement.construction !== "move" ||
+      statement.sourceRevision !== revision || !provenOrdinaryScope(compiled, index, revision)) return null;
+  const logical = logicalStatementByRangeFrom.get(statement.documentRange.from);
+  const id = forward.get(index);
+  if (!id || reverse.get(id) !== index || !logical || logical.range.sourceRevision !== revision) return null;
+
+  let invalidRecipeProbe = false;
+  const recipeOrder = (position: number) => {
+    const sourceIndex = recipes[position]?.sourceStatementIndex;
+    if (typeof sourceIndex !== "number" || !Number.isSafeInteger(sourceIndex) || sourceIndex < 0) {
+      invalidRecipeProbe = true;
+      return Number.NEGATIVE_INFINITY;
+    }
+    return sourceIndex;
+  };
+  const recipeStart = lowerBound(recipes.length, position => recipeOrder(position) < index);
+  const recipeEnd = lowerBound(recipes.length, position => recipeOrder(position) <= index);
+  const recipe = recipes[recipeStart];
+  if (invalidRecipeProbe || recipeEnd - recipeStart !== 1 || !recipe || recipe.id !== id || recipe.sourceStatementId !== id ||
+      recipe.sourceStatementIndex !== index || recipe.construction !== "move" || recipe.operation.kind !== "move" ||
+      !recipe.enabled || recipe.runtimeInstancePath !== undefined || recipe.recipeOwnerPath.length !== 0 ||
+      recipe.stageName !== transformationPrefixName(index) || recipe.targets.length !== 1) return null;
+  const sourceOrder = recipe.runtimeSourceOrder ?? index;
+  if (sourceOrder !== index) return null;
+  const target = recipe.targets[0]!;
+  const owner = compiled.statementMap?.byElementId.get(target.ownerId);
+  if (target.stagePath.length !== 0 || target.occurrenceIndex !== undefined || target.endpointKey !== undefined ||
+      !owner || owner.sourceRevision !== revision ||
+      compiled.statementMap?.elementIdByStatementIndex.get(owner.statementIndex) !== target.ownerId ||
+      !provenOrdinaryScope(compiled, owner.statementIndex, revision)) return null;
+  const line = compiled.sourceElementsByStatementIndex.get(owner.statementIndex);
+  if (line?.id !== target.ownerId || line.type !== "line" || compiled.statements[owner.statementIndex]?.kind !== "element") return null;
+
+  let invalidProbe = false;
+  const order = (position: number) => {
+    const key = bindings[position]?.recipeId;
+    const ownerIndex = key && reverse.get(key);
+    if (typeof ownerIndex !== "number" || forward.get(ownerIndex) !== key) {
+      invalidProbe = true;
+      return Number.NEGATIVE_INFINITY;
+    }
+    return ownerIndex;
+  };
+  const bindingStart = lowerBound(bindings.length, position => order(position) < index);
+  const bindingEnd = lowerBound(bindings.length, position => order(position) <= index);
+  if (invalidProbe || bindingEnd - bindingStart < 1 || bindingEnd - bindingStart > 6) return null;
+  const inputs = transformationNumericInputs(recipe.operation);
+  const paths = new Set<string>();
+  const keys = new Set<string>();
+  const slots: { base: Omit<TransformationNumericInspectionSelector, "targetPath" | "targetSpan">;
+    value: DslSpan; root: TypedScalarExpression }[] = [];
+  for (let position = bindingStart; position < bindingEnd; position++) {
+    const slot = bindings[position]!;
+    const input = inputs.find(input => input.parameterPath === slot.parameterPath);
+    const { binding } = slot;
+    const root = binding.typedExpression;
+    if (slot.recipeId !== id || !input || paths.has(input.parameterPath) || keys.has(input.parameterKey) ||
+        binding.parameterKey !== input.parameterKey) return null;
+    paths.add(input.parameterPath);
+    keys.add(input.parameterKey);
+    if (!root || root.type?.kind !== "number" || !isNumericExpression(input.value) ||
+        input.value.expression !== binding.expression) continue;
+    const argumentSpan = attributeValueSpan(statement, input.argumentKey);
+    if (!argumentSpan) continue;
+    const axis = input.parameterPath.endsWith(".x") ? "x" : input.parameterPath.endsWith(".y") ? "y" : undefined;
+    const value = axis ? coordinateComponent(logical.logicalText, argumentSpan, axis) : argumentSpan;
+    if (!value || value.start < 0 || value.start >= value.end || value.end > logical.logicalText.length) continue;
+    if (root.span.start < 0 || root.span.start >= root.span.end || root.span.end > value.end - value.start) continue;
+    slots.push({ root, value, base: {
+      mode: "transformation", ownerKind: "transformationNumeric", recipeId: id, sourceStatementId: id,
+      sourceStatementIndex: index, sourceOrder, construction: "move", stageName: recipe.stageName,
+      targets: [{ ownerId: target.ownerId, stagePath: [] }],
+      parameterPath: input.parameterPath, parameterKey: input.parameterKey, rootSpan: root.span
+    } });
+  }
+  return { logical, slots };
+};
+
+const sameTransformationOwner = (
+  left: Omit<TransformationNumericInspectionSelector, "targetPath" | "targetSpan">,
+  right: Omit<TransformationNumericInspectionSelector, "targetPath" | "targetSpan">
+) => left.mode === right.mode && left.ownerKind === right.ownerKind && left.recipeId === right.recipeId &&
+  left.sourceStatementId === right.sourceStatementId && left.sourceStatementIndex === right.sourceStatementIndex &&
+  left.sourceOrder === right.sourceOrder && left.construction === right.construction && left.stageName === right.stageName &&
+  left.targets[0].ownerId === right.targets[0].ownerId &&
+  left.parameterPath === right.parameterPath && left.parameterKey === right.parameterKey && sameSpan(left.rootSpan, right.rootSpan);
+
+const sameTransformationInspectionAddress = (
+  left: TransformationNumericInspectionSelector, right: TransformationNumericInspectionSelector
+) => sameTransformationOwner(left, right) && sameSpan(left.targetSpan, right.targetSpan) &&
+  left.targetPath.length === right.targetPath.length &&
+  left.targetPath.every((step, index) => sameInspectionRole(step, right.targetPath[index]!));
+
+export const isCurrentTransformationNumericInspectionSelector = (
+  compiled: CompiledDslDocument, selector: TransformationNumericInspectionSelector
+): boolean => {
+  const admitted = currentTransformationNumericSlots(compiled, selector.sourceStatementIndex);
+  const slot = admitted?.slots.find(entry => sameTransformationOwner(entry.base, selector));
+  if (!slot || selector.targetPath.length >= maxInspectionNodes) return false;
+  let current = slot.root;
+  for (const role of selector.targetPath) {
+    if (!isStaticTransformationNumericInspectionNode(current)) return false;
+    const child = inspectionChildren(current)?.find(entry => sameInspectionRole(role, entry.role));
+    if (!child) return false;
+    current = child.node;
+  }
+  return isStaticTransformationNumericInspectionNode(current) && primitive(current.type?.kind) &&
+    sameSpan(current.span, selector.targetSpan);
+};
+
+export const queryDslTransformationNumericEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslTransformationNumericEvaluationResultTarget | null => {
+  const site = locateCaret(compiled, caret);
+  if (!site || site.end - site.start !== 1 || compiled.statements[site.start]?.kind !== "transformation") return null;
+  const admitted = currentTransformationNumericSlots(compiled, site.start);
+  if (!admitted || admitted.logical !== site.logical) return null;
+  const hits: DslTransformationNumericEvaluationResultTarget[] = [];
+  for (const { base, value, root } of admitted.slots) {
+    const authored = site.logical.logicalText.slice(value.start, value.end);
+    const selected = selectionForInitializer(compiled, authored, { start: 0, end: authored.length }, root,
+      site.local - value.start, undefined, false, isStaticTransformationNumericInspectionNode);
+    if (!selected || !primitive(selected.node.type?.kind)) continue;
+    const physical = physicalSpanForLogicalRange(site.map, site.logical, {
+      start: value.start + selected.tokenSpan.start, end: value.start + selected.tokenSpan.end
+    });
+    const token = physical?.segments[0];
+    if (!token || physical.sourceRevision !== site.map.sourceRevision || physical.segments.length !== 1 ||
+        site.map.source.slice(token.from, token.to) !== authored.slice(selected.tokenSpan.start, selected.tokenSpan.end)) continue;
+    hits.push({
+      token,
+      expression: authored.slice(selected.node.span.start, selected.node.span.end),
+      selector: { ...base, targetPath: selected.path, targetSpan: selected.node.span },
+      [authoredTransformationInspection]: { compiled, node: selected.node }
+    });
+  }
+  return selectDslEvaluationResultCandidate(hits.map(value => ({ value })), site.offset, site.map.source.length)?.value ?? null;
+};
+
+/** Interpret only the selected, actually reached subtree; never use final geometry as a scalar source. */
+export const readDslTransformationNumericInspection = (
+  compiled: CompiledDslDocument, target: DslTransformationNumericEvaluationResultTarget, result: ScalarInspectionResult | undefined
+): ScalarInspectionPresentationRow | null => {
+  const authored = target[authoredTransformationInspection];
+  const owner = target.selector;
+  if (authored?.compiled !== compiled || result?.status !== "ok" || result.selector.mode !== "transformation" ||
+      !sameTransformationInspectionAddress(owner, result.selector) ||
+      result.ownerRoot.kind !== "number" || !Number.isFinite(result.ownerRoot.value) ||
+      !result.nodes.length || result.nodes.length > maxInspectionNodes) return null;
+
+  // Producers serialize reached nodes in pre-order. Match each child against
+  // its already proven parent by a single role step; skipped branches cannot
+  // introduce orphan or duplicate paths.
+  type Active = { node: TypedScalarExpression; role?: ScalarInspectionRole; roles: ScalarInspectionRole[] };
+  const stack: Active[] = [];
+  let selected: EvaluationValue | undefined;
+  for (const [index, row] of result.nodes.entries()) {
+    if (row.path.length > index || row.path.length > stack.length) return null;
+    stack.length = row.path.length;
+    if (row.path.length > 1 &&
+        row.path.slice(0, -1).some((role, step) => !sameInspectionRole(role, stack[step + 1]!.role!))) return null;
+    let node: TypedScalarExpression;
+    const role = row.path.at(-1);
+    if (index === 0) {
+      if (role || !sameSpan(row.span, owner.targetSpan) ||
+          owner.targetPath.length === 0 && (row.value.kind !== "number" || !Object.is(row.value.value, result.ownerRoot.value))) return null;
+      node = authored.node;
+      selected = row.value;
+    } else {
+      const parent = stack.at(-1);
+      if (!parent || !role || parent.roles.some(prior => sameInspectionRole(prior, role))) return null;
+      const child = inspectionChildren(parent.node)?.find(entry => sameInspectionRole(entry.role, role));
+      if (!child || !isStaticTransformationNumericInspectionNode(child.node)) return null;
+      parent.roles.push(role);
+      node = child.node;
+    }
+    if (!sameSpan(row.span, node.span) || row.value.kind !== node.type?.kind ||
+        row.value.kind === "number" && !Number.isFinite(row.value.value)) return null;
+    stack.push({ node, role, roles: [] });
+  }
+  return selected ? { expression: target.expression, value: selected } : null;
 };
 
 export type DslDrawableNumericLiteralResultTarget = {

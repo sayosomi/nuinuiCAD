@@ -6,7 +6,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
-import { queryDslDirectConstructionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
@@ -15,6 +15,56 @@ import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationE
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, pointEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
+
+it("#1943 observes the actual Rust move for compound input and a carrier-relative coordinate", async () => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    for (const [clause, token, raw, root, end] of [
+      ["move L (from: (0, 0), to: (3, 0), scale: factor + 1)", "factor", 2, 3, [9, 0]],
+      ["move L (from: (0, 0), to: (3, 0), scale: factor + 1)", "+", 3, 3, [9, 0]],
+      ["move L (from: (0, 0), to: (factor, 10))", "factor", 2, 2, [4, 10]],
+      ["move L (from: (0, factor), to: (5, 7))", "factor", 2, 2, [7, 5]],
+      ["move L (from: (factor, 0), to: (5, 7))", "factor", 2, 2, [5, 7]],
+      ["move L (from: (0, 0), to: (3, factor))", "factor", 2, 2, [5, 2]],
+      ["move L (from: (0, 0), to: (1, 0), angleDeg: factor * 45)", "factor", 2, 90, [1, 2]]
+    ] as const) {
+      const source = ["nui 1", "const factor: number = 2", "line L = segment(start: (0, 0), end: (2, 0))", clause].join("\n");
+      const fixture = fixtureFromSource(source, true);
+      const selection = queryDslTransformationNumericEvaluationResult(fixture.compiled!.doc,
+        { line: 3, character: clause.indexOf(token) });
+      if (!selection) throw new Error("missing canonical move selection");
+      const { selector } = selection;
+      const elements = fixture.elements;
+      const options = optionsFor(fixture);
+      const normalInput = buildRustEvaluationInput(elements, options);
+      expect(normalInput).not.toHaveProperty("inspectionSelector");
+      const baseline = await rust.evaluateInput(normalInput);
+      expect(baseline.errors).toEqual([]);
+      expect(baseline).not.toHaveProperty("inspectionResult");
+      const input = buildRustEvaluationInput(elements, { ...options, inspectionSelector: selector });
+      expect(input.inspectionSelector).toEqual(selector);
+      const evaluated = await rust.evaluateInput(input);
+      const ts = evaluateElementsReferencePayload(elements, { ...options, inspectionSelector: selector });
+      expect(evaluated.inspectionResult).toEqual(ts.inspectionResult);
+      const { inspectionResult, ...other } = evaluated;
+      expect(other).toEqual(baseline);
+      expect(inspectionResult).toMatchObject({ selector, status: "ok", ownerRoot: { kind: "number", value: root },
+        nodes: expect.arrayContaining([{ path: [], span: selector.targetSpan, value: { kind: "number", value: raw } }]) });
+      const geometry = evaluationPayloadToResult(evaluated).computedGeometry.get(selector.targets[0].ownerId);
+      expect(geometry?.kind).toBe("line");
+      if (geometry?.kind !== "line") throw new Error("missing concrete line");
+      expect(geometry.end.x).toBeCloseTo(end[0], 10);
+      expect(geometry.end.y).toBeCloseTo(end[1], 10);
+      const wrong = { ...selector, targets: [{ ownerId: "some-other-line", stagePath: [] }] } as const;
+      const unavailable = await rust.evaluateInput({ ...input, inspectionSelector: wrong });
+      expect(unavailable.inspectionResult).toMatchObject({ selector: wrong, status: "unavailable" });
+    }
+  } finally {
+    await rust.dispose();
+  }
+});
 
 describe("#2167 explicit scalar inspection through a real saved Module graph", () => {
   it.each([false, true])("reads root and group const values from both actual producers (ordered=%s)", async ordered => {

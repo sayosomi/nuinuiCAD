@@ -855,6 +855,23 @@ it.each([
   }
 });
 
+it.each([["factor", "2", "factor"], ["+", "3", "factor + 1"], ["1", "1", "1"]])(
+  "#1943 shows only the invoked move value for %s and copies the raw value", async (token, raw, expression) => {
+    const clause = "move L (from: (0, 0), to: (3, 0), scale: factor + 1)";
+    const source = ["nui 1", "const factor: number = 2", "line L = segment(start: (0, 0), end: (2, 0))", clause].join("\n");
+    const { fixture, run, pickers, request } = setup(source, "ja", true);
+    fixture.editor.selection.active = { line: 3, character: clause.indexOf(token) };
+    await run();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({ mode: "transformation", construction: "move", parameterKey: "scale" });
+    expect(pickers[0]?.items.map(({ label, description }) => ({ label, description })))
+      .toEqual([{ label: raw, description: "= " + expression }]);
+    pickers[0]!.select(0);
+    pickers[0]!.accept();
+    expect(mocks.clipboard).toHaveBeenLastCalledWith(raw);
+  }
+);
+
 it.each([false, true])("#2148 shows authored coordinate expression rows and copies only the selected value (ordered=%s)", async ordered => {
   const point = "point P = coordinate(x: n + 3, y: n * 4)";
   const lines = ["nui 1", "const n: number = 2", ...(ordered
