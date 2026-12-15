@@ -5754,7 +5754,11 @@ point Q = coordinate(x: distance(P, PR#start), y: 0)`, true);
     });
   });
 
-  it("evaluates numeric expressions that reference earlier curve handle measurements", () => {
+  it.each([
+    ["curve.startAngleDeg + curve.endAngleDeg", true],
+    ["curve.startHandleAngleDeg", false],
+    ["curve.endHandleAngleDeg", false]
+  ] as const)("#2365 evaluates only the current curve properties in a numeric payload (%s)", (expression, allowed) => {
     const result = evaluateElements([
       ...validElements,
       {
@@ -5777,16 +5781,21 @@ point Q = coordinate(x: distance(P, PR#start), y: 0)`, true);
         activity: "visible",
         fromPointId: "a",
         dx: { kind: "expression", expression: "curve.startHandleLength + curve.endHandleLength" },
-        dy: { kind: "expression", expression: "curve.startHandleAngleDeg + curve.endHandleAngleDeg" }
+        dy: { kind: "expression", expression }
       }
     ]);
 
-    expect(result.errors).toHaveLength(0);
-    expect(result.computedGeometry.get("c")).toMatchObject({
-      kind: "point",
-      x: 60,
-      y: 60
-    });
+    if (allowed) {
+      expect(result.errors).toHaveLength(0);
+      // A=(10,20). Lengths 20 + 30; end into path is 25° + 180°.
+      expect(result.computedGeometry.get("c")).toMatchObject({ kind: "point", x: 60, y: 240 });
+    } else {
+      expect(result.computedGeometry.has("c")).toBe(false);
+      expect(result.errors).toEqual([expect.objectContaining({
+        elementId: "c", missingDependencyId: "curve",
+        message: expect.stringContaining(`${expression.slice("curve.".length)} はこのgeometry targetでは公開されていません`)
+      })]);
+    }
   });
 
   it("keeps canonical line measurement references unchanged before evaluation", () => {
