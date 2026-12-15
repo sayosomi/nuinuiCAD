@@ -660,16 +660,23 @@ export const compileNumericBindings = ({
       candidate.statement.type !== "forGroup" && candidate.statement.type !== "conditionalGroup" &&
       directOwner?.kind === "element" && directOwner.type === "forGroup" && directOwner.enclosing === null &&
       conditional?.kind === "valueIf" ? conditional.condition.span : undefined;
-    const hasLegacyOwnedReference = candidate.references.some((reference, index) => {
+    // Keep legacy ownership for the existing diagnostic path even when an
+    // otherwise well-typed Boolean controller can use the typed result.
+    const hasLegacyOwnedReference = candidate.references.some((_, index) => {
       const resolution = resolutions.get(`${candidate.key}:${index}`);
-      if (resolution?.kind !== "resolved" || resolution.binding.kind === "typed") return false;
+      return resolution?.kind === "resolved" && resolution.binding.kind !== "typed" &&
+        !(resolution.binding.kind === "iteration" && scalarTypeOfDslValueType(resolution.binding.declaredType)?.kind === "number");
+    });
+    const canUseTypedReferences = !hasLegacyOwnedReference || (directIfCondition && candidate.references.every((reference, index) => {
+      const resolution = resolutions.get(`${candidate.key}:${index}`);
+      if (resolution?.kind !== "resolved" || resolution.binding.kind === "typed") return true;
       const { binding } = resolution;
       const type = scalarTypeOfDslValueType(binding.declaredType);
-      if (type?.kind === "number") return false;
-      return !(type?.kind === "boolean" && binding.statementIndex === directOwnerIndex && directIfCondition &&
+      if (type?.kind === "number") return true;
+      return type?.kind === "boolean" && binding.statementIndex === directOwnerIndex &&
         reference.span.start >= candidate.valueSpan.start + directIfCondition.start &&
-        reference.span.end <= candidate.valueSpan.start + directIfCondition.end);
-    });
+        reference.span.end <= candidate.valueSpan.start + directIfCondition.end;
+    }));
     const hasNumericIterationReference = candidate.references.some((_, index) => {
       const resolution = resolutions.get(`${candidate.key}:${index}`);
       return resolution?.kind === "resolved" && resolution.binding.kind === "iteration" &&
@@ -958,7 +965,7 @@ export const compileNumericBindings = ({
           typedRefs.sort((left, right) => left.reference.span.start - right.reference.span.start);
         }
         if (
-          (hasGeometryProperty || !hasLegacyOwnedReference) &&
+          (hasGeometryProperty || canUseTypedReferences) &&
           !hasMixedIterationExpression &&
           geometryPropertyResolution.issues.length === 0 &&
           typedChecked.type?.kind === "number"

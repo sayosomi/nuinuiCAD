@@ -123,3 +123,15 @@ it("#2441 keeps a Boolean value-position numeric reference invalid", () => {
     severity: "error", code: "numeric-binding-type-mismatch"
   }));
 });
+
+it.each([
+  "if (item && 4) { 7 } else { 3 }",
+  "if (item) { true } else { 3 }",
+  "if (item + 1) { 7 } else { 3 }"
+])("#2441 retains the original type diagnostic for %s", expression => {
+  const result = compileFreshCanonicalText(["nui 1", "const entries: boolean[] = [true]",
+    "for item in entries {", `  point P = coordinate(x: ${expression}, y: 0)`, "}"].join("\n"));
+  expect(result.diagnostics).toContainEqual(expect.objectContaining({
+    severity: "error", code: "scalar-type-mismatch"
+  }));
+});
