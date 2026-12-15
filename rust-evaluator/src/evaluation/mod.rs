@@ -1163,6 +1163,7 @@ fn decode_numeric_bindings(
         &elements_by_id,
         &valid_binding_ids,
         &point_iteration_ids_by_owner,
+        binding_versions,
     )
     .map(Some)
     .map_err(|message| EvaluationCommandError {

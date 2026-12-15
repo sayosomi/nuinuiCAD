@@ -11,7 +11,7 @@ use super::scalars::inspection::{DrawableNumericInspectionSelector, InspectionFr
 use super::scalars::{
     declared_scalar_expression_type, validate_typed_expression_payload,
     ScalarDocumentBindingResolver, ScalarEvaluation, ScalarEvaluationErrorContext, ScalarType,
-    ScalarValue, TypedBuiltinArgument, TypedScalarExpression,
+    ScalarValue, TypedBuiltinArgument, TypedScalarExpression, ValidatedBindingVersions,
 };
 use super::types::{
     element_display_name, element_id, element_name, element_type, DependencyError, EvaluationState,
@@ -191,20 +191,97 @@ fn owns_point_iteration_binder(
     owns_id
 }
 
+// Record fields are frame-local, unlike ordinary scalar bindings. Keep the
+// validated owner and field type with each ID rather than registering it as a
+// document-wide numeric value.
+struct RecordIterationField<'a> {
+    owner_id: &'a str,
+    declared_type: &'a ScalarType,
+    start: usize,
+    exit: usize,
+}
+
+fn owns_record_iteration_field(
+    consumer_id: &str,
+    field: &RecordIterationField<'_>,
+    elements_by_id: &HashMap<&str, &Value>,
+    versions: &ValidatedBindingVersions,
+) -> bool {
+    let Some(order) = versions.element_source_orders.get(consumer_id) else {
+        // Synthetic transformation entries are not authored drawable templates.
+        return false;
+    };
+    if *order <= field.start || *order > field.exit {
+        return false;
+    }
+    let Some(mut consumer) = elements_by_id.get(consumer_id).copied() else {
+        return false;
+    };
+    let mut visited = HashSet::from([consumer_id]);
+    let mut owns_field = false;
+    while let Some(parent) = consumer.get("parentGroupId") {
+        let Some(parent_id) = parent.as_str() else {
+            return false;
+        };
+        if !visited.insert(parent_id) {
+            return false;
+        }
+        let Some(owner) = elements_by_id.get(parent_id).copied() else {
+            return false;
+        };
+        match element_type(owner) {
+            // The ordered scheduler can only enter an authored forGroup with
+            // a validated execution owner. Do not admit a leaf into an
+            // ownerless nested frame it cannot supply.
+            Some("forGroup")
+                if versions
+                    .for_group_owners_by_element_id
+                    .contains_key(parent_id) => {}
+            Some("group" | "conditionalGroup") => {}
+            // This descriptor was validated for a root loop, not a Module.
+            _ => return false,
+        }
+        owns_field |= parent_id == field.owner_id;
+        consumer = owner;
+    }
+    owns_field
+}
+
 fn validate_typed_expression_runtime_targets(
     expression: &TypedScalarExpression,
     elements_by_id: &HashMap<&str, &Value>,
     valid_binding_ids: &HashSet<&str>,
     consumer_id: &str,
     point_iteration_ids_by_owner: &HashMap<&str, String>,
+    record_iteration_fields: &HashMap<&str, RecordIterationField<'_>>,
+    binding_versions: Option<&ValidatedBindingVersions>,
 ) -> Result<(), String> {
     let mut pending = vec![(expression, Vec::<&str>::new())];
     let mut declared_local_binding_ids = HashSet::new();
     while let Some((node, local_binding_ids)) = pending.pop() {
         match node {
-            TypedScalarExpression::Reference { binding_id, .. } => {
+            TypedScalarExpression::Reference {
+                binding_id, r#type, ..
+            } => {
                 if let Some(binding_id) = binding_id {
-                    if !valid_binding_ids.contains(binding_id.as_str())
+                    if let Some(field) = record_iteration_fields.get(binding_id.as_str()) {
+                        if field.declared_type != &ScalarType::Number
+                            || r#type.as_ref() != Some(field.declared_type)
+                            || local_binding_ids.contains(&binding_id.as_str())
+                            || !binding_versions.is_some_and(|versions| {
+                                owns_record_iteration_field(
+                                    consumer_id,
+                                    field,
+                                    elements_by_id,
+                                    versions,
+                                )
+                            })
+                        {
+                            return Err(payload_error(
+                                "numeric binding typedExpression record iteration field has invalid type or inactive owner",
+                            ));
+                        }
+                    } else if !valid_binding_ids.contains(binding_id.as_str())
                         && !local_binding_ids.contains(&binding_id.as_str())
                     {
                         return Err(payload_error(
@@ -400,6 +477,7 @@ fn validate_numeric_bindings_payload(
         elements_by_id,
         valid_binding_ids,
         &HashMap::new(),
+        None,
     )
 }
 
@@ -408,7 +486,28 @@ pub(crate) fn validate_scoped_numeric_bindings_payload(
     elements_by_id: &HashMap<&str, &Value>,
     valid_binding_ids: &HashSet<&str>,
     point_iteration_ids_by_owner: &HashMap<&str, String>,
+    binding_versions: Option<&ValidatedBindingVersions>,
 ) -> Result<Vec<ValidatedNumericBinding>, String> {
+    let mut record_iteration_fields = HashMap::new();
+    if let Some(versions) = binding_versions {
+        for (owner_id, owner) in &versions.for_group_owners_by_element_id {
+            let Some(projection) = &owner.record_projection else {
+                continue;
+            };
+            let start = versions.element_source_orders[owner_id];
+            for (id, field) in &projection.fields {
+                record_iteration_fields.insert(
+                    id.as_str(),
+                    RecordIterationField {
+                        owner_id,
+                        declared_type: &field.r#type,
+                        start,
+                        exit: owner.exit_source_order,
+                    },
+                );
+            }
+        }
+    }
     let array = payload
         .as_array()
         .ok_or_else(|| payload_error("numericBindings must be an array"))?;
@@ -471,6 +570,8 @@ pub(crate) fn validate_scoped_numeric_bindings_payload(
                 valid_binding_ids,
                 element_id.as_str(),
                 point_iteration_ids_by_owner,
+                &record_iteration_fields,
+                binding_versions,
             )?;
         }
         let element = elements_by_id
