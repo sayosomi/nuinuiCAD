@@ -801,3 +801,49 @@ it("proves the base and both distinct indexes of a record-field collection in a 
       });
   }
 });
+
+it.each([
+  ["p", "::p", ["p"]],
+  ["A", "::A", ["A"]],
+  ["points[idx]", "::points[::idx]", ["points", "idx"]]
+] as const)("keeps the selected pure geometry branch distinct for %s", (relative, rooted, tokens) => {
+  const text = (body: string) => [
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 0, y: 0)",
+    "const p: point = A",
+    "const other: point = B",
+    "const points: point[] = [A, B]",
+    "const idx: number = 0",
+    `const selected: point = if (true) { ${body} } else { other }`
+  ].join("\n");
+  for (const absolute of [false, true]) {
+    const body = absolute ? rooted : relative;
+    const { source, compiled } = fixture(text(body));
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+    const sites = semantic?.rootGeometryReferencesByStatementId.get("typed-spelling:7");
+    const expectedTarget = relative === "p"
+      ? { kind: "geometryValue", statementId: "typed-spelling:3", declaredInterfaceType: "point" }
+      : relative === "A" ? { kind: "sourceGeometry", statementId: "typed-spelling:1", geometryKind: "point" }
+        : { kind: "collectionIndex", collectionValueId: "typed-spelling:5", elementInterfaceType: "point",
+            index: { references: [{ target: { bindingId: "binding:typed-spelling:6" } }] } };
+    expect(sites).toMatchObject([
+      { parameterKey: "value:then", reference: { role: "pointReference", target: expectedTarget } },
+      { parameterKey: "value:else", reference: { role: "pointReference", target: { kind: "geometryValue", statementId: "typed-spelling:4" } } }
+    ]);
+    expect(compiled.geometryValueProgram?.find(entry => entry.occurrence.sourceStatementId === "typed-spelling:7")?.construction)
+      .toMatchObject({ kind: "if", thenBranch: { kind: "reference", target: relative === "points[idx]"
+        ? { kind: "geometryInputTarget", target: { collectionValueId: "typed-spelling:5",
+            index: { bindingId: "binding:typed-spelling:6" } } } : { statementId: "typed-spelling:1" } },
+        elseBranch: { kind: "reference", target: { statementId: "typed-spelling:2" } } });
+    const fromBody = source.normalizedSource.lastIndexOf(body);
+    for (const name of tokens) {
+      const token = absolute ? `::${name}` : name;
+      const from = fromBody + body.indexOf(token);
+      expect(queryDslReferenceSpellingEdits(source, compiled, from + 1)[absolute ? "shorten" : "expand"]).toEqual({
+        from, to: from + token.length, expectedText: token, newText: absolute ? name : `::${name}`
+      });
+      expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: undefined }, from + 1)).toEqual({});
+    }
+  }
+});

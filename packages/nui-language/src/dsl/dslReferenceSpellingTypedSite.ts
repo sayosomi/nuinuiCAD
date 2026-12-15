@@ -1,3 +1,4 @@
+import type { GeometryInputTarget } from "../types/geometry";
 import type { ScalarProgramCollection } from "../scalars/scalarProgram";
 import type { DslArraySemanticValue } from "./geometryArraySemantics";
 import { dslRequiredValueTypeOf } from "./dslValueTypes";
@@ -15,7 +16,7 @@ import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { constructionFor } from "./dslConstructions";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
-import { authoredGeometryConstructionAt, pointOffsetSpellingSiteAt } from "./dslReferenceSpellingSite";
+import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, pointOffsetSpellingSiteAt } from "./dslReferenceSpellingSite";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { GeometryValueProgramNode } from "./moduleGeometryValueProgram";
@@ -901,7 +902,7 @@ const collectionMapSpellingAt = (
 };
 
 const geometryCollectionOperandSpellingAt = (
-  source: SourceSnapshot, compiled: CompiledDslDocument, use: Extract<DslStatement, { kind: "element" }>,
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: Extract<DslStatement, { kind: "element" | "typedDeclaration" }>,
   useIndex: number, statementId: string, caret: number
 ) => {
   const namespace = compiled.sourceLexicalNamespace;
@@ -909,14 +910,17 @@ const geometryCollectionOperandSpellingAt = (
   const arrays = namespace?.geometryArraySemanticAnalysis;
   const map = compiled.statementMap;
   const slots = semantic?.rootGeometryReferencesByStatementId.get(statementId);
-  if (!arrays || !map || !namespace || !slots || use.extractPart) return null;
+  const documentId = compiled.moduleRuntimeContext?.rootDocumentId ?? semantic?.documentId;
+  const pure = use.kind === "typedDeclaration"
+    ? authoredGeometryValueReferenceAt(compiled, use, useIndex, statementId, caret, documentId) : null;
+  if (!arrays || !map || !namespace || !slots || (use.kind === "element" ? use.extractPart : !pure)) return null;
   const spans = (logical: DslSpan) => {
     const physical = exactPhysicalSpan(compiled.spans, use, logical);
     return physical?.sourceRevision === source.sourceRevision ? physical.segments : [];
   };
   const hits = slots.flatMap(site => {
     const target = site.reference.target;
-    if (site.runtimeOnly || !site.parameterKey || target?.kind !== "collectionIndex" ||
+    if (site.runtimeOnly || (use.kind === "element" ? !site.parameterKey : site.reference !== pure?.reference) || target?.kind !== "collectionIndex" ||
         site.reference.resolution !== "resolved" || target.index.type?.kind !== "number" ||
         !sameSpan(site.span, target.referenceSpan)) return [];
     const full = spans(site.span);
@@ -925,10 +929,17 @@ const geometryCollectionOperandSpellingAt = (
   const hit = selectDslCaretTarget(hits, caret, source.normalizedSource.length);
   if (!hit) return null;
   const { target, parameter } = hit;
-  const useId = map.elementIdByStatementIndex.get(useIndex);
-  if (!useId || map.byElementId.get(useId)?.statementIndex !== useIndex ||
-      compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== useId) return null;
-  const lowered = compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(useId)?.get(parameter);
+  let useId: string | undefined;
+  let lowered: GeometryInputTarget | readonly GeometryInputTarget[] | undefined;
+  if (use.kind === "element") {
+    useId = map.elementIdByStatementIndex.get(useIndex);
+    if (!useId || !parameter || map.byElementId.get(useId)?.statementIndex !== useIndex ||
+        compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== useId) return null;
+    lowered = compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(useId)?.get(parameter);
+  } else if (pure?.target.kind === "geometryInputTarget") {
+    if (pure.target.geometryType !== target.expectedInterfaceType) return null;
+    lowered = pure.target.target;
+  }
   if (!lowered || !("kind" in lowered) || lowered.kind !== "collectionIndex" || !lowered.index ||
       lowered.collectionValueId !== target.collectionValueId || lowered.collectionLength !== target.collectionLength ||
       lowered.index.type?.kind !== "number" || !sameSpan(lowered.index.span, target.index.ast.span)) return null;
@@ -961,10 +972,9 @@ const geometryCollectionOperandSpellingAt = (
   const lexical = resolveSourceLexicalPath(namespace, useIndex, reference.path);
   if (lexical.kind !== "resolved") return null;
   const { declaration } = lexical;
-  const documentId = compiled.moduleRuntimeContext?.rootDocumentId ?? semantic?.documentId;
   if (!originalBindingMatches(target.index, name, nameSpan, declaration, bindingId, documentId)) return null;
   const scopeId = compiled.bindingAnalysis?.catalog.scopeIndex.scopeOfStatement.get(useIndex);
-  const sourceOrder = compiled.scalarExecutionPositionByRuntimeElementId?.get(useId);
+  const sourceOrder = useId === undefined ? pure?.sourceOrder : compiled.scalarExecutionPositionByRuntimeElementId?.get(useId);
   if (scopeId === undefined || sourceOrder === undefined) return null;
   const bindingProof = boundedConstProof(compiled, declaration, bindingId, sourceOrder, selected.binder,
     { scopeId, statementIndex: useIndex }, { kind: "ownerless" });
@@ -1432,6 +1442,7 @@ export const typedReferenceSpellingSiteAt = (
       if (whole) return whole;
       occurrence = recordConstructorScalarOccurrence(source, compiled, use, useIndex, statementId, caret);
       if (!occurrence) return constructionScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId) ??
+        geometryCollectionOperandSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
         collectionMapSpellingAt(source, compiled, use, useIndex, statementId, caret);
     } else {
       const selected = scalarSite(source, compiled, useIndex, caret, useVersion.initializer);

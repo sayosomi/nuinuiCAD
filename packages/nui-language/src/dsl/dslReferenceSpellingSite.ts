@@ -13,6 +13,7 @@ import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
+import type { GeometryValueProgramNode, GeometryValueProgramTarget } from "./moduleGeometryValueProgram";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement, type ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
 import { unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type { ModuleGeometryConstructionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryValueExpressionSemantic, ModuleGeometryValueSemantic } from "./moduleSemanticTypes";
@@ -277,6 +278,45 @@ export const authoredGeometryConstructionAt = (
     ? { construction: value.construction, branch: [] } : find(value.valueExpression, []);
 };
 
+/** Resolve the selected authored reference and the lowered slot of the same
+ * immutable value. Branches are matched structurally, without evaluating them. */
+export const authoredGeometryValueReferenceAt = (
+  compiled: CompiledDslDocument, use: Extract<DslStatement, { kind: "typedDeclaration" }>,
+  useIndex: number, statementId: string, caret: number, documentId: DocumentId | undefined
+) => {
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const owner = semantic?.geometryValuesByStatementIndex.get(useIndex);
+  if (!semantic?.stagedRootScalarReferenceRoles || !owner || owner.statementId !== statementId ||
+      owner.statementIndex !== useIndex || owner.inlinePointOffset ||
+      semantic.geometryValuesByStatementId.get(statementId) !== owner ||
+      owner.ownerModuleDefinitionStatementId !== null || owner.ownerModuleDefinitionStatementIndex !== null ||
+      (owner.identity && (owner.identity.localIdentity !== statementId || owner.identity.documentId !== documentId))) return null;
+  const key = geometryValueOccurrenceKey({ sourceStatementId: statementId, instancePath: [] });
+  const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`geometry-value:${key}`);
+  const endpoint = edges?.find(edge => !edge.reason && edge.from.kind === "geometry-value" &&
+    edge.from.id === key && edge.from.name === statementId && edge.from.statementIndex === useIndex)?.from;
+  if (endpoint?.kind !== "geometry-value" || !endpoint.rootConstruction) return null;
+  const exact = (span: DslSpan) => touchesSpellingCaret(compiled, use, span, caret);
+  const walk = (authored: ModuleGeometryValueExpressionSemantic | null,
+    lowered: GeometryValueProgramNode): { reference: ModuleGeometryReferenceSemantic; target: GeometryValueProgramTarget } | null => {
+    if (!authored || !exact(authored.span)) return null;
+    if (authored.kind === "reference" && lowered.kind === "reference") return { reference: authored.reference, target: lowered.target };
+    if (authored.kind === "if" && lowered.kind === "if") {
+      return walk(authored.thenBranch, lowered.thenBranch) ?? walk(authored.elseBranch, lowered.elseBranch);
+    }
+    if (authored.kind === "coalesce" && lowered.kind === "coalesce") {
+      return walk(authored.left, lowered.left) ?? walk(authored.right, lowered.right);
+    }
+    // Match arms can add a local resolver overlay; no unguarded alternatives.
+    return null;
+  };
+  const lowered = endpoint.rootConstruction;
+  const direct = owner.initializer && use.payloadSpans.initializer && sameSpan(owner.initializer.span, use.payloadSpans.initializer);
+  const selected = direct && owner.initializer && lowered.kind === "reference" && exact(owner.initializer.span)
+    ? { reference: owner.initializer, target: lowered.target } : walk(owner.valueExpression, lowered);
+  return selected && { ...selected, sourceOrder: endpoint.sourceExecutionPosition };
+};
+
 export const pointOffsetSpellingSiteAt = (
   compiled: CompiledDslDocument, use: DslStatement, useIndex: number, statementId: string,
   caret: number, rootDocumentId: DocumentId | undefined
@@ -464,15 +504,17 @@ export const immutableGeometryOperandSpellingSiteAt = (
       semantic.documentId !== documentId) return null;
   const useStatementId = map.statementIdByStatementIndex?.get(useIndex);
   if (!useStatementId || map.statementIndexByStatementId?.get(useStatementId) !== useIndex) return null;
+  const pure = use.kind === "typedDeclaration"
+    ? authoredGeometryValueReferenceAt(compiled, use, useIndex, useStatementId, caret, documentId) : null;
   const sites = semantic.rootGeometryReferencesByStatementId.get(useStatementId);
-  if (!sites) return null;
+  if (!sites || (use.kind === "typedDeclaration" && !pure)) return null;
   const hits = sites.flatMap(site => {
     const target = site.reference.target;
     const span = site.reference.nameSpan;
-    if (site.runtimeOnly || (use.kind === "element" ? !site.parameterKey : site.parameterKey !== null) ||
+    if (site.runtimeOnly || (use.kind === "element" ? !site.parameterKey : site.reference !== pure?.reference) ||
         site.reference.resolution !== "resolved" ||
-        target?.kind !== "geometryValue" || !span || !sameSpan(span, site.span) ||
-        !sameSpan(span, site.reference.span)) return [];
+        (target?.kind !== "geometryValue" && !(pure && target?.kind === "sourceGeometry" && !target.pointKey)) ||
+        !span || !sameSpan(span, site.span) || !sameSpan(span, site.reference.span)) return [];
     const physical = exactPhysicalSpan(compiled.spans, use, span);
     return physical?.sourceRevision === source.sourceRevision && physical.segments.length === 1
       ? [{ site, span: physical.segments[0]!, target, parameter: site.parameterKey }] : [];
@@ -480,9 +522,11 @@ export const immutableGeometryOperandSpellingSiteAt = (
   const hit = selectDslCaretTarget(hits, caret, source.normalizedSource.length);
   if (!hit) return null;
   const { site, span: range, target, parameter } = hit;
-  if (target.ownerModuleDefinitionStatementId !== null || target.ownerModuleDefinitionStatementIndex !== null ||
-      (target.identity && (target.identity.documentId !== documentId || target.identity.localIdentity !== target.statementId))) return null;
+  if (target.kind === "geometryValue" && (target.ownerModuleDefinitionStatementId !== null ||
+      target.ownerModuleDefinitionStatementIndex !== null)) return null;
+  if (target.identity && (target.identity.documentId !== documentId || target.identity.localIdentity !== target.statementId)) return null;
   if (use.kind === "element") {
+    if (target.kind !== "geometryValue") return null;
     const elementId = map.elementIdByStatementIndex.get(useIndex);
     if (!parameter || !elementId || map.byElementId.get(elementId)?.statementIndex !== useIndex ||
         compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== elementId) return null;
@@ -503,44 +547,37 @@ export const immutableGeometryOperandSpellingSiteAt = (
           JSON.stringify(actualInput.stagePath ?? []) !== JSON.stringify(leaf.stagePath ?? [])) return null;
     }
   } else {
-    const owner = semantic.geometryValuesByStatementIndex.get(useIndex);
-    if (!owner || owner.statementId !== useStatementId || owner.inlinePointOffset ||
-        owner.ownerModuleDefinitionStatementId !== null || owner.ownerModuleDefinitionStatementIndex !== null ||
-        semantic.geometryValuesByStatementId.get(useStatementId) !== owner ||
-        !owner.initializer || !use.payloadSpans.initializer || !sameSpan(site.span, use.payloadSpans.initializer) ||
-        !sameSpan(owner.initializer.span, site.span) || owner.initializer.resolution !== "resolved" ||
-        owner.initializer.target?.kind !== "geometryValue" || owner.initializer.target.statementId !== target.statementId) return null;
-    const ownOccurrence = geometryValueOccurrenceKey({ sourceStatementId: useStatementId, instancePath: [] });
-    const endpoints = compiled.typedDependencyGraph?.directByEndpointId.get(`geometry-value:${ownOccurrence}`);
-    const endpoint = endpoints?.find(edge => !edge.reason && edge.kind === "geometry" && edge.from.kind === "geometry-value" &&
-      edge.from.id === ownOccurrence && edge.from.name === useStatementId && edge.from.statementIndex === useIndex)?.from;
-    const program = endpoint?.kind === "geometry-value" ? endpoint.rootConstruction : undefined;
-    if (program?.kind !== "reference") return null;
+    const lowered = pure?.target;
+    if (!lowered || lowered.kind === "geometryInputTarget") return null;
     const { target: leaf, pointKey } = unwrapModuleGeometrySourceTarget(target);
+    const statement = compiled.statements[target.statementIndex];
+    const expected = target.kind === "geometryValue" ? target.declaredInterfaceType :
+      statement?.kind === "element" ? moduleGeometryInterfaceTypeOfElement(statement) : null;
+    if (!expected || !isModuleGeometryInterfaceAssignable(lowered.geometryType, expected)) return null;
     if (leaf.kind === "sourceGeometry") {
       const drawable = map.elementIdByStatementIndex.get(leaf.statementIndex);
       if (!drawable || map.statementIdByStatementIndex?.get(leaf.statementIndex) !== leaf.statementId ||
           (leaf.identity && (leaf.identity.documentId !== documentId || leaf.identity.localIdentity !== leaf.statementId)) ||
-          ((program.target.kind !== undefined && program.target.kind !== "drawable") ||
-            program.target.statementId !== drawable || (program.target.pointKey ?? null) !== (pointKey ?? null) ||
-            JSON.stringify(program.target.stagePath ?? []) !== JSON.stringify(leaf.stagePath ?? []))) return null;
-    } else if (leaf.kind !== "geometryValue" || program.target.kind !== "geometryValue" ||
-        program.target.occurrence.sourceStatementId !== leaf.statementId || program.target.occurrence.instancePath.length !== 0 ||
-        program.target.occurrence.mappedMemberIndex !== undefined || program.target.occurrence.runtimeGeneration !== undefined) return null;
+          ((lowered.kind !== undefined && lowered.kind !== "drawable") ||
+            lowered.statementId !== drawable || (lowered.pointKey ?? null) !== (pointKey ?? null) ||
+            JSON.stringify(lowered.stagePath ?? []) !== JSON.stringify(leaf.stagePath ?? []))) return null;
+    } else if (leaf.kind !== "geometryValue" || lowered.kind !== "geometryValue" ||
+        lowered.occurrence.sourceStatementId !== leaf.statementId || lowered.occurrence.instancePath.length !== 0 ||
+        lowered.occurrence.mappedMemberIndex !== undefined || lowered.occurrence.runtimeGeneration !== undefined) return null;
   }
   if (site.reference.role !== "pointReference" && site.reference.role !== "lineReference") return null;
   const value = semantic.geometryValuesByStatementIndex.get(target.statementIndex);
-  if (!value || value.inlinePointOffset || value.statementId !== target.statementId ||
+  if (target.kind === "geometryValue" && (!value || value.inlinePointOffset || value.statementId !== target.statementId ||
       semantic.geometryValuesByStatementId.get(target.statementId) !== value ||
       value.declaredInterfaceType !== target.declaredInterfaceType ||
       (value.identity && (value.identity.documentId !== documentId || value.identity.localIdentity !== value.statementId)) ||
-      value.ownerModuleDefinitionStatementId !== null || value.ownerModuleDefinitionStatementIndex !== null) return null;
+      value.ownerModuleDefinitionStatementId !== null || value.ownerModuleDefinitionStatementIndex !== null)) return null;
   const raw = source.normalizedSource.slice(range.from, range.to);
   const parsed = parseDslSourceReference(raw);
   if (parsed.kind !== "valid" || raw !== parsed.reference.pathText || site.reference.source !== raw) return null;
   const reference = parsed.reference;
   const lexical = resolveSourceLexicalPath(namespace, useIndex, reference.path);
-  if (lexical.kind !== "resolved" || lexical.declaration.kind !== "typedDeclaration" ||
+  if (lexical.kind !== "resolved" || lexical.declaration.kind !== (target.kind === "geometryValue" ? "typedDeclaration" : "geometry") ||
       lexical.declaration.statementId !== target.statementId || lexical.declaration.statementIndex !== target.statementIndex ||
       map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex ||
       map.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId) return null;
