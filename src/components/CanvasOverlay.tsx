@@ -52,6 +52,7 @@ type CanvasOverlayProps = {
   selectedBezierHandles: BezierHandleOverlay[];
   draggablePointIds?: ReadonlySet<ElementId>;
   draggableHandleIds?: ReadonlySet<string>;
+  highlightedDragIdentity?: { elementId: ElementId; handleId?: string; bezierHandle?: BezierHandleOverlay } | null;
   overlayPointPickCandidates: PointPickCandidate[];
   selectedElementIdSet: Set<ElementId>;
   draftLinePickElementIds: Set<ElementId>;
@@ -105,6 +106,7 @@ export const CanvasOverlay = ({
   selectedBezierHandles,
   draggablePointIds,
   draggableHandleIds,
+  highlightedDragIdentity,
   overlayPointPickCandidates,
   selectedElementIdSet,
   draftLinePickElementIds,
@@ -358,24 +360,28 @@ export const CanvasOverlay = ({
         data-extract-source-helper="true"
       />
     ) : null}
-    {selectedBezierHandles.map((handle) => (
-      <g key={handle.id} className="overlay-bezier-handle"
-        data-draggable-handle={draggableHandleIds?.has(handle.id) ? handle.id : undefined}>
-        <line
-          x1={handle.anchor.x}
-          y1={handle.anchor.y}
-          x2={handle.control.x}
-          y2={handle.control.y}
-          className="overlay-bezier-handle-line"
-        />
-        <circle
-          cx={handle.control.x}
-          cy={handle.control.y}
-          r={5}
-          className="overlay-bezier-handle-point"
-        />
-      </g>
-    ))}
+    {selectedBezierHandles.map((handle) => {
+      const highlighted = (highlightedDragIdentity?.bezierHandle?.id ?? highlightedDragIdentity?.handleId) === handle.id;
+      return (
+        <g key={handle.id} className="overlay-bezier-handle"
+          data-draggable-handle={draggableHandleIds?.has(handle.id) ? handle.id : undefined}
+          data-drag-target-highlighted={highlighted ? "true" : undefined}>
+          <line
+            x1={handle.anchor.x}
+            y1={handle.anchor.y}
+            x2={handle.control.x}
+            y2={handle.control.y}
+            className="overlay-bezier-handle-line"
+          />
+          <circle
+            cx={handle.control.x}
+            cy={handle.control.y}
+            r={highlighted ? 7 : 5}
+            className="overlay-bezier-handle-point"
+          />
+        </g>
+      );
+    })}
     {selectedLabels.length > 0 ? (
       <g aria-hidden="true" pointerEvents="none">
         {selectedLabels.map(label => (
@@ -408,11 +414,14 @@ export const CanvasOverlay = ({
       const isPrimarySelected = point.elementId === selectedElementId;
       const isPickSelected = pickSelected(point.elementId);
       const draggable = draggablePointIds?.has(point.elementId) === true;
+      const highlighted = highlightedDragIdentity?.elementId === point.elementId &&
+        !highlightedDragIdentity.bezierHandle && !highlightedDragIdentity.handleId;
       const shouldShowPoint = showCanvasPoints || draggable || isSelected || isPointPickActive || isPickSelected;
       return (
         <g key={point.elementId}>
-          {draggable ? <circle cx={screen.x} cy={screen.y} r={9}
-            className="overlay-draggable-target-ring" data-draggable-point={point.elementId} /> : null}
+          {draggable ? <circle cx={screen.x} cy={screen.y} r={highlighted ? 12 : 9}
+            className="overlay-draggable-target-ring" data-draggable-point={point.elementId}
+            data-drag-target-highlighted={highlighted ? "true" : undefined} /> : null}
           {shouldShowPoint ? (
             <>
               {isSelected ? (

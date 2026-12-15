@@ -15,7 +15,7 @@ import { getParameterValue } from "../parameters/parameterAccess";
 import { findParameterDefinition, getParameterDefinitions, type ParameterValueKind } from "../parameters/parameterDefinitions";
 import { scanScalarSourceLiteral } from "../scalars/literalScanner";
 import { sourceOwnerForRuntimeElementId, type SourceOwner } from "../dsl/sourceOwnership";
-import { applyLineSplices, buildTextPatch, UnappliedTextPatchError, type LineSplice } from "./textPatch";
+import { applyLineSplices, buildTextPatch, rootGeometryDragSourceProofFor, UnappliedTextPatchError, type LineSplice } from "./textPatch";
 import type { CanonicalDocumentValue } from "./canonicalDocument";
 import type { CadElement } from "../types/geometry";
 
@@ -479,6 +479,7 @@ export const geometryDragSourceProofFor = (
   compiled: CompiledDslDocument,
   route: "root" | "module"
 ) => {
+  if (route === "root") return rootGeometryDragSourceProofFor(compiled);
   const map = compiled.statementMap;
   const sourceMap = compiled.spans.sourceMap;
   const runtimeContext = compiled.moduleRuntimeContext;
@@ -509,12 +510,7 @@ export const geometryDragSourceProofFor = (
       const attribute = attributes[0]!;
       if (attribute.physicalSpan?.sourceRevision !== sourceMap.sourceRevision ||
           !singlePhysicalSegment(attribute.physicalSpan)) return false;
-      if (authoredNumericLiteralParts(attribute.value) !== null) return true;
-      // The ordinary TextPatch path already represents numeric offsets as
-      // authored expressions; the Module exact-literal writer refuses these.
-      const value = getParameterValue(element, key);
-      return route === "root" && (element.type === "freePoint" || element.type === "offsetPoint") &&
-        typeof value === "object" && value !== null && "kind" in value && value.kind === "expression";
+      return authoredNumericLiteralParts(attribute.value) !== null;
     });
   };
 };

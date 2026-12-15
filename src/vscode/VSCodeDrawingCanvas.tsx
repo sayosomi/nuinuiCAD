@@ -366,6 +366,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const showCanvasDirectionArrows = useCadUiStore((state) => state.showCanvasDirectionArrows);
     const showCanvasFills = useCadUiStore((state) => state.showCanvasFills);
     const showCanvasDraggableTargets = useCadUiStore(state => state.showCanvasDraggableTargets);
+    const draggableTargetReadOnlyIds = useCadUiStore(state =>
+      state.showCanvasDraggableTargets ? state.canvasReadOnlyElementIds : null);
     const hiddenCanvasLayerIds = useCadUiStore((state) => state.hiddenCanvasLayerIds);
     const surfaceFeedbackPresentationIdRef = useRef(0);
     const activePointPickTarget = useCadUiStore((state) => state.activePointPickTarget);
@@ -1967,10 +1969,10 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       if (!compiled || compiled.spans.sourceMap.sourceRevision !== usableLayerSourceRevision) return undefined;
       const proof = geometryDragSourceProofFor(compiled, graph || compiled.moduleMaterialization ? "module" : "root");
       return (element: CadElement, parameterKeys: readonly string[]) =>
-        !runtimeOnlyElementIds.has(element.id) && !canvasSelectionContainsReadOnly(useCadUiStore.getState(), element.id) &&
+        !runtimeOnlyElementIds.has(element.id) && !draggableTargetReadOnlyIds?.has(element.id) &&
         proof(element, parameterKeys);
     }, [canvasModalMode, canvasPresentation.compiledDocument, canvasPresentation.hasCoherentSnapshot,
-      graphSourceEditing, runtimeOnlyElementIds, runtimePresentation, showCanvasDraggableTargets,
+      draggableTargetReadOnlyIds, graphSourceEditing, runtimeOnlyElementIds, runtimePresentation, showCanvasDraggableTargets,
       suppressUnverifiedGeometry, usableLayerSourceRevision]);
 
     const ribbonCommandContext = useMemo(() => ({

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { AutomationDocument } from "@nuinuicad/nui-language/document";
 import { applyLineSplices } from "@nuinuicad/nui-language/document";
 import { buildModuleOwnerElementPatch } from "@nuinuicad/nui-language/document";
-import { buildModuleModelPatch } from "@nuinuicad/nui-language/document";
+import { buildModuleModelPatch, geometryDragSourceProofFor } from "@nuinuicad/nui-language/document";
 import { sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import { buildIssue1651ImportedModuleCanvasEditFixture } from "../vscode/testSupport/issue1651ImportedModuleCanvasEditFixture";
 import { moveBezierHandleByDeltaInElements, movePointElementByDeltaInElements } from "../model/elementDragTransforms";
@@ -40,6 +40,9 @@ describe("Module source owner patch", () => {
     if (instance?.type !== "moduleInstance" || point?.type !== "freePoint") return;
     expect(sourceOwnerForRuntimeElementId(transportedCompiled, instance.id)).toBeNull();
     expect(sourceOwnerForRuntimeElementId(transportedCompiled, point.id)?.kind).toBe("ordinary");
+    const proof = geometryDragSourceProofFor(transportedCompiled, "module");
+    expect(proof(point, ["x"])).toBe(true);
+    expect(proof(instance, ["x"])).toBe(false);
 
     const movedElements = movePointElementByDeltaInElements(
       fixture.runtimePresentation.elements,
@@ -188,6 +191,7 @@ describe("Module source owner patch", () => {
   it("#1831 module-model point edits preserve the literal-specific suffix and its neighbor", () => {
     const source = "nui 1\npoint P = coordinate(x: 1(step: 0.25), y: 2(min: 0)) // retain";
     const fixture = ownerFixture(source, "P");
+    expect(geometryDragSourceProofFor(fixture.state.doc, "module")(fixture.element, ["x"])).toBe(true);
     const afterElements = movePointElementByDeltaInElements(fixture.state.doc.document.elements, fixture.element.id, { dx: 2, dy: 0 });
     const after = afterElements!.find(element => element.id === fixture.element.id)!;
     const patch = buildModuleOwnerElementPatch(fixture.state, fixture.owner, fixture.element, after);
@@ -248,6 +252,9 @@ describe("Module source owner patch", () => {
     ].join("\n");
     const fixture = ownerFixture(source, "P");
     const after = { ...fixture.element, x: 2 } as CadElement;
+    const proof = geometryDragSourceProofFor(fixture.state.doc, "module");
+    expect(proof(fixture.element, ["x"])).toBe(false);
+    expect(proof(fixture.element, ["y"])).toBe(true);
     const unsupported = buildModuleOwnerElementPatch(fixture.state, fixture.owner, fixture.element, after);
     expect(unsupported.status).toBe("unapplied");
     expect(fixture.document.getSource()).toBe(source);
@@ -264,8 +271,11 @@ describe("Module source owner patch", () => {
 });
 
 it("#2401 proves root expression offsets but not module expression rewrites before computing a patch", async () => {
-  const { compileFreshCanonicalText, geometryDragSourceProofFor, commitModelBridge } = await import("@nuinuicad/nui-language/document");
-  const root = compileFreshCanonicalText("nui 1\nconst X: number = 10\npoint P = coordinate(x: X, y: 20)\n");
+  const { compileFreshCanonicalText, commitModelBridge } = await import("@nuinuicad/nui-language/document");
+  const root = compileFreshCanonicalText([
+    "nui 1", "const X: number = 10", "point P = coordinate(",
+    "  x: X, // keep x", "  y: 20, // keep y", ")", ""
+  ].join("\n"));
   expect(root.status).toBe("valid");
   const point = root.doc.document.elements[0]!;
   expect(geometryDragSourceProofFor(root.doc, "root")(point, ["x", "y"])).toBe(true);
@@ -278,6 +288,8 @@ it("#2401 proves root expression offsets but not module expression rewrites befo
   if (commit.status !== "committed") throw new Error("Expected exact root source commit");
   expect(commit.value.sourceText).toContain("const X: number = 10");
   expect(commit.value.sourceText).toMatch(/x: \(?X\)? \+ 5/);
+  expect(commit.value.sourceText).toContain("// keep x");
+  expect(commit.value.sourceText).toContain("// keep y");
 
   const lib = await buildIssue1651ImportedModuleCanvasEditFixture(true);
   const imported = lib.compiled.document.elements.find(element => element.name === "Imported");

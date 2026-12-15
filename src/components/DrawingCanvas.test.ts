@@ -207,18 +207,18 @@ const renderWithHostAdapter = (
   options: { nativePointerBoundaryFallback?: boolean; container?: HTMLElement } = {}
 ) => {
   const hostAdapter = createFakeCanvasHostAdapter(overrides);
-  const view = render(
-    createElement(DrawingCanvas, {
-      evaluation: evaluateElements(hostAdapter.elements),
-      canvasFocusRef: createRef<HTMLDivElement>(),
-      hostAdapter,
-      nativePointerBoundaryFallback: options.nativePointerBoundaryFallback
-    }),
-    options.container ? { container: options.container } : undefined
-  );
+  const props = {
+    evaluation: evaluateElements(hostAdapter.elements),
+    canvasFocusRef: createRef<HTMLDivElement>(),
+    hostAdapter,
+    nativePointerBoundaryFallback: options.nativePointerBoundaryFallback
+  };
+  const view = render(createElement(DrawingCanvas, props), options.container ? { container: options.container } : undefined);
+  const rerenderHostAdapter = (updates: Partial<CanvasHostAdapter>) =>
+    view.rerender(createElement(DrawingCanvas, { ...props, hostAdapter: { ...hostAdapter, ...updates } }));
   const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport");
   if (!viewport) throw new Error("Missing canvas viewport");
-  return { ...view, hostAdapter, viewport };
+  return { ...view, hostAdapter, viewport, rerenderHostAdapter };
 };
 
 type CanvasTestBezierHandleRole = "start" | "end" | "intermediateIncoming" | "intermediateOutgoing";
@@ -5242,7 +5242,7 @@ describe("DrawingCanvas pending pointer intents", () => {
   });
 });
 
-it("#2401 resolves a point and an unselected Bezier handle through the existing overlap menu before the next drag", () => {
+it.each(["same choice", "OFF then ON"] as const)("#2401 resolves mixed overlap and consumes only a current exact choice (%s)", (scenario) => {
   const original = bezierShiftTestElements();
   const evaluation = evaluateElements(original);
   const curve = evaluation.preMutationGeometry?.get("curve-ac");
@@ -5256,7 +5256,7 @@ it("#2401 resolves a point and an unselected Bezier handle through the existing 
   const previewCanvasSelection = vi.fn<CanvasHostAdapter["previewCanvasSelection"]>((_before, elementId) => {
     useCadUiStore.setState({ selectedElementId: elementId, selectedElementIds: [elementId], selectionSubject: { kind: "elements" } });
   });
-  const { container, viewport } = renderWithHostAdapter({
+  const { container, viewport, rerenderHostAdapter } = renderWithHostAdapter({
     elements, canonicalElements: elements, selectedElementId: null, selectedElementIds: [],
     showCanvasPoints: false, showCanvasDraggableTargets: true,
     draggableSourceProof: element => element.id === "curve-ac" || element.id === "overlap-point",
@@ -5273,8 +5273,20 @@ it("#2401 resolves a point and an unselected Bezier handle through the existing 
   const menu = screen.getByRole("listbox", { name: "重なった要素の選択候補" });
   expect(within(menu).getByRole("option", { name: /Coincident/ })).toBeInTheDocument();
   fireEvent.click(within(menu).getByRole("option", { name: /start/ }));
+  expect(container.querySelector('[data-draggable-handle="curve-ac:start"]'))
+    .toHaveAttribute("data-drag-target-highlighted", "true");
   expect(moveBezierHandleByDelta).not.toHaveBeenCalled();
   expect(movePointElementByDelta).not.toHaveBeenCalled();
+  if (scenario === "OFF then ON") {
+    rerenderHostAdapter({ showCanvasDraggableTargets: false });
+    rerenderHostAdapter({ showCanvasDraggableTargets: true });
+    expect(container.querySelector('[data-drag-target-highlighted="true"]')).toBeNull();
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: x, clientY: y, pointerId: 2 });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: x, clientY: y, pointerId: 2 });
+    expect(screen.getByRole("listbox", { name: "重なった要素の選択候補" })).toBeInTheDocument();
+    expect(moveBezierHandleByDelta).not.toHaveBeenCalled();
+    return;
+  }
   fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: x, clientY: y, pointerId: 2 });
   fireEvent.pointerMove(viewport, { buttons: 1, clientX: x + 9, clientY: y + 4, pointerId: 2 });
   fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: x + 9, clientY: y + 4, pointerId: 2 });
