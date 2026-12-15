@@ -807,32 +807,14 @@ const collectionValueSpellingAt = (
     return site?.declaration.statementIndex === reference.target.statementIndex ? site : null;
   };
   const scopeId = catalog.scopeIndex.scopeOfStatement.get(useIndex);
-  const documentId = compiled.moduleRuntimeContext?.rootDocumentId ??
-    (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.documentId;
   const controlScalar = (
     authored: ModuleScalarExpressionSemantic | undefined, lowered: TypedScalarExpression,
     sourceOrder: number, binder: LocalBinder | null
   ) => {
     if (!authored?.type || scopeId === undefined || !Number.isFinite(sourceOrder) ||
         !sameSpan(authored.ast.span, lowered.span) || !hitsSpan(authored.ast.span)) return null;
-    const actual = scalarSite(source, compiled, useIndex, caret, lowered, 0, binder);
-    if (!actual?.node.type) return null;
-    if (actual.node.kind !== "reference") {
-      return collectionSpellingAt(source, compiled, use, useIndex, {
-        selected: actual, nameSpan: nameAndSpan(actual.node).nameSpan, sourceExpression: authored
-      });
-    }
-    if (!actual.node.bindingId) return null;
-    const { name, nameSpan, bindingId } = actual.node;
-    const parsed = parseDslSourceReference(name);
-    if (parsed.kind !== "valid" || parsed.reference.pathText !== name || shadows(actual.binder, name)) return null;
-    const reference = parsed.reference;
-    const original = resolveSourceLexicalPath(namespace, useIndex, reference.path);
-    if (original.kind !== "resolved" ||
-        !originalBindingMatches(authored, name, nameSpan, original.declaration, bindingId, documentId)) return null;
-    const bindingProof = boundedConstProof(compiled, original.declaration, bindingId, sourceOrder, actual.binder,
-      { statementIndex: useIndex, scopeId }, { kind: "ownerless" });
-    return bindingProof ? { declaration: original.declaration, reference, range: actual.span, bindingProof } : null;
+    return resolvedScalarExpressionSpellingAt(source, compiled, use, useIndex, caret, authored, lowered,
+      sourceOrder, { statementIndex: useIndex, scopeId }, { kind: "ownerless" }, binder);
   };
   const literalMember = (
     node: Extract<DslArraySemanticValue<unknown>, { kind: "literal" }>, current: ScalarProgramCollection,
@@ -971,28 +953,22 @@ const collectionValueSpellingAt = (
       owner.mutability !== "readonly" || owner.name !== mapped.binder || !owner.nameSpan ||
       !sameSpan(owner.nameSpan, mapped.binderSpan)) return null;
   const overlay = { name: mapped.binder, parent: binder };
-  const selected = scalarSite(source, compiled, useIndex, caret, actual.body, 0, overlay);
-  if (!selected?.node.type) return null;
-  if (selected.node.kind !== "reference") {
-    const original = scalarSite(source, compiled, useIndex, caret, mapped.body, 0, overlay);
-    const node = selected.node;
-    if (!original || original.node.kind === "reference" || original.node.kind !== node.kind ||
-        original.node.collectionValueId !== node.collectionValueId || original.node.collectionLength !== node.collectionLength ||
-        !sameSpan(nameAndSpan(original.node).nameSpan, nameAndSpan(node).nameSpan) ||
-        nameAndSpan(original.node).name !== nameAndSpan(node).name) return null;
-    return collectionSpellingAt(source, compiled, use, useIndex, { selected, nameSpan: nameAndSpan(node).nameSpan });
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const published = semantic?.rootMappedScalarCollectionBodies?.get(mapped.binderId);
+  const resolutionSite = { statementIndex: useIndex, scopeId: owner.effectiveScopeId };
+  const ownerSite = { kind: "initializer" as const, bindingId: owner.id };
+  if (published?.body && published.statementId === statementId && published.statementIndex === useIndex &&
+      published.binderId === mapped.binderId && sameSpan(published.body.ast.span, actual.body.span)) {
+    return resolvedScalarExpressionSpellingAt(source, compiled, use, useIndex, caret, published.body, actual.body,
+      actual.sourceOrder, resolutionSite, ownerSite, overlay);
   }
-  if (!selected.node.bindingId || selected.node.bindingId === mapped.binderId) return null;
-  const { name, bindingId } = selected.node;
-  const parsed = parseDslSourceReference(name);
-  if (parsed.kind !== "valid" || parsed.reference.pathText !== name) return null;
-  const reference = parsed.reference;
-  const lookup = resolveSourceLexicalPath(namespace, useIndex, reference.path);
-  if (lookup.kind !== "resolved") return null;
-  const { declaration } = lookup;
-  const bindingProof = boundedConstProof(compiled, declaration, bindingId, actual.sourceOrder, selected.binder,
-    { statementIndex: useIndex, scopeId: owner.effectiveScopeId }, { kind: "initializer", bindingId: owner.id });
-  return bindingProof ? { declaration, reference, range: selected.span, bindingProof } : null;
+  const selected = scalarSite(source, compiled, useIndex, caret, actual.body, 0, overlay);
+  if (!selected || (selected.node.kind === "reference" && selected.node.bindingId === mapped.binderId)) return null;
+  const original = scalarSite(source, compiled, useIndex, caret, mapped.body, 0, overlay);
+  if (!original || JSON.stringify(original.node) !== JSON.stringify(selected.node)) return null;
+  return resolvedScalarOccurrenceSpellingAt(source, compiled, use, useIndex, caret, {
+    selected, nameSpan: nameAndSpan(selected.node).nameSpan, sourceOrder: actual.sourceOrder, resolutionSite, ownerSite
+  });
 };
 
 const geometryCollectionOperandSpellingAt = (
@@ -1518,93 +1494,15 @@ const recordDefinitionSpellingAt = (
   return { declaration, reference, range: selected.span, lookupIndex, bindingProof };
 };
 
-/** Source and compiler must independently agree on the current authored
- * token and its actual declaration version before any alternate is tried. */
-export const typedReferenceSpellingSiteAt = (
-  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+const resolvedScalarOccurrenceSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  caret: number, occurrence: ScalarOccurrence
 ) => {
   const map = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const documentId = compiled.moduleRuntimeContext?.rootDocumentId ?? semantic?.documentId;
-  const use = compiled.statements[useIndex];
-  const catalog = compiled.bindingAnalysis?.catalog;
-  const graph = compiled.bindingVersions;
-  if (!namespace || !map || map.sourceRevision !== source.sourceRevision || !use ||
-      use.sourceRevision !== source.sourceRevision || use.documentRange.to < caret) return null;
-  if (use.kind === "recordDefinition" || use.kind === "recordComputedField")
-    return recordDefinitionSpellingAt(source, compiled, use, useIndex, caret);
-  const statementId = map.statementIdByStatementIndex?.get(useIndex);
-  if (!statementId || map.statementIndexByStatementId?.get(statementId) !== useIndex) return null;
-  if (!semantic || semantic.documentId !== documentId) return null;
-  const versionFor = (bindingId: string) => {
-    const ids = graph?.versionIdsByBindingId.get(bindingId);
-    if (ids?.length !== 1) return null;
-    const version = graph?.versionsById.get(ids[0]!);
-    return version?.kind === "declare" && version.bindingId === bindingId &&
-      version.initialState.kind === "uncomputed" && version.initializer ? version : null;
-  };
-  let occurrence: ScalarOccurrence | null;
-  if (use.kind === "typedDeclaration" && use.bindingKind === "const") {
-    const ownerId = bindingIdForStableStatementId(statementId);
-    const owner = catalog?.bindingsById.get(ownerId);
-    const useVersion = versionFor(ownerId);
-    const site = semantic.rootScalarExpressionsByStatementId.get(statementId);
-    if (!owner || owner.kind !== "typed" || owner.mutability !== "const" ||
-        owner.statementIndex !== useIndex || owner.resolutionMode !== "sourceLookup" ||
-        !useVersion?.initializer || !site?.expression.type || !use.payloadSpans.initializer ||
-        !sameSpan(site.span, use.payloadSpans.initializer)) {
-      const whole = wholeRecordSpellingAt(source, compiled, use, useIndex, statementId, caret);
-      if (whole) return whole;
-      occurrence = recordConstructorScalarOccurrence(source, compiled, use, useIndex, statementId, caret);
-      if (!occurrence) return constructionScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId) ??
-        geometryCollectionOperandSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
-        collectionValueSpellingAt(source, compiled, use, useIndex, statementId, caret);
-    } else {
-      const selected = scalarSite(source, compiled, useIndex, caret, useVersion.initializer);
-      if (!selected) return indexedRecordFieldSpellingAt(source, compiled, use, useIndex, caret, site.expression, useVersion.initializer) ??
-        optionalRecordSpellingAt(source, compiled, use, useIndex, caret, site.expression, useVersion.initializer) ??
-        geometryBuiltinSpellingAt(source, compiled, use, useIndex, caret, site.expression, useVersion.initializer);
-      occurrence = { selected, nameSpan: nameAndSpan(selected.node).nameSpan, sourceExpression: site.expression,
-        resolutionSite: { scopeId: owner.effectiveScopeId, statementIndex: useIndex },
-        ownerSite: { kind: "initializer", bindingId: ownerId }, sourceOrder: useVersion.sourceOrder };
-    }
-  } else {
-    occurrence = use.kind === "element" ? elementOccurrence(source, compiled, use, statementId, useIndex, caret) : null;
-  }
-  if (!occurrence) {
-    if (use.kind === "element") {
-      const geometryIndex = geometryCollectionOperandSpellingAt(source, compiled, use, useIndex, statementId, caret);
-      if (geometryIndex) return geometryIndex;
-      const optionalSites = semantic.rootOptionalTextHolesByStatementId?.get(statementId);
-      const optionalSite = optionalSites && slotAt(optionalSites, compiled, use, caret);
-      const templates = optionalSite && compiled.textTemplates?.get(propertyBindingOccurrenceKey(useIndex, "text"));
-      const hole = templates && slotAt(templates.segments, compiled, use, caret);
-      if (hole?.kind === "hole" && hole.holeKind !== "numeric" && optionalSite &&
-          sameSpan(hole.contentSpan, optionalSite.contentSpan)) {
-        const result = indexedRecordFieldSpellingAt(source, compiled, use, useIndex, caret, optionalSite.expression, hole.expression) ??
-          optionalRecordSpellingAt(source, compiled, use, useIndex, caret, optionalSite.expression, hole.expression);
-        const id = map.elementIdByStatementIndex.get(useIndex);
-        if (result && id && map.byElementId.get(id)?.statementIndex === useIndex &&
-          compiled.sourceElementsByStatementIndex.get(useIndex)?.id === id) return result;
-      }
-      const property = propertyScalarSpellingAt(source, compiled, use, useIndex, caret);
-      if (property) return property;
-      const sites = semantic.rootElementScalarExpressionsByStatementId.get(statementId);
-      const site = sites && slotAt(sites, compiled, use, caret);
-      const numeric = site?.parameterKey
-        ? compiled.numericBindings?.get(propertyBindingOccurrenceKey(useIndex, site.parameterKey)) : undefined;
-      if (site && numeric?.typedExpression && numeric.parameterKey === site.parameterKey) {
-        const result = indexedRecordFieldSpellingAt(source, compiled, use, useIndex, caret, site.expression, numeric.typedExpression, site.span.start) ??
-          optionalRecordSpellingAt(source, compiled, use, useIndex, caret, site.expression, numeric.typedExpression, site.span.start) ??
-          geometryBuiltinSpellingAt(source, compiled, use, useIndex, caret, site.expression, numeric.typedExpression, site.span.start);
-        const id = map.elementIdByStatementIndex.get(useIndex);
-        if (result && id && map.byElementId.get(id)?.statementIndex === useIndex &&
-            compiled.sourceElementsByStatementIndex.get(useIndex)?.id === id) return result;
-      }
-    }
-    return constructionScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId);
-  }
+  if (!map || !namespace || !semantic || semantic.documentId !== documentId) return null;
   const { selected: { node, span: range, binder }, nameSpan, sourceExpression, ownerSite, resolutionSite, sourceOrder } = occurrence;
   if (!node.type) return null;
   if (node.kind === "collectionIndex" || (node.kind === "geometryProperty" && node.collectionValueId !== undefined))
@@ -1697,4 +1595,114 @@ export const typedReferenceSpellingSiteAt = (
   if (sourceExpression && !originalBindingMatches(sourceExpression, name, nameSpan, declaration, node.bindingId, documentId)) return null;
   const bindingProof = boundedConstProof(compiled, declaration, node.bindingId, sourceOrder, binder, resolutionSite, ownerSite);
   return bindingProof ? { declaration, reference, range, bindingProof } : null;
+};
+
+const resolvedScalarExpressionSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number,
+  authored: ModuleScalarExpressionSemantic, lowered: TypedScalarExpression, sourceOrder: number,
+  resolutionSite: BindingReferenceSite, ownerSite: ScalarOccurrence["ownerSite"], binder: LocalBinder | null = null
+) => {
+  const selected = scalarSite(source, compiled, useIndex, caret, lowered, 0, binder);
+  if (selected) {
+    return resolvedScalarOccurrenceSpellingAt(source, compiled, use, useIndex, caret, {
+      selected, nameSpan: nameAndSpan(selected.node).nameSpan, sourceExpression: authored,
+      sourceOrder, resolutionSite, ownerSite
+    });
+  }
+  const result = indexedRecordFieldSpellingAt(source, compiled, use, useIndex, caret, authored, lowered) ??
+    optionalRecordSpellingAt(source, compiled, use, useIndex, caret, authored, lowered) ??
+    geometryBuiltinSpellingAt(source, compiled, use, useIndex, caret, authored, lowered);
+  return result && !shadows(binder, result.reference.pathText) ? {
+    ...result, bindingProof: (candidate: string) => !shadows(binder, candidate) && result.bindingProof(candidate)
+  } : null;
+};
+
+/** Source and compiler must independently agree on the current authored
+ * token and its actual declaration version before any alternate is tried. */
+export const typedReferenceSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const documentId = compiled.moduleRuntimeContext?.rootDocumentId ?? semantic?.documentId;
+  const use = compiled.statements[useIndex];
+  const catalog = compiled.bindingAnalysis?.catalog;
+  const graph = compiled.bindingVersions;
+  if (!namespace || !map || map.sourceRevision !== source.sourceRevision || !use ||
+      use.sourceRevision !== source.sourceRevision || use.documentRange.to < caret) return null;
+  if (use.kind === "recordDefinition" || use.kind === "recordComputedField")
+    return recordDefinitionSpellingAt(source, compiled, use, useIndex, caret);
+  const statementId = map.statementIdByStatementIndex?.get(useIndex);
+  if (!statementId || map.statementIndexByStatementId?.get(statementId) !== useIndex) return null;
+  if (!semantic || semantic.documentId !== documentId) return null;
+  const versionFor = (bindingId: string) => {
+    const ids = graph?.versionIdsByBindingId.get(bindingId);
+    if (ids?.length !== 1) return null;
+    const version = graph?.versionsById.get(ids[0]!);
+    return version?.kind === "declare" && version.bindingId === bindingId &&
+      version.initialState.kind === "uncomputed" && version.initializer ? version : null;
+  };
+  let occurrence: ScalarOccurrence | null;
+  if (use.kind === "typedDeclaration" && use.bindingKind === "const") {
+    const ownerId = bindingIdForStableStatementId(statementId);
+    const owner = catalog?.bindingsById.get(ownerId);
+    const useVersion = versionFor(ownerId);
+    const site = semantic.rootScalarExpressionsByStatementId.get(statementId);
+    if (!owner || owner.kind !== "typed" || owner.mutability !== "const" ||
+        owner.statementIndex !== useIndex || owner.resolutionMode !== "sourceLookup" ||
+        !useVersion?.initializer || !site?.expression.type || !use.payloadSpans.initializer ||
+        !sameSpan(site.span, use.payloadSpans.initializer)) {
+      const whole = wholeRecordSpellingAt(source, compiled, use, useIndex, statementId, caret);
+      if (whole) return whole;
+      occurrence = recordConstructorScalarOccurrence(source, compiled, use, useIndex, statementId, caret);
+      if (!occurrence) return constructionScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId) ??
+        geometryCollectionOperandSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
+        collectionValueSpellingAt(source, compiled, use, useIndex, statementId, caret);
+    } else {
+      const selected = scalarSite(source, compiled, useIndex, caret, useVersion.initializer);
+      if (!selected) return indexedRecordFieldSpellingAt(source, compiled, use, useIndex, caret, site.expression, useVersion.initializer) ??
+        optionalRecordSpellingAt(source, compiled, use, useIndex, caret, site.expression, useVersion.initializer) ??
+        geometryBuiltinSpellingAt(source, compiled, use, useIndex, caret, site.expression, useVersion.initializer);
+      occurrence = { selected, nameSpan: nameAndSpan(selected.node).nameSpan, sourceExpression: site.expression,
+        resolutionSite: { scopeId: owner.effectiveScopeId, statementIndex: useIndex },
+        ownerSite: { kind: "initializer", bindingId: ownerId }, sourceOrder: useVersion.sourceOrder };
+    }
+  } else {
+    occurrence = use.kind === "element" ? elementOccurrence(source, compiled, use, statementId, useIndex, caret) : null;
+  }
+  if (!occurrence) {
+    if (use.kind === "element") {
+      const geometryIndex = geometryCollectionOperandSpellingAt(source, compiled, use, useIndex, statementId, caret);
+      if (geometryIndex) return geometryIndex;
+      const optionalSites = semantic.rootOptionalTextHolesByStatementId?.get(statementId);
+      const optionalSite = optionalSites && slotAt(optionalSites, compiled, use, caret);
+      const templates = optionalSite && compiled.textTemplates?.get(propertyBindingOccurrenceKey(useIndex, "text"));
+      const hole = templates && slotAt(templates.segments, compiled, use, caret);
+      if (hole?.kind === "hole" && hole.holeKind !== "numeric" && optionalSite &&
+          sameSpan(hole.contentSpan, optionalSite.contentSpan)) {
+        const result = indexedRecordFieldSpellingAt(source, compiled, use, useIndex, caret, optionalSite.expression, hole.expression) ??
+          optionalRecordSpellingAt(source, compiled, use, useIndex, caret, optionalSite.expression, hole.expression);
+        const id = map.elementIdByStatementIndex.get(useIndex);
+        if (result && id && map.byElementId.get(id)?.statementIndex === useIndex &&
+          compiled.sourceElementsByStatementIndex.get(useIndex)?.id === id) return result;
+      }
+      const property = propertyScalarSpellingAt(source, compiled, use, useIndex, caret);
+      if (property) return property;
+      const sites = semantic.rootElementScalarExpressionsByStatementId.get(statementId);
+      const site = sites && slotAt(sites, compiled, use, caret);
+      const numeric = site?.parameterKey
+        ? compiled.numericBindings?.get(propertyBindingOccurrenceKey(useIndex, site.parameterKey)) : undefined;
+      if (site && numeric?.typedExpression && numeric.parameterKey === site.parameterKey) {
+        const result = indexedRecordFieldSpellingAt(source, compiled, use, useIndex, caret, site.expression, numeric.typedExpression, site.span.start) ??
+          optionalRecordSpellingAt(source, compiled, use, useIndex, caret, site.expression, numeric.typedExpression, site.span.start) ??
+          geometryBuiltinSpellingAt(source, compiled, use, useIndex, caret, site.expression, numeric.typedExpression, site.span.start);
+        const id = map.elementIdByStatementIndex.get(useIndex);
+        if (result && id && map.byElementId.get(id)?.statementIndex === useIndex &&
+            compiled.sourceElementsByStatementIndex.get(useIndex)?.id === id) return result;
+      }
+    }
+    return constructionScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId);
+  }
+  return resolvedScalarOccurrenceSpellingAt(source, compiled, use, useIndex, caret, occurrence);
 };
