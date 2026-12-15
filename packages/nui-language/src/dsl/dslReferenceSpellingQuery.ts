@@ -1,5 +1,5 @@
 import { typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
-import { ordinaryReferenceSpellingSiteAt } from "./dslReferenceSpellingSite";
+import { immutableGeometryOperandSpellingSiteAt, ordinaryReferenceSpellingSiteAt } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
 import { formatDslReferencePath, type DslReferencePath } from "./dslReferenceTokens";
@@ -66,7 +66,8 @@ export const queryDslReferenceSpellingEdits = (
   if (compiled.majorVersion !== 1 || !map || !namespace) return {};
   const useIndex = extractOperandLookupIndex(compiled.statements, statementIndexAt(compiled, caret));
   if (groupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex)) === null) return {};
-  const typed = typedReferenceSpellingSiteAt(source, compiled, useIndex, caret);
+  const typed = typedReferenceSpellingSiteAt(source, compiled, useIndex, caret) ??
+    immutableGeometryOperandSpellingSiteAt(source, compiled, useIndex, caret);
   const geometry = typed ? null : ordinaryReferenceSpellingSiteAt(source, compiled, useIndex, caret);
   const site = typed ?? geometry;
   if (!site) return {};

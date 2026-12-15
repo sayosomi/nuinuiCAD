@@ -352,3 +352,73 @@ it("uses the selected authored branch of a point offset, without evaluating the 
   expect(queryDslReferenceSpellingEdits(source, { ...compiled, typedDependencyGraph: { ...graph, directByEndpointId } },
     positions[0]! + 1)).toEqual({});
 });
+
+it("spells builtin geometry operands without changing endpoint keys or the selected immutable occurrence", () => {
+  const text = [
+    "point P = coordinate(x: 100, y: 50)",
+    "line Axis = segment(start: P, end: (200, 50))",
+    "const Other: point = coordinate(x: 100, y: 50)",
+    "const length: number = distance(::Axis#end, ::Other) + lineAngle(::Axis#start, Axis#end)"
+  ].join("\n");
+  const { source, compiled } = fixture(text);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const [operand, name, alternate, direction] of [
+    ["::Axis#end", "::Axis", "Axis", "shorten"],
+    ["::Other", "::Other", "Other", "shorten"],
+    ["::Axis#start", "::Axis", "Axis", "shorten"],
+    ["Axis#end)", "Axis", "::Axis", "expand"]
+  ] as const) {
+    const from = source.normalizedSource.lastIndexOf(operand);
+    const edit = queryDslReferenceSpellingEdits(source, compiled, from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: alternate });
+    if (operand.includes("#"))
+      expect(queryDslReferenceSpellingEdits(source, compiled, from + name.length + 1)).toEqual({});
+  }
+});
+
+it("keeps a const point operand distinct from both a co-located point and a materialized from drawable", () => {
+  const { source, compiled } = fixture([
+    "point Origin = coordinate(x: 100, y: 50)",
+    "const p: point = coordinate(x: 100, y: 50)",
+    "line L = segment(start: ::p, end: Origin)",
+    "point Materialized = from(source: ::p)"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const positions = [...source.normalizedSource.matchAll(/::p\b/g)].map(match => match.index);
+  for (const from of positions) {
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten)
+      .toEqual({ from, to: from + 3, expectedText: "::p", newText: "p" });
+    expect(queryDslReferenceSpellingEdits(source, {
+      ...compiled, geometryInputTargetsByElementId: undefined, moduleGeometryRuntime: undefined
+    }, from + 1)).toEqual({});
+  }
+});
+
+it("spells a builtin geometry operand inside a drawable numeric argument", () => {
+  const { compiled, edit } = use([
+    "point P = coordinate(x: 100, y: 50)",
+    "point Q = coordinate(x: 200, y: 50)",
+    "point Output = coordinate(x: distance(::P, Q), y: 0)"
+  ].join("\n"), "::P");
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(edit.shorten?.newText).toBe("P");
+});
+
+it("spells typed string and boolean properties without changing the selected property slot", () => {
+  const text = [
+    'const title: string = "Draft"',
+    "const extend: boolean = true",
+    "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
+    "point C = coordinate(x: 0, y: 10)", "point D = coordinate(x: 10, y: 10)",
+    "line AB = segment(start: A, end: B)", "line CD = segment(start: C, end: D)",
+    "point X = intersection(line1: AB, line2: CD, extensions: ::extend)",
+    "text Tag = label(text: ::title, anchor: none, size: 3)"
+  ].join("\n");
+  const { source, compiled } = fixture(text);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  for (const [token, value] of [["::extend", "extend"], ["::title", "title"]] as const) {
+    const caret = source.normalizedSource.lastIndexOf(token);
+    expect(queryDslReferenceSpellingEdits(source, compiled, caret + 1).shorten?.newText).toBe(value);
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, propertyBindings: undefined }, caret + 1)).toEqual({});
+  }
+});

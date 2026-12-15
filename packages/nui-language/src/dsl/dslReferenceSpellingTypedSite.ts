@@ -5,7 +5,7 @@ import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { resolveCurrentBindingReference, type BindingReferenceSite } from "../scalars/bindingResolution";
 import { beforeStatement, readBindingVersionAtPosition } from "../scalars/bindingVersions";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
-import { inheritedCallLocalArgument, type TypedScalarExpression, type TypedScalarReferenceNode, type TypedScalarGeometryPropertyReferenceNode } from "../scalars/typedExpressionAst";
+import { inheritedCallLocalArgument, type TypedScalarCallExpressionNode, type TypedScalarExpression, type TypedScalarReferenceNode, type TypedScalarGeometryPropertyReferenceNode } from "../scalars/typedExpressionAst";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { constructionFor } from "./dslConstructions";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
@@ -416,6 +416,169 @@ const constructionScalarSpellingAt = (
   return bindingProof ? { declaration, reference, range: read.span, bindingProof } : null;
 };
 
+const propertyScalarSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: Extract<DslStatement, { kind: "element" }>,
+  useIndex: number, caret: number
+) => {
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  if (!map || !namespace || !compiled.propertyBindings || use.extractPart) return null;
+  const construction = constructionFor(use.category, use.construction);
+  if (!construction) return null;
+  const project = (span: DslSpan) => {
+    const physical = exactPhysicalSpan(compiled.spans, use, span);
+    return physical?.sourceRevision === source.sourceRevision ? physical.segments : [];
+  };
+  const touches = (range: { from: number; to: number }) =>
+    classifyDslCaretHit(range, caret, source.normalizedSource.length) !== "none";
+  const arg = construction.args.find(arg => {
+    const span = use.payloadSpans[arg.arg];
+    return span && project(span).some(touches);
+  });
+  const authored = arg && use.payloadSpans[arg.arg];
+  if (!arg || arg.special || !authored) return null;
+  const property = compiled.propertyBindings.get(propertyBindingOccurrenceKey(useIndex, arg.parameterKey ?? arg.arg));
+  if (!property || property.kind === "literal" || property.span.start < authored.start || property.span.end > authored.end) return null;
+  let name: string;
+  let range: { from: number; to: number };
+  let binder: LocalBinder | null = null;
+  let actualBindingId: string;
+  if (property.kind === "binding") {
+    const physical = project(property.nameSpan);
+    const exact = physical[0];
+    if (physical.length !== 1 || !exact || !touches(exact)) return null;
+    range = exact;
+    name = property.name;
+    actualBindingId = property.bindingId;
+  } else {
+    const selected = scalarSite(source, compiled, useIndex, caret, property.expression);
+    if (!selected || selected.node.kind !== "reference" || !selected.node.bindingId || !selected.node.type ||
+        selected.node.optionalCollectionMatch) return null;
+    range = selected.span;
+    name = selected.node.name;
+    binder = selected.binder;
+    actualBindingId = selected.node.bindingId;
+  }
+  if (source.normalizedSource.slice(range.from, range.to) !== name) return null;
+  const parsed = parseDslSourceReference(name);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== name) return null;
+  const reference = parsed.reference;
+  const lexical = resolveSourceLexicalPath(namespace, useIndex, reference.path);
+  if (lexical.kind !== "resolved") return null;
+  const id = map.elementIdByStatementIndex.get(useIndex);
+  const info = id && map.byElementId.get(id);
+  if (!id || !info || info.statementIndex !== useIndex || info.sourceRevision !== source.sourceRevision ||
+      compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== id) return null;
+  const sourceOrder = compiled.scalarExecutionPositionByRuntimeElementId?.get(id) ??
+    (compiled.bindingVersions?.requiresExecutionOrdering ? undefined : info.statementIndex);
+  const scopeId = compiled.bindingAnalysis?.catalog.scopeIndex.scopeOfStatement.get(useIndex);
+  if (sourceOrder === undefined || scopeId === undefined) return null;
+  const { declaration } = lexical;
+  const bindingProof = boundedConstProof(compiled, declaration, actualBindingId, sourceOrder, binder,
+    { scopeId, statementIndex: useIndex }, { kind: "ownerless" });
+  return bindingProof ? { declaration, reference, range, bindingProof } : null;
+};
+
+const geometryBuiltinSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  caret: number, expression: ModuleScalarExpressionSemantic, ast: TypedScalarExpression, offset = 0
+) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const map = compiled.statementMap;
+  if (!namespace || !map) return null;
+  const physical = (span: DslSpan) => {
+    const projection = exactPhysicalSpan(compiled.spans, use, span);
+    return projection?.sourceRevision === source.sourceRevision && projection.segments.length === 1
+      ? projection.segments[0] : undefined;
+  };
+  const items = expression.geometryBuiltinArguments.flatMap(operand => {
+    const span = operand.reference.nameSpan && physical(operand.reference.nameSpan);
+    return span ? [{ operand, span }] : [];
+  });
+  const hit = selectDslCaretTarget(items, caret, source.normalizedSource.length);
+  if (!hit) return null;
+  const { operand, span: range } = hit;
+  const target = operand.reference.target;
+  if (operand.reference.resolution !== "resolved" || !target || operand.reference.coordinate ||
+      (target.kind !== "sourceGeometry" && target.kind !== "geometryValue")) return null;
+
+  // Source has the authored name range and canonical argument ordinal. The
+  // selected typed call has the actual argument role and resolved target.
+  const logicalSpan = operand.span;
+  const find = (node: TypedScalarExpression, binder: LocalBinder | null):
+    { call: TypedScalarCallExpressionNode; binder: LocalBinder | null } | null => {
+    if (node.span.start + offset > logicalSpan.start || node.span.end + offset < logicalSpan.end) return null;
+    switch (node.kind) {
+      case "unary": return find(node.operand, binder);
+      case "binary": return find(node.left, binder) ?? find(node.right, binder);
+      case "group": return node[inheritedCallLocalArgument] ? null : find(node.expression, binder);
+      case "valueIf": return find(node.condition, binder) ?? find(node.thenBranch, binder) ?? find(node.elseBranch, binder);
+      case "valueMatch": {
+        const scrutinee = find(node.scrutinee, binder);
+        if (scrutinee) return scrutinee;
+        for (const arm of node.arms) {
+          const match = find(arm.expression, arm.binder && arm.binderId ? { name: arm.binder, parent: binder } : binder);
+          if (match) return match;
+        }
+        return null;
+      }
+      case "call": {
+        for (const arg of node.args) {
+          if (arg.kind !== "scalar") continue;
+          const child = find(arg.expression, binder);
+          if (child) return child;
+        }
+        return node.target?.name === operand.builtinName ? { call: node, binder } : null;
+      }
+      default: return null;
+    }
+  };
+  const selected = find(ast, null);
+  const arg = selected?.call.args[operand.argumentIndex];
+  if (!arg || arg.kind === "scalar" || !arg.target || (operand.endpointKey
+    ? arg.kind !== "geometryEndpoint" || arg.endpointKey !== operand.endpointKey
+    : arg.kind !== "geometryReference" || arg.expectedGeometryType !== operand.expectedGeometryType)) return null;
+
+  const name = source.normalizedSource.slice(range.from, range.to);
+  const parsed = parseDslSourceReference(name);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== name) return null;
+  const full = physical(operand.span);
+  const selection = operand.endpointKey ?? (target.kind === "sourceGeometry" ? target.pointKey : undefined);
+  if (!full || range.from !== full.from ||
+      source.normalizedSource.slice(range.to, full.to) !== (selection ? "#" + selection : "")) return null;
+  const reference = parsed.reference;
+  const original = resolveSourceLexicalPath(namespace, useIndex, reference.path);
+  if (original.kind !== "resolved") return null;
+  const { declaration } = original;
+  if (declaration.statementIndex !== target.statementIndex || declaration.statementId !== target.statementId ||
+      map.statementIdByStatementIndex?.get(declaration.statementIndex) !== declaration.statementId ||
+      map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex) return null;
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const documentId = compiled.moduleRuntimeContext?.rootDocumentId ?? semantic?.documentId;
+  if (target.identity && (target.identity.documentId !== documentId || target.identity.localIdentity !== declaration.statementId)) return null;
+  if (target.kind === "geometryValue") {
+    if (declaration.kind !== "typedDeclaration" || target.ownerModuleDefinitionStatementId !== null ||
+        target.ownerModuleDefinitionStatementIndex !== null || target.backingTarget ||
+        arg.target.kind !== "geometryValue" || arg.target.occurrence.sourceStatementId !== declaration.statementId ||
+        arg.target.occurrence.instancePath.length || arg.target.occurrence.mappedMemberIndex !== undefined ||
+        arg.target.occurrence.runtimeGeneration !== undefined) return null;
+    const value = semantic?.geometryValuesByStatementIndex.get(declaration.statementIndex);
+    if (!value || value.statementId !== declaration.statementId || value.inlinePointOffset ||
+        value.declaredInterfaceType !== target.declaredInterfaceType ||
+        semantic?.geometryValuesByStatementId.get(declaration.statementId) !== value) return null;
+  } else {
+    const id = map.elementIdByStatementIndex.get(declaration.statementIndex);
+    if (declaration.kind !== "geometry" || !id || (arg.target.kind !== undefined && arg.target.kind !== "drawable") ||
+        arg.target.statementId !== id || map.byElementId.get(id)?.statementIndex !== declaration.statementIndex ||
+        compiled.sourceElementsByStatementIndex.get(declaration.statementIndex)?.id !== id ||
+        (arg.target.pointKey ?? null) !== (target.pointKey ?? null) ||
+        JSON.stringify(arg.target.stagePath ?? []) !== JSON.stringify(target.stagePath ?? [])) return null;
+  }
+  if (arg.target.geometryType !== operand.expectedGeometryType) return null;
+  const bindingProof = (candidate: string) => !shadows(selected?.binder ?? null, candidate);
+  return { declaration, reference, range, bindingProof };
+};
+
 /** Source and compiler must independently agree on the current authored
  * token and its actual declaration version before any alternate is tried. */
 export const typedReferenceSpellingSiteAt = (
@@ -452,13 +615,30 @@ export const typedReferenceSpellingSiteAt = (
         !sameSpan(site.span, use.payloadSpans.initializer))
       return constructionScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId);
     const selected = scalarSite(source, compiled, useIndex, caret, useVersion.initializer);
+    if (!selected) return geometryBuiltinSpellingAt(source, compiled, use, useIndex, caret, site.expression, useVersion.initializer);
     occurrence = selected ? { selected, nameSpan: nameAndSpan(selected.node).nameSpan, sourceExpression: site.expression,
       resolutionSite: { scopeId: owner.effectiveScopeId, statementIndex: useIndex },
       ownerSite: { kind: "initializer", bindingId: ownerId }, sourceOrder: useVersion.sourceOrder } : null;
   } else {
     occurrence = use.kind === "element" ? elementOccurrence(source, compiled, use, statementId, useIndex, caret) : null;
   }
-  if (!occurrence) return constructionScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId);
+  if (!occurrence) {
+    if (use.kind === "element") {
+      const property = propertyScalarSpellingAt(source, compiled, use, useIndex, caret);
+      if (property) return property;
+      const sites = semantic.rootElementScalarExpressionsByStatementId.get(statementId);
+      const site = sites && slotAt(sites, compiled, use, caret);
+      const numeric = site?.parameterKey
+        ? compiled.numericBindings?.get(propertyBindingOccurrenceKey(useIndex, site.parameterKey)) : undefined;
+      if (site && numeric?.typedExpression && numeric.parameterKey === site.parameterKey) {
+        const result = geometryBuiltinSpellingAt(source, compiled, use, useIndex, caret, site.expression, numeric.typedExpression, site.span.start);
+        const id = map.elementIdByStatementIndex.get(useIndex);
+        if (result && id && map.byElementId.get(id)?.statementIndex === useIndex &&
+            compiled.sourceElementsByStatementIndex.get(useIndex)?.id === id) return result;
+      }
+    }
+    return constructionScalarSpellingAt(source, compiled, use, useIndex, statementId, caret, documentId);
+  }
   const { selected: { node, span: range, binder }, nameSpan, sourceExpression, ownerSite, resolutionSite, sourceOrder } = occurrence;
   if (!node.type) return null;
   const { name } = nameAndSpan(node);

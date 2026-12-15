@@ -446,3 +446,64 @@ export const ordinaryReferenceSpellingSiteAt = (
       source.normalizedSource.slice(range.from, range.to) !== reference.pathText) return null;
   return { declaration, targetId, reference, range, generatedMember: member?.name, receiver: receiver.declaration };
 };
+
+/** A geometry value is a source declaration and an occurrence, not the
+ * drawable placed by a consumer such as `from(source: ...)`. */
+export const immutableGeometryOperandSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const use = compiled.statements[useIndex];
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const documentId = compiled.moduleRuntimeContext?.rootDocumentId ?? semantic?.documentId;
+  if (use?.kind !== "element" || use.extractPart || use.sourceRevision !== source.sourceRevision ||
+      map?.sourceRevision !== source.sourceRevision || !namespace || !semantic?.stagedRootScalarReferenceRoles ||
+      semantic.documentId !== documentId) return null;
+  const useStatementId = map.statementIdByStatementIndex?.get(useIndex);
+  if (!useStatementId || map.statementIndexByStatementId?.get(useStatementId) !== useIndex) return null;
+  const sites = semantic.rootGeometryReferencesByStatementId.get(useStatementId);
+  if (!sites) return null;
+  const hits = sites.flatMap(site => {
+    const target = site.reference.target;
+    const span = site.reference.nameSpan;
+    if (site.runtimeOnly || !site.parameterKey || site.reference.resolution !== "resolved" ||
+        target?.kind !== "geometryValue" || !span || !sameSpan(span, site.span) ||
+        !sameSpan(span, site.reference.span)) return [];
+    const physical = exactPhysicalSpan(compiled.spans, use, span);
+    return physical?.sourceRevision === source.sourceRevision && physical.segments.length === 1
+      ? [{ site, span: physical.segments[0]!, target, parameter: site.parameterKey }] : [];
+  });
+  const hit = selectDslCaretTarget(hits, caret, source.normalizedSource.length);
+  if (!hit) return null;
+  const { site, span: range, target, parameter } = hit;
+  if (target.ownerModuleDefinitionStatementId !== null || target.ownerModuleDefinitionStatementIndex !== null ||
+      (target.identity && (target.identity.documentId !== documentId || target.identity.localIdentity !== target.statementId))) return null;
+  const elementId = map.elementIdByStatementIndex.get(useIndex);
+  if (!elementId || map.byElementId.get(elementId)?.statementIndex !== useIndex ||
+      compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== elementId) return null;
+  const lowered = compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(elementId)?.get(parameter) ??
+    compiled.geometryInputTargetsByElementId?.get(elementId)?.get(parameter);
+  if (!lowered || !("kind" in lowered) || lowered.kind !== "geometryValue" ||
+      lowered.occurrence.sourceStatementId !== target.statementId || lowered.occurrence.instancePath.length !== 0 ||
+      lowered.occurrence.mappedMemberIndex !== undefined || lowered.occurrence.runtimeGeneration !== undefined ||
+      lowered.pointKey !== undefined) return null;
+  if (site.reference.role !== "pointReference" && site.reference.role !== "lineReference") return null;
+  const value = semantic.geometryValuesByStatementIndex.get(target.statementIndex);
+  if (!value || value.inlinePointOffset || value.statementId !== target.statementId ||
+      semantic.geometryValuesByStatementId.get(target.statementId) !== value ||
+      value.declaredInterfaceType !== target.declaredInterfaceType ||
+      (value.identity && (value.identity.documentId !== documentId || value.identity.localIdentity !== value.statementId)) ||
+      value.ownerModuleDefinitionStatementId !== null || value.ownerModuleDefinitionStatementIndex !== null ||
+      lowered.geometryType !== value.declaredInterfaceType) return null;
+  const raw = source.normalizedSource.slice(range.from, range.to);
+  const parsed = parseDslSourceReference(raw);
+  if (parsed.kind !== "valid" || raw !== parsed.reference.pathText || site.reference.source !== raw) return null;
+  const reference = parsed.reference;
+  const lexical = resolveSourceLexicalPath(namespace, useIndex, reference.path);
+  if (lexical.kind !== "resolved" || lexical.declaration.kind !== "typedDeclaration" ||
+      lexical.declaration.statementId !== target.statementId || lexical.declaration.statementIndex !== target.statementIndex ||
+      map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex ||
+      map.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId) return null;
+  return { declaration: lexical.declaration, reference, range, bindingProof: () => true };
+};
