@@ -25,6 +25,7 @@ export type DslLocalPublicLayerResetWitness = {
   configuration: SourceAnchor;
   receiver: SourceAnchor;
   layer: SourceAnchor;
+  sender: { layerStatementId: string; receiverStatementId: string };
 };
 
 const samePublicLayerOwner = (configuration: DslPublicLayerVisibilitySlot, target: PublicLayerTarget) =>
@@ -58,7 +59,8 @@ const publicResetWitnessFor = (
 
   const target = { kind: "public" as const, ...configuration };
   const slots = document.sourcePublicLayerVisibilitySlots?.filter(slot => samePublicLayerOwner(slot, target));
-  if (slots?.length !== 1) return null;
+  const configurations = document.sourcePublicLayerVisibilityConfigurations?.filter(candidate => samePublicLayerOwner(candidate, target));
+  if (slots?.length !== 1 || configurations?.length !== 1 || configurations[0] !== configuration) return null;
 
   const anchor = (statement: typeof override | typeof receiver | typeof layer): SourceAnchor | null => {
     const { from, to } = statement.documentRange;
@@ -68,7 +70,9 @@ const publicResetWitnessFor = (
   };
   const configAnchor = anchor(override), receiverAnchor = anchor(receiver), layerAnchor = anchor(layer);
   return configAnchor && receiverAnchor && layerAnchor
-    ? { configuration: configAnchor, receiver: receiverAnchor, layer: layerAnchor } : null;
+    ? { configuration: configAnchor, receiver: receiverAnchor, layer: layerAnchor,
+        sender: { layerStatementId: configuration.layerStatementId, receiverStatementId: configuration.instancePath[0]! } }
+    : null;
 };
 
 /** Produce the witness from the exact already-selected row, not from a name search. */
@@ -88,17 +92,25 @@ const wellFormedAnchor = (value: unknown): value is SourceAnchor => {
     Number.isSafeInteger(to) && from >= 0 && from < to;
 };
 
+const wellFormedSender = (value: unknown): value is DslLocalPublicLayerResetWitness["sender"] =>
+  !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 2 &&
+  "layerStatementId" in value && typeof value.layerStatementId === "string" && !!value.layerStatementId &&
+  "receiverStatementId" in value && typeof value.receiverStatementId === "string" && !!value.receiverStatementId;
+
 const wellFormedResetWitness = (value: unknown): value is DslLocalPublicLayerResetWitness =>
-  !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 3 &&
-  "configuration" in value && "receiver" in value && "layer" in value && wellFormedAnchor(value.configuration) &&
-  wellFormedAnchor(value.receiver) && wellFormedAnchor(value.layer);
+  !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 4 &&
+  "configuration" in value && "receiver" in value && "layer" in value && "sender" in value &&
+  wellFormedAnchor(value.configuration) && wellFormedAnchor(value.receiver) && wellFormedAnchor(value.layer) &&
+  wellFormedSender(value.sender);
 
 /** Rebind the exact local override to Host-owned IDs. The planner's exact
  * identity match is unchanged; no setting can be created on this route. */
 export const resolveDslLocalPublicLayerResetTarget = (
   compiled: CompiledDslDocument, untrusted: PublicLayerTarget, witness: unknown
 ): PublicLayerTarget | null => {
-  if (!wellFormedResetWitness(witness) || untrusted.definitionDocumentId !== undefined || untrusted.instancePath.length !== 1) return null;
+  if (!wellFormedResetWitness(witness) || untrusted.definitionDocumentId !== undefined || untrusted.instancePath.length !== 1 ||
+      untrusted.layerStatementId !== witness.sender.layerStatementId ||
+      untrusted.instancePath[0] !== witness.sender.receiverStatementId) return null;
   const configurations = compiled.document?.sourcePublicLayerVisibilityConfigurations?.filter(configuration => {
     const statement = compiled.statements[configuration.statementIndex];
     return statement && sameAnchor(statement.documentRange, witness.configuration);
@@ -106,6 +118,12 @@ export const resolveDslLocalPublicLayerResetTarget = (
   if (configurations?.length !== 1) return null;
   const configuration = configurations[0]!;
   if (configuration.reference !== untrusted.reference) return null;
+  // Opaque foreign IDs are correlated to the sender's position witness. But
+  // IDs already in the Host's current domain may never contradict that proof.
+  const hostIds = compiled.statementMap?.statementIndexByStatementId;
+  if (!hostIds ||
+      hostIds.has(untrusted.layerStatementId) && untrusted.layerStatementId !== configuration.layerStatementId ||
+      hostIds.has(untrusted.instancePath[0]!) && untrusted.instancePath[0] !== configuration.instancePath[0]) return null;
   const proved = publicResetWitnessFor(compiled, configuration);
   if (!proved || !sameAnchor(proved.configuration, witness.configuration) || !sameAnchor(proved.receiver, witness.receiver) ||
       !sameAnchor(proved.layer, witness.layer)) return null;

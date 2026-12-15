@@ -118,6 +118,11 @@ describe("#2408 exact Source witness for an individual local public Layer reset"
     const normalized = message.normalizedSource;
     const peerText = "instance Peer = Piece()";
     const peerFrom = normalized.indexOf(peerText);
+    const host = port.authority.compiled;
+    const hostPeer = host.document!.sourcePublicLayerVisibilityConfigurations!.find(slot => slot.reference === "Peer.VisibleInk")!;
+    const otherLayerIndex = host.statements.findIndex(statement => statement.kind === "layerDeclaration" && statement.name === "Guide");
+    const otherLayerId = host.statementMap?.statementIdByStatementIndex?.get(otherLayerIndex);
+    if (!otherLayerId) throw new Error("expected separate Host-owned Layer");
     const bad = [
       { ...message, documentUri: "file:///other.nui" },
       { ...message, documentVersion: 2 },
@@ -130,7 +135,18 @@ describe("#2408 exact Source witness for an individual local public Layer reset"
       { ...message, localPublicResetWitness: { ...witness, receiver: { from: peerFrom, to: peerFrom + peerText.length } } },
       { ...message, localPublicResetWitness: { ...witness, layer: { ...witness.layer, from: witness.layer.from + 1 } } },
       { ...message, localPublicResetWitness: { ...witness, configuration: { ...witness.configuration, to: witness.configuration.to - 1 } } },
-      { ...message, operation: { ...message.operation, targets: [{ ...message.operation.targets[0], reference: "Peer.VisibleInk" }] } }
+      { ...message, operation: { ...message.operation, targets: [{ ...message.operation.targets[0], reference: "Peer.VisibleInk" }] } },
+      { ...message, operation: { ...message.operation, targets: [{ ...message.operation.targets[0],
+        layerStatementId: hostPeer.layerStatementId, instancePath: hostPeer.instancePath }] } },
+      { ...message, operation: { ...message.operation, targets: [{ ...message.operation.targets[0],
+        layerStatementId: hostPeer.layerStatementId, instancePath: hostPeer.instancePath }] },
+        localPublicResetWitness: { ...witness, sender: {
+          layerStatementId: hostPeer.layerStatementId, receiverStatementId: hostPeer.instancePath[0]!
+        } } },
+      { ...message, operation: { ...message.operation, targets: [{ ...message.operation.targets[0], layerStatementId: otherLayerId }] },
+        localPublicResetWitness: { ...witness, sender: { ...witness.sender, layerStatementId: otherLayerId } } },
+      { ...message, operation: { ...message.operation, targets: [{ ...message.operation.targets[0], layerStatementId: "other-webview-id" }] } },
+      { ...message, operation: { ...message.operation, targets: [{ ...message.operation.targets[0], instancePath: [""] }] } }
     ];
     for (const request of bad) expect(await applyCanvasLayerVisibilityEdit(request, port)).toBe(false);
     expect(apply).not.toHaveBeenCalled();
