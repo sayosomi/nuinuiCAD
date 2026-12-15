@@ -16,10 +16,10 @@ import { constructionFor } from "./dslConstructions";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { authoredGeometryConstructionAt, pointOffsetSpellingSiteAt } from "./dslReferenceSpellingSite";
-import { parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { GeometryValueProgramNode } from "./moduleGeometryValueProgram";
-import { documentRecordTypeIdentity, readableRecordFields } from "./recordSemanticAnalysis";
+import { documentRecordTypeIdentity, readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import type { ModuleGeometryConstructionSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
 import { resolveSourceLexicalPath, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
@@ -1144,7 +1144,7 @@ const recordConstructorScalarOccurrence = (
 
 const recordFieldSpellingAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
-  selected: Selected, sourceExpression: ModuleScalarExpressionSemantic, sourceOrder: number, offset = 0
+  selected: Selected, sourceExpression: ModuleScalarExpressionSemantic | undefined, sourceOrder: number, offset = 0
 ) => {
   const { node } = selected;
   const namespace = compiled.sourceLexicalNamespace;
@@ -1154,54 +1154,46 @@ const recordFieldSpellingAt = (
   const graph = compiled.bindingVersions;
   if (node.kind !== "reference" || !node.bindingId || !node.type || !records || !namespace ||
       !semantic || !map || !graph) return null;
-  const logicalSpan = { start: node.nameSpan.start + offset, end: node.nameSpan.end + offset };
-  const matches = sourceExpression.geometryProperties.filter(property => property.authoredOrdinaryMember &&
-    property.resolution === "resolved" && property.target?.kind === "recordField" &&
-    sameSpan(property.span, logicalSpan));
-  const property = matches.length === 1 ? matches[0] : undefined;
-  const member = property?.target;
-  if (!property || member?.kind !== "recordField" || member.record.kind !== "recordValue" ||
-      !member.type || member.property !== undefined || member.collectionIndex !== undefined ||
-      member.collectionFieldPath !== undefined) return null;
-  const physical = exactPhysicalSpan(compiled.spans, use, property.elementNameSpan);
+  // The checker flattens a record field to one scalar reference node. Read
+  // only that already-selected token's spelling; never reparse its expression.
+  const authored = parseDslAuthoredGeometryOperandReference(node.name);
+  const parts = authored?.postfix;
+  if (!authored || !parts?.length || !parts.every(part => part.kind === "member" && !part.optional)) return null;
+  const tokenStart = node.nameSpan.start + offset;
+  const logical = { start: tokenStart + authored.pathRange.start, end: tokenStart + authored.pathRange.end };
+  const physical = exactPhysicalSpan(compiled.spans, use, logical);
   const range = physical?.segments[0];
   if (physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 || !range ||
-      source.normalizedSource.slice(range.from, range.to) !== property.geometryName) return null;
-  const parsed = parseDslSourceReference(property.geometryName);
-  if (parsed.kind !== "valid" || parsed.reference.pathText !== property.geometryName) return null;
-  const reference = parsed.reference;
+      source.normalizedSource.slice(range.from, range.to) !== authored.pathText) return null;
+  const reference = authored;
   const lexical = resolveSourceLexicalPath(namespace, useIndex, reference.path);
   if (lexical.kind !== "resolved") return null;
   const { declaration } = lexical;
-  if (declaration.kind !== "recordValue" || declaration.statementId !== member.record.statementId ||
-      declaration.statementIndex !== member.record.statementIndex ||
+  if (declaration.kind !== "recordValue" ||
       map.statementIdByStatementIndex?.get(declaration.statementIndex) !== declaration.statementId ||
       map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex) return null;
   const current = records.valuesByStatementIndex.get(declaration.statementIndex);
-  if (!current || current.statementId !== declaration.statementId || current.typeIdentity !== member.record.typeIdentity ||
-      current.inlineCollectionMember) return null;
-  const path = member.fieldPath ?? [member.field];
-  if (!path.length) return null;
-  const last = path.at(-1)!;
-  if (last.recordStatementId !== member.field.recordStatementId || last.fieldIndex !== member.field.fieldIndex) return null;
-  let typeId = current.typeIdentity;
-  const names: string[] = [];
-  for (const [index, part] of path.entries()) {
-    const definition = records.definitionsByStatementId.get(part.recordStatementId);
-    if (!definition || definition.statementId !== typeId) return null;
-    const field = readableRecordFields(definition).find(field => field.fieldIndex === part.fieldIndex &&
-      field.identity.recordStatementId === part.recordStatementId);
-    if (!field) return null;
-    names.push(field.name);
-    if (index === path.length - 1) {
-      if (field.name !== member.fieldName || field.type.kind !== member.valueType.kind) return null;
-    } else {
-      if (field.type.kind !== "record" || !field.type.identity) return null;
-      typeId = field.type.identity;
-    }
+  const definition = current?.typeIdentity && records.definitionsByStatementId.get(current.typeIdentity);
+  if (!current || current.statementId !== declaration.statementId || !definition || current.inlineCollectionMember) return null;
+  const name = parts.map(part => part.kind === "member" ? part.name : "").join(".");
+  const resolved = resolveRecordMember(definition, id => records.definitionsByStatementId.get(id), name);
+  if (!resolved?.type || resolved.property !== undefined || resolved.collectionIndex !== undefined ||
+      resolved.collectionFieldPath !== undefined ||
+      source.normalizedSource.slice(range.to, selected.span.to) !== "." + name) return null;
+  const path = resolved.fieldPath;
+  if (sourceExpression) {
+    const logicalSpan = { start: tokenStart, end: node.nameSpan.end + offset };
+    const refs = sourceExpression.geometryProperties.filter(property => property.authoredOrdinaryMember &&
+      property.resolution === "resolved" && property.target?.kind === "recordField" &&
+      sameSpan(property.span, logicalSpan) && sameSpan(property.elementNameSpan, logical) && property.property === name);
+    const member = refs.length === 1 ? refs[0]?.target : undefined;
+    if (member?.kind !== "recordField" || member.record.kind !== "recordValue" ||
+        member.record.statementId !== declaration.statementId || member.record.statementIndex !== declaration.statementIndex ||
+        member.record.typeIdentity !== current.typeIdentity ||
+        member.field.recordStatementId !== resolved.field.identity.recordStatementId ||
+        member.field.fieldIndex !== resolved.field.fieldIndex ||
+        JSON.stringify(member.fieldPath ?? [member.field]) !== JSON.stringify(path)) return null;
   }
-  if (property.property !== names.join(".") ||
-      source.normalizedSource.slice(range.to, selected.span.to) !== "." + property.property) return null;
 
   // The receiver remains the authored alias. Runtime scalar lowering may
   // share a backing field, so follow only this value's exact semantic alias
@@ -1428,7 +1420,7 @@ export const typedReferenceSpellingSiteAt = (
   if (!node.type) return null;
   if (node.kind === "collectionIndex" || (node.kind === "geometryProperty" && node.collectionValueId !== undefined))
     return collectionSpellingAt(source, compiled, use, useIndex, occurrence);
-  if (sourceExpression && node.kind === "reference") {
+  if (node.kind === "reference") {
     const record = recordFieldSpellingAt(source, compiled, use, useIndex, occurrence.selected, sourceExpression,
       sourceOrder, nameSpan.start - node.nameSpan.start);
     if (record) {

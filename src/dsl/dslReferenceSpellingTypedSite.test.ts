@@ -730,3 +730,20 @@ it("keeps a drawable's geometry collection and its independently selected typed 
     expect(queryDslReferenceSpellingEdits(source, stale, from + 1)).toEqual({});
   }
 });
+
+it("selects the authored base of a catalog-backed plain record field in a standalone text hole", () => {
+  const { source, compiled } = fixture([
+    "record Pair(x: number)",
+    "const first: Pair = Pair(x: 7)",
+    "const second: Pair = Pair(x: 7)",
+    'text Tag = label(text: "${::first.x} ${second.x}", anchor: none)'
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const first = source.normalizedSource.indexOf("::first");
+  const second = source.normalizedSource.indexOf("second.x");
+  expect(queryDslReferenceSpellingEdits(source, compiled, first + 1).shorten).toEqual({
+    from: first, to: first + 7, expectedText: "::first", newText: "first"
+  });
+  expect(queryDslReferenceSpellingEdits(source, compiled, second + 1).expand?.newText).toBe("::second");
+  expect(queryDslReferenceSpellingEdits(source, compiled, first + "::first.".length)).toEqual({});
+});
