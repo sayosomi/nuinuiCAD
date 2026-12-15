@@ -71,6 +71,7 @@ export const queryDslReferenceSpellingEdits = (
   const geometry = typed ? null : ordinaryReferenceSpellingSiteAt(source, compiled, useIndex, caret);
   const site = typed ?? geometry;
   if (!site) return {};
+  const lookupIndex = "lookupIndex" in site && typeof site.lookupIndex === "number" ? site.lookupIndex : useIndex;
   const { reference, range, declaration } = site;
   const generatedMember = geometry?.generatedMember;
   const pathOwner = generatedMember && geometry ? geometry.receiver : declaration;
@@ -80,7 +81,7 @@ export const queryDslReferenceSpellingEdits = (
   const provenEdit = (candidate: DslReferencePath): DslReferenceSpellingEdit | undefined => {
     const newText = spell(candidate);
     if (!newText || newText === reference.pathText) return undefined;
-    const candidateReceiver = resolveSourceLexicalPath(namespace, useIndex, candidate,
+    const candidateReceiver = resolveSourceLexicalPath(namespace, lookupIndex, candidate,
       generatedMember ? { authoredRolePath: true } : {});
     if (candidateReceiver.kind !== "resolved" ||
         (generatedMember && candidateReceiver.declaration.statementId !== pathOwner.statementId)) return undefined;

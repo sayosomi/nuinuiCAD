@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
+
+import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+  moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 
 const fixture = (text: string) => {
   const source = { normalizedSource: ["nui 1", text].join("\n"), sourceRevision: 5 };
@@ -421,4 +424,61 @@ it("spells typed string and boolean properties without changing the selected pro
     expect(queryDslReferenceSpellingEdits(source, compiled, caret + 1).shorten?.newText).toBe(value);
     expect(queryDslReferenceSpellingEdits(source, { ...compiled, propertyBindings: undefined }, caret + 1)).toEqual({});
   }
+});
+
+it("spells an external const in unused record definition templates without touching self", () => {
+  const text = [
+    "const allowance: number = 5",
+    "record Seam(wide: number = ::allowance) {",
+    "  const notch: number = self.wide + ::allowance",
+    "}"
+  ].join("\n");
+  const { source, compiled } = fixture(text);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const names = [...source.normalizedSource.matchAll(/::allowance/g)];
+  expect(compiled.recordDefinitionScalarTemplates?.size).toBe(2);
+  for (const { index: from } of names) {
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + 1).shorten)
+      .toEqual({ from, to: from + 11, expectedText: "::allowance", newText: "allowance" });
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, recordDefinitionScalarTemplates: undefined }, from + 1)).toEqual({});
+    expect(queryDslReferenceSpellingEdits({ ...source, sourceRevision: 6 }, compiled, from + 1)).toEqual({});
+  }
+  expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.indexOf("self.wide") + 2)).toEqual({});
+});
+
+it("uses only the fresh root's record template even when an ordinary saved import is present", async () => {
+  const dependency = {
+    kind: "dependency-saved" as const, documentId: documentIdFromHost("file:///typed-spelling/lib.nui"),
+    savedSourceFingerprint: savedSourceFingerprintFromHost("record-template-library"),
+    normalizedSource: "nui 1\nexport module Shape() {\n  point A = coordinate(x: 3, y: 4)\n  export { A: A }\n}"
+  };
+  const build = async (revision: number, name: string) => {
+    const source = { sourceRevision: revision, normalizedSource: [
+      "nui 1", 'import "./lib.nui" as lib', `const ${name}: number = 5`,
+      "record Seam(wide: number) {", `  const notch: number = self.wide + ::${name}`, "}"
+    ].join("\n") };
+    const root = { ...source, kind: "root-current" as const, documentId: documentIdFromHost("file:///typed-spelling/root.nui") };
+    const graph = await buildMultiDocumentImportGraph({
+      root, declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: true,
+      loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: dependency }) }
+    });
+    const artifact = graph.nodes.get(root.documentId)!.artifact;
+    const runtime = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }));
+    expect(runtime.valid).toBe(true);
+    const compiled = compileDslDocument(source.normalizedSource, {
+      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+      sourceRevision: source.sourceRevision, moduleRuntimeContext: runtime
+    });
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    return { source, compiled };
+  };
+  const first = await build(10, "allowance");
+  const second = await build(11, "margin");
+  const caret = second.source.normalizedSource.lastIndexOf("::margin") + 1;
+  expect(queryDslReferenceSpellingEdits(second.source, second.compiled, caret).shorten?.newText).toBe("margin");
+  expect(queryDslReferenceSpellingEdits(second.source, first.compiled, caret)).toEqual({});
+  expect(second.compiled.recordDefinitionScalarTemplates).not.toBe(first.compiled.recordDefinitionScalarTemplates);
+  expect(queryDslReferenceSpellingEdits(second.source, {
+    ...second.compiled, recordDefinitionScalarTemplates: first.compiled.recordDefinitionScalarTemplates
+  }, caret)).toEqual({});
 });

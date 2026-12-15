@@ -1,3 +1,4 @@
+import { recordComputedReceiverKeyFor, recordDefaultKeyFor, recordScalarBindingIdForPath } from "../scalars/recordScalarLowering";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { ScalarExpressionAst, ScalarReferenceNode } from "../scalars/expressionAst";
@@ -14,6 +15,7 @@ import { authoredGeometryConstructionAt, pointOffsetSpellingSiteAt } from "./dsl
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { GeometryValueProgramNode } from "./moduleGeometryValueProgram";
+import { documentRecordTypeIdentity } from "./recordSemanticAnalysis";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import type { ModuleGeometryConstructionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
 import { resolveSourceLexicalPath, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
@@ -579,6 +581,81 @@ const geometryBuiltinSpellingAt = (
   return { declaration, reference, range, bindingProof };
 };
 
+const recordDefinitionSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
+) => {
+  if (use.kind !== "recordComputedField" && use.kind !== "recordDefinition") return null;
+  const namespace = compiled.sourceLexicalNamespace;
+  const records = namespace?.recordSemanticAnalysis;
+  const map = compiled.statementMap;
+  const catalog = compiled.bindingAnalysis?.catalog;
+  const templates = compiled.recordDefinitionScalarTemplates;
+  const lookupIndex = use.kind === "recordDefinition" ? useIndex : use.enclosing?.statementIndex;
+  if (!namespace || !map || !records || !catalog || !templates || lookupIndex === undefined) return null;
+  const owner = compiled.statements[lookupIndex];
+  const definition = records.definitionsByStatementIndex.get(lookupIndex);
+  const definitionId = map.statementIdByStatementIndex?.get(lookupIndex);
+  if (!definitionId || map.statementIndexByStatementId?.get(definitionId) !== lookupIndex || !definition ||
+      records.definitionsByStatementId.get(definition.statementId) !== definition || definition.statementIndex !== lookupIndex ||
+      owner?.kind !== "recordDefinition" || owner.sourceRevision !== source.sourceRevision || owner.name !== definition.name) return null;
+  const rootId = compiled.moduleRuntimeContext?.rootDocumentId;
+  if (definition.statementId !== (rootId ? documentRecordTypeIdentity(rootId, definitionId) : definitionId)) return null;
+
+  let templateId: string;
+  let initializerSpan: DslSpan | undefined;
+  if (use.kind === "recordComputedField") {
+    const computed = definition.computedFields?.find(field => field.name === use.name &&
+      field.source.sourceRevision === source.sourceRevision && field.source.documentRange.from === use.documentRange.from &&
+      field.source.documentRange.to === use.documentRange.to && use.nameSpan && sameSpan(field.nameSpan, use.nameSpan));
+    if (!computed || computed.identity.recordStatementId !== definition.statementId) return null;
+    initializerSpan = use.payloadSpans.initializer;
+    templateId = recordScalarBindingIdForPath(recordComputedReceiverKeyFor(definition.statementId), [computed.identity]);
+  } else {
+    const field = definition.fields.find(item => {
+      const span = item.defaultInitializer?.span;
+      const physical = span && exactPhysicalSpan(compiled.spans, use, span);
+      return physical?.sourceRevision === source.sourceRevision && physical.segments.some(segment =>
+        classifyDslCaretHit(segment, caret, source.normalizedSource.length) !== "none");
+    });
+    if (!field || field.identity.recordStatementId !== definition.statementId) return null;
+    initializerSpan = field.defaultInitializer?.span;
+    templateId = recordDefaultKeyFor(definition.statementId, field.fieldIndex);
+  }
+  const scopeId = catalog.scopeIndex.scopeOfStatement.get(lookupIndex);
+  const template = templates.get(templateId);
+  if (scopeId === undefined || !template || !initializerSpan || template.initializer.span.start < initializerSpan.start ||
+      template.initializer.span.end > initializerSpan.end) return null;
+  const selected = scalarSite(source, compiled, useIndex, caret, template.initializer);
+  if (!selected || selected.node.kind !== "reference" || !selected.node.bindingId || !selected.node.type ||
+      selected.node.optionalCollectionMatch) return null;
+  const { name, nameSpan, bindingId } = selected.node;
+  const parsed = parseDslSourceReference(name);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== name) return null;
+  const reference = parsed.reference;
+  const lexical = resolveSourceLexicalPath(namespace, lookupIndex, reference.path);
+  if (lexical.kind !== "resolved") return null;
+  const { declaration } = lexical;
+  if (declaration.kind !== "typedDeclaration" || bindingIdForStableStatementId(declaration.statementId) !== bindingId ||
+      map.statementIdByStatementIndex?.get(declaration.statementIndex) !== declaration.statementId ||
+      map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex) return null;
+  const refs = template.references.filter(ref => ref.fromBindingId === templateId && ref.name === name &&
+    ref.span && sameSpan(ref.span, nameSpan) && ref.resolution.kind === "resolved" && ref.resolution.binding.id === bindingId &&
+    ref.resolution.binding.statementIndex === declaration.statementIndex && ref.resolution.binding.resolutionMode === "sourceLookup");
+  if (refs.length !== 1) return null;
+  const binding = catalog.bindingsById.get(bindingId);
+  if (binding?.kind !== "typed" || binding.mutability !== "const" ||
+      binding.statementIndex !== declaration.statementIndex || binding.resolutionMode !== "sourceLookup") return null;
+  // A definition-site validation template is not a scalar initializer
+  // owner in the runtime catalog. Resolve in the definition scope, not in
+  // any constructed record instance, and never offer the symbolic self.
+  const bindingProof = (candidate: string) => {
+    if (shadows(selected.binder, candidate)) return false;
+    const result = resolveCurrentBindingReference(catalog, candidate, { scopeId, statementIndex: lookupIndex }, { kind: "ownerless" });
+    return result?.kind === "resolved" && result.binding === binding;
+  };
+  return { declaration, reference, range: selected.span, lookupIndex, bindingProof };
+};
+
 /** Source and compiler must independently agree on the current authored
  * token and its actual declaration version before any alternate is tried. */
 export const typedReferenceSpellingSiteAt = (
@@ -591,11 +668,13 @@ export const typedReferenceSpellingSiteAt = (
   const use = compiled.statements[useIndex];
   const catalog = compiled.bindingAnalysis?.catalog;
   const graph = compiled.bindingVersions;
-  if (!namespace || !semantic || !map || map.sourceRevision !== source.sourceRevision ||
-      semantic.documentId !== documentId || !use ||
+  if (!namespace || !map || map.sourceRevision !== source.sourceRevision || !use ||
       use.sourceRevision !== source.sourceRevision || use.documentRange.to < caret) return null;
+  if (use.kind === "recordDefinition" || use.kind === "recordComputedField")
+    return recordDefinitionSpellingAt(source, compiled, use, useIndex, caret);
   const statementId = map.statementIdByStatementIndex?.get(useIndex);
   if (!statementId || map.statementIndexByStatementId?.get(statementId) !== useIndex) return null;
+  if (!semantic || semantic.documentId !== documentId) return null;
   const versionFor = (bindingId: string) => {
     const ids = graph?.versionIdsByBindingId.get(bindingId);
     if (ids?.length !== 1) return null;
