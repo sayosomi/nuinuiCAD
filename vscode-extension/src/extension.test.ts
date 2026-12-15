@@ -13237,7 +13237,8 @@ describe("VS Code production document lifecycle", () => {
         el.getAttribute("data-canvas-direction-arrow"));
       const assertContext = (pointNames: boolean, points = false) => expect(contextState()).toMatchObject({
         "nuinuiCAD.showCanvasPoints": points, "nuinuiCAD.showCanvasPointNames": pointNames,
-        "nuinuiCAD.showCanvasGeometryNames": true, "nuinuiCAD.showCanvasDirectionArrows": true
+        "nuinuiCAD.showCanvasGeometryNames": true, "nuinuiCAD.showCanvasDirectionArrows": true,
+        "nuinuiCAD.showCanvasFills": true
       });
       const awaitFrame = (version: number, since: number) => vi.waitFor(() => {
         expect(outgoing).toContainEqual(expect.objectContaining({
@@ -13318,7 +13319,7 @@ describe("VS Code production document lifecycle", () => {
       expect(setState).toHaveBeenCalledTimes(3);
       const nextViewport = useCadUiStore.getState().canvasViewport;
       expect(nativeState).toEqual({ version: 1,
-        canvasViewport: nextViewport, ...display, showCanvasPointNames: true, showCanvasPoints: true });
+        canvasViewport: nextViewport, ...display, showCanvasFills: true, showCanvasPointNames: true, showCanvasPoints: true });
       const since = incoming.length;
       mounted!.unmount();
       stop?.();
