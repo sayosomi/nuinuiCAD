@@ -13054,7 +13054,7 @@ describe("VS Code production document lifecycle", () => {
     expect(outputPreviewPanel.webview.postMessage).toHaveBeenCalledTimes(priorMessageCounts[2]! + 1);
   });
 
-  it("adds directory context to all sessions when basenames collide", () => {
+  it("adds directory context for colliding Canvas titles and restores the basename on disposal", () => {
     const documentA = documentFor("/workspace/patterns/front.nui", "file:///workspace/patterns/front.nui");
     const documentB = documentFor("/workspace/archive/front.nui", "file:///workspace/archive/front.nui");
     const editorA = editorFor(documentA);
@@ -13075,6 +13075,9 @@ describe("VS Code production document lifecycle", () => {
     expect(panelB.title).toBe("archive/front.nui — nuinuiCAD");
     expect(mocks.asRelativePath).toHaveBeenCalledWith(documentA.uri, true);
     expect(mocks.asRelativePath).toHaveBeenCalledWith(documentB.uri, true);
+
+    (panelA.dispose as unknown as () => void)();
+    expect(panelB.title).toBe("front.nui — nuinuiCAD");
   });
 
   it.each([false, true])("#2028 R1 routes Canvas commands when native disposal=%s", async shouldDispose => {
@@ -13693,28 +13696,6 @@ describe("VS Code production document lifecycle", () => {
     await rawMessageHandlerFor(replacement)(confirm);
     expect(lifetime.access).not.toHaveBeenCalled();
     expect(mocks.writeReferenceClipboard.mock.calls).toEqual(Array.from({ length: issued + 1 }, () => ["Edge"]));
-  });
-
-  it("returns the remaining session to its basename title after a collision is disposed", () => {
-    const documentA = documentFor("/workspace/patterns/front.nui", "file:///workspace/patterns/front.nui");
-    const documentB = documentFor("/workspace/archive/front.nui", "file:///workspace/archive/front.nui");
-    const editorA = editorFor(documentA);
-    const editorB = editorFor(documentB);
-    mocks.asRelativePath.mockImplementation((uri: { toString: () => string }) =>
-      uri.toString().replace("file:///workspace/", "")
-    );
-    setup(false, editorA);
-    const panelA = openPanelFor(editorA);
-    mocks.activeTextEditor = editorB;
-    mocks.visibleTextEditors = [editorA, editorB];
-    mocks.textDocuments = [documentA, documentB];
-    mocks.activeTabInput = new mocks.TabInputText(editorB.document.uri);
-    commandHandlerFor("nuinuiCAD.openCanvas")?.();
-    const panelB = mocks.panels[1]!;
-
-    (panelA.dispose as unknown as () => void)();
-
-    expect(panelB.title).toBe("front.nui — nuinuiCAD");
   });
 
   it("disposing panel A leaves panel B alive and syncing its document", () => {
