@@ -1,5 +1,6 @@
 import {
   ArrowRight,
+  CaseSensitive,
   CircleDot,
   Crosshair,
   FileDown,
@@ -16,6 +17,7 @@ import {
 
 export const vscodeLucideIconRegistry = {
   "arrow-right": ArrowRight,
+  "case-sensitive": CaseSensitive,
   "circle-dot": CircleDot,
   crosshair: Crosshair,
   "file-down": FileDown,

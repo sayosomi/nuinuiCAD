@@ -111,6 +111,8 @@ export const webviewPresentationTranslationCatalog = {
   "canvas.ribbon.command.configureCanvasGrid.description": { en: "Configure Canvas grid visibility, spacing, and major interval.", ja: "Canvasグリッドの表示、間隔、主線間隔を設定します。" },
   "canvas.ribbon.command.toggleCanvasGridSnap.label": { en: "Grid Snap", ja: "グリッドスナップ" },
   "canvas.ribbon.command.toggleCanvasGridSnap.description": { en: "Enable or disable Canvas grid snapping.", ja: "Canvasのグリッドスナップを有効または無効にします。" },
+  "canvas.ribbon.state.on": { en: "State: On", ja: "状態: オン" },
+  "canvas.ribbon.state.off": { en: "State: Off", ja: "状態: オフ" },
   "canvas.status.label": { en: "Canvas status", ja: "Canvasの状態" },
   "canvas.status.description": { en: "Current Canvas zoom and pointer position.", ja: "現在のCanvasズームとポインター位置です。" },
   "canvas.zoomPercent.label": { en: "Canvas zoom", ja: "Canvasズーム" },
