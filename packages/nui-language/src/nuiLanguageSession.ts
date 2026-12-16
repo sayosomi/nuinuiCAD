@@ -22,6 +22,7 @@ import {
   queryDslDocumentSymbols,
   type DslDocumentSymbol
 } from "./dsl/dslDocumentSymbolQuery";
+import { createDslHoverQueryView } from "./dsl/dslHoverQueryView";
 import { queryDslFixedColors, queryDslSourceColorSwatches, type DslFixedColorResult } from "./dsl/dslFixedColorQuery";
 import { queryDslFolding, type DslFoldingRange } from "./dsl/dslFoldingQuery";
 import {
@@ -366,6 +367,14 @@ export class NuiLanguageSession {
     const source = exactSourceFor(this.getSource(), this.getSourceRevision());
     const semantic = completionSemanticFor(state, source) as DslDefinitionSemanticSnapshot | null;
     return queryDslDefinition({ source, position: offset, ...(semantic ? { semantic } : {}) });
+  }
+
+  /** Called by the open-document producer before publishing its current entry. */
+  prepareSourceHoverQueryView() {
+    const state = this.document.getState();
+    const source = exactSourceFor(state.sourceText, state.currentCompiled.spans.sourceMap.sourceRevision);
+    const semantic = completionSemanticFor(state, source) as DslHoverSemanticSnapshot | null;
+    return createDslHoverQueryView(source, state.currentCompiled, semantic ?? undefined);
   }
 
   hover(offset: number): DslGeometryHoverTarget | null {

@@ -198,7 +198,8 @@ import { queryDslSignatureHelp } from "@nuinuicad/nui-language";
 import { diagnosticTextFor } from "./diagnosticLocalization";
 import * as languageAnalysisSession from "./languageAnalysisSession";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
-import { createNuiHoverProvider } from "./hoverProvider";
+import { createPreparedNuiHoverProvider } from "./hoverProvider";
+import { createOpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { CanvasImageResources } from "./canvasImageResources";
 import { canvasImageSourceUrl } from "../../src/vscode/canvasImageResources";
 import {
@@ -5842,15 +5843,23 @@ describe("VS Code multi-document host lifecycle", () => {
     const imported = after.replace("nui 1", 'nui 1\nimport "./library.nui" as lib');
     const root = documentFor("/workspace/local-input-hover/main.nui", after);
     const importedRoot = documentFor("/workspace/local-input-hover/main.nui", imported);
-    const session = createLanguageAnalysisSession(before, { stagedRootScalarReferenceRoles: true });
-    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    registry.enableSourceHover();
+    const original = documentFor("/workspace/local-input-hover/main.nui", before);
+    mocks.textDocuments = [original, root, importedRoot];
+    registry.getOrSync(original);
+    registry.getOrSync(root);
+    registry.getOrSync(importedRoot);
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
     const diagnostics = vi.spyOn(host, "diagnosticsStateFor").mockReturnValue({
       status: "building", documentVersion: root.version, rootGeneration: 2
     });
     host.start();
     try {
-      const evaluateCurrent = vi.fn();
-      const provider = createNuiHoverProvider(() => session, { evaluateCurrent });
+      const graph = vi.fn(() => undefined);
+      const presentationFor = vi.fn(() => undefined);
+      const provider = createPreparedNuiHoverProvider({ sourceViewFor: registry.peekSourceHover,
+        graphViewFor: graph, presentationFor });
       const cancellation = { isCancellationRequested: false } as vscode.CancellationToken;
       const positionFor = (document: TestDocument) => document.positionAt(document.getText().lastIndexOf("input#x") + "input#".length);
       const position = positionFor(root);
@@ -5860,17 +5869,21 @@ describe("VS Code multi-document host lifecycle", () => {
       });
       expect(diagnostics).not.toHaveBeenCalled();
       expect(await provider.provideHover(asTextDocument(importedRoot), positionFor(importedRoot), cancellation)).toBeUndefined();
-      expect(diagnostics).toHaveBeenCalledTimes(1);
+      expect(diagnostics).not.toHaveBeenCalled();
+      expect(graph).toHaveBeenCalledExactlyOnceWith(importedRoot, imported);
       for (const wrong of ["A.input.x", "A#input.x", "A#input#unknown"]) {
         const text = after.replace("A#input#x", wrong);
         const document = documentFor("/workspace/local-input-hover/main.nui", text);
+        mocks.textDocuments.push(document);
+        registry.getOrSync(document);
         const caret = document.positionAt(text.lastIndexOf(wrong) + Math.max(wrong.lastIndexOf("#"), wrong.lastIndexOf(".")) + 1);
         expect(await provider.provideHover(asTextDocument(document), caret, cancellation), wrong).toBeUndefined();
       }
-      expect(evaluateCurrent).not.toHaveBeenCalled();
+      expect(presentationFor).not.toHaveBeenCalled();
     } finally {
       diagnostics.mockRestore();
       host.dispose();
+      registry.dispose();
     }
   });
 
@@ -5888,14 +5901,16 @@ describe("VS Code multi-document host lifecycle", () => {
       "    Visible: Hidden,", "    Quiet: Other", "  }", "}"
     ].join("\n")));
     mocks.textDocuments = [root];
-    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    registry.enableSourceHover();
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const sourceViewFor = registry.peekSourceHover;
+    const graphViewFor = host.peekSourceHoverGraph.bind(host);
     host.start();
     try {
       await vi.waitFor(() => expect(host.diagnosticsStateFor(asTextDocument(root)).status).toBe("current"));
-      const session = createLanguageAnalysisSession(rootSource, { stagedRootScalarReferenceRoles: true });
-      const evaluateCurrent = vi.fn();
       let locale = "ja";
-      const provider = createNuiHoverProvider(() => session, { evaluateCurrent }, () => locale);
+      const provider = createPreparedNuiHoverProvider({ sourceViewFor, graphViewFor, displayLanguageFor: () => locale });
       const from = rootSource.indexOf("A.Visible") + 2;
       const position = root.positionAt(from + 1);
       const cancellation = { isCancellationRequested: false } as vscode.CancellationToken;
@@ -5908,11 +5923,38 @@ describe("VS Code multi-document host lifecycle", () => {
       expect(await hover()).toMatchObject({ contents: { value: "Public label." } });
       const quiet = root.positionAt(rootSource.indexOf("A.Quiet") + 3);
       expect(await provider.provideHover(asTextDocument(root), quiet, cancellation)).toBeUndefined();
-      mocks.files.delete(libraryPath);
-      expect(await hover()).toBeUndefined();
-      expect(evaluateCurrent).not.toHaveBeenCalled();
+      const read = vi.mocked(vscode.workspace.fs.readFile);
+      const readsBefore = read.mock.calls.length;
+      const exactView = graphViewFor(root, rootSource);
+      expect(exactView).toBeDefined();
+      expect(await hover()).toMatchObject({ contents: { value: "Public label." } });
+      expect(read.mock.calls.length).toBe(readsBefore);
+
+      const duringObservation: Array<ReturnType<typeof graphViewFor>> = [];
+      const observer = host.onSavedDiagnosticObservationChanged(() =>
+        duringObservation.push(graphViewFor(root, rootSource))
+      );
+      try {
+        const publications = currentPublicationsFor(root.uri.toString()).length;
+        mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath));
+        expect(duringObservation).toEqual([undefined]);
+        expect(await hover()).toBeUndefined();
+        await vi.waitFor(() => expect(duringObservation.at(-1)).toBe(exactView));
+        expect(currentPublicationsFor(root.uri.toString())).toHaveLength(publications);
+        expect(await hover()).toMatchObject({ contents: { value: "Public label." } });
+
+        mocks.files.delete(libraryPath);
+        mocks.watcherDeleteListeners[0]?.(vscode.Uri.file(libraryPath));
+        expect(graphViewFor(root, rootSource)).toBeUndefined();
+        expect(await hover()).toBeUndefined();
+        await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.valid).toBe(false));
+        expect(await hover()).toBeUndefined();
+      } finally {
+        observer.dispose();
+      }
     } finally {
       host.dispose();
+      registry.dispose();
     }
   });
 
@@ -5940,13 +5982,16 @@ describe("VS Code multi-document host lifecycle", () => {
     ].join("\n")));
     mocks.textDocuments = [root];
     mocks.findFiles.mockResolvedValue([root.uri, library]);
-    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    registry.enableSourceHover();
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const sourceViewFor = registry.peekSourceHover;
+    const graphViewFor = host.peekSourceHoverGraph.bind(host);
     host.start();
     try {
       await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.nodes).toHaveLength(2));
       const session = createLanguageAnalysisSession(rootSource, { stagedRootScalarReferenceRoles: true });
-      const evaluateCurrent = vi.fn();
-      const provider = createNuiHoverProvider(() => session, { evaluateCurrent });
+      const provider = createPreparedNuiHoverProvider({ sourceViewFor, graphViewFor });
       const from = rootSource.indexOf("A#input#x") + "A#input#".length;
       const cancellation = { isCancellationRequested: false } as vscode.CancellationToken;
 
@@ -5956,13 +6001,13 @@ describe("VS Code multi-document host lifecycle", () => {
         range: { start: root.positionAt(from), end: root.positionAt(from + 1) },
         contents: { value: expect.stringContaining("x: I.P#x") }
       });
-      expect(evaluateCurrent).not.toHaveBeenCalled();
 
       mocks.files.delete(libraryPath);
+      mocks.watcherDeleteListeners[0]?.(library);
       expect(await provider.provideHover(asTextDocument(root), root.positionAt(from), cancellation)).toBeUndefined();
-      expect(evaluateCurrent).not.toHaveBeenCalled();
     } finally {
       host.dispose();
+      registry.dispose();
     }
   });
 

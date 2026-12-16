@@ -113,6 +113,13 @@ import { useVscodeMultiDocumentRuntimeEvaluation } from "./useVscodeMultiDocumen
 import type { VscodeMultiDocumentGraphPublication } from "./multiDocumentGraphTransport";
 import { canvasNavigationFreshnessFor } from "./canvasNavigationFreshness";
 import {
+  canvasHoverCompletionIsCurrent,
+  canvasHoverTargets,
+  createCanvasHoverPublisher,
+  graphCanvasHoverOwners,
+  localCanvasHoverOwners
+} from "./canvasHoverPublication";
+import {
   useVscodeWebviewPresentation,
   webviewPresentationTextFor
 } from "./webviewPresentation";
@@ -129,6 +136,7 @@ type CanvasHistoryInFlight = {
 };
 
 type AuthoritativeHostSourceSnapshot = {
+  hoverSourceGeneration?: number;
   documentVersion: number;
   documentEpoch: number;
   normalizedSource: string;
@@ -842,6 +850,68 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     runtimeSnapshot,
     sourceMatchesCurrentDocument
   ]);
+  const hoverPublisher = useMemo(() => createCanvasHoverPublisher(message => api.postMessage(message)), [api]);
+  const publishHover = hoverPublisher.publish;
+  useLayoutEffect(() => {
+    const source = authoritativeHostSourceSnapshot;
+    if (!source?.hoverSourceGeneration || !authoritativeHostSourceIsApplied ||
+        source.normalizedSource !== normalizedSourceFor(sourceText) || previewActive ||
+        surfaceCompilerFailure?.documentVersion === source.documentVersion) {
+      publishHover(undefined, undefined);
+      return;
+    }
+    const authority = {
+      sourceGeneration: source.hoverSourceGeneration,
+      documentVersion: source.documentVersion,
+      incarnationId: surfaceFeedbackIncarnationId
+    };
+    if (activeMultiDocumentRuntimeSnapshot) {
+      const runtime = activeMultiDocumentRuntimeSnapshot;
+      const rustRequestId = rustTransport.requestIdForInput(runtime.preparedRustEvaluation.input);
+      if (rustRequestId === null || !currentHostGraph || !runtime.preparedRustEvaluation.rustEligible ||
+          !canvasHoverCompletionIsCurrent(multiDocumentRuntimeEvaluationState, runtime.graphRevision)) {
+        publishHover(authority, undefined);
+        return;
+      }
+      const evaluation = multiDocumentRuntimeEvaluationState.evaluation;
+      publishHover(authority, {
+        result: evaluation,
+        artifact: runtime,
+        evaluation: {
+          kind: "graph",
+          graph: {
+            hostDocumentUri: runtime.rootDocumentId,
+            graphRevision: runtime.graphRevision,
+            sourceRevision: runtime.rootSourceRevision
+          },
+          rustRequestId
+        },
+        targets: () => canvasHoverTargets(runtime.preparedRustEvaluation.input.elements, evaluation,
+          graphCanvasHoverOwners(runtime), !!(runtime.partialEvaluation || runtime.evaluationOnly))
+      });
+      return;
+    }
+    const imports = currentCompiledDocument.statements.some(statement => statement.kind === "import");
+    const association = imports || currentHostGraph?.canvasRuntime?.identityOnly
+      ? verifiedLocalFrameGraphAssociation?.graphIdentity : undefined;
+    if (!localSourceIsCurrentAndValid || (imports && !association) ||
+        !canvasHoverCompletionIsCurrent(localEvaluationState, compiledDocumentRevision)) {
+      publishHover(authority, undefined);
+      return;
+    }
+    const evaluation = localEvaluationState.evaluation;
+    publishHover(authority, {
+      result: evaluation,
+      artifact: currentCompiledDocument,
+      evaluation: { kind: "local", ...(association ? { association } : {}) },
+      targets: () => canvasHoverTargets(currentCompiledDocument.document?.elements ?? [], evaluation,
+        localCanvasHoverOwners(currentCompiledDocument), false)
+    });
+  }, [activeMultiDocumentRuntimeSnapshot, authoritativeHostSourceIsApplied, authoritativeHostSourceSnapshot,
+    compiledDocumentRevision, currentCompiledDocument, currentHostGraph, localEvaluationState, localSourceIsCurrentAndValid,
+    multiDocumentRuntimeEvaluationState, previewActive, publishHover, rustTransport, sourceText,
+    surfaceCompilerFailure, surfaceFeedbackIncarnationId, verifiedLocalFrameGraphAssociation]);
+
   const graphMatchesRuntime = Boolean(
     runtimeSnapshot
       ? graphCurrent &&
@@ -2804,6 +2874,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         });
         return;
       }
+      if (message.type === "canvasHoverReceipt") {
+        hoverPublisher.acknowledge(message);
+        return;
+      }
       if (message.type === "surfaceFeedbackIncarnationChallenge") {
         api.postMessage({
           type: "surfaceFeedbackIncarnationAcknowledgement",
@@ -3434,6 +3508,13 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         );
         observePendingCanvasSourceCommit(message);
         if (isDuplicateHostSourceMessage(message)) {
+          const previous = lastAuthoritativeHostSourceSnapshotRef.current;
+          if (previous && message.hoverSourceGeneration !== undefined &&
+              message.hoverSourceGeneration > (previous.hoverSourceGeneration ?? 0)) {
+            const updated = { ...previous, hoverSourceGeneration: message.hoverSourceGeneration };
+            lastAuthoritativeHostSourceSnapshotRef.current = updated;
+            setAuthoritativeHostSourceSnapshot(updated);
+          }
           recordCanvasOpenWebviewPhase("sourceReplacementSkippedAsDuplicate", { documentVersion: message.documentVersion });
           recordCanvasOpenWebviewPhase("documentReadyAcknowledgementDispatched", {
             documentVersion: message.documentVersion,
@@ -3442,7 +3523,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           api.postMessage({
             type: "webviewAuthoritativeDocumentReady",
             documentVersion: message.documentVersion,
-            incarnationId: surfaceFeedbackIncarnationId
+            incarnationId: surfaceFeedbackIncarnationId,
+            ...(lastAuthoritativeHostSourceSnapshotRef.current?.hoverSourceGeneration !== undefined
+              ? { hoverSourceGeneration: lastAuthoritativeHostSourceSnapshotRef.current.hoverSourceGeneration } : {})
           });
           return;
         }
@@ -3478,7 +3561,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           documentVersion: message.documentVersion,
           documentEpoch: appliedDocumentEpoch,
           normalizedSource: normalizedSourceFor(message.sourceText),
-          hostDocumentUri
+          hostDocumentUri,
+          hoverSourceGeneration: message.hoverSourceGeneration
         };
         setAuthoritativeHostSourceSnapshot(lastAuthoritativeHostSourceSnapshotRef.current);
         recordCanvasOpenWebviewPhase("sourceReplacementCompleted", {
@@ -3496,7 +3580,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         api.postMessage({
           type: "webviewAuthoritativeDocumentReady",
           documentVersion: message.documentVersion,
-          incarnationId: surfaceFeedbackIncarnationId
+          incarnationId: surfaceFeedbackIncarnationId,
+          ...(lastAuthoritativeHostSourceSnapshotRef.current?.hoverSourceGeneration !== undefined
+            ? { hoverSourceGeneration: lastAuthoritativeHostSourceSnapshotRef.current.hoverSourceGeneration } : {})
         });
         publishCurrentCanvasTheme(message.documentVersion);
         publishCanonicalRuntimeDiagnostics(message.documentVersion);
@@ -3529,10 +3615,19 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         );
         const pendingCanvasSourceObserved = observePendingCanvasSourceCommit(message);
         if (isDuplicateHostSourceMessage(message)) {
+          const previous = lastAuthoritativeHostSourceSnapshotRef.current;
+          if (previous && message.hoverSourceGeneration !== undefined &&
+              message.hoverSourceGeneration > (previous.hoverSourceGeneration ?? 0)) {
+            const updated = { ...previous, hoverSourceGeneration: message.hoverSourceGeneration };
+            lastAuthoritativeHostSourceSnapshotRef.current = updated;
+            setAuthoritativeHostSourceSnapshot(updated);
+          }
           api.postMessage({
             type: "webviewAuthoritativeDocumentReady",
             documentVersion: message.documentVersion,
-            incarnationId: surfaceFeedbackIncarnationId
+            incarnationId: surfaceFeedbackIncarnationId,
+            ...(lastAuthoritativeHostSourceSnapshotRef.current?.hoverSourceGeneration !== undefined
+              ? { hoverSourceGeneration: lastAuthoritativeHostSourceSnapshotRef.current.hoverSourceGeneration } : {})
           });
           return;
         }
@@ -3642,7 +3737,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           documentVersion: message.documentVersion,
           documentEpoch: canvasDocumentEpochRef.current,
           normalizedSource: normalizedSourceFor(message.sourceText),
-          hostDocumentUri
+          hostDocumentUri,
+          hoverSourceGeneration: message.hoverSourceGeneration
         };
         setAuthoritativeHostSourceSnapshot(lastAuthoritativeHostSourceSnapshotRef.current);
         const committedDocument = useCadDocumentStore.getState();
@@ -3688,7 +3784,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         api.postMessage({
           type: "webviewAuthoritativeDocumentReady",
           documentVersion: message.documentVersion,
-          incarnationId: surfaceFeedbackIncarnationId
+          incarnationId: surfaceFeedbackIncarnationId,
+          ...(lastAuthoritativeHostSourceSnapshotRef.current?.hoverSourceGeneration !== undefined
+            ? { hoverSourceGeneration: lastAuthoritativeHostSourceSnapshotRef.current.hoverSourceGeneration } : {})
         });
         publishCurrentCanvasTheme(message.documentVersion);
         publishCanonicalRuntimeDiagnostics(message.documentVersion);
@@ -3732,7 +3830,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, pumpCanvasHistory, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
+  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, hoverPublisher, pumpCanvasHistory, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
 
   // A valid import graph can settle without a Canvas runtime. When the
   // exact current Source also has no local or retained render path, finish

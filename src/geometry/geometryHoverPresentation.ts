@@ -278,6 +278,23 @@ const geometryHoverAvailability = (
 export const geometryHoverPresentation = (
   element: CadElement,
   evaluation: EvaluationResult
+): GeometryHoverPresentation => geometryHoverPresentationWithIssues(element, evaluation,
+  id => hasIssueFor(evaluation.errors, id), id => hasIssueFor(evaluation.warnings, id));
+
+/** A Canvas completion can project many targets together without rescanning
+ * the status lists once for each geometry. */
+export const createGeometryHoverPresenter = (evaluation: EvaluationResult) => {
+  const errors = new Set(evaluation.errors.map(issue => issue.elementId));
+  const warnings = new Set(evaluation.warnings.map(issue => issue.elementId));
+  return (element: CadElement) => geometryHoverPresentationWithIssues(
+    element, evaluation, id => errors.has(id), id => warnings.has(id));
+};
+
+const geometryHoverPresentationWithIssues = (
+  element: CadElement,
+  evaluation: EvaluationResult,
+  hasErrorFor: (id: ElementId) => boolean,
+  hasWarningFor: (id: ElementId) => boolean
 ): GeometryHoverPresentation => {
   const heading = headingFor(element);
   const inactive = evaluation.conditionInactiveElementIds?.has(element.id) ?? false;
@@ -315,8 +332,8 @@ export const geometryHoverPresentation = (
   const visible = evaluation.effectiveVisibleElementIds
     ? evaluation.effectiveVisibleElementIds.has(element.id)
     : element.activity === "visible";
-  const hasError = hasIssueFor(evaluation.errors, element.id);
-  const hasWarning = hasIssueFor(evaluation.warnings, element.id);
+  const hasError = hasErrorFor(element.id);
+  const hasWarning = hasWarningFor(element.id);
   const statuses = [
     ...(!visible ? ["Hidden"] : []),
     ...(hasError ? ["Error"] : []),
