@@ -838,6 +838,7 @@ export const compileNumericBindings = ({
             currentSourceOrder: candidate.statementIndex,
             allowLaterAuthoredGeometryReceiver: stagedRootScalarReferenceRoles,
             allowDirectAuthoredCollectionLength: stagedRootScalarReferenceRoles,
+            authoredRecordDiagnostics: stagedRootScalarReferenceRoles && sourceNamespace ? { namespace: sourceNamespace, catalog: bindingAnalysis.catalog } : undefined,
             resolveAuthoredGeometryReceiver: stagedRootScalarReferenceRoles && sourceNamespace
               ? (receiver, member) => {
                   const declaration = resolveAuthoredSourceGeometryDeclaration(sourceNamespace, candidate.statementIndex,

@@ -31,6 +31,94 @@ const legacyCompilerDiagnosticsFor = (source: string) => {
   return nuiDiagnosticsFor(source, compiled.diagnostics, []);
 };
 
+it("#2320 tells the author how to spell a proven geometry endpoint (UX03)", () => {
+  const source = [
+    "nui 1", "point Base = coordinate(x: 0, y: 0)",
+    "line Edge = segment(start: Base, end: (30, 0))",
+    "point Mark = from(source: Edge.end)"
+  ].join("\n");
+  const rejected = automationDiagnosticsFor(source, true);
+  expect(rejected).toContainEqual(expect.objectContaining({
+    code: "invalid-source-reference",
+    presentation: {
+      key: "diagnostic.reference-separator-geometry-property",
+      parameters: { reference: "Edge.end", correction: "Edge#end" }
+    }
+  }));
+  const problem = rejected.find(entry => entry.presentation?.key === "diagnostic.reference-separator-geometry-property")!;
+  expect(diagnosticTextFor(problem, "en")).toBe("Use '#' for geometry properties: Edge.end → Edge#end.");
+  expect(diagnosticTextFor(problem, "ja-JP")).toBe("図形の属性には「#」を使います。Edge.end → Edge#end");
+  expect(automationDiagnosticsFor(source.replace("Edge.end", "Edge#end"), true)).toEqual([]);
+});
+
+describe("#2320 reference separator guidance", () => {
+  const basis = [
+    "nui 1", "line Edge = segment(start: (0, 0), end: (30, 0))",
+    "group Front {", "  line seam = segment(start: (0, 0), end: (15, 0))", "}",
+    "module Ear() {", "  point Core = coordinate(x: 9, y: 3)",
+    "  point Private = coordinate(x: 3, y: 4)", "  export { center: Core }", "}",
+    "instance ear = Ear()", "extract Cut(source: Edge, parts: [Part: start..end])",
+    "record Size(wide: number)", "const S: Size = Size(wide: 7)",
+    "const Maybe: Size? = none", "const items: number[] = [7, 8]"
+  ];
+  const diagnose = (row: string) => automationDiagnosticsFor([...basis, row].join("\n"), true);
+  it.each([
+    ["const n: number = %s", "Edge.length", "Edge#length", "geometry-property", "geometry-property-invalid", 4, "."],
+    ["point Mark = coordinate(x: %s, y: 0)", "Edge.length", "Edge#length", "geometry-property", "numeric-binding-unresolved", 4, "."],
+    ["const n: number = %s", "Edge.start.x", "Edge#start#x", "geometry-property", "geometry-property-invalid", 4, "."],
+    ["line mark = from(source: %s)", "Front.seam", "Front::seam", "namespace", "invalid-source-reference", 0, "Front"],
+    ["point mark = from(source: %s)", "ear::center", "ear.center", "member", "geometry-member-requires-dot", 3, "::"],
+    ["path mark = from(source: %s)", "Cut::Part", "Cut.Part", "member", "geometry-member-requires-dot", 3, "::"],
+    ["const n: number = %s", "S#wide", "S.wide", "record-field", "geometry-property-invalid", 0, "S"]
+  ] as const)("diagnoses the verified separator in %s for %s", (row, reference, correction, kind, code, offset, spanText) => {
+    const source = row.replace("%s", reference);
+    const diagnostics = diagnose(source);
+    const diagnostic = diagnostics.find(item => item.presentation?.key === `diagnostic.reference-separator-${kind}`);
+    expect(diagnostic).toMatchObject({ code, presentation: { parameters: { reference, correction } } });
+    const start = source.indexOf(reference) + offset;
+    expect(diagnostic!.range).toEqual({
+      start: { line: basis.length, character: start },
+      end: { line: basis.length, character: start + spanText.length }
+    });
+    for (const locale of ["en", "ja-JP"]) {
+      expect(diagnosticTextFor(diagnostic!, locale)).toContain(`${reference} → ${correction}`);
+      for (const item of diagnostics) expect(diagnosticTextFor(item, locale)).not.toMatch(/\{[A-Za-z0-9_.-]+\}/);
+    }
+    expect(diagnose(row.replace("%s", correction))).toEqual([]);
+  });
+
+  it.each([
+    "point mark = from(source: Missing.end)",
+    "point mark = from(source: Front.missing)",
+    "point mark = from(source: ear::Private)",
+    "point mark = from(source: ear::Absent)",
+    "point mark = from(source: ear.center.end)",
+    "const n: number = S#missing",
+    "const n: number = Edge.missing",
+    "const n: number = Maybe#wide",
+    "const n: number = Edge?.length"
+  ])("does not guess a correction for %s", row => {
+    const diagnostics = diagnose(row);
+    expect(diagnostics.some(item => item.severity === "error")).toBe(true);
+    expect(diagnostics.some(item => item.presentation?.key.startsWith("diagnostic.reference-separator-"))).toBe(false);
+    for (const locale of ["en", "ja-JP"]) for (const item of diagnostics) {
+      expect(diagnosticTextFor(item, locale)).not.toMatch(/\{[A-Za-z0-9_.-]+\}/);
+    }
+  });
+
+  it("reports a proven private member rather than suggesting a separator", () => {
+    const actual = diagnose("point mark = from(source: ear::Private)").find(item =>
+      item.presentation?.key === "diagnostic.module-private-member"
+    );
+    expect(actual).toBeDefined();
+    expect(diagnosticTextFor(actual!, "en")).toBe("Module member 'ear::Private' is not exported.");
+  });
+
+  it.each(["const n: number = items.length", "const n: number = Maybe?.wide ?? 0"])("does not misdiagnose %s", row => {
+    expect(diagnose(row)).toEqual([]);
+  });
+});
+
 it("#2386 localizes the const Style type diagnostic without treating it as an unknown type", () => {
   const source = ["nui 1", "style Guide {", "  width: 2px,", "}", "const A: point[][Guide] = []"].join("\n");
   const diagnostic = documentDiagnosticsFor(source).find(entry =>

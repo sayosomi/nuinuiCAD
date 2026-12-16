@@ -1503,6 +1503,7 @@ export const analyzeTypedDeclarations = ({
         nameContext,
         pendingAuthoredModuleProperties: !additional || additional.sourceAuthoredExpression === "numericConstructionInput"
           ? pendingAuthoredModuleProperties?.(sourceStatementIndexFor(binding)) : undefined,
+        authoredRecordDiagnostics: stagedRootScalarReferenceRoles && sourceNamespace ? { namespace: sourceNamespace, catalog } : undefined,
         resolveAuthoredGeometryReceiver: stagedRootScalarReferenceRoles && sourceNamespace
           ? (receiver, member) => {
               const resolved = resolveAuthoredSourceGeometryDeclaration(sourceNamespace, sourceStatementIndexFor(binding),

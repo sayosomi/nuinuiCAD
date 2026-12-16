@@ -21,6 +21,22 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.join-empty-paths": { en: "The join paths argument must contain at least one path.", ja: "join の paths には少なくとも1つの path を指定してください。" },
   "diagnostic.undefined-geometry-reference": { en: "Geometry reference '{reference}' could not be resolved.", ja: "geometry参照「{reference}」を解決できません。" },
   "diagnostic.invalid-source-reference": { en: "Invalid source reference '{reference}'.", ja: "参照「{reference}」が不正です。" },
+  "diagnostic.reference-separator-record-field": {
+    en: "Use '.' for record fields: {reference} → {correction}.",
+    ja: "レコードのフィールドには「.」を使います。{reference} → {correction}"
+  },
+  "diagnostic.reference-separator-namespace": {
+    en: "Use '::' for references inside a group: {reference} → {correction}.",
+    ja: "グループ内の参照には「::」を使います。{reference} → {correction}"
+  },
+  "diagnostic.reference-separator-member": {
+    en: "Use '.' for public members or generated parts: {reference} → {correction}.",
+    ja: "公開メンバーや生成部品の参照には「.」を使います。{reference} → {correction}"
+  },
+  "diagnostic.reference-separator-geometry-property": {
+    en: "Use '#' for geometry properties: {reference} → {correction}.",
+    ja: "図形の属性には「#」を使います。{reference} → {correction}"
+  },
   "diagnostic.missing-version-declaration": { en: "The document is empty. Add `nui 1` at the beginning.", ja: "文書が空です。先頭に `nui 1` が必要です。" },
   "diagnostic.version-declaration-not-first": {
     en: "The document must begin with `nui <version>`." ,
@@ -537,11 +553,21 @@ const translatePresentation = (
   presentation: DiagnosticPresentation,
   displayLanguage: string
 ): string | null => {
-  const translated = createTranslator(diagnosticTranslationCatalog, resolveLocale(displayLanguage))(
-    presentation.key,
-    presentation.parameters
-  );
-  return translated === presentation.key ? null : translated;
+  const locale = resolveLocale(displayLanguage);
+  const { key, parameters } = presentation;
+  // Legacy reference-rejection paths can know the cause before they know
+  // the types or target. Use that compiler message instead of exposing holes
+  // in one of these templates. Do not inspect rendered user-provided text.
+  if (key === "diagnostic.scalar-type-mismatch" || key === "diagnostic.geometry-property-invalid" ||
+      key === "diagnostic.numeric-binding-unresolved") {
+    const { en, ja } = diagnosticTranslationCatalog[key];
+    const template = locale === "ja" ? ja : en;
+    for (const match of template.matchAll(/\{([A-Za-z0-9_.-]+)\}/g)) {
+      if (!parameters || !Object.hasOwn(parameters, match[1]!)) return null;
+    }
+  }
+  const translated = createTranslator(diagnosticTranslationCatalog, locale)(key, parameters);
+  return translated === key ? null : translated;
 };
 
 export const diagnosticTextFor = (
