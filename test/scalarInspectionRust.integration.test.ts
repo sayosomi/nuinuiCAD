@@ -4559,20 +4559,53 @@ describe("#2468 C1/C2 nonprimitive admission boundaries", () => {
     } finally { await rust.dispose(); }
   });
 
-  it.each([
+  it.each(([
     [ ["const entries: point[] = [(1, 2), (2, 4)]"], "item#x + 10" ],
     [ ["line A = segment(start: (0, 0), end: (1, 0))", "line B = segment(start: (0, 0), end: (2, 0))",
       "const entries: line[] = [A, B]"], "item#length + 10" ],
-  ] as const)("does not infer geometry inspection admission from the separately repaired compiler", (declarations, read) => {
-    const source = loop(declarations, read);
-    const fixture = fixtureFromSource(source, true);
-    expect(fixture.compiled?.diagnostics).toEqual([]);
-    const lines = source.split("\n");
-    const line = lines.findIndex(text => text.includes("const selected"));
-    expect(queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
-      line, character: lines[line]!.indexOf("selected") + 1
-    })).toBeNull();
-  });
+  ] as const).flatMap(([declarations, read]) => [false, true].map(ordered => ({ declarations, read, ordered }))))(
+    "#2468 C2 exact prepared geometry declaration ($read, ordered=$ordered)", async ({ declarations, read, ordered }) => {
+      const prefix = ordered ? ["for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+        "  next total = total + 1", "}"] : [];
+      const source = loop([...prefix, ...declarations], read);
+      const fixture = fixtureFromSource(source, true);
+      expect(fixture.compiled?.diagnostics).toEqual([]);
+      const options = optionsFor(fixture);
+      expect(Boolean(options.bindingVersions?.requiresExecutionOrdering)).toBe(ordered);
+      const lines = source.split("\n");
+      const line = lines.findIndex(text => text.includes("const selected"));
+      const site = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+        line, character: lines[line]!.indexOf("selected") + 1
+      });
+      if (!site) throw new Error("missing exact geometry const site");
+      expect(queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line, character: lines[line]!.indexOf("#") + 1 })).toBeNull();
+      const selector = localLoopInspectionSelectorFor(site);
+      const type = selector.collection?.valueType;
+      if (!type || typeof type !== "object" || type.kind !== "geometryMember") throw new Error("missing actual geometry type");
+      const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+      if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+      const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+      try {
+        const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+        const inspectedOptions = { ...options, localLoopInspectionSelector: selector };
+        const { localLoopInspectionResult, ...ordinary } = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, inspectedOptions));
+        expect(ordinary).toEqual(baseline);
+        expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, inspectedOptions).localLoopInspectionResult);
+        expect(evaluationPayloadToResult({ ...ordinary, localLoopInspectionResult }).localLoopInspectionResult).toMatchObject({
+          status: "complete", rows: [11, 12].map((value, ordinal) => ({
+            ordinal, binder: ordinal, route: ordered ? "ordered" : "generic",
+            terminal: ordered ? "committed" : "retired", value: { kind: "number", value }
+          }))
+        });
+        expect(localLoopInspectionResult?.rows.every(row => !Object.hasOwn(row, "member"))).toBe(true);
+        const bad = { ...options, localLoopInspectionSelector: { ...selector, collection: {
+          valueId: selector.collection!.valueId, valueType: { ...type, geometryKind: type.geometryKind === "point" ? "line" as const : "point" as const }
+        } } };
+        expect(await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, bad))).toEqual(baseline);
+        expect(evaluateElementsReferencePayload(fixture.elements, bad)).not.toHaveProperty("localLoopInspectionResult");
+      } finally { await rust.dispose(); }
+    }
+  );
 
   it.each([
     [ "primitive", "const entries: number[] = [1, 2]", "item + 10", [11, 12] ],

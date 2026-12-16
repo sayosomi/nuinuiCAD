@@ -371,7 +371,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
       const visible: ResultItem[] = [];
       const distinguish = result.rows.length > 1 || result.rows[0]!.ordinal !== 0 || notices.length > 0;
       const memberType = result.selector.collection?.valueType;
-      const isRecordFieldWitness = typeof memberType === "object" && memberType.kind === "recordField";
+      const showOrdinalOnly = typeof memberType === "object" &&
+        (memberType.kind === "recordField" || memberType.kind === "geometryMember");
       showNextPage = () => {
         if (!selectionIsCurrent() || !proof || !proofIsCurrent(proof)) return close();
         const first = visible.length;
@@ -381,7 +382,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
             ...(distinguish ? { documentationDetail: row.path
               ? `${text.iteration} ${row.path.map(step => step.ordinal + 1).join(" / ")} (${row.path.map((step, index, path) => index === path.length - 1 && row.member
                 ? loopMemberLabel(row.member) : numberText(step.binder)).join(" / ")})`
-              : isRecordFieldWitness ? `${text.iteration} ${row.ordinal + 1}`
+              : showOrdinalOnly ? `${text.iteration} ${row.ordinal + 1}`
                 : `${text.iteration} ${row.ordinal + 1} (${row.member
                   ? loopMemberLabel(row.member) : numberText(row.binder)})` } : {})
           }));

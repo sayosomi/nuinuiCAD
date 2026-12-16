@@ -1,5 +1,5 @@
 import { readDslLocalLoopCondition } from "@nuinuicad/nui-language";
-import { localLoopAncestorIds, localLoopMemberTypeMatches, localLoopMemberMatches, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, orderedRecordInspectionRootMatches, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
+import { localLoopAncestorIds, localLoopMemberTypeMatches, localLoopMemberMatches, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, orderedRecordInspectionRootMatches, geometryInspectionRootMatches, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
 import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { createScalarInspectionCapture, isScalarInspectionSelector, type ScalarInspectionFrame } from "../scalars/scalarInspection";
@@ -3199,6 +3199,15 @@ export const evaluateElements = (
         nestedLoop = createNestedNumericLoopInspection(localLoopRequest);
       }
       const requestedMemberType = localLoopRequest?.collection?.valueType;
+      const geometryWitness = typeof requestedMemberType === "object" && requestedMemberType.kind === "geometryMember"
+        ? requestedMemberType : undefined;
+      const actualGeometryCollection = geometryWitness && provenConst && localConst?.kind === "const-name" &&
+        !lexical && !moduleInstanceId && !localLoopAncestors && !conditionRequest &&
+        forGroupElement.iterationElementValueType?.kind === geometryWitness.geometryKind &&
+        forGroupElement.iterationSourceValueId !== undefined &&
+        options.geometryCollectionNodesByValueId?.get(forGroupElement.iterationSourceValueId)?.kind === "leaf" &&
+        (iterationGeometryMembersForLoop !== undefined || iterationValues.length === 0) &&
+        geometryInspectionRootMatches(selectedVersion?.initializer ?? undefined, iterationBindingId, geometryWitness.geometryKind);
       const recordFieldWitness = typeof requestedMemberType === "object" && requestedMemberType.kind === "recordField"
         ? requestedMemberType : undefined;
       const recordProjection = recordFieldWitness ? forGroupElement.iterationRecordProjection : undefined;
@@ -3226,7 +3235,7 @@ export const evaluateElements = (
         (localLoopRequest.collection
           ? forGroupElement.iterationSource !== undefined &&
             forGroupElement.iterationSourceValueId === localLoopRequest.collection.valueId &&
-            (recordFieldWitness ? actualRecordField : iterationValueOverrides !== undefined &&
+            (geometryWitness ? actualGeometryCollection : recordFieldWitness ? actualRecordField : iterationValueOverrides !== undefined &&
               localLoopMemberTypeMatches(localLoopRequest.collection.valueType, forGroupElement.iterationElementType))
           : iterationValueOverrides === undefined && forGroupElement.iterationSource === undefined);
       const selectedMemberType = observeLocalRange ? localLoopRequest?.collection?.valueType : undefined;
@@ -3249,10 +3258,18 @@ export const evaluateElements = (
         }
         return capture;
       };
+      const isCurrentGeometryWitness = (index: number): boolean => {
+        if (!geometryWitness) return false;
+        const member = iterationGeometryMembersForLoop?.[index];
+        return member !== undefined && activeGeometryMembersByBinderId.get(iterationBindingId) === member &&
+          (member.kind === "coordinate" ? geometryWitness.geometryKind === "point" :
+            member.kind === "drawable" && member.geometryType === geometryWitness.geometryKind &&
+              member.pointKey === undefined && member.stagePath === undefined);
+      };
       type Member = NonNullable<LocalLoopInspectionResult["rows"][number]["member"]>;
       const memberFor = (prepared: ScalarEvaluation | undefined): Member | "failed" | undefined => {
         const type = selectedCollectionLeaf ? localLoopRequest?.collection?.valueType : undefined;
-        if (!type) return undefined;
+        if (!type || geometryWitness) return undefined;
         if (!prepared || prepared.status !== "ok" || !localLoopMemberTypeMatches(type, prepared.type) ||
             !localLoopMemberMatches(type, prepared.value)) return "failed";
         return prepared.value;
@@ -3395,8 +3412,9 @@ export const evaluateElements = (
                 : iterationValueOverrides?.[context.iterationIndex];
               if (frame.loopScopeId !== mutationOwner.scopeId || frame.iterationBindingId !== iterationBindingId ||
                   observedExit !== context.iterationIndex || frame.iterationIndex !== context.iterationIndex ||
-                  binder !== (selectedCollectionLeaf && !recordFieldWitness ? prepared : context.iterationValue) ||
-                  (recordFieldWitness && frame.read(recordFieldWitness.bindingId) !== prepared)) {
+                  binder !== (selectedCollectionLeaf && !recordFieldWitness && !geometryWitness ? prepared : context.iterationValue) ||
+                  (recordFieldWitness && frame.read(recordFieldWitness.bindingId) !== prepared) ||
+                  (geometryWitness && !isCurrentGeometryWitness(context.iterationIndex))) {
                 localLoopCapture.finish("aborted");
                 return;
               }
@@ -3582,6 +3600,7 @@ export const evaluateElements = (
             onStableCache: peek => { peekSelectedBinding = peek; }
           });
         }
+        let checkedGeometryMember = false;
         withGeometryBinder(iterationBindingId, iterationGeometryMembersForLoop?.[iterationIndex], () => {
           for (const generatedElement of generatedElements) {
             const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
@@ -3603,8 +3622,10 @@ export const evaluateElements = (
           }
           commitGeometryCollectionCarries();
           commitGeometryCarries();
+          if (localLoopCapture && geometryWitness) checkedGeometryMember = isCurrentGeometryWitness(iterationIndex);
         });
         if (localLoopCapture) {
+          if (geometryWitness && !checkedGeometryMember) localLoopCapture.finish("aborted");
           const witness = { route: "generic", terminal: "retired" } as const;
           const member = memberFor(iterationVariable.scalarValueOverride);
           if (provenConst && localConst) localRangeFrameObservers?.delete(childAncestorIterationVariables);

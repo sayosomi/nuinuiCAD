@@ -99,10 +99,21 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     (ancestor_occurrence_path, ancestor_iteration_variables),
                     local_loop_inspection::Route::Ordered,
                     prepared_iterations.iteration_values.len(),
-                    prepared_iterations
-                        .iteration_value_overrides
-                        .iter()
-                        .any(Option::is_some),
+                    (
+                        prepared_iterations
+                            .iteration_value_overrides
+                            .iter()
+                            .any(Option::is_some),
+                        template_for_group["iterationSourceValueId"]
+                            .as_str()
+                            .and_then(|id| state.geometry_collection_nodes.get(id))
+                            .is_some_and(|node| {
+                                matches!(
+                                    node.as_ref(),
+                                    types::GeometryInputCollectionNode::Leaf { .. }
+                                )
+                            }),
+                    ),
                 )
             },
         );

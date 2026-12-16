@@ -990,6 +990,7 @@ impl ScalarMutationResolver<'_> {
                         &context,
                         environment.read_current_binder(&plan.iteration_binding_id),
                         projected_field,
+                        state.geometry_value_binders.get(&plan.iteration_binding_id),
                         |id| environment.read_current_local(id),
                     );
                 }

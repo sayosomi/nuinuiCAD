@@ -2020,7 +2020,8 @@ export type DslLocalRangeInspectionSite = {
   /** Exact runtime instance for a direct numeric range in one local Module. */
   moduleInstanceId?: string;
   collection?: { valueId: string; valueType: Primitive | { kind: "optional"; valueType: { kind: "number" } } |
-    ChoiceScalarType | { kind: "recordField"; bindingId: string; recordStatementId: string; fieldIndex: number } };
+    ChoiceScalarType | { kind: "recordField"; bindingId: string; recordStatementId: string; fieldIndex: number } |
+    { kind: "geometryMember"; geometryKind: "point" | "line" } };
   ancestor?: { ownerId: string; lineage?: readonly string[] };
   sourceRevision: number;
   token: { from: number; to: number };
@@ -2179,15 +2180,23 @@ export const queryDslLocalRangeInspectionSite = (
     recordField.fieldPath[0]?.fieldIndex === recordField.fieldIndex
     ? { kind: "recordField" as const, bindingId: recordField.bindingId, recordStatementId: recordField.recordStatementId,
       fieldIndex: recordField.fieldIndex } : undefined;
+  const geometrySources = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis;
+  const geometryCollection = loop.iterationSourceValueId &&
+    (geometrySources?.genericValuesByStatementId.get(loop.iterationSourceValueId) ??
+      geometrySources?.valuesByStatementId.get(loop.iterationSourceValueId))?.value;
+  const geometryWitness = rootSelectedConst && geometryCollection && geometryCollection.kind === "literal" &&
+    (authoredMemberType?.kind === "point" || authoredMemberType?.kind === "line")
+    ? { kind: "geometryMember" as const, geometryKind: authoredMemberType.kind } : undefined;
   const exactCollectionType: NonNullable<DslLocalRangeInspectionSite["collection"]>["valueType"] | undefined =
     primitive(collectionType) && authoredMemberType?.kind === collectionType ? collectionType
       : rootSelectedConst && scalarMemberType?.kind === "optional" && authoredMemberType?.kind === "optional" &&
         scalarMemberType.valueType.kind === "number" && authoredMemberType.valueType.kind === "number"
         ? { kind: "optional", valueType: { kind: "number" } }
       : rootSelectedConst && scalarMemberType?.kind === "choice" && authoredMemberType?.kind === "choice" &&
-        scalarTypesEqual(scalarMemberType, authoredMemberType) ? scalarMemberType : recordWitness;
+        scalarTypesEqual(scalarMemberType, authoredMemberType) ? scalarMemberType : recordWitness ?? geometryWitness;
   const collection = header.forSource !== undefined && loop.iterationSource === header.forSource &&
-    loop.iterationSourceValueId && exactCollectionType !== undefined && collectionSource
+    loop.iterationSourceValueId && exactCollectionType !== undefined &&
+    (exactCollectionType === geometryWitness ? geometryCollection : collectionSource)
     ? { valueId: loop.iterationSourceValueId, valueType: exactCollectionType } : undefined;
   if (header.forSource !== undefined ? !collection : loop.iterationSource !== undefined) return null;
   let ancestor: DslLocalRangeInspectionSite["ancestor"];
@@ -2237,7 +2246,8 @@ export const queryDslLocalRangeInspectionSite = (
     : memberType.kind === "optional" ? declaredMember?.kind === "optional" && declaredMember.valueType.kind === "number"
       : memberType.kind === "recordField"
         ? declaredMember?.kind === "record" && authoredMemberType?.kind === "record" && declaredMember.name === authoredMemberType.name
-        : declaredMember?.kind === "choice" && scalarTypesEqual(memberType, declaredMember);
+        : memberType.kind === "geometryMember" ? declaredMember?.kind === memberType.geometryKind
+          : declaredMember?.kind === "choice" && scalarTypesEqual(memberType, declaredMember);
   if (scope?.kind !== "forGroup" || scope.parentId !== (ancestor ? `for:${ancestor.ownerId}` : catalog.scopeIndex.rootScopeId) ||
       scope.openingStatementIndex !== headerIndex || scope.exitStatementIndex === undefined ||
       site.start >= scope.exitStatementIndex || slot?.statementIndex !== headerIndex || !slot.nameSpan ||
@@ -2325,6 +2335,38 @@ export const queryDslLocalRangeInspectionSite = (
         operand.span.start < operand.span.end && operand.span.end <= node.span.end);
     return operandsMatch(node.left, node.right) || operandsMatch(node.right, node.left);
   } : undefined;
+  const geometryField = memberType && typeof memberType === "object" && memberType.kind === "geometryMember" ? memberType : undefined;
+  if (geometryField) {
+    // This lane proves the completed declaration. Fragment observation needs
+    // its own selected-node proof before extending the common AST walker.
+    if (!onName || version.declaredType.kind !== "number") return null;
+    let readsActiveMember = false;
+    const pending = [root];
+    let count = 0;
+    while (pending.length) {
+      const node = pending.pop()!;
+      if (++count + pending.length > maxInspectionNodes || node.type?.kind !== "number") return null;
+      switch (node.kind) {
+        case "numberLiteral": case "reference": break;
+        case "group": pending.push(node.expression); break;
+        case "unary": pending.push(node.operand); break;
+        case "binary": pending.push(node.right, node.left); break;
+        case "geometryProperty":
+          if (node.geometryValueBinderId !== iterationBindingId || node.elementId !== null ||
+              node.geometryValueOccurrence !== undefined || node.geometryCollectionPropertyArgument !== undefined ||
+              node.geometryCarryBindingId !== undefined || node.forGroupOccurrenceTemplateElementId !== undefined ||
+              (geometryField.geometryKind === "point" ? !["x", "y"].includes(node.property) : node.property !== "length")) return null;
+          readsActiveMember = true;
+          break;
+        default: return null;
+      }
+    }
+    const token = projectToken(statement.nameSpan);
+    return token && readsActiveMember ? { ...identity, token,
+      expression: site.logical.logicalText.slice(root.span.start, root.span.end),
+      selected: { kind: "const-name", bindingId, statementId, valueType: "number",
+        sourceOrder: version.sourceOrder, rootSpan: root.span, targetSpan: root.span, targetPath: [] } } : null;
+  }
   let hasRecordField = false;
   const recipeField = memberType && typeof memberType === "object" && memberType.kind === "recordField" ? memberType : undefined;
   const recordFieldAt: RecordFieldTokenProofFor | undefined = recipeField && recordFieldDefinition ? node => {

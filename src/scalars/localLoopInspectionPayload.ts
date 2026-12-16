@@ -21,6 +21,8 @@ const exactMemberType = (value: unknown): value is MemberType => {
     return shape(value, ["kind", "valueType"]) && record(value.valueType) &&
       shape(value.valueType, ["kind"]) && value.valueType.kind === "number";
   }
+  if (value.kind === "geometryMember") return shape(value, ["kind", "geometryKind"]) &&
+    (value.geometryKind === "point" || value.geometryKind === "line");
   if (value.kind === "recordField") return shape(value, ["kind", "bindingId", "recordStatementId", "fieldIndex"]) &&
     id(value.bindingId) && id(value.recordStatementId) && natural(value.fieldIndex);
   if (value.kind !== "choice" || !shape(value, ["kind", "options"]) || !Array.isArray(value.options) ||
@@ -35,6 +37,7 @@ const sameMemberType = (left: MemberType | undefined, right: MemberType | undefi
     (left.kind === "optional" ? right.kind === "optional" && left.valueType.kind === right.valueType.kind
       : left.kind === "recordField" ? right.kind === "recordField" && left.bindingId === right.bindingId &&
         left.recordStatementId === right.recordStatementId && left.fieldIndex === right.fieldIndex
+      : left.kind === "geometryMember" ? right.kind === "geometryMember" && left.geometryKind === right.geometryKind
       : right.kind === "choice" && left.options.length === right.options.length &&
         left.options.every((option, index) => option === right.options[index]));
 
@@ -64,6 +67,8 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
           Object.hasOwn(value, "ancestor") || Object.hasOwn(selected, "lexical"))) return undefined;
     if (typeof value.collection.valueType === "object" && value.collection.valueType.kind === "recordField" &&
         (!value.requiresExecutionOrdering || selected.valueType !== "number")) return undefined;
+    if (typeof value.collection.valueType === "object" && value.collection.valueType.kind === "geometryMember" &&
+        (selected.kind !== "const-name" || selected.valueType !== "number")) return undefined;
   }
   if (Object.hasOwn(value, "ancestor")) {
     const ancestor = value.ancestor;
@@ -134,6 +139,7 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
   const depth = localLoopAncestorIds(selector).length + 1;
   let route: unknown;
   const memberType = selector.collection?.valueType;
+  const geometryMember = typeof memberType === "object" && memberType.kind === "geometryMember";
   const expected = selector.selected.kind === "binder"
     ? typeof memberType === "string" ? memberType : "number"
     : selector.selected.valueType;
@@ -148,6 +154,7 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
       return candidate.kind === "none" ? shape(candidate, ["kind"]) : validValue(candidate, "number", remaining);
     }
     if (type.kind === "recordField") return validValue(candidate, "number", remaining);
+    if (type.kind === "geometryMember") return false;
     return shape(candidate, ["kind", "value", "options"]) && candidate.kind === "choice" &&
       typeof candidate.value === "string" && type.options.includes(candidate.value) &&
       Array.isArray(candidate.options) && candidate.options.length === type.options.length &&
@@ -155,7 +162,7 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
   };
   for (const row of value.rows) {
     if (!record(row) || !shape(row, [
-      "route", "terminal", "ordinal", "binder", "value", "nodes", ...(selector.collection ? ["member"] : []), ...(selector.ancestor ? ["path"] : [])
+      "route", "terminal", "ordinal", "binder", "value", "nodes", ...(selector.collection && !geometryMember ? ["member"] : []), ...(selector.ancestor ? ["path"] : [])
     ]) ||
         !natural(row.ordinal) || row.ordinal <= previousOrdinal || !natural(row.nodes) ||
         row.nodes < 2 + (selector.collection ? 1 : 0) + (selector.ancestor ? depth : 0) ||
@@ -168,7 +175,8 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
         !(row.route === "generic" ? row.terminal === "retired" :
           row.route === "ordered" && row.terminal === "committed" && selector.requiresExecutionOrdering) ||
         !validValue(row.value, expected, maxBytes - total) ||
-        (selector.collection && (!validMember(row.member, selector.collection.valueType, maxBytes - total) || (!selector.ancestor && row.binder !== row.ordinal))) ||
+        (selector.collection && ((!geometryMember && !validMember(row.member, selector.collection.valueType, maxBytes - total)) ||
+          (!selector.ancestor && row.binder !== row.ordinal))) ||
         (selector.selected.kind === "binder" &&
           row.value.value !== (record(row.member) ? row.member.value : row.binder))) return undefined;
     if (selector.ancestor) {

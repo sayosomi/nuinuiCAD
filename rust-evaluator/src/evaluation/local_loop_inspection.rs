@@ -140,6 +140,7 @@ pub(crate) struct LocalConstAddress {
     expected: ScalarType,
     lexical: Option<LexicalOwner>,
     pub(crate) expression: bool,
+    geometry_member: Option<GeometryMemberWitness>,
 }
 
 impl LocalConstAddress {
@@ -187,6 +188,7 @@ impl LocalConstAddress {
             expected,
             lexical,
             expression,
+            geometry_member: None,
         })
     }
 
@@ -207,6 +209,10 @@ impl LocalConstAddress {
         self.selector.source_order == order
             && (self.expression || &self.expected == declared)
             && self.selector.matches_root(root)
+            && self
+                .geometry_member
+                .as_ref()
+                .map_or(true, |witness| witness.matches_root(root))
     }
     pub(crate) fn observe_partial(
         &self,
@@ -354,6 +360,103 @@ impl ConditionAddress {
             kind: kind.into(),
             selector,
         })
+    }
+}
+
+struct GeometryMemberWitness {
+    binder_id: String,
+    geometry_kind: &'static str,
+}
+
+impl GeometryMemberWitness {
+    fn parse(value: &Value, binder: &str) -> Option<Self> {
+        let fields = value.as_object()?;
+        let geometry_kind = match fields.get("geometryKind")?.as_str()? {
+            "point" => "point",
+            "line" => "line",
+            _ => return None,
+        };
+        (fields.len() == 2).then(|| Self {
+            binder_id: binder.into(),
+            geometry_kind,
+        })
+    }
+
+    fn matches_root(&self, root: &TypedScalarExpression) -> bool {
+        let mut pending = vec![root];
+        let mut count = 0;
+        let mut found = false;
+        while let Some(node) = pending.pop() {
+            count += 1;
+            if count + pending.len() > MAX_NODES {
+                return false;
+            }
+            match node {
+                TypedScalarExpression::NumberLiteral {
+                    r#type: ScalarType::Number,
+                    ..
+                }
+                | TypedScalarExpression::Reference {
+                    binding_id: Some(_),
+                    r#type: Some(ScalarType::Number),
+                    ..
+                } => {}
+                TypedScalarExpression::Unary {
+                    operand,
+                    r#type: Some(ScalarType::Number),
+                    ..
+                } => pending.push(operand),
+                TypedScalarExpression::Group {
+                    expression,
+                    r#type: Some(ScalarType::Number),
+                    ..
+                } => pending.push(expression),
+                TypedScalarExpression::Binary {
+                    left,
+                    right,
+                    r#type: Some(ScalarType::Number),
+                    ..
+                } => {
+                    pending.push(right);
+                    pending.push(left);
+                }
+                TypedScalarExpression::GeometryProperty {
+                    element_id,
+                    geometry_value_binder_id: Some(binding),
+                    geometry_value_occurrence: None,
+                    geometry_collection_property_argument: None,
+                    for_group_template_element_id: None,
+                    property,
+                    r#type: ScalarType::Number,
+                    ..
+                } if element_id.is_empty()
+                    && binding == &self.binder_id
+                    && if self.geometry_kind == "point" {
+                        matches!(property.as_str(), "x" | "y")
+                    } else {
+                        property == "length"
+                    } =>
+                {
+                    found = true;
+                }
+                _ => return false,
+            }
+        }
+        found
+    }
+
+    fn matches_active(&self, member: Option<&super::types::GeometryInputTarget>) -> bool {
+        use super::types::GeometryInputTarget;
+        match member {
+            Some(GeometryInputTarget::Coordinate { .. }) => self.geometry_kind == "point",
+            Some(GeometryInputTarget::Drawable {
+                geometry_type,
+                point_key: None,
+                stage_path: None,
+                ..
+            }) => geometry_type == self.geometry_kind,
+            _ => false,
+        }
     }
 }
 
@@ -535,6 +638,7 @@ impl LocalLoopInspection {
             return None;
         }
         let mut record_field = None;
+        let mut geometry_member = None;
         let collection = if let Some(value) = fields.get("collection") {
             let value = value.as_object()?;
             let id = value.get("valueId")?.as_str()?;
@@ -546,6 +650,10 @@ impl LocalLoopInspection {
                 Some("number") => ScalarType::Number,
                 Some("boolean") => ScalarType::Boolean,
                 Some("string") => ScalarType::String,
+                None if wire_type["kind"] == "geometryMember" => {
+                    geometry_member = Some(GeometryMemberWitness::parse(wire_type, binder)?);
+                    ScalarType::Number
+                }
                 None if wire_type["kind"] == "recordField" => {
                     record_field = Some(RecordFieldWitness::parse(wire_type)?);
                     ScalarType::Number
@@ -572,7 +680,7 @@ impl LocalLoopInspection {
             None
         };
         let selection = fields.get("selected")?;
-        let address = match selection.get("kind")?.as_str()? {
+        let mut address = match selection.get("kind")?.as_str()? {
             "binder" if selection.as_object()?.len() == 1 => None,
             "condition" => None,
             "const-name" | "const-expression" => Some(LocalConstAddress::parse(
@@ -600,6 +708,18 @@ impl LocalLoopInspection {
                 }))
         {
             return None;
+        }
+        if let Some(witness) = geometry_member {
+            let target = address.as_mut()?;
+            if target.expression
+                || target.expected != ScalarType::Number
+                || target.lexical.is_some()
+                || module_instance.is_some()
+                || fields.contains_key("ancestor")
+            {
+                return None;
+            }
+            target.geometry_member = Some(witness);
         }
         let condition = if selection.get("kind")?.as_str()? == "condition" {
             if collection.is_some() != fields.contains_key("ancestor") {
@@ -711,6 +831,10 @@ impl LocalLoopInspection {
             && self.selector["iterationBindingId"].as_str() == Some(iteration)
     }
 
+    fn geometry_witness(&self) -> Option<&GeometryMemberWitness> {
+        self.address.as_ref()?.geometry_member.as_ref()
+    }
+
     pub(super) fn begin(
         &mut self,
         template: &Value,
@@ -718,7 +842,7 @@ impl LocalLoopInspection {
         ancestors: (&[super::types::ForGroupGeneratedOccurrenceStep], &[Value]),
         route: Route,
         count: usize,
-        scalar_overrides: bool,
+        source_evidence: (bool, bool),
     ) -> Observation {
         let Some(template_id) = template.get("id").and_then(Value::as_str) else {
             return Observation::None;
@@ -733,7 +857,7 @@ impl LocalLoopInspection {
         }
         if !self.valid
             || self.finished
-            || !self.source_matches(template, count, scalar_overrides, parent_depth.is_none())
+            || !self.source_matches(template, count, source_evidence, parent_depth.is_none())
             || (route == Route::Ordered && !self.ordered_document)
             || (self.record_field.is_some() && route != Route::Ordered)
         {
@@ -864,9 +988,10 @@ impl LocalLoopInspection {
         &self,
         element: &Value,
         count: usize,
-        scalar_overrides: bool,
+        source_evidence: (bool, bool),
         selected: bool,
     ) -> bool {
+        let (scalar_overrides, geometry_leaf) = source_evidence;
         if let Some((value_id, kind)) = self.collection.as_ref().filter(|_| selected) {
             let exact_type = |field: &str| match kind {
                 ScalarType::Number => element[field]["kind"] == "number",
@@ -883,6 +1008,11 @@ impl LocalLoopInspection {
                 && element["iterationSourceValueId"].as_str() == Some(value_id)
                 && if let Some(witness) = &self.record_field {
                     !scalar_overrides && witness.matches_element(element)
+                } else if let Some(witness) = self.geometry_witness() {
+                    !scalar_overrides
+                        && geometry_leaf
+                        && element["iterationElementValueType"]["kind"].as_str()
+                            == Some(witness.geometry_kind)
                 } else {
                     exact_type("iterationElementType")
                         && exact_type("iterationElementValueType")
@@ -907,6 +1037,9 @@ impl LocalLoopInspection {
         actual: Option<&ScalarEvaluation>,
     ) -> Result<(Option<Value>, usize), Observed> {
         let remaining = MAX_BYTES.saturating_sub(self.bytes);
+        if self.geometry_witness().is_some() {
+            return Ok((None, remaining));
+        }
         let Some((_, ty)) = &self.collection else {
             return Ok((None, remaining));
         };
@@ -1178,8 +1311,14 @@ impl LocalLoopInspection {
         ordinal: usize,
         binder: f64,
         actual_member: Option<&ScalarEvaluation>,
+        actual_geometry: Option<&super::types::GeometryInputTarget>,
         read: impl FnOnce(&LocalConstAddress, usize) -> Observed,
     ) {
+        if self.geometry_witness().is_some_and(|witness| {
+            binder != ordinal as f64 || !witness.matches_active(actual_geometry)
+        }) {
+            return self.invalidate();
+        }
         let (member, remaining) = match self.member_for(actual_member) {
             Ok(value) => value,
             Err(failure) => {
@@ -1209,6 +1348,7 @@ impl LocalLoopInspection {
         context: &ForGroupIterationContext<'_, Statement>,
         actual: Option<super::scalars::LoopRead<&ScalarEvaluation>>,
         projected_field: Option<&ScalarEvaluation>,
+        actual_geometry: Option<&super::types::GeometryInputTarget>,
         read_local: impl FnOnce(&str) -> Option<&'a ScalarEvaluation>,
     ) {
         if self
@@ -1238,7 +1378,20 @@ impl LocalLoopInspection {
         {
             return self.invalidate();
         }
+        if self
+            .geometry_witness()
+            .is_some_and(|witness| !witness.matches_active(actual_geometry))
+        {
+            return self.invalidate();
+        }
         let actual_member = match actual {
+            Some(super::scalars::LoopRead::Iteration(number))
+                if self.geometry_witness().is_some()
+                    && number == binder
+                    && binder == context.iteration_index as f64 =>
+            {
+                None
+            }
             Some(super::scalars::LoopRead::Iteration(number))
                 if self.record_field.is_some() && number == binder && projected_field.is_some() =>
             {
@@ -1250,7 +1403,9 @@ impl LocalLoopInspection {
                 None
             }
             Some(super::scalars::LoopRead::TypedIteration(value))
-                if self.collection.is_some() && self.record_field.is_none() =>
+                if self.collection.is_some()
+                    && self.record_field.is_none()
+                    && self.geometry_witness().is_none() =>
             {
                 Some(value)
             }

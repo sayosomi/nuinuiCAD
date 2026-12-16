@@ -224,3 +224,36 @@ it.each([
     }))
   });
 });
+
+it.each([
+  { property: "x", geometryKind: "point", source: ["const entries: point[] = [(1, 2), (2, 4)]"] },
+  { property: "length", geometryKind: "line", source: ["line A = segment(start: (0, 0), end: (1, 0))",
+    "line B = segment(start: (0, 0), end: (2, 0))", "const entries: line[] = [A, B]"] }
+].flatMap(lane => [false, true].map(ordered => ({ ...lane, ordered }))))(
+  "#2468 C2 publishes the exact prepared $geometryKind const (ordered=$ordered)", ({ property, geometryKind, source, ordered }) => {
+    const unrelated = ordered ? ["for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"] : [];
+    const text = `  const selected: number = item#${property} + 10`;
+    const lines = ["nui 1", ...unrelated, ...source, "for item in entries {", text,
+      "  point Result = coordinate(x: selected, y: 0)", "}"];
+    const f = fixtureFromSource(lines.join("\n"), true);
+    const doc = f.compiled!.doc;
+    const options = optionsFor(f);
+    const line = lines.indexOf(text);
+    expect(Boolean(options.bindingVersions?.requiresExecutionOrdering)).toBe(ordered);
+    const site = queryDslLocalRangeInspectionSite(doc, { line, character: text.indexOf("selected") });
+    if (!site) throw new Error("missing exact active geometry selection");
+    expect(site.collection?.valueType).toEqual({ kind: "geometryMember", geometryKind });
+    expect(queryDslLocalRangeInspectionSite(doc, { line, character: text.indexOf("#") + 1 })).toBeNull();
+    const localLoopInspectionSelector = localLoopInspectionSelectorFor(site);
+    const { localLoopInspectionResult, ...ordinary } = evaluateElements(f.elements, { ...options, localLoopInspectionSelector });
+    expect(ordinary).toEqual(evaluateElements(f.elements, options));
+    expect(localLoopInspectionResult).toMatchObject({
+      status: "complete", rows: [11, 12].map((value, ordinal) => ({
+        ordinal, binder: ordinal, route: ordered ? "ordered" : "generic", terminal: ordered ? "committed" : "retired",
+        value: { kind: "number", value }
+      }))
+    });
+    expect(localLoopInspectionResult?.rows.every(row => !Object.hasOwn(row, "member"))).toBe(true);
+  }
+);

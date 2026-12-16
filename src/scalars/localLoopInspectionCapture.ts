@@ -65,18 +65,21 @@ export const localLoopMemberTypeMatches = (
 ): boolean => typeof expected === "string" ? actual?.kind === expected
   : expected.kind === "optional" ? actual?.kind === "optional" && actual.valueType.kind === "number"
     : expected.kind === "recordField" ? actual?.kind === "number"
-      : actual?.kind === "choice" && scalarTypesEqual(expected, actual);
+      : expected.kind === "choice" && actual?.kind === "choice" && scalarTypesEqual(expected, actual);
 
 export const localLoopMemberMatches = (expected: MemberType, value: ScalarValue): boolean => {
   if (value.kind === "number" && !Number.isFinite(value.value)) return false;
   if (typeof expected === "string") {
     return (value.kind === "number" || value.kind === "boolean" || value.kind === "string") && validValue(value, expected);
   }
-  return expected.kind === "recordField" ? value.kind === "number" : scalarValueMatchesType(expected, value);
+  return expected.kind === "recordField" ? value.kind === "number" :
+    expected.kind !== "geometryMember" && scalarValueMatchesType(expected, value);
 };
 
-/** Runtime independently verifies the selected initializer reads the projected field. */
-export const orderedRecordInspectionRootMatches = (root: TypedScalarExpression | undefined, bindingId: string): boolean => {
+const numericInspectionRootReads = (
+  root: TypedScalarExpression | undefined, readsSelected: (node: TypedScalarExpression) => boolean,
+  allowsGeometry = false
+): boolean => {
   if (!root) return false;
   const pending = [root];
   let count = 0;
@@ -88,7 +91,11 @@ export const orderedRecordInspectionRootMatches = (root: TypedScalarExpression |
       case "numberLiteral": break;
       case "reference":
         if (!node.bindingId) return false;
-        found ||= node.bindingId === bindingId;
+        found ||= readsSelected(node);
+        break;
+      case "geometryProperty":
+        if (!allowsGeometry || !readsSelected(node)) return false;
+        found = true;
         break;
       case "unary": pending.push(node.operand); break;
       case "group": pending.push(node.expression); break;
@@ -98,6 +105,17 @@ export const orderedRecordInspectionRootMatches = (root: TypedScalarExpression |
   }
   return found;
 };
+
+/** Runtime independently verifies the selected initializer reads the projected field. */
+export const orderedRecordInspectionRootMatches = (root: TypedScalarExpression | undefined, bindingId: string): boolean =>
+  numericInspectionRootReads(root, node => node.kind === "reference" && node.bindingId === bindingId);
+
+export const geometryInspectionRootMatches = (root: TypedScalarExpression | undefined, binderId: string,
+  geometryKind: "point" | "line"): boolean => numericInspectionRootReads(root, node =>
+  node.kind === "geometryProperty" && node.geometryValueBinderId === binderId && node.elementId === null &&
+  node.geometryValueOccurrence === undefined && node.geometryCollectionPropertyArgument === undefined &&
+  node.geometryCarryBindingId === undefined && node.forGroupOccurrenceTemplateElementId === undefined &&
+  (geometryKind === "point" ? node.property === "x" || node.property === "y" : node.property === "length"), true);
 
 /**
  * Collect from a single canonical root range invocation, not from its generated
@@ -128,6 +146,8 @@ export const createLocalLoopInspectionCapture = (
   let unreached = false;
   let failed = false;
   const collectionType = selector.collection?.valueType;
+  const geometryMember = typeof collectionType === "object" && collectionType.kind === "geometryMember";
+  if (geometryMember && (selector.selected.kind !== "const-name" || selector.selected.valueType !== "number" || selector.ancestor)) return undefined;
   if (selector.selected.kind === "binder" && typeof collectionType === "object") return undefined;
   const expected = selector.selected.kind === "binder"
     ? typeof collectionType === "string" ? collectionType : "number"
@@ -163,7 +183,10 @@ export const createLocalLoopInspectionCapture = (
       }
       if (outcome.kind !== "success" || !validValue(outcome.value, expected) ||
           !natural(outcome.nodes) || outcome.nodes === 0 ||
-          (selector.collection ? (!member || !localLoopMemberMatches(selector.collection.valueType, member) || binder !== (ancestry?.innerOrdinal ?? ordinal))
+          (selector.collection
+            ? binder !== (ancestry?.innerOrdinal ?? ordinal) || (geometryMember
+              ? member !== undefined
+              : !member || !localLoopMemberMatches(selector.collection.valueType, member))
             : member !== undefined) ||
           Boolean(ancestry) !== Boolean(selector.ancestor) ||
           (ancestry && (ancestry.prefix.length !== ancestorDepth || !natural(ancestry.innerOrdinal) ||
