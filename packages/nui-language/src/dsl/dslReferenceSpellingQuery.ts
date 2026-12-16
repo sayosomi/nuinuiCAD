@@ -1,3 +1,4 @@
+import { importedRootModuleCalleeSpellingEdits } from "./dslReferenceSpellingImportedCallee";
 import { localModuleGeometryArgumentSpellingSiteAt } from "./dslReferenceSpellingModuleGeometryArgument";
 import { localModuleCalleeSpellingSiteAt } from "./dslReferenceSpellingModuleCallee";
 import { moduleExportReferenceSpellingEdits } from "./dslReferenceSpellingModuleExport";
@@ -72,7 +73,8 @@ export const queryDslReferenceSpellingEdits = (
   const use = compiled.statements[useIndex];
   if (use?.kind === "moduleExportBlock") return moduleExportReferenceSpellingEdits(source, compiled, useIndex, caret);
   if (use?.kind === "moduleInstance") {
-    const argument = rootModuleNumericArgumentSpellingEdits(source, compiled, useIndex, caret);
+    const argument = importedRootModuleCalleeSpellingEdits(source, compiled, useIndex, caret) ??
+      rootModuleNumericArgumentSpellingEdits(source, compiled, useIndex, caret);
     if (argument) return argument;
   }
   const special = use?.kind === "element" && use.type === "symmetricCopyLine"

@@ -1,0 +1,69 @@
+import { classifyDslCaretHit } from "./dslCaretTarget";
+import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import type { CompiledDslDocument } from "./dslDocument";
+import { parseDslSourceReference } from "./dslReferenceTokens";
+import type { SourceSnapshot } from "./logicalStatementSourceMap";
+import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+
+/** Both candidates must retain the exact authored import prefix and member.
+ * The already-resolved graph supplies the saved callee; no alias enumeration
+ * or second external lookup is needed for adding/removing root qualification. */
+export const importedRootModuleCalleeSpellingEdits = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const runtime = compiled.moduleRuntimeContext;
+  const analysis = compiled.moduleSemanticAnalysis;
+  const use = compiled.statements[useIndex];
+  const namespace = compiled.sourceLexicalNamespace;
+  const map = compiled.statementMap;
+  const ids = map?.statementIdByStatementIndex;
+  const indexes = map?.statementIndexByStatementId;
+  if (!runtime?.valid || !compiled.document || !analysis || !namespace || !ids || !indexes ||
+      use?.kind !== "moduleInstance" || !use.moduleNameSpan || use.sourceRevision !== source.sourceRevision ||
+      map?.sourceRevision !== source.sourceRevision || analysis.documentId !== runtime.rootDocumentId ||
+      namespace.scopeIndex.scopeOfStatement.get(useIndex) !== namespace.scopeIndex.rootScopeId) return null;
+  const root = runtime.documentFor(runtime.rootDocumentId);
+  if (root?.source.kind !== "root-current" || root.source.normalizedSource !== source.normalizedSource ||
+      root.source.sourceRevision !== source.sourceRevision) return null;
+  const id = ids.get(useIndex);
+  const instance = id ? analysis.instancesByStatementId.get(id) : undefined;
+  const imported = instance?.authoredCalleeImport;
+  const callee = instance?.callee;
+  const identity = callee?.definitionIdentity;
+  if (!id || indexes.get(id) !== useIndex || root.statementIdByStatementIndex.get(useIndex) !== id ||
+      instance?.statementId !== id || instance.statementIndex !== useIndex ||
+      instance.callerModuleDefinitionStatementId !== null || instance.calleeResolution !== "resolved" ||
+      instance.documentId !== root.documentId || !imported || !callee || !identity || identity.documentId === root.documentId ||
+      identity.localIdentity !== callee.definitionStatementId || identity.documentId !== callee.definitionDocumentId ||
+      imported.span.start !== use.moduleNameSpan.start || imported.span.end !== use.moduleNameSpan.end) return null;
+  const owner = runtime.documentFor(identity.documentId);
+  const definition = runtime.definitionFor(identity);
+  if (owner?.source.kind !== "dependency-saved" || owner.sourceIdentity.kind !== "dependency-saved" ||
+      owner.sourceIdentity.savedSourceFingerprint !== owner.source.savedSourceFingerprint ||
+      definition?.statementId !== callee.definitionStatementId || definition.statementIndex !== callee.definitionStatementIndex ||
+      owner.statementIdByStatementIndex.get(definition.statementIndex) !== definition.statementId ||
+      owner.statements[definition.statementIndex]?.kind !== "moduleDefinition") return null;
+  const alias = compiled.statements[imported.statementIndex];
+  if (alias?.kind !== "import" || indexes.get(imported.statementId) !== imported.statementIndex ||
+      root.statementIdByStatementIndex.get(imported.statementIndex) !== imported.statementId ||
+      alias.sourceRevision !== source.sourceRevision) return null;
+
+  const parsed = parseDslSourceReference(use.moduleName);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== use.moduleName || parsed.reference.property !== null ||
+      parsed.reference.occurrenceIndex !== null || parsed.reference.path.segments.length !== 2 ||
+      parsed.reference.path.segments[0] !== alias.alias || parsed.reference.path.segments[1] !== imported.memberName) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, use.moduleNameSpan);
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== use.moduleName ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  for (const absolute of [false, true]) {
+    const lookup = resolveSourceLexicalPath(namespace, useIndex, { absolute, segments: [alias.alias] });
+    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "import" ||
+        lookup.declaration.statementId !== imported.statementId || lookup.declaration.statementIndex !== imported.statementIndex) return null;
+  }
+  const absolute = parsed.reference.path.absolute;
+  const newText = absolute ? use.moduleName.slice(2) : "::" + use.moduleName;
+  const edit = { ...range, expectedText: use.moduleName, newText };
+  return absolute ? { shorten: edit } : { expand: edit };
+};
