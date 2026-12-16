@@ -2518,13 +2518,17 @@ it("#2154 shows one record-field row and copies only its value on the registered
   expect(mocks.clipboard).toHaveBeenCalledTimes(6);
 });
 
-describe("#2468 actual Source picker lifecycle for local ranges", () => {
-  const source = ["nui 1", "for i in range(min: 0, max: 44, step: 1) {",
-    "  const v: number = i * 0 + 12", "  point P = coordinate(x: v, y: 0)", "}"].join("\n");
+describe.each(["root", "D1 local Module"])("#2468 actual Source picker lifecycle for %s ranges", lane => {
+  const module = lane !== "root";
+  const loop = ["for i in range(min: 0, max: 44, step: 1) {",
+    "  const v: number = i * 0 + 12", "  point P = coordinate(x: v, y: 0)", "}"];
+  const source = ["nui 1", ...(module ? ["module Mark() {", ...loop.map(line => `  ${line}`),
+    "}", "instance One = Mark()"] : loop)].join("\n");
+  const constCaret = module ? { line: 3, character: 10 } : { line: 2, character: 8 };
 
   it("opens 20 duplicate occurrences, appends pages without re-evaluating, and copies only the raw selected value", async () => {
     const { fixture, request, run, pickers } = setup(source, "en", true, true, true);
-    fixture.editor.selection.active = { line: 2, character: 8 };
+    fixture.editor.selection.active = constCaret;
     await run();
     const picker = pickers[0]!;
     expect(picker.items).toHaveLength(21);
@@ -2551,13 +2555,14 @@ describe("#2468 actual Source picker lifecycle for local ranges", () => {
   it.each(["stale", "escape", "new invocation", "forged echo"] as const)(
     "never copies a dismissed or invalid occurrence (%s)", async scenario => {
     const { fixture, request, run, pickers, payload } = setup(source, "en", true, true, true);
-    fixture.editor.selection.active = { line: 1, character: 4 };
+    fixture.editor.selection.active = module ? constCaret : { line: 1, character: 4 };
     if (scenario === "forged echo") request.mockImplementation(async input => {
       const output = payload(input);
       if (!output.localLoopInspectionResult) throw new Error("missing inspection result");
       return { ...output, localLoopInspectionResult: {
         ...output.localLoopInspectionResult,
-        selector: { ...output.localLoopInspectionResult.selector, requiresExecutionOrdering: true }
+        selector: { ...output.localLoopInspectionResult.selector,
+          ...(module ? { moduleInstanceId: "other-instance" } : { requiresExecutionOrdering: true }) }
       } };
     });
     await run();
@@ -2636,9 +2641,9 @@ it.each([
   ["multiple Group wrappers", ["nui 1", "for i in range(min: 0, max: 1, step: 1) {",
     "  group Outer {", "    group Inner {", "      if (i > 0) {",
     "        const selected: number = i + 12", "        point P = coordinate(x: selected, y: 0)", "      }", "    }", "  }", "}"]],
-  ["local Module owner", ["nui 1", "module Mark() {", "  for i in range(min: 0, max: 1, step: 1) {",
+  ["multiple local Module instances", ["nui 1", "module Mark() {", "  for i in range(min: 0, max: 1, step: 1) {",
     "    const selected: number = i + 12", "    point P = coordinate(x: selected, y: 0)", "  }", "}",
-    "instance One = Mark()"]],
+    "instance One = Mark()", "instance Two = Mark()"]],
 ] as const)("#2468 keeps Source closed for an unproven %s frame", async (_lane, lines) => {
   const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", true);
   const line = lines.findIndex(text => text.includes("const selected"));
@@ -2831,5 +2836,34 @@ it("#2468 presents genuine mixed Rust failure as a noncopy warning without hidin
     picker.select(1);
     picker.accept();
     expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("12");
+  } finally { await rust.dispose(); }
+});
+
+it.each([
+  { token: "selected", expression: "i + 12", labels: ["12", "13"] },
+  { token: "12", expression: "12", labels: ["12", "12"] }
+])("#2468 D1 shows the single local Module's actual Rust frames for $token", async ({ token, expression, labels }) => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const declaration = "    const selected: number = i + 12";
+    const { fixture, run, request, pickers } = setup([
+      "nui 1", "module Mark() {", "  for i in range(min: 0, max: 1, step: 1) {", declaration,
+      "    point P = coordinate(x: selected, y: 0)", "  }", "}", "instance One = Mark()"
+    ].join("\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    fixture.editor.selection.active = { line: 3, character: declaration.indexOf(token) };
+    await run();
+    const picker = pickers[0]!;
+    expect(picker.items).toMatchObject(labels.map((label, i) =>
+      ({ label, description: `= ${expression}`, detail: `Iteration ${i + 1} (${i})` })));
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
+      mode: "localRange", selector: { moduleInstanceId: expect.any(String) }
+    });
+    picker.select(1);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(labels[1]);
   } finally { await rust.dispose(); }
 });

@@ -7,16 +7,14 @@ const nodeLimit = 20_000;
 const byteLimit = 1_048_576;
 type PrimitiveValue = Extract<ScalarValue, { kind: "number" | "boolean" | "string" }>;
 type MemberType = NonNullable<DslLocalRangeInspectionSite["collection"]>["valueType"];
-export type LocalLoopInspectionSelector = Omit<DslLocalRangeInspectionSite, "token" | "expression" | "sourceRevision"> & {
-  /** Present only for the already-proved single local Module instance. */
-  moduleInstanceId?: string;
-};
+export type LocalLoopInspectionSelector = Omit<DslLocalRangeInspectionSite, "token" | "expression" | "sourceRevision">;
 export const localLoopInspectionSelectorFor = (site: DslLocalRangeInspectionSite): LocalLoopInspectionSelector => ({
   ownerStatementId: site.ownerStatementId,
   ownerElementId: site.ownerElementId,
   scopeId: site.scopeId,
   iterationBindingId: site.iterationBindingId,
   requiresExecutionOrdering: site.requiresExecutionOrdering,
+  ...(site.moduleInstanceId ? { moduleInstanceId: site.moduleInstanceId } : {}),
   ...(site.collection ? { collection: site.collection } : {}),
   ...(site.ancestor ? { ancestor: site.ancestor } : {}),
   selected: site.selected

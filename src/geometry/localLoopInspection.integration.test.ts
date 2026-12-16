@@ -156,3 +156,40 @@ it.each([false, true])("proves the exact ordered prefix from two actual numeric 
     [3, 5, [{ ordinal: 1, binder: 4 }, { ordinal: 1, binder: 5 }]]
   ]);
 });
+
+describe("#2468 D1 direct numeric const in a single local Module", () => {
+  const sourceLines = [
+    "nui 1", "module Mark() {", "  for i in range(min: 0, max: 1, step: 1) {",
+    "    const selected: number = i + 12", "    point P = coordinate(x: selected, y: 0)",
+    "  }", "}", "instance One = Mark()"
+  ];
+  it.each([
+    { character: 11, kind: "const-name", expression: "i + 12", values: [12, 13] },
+    { character: 35, kind: "const-expression", expression: "12", values: [12, 12] }
+  ])("captures $kind from committed frames without changing ordinary evaluation", ({ character, kind, expression, values }) => {
+    const fixture = fixtureFromSource(sourceLines.join("\n"), true);
+    const site = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 3, character });
+    expect(site).toMatchObject({ expression, selected: { kind } });
+    if (!site) throw new Error("missing Module range target");
+    const selector = localLoopInspectionSelectorFor(site);
+    expect(selector.moduleInstanceId).toBe(fixture.compiled!.doc.moduleMaterialization?.instanceBaseGeometrySnapshots[0]?.instanceId);
+    const options = optionsFor(fixture);
+    const baseline = evaluateElements(fixture.elements, options);
+    const inspect = (localLoopInspectionSelector: typeof selector) =>
+      evaluateElements(fixture.elements, { ...options, localLoopInspectionSelector });
+    const { localLoopInspectionResult, ...inspected } = inspect(selector);
+    expect(baseline.errors).toEqual([]);
+    expect(baseline).not.toHaveProperty("localLoopInspectionResult");
+    expect(inspected).toEqual(baseline);
+    expect(localLoopInspectionResult).toMatchObject({ selector, status: "complete", failed: false, unreached: false,
+      rows: values.map((value, ordinal) => ({ ordinal, binder: ordinal, route: "ordered", terminal: "committed",
+        value: { kind: "number", value } }))
+    });
+    expect(inspect({ ...selector, moduleInstanceId: "unrelated" })).toEqual(baseline);
+  });
+  it.each(["uninstantiated", "ambiguous"])("withholds %s Module bodies", (scenario) => {
+    const lines = scenario === "ambiguous" ? [...sourceLines, "instance Two = Mark()"] : sourceLines.slice(0, -1);
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    expect(queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 3, character: 11 })).toBeNull();
+  });
+});

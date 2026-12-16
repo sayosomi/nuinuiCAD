@@ -2014,6 +2014,8 @@ export type DslLocalRangeInspectionSite = {
   scopeId: string;
   iterationBindingId: string;
   requiresExecutionOrdering: boolean;
+  /** Exact runtime instance for a direct numeric range in one local Module. */
+  moduleInstanceId?: string;
   collection?: { valueId: string; valueType: Primitive | { kind: "optional"; valueType: { kind: "number" } } | ChoiceScalarType };
   ancestor?: { ownerId: string; lineage?: readonly string[] };
   sourceRevision: number;
@@ -2032,6 +2034,75 @@ export type DslLocalRangeInspectionSite = {
   });
 };
 
+const querySingleLocalModuleRangeConst = (
+  compiled: CompiledDslDocument, site: NonNullable<ReturnType<typeof locateCaret>>, headerIndex: number
+): DslLocalRangeInspectionSite | null => {
+  const { statements, statementMap, bindingVersions, moduleMaterialization: materialization } = compiled;
+  const declaration = statements[site.start];
+  const header = statements[headerIndex];
+  const definitionIndex = header?.enclosing?.statementIndex;
+  if (definitionIndex === undefined || statements[definitionIndex]?.kind !== "moduleDefinition" ||
+      header?.kind !== "element" || header.type !== "forGroup" || header.category !== "for" ||
+      !header.opensBlock || header.forSource !== undefined || header.forCarries?.length ||
+      declaration?.kind !== "typedDeclaration" || declaration.bindingKind !== "const" ||
+      declaration.enclosing?.statementIndex !== headerIndex || declaration.valueType?.kind !== "number" ||
+      !declaration.nameSpan || !declaration.payloadSpans.initializer ||
+      compiled.spans.logicalStatementByRangeFrom.get(declaration.documentRange.from) !== site.logical ||
+      !statementMap || !bindingVersions?.requiresExecutionOrdering ||
+      materialization?.instanceBaseGeometrySnapshots.length !== 1) return null;
+  const authoredIds = statementMap.statementIdByStatementIndex;
+  const declarationId = authoredIds?.get(site.start);
+  const loopId = authoredIds?.get(headerIndex);
+  const definitionId = authoredIds?.get(definitionIndex);
+  const definition = definitionId && compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(definitionId);
+  if (!declarationId || !loopId || !definition || definition.statementIndex !== definitionIndex ||
+      statementMap.statementIndexByStatementId?.get(declarationId) !== site.start ||
+      statementMap.statementIndexByStatementId?.get(loopId) !== headerIndex) return null;
+
+  const instance = selectDefinitionInstance(compiled, definition);
+  const moduleInstanceId = instance?.ids[0];
+  if (!instance || instance.path.length !== 1 || !moduleInstanceId) return null;
+  const ownerElementId = materializedRuntimeElementId("moduleBody", [...instance.path, loopId]);
+  const origin = materialization.originByRuntimeElementId.get(ownerElementId);
+  const owner = compiled.moduleForGroupExecutionOwnerByElementId?.get(ownerElementId);
+  if (origin?.kind !== "moduleBody" || origin.sourceStatementId !== loopId ||
+      origin.sourceStatementIndex !== headerIndex || origin.moduleDefinitionStatementId !== definition.statementId ||
+      !sameRuntimePath(origin.instancePath, instance.path) || owner?.elementId !== ownerElementId ||
+      !owner.iterationBindingId) return null;
+
+  const bindingId = moduleScalarBindingIdFor(instance.path, definition.statementId, declarationId);
+  const statementId = moduleScalarDeclarationVersionIdFor(instance.path, definition.statementId, declarationId);
+  const versions = bindingVersions.versionIdsByBindingId.get(bindingId);
+  const version = bindingVersions.versionsById.get(statementId);
+  const root = version?.initializer;
+  const chain = version?.control.ownerChain;
+  const selectedOwner = chain?.[0];
+  const initializer = declaration.payloadSpans.initializer;
+  if (versions?.length !== 1 || versions[0] !== statementId || version?.id !== statementId ||
+      version.kind !== "declare" || version.bindingId !== bindingId || version.declaredType.kind !== "number" ||
+      version.scopeId !== owner.scopeId || version.initialState.kind === "poisoned" ||
+      chain?.length !== 1 || selectedOwner?.kind !== "forGroup" ||
+      selectedOwner.ownerStatementId !== owner.ownerStatementId || selectedOwner.scopeId !== owner.scopeId ||
+      selectedOwner.iterationBindingId !== owner.iterationBindingId || root?.type?.kind !== "number" ||
+      root.span.start < initializer.start || root.span.end > initializer.end) return null;
+
+  const { map, logical, local, offset } = site;
+  const onName = classifyDslCaretHit(caretSpan(declaration.nameSpan), local, logical.logicalText.length) !== "none";
+  const selected = onName ? { node: root, tokenSpan: declaration.nameSpan, path: [] }
+    : selectionForInitializer(compiled, logical.logicalText, initializer, root, local);
+  if (selected?.node.type?.kind !== "number") return null;
+  const physical = physicalSpanForLogicalRange(map, logical, selected.tokenSpan);
+  const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+  if (!token || classifyDslCaretHit(token, offset, map.source.length) === "none") return null;
+  return { ownerStatementId: owner.ownerStatementId, ownerElementId, scopeId: owner.scopeId,
+    iterationBindingId: owner.iterationBindingId, requiresExecutionOrdering: true, moduleInstanceId,
+    sourceRevision: map.sourceRevision, token, expression: logical.logicalText.slice(selected.node.span.start, selected.node.span.end),
+    selected: { kind: onName ? "const-name" : "const-expression", bindingId, statementId,
+      sourceOrder: version.sourceOrder, valueType: "number", rootSpan: root.span,
+      targetSpan: selected.node.span, targetPath: selected.path }
+  };
+};
+
 /** A root numeric range or compiler-resolved primitive collection, plus its
  * direct required scalar consts. Execution route is proved by the evaluator. */
 export const queryDslLocalRangeInspectionSite = (
@@ -2046,6 +2117,11 @@ export const queryDslLocalRangeInspectionSite = (
   const onHeader = statement.kind === "element" && statement.type === "forGroup";
   let headerIndex = onHeader ? site.start : statement.enclosing?.statementIndex;
   if (headerIndex === undefined) return null;
+  if (!onHeader && statement.kind === "typedDeclaration") {
+    const loop = statements[headerIndex];
+    if (loop?.enclosing && statements[loop.enclosing.statementIndex]?.kind === "moduleDefinition")
+      return querySingleLocalModuleRangeConst(compiled, site, headerIndex);
+  }
   let lexical: Extract<DslLocalRangeInspectionSite["selected"], { bindingId: string }>["lexical"];
   let lexicalParent: { id: string; statementIndex: number; scopeId: string } | undefined;
   const wrapper = statements[headerIndex];

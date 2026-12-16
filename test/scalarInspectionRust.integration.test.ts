@@ -4703,6 +4703,8 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
       const target = queryDslLocalRangeInspectionSite(doc, { line, character: lines[line]!.indexOf(token) + 1 });
       if (lane === "C3 Group/if wrapper" || lane === "C3 nested collection") expect(target?.selected.kind).toBe("const-name");
       else if (lane === "C3 nested collection condition") expect(target?.selected.kind).toBe("condition");
+      else if (lane === "D1 local Module") expect(target).toMatchObject({ moduleInstanceId: expect.any(String),
+        selected: { kind: "const-name" } });
       else expect(target).toBeNull();
       const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
       if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
@@ -6241,5 +6243,56 @@ it("#2153 S2b retains the exact unqualified immutable other geometry operand", a
       { path: [], value: { kind: "number", value: 50 } },
       { path: [{ role: "geometryArgumentIndex", index: 0 }], value: { kind: "number", value: 0 } },
     ] });
+  } finally { await rust.dispose(); }
+});
+
+it.each([
+  { max: -1, values: [] }, { max: 0, values: [12] }, { max: 1, values: [12, 13] }
+])("#2468 D1 actual Module parity with max=$max and exact selection", async ({ max, values }) => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const line = "    const selected: number = i + 12";
+    const f = fixtureFromSource([
+      "nui 1", "const selected: number = 99", "module Mark() {", `  for i in range(min: 0, max: ${max}, step: 1) {`,
+      line, "    point P = coordinate(x: selected, y: 0)", "  }", "}", "instance One = Mark()"
+    ].join("\n"), true);
+    const site = queryDslLocalRangeInspectionSite(f.compiled!.doc, { line: 4, character: line.indexOf("selected") });
+    if (!site?.moduleInstanceId || site.selected.kind !== "const-name") throw new Error("missing exact Module selection");
+    const selector = localLoopInspectionSelectorFor(site);
+    const options = optionsFor(f);
+    const baseline = await rust.evaluateInput(buildRustEvaluationInput(f.elements, options));
+    const { localLoopInspectionResult, ...ordinary } = await rust.evaluateInput(buildRustEvaluationInput(f.elements,
+      { ...options, localLoopInspectionSelector: selector }));
+    expect(baseline).not.toHaveProperty("localLoopInspectionResult");
+    expect(ordinary).toEqual(baseline);
+    expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(f.elements,
+      { ...options, localLoopInspectionSelector: selector }).localLoopInspectionResult);
+    if (values.length === 0) {
+      // Unlike collection loops, an ascending numeric range cannot be empty.
+      // Reversed bounds keep the ordinary diagnostic and publish no receipt.
+      expect(baseline.errors).not.toHaveLength(0);
+      expect(localLoopInspectionResult).toBeUndefined();
+      return;
+    }
+    expect(baseline.errors).toEqual([]);
+    expect(localLoopInspectionResult).toMatchObject({ selector, status: "complete", failed: false, unreached: false,
+      rows: values.map((value, ordinal) => ({ ordinal, binder: ordinal, route: "ordered", terminal: "committed",
+        value: { kind: "number", value } }))
+    });
+    expect(evaluationPayloadToResult({ ...ordinary, localLoopInspectionResult }).localLoopInspectionResult)
+      .toEqual(localLoopInspectionResult);
+    for (const forged of [
+      { ...selector, moduleInstanceId: "wrong-instance" },
+      { ...selector, ownerStatementId: "wrong-owner" },
+      { ...selector, selected: { ...site.selected, statementId: "wrong-version" } }
+    ]) {
+      const native = await rust.evaluateInput(buildRustEvaluationInput(f.elements,
+        { ...options, localLoopInspectionSelector: forged }));
+      expect(native).not.toHaveProperty("localLoopInspectionResult");
+      expect(evaluateElementsReferencePayload(f.elements, { ...options, localLoopInspectionSelector: forged }))
+        .not.toHaveProperty("localLoopInspectionResult");
+    }
   } finally { await rust.dispose(); }
 });
