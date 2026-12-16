@@ -25,6 +25,7 @@ type CanvasCandidateMenusProps = {
   linePickCandidateMenu: LinePickCandidateMenu | null;
   overlapCandidateSession: CanvasOverlapCandidateSession | null;
   overlapElements?: CadElement[];
+  draggablePointIds?: ReadonlySet<string>;
   overlapPopupViewport?: HTMLDivElement | null;
   hoverIdentityCandidatePopup: CanvasHoverIdentityPopup | null;
   viewportSize: ViewportSize;
@@ -62,6 +63,7 @@ export const CanvasCandidateMenus = ({
   linePickCandidateMenu,
   overlapCandidateSession,
   overlapElements,
+  draggablePointIds,
   overlapPopupViewport,
   hoverIdentityCandidatePopup,
   viewportSize,
@@ -92,7 +94,11 @@ export const CanvasCandidateMenus = ({
           : 0;
         const detail = bezierHandle
           ? presentation?.text(`canvas.draggableHandle.${bezierHandle.role}`, bezierHandle.role) ?? bezierHandle.role
-          : kind;
+          : kind === "point" && draggablePointIds
+            ? draggablePointIds.has(elementId)
+              ? presentation?.text("canvas.draggablePoint.available", "ドラッグ可") ?? "ドラッグ可"
+              : presentation?.text("canvas.draggablePoint.unavailable", "ドラッグ不可") ?? "ドラッグ不可"
+            : kind;
         return { id: bezierHandle?.id ?? elementId, name, detail: knot > 0 ? `${detail} ${knot}` : detail,
           groupPath: overlapGroupPathFor(elementId, overlapNameContext) };
       })}

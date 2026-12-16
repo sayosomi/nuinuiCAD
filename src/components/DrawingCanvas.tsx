@@ -584,12 +584,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const confirmedDragOverlapRef = useRef<{
     elementId: ElementId;
     handleId?: string;
+    pointOnly?: true;
     evaluation: EvaluationResult;
     sourceRevision: number;
     compiledDocumentRevision: number;
     scope?: string;
   } | null>(null);
-  const [confirmedDragIdentity, setConfirmedDragIdentity] = useState<{ elementId: ElementId; handleId?: string } | null>(null);
+  const [confirmedDragIdentity, setConfirmedDragIdentity] = useState<{ elementId: ElementId; handleId?: string; pointOnly?: true } | null>(null);
   const clearConfirmedDragOverlap = useCallback(() => {
     confirmedDragOverlapRef.current = null;
     setConfirmedDragIdentity(null);
@@ -1918,26 +1919,31 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     }
     if (index !== session.activeIndex) activateOverlapCandidate(index);
     finishOverlapSession(true);
-    if (session.candidates.some(choice => choice.bezierHandle)) {
+    const hasHandle = session.candidates.some(choice => choice.bezierHandle);
+    const pointOnly = showCanvasDraggableTargets && !hasHandle && session.selectionMode === "replace" &&
+      !session.generatedVisibilityTokens?.size && session.candidates.every(choice => choice.kind === "point") && draggablePointIds?.has(candidate.elementId);
+    if (hasHandle || pointOnly) {
       const document = hostAdapter.getCurrentCanonicalDocument();
       confirmedDragOverlapRef.current = {
         elementId: candidate.elementId,
         handleId: candidate.bezierHandle?.id,
+        ...(pointOnly ? { pointOnly: true } : {}),
         evaluation,
         sourceRevision: document.sourceRevision,
         compiledDocumentRevision: document.compiledDocumentRevision,
         scope: hostAdapter.selectionSessionScope
       };
-      setConfirmedDragIdentity({ elementId: candidate.elementId, handleId: candidate.bezierHandle?.id });
-      return;
+      setConfirmedDragIdentity({ elementId: candidate.elementId, handleId: candidate.bezierHandle?.id,
+        ...(pointOnly ? { pointOnly: true } : {}) });
+      if (hasHandle) return;
     }
     const frame = session.referenceCopyFrame;
     if (session.selectionMode === "replace" && frame?.evaluation === evaluation &&
         frame.viewport === canvasViewport && frame.size === viewportSize) {
       rememberReferenceCopyClick(candidate.elementId, session.anchor);
     }
-  }, [activateOverlapCandidate, cancelOverlapSession, canvasViewport, draggableHandleIds, evaluation, finishOverlapSession, hostAdapter, overlapAuthorityIsCurrent,
-    overlapGeneratedProofsAreCurrent, rememberReferenceCopyClick, selectionEligibleElementIds, viewportSize]);
+  }, [activateOverlapCandidate, cancelOverlapSession, canvasViewport, draggableHandleIds, draggablePointIds, evaluation, finishOverlapSession, hostAdapter, overlapAuthorityIsCurrent,
+    overlapGeneratedProofsAreCurrent, rememberReferenceCopyClick, selectionEligibleElementIds, showCanvasDraggableTargets, viewportSize]);
 
   const cycleOverlapCandidate = useCallback((offset: number) => {
     const session = overlapCandidateSessionRef.current;
@@ -1972,7 +1978,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       ...(hostAdapter.publishCanvasReferenceCopyReady
         ? { referenceCopyFrame: { evaluation, viewport: canvasViewport, size: viewportSize } }
         : {}),
-      ...(candidates.some(candidate => candidate.bezierHandle) ? {
+      ...(candidates.some(candidate => candidate.bezierHandle) ||
+        (showCanvasDraggableTargets && !generatedVisibilityTokens.size &&
+          candidates.every(candidate => candidate.kind === "point")) ? {
         dragFrame: { evaluation, compiledDocumentRevision: hostAdapter.getCurrentCanonicalDocument().compiledDocumentRevision }
       } : {}),
       authority: {
@@ -1993,6 +2001,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     hostAdapter,
     previewOverlapSelection,
     setOverlapSession,
+    showCanvasDraggableTargets,
     viewportSize
   ]);
 
@@ -2010,8 +2019,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       choice.compiledDocumentRevision === document.compiledDocumentRevision &&
       choice.scope === hostAdapter.selectionSessionScope &&
       selectionEligibleElementIds.has(choice.elementId) &&
-      (!choice.handleId || draggableHandleIds?.has(choice.handleId));
-  }, [draggableHandleIds, evaluation, hostAdapter, selectionEligibleElementIds]);
+      (!choice.handleId || draggableHandleIds?.has(choice.handleId)) &&
+      (!choice.pointOnly || draggablePointIds?.has(choice.elementId));
+  }, [draggableHandleIds, draggablePointIds, evaluation, hostAdapter, selectionEligibleElementIds]);
 
   useLayoutEffect(() => {
     const choice = confirmedDragOverlapRef.current;
@@ -2441,14 +2451,21 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const chosenDrag = confirmedDragOverlapRef.current;
     if (chosenDrag) clearConfirmedDragOverlap();
     let confirmedElementId: ElementId | undefined;
-    if (draggableHandleIds?.size && !deferredBlank?.preserveSelectionOnClick) {
+    const confirmedPoint = chosenDrag?.pointOnly && !intent.modifiers.altKey && !deferredBlank?.preserveSelectionOnClick &&
+      selectionModeFor(intent) === "replace" && matchesConfirmedDragFrame(chosenDrag) &&
+      hostAdapter.getCanvasSelectionSnapshot().selectedElementId === chosenDrag.elementId &&
+      hitCandidatesAt(screen, false).some(hit => hit.kind === "point" && hit.elementId === chosenDrag.elementId);
+    if (confirmedPoint) {
+      handle = null;
+      confirmedElementId = chosenDrag.elementId;
+    } else if (draggableHandleIds?.size && !deferredBlank?.preserveSelectionOnClick) {
       const provenHits = hitTestBezierHandles(screen, selectedBezierHandles, BEZIER_HANDLE_HIT_RADIUS_PX)
         .filter(candidate => draggableHandleIds.has(candidate.id));
       if (provenHits.length) {
         const handleOwners = new Set(provenHits.map(candidate => candidate.curveId));
         const geometryHits = hitCandidatesAt(screen, false);
         const otherHits = identityCandidatesForHits(geometryHits).filter(candidate => !handleOwners.has(candidate.elementId));
-        const liveChoice = chosenDrag && matchesConfirmedDragFrame(chosenDrag) &&
+        const liveChoice = chosenDrag && !chosenDrag.pointOnly && matchesConfirmedDragFrame(chosenDrag) &&
           chosenDrag.elementId === hostAdapter.getCanvasSelectionSnapshot().selectedElementId ? chosenDrag : null;
         const chosenHandle = liveChoice?.handleId ? provenHits.find(candidate => candidate.id === liveChoice.handleId) : undefined;
         const chosenGeometry = !chosenHandle && liveChoice && !liveChoice.handleId
@@ -3108,7 +3125,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         button: event.button,
         start: { clientX: event.clientX, clientY: event.clientY },
         latest: { clientX: event.clientX, clientY: event.clientY },
-        modifiers: { metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey },
+        modifiers: { altKey: event.altKey, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey },
         sourceRevision: documentState.sourceRevision,
         compiledDocumentRevision: documentState.compiledDocumentRevision,
         deadlineAt: Date.now() + DEFERRED_POINTER_TIMEOUT_MS,
@@ -3810,6 +3827,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             selectedBezierHandles={displayBezierHandles}
             draggablePointIds={draggablePointIds}
             draggableHandleIds={draggableHandleIds}
+            confirmedDraggablePointId={showCanvasDraggableTargets && confirmedDragIdentity?.pointOnly
+              ? confirmedDragIdentity.elementId : undefined}
             highlightedDragIdentity={showCanvasDraggableTargets ? (
               overlapCandidateSession?.candidates.some(candidate => candidate.bezierHandle)
                 ? overlapCandidateSession.candidates[overlapCandidateSession.activeIndex]
@@ -3856,6 +3875,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             linePickCandidateMenu={linePickCandidateMenu}
             overlapCandidateSession={displayedOverlapCandidateSession}
             overlapElements={elements}
+            draggablePointIds={draggablePointIds}
             overlapPopupViewport={overlapPopupViewport}
             hoverIdentityCandidatePopup={hoverIdentityCandidatePopup}
             viewportSize={viewportSize}

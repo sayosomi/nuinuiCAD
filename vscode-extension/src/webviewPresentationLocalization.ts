@@ -104,6 +104,8 @@ export const webviewPresentationTranslationCatalog = {
   "canvas.ribbon.command.toggleCanvasGeometryNames.description": { en: "Show or hide Canvas geometry names.", ja: "Canvasの図形名を表示または非表示にします。" },
   "canvas.ribbon.command.toggleCanvasFills.label": { en: "Fill", ja: "塗り" },
   "canvas.ribbon.command.toggleCanvasFills.description": { en: "Show or hide Canvas fills.", ja: "Canvasの塗りつぶしを表示または非表示にします。" },
+  "canvas.draggablePoint.available": { en: "Draggable", ja: "ドラッグ可" },
+  "canvas.draggablePoint.unavailable": { en: "Not draggable", ja: "ドラッグ不可" },
   "canvas.draggableHandle.start": { en: "Start handle", ja: "始点ハンドル" },
   "canvas.draggableHandle.end": { en: "End handle", ja: "終点ハンドル" },
   "canvas.draggableHandle.intermediateIncoming": { en: "Incoming knot handle", ja: "中間点の入側ハンドル" },
