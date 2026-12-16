@@ -2526,6 +2526,55 @@ const rootRangeCarryOperandSpellingAt = (
   return result?.declaration.scopeId === receiverScope ? result : null;
 };
 
+/** The layer compiler already selected this exact Boolean supplier. The
+ * setting is not a Layer-name lookup and does not transfer Layer membership. */
+const localLayerVisibilitySpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
+) => {
+  if (use.kind !== "layerDeclaration" || use.configuration || compiled.moduleRuntimeContext) return null;
+  const namespace = compiled.sourceLexicalNamespace;
+  const map = compiled.statementMap;
+  const bindings = compiled.bindingAnalysis?.catalog;
+  const graph = compiled.bindingVersions;
+  const value = compiled.document?.sourceLayerVisibilityValues?.get(useIndex);
+  const scopeId = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
+  const scope = scopeId && namespace?.scopeIndex.scopes.get(scopeId);
+  const attr = use.attrs.length === 1 && use.attrs[0]?.key === "visible" ? use.attrs[0] : undefined;
+  if (!namespace || !map || !bindings || !graph || value?.kind !== "binding" || !scope ||
+      (scope.kind !== "root" && scope.kind !== "group") || !attr) return null;
+  const parsed = parseDslSourceReference(attr.value);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== attr.value ||
+      parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, { start: attr.valueStart, end: attr.valueEnd });
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== attr.value ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const base = resolveSourceLexicalPath(namespace, useIndex, parsed.reference.path);
+  const binding = bindings.bindingsById.get(value.bindingId);
+  if (base.kind !== "resolved" || base.declaration.kind !== "typedDeclaration" ||
+      base.declaration.statement.kind !== "typedDeclaration" || base.declaration.statement.bindingKind !== "const" ||
+      base.declaration.statement.valueType?.kind !== "boolean" ||
+      base.declaration.statementIndex >= useIndex || binding?.kind !== "typed" || binding.mutability !== "const" ||
+      binding.declaredType?.kind !== "boolean" || binding.resolutionMode !== "sourceLookup" ||
+      binding.statementIndex !== base.declaration.statementIndex ||
+      value.bindingId !== bindingIdForStableStatementId(base.declaration.statementId) ||
+      map.statementIdByStatementIndex?.get(binding.statementIndex) !== base.declaration.statementId ||
+      map.statementIndexByStatementId?.get(base.declaration.statementId) !== binding.statementIndex) return null;
+  const ids = graph.versionIdsByBindingId.get(value.bindingId);
+  const version = ids?.length === 1 ? graph.versionsById.get(ids[0]!) : undefined;
+  if (version?.kind !== "declare" || version.bindingId !== value.bindingId || version.declaredType.kind !== "boolean" ||
+      version.initialState.kind !== "uncomputed" || !version.initializer) return null;
+  const declaration = base.declaration;
+  const bindingProof = (candidate: string) => {
+    if (candidate.startsWith("::") && source.normalizedSource[range.from - 1] === ":") return false;
+    const proof = resolveCurrentBindingReference(bindings, candidate, { scopeId: scope.id, statementIndex: useIndex },
+      { kind: "ownerless" });
+    return proof?.kind === "resolved" && proof.binding === binding;
+  };
+  return { reference: parsed.reference, range, declaration, bindingProof };
+};
+
 const rootOutputNumericSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
   statementId: string, caret: number
@@ -2803,7 +2852,8 @@ export const typedReferenceSpellingSiteAt = (
     rootPublicStyleWidthSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootRangeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
     rootRangeCarryOperandSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
-    rootOutputNumericSpellingSiteAt(source, compiled, use, useIndex, statementId, caret);
+    rootOutputNumericSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
+    localLayerVisibilitySpellingAt(source, compiled, use, useIndex, caret);
   if (retained || use.kind === "place") return retained;
   const versionFor = (bindingId: string) => {
     const ids = graph?.versionIdsByBindingId.get(bindingId);

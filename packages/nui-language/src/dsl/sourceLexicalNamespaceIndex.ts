@@ -1106,9 +1106,14 @@ export const resolveSourcePublicLayer = (
   const documentId = runtime ? definition.identity?.documentId : undefined;
   const owner = runtime && documentId ? runtime.documentFor(documentId) : undefined;
   if (runtime && (!runtime.valid || !owner || !documentId)) return null;
-  const declaration = (owner?.sourceLexicalNamespace ?? index).layerDeclarations.find(layer =>
-    layer.statementId === slot.targetStatementId && layer.statementIndex === slot.targetStatementIndex
-  );
+  const definingNamespace = owner?.sourceLexicalNamespace ?? index;
+  const layerScope = definingNamespace.scopeIndex.scopeOfStatement.get(slot.targetStatementIndex);
+  const layerName = slot.targetSegments.at(-1)?.name;
+  const declaration = layerScope && layerName
+    ? definingNamespace.declarationsByScopeAndName.get(layerScope)?.get(layerName)?.find(layer =>
+      layer.kind === "layer" && layer.statementId === slot.targetStatementId && layer.statementIndex === slot.targetStatementIndex
+    )
+    : undefined;
   if (!declaration || declaration.statement.kind !== "layerDeclaration") return null;
   return {
     receiver, instance, definition, declaration, slot, documentId,

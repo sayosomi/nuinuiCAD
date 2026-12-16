@@ -8,6 +8,7 @@ import { dslValueTypeForParameterDefinition, getParameterDefinitions } from "../
 import { constructionFor } from "./dslConstructions";
 import { parseBezierKnots } from "./dslBezierKnots";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
+import { resolveDslPublicLayerVisibilityTarget } from "./dslLayerVisibility";
 import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -20,7 +21,7 @@ import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfEleme
 import { unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type { ModuleGeometryConstructionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryValueExpressionSemantic, ModuleGeometryValueSemantic } from "./moduleSemanticTypes";
 import { resolveModuleExportEntryTarget } from "./moduleLexicalResolution";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, sourcePublicLayerSelectionIdentity } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity } from "./sourceLexicalNamespaceIndex";
 
 type ListMembers = { readonly authored: readonly string[]; readonly projected: readonly unknown[] };
 
@@ -469,6 +470,66 @@ const localPublicOutputLayerSpellingSiteAt = (
     return candidate?.instance === instance && candidate.definition === definition;
   };
   return { reference, range, declaration, terminalNamespace: undefined, candidateProof };
+};
+
+/** The existing public visibility compiler emits successful settings in
+ * authored statement order. Borrow that selected row and canonical export
+ * resolver; never traverse unrelated Layers or runtime occurrences. */
+export const publicLayerVisibilityReceiverSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const use = compiled.statements[useIndex];
+  const doc = compiled.document;
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis;
+  if (use?.kind !== "layerDeclaration" || use.configuration?.kind !== "public" || !use.nameSpan ||
+      use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision ||
+      !doc || !namespace || !analysis || compiled.moduleRuntimeContext ||
+      !doc.sourceLayerVisibilityValues?.has(useIndex)) return null;
+  const id = map.statementIdByStatementIndex?.get(useIndex);
+  if (!id || map.statementIndexByStatementId?.get(id) !== useIndex) return null;
+  const rows = doc.sourcePublicLayerVisibilityConfigurations;
+  if (!rows) return null;
+  let low = 0, high = rows.length;
+  while (low < high) {
+    const mid = low + Math.floor((high - low) / 2);
+    if (rows[mid]!.statementIndex < useIndex) low = mid + 1;
+    else high = mid;
+  }
+  const row = rows[low];
+  if (row?.statementIndex !== useIndex || row.reference !== use.configuration.reference || row.definitionDocumentId !== undefined ||
+      (low > 0 && rows[low - 1]!.statementIndex >= useIndex) ||
+      (low + 1 < rows.length && rows[low + 1]!.statementIndex <= useIndex) || row.instancePath.length !== 1) return null;
+  const selected = resolveDslPublicLayerVisibilityTarget(namespace, useIndex, row.reference, analysis);
+  if (!selected || selected.proof.instance.statementId !== row.instancePath[0] ||
+      selected.proof.declaration.statementId !== row.layerStatementId ||
+      selected.proof.instance.callerModuleDefinitionStatementId !== null) return null;
+  const { authored, member, proof } = selected;
+  const parsed = parseDslSourceReference(authored.pathText);
+  if (parsed.kind !== "valid" || parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null ||
+      parsed.reference.pathText !== authored.pathText) return null;
+  const offset = use.nameSpan.start;
+  const physical = exactPhysicalSpan(compiled.spans, use, {
+    start: offset + authored.pathRange.start, end: offset + authored.pathRange.end
+  });
+  const name = exactPhysicalSpan(compiled.spans, use, use.nameSpan);
+  const range = physical?.segments[0];
+  const whole = name?.segments[0];
+  if (!range || !whole || physical?.sourceRevision !== source.sourceRevision || name?.sourceRevision !== source.sourceRevision ||
+      physical.segments.length !== 1 || name.segments.length !== 1 || range.from !== whole.from ||
+      source.normalizedSource.slice(whole.from, whole.to) !== row.reference ||
+      source.normalizedSource.slice(range.from, range.to) !== authored.pathText ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const declaration = proof.receiver.segments.at(-1);
+  if (!declaration || declaration.kind !== "moduleInstance" || declaration.statementId !== proof.instance.statementId ||
+      map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex) return null;
+  const candidateProof = (path: DslReferencePath) => {
+    const next = resolveSourcePublicLayer(namespace, useIndex, path, member.name, analysis);
+    return next?.instance === proof.instance && next.definition === proof.definition &&
+      next.slot === proof.slot && next.declaration === proof.declaration;
+  };
+  return { reference: parsed.reference, range, declaration, terminalNamespace: undefined, candidateProof };
 };
 
 export const outputOrPlacementReferenceSpellingSiteAt = (
