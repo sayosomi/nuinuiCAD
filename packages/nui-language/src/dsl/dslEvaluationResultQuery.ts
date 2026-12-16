@@ -2078,7 +2078,7 @@ const querySingleLocalModuleRangeConst = (
   const chain = version?.control.ownerChain;
   const selectedOwner = chain?.[0];
   const initializer = declaration.payloadSpans.initializer;
-  if (versions?.length !== 1 || versions[0] !== statementId || version?.id !== statementId ||
+  if (initializer.end - initializer.start > maxInspectionBytes || versions?.length !== 1 || versions[0] !== statementId || version?.id !== statementId ||
       version.kind !== "declare" || version.bindingId !== bindingId || version.declaredType.kind !== "number" ||
       version.scopeId !== owner.scopeId || version.initialState.kind === "poisoned" ||
       chain?.length !== 1 || selectedOwner?.kind !== "forGroup" ||

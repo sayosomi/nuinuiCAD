@@ -156,6 +156,7 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
         (row.ordinal !== previousOrdinal + 1 && !value.unreached && !value.failed) ||
         typeof row.binder !== "number" || !Number.isFinite(row.binder) ||
         (route !== undefined && row.route !== route) ||
+        (selector.moduleInstanceId !== undefined && row.route !== "ordered") ||
         !(row.route === "generic" ? row.terminal === "retired" :
           row.route === "ordered" && row.terminal === "committed" && selector.requiresExecutionOrdering) ||
         !validValue(row.value, expected, maxBytes - total) ||

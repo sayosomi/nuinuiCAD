@@ -2552,17 +2552,20 @@ describe.each(["root", "D1 local Module"])("#2468 actual Source picker lifecycle
     expect(picker.dispose).toHaveBeenCalledOnce();
   });
 
-  it.each(["stale", "escape", "new invocation", "forged echo"] as const)(
+  it.each((["stale", "escape", "new invocation", "forged echo", "forged terminal"] as const)
+    .filter(scenario => module || scenario !== "forged terminal"))(
     "never copies a dismissed or invalid occurrence (%s)", async scenario => {
     const { fixture, request, run, pickers, payload } = setup(source, "en", true, true, true);
     fixture.editor.selection.active = module ? constCaret : { line: 1, character: 4 };
-    if (scenario === "forged echo") request.mockImplementation(async input => {
+    if (scenario === "forged echo" || scenario === "forged terminal") request.mockImplementation(async input => {
       const output = payload(input);
       if (!output.localLoopInspectionResult) throw new Error("missing inspection result");
       return { ...output, localLoopInspectionResult: {
         ...output.localLoopInspectionResult,
-        selector: { ...output.localLoopInspectionResult.selector,
-          ...(module ? { moduleInstanceId: "other-instance" } : { requiresExecutionOrdering: true }) }
+        ...(scenario === "forged terminal" ? {
+          rows: output.localLoopInspectionResult.rows.map(row => ({ ...row, route: "generic", terminal: "retired" }))
+        } : { selector: { ...output.localLoopInspectionResult.selector,
+          ...(module ? { moduleInstanceId: "other-instance" } : { requiresExecutionOrdering: true }) } })
       } };
     });
     await run();
