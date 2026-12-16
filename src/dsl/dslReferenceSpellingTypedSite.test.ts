@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { evaluateElementsReferencePayload } from "../geometry/evaluationEngine";
 import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
@@ -209,10 +212,11 @@ it("shortens only the drawable operand of declared and inline point offsets", ()
   }
 });
 
-it("accepts ordinary scalar references in the condition but not in the controlled body", () => {
+it("accepts the header reference but rejects a body rewrite through a local shadow", () => {
   const { source, compiled } = fixture([
     "const enabled: boolean = true",
     "if (::enabled && enabled) {",
+    "  const enabled: boolean = false",
     "  const other: boolean = ::enabled",
     "}"
   ].join("\n"));
@@ -1086,4 +1090,161 @@ it.each([
       expect(stableCompilerProof(recompiled.compiled)).toBe(originalProof);
     }
   }
+});
+
+describe("#2121 G1 generated numeric receiver inside the same named Group", () => {
+  const textFor = (receiver: string) => [
+    "for i in range(min: 0, max: 0, step: 1) {", "  group G {",
+    "    line Mark = segment(start: (0, 0), end: (10, 0))",
+    `    const Inside: number = ${receiver}[0]#length // preserve`,
+    "    point Consumer = coordinate(x: Inside, y: 0)", "  }", "}"
+  ].join("\n");
+  it.each([
+    ["Mark", "G::Mark", "expand"], ["G::Mark", "Mark", "shorten"],
+  ] as const)("proves %s → %s without shifting the occurrence index or property", (receiver, changed, direction) => {
+    const f = fixture(textFor(receiver));
+    const from = f.source.normalizedSource.indexOf(`${receiver}[0]#length`);
+    const edit = queryDslReferenceSpellingEdits(f.source, f.compiled, from + receiver.length - 1)[direction];
+    expect(edit).toEqual({ from, to: from + receiver.length, expectedText: receiver, newText: changed });
+    const alternate = f.source.normalizedSource.slice(0, edit!.from) + edit!.newText + f.source.normalizedSource.slice(edit!.to);
+    expect(alternate).toBe(`nui 1\n${textFor(changed)}`);
+    const checks = [f.compiled, fixture(textFor(changed)).compiled].map(compiled => {
+      if (!isLastGoodDslDocument(compiled)) throw new Error("missing compiled loop");
+      const version = compiled.bindingVersions?.versionsById.get("typed-spelling:4");
+      const initializer = version?.kind === "declare" ? version.initializer : undefined;
+      if (initializer?.kind !== "geometryProperty") throw new Error("missing exact selected property");
+      const result = evaluateElementsReferencePayload(compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.find(item => item.kind === "point" && item.name.endsWith("Consumer")))
+        .toMatchObject({ x: 10, y: 0 });
+      return [initializer.forGroupOccurrenceTemplateElementId, initializer.property, initializer.targetSourceOrder,
+        initializer.stagePath, initializer.forGroupOccurrenceIndex?.kind === "numberLiteral" ? initializer.forGroupOccurrenceIndex.value : null];
+    });
+    expect(checks[0]).toEqual(["typed-spelling:3", "length", 2, undefined, 0]);
+    expect(checks[1]).toEqual(checks[0]);
+  });
+
+  it("does not offer an invented qualified route to a template from outside the loop", () => {
+    const f = use([textFor("Mark"), "const Outside: number = Mark[0]#length"].join("\n"), "Mark");
+    expect(f.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(f.edit).toEqual({});
+    const wrong = fixture([textFor("Mark"), "const Outside: number = G::Mark[0]#length"].join("\n"));
+    expect(wrong.compiled.diagnostics.some(diagnostic => diagnostic.code === "geometry-property-invalid")).toBe(true);
+  });
+});
+
+describe("#2121 M2 same-name numeric Module argument spelling", () => {
+  const form = (args: string) => [
+    "const base: number = 3", "module Foo(base: number, other: number = 4, width: number = 4) {",
+    "  point P = coordinate(x: base, y: width)", "  export { P: P }", "}",
+    `instance Sample = Foo(${args}) // untouched`,
+  ].join("\n");
+
+  it.each([
+    ["base: ::base", "base", "shorten", "base: ::base", "base", 4],
+    ["base", "base: ::base", "expand", "base", "base: ::base", 4],
+    ["base: ::base, width: .base * 2", "base: base, width: .base * 2", "shorten", "::base", "base", 6],
+    ["base: ::base, other: 4, width: .other * sqrt(1)", "base, other: 4, width: .other * sqrt(1)", "shorten", "base: ::base", "base", 4],
+  ] as const)("changes only the selected argument (%s)", (before, after, direction, expectedText, newText, y) => {
+    const original = fixture(form(before));
+    expect(original.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const args = original.source.normalizedSource.indexOf("Foo(", original.source.normalizedSource.indexOf("instance Sample")) + 4;
+    const value = original.source.normalizedSource.indexOf(before.startsWith("base:") ? "::base" : "base", args);
+    const patch = queryDslReferenceSpellingEdits(original.source, original.compiled, value + 2)[direction];
+    expect(patch).toEqual({ from: original.source.normalizedSource.indexOf(expectedText, args),
+      to: original.source.normalizedSource.indexOf(expectedText, args) + expectedText.length, expectedText, newText });
+    const edited = original.source.normalizedSource.slice(0, patch!.from) + patch!.newText + original.source.normalizedSource.slice(patch!.to);
+    const replacement = fixture(form(after));
+    expect(edited).toBe(replacement.source.normalizedSource);
+    const snapshots = [original.compiled, replacement.compiled].map(compiled => {
+      if (!isLastGoodDslDocument(compiled)) throw new Error("missing canonical Module call");
+      const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+      const owner = analysis?.instancesByStatementId.get("typed-spelling:6");
+      const slot = owner?.parameterBindings.find(binding => binding.parameterName === "base");
+      const found = slot?.value?.kind === "scalar" ? slot.value.expression.references[0]?.target : undefined;
+      expect(found?.kind).toBe("documentBinding");
+      const result = evaluateElementsReferencePayload(compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.filter(point => point.kind === "point").map(point =>
+        point.kind === "point" ? [point.x, point.y] : null)).toEqual([[3, y]]);
+      return { callee: owner?.callee?.definitionStatementId, index: slot?.parameterIndex, target: found };
+    });
+    expect(snapshots[1]).toEqual(snapshots[0]);
+    if (before.startsWith("base:")) {
+      expect(queryDslReferenceSpellingEdits(original.source, original.compiled, args + 1)).toEqual({});
+    }
+  });
+
+  it("preserves a physical continuation and comment with the path-only edit", () => {
+    const f = fixture(form("base: // keep this comment\n  ::base"));
+    expect(f.compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    const at = f.source.normalizedSource.indexOf("::base");
+    const match = queryDslReferenceSpellingEdits(f.source, f.compiled, at + 3);
+    expect(match).toEqual({ shorten: { from: at, to: at + 6, expectedText: "::base", newText: "base" } });
+    const foreign = fixture(form("other: ::base, base: 2"));
+    const foreignAt = foreign.source.normalizedSource.indexOf("::base");
+    const foreignEdit = queryDslReferenceSpellingEdits(foreign.source, foreign.compiled, foreignAt + 3);
+    expect(foreignEdit).toEqual({
+      shorten: { from: foreignAt, to: foreignAt + 6, expectedText: "::base", newText: "base" }
+    });
+    const after = fixture(form("other: base, base: 2"));
+    const argsFor = (compiled: ReturnType<typeof fixture>["compiled"]) => {
+      expect(compiled.diagnostics).toEqual([]);
+      const other = compiled.moduleSemanticAnalysis?.instances[0]?.parameterBindings.find(slot => slot.parameterName === "other");
+      expect(other?.argumentLabel).toBe("other");
+      return other?.value?.kind === "scalar" ? other.value.expression.references[0]?.target : undefined;
+    };
+    expect(argsFor(foreign.compiled)).toMatchObject({ kind: "documentBinding" });
+    expect(argsFor(after.compiled)).toEqual(argsFor(foreign.compiled));
+  });
+
+  it("does not concatenate a compact named argument colon with ::", () => {
+    const control = fixture(form("base:base"));
+    expect(control.compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    const value = control.source.normalizedSource.indexOf("base:base") + "base:".length;
+    expect(queryDslReferenceSpellingEdits(control.source, control.compiled, value + 1)).toEqual({
+      shorten: { from: value - "base:".length, to: value + "base".length, expectedText: "base:base", newText: "base" }
+    });
+    const invalid = fixture(form("base:::base"));
+    expect(invalid.compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
+  });
+
+  it("refuses a collapse that would remove the slot observed by a later .base", () => {
+    const control = fixture(form("base: base, width: .base * 2"));
+    const value = control.source.normalizedSource.indexOf("base, width");
+    expect(queryDslReferenceSpellingEdits(control.source, control.compiled, value + 2)).toEqual({
+      expand: { from: value, to: value + 4, expectedText: "base", newText: "::base" }
+    });
+    const disallowed = fixture(form("base, width: .base * 2"));
+    expect(disallowed.compiled.diagnostics.some(item => item.code === "local-argument-unavailable")).toBe(true);
+    const nested = fixture(form("base: ::base, other: 4, width: sqrt(.other * .other)"));
+    expect(nested.compiled.diagnostics.some(item => item.code === "local-argument-nested-call")).toBe(true);
+    expect(queryDslReferenceSpellingEdits(nested.source, nested.compiled, nested.source.normalizedSource.indexOf("::base") + 2)).toEqual({});
+  });
+});
+
+it("qualifies an enclosing root supplier, not the scope of its shorthand call", () => {
+  const textFor = (argument: string, shadow = false) => [
+    "const base: number = 3", "module Foo(base: number) {", "  point P = coordinate(x: base, y: 0)", "}",
+    "group Band {", ...(shadow ? ["  const base: number = 3"] : []),
+    `  instance Sample = Foo(${argument}) // keep`, "}"
+  ].join("\n");
+  for (const [argument, direction, replacement, shadow] of [
+    ["base", "expand", "base: ::base", false],
+    ["base: ::base", "shorten", "base", false],
+    ["base", "expand", "base: ::Band::base", true]
+  ] as const) {
+    const original = fixture(textFor(argument, shadow));
+    const source = original.source.normalizedSource;
+    const from = source.indexOf(argument, source.indexOf("instance Sample"));
+    const edit = queryDslReferenceSpellingEdits(original.source, original.compiled, from + argument.length - 2)[direction];
+    expect(edit).toEqual({ from, to: from + argument.length, expectedText: argument, newText: replacement });
+    const changed = source.slice(0, edit!.from) + edit!.newText + source.slice(edit!.to);
+    expect(changed).toBe(`nui 1\n${textFor(replacement, shadow)}`);
+  }
+  const shadow = fixture(textFor("base: ::base", true));
+  const at = shadow.source.normalizedSource.lastIndexOf("::base");
+  expect(queryDslReferenceSpellingEdits(shadow.source, shadow.compiled, at + 2)).toEqual({});
 });

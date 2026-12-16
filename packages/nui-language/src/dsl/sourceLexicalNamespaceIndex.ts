@@ -1021,9 +1021,9 @@ export const resolveSourceOutputLayerPath = (
     : lookup.kind === "notKind" ? { ...resolution, layerFailure: "notLayer" } : resolution;
 };
 
-/** Resolve an authored Style color member to its exact public slot and
- * original declaration, never to the caller's same-spelling binding. */
-export const resolveSourceStylePaletteReceiver = (
+/** Resolve the authored receiver and its callee in the same Module scope.
+ * The caller still has to prove the selected public slot and backing. */
+export const resolveSourcePublicModuleMemberReceiver = (
   index: SourceLexicalNamespaceIndex,
   statementIndex: number,
   receiverPath: DslReferencePath,
@@ -1055,6 +1055,8 @@ export const resolveSourceStylePaletteReceiver = (
   return { receiver, instance, definition, owner, documentId };
 };
 
+export const resolveSourceStylePaletteReceiver = resolveSourcePublicModuleMemberReceiver;
+
 export const resolveSourcePublicStyleColorConst = (
   index: SourceLexicalNamespaceIndex,
   scope: NonNullable<ReturnType<typeof resolveSourceStylePaletteReceiver>>,
@@ -1067,8 +1069,13 @@ export const resolveSourcePublicStyleColorConst = (
   const exported = definition.exports.find(entry =>
     entry.name === memberName && entry.sourceSlot?.entryIndex === slot.entryIndex && entry.exportedStatementId === slot.targetStatementId);
   if (exported?.kind !== "scalar" || exported.declaredType.kind !== "string") return null;
-  const backing = (owner?.sourceLexicalNamespace ?? index).allDeclarations.find(declaration =>
-    declaration.statementId === slot.targetStatementId && declaration.statementIndex === slot.targetStatementIndex);
+  const namespace = owner?.sourceLexicalNamespace ?? index;
+  const targetScope = namespace.scopeIndex.scopeOfStatement.get(slot.targetStatementIndex);
+  const targetName = slot.targetSegments.at(-1)?.name;
+  const backing = targetScope && targetName
+    ? namespace.declarationsByScopeAndName.get(targetScope)?.get(targetName)?.find(declaration =>
+      declaration.statementId === slot.targetStatementId && declaration.statementIndex === slot.targetStatementIndex)
+    : undefined;
   if (backing?.statement.kind !== "typedDeclaration" || backing.statement.bindingKind !== "const" ||
       backing.statement.valueType?.kind !== "string") return null;
   return { ...scope, slot, backing };
@@ -1104,9 +1111,14 @@ export const resolveSourcePublicLayer = (
   const documentId = runtime ? definition.identity?.documentId : undefined;
   const owner = runtime && documentId ? runtime.documentFor(documentId) : undefined;
   if (runtime && (!runtime.valid || !owner || !documentId)) return null;
-  const declaration = (owner?.sourceLexicalNamespace ?? index).layerDeclarations.find(layer =>
-    layer.statementId === slot.targetStatementId && layer.statementIndex === slot.targetStatementIndex
-  );
+  const definingNamespace = owner?.sourceLexicalNamespace ?? index;
+  const layerScope = definingNamespace.scopeIndex.scopeOfStatement.get(slot.targetStatementIndex);
+  const layerName = slot.targetSegments.at(-1)?.name;
+  const declaration = layerScope && layerName
+    ? definingNamespace.declarationsByScopeAndName.get(layerScope)?.get(layerName)?.find(layer =>
+      layer.kind === "layer" && layer.statementId === slot.targetStatementId && layer.statementIndex === slot.targetStatementIndex
+    )
+    : undefined;
   if (!declaration || declaration.statement.kind !== "layerDeclaration") return null;
   return {
     receiver, instance, definition, declaration, slot, documentId,

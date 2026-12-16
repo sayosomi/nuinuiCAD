@@ -3,7 +3,7 @@ import { createNuiLanguageSession } from "@nuinuicad/nui-language";
 import { compileDslDocument } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
-import { queryDslCompletion } from "@nuinuicad/nui-language";
+import { queryDslCompletion, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { referencePickSourceForReference } from "../vscode/referencePickProtocol";
 import { evaluateElements } from "../geometry/evaluate";
@@ -19,6 +19,140 @@ const compile = (source: string, authored?: true) => {
   });
   return { sourceRevision, compiled };
 };
+
+describe("#2121 R1 authored transformation numeric spelling", () => {
+  const source = [
+    "nui 1", "const dx: number = 3", "point P = coordinate(x: 7, y: 3)",
+    "line L = segment(start: (0, 0), end: (20, 0))",
+    "move L(from: (0, 0), to: (P#x + ::dx, dx)) // preserve",
+  ].join("\n");
+  it.each([
+    ["P", "expand", "::P", [10, 3]], ["::dx", "shorten", "dx", [10, 3]], ["dx))", "expand", "::dx", [10, 3]]
+  ] as const)("rewrites %s in its exact operation slot without changing prefix or result", (token, direction, newText, coordinates) => {
+    const { compiled, sourceRevision } = compile(source, true);
+    expect(isLastGoodDslDocument(compiled)).toBe(true);
+    const from = source.indexOf(token, source.indexOf("move L"));
+    const expectedText = token.replace(/\)\)$/u, "");
+    const edit = queryDslReferenceSpellingEdits({ normalizedSource: source, sourceRevision }, compiled, from + expectedText.length)[direction];
+    expect(edit).toEqual({ from, to: from + expectedText.length, expectedText, newText });
+    const candidate = source.slice(0, edit!.from) + edit!.newText + source.slice(edit!.to);
+    expect(candidate).toContain(")) // preserve");
+    expect(candidate).toContain("#x");
+    const altered = compile(candidate, true).compiled;
+    for (const result of [compiled, altered]) {
+      if (!isLastGoodDslDocument(result)) throw new Error("invalid canonical recipe");
+      const owner = result.document.elements.find(element => element.name === "L");
+      const options = buildEvaluationOptions({ compiledDocument: result, evaluationLimitIndex: undefined });
+      const evaluated = evaluateElements(result.document.elements, options);
+      expect(evaluated.errors).toEqual([]);
+      expect(evaluated.computedGeometry.get(owner!.id)).toMatchObject({
+        kind: "line", start: { x: coordinates[0], y: coordinates[1] }, end: { x: coordinates[0] + 20, y: coordinates[1] }
+      });
+      expect(result.transformationRecipes?.[0]?.id).toBe(compiled.transformationRecipes?.[0]?.id);
+    }
+  });
+
+  it("refuses to shorten to a same-value shadow in a named Group", () => {
+    const text = [
+      "nui 1", "const dx: number = 3", "group G {", "  const dx: number = 3",
+      "  line L = segment(start: (0, 0), end: (20, 0))", "  move L(from: (0, 0), to: (::dx, dx))", "}"
+    ].join("\n");
+    const { compiled, sourceRevision } = compile(text, true);
+    expect(isLastGoodDslDocument(compiled)).toBe(true);
+    expect(queryDslReferenceSpellingEdits({ normalizedSource: text, sourceRevision }, compiled, text.indexOf("::dx") + 2))
+      .toEqual({});
+  });
+});
+
+describe("#2121 R2 closed Module property operands", () => {
+  it.each([false, true])("proves the authored property slot separately from materialization (instances=%s)", instances => {
+    const forPath = (path: string) => [
+      "nui 1", "module Mark(dx: number) {", "  group Shell {",
+      "    point P = coordinate(x: dx, y: 0)",
+      "    line Edge = segment(start: (0, 0), end: (20, 0))",
+      `    move Edge(from: (0, 0), to: (${path}#x, dx))`,
+      "  }", "}", ...(instances ? ["instance A = Mark(dx: 3)", "instance B = Mark(dx: 7)"] : []),
+    ].join("\n");
+    for (const path of ["P", "Shell::P"]) {
+      const text = forPath(path);
+      const { compiled, sourceRevision } = compile(text, true);
+      expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const from = text.indexOf(`${path}#x`);
+      const direction = path === "P" ? "expand" : "shorten";
+      const newText = path === "P" ? "Shell::P" : "P";
+      const edit = queryDslReferenceSpellingEdits({ normalizedSource: text, sourceRevision }, compiled, from + path.length)[direction];
+      expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText });
+      expect(text.slice(0, edit!.from) + edit!.newText + text.slice(edit!.to)).toBe(forPath(newText));
+      if (!isLastGoodDslDocument(compiled)) throw new Error("missing compiled Module");
+      const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+      const owner = analysis?.definitionsByStatementId.get("recipe-language:1");
+      expect(owner?.bodyStatements.every((statement, i, all) => i === 0 || all[i - 1]!.statementIndex < statement.statementIndex)).toBe(true);
+      const slot = owner?.bodyStatements.find(statement => statement.statementId === "recipe-language:5")?.scalarExpressions
+        .find(site => site.parameterKey === "endPoint.x");
+      expect(slot?.expression.geometryProperties).toEqual([expect.objectContaining({
+        geometryName: path, property: "x", resolution: "resolved",
+        target: expect.objectContaining({ kind: "sourceGeometryProperty", statementId: "recipe-language:3", property: "x" })
+      })]);
+      const authored = compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(5);
+      expect(authored?.sourceStatementId).toBe("recipe-language:5");
+      const recipes = compiled.runtimeTransformationRecipes?.filter(recipe => recipe.sourceStatementIndex === 5) ?? [];
+      expect(recipes).toHaveLength(instances ? 2 : 0);
+      if (instances) {
+        expect(new Set(recipes.map(recipe => recipe.targets[0]?.ownerId)).size).toBe(2);
+        const result = evaluateElements(compiled.document.elements,
+          buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+        expect(result.errors).toEqual([]);
+        expect(recipes.map(recipe => result.computedGeometry.get(recipe.targets[0]!.ownerId))).toMatchObject([
+          { kind: "line", start: { x: 3 }, end: { x: 23 } },
+          { kind: "line", start: { x: 7 }, end: { x: 27 } },
+        ]);
+      }
+    }
+  });
+});
+
+describe("#2121 authored transformation source authority", () => {
+  const rows = [
+    "nui 1", "const dx: number = 3", "point P = coordinate(x: 7, y: 3)",
+    "line L = segment(start: (0, 0), end: (20, 0))",
+    "move L(from: (0, 0), to: (dx + P#x, dx))",
+    "module Mark(dx: number) {",
+    "  point Anchor = coordinate(x: dx, y: 0)",
+    "  line Edge = segment(start: (0, 0), end: (20, 0))",
+    "  move Edge(from: (0, 0), to: (Anchor#x, dx))",
+    "}",
+    "move L(from: (0, 0), to: (::dx + P#x, ::dx))",
+  ];
+  it.each([false, true])("shares authored recipe and ordered numeric sidecar identity (instances=%s)", instances => {
+    const source = [...rows, ...(instances ? ["instance A = Mark(dx: 3)", "instance B = Mark(dx: 7)"] : [])].join("\n");
+    const { compiled } = compile(source, true);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const selected = compiled.sourceTransformationSpelling;
+    if (!selected) throw new Error("missing exact authored recipe authority");
+    const lookup = selected.recipesByStatementIndex;
+    expect([...lookup.keys()].sort((left, right) => left - right)).toEqual([4, 8, 10]);
+    for (const index of [4, 8, 10]) {
+      const recipe = lookup.get(index);
+      const sourceId = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+      expect(recipe?.sourceStatementId).toBe(sourceId);
+      expect(recipe).toBe(compiled.transformationRecipes?.find(candidate => candidate.sourceStatementIndex === index));
+    }
+    const ordered = selected.numericBindings.map(binding => ({
+      index: compiled.statementMap?.statementIndexByStatementId?.get(binding.recipeId),
+      path: binding.parameterPath,
+    }));
+    expect(ordered).toEqual([4, 10].flatMap(index => ["endPoint.x", "endPoint.y"].map(path => ({ index, path }))));
+    for (const sidecar of selected.numericBindings) {
+      expect(sidecar.binding.typedExpression?.span).toBeDefined();
+      expect(compiled.transformationNumericBindings?.find(binding =>
+        binding.recipeId === sidecar.recipeId && binding.parameterPath === sidecar.parameterPath)).toBe(sidecar);
+    }
+    const sourceIds = new Set([...lookup.values()].map(recipe => recipe.id));
+    const materialized = (compiled.runtimeTransformationRecipes ?? []).filter(recipe => !sourceIds.has(recipe.id));
+    expect(materialized).toHaveLength(instances ? 2 : 0);
+    expect(materialized.every(recipe => recipe.sourceStatementIndex === 8)).toBe(true);
+  });
+});
 
 describe("declarative transformation language integration", () => {
   it("completes bare transformation targets while preserving ordinary reference completion", () => {

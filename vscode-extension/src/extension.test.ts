@@ -24548,3 +24548,82 @@ it.each(["new graph", "silent saved change", "silent saved deletion", "anchor dr
       finally { await rm(folder, {recursive: true, force: true}); }
     }
   }, 15_000);
+
+it.each([
+  { role: "argument collapse", direction: "shorten", from: "base: ::base", to: "base", neighbor: ", width: 4" },
+  { role: "argument expansion", direction: "expand", from: "base", to: "base: ::base", neighbor: ", width: 4" },
+  { role: "saved argument collapse", direction: "shorten", from: "base: ::base", to: "base", neighbor: ", width: 4" },
+  { role: "typed Layer export collapse", direction: "shorten", from: "layer Outline: layer Outline", to: "layer Outline", neighbor: ", Width" }
+] as const)("#2121 applies a single registered Refactor edit to $role in a CRLF document", async ({ role, direction, from, to, neighbor }) => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2121-"));
+  const path = join(folder, "root.nui");
+  const other = join(folder, "other.nui");
+  const saved = role === "saved argument collapse";
+  const otherSource = saved
+    ? [
+      "nui 1", "export module Piece(base: number, width: number) {",
+      "  point Mark = coordinate(x: base, y: width)", "  export { Mark }", "}", ""
+    ].join("\r\n")
+    : "nui 1\r\npoint A = coordinate(x: 1, y: 2)\r\n";
+  const lines = role === "typed Layer export collapse" ? [
+    "nui 1", "module Piece() {", "  layer Outline", "  const Width: number = 7",
+    `  export { ${from}${neighbor} } // untouched trailing comment`, "}", "instance Run = Piece()", ""
+  ] : saved ? [
+    "nui 1", 'import "./other.nui" as lib', "const base: number = 3",
+    `instance Run = lib::Piece(${from}${neighbor}) // untouched trailing comment`, ""
+  ] : [
+    "nui 1", "const base: number = 3", "module Piece(base: number, width: number) {",
+    "  point Mark = coordinate(x: base, y: width)", "}",
+    `instance Run = Piece(${from}${neighbor}) // untouched trailing comment`, ""
+  ];
+  const source = lines.join("\r\n");
+  const begin = source.indexOf(from + neighbor);
+  expect(begin).toBeGreaterThan(0);
+  const end = begin + from.length;
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    await writeFile(other, otherSource);
+    const doc = documentFor(path, `file://${path}`, source);
+    const raw = doc.getText;
+    doc.getText = (range?: vscode.Range) => range ? raw().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : raw();
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    const at = doc.positionAt(end - 2);
+    editor.selection = { start: at, end: at, anchor: at, active: at };
+    editor.selections = [editor.selection];
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const native = doc as unknown as vscode.TextDocument;
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+      status: "current", owner: saved ? "multi-document" : "local", documentVersion: doc.version
+    }));
+    const provider = mocks.codeActionRegistrations.find(registration => registration.providedCodeActionKinds.includes("refactor.rewrite"))!
+      .provider as vscode.CodeActionProvider;
+    const available = (triggerKind: vscode.CodeActionTriggerKind) => (provider.provideCodeActions(
+      native, undefined as never, {
+        diagnostics: [], triggerKind, only: vscode.CodeActionKind.RefactorRewrite
+      }, { isCancellationRequested: false } as vscode.CancellationToken
+    ) as vscode.CodeAction[]).filter(action => /^nuinuiCAD\.(shorten|expand)Reference$/.test(action.command?.command ?? ""));
+    expect(available(vscode.CodeActionTriggerKind.Automatic)).toEqual([]);
+    const actions = available(vscode.CodeActionTriggerKind.Invoke);
+    expect(actions.map(action => action.command?.command)).toEqual([`nuinuiCAD.${direction}Reference`]);
+    const invocation = actions[0]!.command!;
+    await commandHandlerFor(invocation.command)!(...(invocation.arguments ?? []));
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
+      undoStopBefore: true, undoStopAfter: true
+    });
+    expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith({
+      start: doc.positionAt(begin), end: doc.positionAt(end)
+    }, to);
+    const [range, replacement] = editor.editBuilder.replace.mock.calls[0]!;
+    const changed = source.slice(0, doc.offsetAt(range.start)) + replacement + source.slice(doc.offsetAt(range.end));
+    expect(changed).toBe(source.slice(0, begin) + to + source.slice(end));
+    expect(changed).toContain(neighbor);
+    expect(changed).toContain("// untouched trailing comment\r\n");
+    expect(await readFile(other, "utf8")).toBe(otherSource);
+  } finally {
+    try { for (const subscription of context?.subscriptions ?? []) subscription.dispose(); }
+    finally { await rm(folder, { recursive: true, force: true }); }
+  }
+}, 15_000);
