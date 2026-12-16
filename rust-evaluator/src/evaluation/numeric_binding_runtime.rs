@@ -1501,6 +1501,54 @@ mod tests {
     }
 
     #[test]
+    fn only_the_direct_measurement_slot_receives_the_fractional_recipe_position() {
+        let operand = |id: &str, kind: &str| {
+            json!({
+                "kind": "geometryReference",
+                "expectedGeometryType": kind,
+                "target": {
+                    "statementId": id,
+                    "statementIndex": 8,
+                    "geometryType": kind,
+                    "stagePath": ["$prefix:8"]
+                }
+            })
+        };
+        let measurement = json!({
+            "kind": "call",
+            "span": {"start": 0, "end": 33},
+            "nameSpan": {"start": 0, "end": 8},
+            "name": "authored",
+            "target": {"kind": "builtin", "name": "pathDistance"},
+            "args": [operand("guide", "path"), operand("p", "point"), operand("q", "point")],
+            "type": number_type()
+        });
+        let binding =
+            |parameter_key: &str, expression: &str, typed: &Value| ValidatedNumericBinding {
+                element_id: "recipe".to_owned(),
+                parameter_key: parameter_key.to_owned(),
+                expression: expression.to_owned(),
+                references: vec![],
+                typed_expression: Some(validate_typed_expression_payload(typed).unwrap()),
+            };
+        let measurement_slot = binding(
+            "endPoint.x",
+            "authored(path: Guide, point1: P, point2: Q)",
+            &measurement,
+        );
+        let scalar_slot = binding("endPoint.y", "7", &number_literal(7.0));
+        let recipe_position = 11.75;
+        for (ordinary, expected_sibling) in [(None, None), (Some(11), Some(11.0))] {
+            let position = NumericBindingPosition {
+                direct_measurement: Some(recipe_position),
+                ..NumericBindingPosition::ordinary(ordinary)
+            };
+            assert_eq!(position.for_entry(&measurement_slot), Some(recipe_position));
+            assert_eq!(position.for_entry(&scalar_slot), expected_sibling);
+        }
+    }
+
+    #[test]
     fn accepts_typed_numeric_entries_with_empty_references() {
         let element = point_with_expression("7");
         let elements_by_id = HashMap::from([("p", &element)]);
