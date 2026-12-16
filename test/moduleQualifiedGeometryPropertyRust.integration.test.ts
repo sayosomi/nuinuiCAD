@@ -1,3 +1,4 @@
+import { buildRecordImport } from "./issue1439Support";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -473,5 +474,76 @@ describe("#2485 evaluates direct Module recipe measurement before the selected o
   it("does not admit an unresolved Module measurement operand", () => {
     expect(() => fixtureFor("12", ["MissingGuide", "P", "Q"], false))
       .toThrow(/module-undefined-geometry-reference/u);
+  });
+});
+
+describe("#2484 exact saved Module range binder", () => {
+  const provider = (initializer: string, imported: boolean) => [
+    "const i: number = 99",
+    `${imported ? "export " : ""}module Mark() {`,
+    "  for i in range(min: 0, max: 1, step: 1) {",
+    `    const selected: number = ${initializer}`,
+    "    point P = coordinate(x: selected, y: 0)",
+    "  }",
+    "  const Public: number = 1",
+    "  export { Ready: Public }",
+    "}"
+  ];
+  const consumer = (imported: boolean) => [
+    `instance One = ${imported ? "lib::" : ""}Mark()`,
+    "point PublicProbe = coordinate(x: One.Ready, y: 0)"
+  ];
+  const readSaved = (initializer: string) => buildRecordImport(
+    ["nui 1", 'import "./parts.nui" as lib', ...consumer(true)].join("\n"),
+    { "parts.nui": ["nui 1", ...provider(initializer, true)].join("\n") }, undefined, true
+  );
+
+  it.each([
+    { imported: true, initializer: "i + 12", expected: [12, 13] },
+    { imported: false, initializer: "i + 12", expected: [12, 13] },
+    { imported: true, initializer: "12", expected: [12, 12] }
+  ])("preserves ordered member values (saved=$imported, initializer=$initializer)", async ({ imported, initializer, expected }) => {
+    const getCompiled = async () => {
+      if (!imported) return fixtureFromSource(["nui 1", ...provider(initializer, false), ...consumer(false)].join("\n"), true).compiled!.doc;
+      const saved = await readSaved(initializer);
+      expect(saved.analysis.diagnostics).toEqual([]);
+      expect(saved.context.valid).toBe(true);
+      expect(saved.errors).toEqual([]);
+      const dependency = [...saved.graph.nodes.values()].find(node => node.documentId !== saved.graph.rootDocumentId);
+      const [slot] = dependency?.artifact.sourceLexicalNamespace.scopeIndex.forGroupIterationSlots.values() ?? [];
+      expect(slot).toMatchObject({ name: "i", valueType: { kind: "number" } });
+      return saved.compiled;
+    };
+    const compiled = await getCompiled();
+    expect(compiled.diagnostics).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("missing canonical document");
+    const elements = compiled.document.elements;
+    const probe = elements.find(element => element.name === "PublicProbe");
+    const template = elements.find(element => element.name === "P");
+    if (!probe || !template) throw new Error("missing materialized One template or export consumer");
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+    expect(canUseRustEvaluationForElements(elements, options)).toBe(true);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !binary) throw new Error("missing immutable Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      for (const payload of [evaluateElementsReferencePayload(elements, options), await rust.evaluate(elements, options)]) {
+        const result = evaluationPayloadToResult(payload);
+        expect(result.errors).toEqual([]);
+        expect(result.computedGeometry.get(probe.id)).toMatchObject({ kind: "point", x: 1, y: 0 });
+        const rows = result.forGroupGeneratedRows?.filter(row => row.templateElementId === template.id) ?? [];
+        expect(rows.map(row => [row.iterationIndex, result.computedGeometry.get(row.generatedElementId)])).toEqual(
+          expected.map((x, index) => [index, expect.objectContaining({ kind: "point", x, y: 0 })])
+        );
+      }
+    } finally { await rust.dispose(); }
+  });
+
+  it("does not resolve an unrelated identifier in the saved Module", async () => {
+    const { analysis, context } = await readSaved("outside + 12");
+    expect(context.valid).toBe(false);
+    expect(analysis.diagnostics).toContainEqual(expect.objectContaining({
+      presentation: expect.objectContaining({ key: "diagnostic.module-undefined-reference" })
+    }));
   });
 });
