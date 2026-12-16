@@ -1925,6 +1925,8 @@ export type DslLocalRangeInspectionSite = {
   token: { from: number; to: number };
   expression: string;
   selected: { kind: "binder" } | (ScalarInspectionAddress & {
+    kind: "condition"; elementId: string; valueType: Primitive;
+  }) | (ScalarInspectionAddress & {
     kind: "const-name" | "const-expression";
     bindingId: string;
     statementId: string;
@@ -2029,6 +2031,24 @@ export const queryDslLocalRangeInspectionSite = (
     if (site.logical.logicalText.slice(slot.nameSpan.start, slot.nameSpan.end) !== slot.name) return null;
     const token = projectToken(slot.nameSpan);
     return token ? { ...identity, token, expression: slot.name, selected: { kind: "binder" } } : null;
+  }
+
+  if (statement.kind === "element" && statement.type === "conditionalGroup" && !lexical && !ancestor && !collection) {
+    const condition = statement.payloadSpans.condition;
+    const elementId = statementMap.elementIdByStatementIndex.get(site.start);
+    const conditionElement = compiled.sourceElementsByStatementIndex.get(site.start);
+    const root = compiled.conditionalGroupConditions?.get(propertyBindingOccurrenceKey(site.start, "condition"));
+    if (!condition || !elementId || conditionElement?.id !== elementId || conditionElement.parentGroupId !== ownerElementId ||
+        !root || root.type?.kind !== "boolean") return null;
+    const selection = selectionForInitializer(compiled, site.logical.logicalText, condition, root, site.local);
+    const valueType = selection?.node.type?.kind;
+    const token = selection && projectToken(selection.tokenSpan);
+    if (!token || !selection || !primitive(valueType)) return null;
+    return { ...identity, token,
+      expression: site.logical.logicalText.slice(selection.node.span.start, selection.node.span.end),
+      selected: { kind: "condition", elementId, valueType, rootSpan: root.span,
+        targetSpan: selection.node.span, targetPath: selection.path }
+    };
   }
 
   if (statement.kind !== "typedDeclaration" || statement.bindingKind !== "const" || !statement.nameSpan ||
@@ -2780,6 +2800,45 @@ type ConditionTraceReaderInput = {
     evaluation: ScalarEvaluation;
     children: readonly { role: string; nodeIndex: number; argumentIndex?: number }[];
   }[];
+};
+
+/** Reads an already emitted condition trace, never evaluates a branch. */
+export const readDslLocalLoopCondition = (
+  root: TypedScalarExpression,
+  address: Extract<DslLocalRangeInspectionSite["selected"], { kind: "condition" }>,
+  trace: ConditionTraceReaderInput
+): { kind: "success"; value: EvaluationValue } | { kind: "unreached" | "failed" } | undefined => {
+  if (!sameSpan(root.span, address.rootSpan) || root.type?.kind !== "boolean" || !trace.nodes.length ||
+      trace.rootNodeIndex !== trace.nodes.length - 1) return undefined;
+  let selected = root;
+  for (const role of address.targetPath) {
+    const child = inspectionChildren(selected)?.find(entry => sameInspectionRole(entry.role, role));
+    if (!child) return undefined;
+    selected = child.node;
+  }
+  if (!sameSpan(selected.span, address.targetSpan) || selected.type?.kind !== address.valueType) return undefined;
+  if (trace.finalEvaluation.status !== "ok") return { kind: "failed" };
+  let index = trace.rootNodeIndex;
+  let node = trace.nodes[index];
+  if (!node || matchingValue(trace.finalEvaluation, "boolean")?.value !== matchingValue(node.evaluation, "boolean")?.value ||
+      !matchingValue(trace.finalEvaluation, "boolean")) return undefined;
+  let authored = root;
+  const matches = () => node && node.kind === authored.kind && sameSpan(node.span, authored.span) &&
+    node.operator === (authored.kind === "binary" || authored.kind === "unary" ? authored.operator : undefined);
+  if (!matches()) return undefined;
+  for (const role of address.targetPath) {
+    const children = node!.children.filter(edge => edge.role === role.role &&
+      edge.argumentIndex === (role.role === "argument" || role.role === "arm" ? role.index : undefined));
+    if (!children.length) return { kind: "unreached" };
+    const next = children[0]!.nodeIndex;
+    if (children.length !== 1 || !Number.isSafeInteger(next) || next < 0 || next >= index) return undefined;
+    index = next;
+    node = trace.nodes[index];
+    authored = inspectionChildren(authored)!.find(entry => sameInspectionRole(entry.role, role))!.node;
+    if (!matches()) return undefined;
+  }
+  const value = node && matchingValue(node.evaluation, address.valueType);
+  return value ? { kind: "success", value } : undefined;
 };
 
 export const readDslConditionEvaluationResult = (

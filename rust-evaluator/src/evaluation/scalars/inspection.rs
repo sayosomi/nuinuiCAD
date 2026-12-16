@@ -664,6 +664,113 @@ impl InspectionSelector {
         (serde_json::to_vec(&selector).ok()?.len() <= MAX_BYTES).then_some(selector)
     }
 
+    pub(crate) fn condition_nodes_required(&self) -> usize {
+        self.target_path.len() + 1
+    }
+
+    pub(crate) fn read_condition_trace(
+        &self,
+        root: &Node,
+        trace: &Value,
+        max_bytes: usize,
+    ) -> OccurrenceValue {
+        let mut current = root;
+        let mut target = root;
+        if !self.matches_root(root)
+            || !trace["nodes"]
+                .as_array()
+                .is_some_and(|nodes| !nodes.is_empty())
+        {
+            return OccurrenceValue::Unproven;
+        }
+        // Resolve the exact source path before allowing an absent trace edge to
+        // mean unreachable. No condition expression is evaluated here.
+        fn child_for(node: &Node, role: Role) -> Option<&Node> {
+            shape(node, false, true, true)?
+                .2
+                .into_iter()
+                .find(|(step, _)| *step == role)
+                .map(|(_, child)| child)
+        }
+        for &role in &self.target_path {
+            let Some(child) = child_for(target, role) else {
+                return OccurrenceValue::Unproven;
+            };
+            target = child;
+        }
+        if super::condition_evaluation_trace::node_span(target)
+            != (self.target_span.start, self.target_span.end)
+        {
+            return OccurrenceValue::Unproven;
+        }
+        let Some(nodes) = trace["nodes"].as_array() else {
+            return OccurrenceValue::Unproven;
+        };
+        let Some(mut index) = trace["rootNodeIndex"]
+            .as_u64()
+            .and_then(|index| usize::try_from(index).ok())
+            .filter(|&index| index == nodes.len() - 1)
+        else {
+            return OccurrenceValue::Unproven;
+        };
+        if trace["finalEvaluation"]["status"] == "error" {
+            return OccurrenceValue::Failed;
+        }
+        if trace["finalEvaluation"]["status"] != "ok"
+            || trace["finalEvaluation"]["type"]["kind"] != "boolean"
+            || trace["finalEvaluation"] != nodes[index]["evaluation"]
+        {
+            return OccurrenceValue::Unproven;
+        }
+        fn same_node(node: &Value, authored: &Node) -> bool {
+            let (start, end) = super::condition_evaluation_trace::node_span(authored);
+            node["kind"] == super::condition_evaluation_trace::node_kind(authored)
+                && node["span"]["start"].as_u64() == Some(start as u64)
+                && node["span"]["end"].as_u64() == Some(end as u64)
+        }
+        if !same_node(&nodes[index], current) {
+            return OccurrenceValue::Unproven;
+        }
+        for &role in &self.target_path {
+            let Some(child) = child_for(current, role) else {
+                return OccurrenceValue::Unproven;
+            };
+            let Some(children) = nodes[index]["children"].as_array() else {
+                return OccurrenceValue::Unproven;
+            };
+            let serialized = serde_json::to_value(role).expect("inspection role serializes");
+            let mut edges = children.iter().filter(|edge| {
+                edge["role"] == serialized["role"] && edge["argumentIndex"] == serialized["index"]
+            });
+            let Some(edge) = edges.next() else {
+                return OccurrenceValue::Unreached;
+            };
+            let Some(next) = edge["nodeIndex"]
+                .as_u64()
+                .and_then(|next| usize::try_from(next).ok())
+                .filter(|&next| next < index)
+            else {
+                return OccurrenceValue::Unproven;
+            };
+            if edges.next().is_some() || !same_node(&nodes[next], child) {
+                return OccurrenceValue::Unproven;
+            }
+            current = child;
+            index = next;
+        }
+        if nodes[index]["evaluation"]["status"] != "ok" {
+            return OccurrenceValue::Failed;
+        }
+        let value = &nodes[index]["evaluation"]["value"];
+        let Some(bytes) = value_json_bound(value) else {
+            return OccurrenceValue::Unproven;
+        };
+        if bytes > max_bytes {
+            return OccurrenceValue::Budget;
+        }
+        OccurrenceValue::Value(value.clone())
+    }
+
     fn bound(&self) -> Option<usize> {
         let mode = match self.mode {
             InspectionMode::Ordinary => "ordinary",
@@ -1221,7 +1328,7 @@ fn value_bound(value: &ScalarValue) -> Option<usize> {
     object_bound(&[("kind", string_bound(kind)?), ("value", bytes)])
 }
 
-pub(crate) fn bounded_published_value(value: &Value) -> Option<Value> {
+fn value_json_bound(value: &Value) -> Option<usize> {
     if value.as_object()?.len() != 2 {
         return None;
     }
@@ -1238,8 +1345,12 @@ pub(crate) fn bounded_published_value(value: &Value) -> Option<Value> {
         }
         _ => return None,
     };
-    (object_bound(&[("kind", string_bound(kind)?), ("value", bytes)])? <= MAX_BYTES)
-        .then(|| value.clone())
+    let bytes = object_bound(&[("kind", string_bound(kind)?), ("value", bytes)])?;
+    (bytes <= MAX_BYTES).then_some(bytes)
+}
+
+pub(crate) fn bounded_published_value(value: &Value) -> Option<Value> {
+    value_json_bound(value).map(|_| value.clone())
 }
 
 fn value_json(value: &ScalarValue) -> Value {
@@ -1289,6 +1400,7 @@ pub(crate) struct OccurrenceBudget {
 pub(crate) enum OccurrenceValue {
     Value(Value),
     Unreached,
+    Failed,
     Budget,
     Unproven,
 }

@@ -36,6 +36,16 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
   }
   if (selected.kind === "binder") {
     if (!shape(selected, ["kind"])) return undefined;
+  } else if (selected.kind === "condition") {
+    if (value.ancestor || value.collection ||
+        !shape(selected, ["kind", "elementId", "valueType", "rootSpan", "targetSpan", "targetPath"]) ||
+        !id(selected.elementId) || selected.elementId === value.ownerStatementId ||
+        !valueKinds.some(kind => kind === selected.valueType) ||
+        !isScalarInspectionSelector({
+          mode: "ordered", bindingId: selected.elementId, sourceOrder: 0,
+          versionId: selected.elementId, statementId: selected.elementId, rootSpan: selected.rootSpan,
+          targetSpan: selected.targetSpan, targetPath: selected.targetPath
+        })) return undefined;
   } else {
     if ((selected.kind !== "const-name" && selected.kind !== "const-expression") ||
         !shape(selected, ["kind", "bindingId", "statementId", "sourceOrder", "valueType", "rootSpan", "targetSpan", "targetPath",
@@ -137,14 +147,19 @@ export const sameLocalLoopInspectionSelector = (
   const a = left.selected;
   const b = right.selected;
   if (a.kind === "binder" || b.kind === "binder") return a.kind === b.kind;
-  return a.bindingId === b.bindingId && a.statementId === b.statementId &&
-    a.sourceOrder === b.sourceOrder && a.valueType === b.valueType &&
-    a.lexical?.kind === b.lexical?.kind && a.lexical?.ownerId === b.lexical?.ownerId && a.lexical?.scopeId === b.lexical?.scopeId &&
-    (a.lexical?.kind !== "if" || b.lexical?.kind === "if" && a.lexical.branch === b.lexical.branch) &&
+  const sameAddress = a.valueType === b.valueType &&
     a.rootSpan.start === b.rootSpan.start && a.rootSpan.end === b.rootSpan.end &&
     a.targetSpan.start === b.targetSpan.start && a.targetSpan.end === b.targetSpan.end &&
     a.targetPath.length === b.targetPath.length && a.targetPath.every((role, index) => {
       const other = b.targetPath[index]!;
       return role.role === other.role && (!("index" in role) || "index" in other && role.index === other.index);
     });
+  if (!sameAddress) return false;
+  if (a.kind === "condition" || b.kind === "condition") {
+    return a.kind === "condition" && b.kind === "condition" && a.elementId === b.elementId;
+  }
+  return a.bindingId === b.bindingId && a.statementId === b.statementId &&
+    a.sourceOrder === b.sourceOrder &&
+    a.lexical?.kind === b.lexical?.kind && a.lexical?.ownerId === b.lexical?.ownerId && a.lexical?.scopeId === b.lexical?.scopeId &&
+    (a.lexical?.kind !== "if" || b.lexical?.kind === "if" && a.lexical.branch === b.lexical.branch);
 };

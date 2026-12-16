@@ -282,6 +282,37 @@ impl LocalProbe {
     }
 }
 
+struct ConditionAddress {
+    element: String,
+    kind: String,
+    selector: InspectionSelector,
+}
+
+impl ConditionAddress {
+    fn parse(value: &Value, loop_id: &str) -> Option<Self> {
+        let shape = value.as_object()?;
+        let element = shape.get("elementId")?.as_str()?;
+        let kind = shape.get("valueType")?.as_str()?;
+        if shape.len() != 6
+            || element.is_empty()
+            || element.len() > MAX_BYTES
+            || element == loop_id
+            || !matches!(kind, "number" | "boolean" | "string")
+        {
+            return None;
+        }
+        let selector = InspectionSelector::parse(&json!({
+            "mode":"ordered", "bindingId":element, "versionId":element, "statementId":element, "sourceOrder":0,
+            "rootSpan":shape.get("rootSpan")?, "targetSpan":shape.get("targetSpan")?, "targetPath":shape.get("targetPath")?
+        }))?;
+        Some(Self {
+            element: element.into(),
+            kind: kind.into(),
+            selector,
+        })
+    }
+}
+
 pub(crate) struct LocalLoopInspection {
     selector: Value,
     owner: String,
@@ -289,6 +320,8 @@ pub(crate) struct LocalLoopInspection {
     collection: Option<(String, ScalarType)>,
     ancestor: Option<AncestorState>,
     address: Option<LocalConstAddress>,
+    condition: Option<ConditionAddress>,
+    condition_observed: Option<Observed>,
     ordered_const_proven: bool,
     ordered_probe: Option<LocalProbe>,
     remaining_nodes: usize,
@@ -343,10 +376,19 @@ impl LocalLoopInspection {
         let selection = fields.get("selected")?;
         let address = match selection.get("kind")?.as_str()? {
             "binder" if selection.as_object()?.len() == 1 => None,
+            "condition" => None,
             "const-name" | "const-expression" => {
                 Some(LocalConstAddress::parse(selection, ordered_document)?)
             }
             _ => return None,
+        };
+        let condition = if selection.get("kind")?.as_str()? == "condition" {
+            if collection.is_some() || fields.contains_key("ancestor") {
+                return None;
+            }
+            Some(ConditionAddress::parse(selection, owner)?)
+        } else {
+            None
         };
         let ancestor = if let Some(ancestor) = fields.get("ancestor") {
             let fields = ancestor.as_object()?;
@@ -405,6 +447,8 @@ impl LocalLoopInspection {
             collection,
             ancestor,
             address,
+            condition,
+            condition_observed: None,
             ordered_const_proven: false,
             ordered_probe: None,
             remaining_nodes: MAX_NODES,
@@ -665,6 +709,58 @@ impl LocalLoopInspection {
             })
     }
 
+    pub(crate) fn observe_condition(
+        &mut self,
+        template_id: &str,
+        runtime_element: &Value,
+        expression: &TypedScalarExpression,
+        trace: &Value,
+    ) {
+        let Some(condition) = &self.condition else {
+            return;
+        };
+        if template_id != condition.element
+            || runtime_element["parentGroupId"].as_str() != Some(self.owner.as_str())
+            || !runtime_element["id"]
+                .as_str()
+                .is_some_and(|id| id != template_id)
+            || !self.valid
+            || self.finished
+            || self.invocation.is_none()
+        {
+            return;
+        }
+        if self.condition_observed.is_some() {
+            self.invalidate();
+            return;
+        }
+        let nodes = condition.selector.condition_nodes_required();
+        let remaining = MAX_BYTES.saturating_sub(self.bytes);
+        if nodes > self.remaining_nodes
+            || self.truncated
+            || remaining == 0
+            || self.rows.len() == MAX_ROWS
+        {
+            self.condition_observed = Some(Observed::Budget);
+            return;
+        }
+        let value = match condition
+            .selector
+            .read_condition_trace(expression, trace, remaining)
+        {
+            OccurrenceValue::Value(value)
+                if value["kind"].as_str() == Some(condition.kind.as_str()) =>
+            {
+                Observed::Value(value)
+            }
+            OccurrenceValue::Unreached => Observed::Unreached,
+            OccurrenceValue::Failed => Observed::Failed,
+            OccurrenceValue::Budget => Observed::Budget,
+            _ => Observed::Unproven,
+        };
+        self.condition_observed = Some(Observed::Probe(Box::new(value), nodes));
+    }
+
     pub(crate) fn generic_probe(
         &self,
         binding: &str,
@@ -758,7 +854,11 @@ impl LocalLoopInspection {
             Ok(value) => value,
             Err(failure) => return self.retire(ordinal, binder, Route::Generic, failure, None),
         };
-        let outcome = if let Some(address) = &self.address {
+        let outcome = if self.condition.is_some() {
+            self.condition_observed
+                .take()
+                .unwrap_or(Observed::Unreached)
+        } else if let Some(address) = &self.address {
             read(address, remaining)
         } else {
             Observed::Value(
@@ -828,7 +928,11 @@ impl LocalLoopInspection {
                 );
             }
         };
-        let outcome = if let Some(address) = &self.address {
+        let outcome = if self.condition.is_some() {
+            self.condition_observed
+                .take()
+                .unwrap_or(Observed::Unreached)
+        } else if let Some(address) = &self.address {
             if !self.ordered_const_proven {
                 return self.invalidate();
             }

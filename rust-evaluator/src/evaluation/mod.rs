@@ -2033,6 +2033,14 @@ fn evaluate_element_by_type_with_literal_observer(
                     );
                     let (active_branch, trace) =
                         resolve_conditional_group_condition(expression, resolver, state);
+                    if let Some(request) = state.local_loop_inspection.as_mut() {
+                        request.observe_condition(
+                            condition_context.lookup_id,
+                            &element,
+                            expression,
+                            &trace,
+                        );
+                    }
                     state.condition_evaluation_traces.push(serde_json::json!({
                         "elementId": id.clone(),
                         "trace": trace,

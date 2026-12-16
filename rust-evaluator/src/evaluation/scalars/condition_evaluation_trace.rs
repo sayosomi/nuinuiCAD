@@ -15,7 +15,7 @@ fn node_identity(node: &TypedScalarExpression) -> usize {
     node as *const TypedScalarExpression as usize
 }
 
-fn node_kind(node: &TypedScalarExpression) -> &'static str {
+pub(super) fn node_kind(node: &TypedScalarExpression) -> &'static str {
     match node {
         TypedScalarExpression::NumberLiteral { .. } => "numberLiteral",
         TypedScalarExpression::StringLiteral { .. } => "stringLiteral",
