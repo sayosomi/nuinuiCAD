@@ -3,6 +3,7 @@ import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
+import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import { isModuleShorthandArgument } from "./dslModuleParser";
 import { parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
@@ -30,9 +31,16 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
   const definition = callee ? analysis.definitionsByStatementId.get(callee.definitionStatementId) : undefined;
   if (!id || indexes.get(id) !== useIndex || instance?.statementId !== id ||
       instance.statementIndex !== useIndex || instance.calleeResolution !== "resolved" ||
-      instance.callerModuleDefinitionStatementId !== null || instance.authoredCalleeImport || !callee ||
+      instance.authoredCalleeImport || !callee ||
       definition?.statementId !== callee.definitionStatementId || definition.statementIndex !== callee.definitionStatementIndex ||
       indexes.get(definition.statementId) !== definition.statementIndex) return null;
+
+  const callerId = instance.callerModuleDefinitionStatementId;
+  const caller = callerId ? analysis.definitionsByStatementId.get(callerId) : undefined;
+  if (callerId !== null && (!caller || caller.statementId !== callerId || indexes.get(callerId) !== caller.statementIndex ||
+      moduleOwnerIndexOf(compiled.statements, useIndex) !== caller.statementIndex ||
+      moduleOwnerIndexOf(compiled.statements, definition.statementIndex) !== caller.statementIndex ||
+      namespace.scopeIndex.scopes.get(caller.bodyScopeId)?.openingStatementIndex !== caller.statementIndex)) return null;
 
   const selected = selectDslCaretTarget(use.arguments.flatMap((arg, argumentIndex) => {
     if (!arg.label || isModuleShorthandArgument(arg)) return [];
@@ -49,16 +57,24 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
   const binding = candidates.length === 1 ? candidates[0] : undefined;
   const formal = binding ? definition.parameters[binding.parameterIndex] : undefined;
   const value = binding?.value;
-  const kind = formal?.valueType?.kind;
+  const formalType = formal?.valueType;
+  const slotType = binding?.parameterValueType;
+  const optionalNumber = formal?.optional === true && formalType?.kind === "optional" &&
+    formalType.valueType.kind === "number" && slotType?.kind === "optional" && slotType.valueType.kind === "number";
+  const suppliedDefaultableNumber = formal?.optional === false && formalType?.kind === "number" &&
+    slotType?.kind === "number" && formal.defaultValue !== null && formal.defaultSpan !== null;
+  const kind = optionalNumber ? "number" : formalType?.kind;
   const same = (offset: { start: number; end: number } | null | undefined) =>
     offset?.start === arg.valueSpan.start && offset.end === arg.valueSpan.end;
-  if (!binding || !formal?.required || formal.parameterIndex !== binding.parameterIndex ||
+  if (!binding || !formal || (!formal.required && !optionalNumber && !suppliedDefaultableNumber) ||
+      (!formal.required && value?.kind !== "scalar") ||
+      (caller && (value?.kind !== "scalar" || !formal.required || kind !== "number")) || formal.parameterIndex !== binding.parameterIndex ||
       formal.name !== arg.label || binding.argumentLabel !== arg.label || binding.parameterName !== arg.label ||
-      binding.parameterValueType?.kind !== kind || binding.state !== "supplied" ||
+      slotType?.kind !== formalType?.kind || binding.state !== "supplied" ||
       binding.usesDefault || !same(binding.argumentSpan)) return null;
   const parsed = parseDslSourceReference(arg.value);
   if (parsed.kind !== "valid" || parsed.reference.pathText !== arg.value || parsed.reference.property !== null ||
-      parsed.reference.occurrenceIndex !== null) return null;
+      parsed.reference.occurrenceIndex !== null || (caller && parsed.reference.path.absolute)) return null;
   const proof = resolveSourceLexicalPathSegments(namespace, useIndex, parsed.reference.path);
   const declaration = proof.segments.at(-1);
   if (proof.lookup.kind !== "resolved" || !declaration || declaration.scopeId !== useScope ||
@@ -111,7 +127,10 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
         expression.ast.kind !== "reference" || expression.ast.localArgumentDotSpan ||
         expression.ast.name !== arg.value || !same(expression.ast.span) || !same(expression.ast.nameSpan) ||
         read?.resolution !== "resolved" || read.name !== arg.value || !same(read.nameSpan) ||
-        target?.kind !== "documentBinding" || target.bindingId !== bindingIdForStableStatementId(target.statementId) ||
+        !target || (target.kind !== "documentBinding" && target.kind !== "moduleLocal") ||
+        (caller ? target.kind !== "moduleLocal" || target.carryBindingId ||
+          moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== caller.statementIndex
+          : target.kind !== "documentBinding" || target.bindingId !== bindingIdForStableStatementId(target.statementId)) ||
         declaration.kind !== "typedDeclaration" || declaration.statement.kind !== "typedDeclaration" ||
         declaration.statement.bindingKind !== "const" || declaration.statement.valueType?.kind !== "number" ||
         declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex ||
@@ -123,11 +142,11 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
   // leading :: without a separator (p:::Group::Point). Do not widen the edit.
   const separated = /\s/u.test(logical?.logicalText[arg.valueSpan.start - 1] ?? "");
   const candidateProof = (path: DslReferencePath) => {
-    if (path.absolute && !separated) return false;
+    if (path.absolute && (caller || !separated)) return false;
     const lookup = resolveSourceLexicalPathSegments(namespace, useIndex, path);
     const candidate = lookup.segments.at(-1);
     return lookup.lookup.kind === "resolved" && candidate?.kind === declaration.kind &&
       candidate.statementId === declaration.statementId;
   };
-  return { reference: parsed.reference, range: span, declaration, terminalNamespace: undefined, candidateProof };
+  return { reference: parsed.reference, range: span, declaration, closedScopeId: caller?.bodyScopeId, terminalNamespace: undefined, candidateProof };
 };

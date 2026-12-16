@@ -24,7 +24,7 @@ import { layoutScaleAttrKey, placeAtAttrKey, placeNumericAttrKeys, printOverlapA
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, orderedProductFor, pointOffsetSpellingSiteAt, rootGeometrySpellingEndpoint, sourcePlacementFor } from "./dslReferenceSpellingSite";
 import { resolveLocalReferenceNameDeclaration } from "./dslReferenceNameSemantics";
-import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
+import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { GeometryValueProgramNode } from "./moduleGeometryValueProgram";
 import { documentRecordTypeIdentity, readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
@@ -1825,10 +1825,8 @@ export const localGeneratedPropertySpellingSiteAt = (
       version?.kind !== "declare" || version.declaredType.kind !== "number" ||
       version.initialState.kind === "poisoned" || version.scopeId !== useScope ||
       !initializer.forGroupOccurrenceTemplateElementId || initializer.elementId !== null) return null;
-  const selected = scalarSite(source, compiled, useIndex, caret, initializer);
   const index = initializer.forGroupOccurrenceIndex;
-  if (selected?.node !== initializer || index?.kind !== "numberLiteral" ||
-      !Number.isSafeInteger(index.value) || index.value < 0) return null;
+  if (!index || (index.kind !== "numberLiteral" && index.kind !== "reference")) return null;
   const props = site.expression.geometryProperties.filter(property =>
     sameSpan(property.elementNameSpan, initializer.elementNameSpan) &&
     sameSpan(property.propertySpan, initializer.propertySpan) && sameSpan(property.span, initializer.span));
@@ -1836,8 +1834,7 @@ export const localGeneratedPropertySpellingSiteAt = (
   const target = property?.target;
   if (property?.resolution !== "resolved" || property.geometryName !== initializer.elementName ||
       target?.kind !== "forGroupOccurrenceProperty" || target.property !== initializer.property ||
-      target.index?.ast.kind !== "numberLiteral" || target.index.ast.value !== index.value ||
-      !sameSpan(target.index.ast.span, index.span) || !target.occurrenceRange ||
+      !target.index || !sameSpan(target.index.ast.span, index.span) || !target.occurrenceRange ||
       target.occurrenceRange.start !== initializer.elementNameSpan.end ||
       !target.occurrenceIndexSpan || !sameSpan(target.occurrenceIndexSpan, index.span) ||
       JSON.stringify(target.stagePath ?? []) !== JSON.stringify(initializer.stagePath ?? []) ||
@@ -1854,8 +1851,47 @@ export const localGeneratedPropertySpellingSiteAt = (
   if (proof.lookup.kind !== "resolved" || declaration?.kind !== "geometry" ||
       declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex ||
       rootLoopFor(declaration.scopeId)?.id !== loop.id) return null;
-  return { reference: parsed.reference, range: selected.span, declaration,
-    closedScopeId: loop.id, terminalNamespace: undefined };
+  if (index.kind === "numberLiteral") {
+    if (target.index.ast.kind !== "numberLiteral" || target.index.ast.value !== index.value ||
+        !Number.isSafeInteger(index.value) || index.value < 0) return null;
+    const selected = scalarSite(source, compiled, useIndex, caret, initializer);
+    return selected?.node === initializer ? { reference: parsed.reference, range: selected.span, declaration,
+      closedScopeId: loop.id, terminalNamespace: undefined } : null;
+  }
+
+  // Select the index token independently, retaining both the template
+  // above and the exact root const version captured for this occurrence.
+  // Loop-local computed index bindings are not admitted by the Rust route.
+  const indexRead = target.index.references.length === 1 ? target.index.references[0] : undefined;
+  const checked = indexRead?.target;
+  if (index.type?.kind !== "number" || !index.bindingId || target.index.type?.kind !== "number" ||
+      target.index.ast.kind !== "reference" || target.index.ast.name !== index.name ||
+      !sameSpan(index.nameSpan, index.span) || !sameSpan(target.index.ast.nameSpan, index.nameSpan) ||
+      indexRead?.resolution !== "resolved" || checked?.kind !== "documentBinding" ||
+      checked.bindingId !== index.bindingId || indexRead.name !== index.name ||
+      !sameSpan(indexRead.nameSpan, index.nameSpan)) return null;
+  const indexPhysical = exactPhysicalSpan(compiled.spans, use, index.nameSpan);
+  const indexStart = indexPhysical?.segments.length === 1 ? indexPhysical.segments[0]?.from : undefined;
+  const selected = indexStart === undefined ? null : scalarSite(source, compiled, useIndex, indexStart, index);
+  if (selected?.node !== index) return null;
+  const result = resolvedScalarOccurrenceSpellingAt(source, compiled, use, useIndex, caret, {
+    selected, nameSpan: index.nameSpan, sourceExpression: target.index, sourceOrder: version.sourceOrder,
+    resolutionSite: { scopeId: useScope, statementIndex: useIndex },
+    ownerSite: { kind: "initializer", bindingId: version.bindingId }
+  });
+  if (!result || result.declaration.scopeId !== scopeIndex.rootScopeId ||
+      result.declaration.statementId !== checked.statementId || result.declaration.statementIndex !== checked.statementIndex) return null;
+  if (classifyDslCaretHit(result.range, caret, source.normalizedSource.length) === "none") {
+    const receiver = scalarSite(source, compiled, useIndex, caret, initializer);
+    return receiver?.node === initializer ? { reference: parsed.reference, range: receiver.span, declaration,
+      closedScopeId: loop.id, terminalNamespace: undefined } : null;
+  }
+  const candidateProof = (path: DslReferencePath) => {
+    const resolved = resolveSourceLexicalPath(namespace, useIndex, path);
+    return resolved.kind === "resolved" && resolved.declaration === result.declaration &&
+      result.bindingProof(formatDslReferencePath(path));
+  };
+  return { ...result, terminalNamespace: undefined, candidateProof };
 };
 
 /** M1: a nested Module's parameter default is evaluated at its declaration
