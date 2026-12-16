@@ -2,15 +2,16 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject
 import { candidateWheelDeltaFor } from "../components/canvasCandidateWheel";
 import type { ScreenPoint } from "../components/DrawingCanvasHitTest";
 import type { ViewportSize } from "../components/canvasViewport";
-import { canvasReferenceCopyPopupFits } from "./useVSCodeCanvasReferenceCopy";
+import { canvasReferenceArrayPreviewIsReadable, canvasReferenceCopyPopupFits } from "./useVSCodeCanvasReferenceCopy";
 import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
 import { referencePickBrowseTree, visibleReferenceCopyRows } from "./referencePickCandidatePresentation";
 import { referencePickAuthoredText, referencePickReferenceKey, referencePickSourceForReference } from "./referencePickProtocol";
 import { activeBrowseRow, navigateReferencePickTree, referencePickPopupCanScroll, referencePickPopupForWheel } from "./referencePickTreeNavigation";
+import { CANVAS_REFERENCE_COPY_ARRAY_KEY } from "./canvasReferenceCopyProtocol";
 import { VSCodeReferencePickCandidateTree } from "./VSCodeReferencePickCandidateTree";
 
 export const VSCodeCanvasReferenceCopyPopup = ({
-  viewportSize, visibleTopInset, selectionAnchor, focusRef, restoreFocus, elementId, leaves, label, onChoose, onCancel
+  viewportSize, visibleTopInset, selectionAnchor, focusRef, restoreFocus, elementId, leaves, batchPreview, label, onChoose, onCancel
 }: {
   viewportSize: ViewportSize;
   visibleTopInset: number;
@@ -19,11 +20,13 @@ export const VSCodeCanvasReferenceCopyPopup = ({
   restoreFocus: () => void;
   elementId: string;
   leaves: readonly CanvasReferenceCopyLeaf[];
+  batchPreview?: { count: number; text: string };
   label: string;
   onChoose: (key: string) => void;
   onCancel: () => void;
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
+  const firstLinePresented = useRef(false);
   const tree = useMemo(() => {
     // Present the spelling already attached to this proof. The popup does
     // not recompile, infer owners from names, or change the confirmation key.
@@ -37,9 +40,14 @@ export const VSCodeCanvasReferenceCopyPopup = ({
     })), authored ? true : undefined);
   }, [elementId, leaves]);
   const [state, setState] = useState<{ activeId?: string; expanded: ReadonlySet<string> }>(() => ({ expanded: new Set() }));
-  const bodyLabel = document.documentElement.lang.startsWith("ja") ? "本体" : "Body";
+  const ja = document.documentElement.lang.startsWith("ja");
+  const bodyLabel = ja ? "本体" : "Body";
+  const standaloneCopy = useMemo(() => batchPreview && ({
+    id: CANVAS_REFERENCE_COPY_ARRAY_KEY, text: batchPreview.text,
+    heading: ja ? `${batchPreview.count}件の参照` : `${batchPreview.count} references`
+  }), [batchPreview, ja]);
   const rows = useMemo(() => visibleReferenceCopyRows(tree, state.expanded, bodyLabel), [state.expanded, tree, bodyLabel]);
-  const active = activeBrowseRow(rows, state.activeId);
+  const activeId = standaloneCopy?.id ?? activeBrowseRow(rows, state.activeId)?.node.id;
   const anchor = selectionAnchor && Number.isFinite(selectionAnchor.x) && Number.isFinite(selectionAnchor.y)
     ? {
         x: Math.min(viewportSize.width, Math.max(0, selectionAnchor.x)),
@@ -48,17 +56,71 @@ export const VSCodeCanvasReferenceCopyPopup = ({
     : { x: viewportSize.width / 2, y: visibleTopInset + (viewportSize.height - visibleTopInset) / 2 };
   const remainder = useRef(0);
   const navigate = useCallback((key: string | number, clickedId?: string) => {
+    if (batchPreview) {
+      if (key === "Enter" || (key === "click" && clickedId === CANVAS_REFERENCE_COPY_ARRAY_KEY)) {
+        const owner = rootRef.current?.parentElement;
+        if (!owner || !firstLinePresented.current || !canvasReferenceArrayPreviewIsReadable(owner, false)) {
+          onCancel();
+          return;
+        }
+        onChoose(CANVAS_REFERENCE_COPY_ARRAY_KEY);
+      }
+      return;
+    }
     const result = navigateReferencePickTree(rows, state, key, clickedId);
     if (result?.kind === "navigate") setState(result.state);
     if (result?.kind === "activate") {
       const key = JSON.stringify([referencePickReferenceKey(result.node.hit.option.reference), result.node.property ?? null]);
       if (leaves.some(leaf => leaf.key === key)) onChoose(key);
     }
-  }, [leaves, onChoose, rows, state]);
+  }, [batchPreview, leaves, onCancel, onChoose, rows, state]);
+
+  const fits = canvasReferenceCopyPopupFits(viewportSize, visibleTopInset, batchPreview ? true : undefined);
+  useLayoutEffect(() => {
+    if (!fits || !activeId) onCancel();
+  }, [activeId, fits, onCancel]);
 
   useLayoutEffect(() => {
-    if (!canvasReferenceCopyPopupFits(viewportSize, visibleTopInset) || !active) onCancel();
-  }, [active, onCancel, viewportSize, visibleTopInset]);
+    if (!fits || !batchPreview) return;
+    const owner = rootRef.current?.parentElement;
+    if (!owner) return;
+    const observe = () => {
+      if (!canvasReferenceArrayPreviewIsReadable(owner, !firstLinePresented.current)) {
+        onCancel();
+        return;
+      }
+      if (!firstLinePresented.current) {
+        const viewport = focusRef.current ?? owner.closest("[data-canvas-viewport]");
+        const active = document.activeElement;
+        const tree = rootRef.current?.querySelector<HTMLElement>('[role="tree"]');
+        if (!tree || (active !== document.body && active && !viewport?.contains(active))) {
+          onCancel();
+          return;
+        }
+        // The shared tree's mount effect may run before the measured popup
+        // becomes visible. Only take focus once the first row can be read.
+        tree.focus({ preventScroll: true });
+        if (document.activeElement !== tree) {
+          onCancel();
+          return;
+        }
+        firstLinePresented.current = true;
+        if (rootRef.current) rootRef.current.dataset.arrayPreviewPresented = "true";
+      }
+    };
+    // The shared popup measures and exposes itself in a layout effect.
+    // Inspect the resulting aperture before a key/click can confirm.
+    const frame = window.requestAnimationFrame(observe);
+    const popup = rootRef.current?.querySelector('[data-canvas-popup-bounded="true"]');
+    const resize = popup && typeof ResizeObserver !== "undefined" ? new ResizeObserver(observe) : null;
+    const label = popup?.querySelector('[role="treeitem"] > strong');
+    if (popup) resize?.observe(popup);
+    if (label) resize?.observe(label);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      resize?.disconnect();
+    };
+  }, [batchPreview, fits, focusRef, onCancel, viewportSize.height, viewportSize.width, visibleTopInset]);
 
   useLayoutEffect(() => {
     const viewport = focusRef.current ?? rootRef.current?.closest<HTMLElement>("[data-canvas-viewport]");
@@ -102,9 +164,9 @@ export const VSCodeCanvasReferenceCopyPopup = ({
     };
   }, [focusRef, navigate, onCancel, viewportSize.height]);
 
-  if (!active || !canvasReferenceCopyPopupFits(viewportSize, visibleTopInset)) return null;
+  if (!activeId || !fits) return null;
   return (
-    <div ref={rootRef} data-canvas-reference-copy-ui="true">
+    <div ref={rootRef} data-canvas-reference-copy-ui="true" data-canvas-reference-array={batchPreview ? "" : undefined}>
       <VSCodeReferencePickCandidateTree
         anchor={anchor}
         viewportSize={viewportSize}
@@ -112,7 +174,8 @@ export const VSCodeCanvasReferenceCopyPopup = ({
         rows={rows}
         leafAffordance="copy"
         expanded={state.expanded}
-        activeId={active.node.id}
+        activeId={activeId}
+        standaloneCopy={standaloneCopy}
         ariaLabel={label}
         detailFor={() => ""}
         onActivate={id => navigate("click", id)}

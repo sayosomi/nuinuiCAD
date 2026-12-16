@@ -15,6 +15,7 @@ export const VSCodeReferencePickCandidateTree = ({
   activeId,
   ariaLabel,
   leafAffordance,
+  standaloneCopy,
   detailFor,
   onActivate,
   onRestoreFocus
@@ -27,6 +28,7 @@ export const VSCodeReferencePickCandidateTree = ({
   activeId: string;
   ariaLabel: string;
   leafAffordance?: "copy" | "pick";
+  standaloneCopy?: { id: string; heading: string; text: string };
   detailFor: (node: ReferencePickBrowseRow["node"]) => string;
   onActivate: (id: string) => void;
   onRestoreFocus: () => void;
@@ -34,9 +36,9 @@ export const VSCodeReferencePickCandidateTree = ({
   const idPrefix = useId();
   const treeRef = useRef<HTMLDivElement>(null);
   const [popupMeasurementRevision, setPopupMeasurementRevision] = useState(0);
-  const activeIndex = rows.findIndex(({ node }) => node.id === activeId);
+  const activeIndex = standaloneCopy ? 0 : rows.findIndex(({ node }) => node.id === activeId);
   const itemId = (index: number) => `${idPrefix}-${index}`;
-  const measurementKey = JSON.stringify(rows.map(({ node, heading }) => [node.id, node.label, heading?.label, detailFor(node)]));
+  const measurementKey = JSON.stringify(standaloneCopy ?? rows.map(({ node, heading }) => [node.id, node.label, heading?.label, detailFor(node)]));
   const onPopupMeasured = useCallback(() => {
     setPopupMeasurementRevision((revision) => revision + 1);
   }, []);
@@ -51,6 +53,7 @@ export const VSCodeReferencePickCandidateTree = ({
     };
   }, [onRestoreFocus]);
   useLayoutEffect(() => {
+    if (standaloneCopy) return; // Leave a wrapping array at its natural scroll position.
     const tree = treeRef.current;
     const row = tree?.querySelector<HTMLElement>('[aria-selected="true"]');
     if (!row) return;
@@ -66,7 +69,7 @@ export const VSCodeReferencePickCandidateTree = ({
     const scrollBottom = scrollTop + popup.clientHeight;
     if (rowRect.top < scrollTop) popup.scrollTop -= scrollTop - rowRect.top;
     else if (rowRect.bottom > scrollBottom) popup.scrollTop += rowRect.bottom - scrollBottom;
-  }, [activeId, activeIndex, measurementKey, popupMeasurementRevision, viewportSize.height, viewportSize.width, visibleTopInset]);
+  }, [activeId, activeIndex, measurementKey, popupMeasurementRevision, viewportSize.height, viewportSize.width, visibleTopInset, standaloneCopy]);
 
   const groups: { heading: NonNullable<ReferencePickBrowseRow["heading"]>; items: { row: ReferencePickBrowseRow; index: number }[] }[] = [];
   rows.forEach((row, index) => {
@@ -76,16 +79,16 @@ export const VSCodeReferencePickCandidateTree = ({
     else groups.push({ heading: row.heading, items: [{ row, index }] });
   });
 
-  const renderRow = ({ node, level, position, siblingCount }: ReferencePickBrowseRow, index: number) => {
-    const isExpanded = node.kind === "branch" ? expanded.has(node.id) : undefined;
-    const active = node.id === activeId;
-    const detail = detailFor(node);
+  const renderItem = ({ key, label, level, position, siblingCount, isExpanded, detail }: {
+    key: string; label: string; level: number; position: number; siblingCount: number; isExpanded?: boolean; detail: string;
+  }, index: number) => {
+    const active = key === activeId;
     const id = itemId(index);
     const labelId = `${id}-label`;
     const detailId = `${id}-detail`;
     return (
       <button
-        key={node.id}
+        key={key}
         id={id}
         aria-labelledby={detail ? `${labelId} ${detailId}` : labelId}
         type="button"
@@ -101,18 +104,22 @@ export const VSCodeReferencePickCandidateTree = ({
         onPointerDown={event => event.preventDefault()}
         onClick={() => {
           treeRef.current?.focus({ preventScroll: true });
-          onActivate(node.id);
+          onActivate(key);
         }}
       >
         <strong id={labelId}>
           {isExpanded !== undefined ? <ReferenceCandidateAffordance kind="disclosure" expanded={isExpanded} legacyText={!leafAffordance} />
             : leafAffordance ? <ReferenceCandidateAffordance kind={leafAffordance} /> : null}
-          {node.label}
+          {label}
         </strong>
         {detail ? <small id={detailId}>{detail}</small> : null}
       </button>
     );
   };
+
+  const renderRow = ({ node, level, position, siblingCount }: ReferencePickBrowseRow, index: number) =>
+    renderItem({ key: node.id, label: node.label, level, position, siblingCount,
+      isExpanded: node.kind === "branch" ? expanded.has(node.id) : undefined, detail: detailFor(node) }, index);
 
   return (
     <CanvasMeasuredPopup
@@ -135,7 +142,14 @@ export const VSCodeReferencePickCandidateTree = ({
           ? { maxHeight: Math.max(0, Math.min(418, viewportSize.height - 2 * CANVAS_POPUP_MARGIN_PX - 2)) }
           : undefined}
       >
-        {rows[0]?.heading ? groups.map(({ heading, items }, index) => {
+        {standaloneCopy ? (
+          <div role="group" aria-labelledby={`${idPrefix}-array-heading`}>
+            <div role="heading" aria-level={3} id={`${idPrefix}-array-heading`} className="canvas-reference-copy-heading">
+              {standaloneCopy.heading}
+            </div>
+            {renderItem({ key: standaloneCopy.id, label: standaloneCopy.text, level: 1, position: 1, siblingCount: 1, detail: "" }, 0)}
+          </div>
+        ) : rows[0]?.heading ? groups.map(({ heading, items }, index) => {
           const headingId = `${idPrefix}-heading-${index}`;
           return (
             <div role="group" aria-labelledby={headingId} key={heading.id}>

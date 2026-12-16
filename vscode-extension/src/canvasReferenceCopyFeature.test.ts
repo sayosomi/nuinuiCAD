@@ -205,7 +205,7 @@ it("#2053 retains a refusal independently of clipboard availability and retires 
   expect(feature.privateRefusalGeneration()).toBeUndefined();
 });
 
-it("copies verified body references in selection order", async () => {
+it("#2246 previews exact authored body references before writing in selection order", async () => {
   const stagedAuthoredGeometry = true;
   const { CANVAS_REFERENCE_COPY_ARRAY_KEY } = await import("../../src/vscode/canvasReferenceCopyProtocol");
   const { referencePickReferenceKey } = await import("../../src/vscode/referencePickProtocol");
@@ -233,7 +233,11 @@ it("copies verified body references in selection order", async () => {
   await feature.requestBatch(stamp);
   expect(post).toHaveBeenCalledExactlyOnceWith({ ...stamp, requestId: 1, type: "canvasReferenceCopyCollectBatch" });
   await feature.publishBatch(1, 1, members);
-  expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "canvasReferenceCopyOpen", batch: true }));
+  expect(post).toHaveBeenCalledWith({
+    type: "canvasReferenceCopyOpen", requestId: 1, generation: 1, batch: true,
+    batchPresentation: { kind: "preview", count: 2, incarnationId: stamp.incarnationId, text: "[G::I.Straight, Point]" }
+  });
+  expect(write).not.toHaveBeenCalled();
   await feature.receive({ ...selected, type: "canvasReferenceCopyLeaf" });
   expect(write).not.toHaveBeenCalled();
   const ack = { ...selected, type: "canvasReferenceCopyConfirmed" } as const;
@@ -255,6 +259,18 @@ it("copies verified body references in selection order", async () => {
   await feature.receive({ ...selected, requestId: 3, type: "canvasReferenceCopyLeaf" });
   await feature.receive({ ...ack, requestId: 3 });
   expect(write).toHaveBeenCalledTimes(3);
+
+  // If a reused proof object changes its authored spelling after preview, do
+  // not re-spell under the user's feet or treat the text they saw as authority.
+  await feature.requestBatch(stamp);
+  await feature.publishBatch(4, 1, members);
+  await feature.receive({ ...selected, requestId: 4, type: "canvasReferenceCopyLeaf" });
+  members[0]!.leaves[1]!.reference.authoredMember!.name = "Changed";
+  await feature.receive({ ...ack, requestId: 4 });
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(post).toHaveBeenLastCalledWith({
+    type: "canvasReferenceCopyFinish", requestId: 4, generation: 1, batchIncarnationId: stamp.incarnationId
+  });
 });
 
 it("rejects the whole body-array if any member is unproven or selection changes before the write", async () => {
@@ -277,6 +293,10 @@ it("rejects the whole body-array if any member is unproven or selection changes 
     ]);
   };
   await run(1);
+  expect(post).toHaveBeenCalledWith({
+    type: "canvasReferenceCopyOpen", requestId: 1, generation: 1, batch: true,
+    batchPresentation: { kind: "refusal", count: 2, incarnationId: stamp.incarnationId }
+  });
   const selected = { requestId: 1, generation: 1, leafKey: CANVAS_REFERENCE_COPY_ARRAY_KEY } as const;
   await feature.receive({ ...selected, type: "canvasReferenceCopyLeaf" });
   await feature.receive({ ...selected, type: "canvasReferenceCopyConfirmed" });

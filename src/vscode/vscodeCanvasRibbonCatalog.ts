@@ -15,6 +15,7 @@ export const vscodeCanvasRibbonCommandIds: readonly VscodeCanvasRibbonCommandId[
   "toggleCanvasGeometryNames",
   "toggleCanvasDirectionArrows",
   "toggleCanvasFills",
+  "toggleCanvasDraggableTargets",
   "toggleCanvasGrid",
   "configureCanvasGrid",
   "toggleCanvasGridSnap"
@@ -26,6 +27,7 @@ export type VscodeCanvasRibbonCommandContext = {
   showCanvasPoints: boolean;
   showCanvasDirectionArrows?: boolean;
   showCanvasFills?: boolean;
+  showCanvasDraggableTargets?: boolean;
   canvasGridEnabled?: boolean;
   canvasGridSpacingMm?: number;
   canvasGridMajorEvery?: number;
@@ -57,6 +59,7 @@ const sharedLabel = (commandId: Exclude<
   toggleCanvasGeometryNames: viewModeCommandDefinitions.toggleCanvasGeometryNames,
   toggleCanvasPoints: viewModeCommandDefinitions.toggleCanvasPoints,
   toggleCanvasFills: viewModeCommandDefinitions.toggleCanvasFills,
+  toggleCanvasDraggableTargets: viewModeCommandDefinitions.toggleCanvasDraggableTargets,
   toggleCanvasDirectionArrows: viewModeCommandDefinitions.toggleCanvasDirectionArrows
 } as Record<string, { label: string }>)[commandId].label;
 
@@ -142,6 +145,15 @@ export const vscodeCanvasRibbonCommandCatalog: Record<
     sharedCommandId: "toggleCanvasFills",
     isAvailable: available,
     isPressed: ({ showCanvasFills }) => showCanvasFills ?? true
+  },
+  toggleCanvasDraggableTargets: {
+    id: "toggleCanvasDraggableTargets",
+    label: "Draggable Targets",
+    description: "Show or hide the points and handles you can drag.",
+    icon: "move",
+    sharedCommandId: "toggleCanvasDraggableTargets",
+    isAvailable: available,
+    isPressed: ({ showCanvasDraggableTargets }) => showCanvasDraggableTargets === true
   },
   toggleCanvasGrid: {
     id: "toggleCanvasGrid",

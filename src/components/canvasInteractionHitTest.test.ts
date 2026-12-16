@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   hitTestBezierHandle,
+  hitTestBezierHandles,
   hitTestPointPickCandidates,
   squaredScreenDistance
 } from "./canvasInteractionHitTest";
@@ -50,4 +51,12 @@ describe("canvasInteractionHitTest", () => {
         .map((item) => item.id)
     ).toEqual(["point"]);
   });
+});
+
+it("#2401 retains the distinct identities of coincident handles on the same curve", () => {
+  const start = { id: "curve:start", control: { x: 20, y: 15 } };
+  const incoming = { id: "curve:knot-2:incoming", control: { x: 20, y: 15 } };
+  const far = { id: "curve:end", control: { x: 72, y: 90 } };
+  expect(hitTestBezierHandles({ x: 20, y: 15 }, [start, incoming, far], 6)).toEqual([incoming, start]);
+  expect(hitTestBezierHandle({ x: 20, y: 15 }, [start, incoming, far], 6)).toBe(incoming);
 });

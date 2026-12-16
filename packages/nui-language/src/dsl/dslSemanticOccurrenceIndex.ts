@@ -74,7 +74,7 @@ import type { CompiledNumericBinding } from "../scalars/numericBindingCompiler";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
 import type { ElementId } from "../types/geometry";
 import { createModifierAuthoringIndex } from "./dslModifierAuthoringIndex";
-import { modifierConstExpectedType, modifierConstReference, modifierPublicColorReference, parseModifierConstLiteral } from "./dslModifierAuthoring";
+import { isModifierColorProperty, modifierConstExpectedType, modifierConstReference, modifierPublicColorReference, parseModifierConstLiteral } from "./dslModifierAuthoring";
 import { numericValueSpan } from "./dslCompiledGeometryProperty";
 import { resolveParameterValueSpan } from "./dslParameterSpans";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
@@ -371,7 +371,7 @@ const addTypedOccurrences = (
       if (!name) return;
       const moduleAnalysis = compiled.moduleSemanticAnalysis;
       const ids = compiled.statementMap?.statementIdByStatementIndex;
-      if ((statement.property.key === "color" || statement.property.key === "fill") && moduleAnalysis && ids &&
+      if (isModifierColorProperty(statement.property.key) && moduleAnalysis && ids &&
           resolveStyleModuleParameter(namespace, ids, moduleAnalysis, ownerIndex, name).kind !== "other") return;
       const target = resolveSourceLexicalDeclaration(namespace, ownerIndex, name);
       if (target.kind !== "resolved" || target.declaration.kind !== "typedDeclaration") return;
@@ -2165,7 +2165,7 @@ const addModuleOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence)
   const moduleAnalysis = compiled.moduleSemanticAnalysis;
   const ids = compiled.statementMap?.statementIdByStatementIndex;
   if (namespace && moduleAnalysis && ids) compiled.statements.forEach((statement, statementIndex) => {
-    if (statement.kind !== "modifierProperty" || (statement.property.key !== "color" && statement.property.key !== "fill")) return;
+    if (statement.kind !== "modifierProperty" || !isModifierColorProperty(statement.property.key)) return;
     const ownerIndex = statement.enclosing?.statementIndex;
     const name = modifierConstReference(statement.property.key, statement.property.value);
     if (!name || ownerIndex === undefined || compiled.statements[ownerIndex]?.kind !== "modifierDefinition") return;

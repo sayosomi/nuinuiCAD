@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fixtureJson from "../../test/fixtures/typed-expressions.json";
-import { evaluateTypedExpression, evaluateTypedExpressionWithGeometryDemands, GeometryMaterializationDemand, type ScalarEvaluationEnvironment } from "./expressionEvaluator";
+import { createTypedExpressionEvaluation, evaluateTypedExpression, evaluateTypedExpressionWithGeometryDemands, GeometryMaterializationDemand, ScalarBindingDemand, type ScalarEvaluationEnvironment } from "./expressionEvaluator";
 import type { BuiltinFunctionName } from "@nuinuicad/nui-language";
 import {
   buildMockEnvironment,
@@ -1119,4 +1119,59 @@ describe("geometry operand demand continuation", () => {
     expect(reads).toEqual(["condition","index"]);
     expect(demands).toBe(1);
   });
+});
+
+it("#2153 S1 resumes a demanded index before a distinct mapped geometry demand", () => {
+  const span = {start: 0, end: 0};
+  const index: TypedScalarExpression = {kind: "reference", span, nameSpan: span, name: "index", bindingId: "index", type: {kind: "number"}};
+  const selected = geometryBuiltinCall("distance", [
+    geometryReference("point", {
+      kind: "geometryCollectionIndex", statementId: "mapped", statementIndex: 0, geometryType: "point",
+      collectionValueId: "mapped", collectionLength: 2, targetSourceOrder: 0, index
+    }),
+    geometryReference("point", geometryTarget("origin", 0, "point"))
+  ]);
+  const target: Extract<GeometryInputTarget, {kind: "geometryValueMap"}> = {
+    kind: "geometryValueMap",
+    occurrence: {sourceStatementId: "mapped", instancePath: [], mappedMemberIndex: 1},
+    binderId: "binder", geometryType: "point", source: {kind: "coordinate", anchor: {mode: "coordinate", x: 10, y: 0}},
+    program: {kind: "coordinate", x: numberLiteral(10), y: numberLiteral(0)}, executionPosition: 0, declaredInterfaceType: "point"
+  };
+  const bindingDemand = new ScalarBindingDemand("index");
+  const geometryDemand = new GeometryMaterializationDemand(target, 3);
+  let bindingReady = false;
+  let geometryReady = false;
+  const trace: string[] = [];
+  const observed: Array<readonly [TypedScalarExpression, ScalarEvaluation]> = [];
+  const execution = createTypedExpressionEvaluation(selected, {
+    lookupBinding: id => {
+      expect(id).toBe("index");
+      trace.push("index");
+      if (!bindingReady) throw bindingDemand;
+      return {status: "ok", type: {kind: "number"}, value: {kind: "number", value: 1}};
+    },
+    lookupGeometryCollectionEndpoint: (_target, ordinal) => {
+      trace.push(`member:${ordinal}`);
+      if (!geometryReady) throw geometryDemand;
+      return {kind: "value", geometry: {kind: "point", x: 10, y: 0}};
+    },
+    lookupGeometryTarget: () => {
+      trace.push("origin");
+      return {kind: "point", x: 0, y: 0};
+    },
+    onExpressionEvaluated: (node, value) => { observed.push([node, value]); }
+  });
+
+  expect(execution.next()).toEqual({done: false, value: bindingDemand});
+  expect(trace).toEqual(["index"]);
+  expect(observed).toEqual([]);
+  bindingReady = true;
+  expect(execution.next()).toEqual({done: false, value: geometryDemand});
+  expect(trace).toEqual(["index", "index", "member:1"]);
+  expect(observed.map(([node]) => node)).toEqual([index]);
+  expect(geometryDemand.target.occurrence).toEqual({sourceStatementId: "mapped", instancePath: [], mappedMemberIndex: 1});
+  geometryReady = true;
+  expect(execution.next()).toEqual({done: true, value: {status: "ok", type: {kind: "number"}, value: {kind: "number", value: 10}}});
+  expect(trace).toEqual(["index", "index", "member:1", "member:1", "origin"]);
+  expect(observed.map(([node]) => node)).toEqual([index, selected]);
 });

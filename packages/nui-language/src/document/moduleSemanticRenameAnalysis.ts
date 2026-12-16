@@ -4,7 +4,7 @@ import type { CompiledDslDocument } from "../dsl/dslDocument";
 import { compileSourceSemanticRenameCandidate } from "./sourceSemanticRenameCandidate";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey } from "../dsl/dslSemanticOccurrenceIndex";
 import { parseGeometryArrayDeferredModuleExportId } from "../dsl/geometryArraySemanticAnalysis";
-import { modifierPublicColorReference } from "../dsl/dslModifierAuthoring";
+import { isModifierColorProperty, modifierPublicColorReference } from "../dsl/dslModifierAuthoring";
 import { isAuthoredDslIdentifierChar } from "../dsl/dslTokens";
 import {
   createModuleSemanticRangeIndex,
@@ -270,7 +270,7 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument, r
       proof.slotBlockStatementId, proof.slotEntryIndex, proof.layerStatementId, proof.documentId ?? null]] : [];
   }));
   const styleProperties = new Map(compiled.statements.flatMap((statement, index) =>
-    statement.kind === "modifierProperty" && (statement.property.key === "color" || statement.property.key === "fill")
+    statement.kind === "modifierProperty" && isModifierColorProperty(statement.property.key)
       ? [[index, { segments: statement.physicalSpan.segments, public: publicStyleProperty(statement) }]] as const
       : []));
   const styleReferences = styleProperties.size ? createDslSemanticOccurrenceIndex(compiled).occurrences.flatMap(occurrence => {

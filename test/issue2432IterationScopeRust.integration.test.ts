@@ -1,0 +1,193 @@
+import { isAbsolute } from "node:path";
+import { describe, expect, inject, it } from "vitest";
+import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
+import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
+import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
+import { createRustStdioParityClient, fixtureFromSource, isRustEligibleFixture, optionsFor } from "./evaluationParitySupport";
+
+const orderControl = ["for j in range(min: 0, max: 1, step: 1) carry ignored: number = 0 {",
+  "  next ignored = ignored + 1", "}"];
+const immutableRust = () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable canonical Rust stdio");
+  return createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+};
+
+it.each([
+  { condition: true, ordered: false }, { condition: false, ordered: false },
+  { condition: true, ordered: true }, { condition: false, ordered: true }
+])("#2432 standalone if($condition) preserves real conditional state (ordered=$ordered)", async ({ condition, ordered }) => {
+  const fixture = fixtureFromSource(["nui 1", ...(ordered ? orderControl : []), `if (${condition}) {`,
+    "  const value: number = 12", "  point P = coordinate(x: value, y: 0)", "}"].join("\r\n"), true);
+  expect(fixture.compiled?.diagnostics).toEqual([]);
+  expect(isRustEligibleFixture(fixture)).toBe(true);
+  const options = optionsFor(fixture);
+  const input = buildRustEvaluationInput(fixture.elements, options);
+  expect(Boolean(options.bindingVersions?.requiresExecutionOrdering)).toBe(ordered);
+  expect(Boolean(input.bindingVersions)).toBe(ordered);
+  expect(Boolean(input.scalarProgram)).toBe(!ordered);
+  const owner = fixture.elements.find(element => element.type === "conditionalGroup");
+  const point = fixture.elements.find(element => element.name === "P");
+  if (!owner || !point) throw new Error("missing actual branch or point");
+  const rust = immutableRust();
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(input)]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect(evaluated.conditionEvaluationTraces?.get(owner.id)?.finalEvaluation).toMatchObject({
+        status: "ok", value: { kind: "boolean", value: condition }
+      });
+      if (condition) {
+        expect(evaluated.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 12, y: 0 });
+      } else {
+        expect(evaluated.computedGeometry.has(point.id)).toBe(false);
+      }
+      expect(evaluated.conditionInactiveElementIds?.has(point.id)).toBe(!condition);
+      expect(evaluated.effectiveEnabledElementIds?.has(point.id)).toBe(condition);
+    }
+  } finally { await rust.dispose(); }
+});
+
+describe("#2432 exact ordinary iteration bindings through Group and if", () => {
+  const loop = "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {";
+  const body = ["const local: number = i + 12", "point P = coordinate(x: local, y: 0)"];
+  const indent = (lines: string[]) => lines.map(line => "  " + line);
+  const group = (lines: string[]) => ["group Shape {", ...indent(lines), "}"];
+  const branch = (condition: string, lines: string[]) => [`if (${condition}) {`, ...indent(lines), "}"];
+  const withinLoop = (lines: string[]) => [loop, ...indent(lines), "}"];
+  const cases = [
+    { label: "direct body", source: withinLoop(body), xs: [12, 13], paths: [[0], [1]] },
+    { label: "Group", source: withinLoop(group(body)), xs: [12, 13], paths: [[0], [1]] },
+    { label: "if", source: withinLoop(branch("i == 0", body)), xs: [12], paths: [[0]], traces: [true, false] },
+    { label: "Group then if", source: withinLoop(group(branch("i == 0", body))), xs: [12], paths: [[0]], traces: [true, false] },
+    { label: "if then Group", source: withinLoop(branch("i == 0", group(body))), xs: [12], paths: [[0]], traces: [true, false] },
+    { label: "inactive only", source: withinLoop(branch("false", body)), xs: [], paths: [], traces: [false, false] },
+    { label: "equal locals stay per occurrence", source: withinLoop(group([
+      "const local: number = 12", "point P = coordinate(x: local, y: 0)"
+    ])), xs: [12, 12], paths: [[0], [1]] },
+    { label: "local-to-local plus second drawable", source: withinLoop(group([
+      "const helper: number = i + 10", "const local: number = helper + 2", "point P = coordinate(x: local, y: 0)",
+      "point Q = coordinate(x: local + 5, y: 1)"
+    ])), xs: [12, 13], paths: [[0], [1]], qs: [17, 18] },
+    { label: "outer and inner independently", source: withinLoop([
+      "for k in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      ...indent(group(["const local: number = i * 10 + k", "point P = coordinate(x: local, y: 0)"])), "}"
+    ]), xs: [0, 1, 10, 11], paths: [[0, 0], [0, 1], [1, 0], [1, 1]], binders: { local: "k" } },
+    { label: "nested reads the exact outer local", source: withinLoop(group([
+      "const helper: number = i * 10", "for k in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      ...indent(group(["const local: number = helper + k", "point P = coordinate(x: local, y: 0)"])), "}"
+    ])), xs: [0, 1, 10, 11], paths: [[0, 0], [0, 1], [1, 0], [1, 1]], binders: { local: "k", helper: "i" } },
+    { label: "same-name root and local retain distinct bindings", source: [
+      "const local: number = 99", ...withinLoop(group(body))
+    ], xs: [12, 13], paths: [[0], [1]], rootShadow: 99 },
+    { label: "empty collection", source: ["const empty: number[] = []", "for i in empty {", ...indent(group(body)), "}"],
+      xs: [], paths: [] },
+    { label: "number collection values differ from ordinals", source: [
+      "const values: number[] = [7, 19]", "for n in values {",
+      ...indent(group(["const local: number = n", "point P = coordinate(x: local, y: 0)"])), "}"
+    ], xs: [7, 19], paths: [[0], [1]], binders: { local: "n" } },
+    { label: "Boolean local in a coordinate value-if", source: [
+      "const values: boolean[] = [false, true]", "for flag in values {",
+      ...indent(group(["const local: boolean = flag", "point P = coordinate(x: if (local) { 8 } else { 3 }, y: 0)"])), "}"
+    ], xs: [3, 8], paths: [[0], [1]], binders: { local: "flag" } },
+    { label: "String local selects a branch without interpolation", source: [
+      'const values: string[] = ["left", "right"]', "for label in values {",
+      ...indent(group(["const local: string = label", ...branch('local == "right"', ["point P = coordinate(x: 9, y: 0)"])])), "}"
+    ], xs: [9], paths: [[1]], traces: [false, true], binders: { local: "label" } }
+  ];
+  it.each(cases)("$label", async ({ source, xs, paths, traces, qs, binders, rootShadow }) => {
+    const fixture = fixtureFromSource(["nui 1", ...source].join("\n"), true);
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    expect(options.bindingVersions?.requiresExecutionOrdering).not.toBe(true);
+    expect(input.bindingVersions).toBeUndefined();
+    const template = fixture.elements.find(element => element.name === "P");
+    const q = fixture.elements.find(element => element.name === "Q");
+    if (!template) throw new Error("missing actual point template");
+    const catalog = fixture.compiled!.doc.bindingAnalysis!.catalog;
+    const actualLocals = catalog.bindings.filter(binding =>
+      (binding.name === "local" || binding.name === "helper") && binding.effectiveScopeId !== catalog.scopeIndex.rootScopeId);
+    const root = catalog.bindings.find(binding => binding.name === "local" &&
+      binding.effectiveScopeId === catalog.scopeIndex.rootScopeId);
+    expect(actualLocals.length).toBeGreaterThan(0);
+    for (const local of actualLocals) {
+      const ir = input.scalarProgram?.statements.find(statement => statement.bindingId === local.id);
+      const binderName = binders?.[local.name as "local" | "helper"] ?? "i";
+      const owner = fixture.elements.find(element => element.type === "forGroup" && element.variableName === binderName);
+      if (!owner) throw new Error(`missing authored owner for ${local.name}`);
+      expect(ir).toMatchObject({ scopeId: local.effectiveScopeId, iterationOwnerBindingId: `binding:iteration:${owner.id}` });
+    }
+    if (rootShadow !== undefined) {
+      expect(root?.id).toBeTruthy();
+      expect(actualLocals.every(local => local.id !== root?.id)).toBe(true);
+      const ir = input.scalarProgram?.statements.find(statement => statement.bindingId === root?.id);
+      expect(ir?.iterationOwnerBindingId).toBeUndefined();
+    }
+    const rust = immutableRust();
+    try {
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(input)]) {
+        const evaluated = evaluationPayloadToResult(payload);
+        expect(evaluated.errors).toEqual([]);
+        for (const local of actualLocals) expect(evaluated.computedScalarBindings?.has(local.id) ?? false).toBe(false);
+        if (rootShadow !== undefined) expect(evaluated.computedScalarBindings?.get(root!.id)).toMatchObject({
+          status: "ok", value: { kind: "number", value: rootShadow }
+        });
+        const materialized = (id: string) => (evaluated.forGroupGeneratedRows ?? []).filter(row => row.templateElementId === id)
+          .flatMap(row => {
+            const geometry = evaluated.computedGeometry.get(row.generatedElementId);
+            return geometry?.kind === "point" ? [{ row, x: geometry.x, y: geometry.y }] : [];
+          });
+        const real = materialized(template.id);
+        expect(real.map(x => [x.x, x.y])).toEqual(xs.map(x => [x, 0]));
+        expect(real.map(({ row }) => row.occurrencePath.map(step => step.iterationIndex))).toEqual(paths);
+        expect(new Set(real.map(({ row }) => row.generatedElementId)).size).toBe(xs.length);
+        if (qs && q) expect(materialized(q.id).map(x => [x.x, x.y])).toEqual(qs.map(x => [x, 1]));
+        if (traces) {
+          const values = (payload.conditionEvaluationTraces ?? []).map(item => item.trace.finalEvaluation);
+          expect(values).toEqual(traces.map(value => ({ status: "ok", type: { kind: "boolean" }, value: { kind: "boolean", value } })));
+        }
+      }
+    } finally { await rust.dispose(); }
+  });
+});
+
+it.each([false, true])("#2432 reports a selected failure only on its active occurrence (ordered=%s)", async ordered => {
+  const fixture = fixtureFromSource(["nui 1", ...(ordered ? orderControl : []),
+    "for i in range(min: 0, max: 2, step: 1) {", "  if (i != 1) {",
+    "    const v: number = 1 / (i * (i - 1))", "    point P = coordinate(x: v, y: 0)", "  }", "}"
+  ].join("\n"), true);
+  expect(fixture.compiled?.diagnostics).toEqual([]);
+  expect(isRustEligibleFixture(fixture)).toBe(true);
+  const options = optionsFor(fixture);
+  const input = buildRustEvaluationInput(fixture.elements, options);
+  expect(Boolean(input.bindingVersions)).toBe(ordered);
+  expect(Boolean(input.scalarProgram)).toBe(!ordered);
+  const template = fixture.elements.find(element => element.name === "P");
+  if (!template) throw new Error("missing actual point template");
+  const rust = immutableRust();
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(input)]) {
+      const result = evaluationPayloadToResult(payload);
+      const rows = result.forGroupGeneratedRows?.filter(row => row.templateElementId === template.id) ?? [];
+      expect(rows.map(row => row.occurrencePath.map(step => step.iterationIndex))).toEqual([[0], [1], [2]]);
+      const [failed, inactive, successful] = rows.map(row => row.generatedElementId);
+      if (!failed || !inactive || !successful) throw new Error("missing generated occurrence");
+      expect(new Set([failed, inactive, successful]).size).toBe(3);
+      expect(result.errors).toEqual([expect.objectContaining({
+        elementId: failed, missingDependencyId: "v", message: expect.stringContaining("0での除算")
+      })]);
+      // Branch activity is independent of geometry success and of the enabled flag.
+      expect([failed, inactive, successful].map(id => result.conditionInactiveElementIds?.has(id))).toEqual([false, true, false]);
+      expect(result.effectiveEnabledElementIds?.has(failed)).toBe(true);
+      expect(result.effectiveEnabledElementIds?.has(successful)).toBe(true);
+      expect(result.computedGeometry.has(failed)).toBe(false);
+      expect(result.computedGeometry.has(inactive)).toBe(false);
+      expect(result.computedGeometry.get(successful)).toMatchObject({ kind: "point", x: 0.5, y: 0 });
+      expect([...(result.conditionEvaluationTraces?.values() ?? [])].map(trace => trace.finalEvaluation)).toEqual(
+        [true, false, true].map(value => ({ status: "ok", type: { kind: "boolean" }, value: { kind: "boolean", value } }))
+      );
+    }
+  } finally { await rust.dispose(); }
+});

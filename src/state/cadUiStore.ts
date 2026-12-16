@@ -359,6 +359,7 @@ export type CadUiState = CadElementSelection & {
   showCanvasPoints: boolean;
   showCanvasDirectionArrows: boolean;
   showCanvasFills: boolean;
+  showCanvasDraggableTargets: boolean;
   /** Transient source-layer identities hidden only in the current Canvas session. */
   hiddenCanvasLayerIds: ReadonlySet<string>;
   /** Latest authoritative normal Canvas presentation boundary. */
@@ -389,6 +390,7 @@ export type CadUiState = CadElementSelection & {
   setShowCanvasPoints: (showCanvasPoints: boolean) => void;
   setShowCanvasDirectionArrows: (showCanvasDirectionArrows: boolean) => void;
   setShowCanvasFills: (showCanvasFills: boolean) => void;
+  setShowCanvasDraggableTargets: (showCanvasDraggableTargets: boolean) => void;
   toggleCanvasLayerVisibility: (layerId: string) => void;
   resetCanvasLayerVisibility: () => void;
   /** Invalidates the last Canvas presentation snapshot without touching selection. */
@@ -454,6 +456,7 @@ export const initialCadUiState = (): Omit<
   | "setShowCanvasPoints"
   | "setShowCanvasDirectionArrows"
   | "setShowCanvasFills"
+  | "setShowCanvasDraggableTargets"
   | "toggleCanvasLayerVisibility"
   | "resetCanvasLayerVisibility"
   | "invalidateCanvasSelectionEligibility"
@@ -493,6 +496,7 @@ export const initialCadUiState = (): Omit<
   activeMeasurementInsertTarget: null,
   activePickCursor: null,
   ...DEFAULT_CANVAS_DISPLAY,
+  showCanvasDraggableTargets: false,
   hiddenCanvasLayerIds: new Set(),
   canvasSelectionEligibleElementIds: null,
   generatedCanvasSelectionEligibility: null,
@@ -571,6 +575,8 @@ export const useCadUiStore = create<CadUiState>((set) => ({
       : { showCanvasPoints, canvasSelectionEligibleElementIds: null }),
   setShowCanvasDirectionArrows: (showCanvasDirectionArrows) => set({ showCanvasDirectionArrows }),
   setShowCanvasFills: (showCanvasFills) => set({ showCanvasFills }),
+  setShowCanvasDraggableTargets: (showCanvasDraggableTargets) => set(state =>
+    state.showCanvasDraggableTargets === showCanvasDraggableTargets ? state : { showCanvasDraggableTargets }),
   toggleCanvasLayerVisibility: (layerId) =>
     set((state) => {
       const hiddenCanvasLayerIds = new Set(state.hiddenCanvasLayerIds);

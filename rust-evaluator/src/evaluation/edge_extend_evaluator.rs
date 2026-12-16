@@ -103,11 +103,19 @@ pub(crate) fn evaluate_edge(
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     state: &mut EvaluationState,
 ) {
+    evaluate_edge_with_commit(element, local_variables, state);
+}
+
+pub(crate) fn evaluate_edge_with_commit(
+    element: &Value,
+    local_variables: &(HashMap<String, f64>, HashMap<String, String>),
+    state: &mut EvaluationState,
+) -> bool {
     let Some(endpoint1) = element.get("endpoint1").and_then(endpoint_ref) else {
-        return;
+        return false;
     };
     let Some(endpoint2) = element.get("endpoint2").and_then(endpoint_ref) else {
-        return;
+        return false;
     };
     let name = element_display_name(element);
     if endpoint1.line_id == endpoint2.line_id {
@@ -117,14 +125,14 @@ pub(crate) fn evaluate_edge(
                 "{name} は同じ線を2回参照しているため、エッジを作れません。端点1と端点2に別の線を指定してください。"
             ),
         ));
-        return;
+        return false;
     }
 
     let Some(line1) = line_geometry_or_error(element, &endpoint1, state) else {
-        return;
+        return false;
     };
     let Some(line2) = line_geometry_or_error(element, &endpoint2, state) else {
-        return;
+        return false;
     };
     let Some(intersection_index) = evaluate_numeric_or_push(
         element.get("intersectionIndex").unwrap_or(&Value::Null),
@@ -133,7 +141,7 @@ pub(crate) fn evaluate_edge(
         &local_variables.0,
         &local_variables.1,
     ) else {
-        return;
+        return false;
     };
     if !intersection_index.is_finite()
         || intersection_index < 0.0
@@ -143,18 +151,18 @@ pub(crate) fn evaluate_edge(
             element,
             format!("{name} の番号は0以上の整数で指定してください。"),
         ));
-        return;
+        return false;
     }
 
     let Some(intersection_result) = find_line_intersections(&line1, &line2, true) else {
         state
             .errors
             .push(dependency_error(state, element, &endpoint1.line_id));
-        return;
+        return false;
     };
     if let Some(error) = intersection_result.error {
         state.errors.push(geometry_error(element, error));
-        return;
+        return false;
     }
     let intersection_index = intersection_index as usize;
     let Some(intersection) = intersection_result.intersections.get(intersection_index) else {
@@ -167,7 +175,7 @@ pub(crate) fn evaluate_edge(
             )
         };
         state.errors.push(geometry_error(element, message));
-        return;
+        return false;
     };
     let corner = target_point(
         element,
@@ -189,7 +197,7 @@ pub(crate) fn evaluate_edge(
             },
         ],
         state,
-    );
+    )
 }
 
 pub(crate) fn evaluate_extend_trim(
@@ -197,11 +205,19 @@ pub(crate) fn evaluate_extend_trim(
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     state: &mut EvaluationState,
 ) {
+    evaluate_extend_trim_with_commit(element, local_variables, state);
+}
+
+pub(crate) fn evaluate_extend_trim_with_commit(
+    element: &Value,
+    local_variables: &(HashMap<String, f64>, HashMap<String, String>),
+    state: &mut EvaluationState,
+) -> bool {
     let Some(endpoint) = element.get("endpoint").and_then(endpoint_ref) else {
-        return;
+        return false;
     };
     let Some(point_anchor) = element.get("point") else {
-        return;
+        return false;
     };
     let Some(point) = point_anchor_or_error(
         element,
@@ -211,7 +227,7 @@ pub(crate) fn evaluate_extend_trim(
         &local_variables.0,
         &local_variables.1,
     ) else {
-        return;
+        return false;
     };
     let target_point_id = anchor_reference_element_id(point_anchor)
         .map(Value::from)
@@ -224,5 +240,5 @@ pub(crate) fn evaluate_extend_trim(
             target_point_id,
         }],
         state,
-    );
+    )
 }

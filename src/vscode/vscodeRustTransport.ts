@@ -55,6 +55,9 @@ export class VscodeRustTransport {
 
   readonly transport: RustEvaluationTransport = (input) => this.evaluate(input);
   readonly automaticSourceTransport: RustEvaluationTransport = (input) => this.evaluateSource(input);
+  // Only the app's verified imported Canvas release uses this automatic lane
+  // admission. Supersede and retained-source rules are identical to typing.
+  readonly importedCanvasReleaseTransport: RustEvaluationTransport = (input) => this.enqueue(input, true, true);
 
   evaluate(input: EvaluateDocumentInput): Promise<EvaluationPayload> {
     return this.enqueue(input, false);
@@ -107,13 +110,13 @@ export class VscodeRustTransport {
     }
   }
 
-  private enqueue(input: EvaluateDocumentInput, sourceAutomatic: boolean): Promise<EvaluationPayload> {
+  private enqueue(input: EvaluateDocumentInput, sourceAutomatic: boolean, bypassSourceQuiet = false): Promise<EvaluationPayload> {
     if (this.disposed) return Promise.reject(new Error("VS Code Rust transport disposed"));
     const id = this.nextRequestId;
     this.nextRequestId += 1;
     this.requestIdByInput.set(input, id);
     this.retainedErrorGeometryByInput.delete(input);
-    const waitForSourceQuiet = sourceAutomatic && this.sourceQuietTimer !== null;
+    const waitForSourceQuiet = sourceAutomatic && !bypassSourceQuiet && this.sourceQuietTimer !== null;
     const request = new Promise<EvaluationPayload>((resolve, reject) => {
       const queuedRequest: QueuedRequest = {
         id, input, resolve, reject, sourceAutomatic, waitForSourceQuiet,

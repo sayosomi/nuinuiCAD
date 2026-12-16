@@ -581,3 +581,29 @@ it("#2404 toggles only Canvas presentation through the real dispatcher, even wit
     useCadUiStore.setState({ showCanvasFills: uiBefore.showCanvasFills });
   }
 });
+
+it("#2401 toggles draggable-target display without flushing a composing Source editor", () => {
+  useCadDocumentStore.setState(initialCadDocumentState());
+  useCadUiStore.setState(initialCadUiState());
+  const document = useCadDocumentStore.getState();
+  const initial = useCadUiStore.getState();
+  const flush = vi.fn(() => "blocked-composition" as const);
+  const unregister = registerSourceEditSession({ hasPendingText: () => true, isComposing: () => true, flush });
+  try {
+    expect(initial.showCanvasDraggableTargets).toBe(false);
+    dispatchCommand("toggleCanvasDraggableTargets");
+    expect(useCadUiStore.getState()).toMatchObject({
+      showCanvasDraggableTargets: true,
+      showCanvasPoints: initial.showCanvasPoints,
+      selectionSubject: initial.selectionSubject,
+      activePickModeSession: initial.activePickModeSession,
+      canvasViewport: initial.canvasViewport
+    });
+    dispatchCommand("toggleCanvasDraggableTargets");
+    expect(useCadUiStore.getState().showCanvasDraggableTargets).toBe(false);
+    expect(flush).not.toHaveBeenCalled();
+    expect(useCadDocumentStore.getState()).toBe(document);
+  } finally {
+    unregister();
+  }
+});

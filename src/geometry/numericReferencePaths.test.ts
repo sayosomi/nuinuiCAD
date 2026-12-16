@@ -235,9 +235,9 @@ describe("numericReferencePaths", () => {
   });
 
   it("resolves Bezier handle and intermediate point reference values", () => {
-    expect(computedNumericReferenceValue(curveGeometry, "startHandleAngleDeg")).toBe(0);
+    expect(computedReferencePathValue(curveGeometry, "startHandleAngleDeg")).toBeUndefined();
     expect(computedNumericReferenceValue(curveGeometry, "startHandleLength")).toBe(20);
-    expect(computedNumericReferenceValue(curveGeometry, "endHandleAngleDeg")).toBe(0);
+    expect(computedReferencePathValue(curveGeometry, "endHandleAngleDeg")).toBeUndefined();
     expect(computedNumericReferenceValue(curveGeometry, "endHandleLength")).toBe(20);
     expect(computedNumericReferenceValue(curveGeometry, "intermediatePoints[1].x")).toBe(40);
     expect(computedNumericReferenceValue(curveGeometry, "intermediatePoints[1].y")).toBe(10);
@@ -353,9 +353,9 @@ describe("numericReferencePaths", () => {
     };
     expect(computedNumericReferenceValue(degenerate, "startAngleDeg")).toBe(45);
     expect(computedNumericReferenceValue(degenerate, "endAngleDeg")).toBe(225);
-    expect(computedNumericReferenceValue(degenerate, "startHandleAngleDeg")).toBeUndefined();
+    expect(computedReferencePathValue(degenerate, "startHandleAngleDeg")).toBeUndefined();
     expect(computedNumericReferenceValue(degenerate, "startHandleLength")).toBe(0);
-    expect(computedNumericReferenceValue(degenerate, "endHandleAngleDeg")).toBeUndefined();
+    expect(computedReferencePathValue(degenerate, "endHandleAngleDeg")).toBeUndefined();
     expect(computedNumericReferenceValue(degenerate, "endHandleLength")).toBe(0);
     expect(computedNumericReferenceValue(degenerate, "intermediatePoints[1].incomingHandleAngleDeg")).toBeUndefined();
     expect(computedNumericReferenceValue(degenerate, "intermediatePoints[1].incomingHandleLength")).toBe(0);
@@ -423,6 +423,26 @@ describe("numericReferencePaths", () => {
     });
   });
 
+  it("#2365 preserves an endpoint direction when its handle has zero length but the path has direction", () => {
+    const start = point("start", 0, 0);
+    const end = point("end", 10, 0);
+    const zeroHandles: ComputedBezierCurve = {
+      ...curveGeometry,
+      segments: [{ start, end, startPointId: null, endPointId: null, control1: start, control2: end }],
+      length: 10, startHandleLength: 0, endHandleLength: 0
+    };
+    expect(computedReferencePathValue(zeroHandles, "startAngleDeg")).toBe(0);
+    expect(computedReferencePathValue(zeroHandles, "endAngleDeg")).toBe(180);
+    expect(computedReferencePathValue(zeroHandles, "startHandleLength")).toBe(0);
+    expect(computedReferencePathValue(zeroHandles, "endHandleLength")).toBe(0);
+    const collapsed: ComputedBezierCurve = {
+      ...zeroHandles, segments: [{ start, end: start, startPointId: null, endPointId: null, control1: start, control2: start }],
+      length: 0
+    };
+    expect(computedReferencePathValue(collapsed, "startAngleDeg")).toBeUndefined();
+    expect(computedReferencePathValue(collapsed, "endAngleDeg")).toBeUndefined();
+  });
+
   it("offers Bezier handle and intermediate point paths as insert candidates", () => {
     const candidates = numericReferenceCandidates({
       elements,
@@ -432,16 +452,16 @@ describe("numericReferencePaths", () => {
     });
     const expressions = candidates.map((candidate) => candidate.expression);
 
-    expect(expressions).toContain("curve.startHandleAngleDeg");
+    expect(expressions).not.toContain("curve.startHandleAngleDeg");
     expect(expressions).toContain("curve.startHandleLength");
-    expect(expressions).toContain("curve.endHandleAngleDeg");
+    expect(expressions).not.toContain("curve.endHandleAngleDeg");
     expect(expressions).toContain("curve.endHandleLength");
     expect(expressions).toContain("curve.intermediatePoints[1].x");
     expect(expressions).toContain("curve.intermediatePoints[1].y");
     expect(candidates.find((candidate) => candidate.expression === "curve.startHandleLength")).toMatchObject({
       valueLabel: "20 mm"
     });
-    expect(candidates.find((candidate) => candidate.expression === "curve.startHandleAngleDeg")).toMatchObject({
+    expect(candidates.find((candidate) => candidate.expression === "curve.startAngleDeg")).toMatchObject({
       valueLabel: "0°"
     });
     expect(candidates.find((candidate) => candidate.expression === "curve.intermediatePoints[1].x")).toMatchObject({
@@ -450,9 +470,10 @@ describe("numericReferencePaths", () => {
   });
 
   it("exports the canonical computed paths used by numericReferenceCandidates", () => {
-    expect(computedPathsForGeometry(curveGeometry)).toEqual(
-      expect.arrayContaining(["length", "startHandleAngleDeg", "startHandleLength", "endHandleAngleDeg", "endHandleLength"])
-    );
+    const paths = computedPathsForGeometry(curveGeometry);
+    expect(paths).toEqual(expect.arrayContaining(["length", "startAngleDeg", "endAngleDeg", "startHandleLength", "endHandleLength"]));
+    expect(paths).not.toContain("startHandleAngleDeg");
+    expect(paths).not.toContain("endHandleAngleDeg");
   });
 
   it("does not offer stale computed geometry from a moduleInstance", () => {

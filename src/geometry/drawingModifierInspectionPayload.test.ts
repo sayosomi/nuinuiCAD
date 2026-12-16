@@ -96,7 +96,10 @@ describe("Drawing Modifier inspection evaluation payload", () => {
             }
           },
           lineType: { value: "solid", winner: null },
-          color: { value: { kind: "themeRole", role: "foreground" }, winner: null }
+          color: { value: { kind: "themeRole", role: "foreground" }, winner: null },
+          fill: { value: null, winner: null },
+          fillOpacity: { value: 1, winner: null },
+          background: { value: { kind: "none" }, winner: null }
         }
       } as never]
     };
@@ -130,18 +133,16 @@ describe("Drawing Modifier inspection evaluation payload", () => {
 
   it("rejects malformed fill colors and out-of-range fill opacity at the payload boundary", () => {
     const baseline = evaluationResultToPayload(evaluateElements([groupElement()]));
-    const resolution = {
-      visible: { value: true, winner: null },
-      widthPx: { value: 1, winner: null },
-      lineType: { value: "solid" as const, winner: null },
-      color: { value: { kind: "themeRole" as const, role: "foreground" as const }, winner: null },
-      fill: { value: { kind: "fixed" as const, hex: "#12345" }, winner: null },
-      fillOpacity: { value: 1.1, winner: null }
-    };
-    expect(() => evaluationPayloadToResult({
-      ...baseline,
-      effectiveDrawingModifierResolutions: [{ elementId: "group", resolution }]
-    })).toThrow(DrawingModifierInspectionDecodeError);
+    const original = baseline.effectiveDrawingModifierResolutions![0]!.resolution;
+    for (const resolution of [
+      { ...original, fill: { value: { kind: "fixed" as const, hex: "#12345" }, winner: null } },
+      { ...original, fillOpacity: { value: 1.1, winner: null } }
+    ]) {
+      expect(() => evaluationPayloadToResult({
+        ...baseline,
+        effectiveDrawingModifierResolutions: [{ elementId: "group", resolution }]
+      })).toThrow(DrawingModifierInspectionDecodeError);
+    }
   });
 });
 
@@ -166,5 +167,24 @@ it("decodes exactly one example Style owner with its required definition identit
     { modifierName: "detail", modifierSourceIdentity: owner.modifierSourceIdentity }
   ]) {
     expect(() => evaluationPayloadToResult(withWinner(winner))).toThrow(DrawingModifierInspectionDecodeError);
+  }
+});
+
+it("#2416 requires exact background paint and winner on the inspection wire", () => {
+  const payload = evaluationResultToPayload(evaluateElements([groupElement()], {
+    drawingModifiers: [{ name:"detail", background:{ kind:"fixed", hex:"#333333" } }]
+  }));
+  const resolved = evaluationPayloadToResult(payload).effectiveDrawingModifierResolutions?.get("group");
+  expect(resolved?.background).toEqual({
+    value: { kind:"fixed", hex:"#333333" }, winner: { ownerElementId:"group", modifierName:"detail" }
+  });
+  const missing = structuredClone(payload);
+  const unresolved = missing.effectiveDrawingModifierResolutions![0]!.resolution;
+  Reflect.deleteProperty(unresolved, "background");
+  expect(() => evaluationPayloadToResult(missing)).toThrow(/malformed resolution/);
+  for (const value of [null, { kind:"fixed", hex:"#1234" }, { kind:"none", ignored:true }, { kind:"themeRole", role:"unknown" }]) {
+    const malformed = structuredClone(payload);
+    Object.assign(malformed.effectiveDrawingModifierResolutions![0]!.resolution.background, { value });
+    expect(() => evaluationPayloadToResult(malformed)).toThrow(/resolution\.background/);
   }
 });

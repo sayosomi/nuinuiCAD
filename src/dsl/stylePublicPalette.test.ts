@@ -372,3 +372,27 @@ describe("#2391 public fixed palette colors", () => {
     assertFixedStyle(compileDslDocument(source, { stagedRootScalarReferenceRoles: true }), "#123456", "#6F2F00");
   });
 });
+
+it("#2416 resolves exact public background identities in a saved palette", async () => {
+  const source = (defaultSource: string) => defaultSource
+    .replace("fill: Palette.DMC14,", "background: Palette.DMC14,")
+    .replace("line Closed[Hair] = polyline(points: [(0,0),(20,0),(20,20)], closed: true)",
+      'text Closed[Hair] = label(text: "A", anchor: (0, 0), size: 4)');
+  const original = await compileSavedPalette(palette, "palette-v1", source);
+  const updated = await compileSavedPalette(palette.replace("#D0FBB2","#FE9821"), "palette-v2", source);
+  for (const [compiled, hex] of [[original,"#d0fbb2"],[updated,"#fe9821"]] as const) {
+    expect(compiled.diagnostics).toEqual([]);
+    const paint = compiled.document?.modifiers?.find(style => style.name === "Hair");
+    expect(paint?.background).toEqual({kind:"fixed",hex});
+    expect(paint?.fill).toBeUndefined();
+    expect(paint?.scalarSources?.background?.name).toBe("DMC14");
+  }
+  const bad = await compileSavedPalette(palette, "palette-v1", value =>
+    source(value).replace("background: Palette.DMC14", "background: Palette.Private"));
+  expect(bad.diagnostics.filter(row => row.severity === "error").map(row => row.code)).toContain("style-const-unresolved");
+  const text = source(original.spans.sourceMap.source.replace("background: Palette.DMC14", "fill: Palette.DMC14"));
+  const edits = queryDslFormatting({ normalizedSource:text,options:{insertSpaces:true,tabSize:2} });
+  const formatted = [...edits].sort((a,b)=>b.range.from-a.range.from).reduce((current,edit)=>
+    current.slice(0,edit.range.from)+edit.newText+current.slice(edit.range.to),text);
+  expect(formatted).toContain("background: Palette.DMC14,");
+});

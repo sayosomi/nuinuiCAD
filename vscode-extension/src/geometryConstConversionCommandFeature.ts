@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { verifyGeometryConstConversionSemantics, type GeometryConstConversionDirection, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { proveGeometryConstConversion } from "../../src/geometry/geometryConstConversionProof";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
+import { nativeShowQuickPick } from "./nativeQuickInput";
 import { normalizedOffsetFromRaw, normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
 
 export const geometryConstConversionCommands = {
@@ -37,6 +38,92 @@ const writable = (editor: vscode.TextEditor | undefined): editor is vscode.TextE
   editor.document.uri.scheme === "file" && editor.document.fileName.endsWith(".nui") &&
   vscode.workspace.fs?.isWritableFileSystem(editor.document.uri.scheme) !== false;
 
+type CoreRejection = Extract<ReturnType<typeof verifyGeometryConstConversionSemantics>, { status: "rejected" }>;
+type CoreDetail = NonNullable<CoreRejection["detail"]>;
+type NavigationEvidence = Omit<Extract<CoreDetail, { kind: "transformation" }>["locations"][number], "operation">;
+type RefusalAction =
+  | { kind: "navigate"; label: string; locations: readonly (NavigationEvidence & { label: string })[] }
+  | { kind: "retry"; label: string }
+  | { kind: "copy"; label: string };
+type NoticeReason = CoreRejection["reason"] | "stale" | "rust-unavailable" | "runtime-proof-failed";
+type Notice = { message: string; reason: NoticeReason; detail?: NonNullable<CoreRejection["detail"]>["kind"]; action?: RefusalAction };
+
+const coreNotice = (direction: GeometryConstConversionDirection, ja: boolean, failure: CoreRejection): Notice => {
+  const reason = failure.reason;
+  if (reason === "unsupported-or-stale" && failure.ownership === "outside-authored-statement") {
+    const toConst = direction === "to-const";
+    return { reason, message: ja
+      ? toConst ? "変換する図形の宣言にカーソルを置いてください。" : "変換する図形型のconst宣言にカーソルを置いてください。"
+      : toConst ? "Place the cursor on the geometry declaration you want to convert." : "Place the cursor on the geometry const declaration you want to convert." };
+  }
+  const detail = failure.detail;
+  if (!detail) return unprovedNotice(ja, reason);
+  const single = (label: string, location: NavigationEvidence | undefined): RefusalAction | undefined =>
+    location ? { kind: "navigate", label, locations: [{ ...location, label }] } : undefined;
+  switch (detail.kind) {
+    case "transformation": {
+      const operation = detail.locations[0]?.operation;
+      if (!operation) return unprovedNotice(ja, reason);
+      const operationJa: Record<typeof operation, string> = {
+        move: "移動操作", mirrorMove: "反転移動操作", edge: "エッジ操作", extend: "延長操作", reverse: "反転操作"
+      };
+      return { reason, detail: detail.kind,
+        message: ja ? `図形『${detail.name}』には${operationJa[operation]}（${operation}）が適用されているため、constに変換できません。`
+          : `Geometry ‘${detail.name}’ has a ${operation} transformation and cannot be converted to const.`,
+        action: { kind: "navigate",
+          label: detail.locations.length > 1
+            ? ja ? "関連する変形操作を選択" : "Select a related transformation"
+            : ja ? `${operationJa[operation]}へ移動` : `Go to ${operation} transformation`,
+          locations: detail.locations.map(location => ({ ...location, label: location.operation }))
+        } };
+    }
+    case "unsupported-construction":
+      return { reason, detail: detail.kind, message: ja
+        ? direction === "to-const" ? `${detail.construction}による図形構築は、現在constへの変換に対応していません。`
+          : `${detail.construction}から描画ジオメトリへの変換には現在対応していません。`
+        : `Conversion from ${detail.construction} to ${direction === "to-const" ? "const" : "drawable geometry"} is not supported.` };
+    case "alias":
+      return { reason, detail: detail.kind, message: ja
+        ? "別の図形を参照しているconstは、現在描画ジオメトリへの変換に対応していません。"
+        : "A const that references another geometry cannot currently be converted to drawable geometry." };
+    case "exported-target":
+      return { reason, detail: detail.kind, message: ja
+        ? direction === "to-const" ? "Moduleの公開図形は、外部からの参照に影響する可能性があるため変換できません。"
+          : "Moduleの公開図形constは、外部からの参照に影響する可能性があるため変換できません。"
+        : `Cannot convert exported Module geometry${direction === "to-drawable" ? " const" : ""} because external references may be affected.` };
+    case "layout-origin":
+      return { reason, detail: detail.kind, message: ja
+        ? `図形『${detail.name}』は出力レイアウトの基準として使用されているため、constに変換できません。`
+        : `Geometry ‘${detail.name}’ is used as an output layout origin and cannot be converted to const.`,
+        action: single(ja ? "出力設定へ移動" : "Go to output setting", detail.location) };
+    case "drawable-dependency":
+      return { reason, detail: detail.kind, message: ja
+        ? `図形『${detail.consumer}』が図形『${detail.name}』の描画ジオメトリ固有の情報を参照しています。この参照を保持したままconstに変換できません。`
+        : `Geometry ‘${detail.consumer}’ references information specific to drawable geometry ‘${detail.name}’. Cannot convert to const while preserving this reference.`,
+        action: single(ja ? "参照箇所へ移動" : "Go to reference", detail.location) };
+    case "unresolved-reference":
+      return { reason, detail: detail.kind, message: ja
+        ? `図形『${detail.name}』が参照している『${detail.reference}』を解決できません。参照エラーを修正してから再試行してください。`
+        : `Cannot resolve ‘${detail.reference}’, referenced by geometry ‘${detail.name}’. Fix the reference error and try again.`,
+        action: single(ja ? "参照エラーへ移動" : "Go to reference error", detail.location) };
+  }
+};
+
+const unprovedNotice = (ja: boolean, reason: NoticeReason): Notice => ({ reason,
+  message: ja
+    ? "変換前後で参照や計算結果が維持されることを確認できませんでした。ソースは変更されていません。"
+    : "Cannot verify that references and evaluation results are preserved. Source was not changed.",
+  action: { kind: "copy", label: ja ? "診断情報をコピー" : "Copy diagnostic information" }
+});
+
+const staleNotice = (ja: boolean, changed: boolean): Notice => ({ reason: "stale",
+  message: changed
+    ? ja ? "ソースまたは依存ファイルが更新されたため、変換を中止しました。もう一度実行してください。"
+      : "Source or dependencies changed. Conversion was stopped. Run the command again."
+    : ja ? "現在のソースまたは依存ファイルを確認できません。確認してから再試行してください。"
+      : "Cannot verify current Source or dependencies. Check the document and try again."
+});
+
 export const registerVscodeGeometryConstConversionFeature = ({
   activeSourceEditor, readAuthority, transport, displayLanguageFor = () => vscode.env.language
 }: Host): vscode.Disposable => {
@@ -48,74 +135,115 @@ export const registerVscodeGeometryConstConversionFeature = ({
       const request = ++latest;
       const { document } = editor;
       const raw = document.getText();
+      let normalized: string | undefined;
+      const source = () => normalized ??= normalizedSourceFor(raw);
       const captured = conversionTicketFor(editor);
       const anchor = document.offsetAt(editor.selection.anchor);
       const ja = displayLanguageFor().toLowerCase().startsWith("ja");
-      const report = (reason: "stale" | "compiler" | "runtime" | "rust" | "outside-authored-statement") => {
-        const messages = ja ? {
-          stale: "現在のソースまたは依存ファイルを確認できません。確認してから再試行してください。",
-          compiler: "参照と診断を保ったまま安全に変換できません。",
-          "outside-authored-statement": direction === "to-const"
-            ? "変換する図形の宣言にカーソルを置いてください。"
-            : "変換する図形型のconst宣言にカーソルを置いてください。",
-          runtime: "変換前後の形状・評価結果が一致することを確認できません。",
-          rust: "Rustで形状を検証できないため、変換しませんでした。"
-        } : {
-          stale: "Cannot verify current Source or dependencies. Check the document and try again.",
-          compiler: "Cannot safely convert while preserving references and diagnostics.",
-          "outside-authored-statement": direction === "to-const"
-            ? "Place the cursor on the geometry declaration you want to convert."
-            : "Place the cursor on the geometry const declaration you want to convert.",
-          runtime: "Cannot verify that the geometry and evaluation results are unchanged.",
-          rust: "Rust geometry verification is unavailable; nothing was changed."
-        };
-        if (latest === request) void vscode.window.showInformationMessage(messages[reason]);
+      const sameEditor = () => latest === request && activeSourceEditor() === editor &&
+        editor.document === document && writable(editor) && document.uri.toString() === captured.uri;
+      const changed = () => sameEditor() && (document.version !== captured.version || document.getText() !== raw);
+      const sameSelection = () => sameEditor() && !changed() && editor.selections.length === 1 &&
+        document.offsetAt(editor.selection.active) === captured.caret && document.offsetAt(editor.selection.anchor) === anchor;
+      const showPlain = (notice: Notice) => {
+        if (latest !== request) return;
+        try { void Promise.resolve(vscode.window.showInformationMessage(notice.message)).catch(() => {}); }
+        catch { /* A disposed notification must not restart the Source operation. */ }
       };
       if (editor.selections.length !== 1 || ticket &&
         (ticket.uri !== captured.uri || ticket.version !== captured.version || ticket.caret !== captured.caret)) {
-        report("stale");
+        showPlain(staleNotice(ja, ticket?.uri === captured.uri && ticket.version !== captured.version));
         return;
       }
       const authority = readAuthority(document);
-      if (!authority) { report("stale"); return; }
-      await vscode.window.withProgress({
+      if (!authority) { showPlain(staleNotice(ja, false)); return; }
+      const lifecycle = { cancelled: () => false };
+      const current = () => !lifecycle.cancelled() && sameSelection() && authority.isCurrent();
+      const saved = async () => {
+        try { return current() && await authority.savedDependenciesAreCurrent() && current(); }
+        catch { return false; }
+      };
+      const notice = await vscode.window.withProgress({
         location: vscode.ProgressLocation.Notification,
         cancellable: true,
         title: geometryConstConversionTitle(direction, displayLanguageFor())
-      }, async (_progress, token) => {
-        const current = () => !token.isCancellationRequested && latest === request &&
-          activeSourceEditor() === editor && editor.document === document && writable(editor) &&
-          document.uri.toString() === captured.uri && document.version === captured.version && document.getText() === raw &&
-          editor.selections.length === 1 && document.offsetAt(editor.selection.active) === captured.caret &&
-          document.offsetAt(editor.selection.anchor) === anchor && authority.isCurrent();
-        const saved = async () => {
-          try { return current() && await authority.savedDependenciesAreCurrent() && current(); }
-          catch { return false; }
-        };
-        const fail = (reason: Parameters<typeof report>[0]) => { if (!token.isCancellationRequested) report(reason); };
-        if (!await saved()) { fail("stale"); return; }
+      }, async (_progress, token): Promise<Notice | undefined> => {
+        lifecycle.cancelled = () => token.isCancellationRequested;
+        if (!await saved()) return staleNotice(ja, changed());
         const result = verifyGeometryConstConversionSemantics(
-          { normalizedSource: normalizedSourceFor(raw), sourceRevision: authority.sourceRevision },
+          { normalizedSource: source(), sourceRevision: authority.sourceRevision },
           authority.compiled, normalizedOffsetFromRaw(raw, captured.caret), direction
         );
-        if (result.status !== "candidate") {
-          fail(result.reason === "unsupported-or-stale" && result.ownership === "outside-authored-statement"
-            ? "outside-authored-statement" : "compiler");
-          return;
-        }
+        if (result.status !== "candidate") return coreNotice(direction, ja, result);
         const proof = await proveGeometryConstConversion(result.change, transport, current);
         if (proof.status !== "proven") {
-          fail(proof.reason === "stale" ? "stale" : proof.reason === "rust-unavailable" ? "rust" : "runtime");
-          return;
+          if (proof.reason === "stale") return staleNotice(ja, changed());
+          if (proof.reason === "rust-unavailable") return { reason: proof.reason,
+            message: ja ? "計算エンジンで変換結果を検証できませんでした。ソースは変更されていません。"
+              : "The calculation engine could not verify the conversion. Source was not changed.",
+            action: { kind: "retry", label: ja ? "再試行" : "Retry" } };
+          if (proof.changed === true) return { reason: proof.reason, message: ja
+            ? "変換によって図形の形状または計算結果が変化するため、変換を中止しました。"
+            : "Conversion would change geometry or evaluation results. Conversion was stopped." };
+          return unprovedNotice(ja, proof.reason);
         }
-        if (!await saved()) { fail("stale"); return; }
+        if (!await saved()) return staleNotice(ja, changed());
         const edit = result.change.header;
         const range = vscodeRangeForNormalized(document, raw, edit);
-        if (!current() || document.getText(range) !== edit.expectedText) { fail("stale"); return; }
+        if (!current() || document.getText(range) !== edit.expectedText) return staleNotice(ja, changed());
         if (!await editor.edit(builder => builder.replace(range, edit.newText), { undoStopBefore: true, undoStopAfter: true })) {
-          fail("stale");
+          return staleNotice(ja, changed());
         }
       });
+      if (!notice || lifecycle.cancelled() || latest !== request) return;
+      const active = current();
+      if (!active && notice.reason !== "stale") return;
+      const validLocation = (location: NavigationEvidence) => {
+        const index = location.statementIndex;
+        const map = authority.compiled.statementMap;
+        const normalized = source();
+        const { from, to } = location.range;
+        const statement = authority.compiled.statements[index];
+        return location.sourceRevision === authority.sourceRevision && map?.sourceRevision === authority.sourceRevision &&
+          map.statementIdByStatementIndex?.get(index) === location.statementId &&
+          map.statementIndexByStatementId?.get(location.statementId) === index &&
+          authority.compiled.spans.sourceMap.source === normalized &&
+          statement?.physicalSpan.sourceRevision === authority.sourceRevision &&
+          Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 0 && from < to && to <= normalized.length &&
+          statement.physicalSpan.segments.some(segment => segment.from <= from && to <= segment.to) &&
+          normalized.slice(from, to) === location.expectedText;
+      };
+      const action = active ? notice.action : undefined;
+      if (!action || action.kind === "navigate" && !action.locations.every(validLocation)) { showPlain(notice); return; }
+      // Do not hold the cancellable progress open for notification dismissal.
+      void (async () => {
+        if (await vscode.window.showInformationMessage(notice.message, action.label) !== action.label ||
+            !await saved() || !current()) return;
+        if (action.kind === "copy") {
+          await vscode.env.clipboard.writeText(JSON.stringify({
+            direction, reason: notice.reason, ...(notice.detail ? { category: notice.detail } : {})
+          }));
+          return;
+        }
+        if (action.kind === "retry") {
+          await vscode.commands.executeCommand(geometryConstConversionCommands[direction], captured);
+          return;
+        }
+        let target: (typeof action.locations)[number] | undefined = action.locations[0];
+        if (action.locations.length > 1) {
+          target = await nativeShowQuickPick(action.locations.map(item => ({
+            ...item,
+            description: `L${vscodeRangeForNormalized(document, raw, item.range).start.line + 1}`
+          })), { placeHolder: ja ? "関連する変形操作を選択" : "Select a related transformation" });
+          if (!target || !await saved()) return;
+        }
+        if (!target || !current() || !validLocation(target) || !action.locations.some(location =>
+          location.statementId === target.statementId && location.range.from === target.range.from &&
+          location.range.to === target.range.to && location.expectedText === target.expectedText)) return;
+        const range = vscodeRangeForNormalized(document, raw, target.range);
+        editor.selection = new vscode.Selection(range.start, range.end);
+        editor.revealRange(range);
+      })().catch(() => {});
     }
   ));
   return { dispose: () => { latest += 1; commands.forEach(command => command.dispose()); } };

@@ -28,6 +28,15 @@ export const hitTestBezierHandle = <T extends BezierHandleHitTarget>(
   return null;
 };
 
+export const hitTestBezierHandles = <T extends BezierHandleHitTarget>(
+  screen: ScreenPoint,
+  handles: readonly T[],
+  hitRadiusPx: number
+): T[] => {
+  const radiusSquared = hitRadiusPx * hitRadiusPx;
+  return handles.filter(handle => squaredScreenDistance(screen, handle.control) <= radiusSquared).reverse();
+};
+
 export const hitTestPointPickCandidates = <T extends PointPickHitTarget>(
   screen: ScreenPoint,
   candidates: T[],

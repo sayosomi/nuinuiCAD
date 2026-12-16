@@ -520,7 +520,8 @@ describe("Canvas layer panel", () => {
     const list = view.container.querySelector<HTMLElement>(".canvas-layer-list")!;
     const handle = screen.getByRole("button", { name: "Move Layers panel" });
 
-    expect(screen.getByText("Layers")).toBeInTheDocument();
+    expect(screen.queryByText("Layers")).toBeNull();
+    expect(screen.getByRole("group", { name: "Canvas layer visibility" })).toBeInTheDocument();
     expect(handle).toHaveClass("command-ribbon-handle", "canvas-layer-move-handle");
     expect(handle.querySelector(".command-ribbon-grip")).toHaveTextContent("⋮⋮");
     expect(handle).toHaveAttribute("title", "Drag to move Layers panel");
@@ -603,7 +604,7 @@ it("#2310 resets just a grouped public override and waits for the Source echo to
     layers={rows} sourceEdits sourceEditsDisabled={disabled} hiddenLayerIds={new Set(rows.filter(row => row.sourceVisible === false).map(row => row.id))}
     onToggle={onToggle} onGroupToggle={onGroupToggle} onResetToModuleDefault={onResetToModuleDefault} /></div>;
   const mounted = render(view([root, caller]));
-  const details = screen.getByText("Controlled Layers").closest("details")!;
+  const details = screen.getByLabelText("Controlled Layers").closest("details")!;
   details.open = true;
   expect(screen.queryByRole("checkbox", { name: "Show layer A.Guide" })).toBeNull();
   const action = { name: "Use Module default for A.Guide" };
@@ -653,7 +654,8 @@ it("#2310 explains a known computed Layer value without admitting a write", () =
   const checkbox = screen.getByRole<HTMLInputElement>("checkbox", { name: "Show layer Guide" });
   expect(checkbox.checked).toBe(true);
   expect(checkbox.disabled).toBe(true);
-  expect(screen.getByText("This Source value cannot be changed from Canvas.")).toBeTruthy();
+  expect(screen.queryByText("This Source value cannot be changed from Canvas.")).toBeNull();
+  expect(checkbox).toHaveAttribute("aria-description", "This Source value cannot be changed from Canvas.");
   fireEvent.click(checkbox);
   expect(onToggle).not.toHaveBeenCalled();
 });
@@ -675,7 +677,9 @@ it.each([false, true])("#2310 opens the known-impact explanation without togglin
     const trigger = screen.getByRole("button", { name: ja ? "Show の影響" : "Impact of Show" });
     const explanation = ja ? "Show の変更は、Layer表示以外にも影響する可能性があります。"
       : "Changing Show may also affect geometry and output.";
-    expect(screen.getByText(ja ? "他の用途への影響は未確認" : "Other Source effects unknown")).toBeTruthy();
+    const unknownImpact = ja ? "他の用途への影響は未確認" : "Other Source effects unknown";
+    expect(screen.queryByText(unknownImpact)).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "Show layer group Other" })).toHaveAttribute("aria-description", unknownImpact);
     expect(screen.queryByText(explanation)).toBeNull();
     expect(screen.getAllByText("ⓘ")).toHaveLength(1);
     fireEvent.pointerEnter(trigger);
@@ -1025,3 +1029,157 @@ it("#2310 keeps compact Layers and ribbon positions stable in Chromium with cont
     await chromiumBrowser.close();
   }
 }, 15_000);
+
+it("#2403 keeps name disclosure, reset and whole-panel collapse separate from Source writes in Chromium", async () => {
+  const executablePath = [process.env.CHROME_BIN?.trim(), "/usr/bin/google-chrome",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", chromium.executablePath()].find(path => {
+    if (!path) return false;
+    try { accessSync(path, constants.X_OK); return true; } catch { return false; }
+  });
+  if (!executablePath) throw new Error("Chromium is required for the named Layers interaction regression");
+  const bundle = execFileSync(process.execPath, [
+    "-e", "const stdin = require('node:fs').readFileSync(0, 'utf8'); " +
+    "const result = require('esbuild').buildSync({ stdin: { contents: stdin, loader: 'tsx', resolveDir: process.cwd() }, " +
+    "bundle: true, jsx: 'automatic', write: false }); process.stdout.write(result.outputFiles[0].text);"
+  ], {
+    encoding: "utf8", maxBuffer: 4 * 1024 * 1024,
+    input: `
+      import { useState } from "react";
+      import { createRoot } from "react-dom/client";
+      import { CanvasLayerPanel } from "./src/components/CanvasLayerPanel";
+      const root = document.getElementById("root");
+      function Surface() {
+        const [setting, setSetting] = useState(undefined);
+        const rows = [
+          { id:"front", name:"Seam", label:"Front / Seam", isDefault:false, sourceVisible:true, effectiveSourceVisible:setting ?? true,
+            sourceTarget:{kind:"declaration",statementId:"front"}, sourceGroup:{bindingId:"show",name:"Show",impact:"nonLayer"} },
+          { id:"under", name:"Seam", label:"Back::Inner / Seam", isDefault:false, sourceVisible:false, effectiveSourceVisible:setting ?? false },
+          { id:"unknown", name:"Seam", label:"Unknown / Seam", isDefault:false, sourceVisible:null, effectiveSourceVisible:setting ?? null },
+          ...Array.from({length:8}, (_, i) => ({id:"peer"+i, name:"Seam", label:"Peer "+i, isDefault:false,
+            sourceVisible:false, effectiveSourceVisible:setting ?? false}))
+        ];
+        const namedGroups = [{ name:"Seam", editableName:true, state:setting === undefined ? "mixed" : setting ? "on" : "off", setting, rows }];
+        return <><div className="canvas-viewport">
+          <div className="command-ribbon-layer"><div style={{position:"absolute",top:8,left:8}}><div data-ribbon-id="tools" className="command-ribbon">
+            <button>Ribbon action</button></div></div></div>
+          <CanvasLayerPanel layers={rows} namedGroups={namedGroups} sourceEdits hiddenLayerIds={new Set()}
+            onToggle={id => root.dataset.ops += "individual:" + id + " "}
+            onNamedToggle={name => root.dataset.ops += "toggle:" + name + " "}
+            onNamedReset={name => root.dataset.ops += "reset:" + name + " "}
+            onGroupDefinition={id => root.dataset.definitions = id}/>
+        </div><button id="echo" onClick={() => setSetting(false)}>Authoritative response</button></>;
+      }
+      createRoot(root).render(<Surface />);
+    `
+  });
+  const browser = await chromium.launch({ executablePath, headless: true });
+  try {
+    for (const ja of [false, true]) {
+      const page = await browser.newPage({ viewport: { width: ja ? 245 : 520, height: 420 } });
+      try {
+        await page.setContent(`<!doctype html><html lang="${ja ? "ja" : "en"}"><style>${stylesheet}
+          :root { --vscode-font-size: 14px; }
+          body { margin: 0; } .canvas-viewport { position: relative; width: 100vw; height: 100vh; }
+          #echo { position: fixed; right: 1px; bottom: 1px; }
+        </style><div id="root" data-ops=""></div></html>`);
+        await page.addScriptTag({ content: bundle });
+        const panel = page.locator(".canvas-layer-panel");
+        const control = page.getByRole("checkbox", { name: ja ? "Seamのレイヤーをまとめて表示" : "Show all layers named Seam" });
+        const individual = panel.getByRole("checkbox", { name: ja ? "Front / Seamを表示（個別）" : "Show layer Front / Seam", includeHidden: true });
+        const hidden = panel.getByRole("checkbox", { name: ja ? "Back::Inner / Seamを表示（個別）" : "Show layer Back::Inner / Seam", includeHidden: true });
+        const unknown = panel.getByRole("checkbox", { name: ja ? "Unknown / Seamを表示（個別）" : "Show layer Unknown / Seam", includeHidden: true });
+        const list = panel.locator(".canvas-layer-list");
+        const details = panel.getByRole("button", { name: ja ? "Seamの個別レイヤー" : "Individual layers for Seam" });
+        const disclosure = panel.getByRole("button", { name: ja ? "レイヤーパネル" : "Layers panel", exact: true });
+        const ribbon = page.locator("[data-ribbon-id=tools]");
+        const operations = () => page.locator("#root").getAttribute("data-ops");
+        await control.waitFor({ state: "visible" });
+        expect(await control.count()).toBe(1);
+        expect(await control.getAttribute("aria-checked")).toBe("mixed");
+        expect(await control.evaluate(input => (input as HTMLInputElement).indeterminate)).toBe(true);
+        expect(await individual.isVisible()).toBe(false);
+        const layout = await panel.boundingBox();
+        const ribbonBounds = await ribbon.boundingBox();
+        await details.focus();
+        await page.keyboard.press("Tab");
+        expect(await individual.evaluate(input => document.activeElement === input)).toBe(false);
+        await details.focus();
+        await page.keyboard.press("Enter");
+        expect(await details.getAttribute("aria-expanded")).toBe("true");
+        expect(await individual.isVisible()).toBe(true);
+        const nestedRow = panel.locator("label").filter({ hasText: "Back::Inner / Seam" });
+        const reasonText = ja ? "この文書からはこのLayerを変更できません。" : "This Layer cannot be changed from this document.";
+        const gateText = ja ? "実効: 非表示" : "Effective: hidden";
+        expect(await panel.getByText(reasonText, { exact: false }).count()).toBe(0);
+        expect(await panel.getByText(gateText, { exact: false }).count()).toBe(0);
+        expect(await panel.locator(".canvas-layer-name").evaluateAll(names =>
+          [...new Set(names.map(name => window.getComputedStyle(name).fontSize))]
+        )).toEqual(["14px"]);
+        expect(await disclosure.evaluate(el => window.getComputedStyle(el).fontSize)).toBe("14px");
+        await nestedRow.focus();
+        const info = page.getByRole("tooltip");
+        await info.waitFor({ state: "visible" });
+        expect(await info.textContent()).toContain(reasonText);
+        expect(await info.textContent()).toContain(gateText);
+        expect(await info.evaluate(el => el.parentElement === document.body)).toBe(true);
+        await nestedRow.press("Escape");
+        expect(await info.count()).toBe(0);
+        await nestedRow.hover();
+        await info.waitFor({ state: "visible" });
+        expect(await info.textContent()).toContain(reasonText);
+
+        expect(await list.evaluate(el => el.scrollHeight > el.clientHeight && el.scrollWidth === el.clientWidth)).toBe(true);
+        // Real wheel input scrolls the named details, not the surrounding viewport.
+        await list.hover();
+        await page.mouse.wheel(0, 120);
+        await page.waitForFunction(() => (document.querySelector(".canvas-layer-list")?.scrollTop ?? 0) > 0);
+        await list.evaluate(el => { el.scrollTop = 0; });
+        const impact = panel.getByRole("button", { name: ja ? "Show の影響" : "Impact of Show" });
+        await impact.hover();
+        const definition = page.getByRole("button", { name: ja ? "定義へ移動" : "Go to Definition" });
+        await definition.click();
+        expect(await page.locator("#root").getAttribute("data-definitions")).toBe("show");
+        await disclosure.focus();
+        await page.keyboard.press("Space");
+        expect(await disclosure.getAttribute("aria-expanded")).toBe("false");
+        expect(await disclosure.evaluate(el => window.getComputedStyle(el).fontSize)).toBe("14px");
+        expect(await individual.isVisible()).toBe(false);
+        await disclosure.press("Enter");
+        expect(await individual.isVisible()).toBe(true);
+        expect((await panel.boundingBox())?.width).toBe(layout?.width);
+        expect(await ribbon.boundingBox()).toEqual(ribbonBounds);
+        expect(await operations()).toBe("");
+        const grip = (await panel.getByRole("button", { name: "Move Layers panel" }).boundingBox())!;
+        const beforeDrag = (await panel.boundingBox())!;
+        await page.mouse.move(grip.x + grip.width / 2, grip.y + 8);
+        await page.mouse.down();
+        await page.mouse.move(grip.x + grip.width / 2 + (beforeDrag.x > 30 ? -22 : 22), grip.y + 27, { steps: 5 });
+        await page.mouse.up();
+        expect((await panel.boundingBox())?.x).not.toBe(beforeDrag.x);
+        expect(await ribbon.boundingBox()).toEqual(ribbonBounds);
+        await control.press("Space");
+        expect(await operations()).toBe("toggle:Seam ");
+        expect(await control.evaluate(input => (input as HTMLInputElement).indeterminate)).toBe(true);
+        await page.getByRole("button", { name: "Authoritative response" }).click();
+        expect(await control.getAttribute("aria-checked")).toBe("false");
+        expect(await individual.isChecked()).toBe(true);
+        expect(await individual.isDisabled()).toBe(true);
+        expect(await hidden.isChecked()).toBe(false);
+        expect(await hidden.evaluate(input => (input as HTMLInputElement).indeterminate)).toBe(false);
+        expect(await unknown.isDisabled()).toBe(true);
+        expect(await unknown.evaluate(input => (input as HTMLInputElement).indeterminate)).toBe(true);
+        expect(await unknown.getAttribute("aria-description")).toContain(ja ? "個別設定: 不明" : "Individual setting: unknown");
+        expect(await unknown.getAttribute("aria-description")).toContain(ja ? "実効: 非表示" : "Effective: hidden");
+        await control.press("Shift+F10");
+        const reset = page.getByRole("menuitem", { name: ja ? "Seamを個別設定に戻す" : "Restore individual settings for Seam" });
+        await reset.press("Enter");
+        expect(await operations()).toBe("toggle:Seam reset:Seam ");
+        expect(await control.evaluate(input => document.activeElement === input)).toBe(true);
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+}, 25_000);

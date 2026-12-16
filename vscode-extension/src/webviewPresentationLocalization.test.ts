@@ -185,3 +185,17 @@ it("includes localized labels for source point handles and snap cues", () => {
   expect(webviewPresentationFor("en").strings["output.place.snapTarget"]).toBe("Snap target");
   expect(webviewPresentationFor("ja").strings["output.place.snapTarget"]).toBe("スナップ先");
 });
+
+
+it.each(["en", "ja"] as const)("#2365 publishes only canonical Bézier endpoint labels and help (%s)", locale => {
+  const presentation = webviewPresentationFor(locale);
+  for (const key of ["startHandleAngleDeg", "endHandleAngleDeg"]) {
+    expect(presentation.strings[`geometry.property.${key}`]).toBeUndefined();
+    expect(presentation.strings[`canvas.referencePick.propertyHelp.${key}`]).toBeUndefined();
+  }
+  const expected = locale === "en"
+    ? ["Angle from start into path", "Angle from end into path", "Start handle length", "End handle length"]
+    : ["始点からパス内部への角度", "終点からパス内部への角度", "始点ハンドル長", "終点ハンドル長"];
+  expect(["startAngleDeg", "endAngleDeg", "startHandleLength", "endHandleLength"]
+    .map(key => presentation.strings[`geometry.property.${key}`])).toEqual(expected);
+});

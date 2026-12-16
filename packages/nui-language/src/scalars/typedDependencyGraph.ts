@@ -1031,6 +1031,18 @@ const geometryMeasurementArgumentsIn = (expression: TypedScalarExpression): Geom
   return result;
 };
 
+/** Root recipe plans currently schedule concrete, eager geometry stages. A
+ * guarded or non-drawable measurement cannot use that binding path. */
+export const eagerRecipeMeasurementDependencies = (expression: TypedScalarExpression) => {
+  const dependencies: { ownerId: ElementId; stagePath: readonly string[] }[] = [];
+  for (const { argument, guards } of geometryMeasurementArgumentsIn(expression)) {
+    const target = argument.target;
+    if (guards.length || !target || (target.kind && target.kind !== "drawable") || !target.stagePath?.length) return undefined;
+    dependencies.push({ ownerId: target.statementId, stagePath: target.stagePath });
+  }
+  return dependencies;
+};
+
 const collectStructuredGeometryDependencies = (
   value: unknown,
   result: StructuredGeometryDependency[],
@@ -2632,7 +2644,11 @@ export const buildTypedDependencyGraph = ({
         ? geometryPropertiesIn(binding.typedExpression).flatMap(reference =>
             reference.elementId && !reference.lazy ? [{ ownerId: reference.elementId, stagePath: reference.stagePath ?? ["final"] }] : [])
         : []);
-    const argumentDependencies = dedupe([...operationDependencies(recipe.operation), ...typedArgumentDependencies],
+    // Builtins carry their own resolved targets, including an exact earlier
+    // stage for a self-read. No source-spelling check applies to these operands.
+    const measurementDependencies = recipe.runtimeInstancePath ? [] : recipeScalarBindings.flatMap(({ binding }) =>
+      binding.typedExpression ? eagerRecipeMeasurementDependencies(binding.typedExpression) ?? [] : []);
+    const argumentDependencies = dedupe([...operationDependencies(recipe.operation), ...typedArgumentDependencies, ...measurementDependencies],
       (dependency) => `${dependency.ownerId}|${dependency.stagePath.join(".")}`);
     const geometryValuePrerequisites = dedupe(pointAnchorsIn(recipe.operation).flatMap(anchor => anchor.mode === "geometryValue" ? [anchor.occurrence] : []), geometryValueOccurrenceKey);
     for (const occurrence of geometryValuePrerequisites) addGeometryValueDependency(recipeEndpoint, occurrence, null, []);

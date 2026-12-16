@@ -349,19 +349,33 @@ const outputTextSvg = (
   viewport: OutputPreviewViewport,
   occurrenceIndex: number
 ) => {
-  return (
+  const transform = outputPreviewTextTransformFor(drawable, size, viewport);
+  const background = drawable.background;
+  const key = `geometry-${occurrenceIndex}-${drawable.elementId}-text`;
+  const label = (
     <LabelTextRuns
-      key={`geometry-${occurrenceIndex}-${drawable.elementId}-text`}
+      key={key}
       text={drawable.text}
       x={0}
       y={0}
       anchor="first-baseline"
       fontSize={drawable.fontSizeMm}
-      transform={outputPreviewTextTransformFor(drawable, size, viewport)}
+      transform={transform}
       fill={drawable.colorHex}
       fontFamily="HeiseiKakuGo-W5, sans-serif"
       dataOutputPreviewLayer="geometry"
     />
+  );
+  if (!background) return label;
+  const { bounds, colorHex } = background;
+  return (
+    <Fragment key={key}>
+      <rect x={bounds.minX} y={-bounds.maxY}
+        width={bounds.maxX - bounds.minX} height={bounds.maxY - bounds.minY}
+        transform={transform} fill={colorHex} pointerEvents="none" aria-hidden="true"
+        data-output-preview-text-background="true" />
+      {label}
+    </Fragment>
   );
 };
 

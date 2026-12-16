@@ -11,12 +11,13 @@ import { buildOutputPlan } from "../src/output/outputCore";
 import { fixtureFromSource, isRustEligibleFixture, optionsFor } from "./evaluationParitySupport";
 import { parsePdf } from "./pdfArtifactInspector";
 
-it("#2310 applies Layer-only Source settings to Canvas not actual Rust evaluation, SVG or PDF", () => {
+it.each([["#2310", false], ["#2403", true]] as const)(
+  "%s applies Layer-only Source settings to Canvas not actual Rust evaluation, SVG or PDF", (issue, byName) => {
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) {
-    throw new Error("#2310 requires its selection-aware immutable prebuilt evaluation_stdio");
+    throw new Error(`${issue} requires its selection-aware immutable prebuilt evaluation_stdio`);
   }
-  const temp = mkdtempSync(join(tmpdir(), "nui-2310-export-"));
+  const temp = mkdtempSync(join(tmpdir(), `nui-${issue.slice(1)}-export-`));
   const exchange = (frame: Record<string, unknown>) => {
     const result = JSON.parse(execFileSync(binary, [], {
       input: JSON.stringify({ id: 1, ...frame }) + "\n", encoding: "utf8", timeout: 10_000,
@@ -27,12 +28,13 @@ it("#2310 applies Layer-only Source settings to Canvas not actual Rust evaluatio
     return result.payload;
   };
   const sourceFor = (show: boolean) => [
-    "nui 1", `const Show: boolean = ${show}`, "layer Ink", "layer Guide(visible: Show)", "group Pattern {",
+    "nui 1", `const Show: boolean = ${byName || show}`, "layer Ink", "layer Guide(visible: Show)", "group Pattern {",
     "  line Main in Ink = segment(start: (10, 10), end: (40, 10))",
     "  line HiddenOnCanvas in Guide = segment(start: (10, 20), end: (30, 20))", "}",
     "layout Sheet {", "  place Pattern(at: (0, 0))", "}",
     "svg Outline(layout: Sheet, layers: [Guide], margin: 0)",
-    "print Page(layout: Sheet, layers: [Guide], paper: a4, overlap: 10)"
+    "print Page(layout: Sheet, layers: [Guide], paper: a4, overlap: 10)",
+    ...(byName ? [`layer all Guide(visible: ${show})`] : [])
   ].join("\n");
   try {
     const artifacts = [false, true].map(show => {
@@ -50,7 +52,7 @@ it("#2310 applies Layer-only Source settings to Canvas not actual Rust evaluatio
       for (const evaluated of evaluations) {
         expect(evaluated.errors).toEqual([]);
         expect(evaluated.computedScalarBindings?.get(authoredBinding.id)).toMatchObject({
-          status: "ok", value: { kind: "boolean", value: show }
+          status: "ok", value: { kind: "boolean", value: byName || show }
         });
         expect(ids.map(id => evaluated.computedGeometry.get(id))).toMatchObject([
           { kind: "line", start: { x: 10, y: 10 }, end: { x: 40, y: 10 } },

@@ -198,7 +198,8 @@ import { queryDslSignatureHelp } from "@nuinuicad/nui-language";
 import { diagnosticTextFor } from "./diagnosticLocalization";
 import * as languageAnalysisSession from "./languageAnalysisSession";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
-import { createNuiHoverProvider } from "./hoverProvider";
+import { createPreparedNuiHoverProvider } from "./hoverProvider";
+import { createOpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { CanvasImageResources } from "./canvasImageResources";
 import { canvasImageSourceUrl } from "../../src/vscode/canvasImageResources";
 import {
@@ -5842,15 +5843,23 @@ describe("VS Code multi-document host lifecycle", () => {
     const imported = after.replace("nui 1", 'nui 1\nimport "./library.nui" as lib');
     const root = documentFor("/workspace/local-input-hover/main.nui", after);
     const importedRoot = documentFor("/workspace/local-input-hover/main.nui", imported);
-    const session = createLanguageAnalysisSession(before, { stagedRootScalarReferenceRoles: true });
-    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    registry.enableSourceHover();
+    const original = documentFor("/workspace/local-input-hover/main.nui", before);
+    mocks.textDocuments = [original, root, importedRoot];
+    registry.getOrSync(original);
+    registry.getOrSync(root);
+    registry.getOrSync(importedRoot);
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
     const diagnostics = vi.spyOn(host, "diagnosticsStateFor").mockReturnValue({
       status: "building", documentVersion: root.version, rootGeneration: 2
     });
     host.start();
     try {
-      const evaluateCurrent = vi.fn();
-      const provider = createNuiHoverProvider(() => session, { evaluateCurrent });
+      const graph = vi.fn(() => undefined);
+      const presentationFor = vi.fn(() => undefined);
+      const provider = createPreparedNuiHoverProvider({ sourceViewFor: registry.peekSourceHover,
+        graphViewFor: graph, presentationFor });
       const cancellation = { isCancellationRequested: false } as vscode.CancellationToken;
       const positionFor = (document: TestDocument) => document.positionAt(document.getText().lastIndexOf("input#x") + "input#".length);
       const position = positionFor(root);
@@ -5860,17 +5869,21 @@ describe("VS Code multi-document host lifecycle", () => {
       });
       expect(diagnostics).not.toHaveBeenCalled();
       expect(await provider.provideHover(asTextDocument(importedRoot), positionFor(importedRoot), cancellation)).toBeUndefined();
-      expect(diagnostics).toHaveBeenCalledTimes(1);
+      expect(diagnostics).not.toHaveBeenCalled();
+      expect(graph).toHaveBeenCalledExactlyOnceWith(importedRoot, imported);
       for (const wrong of ["A.input.x", "A#input.x", "A#input#unknown"]) {
         const text = after.replace("A#input#x", wrong);
         const document = documentFor("/workspace/local-input-hover/main.nui", text);
+        mocks.textDocuments.push(document);
+        registry.getOrSync(document);
         const caret = document.positionAt(text.lastIndexOf(wrong) + Math.max(wrong.lastIndexOf("#"), wrong.lastIndexOf(".")) + 1);
         expect(await provider.provideHover(asTextDocument(document), caret, cancellation), wrong).toBeUndefined();
       }
-      expect(evaluateCurrent).not.toHaveBeenCalled();
+      expect(presentationFor).not.toHaveBeenCalled();
     } finally {
       diagnostics.mockRestore();
       host.dispose();
+      registry.dispose();
     }
   });
 
@@ -5888,14 +5901,16 @@ describe("VS Code multi-document host lifecycle", () => {
       "    Visible: Hidden,", "    Quiet: Other", "  }", "}"
     ].join("\n")));
     mocks.textDocuments = [root];
-    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    registry.enableSourceHover();
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const sourceViewFor = registry.peekSourceHover;
+    const graphViewFor = host.peekSourceHoverGraph.bind(host);
     host.start();
     try {
       await vi.waitFor(() => expect(host.diagnosticsStateFor(asTextDocument(root)).status).toBe("current"));
-      const session = createLanguageAnalysisSession(rootSource, { stagedRootScalarReferenceRoles: true });
-      const evaluateCurrent = vi.fn();
       let locale = "ja";
-      const provider = createNuiHoverProvider(() => session, { evaluateCurrent }, () => locale);
+      const provider = createPreparedNuiHoverProvider({ sourceViewFor, graphViewFor, displayLanguageFor: () => locale });
       const from = rootSource.indexOf("A.Visible") + 2;
       const position = root.positionAt(from + 1);
       const cancellation = { isCancellationRequested: false } as vscode.CancellationToken;
@@ -5908,11 +5923,38 @@ describe("VS Code multi-document host lifecycle", () => {
       expect(await hover()).toMatchObject({ contents: { value: "Public label." } });
       const quiet = root.positionAt(rootSource.indexOf("A.Quiet") + 3);
       expect(await provider.provideHover(asTextDocument(root), quiet, cancellation)).toBeUndefined();
-      mocks.files.delete(libraryPath);
-      expect(await hover()).toBeUndefined();
-      expect(evaluateCurrent).not.toHaveBeenCalled();
+      const read = vi.mocked(vscode.workspace.fs.readFile);
+      const readsBefore = read.mock.calls.length;
+      const exactView = graphViewFor(root, rootSource);
+      expect(exactView).toBeDefined();
+      expect(await hover()).toMatchObject({ contents: { value: "Public label." } });
+      expect(read.mock.calls.length).toBe(readsBefore);
+
+      const duringObservation: Array<ReturnType<typeof graphViewFor>> = [];
+      const observer = host.onSavedDiagnosticObservationChanged(() =>
+        duringObservation.push(graphViewFor(root, rootSource))
+      );
+      try {
+        const publications = currentPublicationsFor(root.uri.toString()).length;
+        mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath));
+        expect(duringObservation).toEqual([undefined]);
+        expect(await hover()).toBeUndefined();
+        await vi.waitFor(() => expect(duringObservation.at(-1)).toBe(exactView));
+        expect(currentPublicationsFor(root.uri.toString())).toHaveLength(publications);
+        expect(await hover()).toMatchObject({ contents: { value: "Public label." } });
+
+        mocks.files.delete(libraryPath);
+        mocks.watcherDeleteListeners[0]?.(vscode.Uri.file(libraryPath));
+        expect(graphViewFor(root, rootSource)).toBeUndefined();
+        expect(await hover()).toBeUndefined();
+        await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.valid).toBe(false));
+        expect(await hover()).toBeUndefined();
+      } finally {
+        observer.dispose();
+      }
     } finally {
       host.dispose();
+      registry.dispose();
     }
   });
 
@@ -5940,13 +5982,16 @@ describe("VS Code multi-document host lifecycle", () => {
     ].join("\n")));
     mocks.textDocuments = [root];
     mocks.findFiles.mockResolvedValue([root.uri, library]);
-    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    registry.enableSourceHover();
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const sourceViewFor = registry.peekSourceHover;
+    const graphViewFor = host.peekSourceHoverGraph.bind(host);
     host.start();
     try {
       await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.nodes).toHaveLength(2));
       const session = createLanguageAnalysisSession(rootSource, { stagedRootScalarReferenceRoles: true });
-      const evaluateCurrent = vi.fn();
-      const provider = createNuiHoverProvider(() => session, { evaluateCurrent });
+      const provider = createPreparedNuiHoverProvider({ sourceViewFor, graphViewFor });
       const from = rootSource.indexOf("A#input#x") + "A#input#".length;
       const cancellation = { isCancellationRequested: false } as vscode.CancellationToken;
 
@@ -5956,13 +6001,13 @@ describe("VS Code multi-document host lifecycle", () => {
         range: { start: root.positionAt(from), end: root.positionAt(from + 1) },
         contents: { value: expect.stringContaining("x: I.P#x") }
       });
-      expect(evaluateCurrent).not.toHaveBeenCalled();
 
       mocks.files.delete(libraryPath);
+      mocks.watcherDeleteListeners[0]?.(library);
       expect(await provider.provideHover(asTextDocument(root), root.positionAt(from), cancellation)).toBeUndefined();
-      expect(evaluateCurrent).not.toHaveBeenCalled();
     } finally {
       host.dispose();
+      registry.dispose();
     }
   });
 
@@ -9461,6 +9506,140 @@ it("#2398 applies the native public rename to both importers and refreshes the s
         ])).toEqual([[target.uri.toString(), 6, 4, 9]]);
       }
     });
+  } finally {
+    host.dispose();
+  }
+});
+
+it("#2131 native Definition and References use the direct import file identity", async () => {
+  const rootPath = "/workspace/2131/main.nui";
+  const libraryPath = "/workspace/2131/lib/face_parts.nui";
+  const bPath = "/workspace/2131/sub/secondary.nui";
+  const indirectPath = "/workspace/2131/d.nui";
+  const otherPath = "/workspace/2131/sub/other.nui";
+  const otherLibraryPath = "/workspace/2131/sub/face_parts.nui";
+  const library = ["nui 1", "export module NormalEye(dx: number) {", "  point Tip = coordinate(x: dx, y: 0)", "  export { Tip: Tip }", "}"].join("\n");
+  const rootText = [
+    "nui 1", 'import "./lib/face_parts.nui" as faceParts', "",
+    "instance Top = faceParts::NormalEye(dx: 3)", "group Panel {",
+    "  instance Inside = faceParts::NormalEye(dx: 7)", "  instance Split = faceParts::NormalEye(", "    dx: 11,", "  )", "}", "export module Facade() {", "}"
+  ].join("\n");
+  const secondary = 'nui 1\nimport "../lib/face_parts.nui" as alternate';
+  const indirect = 'nui 1\nimport "./main.nui" as intermediary\ninstance Consumer = intermediary::Facade()';
+  const other = 'nui 1\nimport "./face_parts.nui" as alternate';
+  const rootDocument = documentFor(rootPath, rootText);
+  for (const [path, source] of [[rootPath, rootText], [libraryPath, library], [bPath, secondary], [indirectPath, indirect], [otherPath, other], [otherLibraryPath, library]]) {
+    mocks.files.set(path!, encoder.encode(source));
+  }
+  mocks.textDocuments = [rootDocument];
+  mocks.findFiles.mockResolvedValue([rootPath, libraryPath, bPath, indirectPath, otherPath, otherLibraryPath].map(path => vscode.Uri.file(path)));
+  const host = createVscodeModuleMultiDocumentHost(undefined, true);
+  host.start();
+  try {
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(rootDocument)).toMatchObject({
+      status: "current", owner: "multi-document", snapshot: { diagnostics: [] }
+    }));
+    const session = (doc: vscode.TextDocument) => createLanguageAnalysisSession(doc.getText(), { stagedRootScalarReferenceRoles: true });
+    const definition = createNuiDefinitionProvider(session);
+    const refs = createNuiReferenceProvider(session);
+    const doc = asTextDocument(rootDocument);
+    const aliasDecl = rootText.indexOf("faceParts");
+    const quotedPath = rootText.indexOf('"./lib/');
+    const uses = [...rootText.matchAll(/faceParts::NormalEye/g)].map(match => match.index);
+    const toOffset = (location: vscode.Location) => [location.uri.fsPath, doc.offsetAt(location.range.start), doc.offsetAt(location.range.end)];
+    const base = {
+      definition: {
+        path: await definition.provideDefinition(doc, rootDocument.positionAt(quotedPath + 3), undefined as never),
+        alias: await definition.provideDefinition(doc, rootDocument.positionAt(aliasDecl + 2), undefined as never)
+      },
+      pathReferences: await refs.provideReferences(doc, rootDocument.positionAt(quotedPath + 3), { includeDeclaration: true }, undefined as never),
+      aliasReferences: (await refs.provideReferences(doc, rootDocument.positionAt(aliasDecl + 2), { includeDeclaration: true }, undefined as never))?.map(toOffset)
+    };
+    const anchor = new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 0));
+    for (const result of [base.definition.path, base.definition.alias]) {
+      expect(result).toMatchObject([{ targetUri: { fsPath: libraryPath }, targetSelectionRange: anchor }]);
+    }
+    for (const [start, size] of [[quotedPath, 22], [aliasDecl, "faceParts".length]] as const) {
+      for (const delta of [0, 2, size]) {
+        const result = await definition.provideDefinition(doc, rootDocument.positionAt(start + delta), undefined as never);
+        expect(result).toMatchObject([{
+          originSelectionRange: new vscode.Range(rootDocument.positionAt(start), rootDocument.positionAt(start + size)),
+          targetUri: { fsPath: libraryPath }, targetSelectionRange: anchor
+        }]);
+      }
+    }
+    for (const offset of [rootText.indexOf("import") + 2, rootText.indexOf(" as ") + 2, rootText.indexOf(" as ") + 3]) {
+      expect(await definition.provideDefinition(doc, rootDocument.positionAt(offset), undefined as never)).toBeUndefined();
+    }
+    const expectedPaths = [
+      [rootPath, 1, 7, 1, 29],
+      [bPath, 1, 7, 1, 30]
+    ];
+    const fileRanges = (locations: vscode.Location[] | null | undefined) => locations?.map(location =>
+      [location.uri.fsPath, location.range.start.line, location.range.start.character, location.range.end.line, location.range.end.character]);
+    expect(fileRanges(base.pathReferences)).toEqual(expectedPaths);
+    const noDeclaration = await refs.provideReferences(doc, rootDocument.positionAt(quotedPath + 3), { includeDeclaration: false }, undefined as never);
+    expect(fileRanges(noDeclaration)).toEqual(expectedPaths);
+    expect(base.aliasReferences).toEqual([aliasDecl, ...uses].map(offset => [rootPath, offset, offset + "faceParts".length]));
+    for (const offset of uses) {
+      for (const delta of [0, 2, "faceParts".length]) {
+        const result = await definition.provideDefinition(doc, rootDocument.positionAt(offset + delta), undefined as never) as vscode.DefinitionLink[];
+        const link = result?.[0];
+        expect(link?.targetUri.fsPath).toBe(rootPath);
+        expect(doc.offsetAt(requiredTargetSelection(link!).start)).toBe(aliasDecl);
+      }
+      const result = await definition.provideDefinition(doc, rootDocument.positionAt(offset + "faceParts::No".length), undefined as never) as vscode.DefinitionLink[];
+      expect(result?.[0]?.targetUri.fsPath).toBe(libraryPath);
+    }
+    expect(mocks.findFiles).toHaveBeenCalledTimes(2);
+    const pathPosition = rootDocument.positionAt(quotedPath + 3);
+    const pathResults = async () => fileRanges(await refs.provideReferences(doc, pathPosition, { includeDeclaration: false }, undefined as never));
+    let currentB = secondary.replace("nui 1\n", "nui 1\n// shifted\n");
+    const shifted = documentFor(bPath, () => currentB, { version: 2, dirty: true });
+    mocks.textDocuments = [rootDocument, shifted];
+    for (const listener of mocks.openListeners) listener(shifted);
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(shifted)).toMatchObject({ status: "current" }));
+    expect(await pathResults()).toEqual([expectedPaths[0], [bPath, 2, 7, 2, 30]]);
+    currentB = "nui 1\n// import removed in the editor";
+    shifted.version++;
+    for (const listener of mocks.changeListeners) listener({ document: shifted });
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(shifted)).toMatchObject({ status: "current" }));
+    expect(await pathResults()).toEqual([expectedPaths[0]]);
+
+    let cancelled = false;
+    const token: vscode.CancellationToken = {
+      get isCancellationRequested() { return cancelled; },
+      onCancellationRequested: () => disposable()
+    };
+    const interruptSearch = async (interrupt: () => void) => {
+      let release!: (uris: TestUri[]) => void;
+      const gate = new Promise<TestUri[]>(resolve => { release = resolve; });
+      let started = false;
+      mocks.findFiles.mockImplementationOnce(() => {
+        started = true;
+        return gate;
+      });
+      const pending = refs.provideReferences(doc, pathPosition, { includeDeclaration: false }, token);
+      try {
+        await vi.waitFor(() => expect(started).toBe(true));
+        interrupt();
+        release([rootDocument.uri, shifted.uri]);
+        expect(await pending).toEqual([]);
+      } finally {
+        release([]);
+        await pending;
+      }
+    };
+    await interruptSearch(() => { cancelled = true; });
+    cancelled = false;
+    expect(await pathResults()).toEqual([expectedPaths[0]]);
+    await interruptSearch(() => {
+      currentB = secondary;
+      shifted.version++;
+      for (const listener of mocks.changeListeners) listener({ document: shifted });
+    });
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(shifted)).toMatchObject({ status: "current" }));
+    expect(await pathResults()).toEqual(expectedPaths);
   } finally {
     host.dispose();
   }

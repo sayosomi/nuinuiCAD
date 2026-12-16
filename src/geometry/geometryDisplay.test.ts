@@ -141,9 +141,7 @@ describe("geometryDisplay", () => {
       "length",
       "startAngleDeg",
       "endAngleDeg",
-      "startHandleAngleDeg",
       "startHandleLength",
-      "endHandleAngleDeg",
       "endHandleLength"
     ]);
     expect(numericReferenceExpression(line, "length")).toBe("line-ab.length");
@@ -159,16 +157,13 @@ describe("geometryDisplay", () => {
     expect(numericReferenceValue(arc, "endRadiusAngleDeg")).toBe("90°");
     expect(numericReferenceValue(curve, "length")).toBe("52.34 mm");
     expect(numericReferenceValue(curve, "startAngleDeg")).toBe("0°");
-    expect(numericReferenceValue(curve, "startHandleAngleDeg")).toBe("0°");
+    expect(numericReferenceValue(curve, "endAngleDeg")).toBe("180°");
     expect(numericReferenceValue(curve, "startHandleLength")).toBe("10 mm");
-    expect(numericReferenceValue(curve, "endHandleAngleDeg")).toBe("0°");
     expect(numericReferenceValue(curve, "endHandleLength")).toBe("10 mm");
   });
 
-  it("labels Bezier handle numeric references", () => {
-    expect(numericReferenceLabel(curve, "startHandleAngleDeg")).toBe("始点ハンドル角度");
+  it("labels retained Bezier handle lengths", () => {
     expect(numericReferenceLabel(curve, "startHandleLength")).toBe("始点ハンドル長");
-    expect(numericReferenceLabel(curve, "endHandleAngleDeg")).toBe("終点ハンドル角度");
     expect(numericReferenceLabel(curve, "endHandleLength")).toBe("終点ハンドル長");
   });
 
@@ -198,9 +193,7 @@ describe("geometryDisplay", () => {
       { label: "終点", value: "(30, 40)" },
       { label: "始点からパス内部への角度", value: "0°" },
       { label: "終点からパス内部への角度", value: "180°" },
-      { label: "始点ハンドル角度", value: "0°" },
       { label: "始点ハンドル長", value: "10 mm" },
-      { label: "終点ハンドル角度", value: "0°" },
       { label: "終点ハンドル長", value: "10 mm" },
       { label: "長さ", value: "52.34 mm" }
     ]);

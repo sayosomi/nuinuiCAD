@@ -972,6 +972,13 @@ describe("diagnostic presentation localization", () => {
       japanese: "style の fill は foreground / muted / accent / info / warning / error、#RRGGBB、または none で指定してください。"
     },
     {
+      family: "style background",
+      source: "nui 1\nstyle Guide {\n  background: #123,\n}\n",
+      code: "style-background-invalid",
+      english: "Style background must be foreground, muted, accent, info, warning, error, #RRGGBB, or none.",
+      japanese: "style の background は foreground / muted / accent / info / warning / error、#RRGGBB、または none で指定してください。"
+    },
+    {
       family: "style fillOpacity number",
       source: "nui 1\nstyle Guide {\n  fillOpacity: nope(),\n}\n",
       code: "style-fill-opacity-invalid-number",
@@ -1053,8 +1060,8 @@ describe("diagnostic presentation localization", () => {
       family: "style block statement",
       source: "nui 1\nstyle Guide {\n  point A = coordinate(x: 0, y: 0)\n}\n",
       code: "style-block-invalid-statement",
-      english: "A style block may contain only visible, width, lineType, color, fill, and fillOpacity.",
-      japanese: "style ブロック内には visible / width / lineType / color / fill / fillOpacity だけを書けます。"
+      english: "A style block may contain only visible, width, lineType, color, fill, fillOpacity, and background.",
+      japanese: "style ブロック内には visible / width / lineType / color / fill / fillOpacity / background だけを書けます。"
     },
     {
       family: "layout block statement",

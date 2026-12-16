@@ -105,6 +105,8 @@ export type ScalarProgramStatement = {
   kind: "declare";
   bindingId: BindingId;
   scopeId: string;
+  /** Canonical binder of the nearest enclosing statement-for execution frame. */
+  iterationOwnerBindingId?: BindingId;
   sourceOrder: number;
   declaration: ScalarProgramDeclaration;
 };
@@ -319,6 +321,37 @@ const sourceOrderForCollection = (
   }
 };
 
+/** Resolve through the source-owned lexical tree; groups and branches do not own iterations. */
+const iterationOwnerForScope = (catalog: BindingCatalog) => {
+  const { scopeIndex, containerIndex } = catalog;
+  const namedOwners = new Map(catalog.bindings.flatMap(binding =>
+    binding.visibility.kind === "iteration" ? [[binding.visibility.rootScopeId, binding.id] as const] : []));
+  const resolved = new Map<string, BindingId | undefined>();
+  return (start: string): BindingId | undefined => {
+    const path: string[] = [];
+    let owner: BindingId | undefined;
+    let scopeId: string | null = start;
+    while (scopeId !== null) {
+      if (resolved.has(scopeId)) {
+        owner = resolved.get(scopeId);
+        break;
+      }
+      const scope = scopeIndex.scopes.get(scopeId);
+      if (!scope) break;
+      path.push(scopeId);
+      if (scope.kind === "forGroup") {
+        const elementId = containerIndex.containerIdByScopeId.get(scopeId);
+        owner = namedOwners.get(scopeId) ?? (elementId ? `binding:iteration:${elementId}` : undefined);
+        break;
+      }
+      if (scope.kind === "module" || scope.kind === "example") break;
+      scopeId = scope.parentId;
+    }
+    for (const visited of path) resolved.set(visited, owner);
+    return owner;
+  };
+};
+
 export const lowerScalarProgram = ({
   bindingAnalysis,
   typedInitializerByBindingId,
@@ -331,6 +364,7 @@ export const lowerScalarProgram = ({
   collectionValues?: readonly ScalarProgramCollection[];
 }): ScalarProgram => {
   const statements: ScalarProgramStatement[] = [];
+  const iterationOwner = iterationOwnerForScope(bindingAnalysis.catalog);
   for (const bindingId of selectCompiledProgramBindings(bindingAnalysis).bindingIds) {
     const binding = bindingAnalysis.catalog.bindingsById.get(bindingId);
     // Program eligibility has one shared owner (Task 13R). This type filter
@@ -341,10 +375,12 @@ export const lowerScalarProgram = ({
     if (binding.resolutionMode === "preResolvedOnly" && !typedInitializerByBindingId.has(bindingId)) continue;
     const initializer = typedInitializerByBindingId.get(bindingId);
     if (!initializer) throw new Error(`scalarProgram: eligible binding ${bindingId} lacks a typed initializer`);
+    const iterationOwnerBindingId = iterationOwner(binding.effectiveScopeId);
     statements.push({
       kind: "declare",
       bindingId,
       scopeId: binding.effectiveScopeId,
+      ...(iterationOwnerBindingId ? { iterationOwnerBindingId } : {}),
       sourceOrder: sourceOrderByBindingId?.get(bindingId) ?? binding.statementIndex,
       declaration: {
         bindingKind: "const",

@@ -86,6 +86,7 @@ type ModifierContribution = {
   color?: ModifierPropertyContribution<"color">;
   fill?: ModifierPropertyContribution<"fill">;
   fillOpacity?: ModifierPropertyContribution<"fillOpacity">;
+  background?: ModifierPropertyContribution<"background">;
 };
 
 const modifierContributionFor = (modifier: DrawingModifierDefinition): ModifierContribution => {
@@ -102,7 +103,8 @@ const modifierContributionFor = (modifier: DrawingModifierDefinition): ModifierC
     lineType: property("lineType"),
     color: property("color"),
     fill: property("fill"),
-    fillOpacity: property("fillOpacity")
+    fillOpacity: property("fillOpacity"),
+    background: property("background")
   };
 };
 
@@ -173,6 +175,8 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
     let fillWinner: DrawingModifierPropertyWinner | null = null;
     let fillOpacity = 1;
     let fillOpacityWinner: DrawingModifierPropertyWinner | null = null;
+    let background: DrawingModifierFill = { kind: "none" };
+    let backgroundWinner: DrawingModifierPropertyWinner | null = null;
     const scalarSources: DrawingModifierScalarSources = {};
     const paintReads: DrawingModifierPaintReads = {};
 
@@ -220,6 +224,13 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
         if (scalarSource) scalarSources.fill = scalarSource;
         else delete scalarSources.fill;
       }
+      if (contribution.background) {
+        background = { ...contribution.background.value };
+        backgroundWinner = winner;
+        const scalarSource = modifier.scalarSources?.background;
+        if (scalarSource) scalarSources.background = scalarSource;
+        else delete scalarSources.background;
+      }
       if (contribution.fillOpacity) {
         fillOpacity = contribution.fillOpacity.value;
         fillOpacityWinner = winner;
@@ -260,7 +271,8 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
         lineType: { value: style, winner: styleWinner },
         color: { value: { ...color }, winner: colorWinner },
         fill: { value: fill, winner: fillWinner },
-        fillOpacity: { value: fillOpacity, winner: fillOpacityWinner }
+        fillOpacity: { value: fillOpacity, winner: fillOpacityWinner },
+        background: { value: background, winner: backgroundWinner }
       }
     });
   }

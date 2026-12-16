@@ -45,6 +45,7 @@ export type ModelSnapshotForShadow = {
   elements: CadElement[];
   sourceLayerVisibilityValues?: DslDocumentData["sourceLayerVisibilityValues"];
   sourcePublicLayerVisibilityConfigurations?: DslDocumentData["sourcePublicLayerVisibilityConfigurations"];
+  sourceNamedLayerVisibilitySettings?: DslDocumentData["sourceNamedLayerVisibilitySettings"];
   sourceDefaultLayerVisibilityLiteral?: DslDocumentData["sourceDefaultLayerVisibilityLiteral"];
   sourceLayerDeclarations?: DslDocumentData["sourceLayerDeclarations"];
   sourceLayerMembershipsBySourceStatementId?: DslDocumentData["sourceLayerMembershipsBySourceStatementId"];
@@ -63,6 +64,9 @@ export const snapshotToDslData = (snapshot: ModelSnapshotForShadow): DslDocument
   ...(snapshot.sourceLayerVisibilityValues ? { sourceLayerVisibilityValues: snapshot.sourceLayerVisibilityValues } : {}),
   ...(snapshot.sourcePublicLayerVisibilityConfigurations ? {
     sourcePublicLayerVisibilityConfigurations: snapshot.sourcePublicLayerVisibilityConfigurations
+  } : {}),
+  ...(snapshot.sourceNamedLayerVisibilitySettings ? {
+    sourceNamedLayerVisibilitySettings: snapshot.sourceNamedLayerVisibilitySettings
   } : {}),
   ...(snapshot.sourceDefaultLayerVisibilityLiteral === undefined ? {} : {
     sourceDefaultLayerVisibilityLiteral: snapshot.sourceDefaultLayerVisibilityLiteral

@@ -47,6 +47,7 @@ fn state_with_geometry(
         elements_by_id.insert(id.to_owned(), 0);
     }
     EvaluationState {
+        local_loop_inspection: None,
         effective_style: Default::default(),
         completed_transformation_recipe_indices: std::collections::HashSet::new(),
         completed_transformation_targets: HashMap::new(),

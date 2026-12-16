@@ -57,7 +57,7 @@ import { immutableCarryCollectionValueId } from "../scalars/immutableCarryIdenti
 import type { ScalarExpressionResolvedGeometryProperty, ScalarExpressionResolvedGeometryTarget, TypedScalarExpression } from "../scalars/typedExpressionAst";
 import { formatNumericValueForDsl } from "./dslExpressionFormat";
 import { isCompilableDslStatement, isCanonicalValueBindingDeclaration, isInUnloweredModuleSubtree, type DslStatementInclusion } from "./dslCompilationGuard";
-import { compileDslLayerVisibilityValues, moduleLayerVisibilityControl, compileDslPublicLayerVisibility, findDslLayerBooleanControl, listDslPublicLayerVisibilitySlots, type DslLayerVisibilityValue, type DslPublicLayerVisibilityConfiguration, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
+import { compileDslLayerVisibilityValues, compileDslNamedLayerVisibilitySettings, moduleLayerVisibilityControl, compileDslPublicLayerVisibility, findDslLayerBooleanControl, listDslPublicLayerVisibilitySlots, type DslLayerVisibilityValue, type DslNamedLayerVisibilitySetting, type DslPublicLayerVisibilityConfiguration, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
 import { compilePropertyReferenceSyntax } from "./dslPropertyReferenceSyntax";
 import { buildPlacementRefsByStatementIndex } from "./dslPrintLayoutPlacementIndex";
 import { constructionInputMetadata, projectNumericConstructionInputReferences, type NumericConstructionInputSourceReference } from "./dslConstructionInputMetadata";
@@ -151,6 +151,7 @@ export type DslDocumentData = {
   elements: CadElement[];
   /** Source-owned layer declarations and resolved memberships retained for canonical model serialization. */
   sourceLayerVisibilityValues?: ReadonlyMap<number, DslLayerVisibilityValue>;
+  sourceNamedLayerVisibilitySettings?: readonly DslNamedLayerVisibilitySetting[];
   sourcePublicLayerVisibilityConfigurations?: readonly DslPublicLayerVisibilityConfiguration[];
   sourcePublicLayerVisibilitySlots?: readonly DslPublicLayerVisibilitySlot[];
   sourceLayerBindingControls?: readonly {
@@ -419,6 +420,7 @@ const serializeDrawingModifierProperties = (
     lineType?: string;
     color?: { kind: "themeRole"; role: string } | { kind: "fixed"; hex: string };
     fill?: DrawingModifierFill;
+    background?: DrawingModifierFill;
     fillOpacity?: number;
   }
 ): string[] => {
@@ -432,15 +434,14 @@ const serializeDrawingModifierProperties = (
       : properties.color.hex.toLowerCase();
     lines.push(`${DSL_INDENT}color: ${color},`);
   }
-  if (properties.fill) {
-    const fill = properties.fill.kind === "themeRole"
-      ? properties.fill.role
-      : properties.fill.kind === "fixed"
-        ? properties.fill.hex.toLowerCase()
-        : "none";
-    lines.push(`${DSL_INDENT}fill: ${fill},`);
-  }
+  const appendOptionalPaint = (key: "fill" | "background", paint: DrawingModifierFill | undefined) => {
+    if (!paint) return;
+    const spelling = paint.kind === "themeRole" ? paint.role : paint.kind === "fixed" ? paint.hex.toLowerCase() : "none";
+    lines.push(`${DSL_INDENT}${key}: ${spelling},`);
+  };
+  appendOptionalPaint("fill", properties.fill);
   if (properties.fillOpacity !== undefined) lines.push(`${DSL_INDENT}fillOpacity: ${properties.fillOpacity},`);
+  appendOptionalPaint("background", properties.background);
   return lines;
 };
 
@@ -843,6 +844,8 @@ export const serializeDocumentToDsl = (
       ...(data.sourceDefaultLayerVisibilityLiteral === undefined ? [] : [
         serializeLayerDeclarationLine("default", data.sourceDefaultLayerVisibilityLiteral)
       ]),
+      ...(data.sourceNamedLayerVisibilitySettings ?? []).map(setting =>
+        `layer all ${formatDslName(setting.name)}(visible: ${setting.visibility})`),
       ...sourceLayerDeclarations.filter((layer) => layer.scopeKind === "root")
         .map((layer) => serializeLayerDeclarationLine(layer.name, layer.visibilityLiteral))
     ],
@@ -5377,9 +5380,11 @@ export const compileDslDocument = (
   const publicLayerVisibility = compileDslPublicLayerVisibility(
     parsed.statements, sourceLexicalNamespace, moduleSemanticCompilation, moduleRuntimeContext
   );
+  const namedLayerVisibility = compileDslNamedLayerVisibilitySettings(parsed.statements);
   const allDiagnostics = [
     ...versionValidation.diagnostics,
     ...layerVisibility.diagnostics,
+    ...namedLayerVisibility.diagnostics,
     ...sourceOutputPlacementDiagnostics,
     ...publicLayerVisibility.diagnostics,
     ...(sourceLexicalNamespace?.diagnostics ?? []).filter(isSourceStyleSelectorDiagnostic),
@@ -6957,6 +6962,7 @@ export const compileDslDocument = (
   const document: DslDocumentData = {
     elements: compiled.elements,
     ...(layerVisibility.values.size ? { sourceLayerVisibilityValues: layerVisibility.values } : {}),
+    ...(namedLayerVisibility.settings.length ? { sourceNamedLayerVisibilitySettings: namedLayerVisibility.settings } : {}),
     ...(publicLayerVisibility.configurations.length ? { sourcePublicLayerVisibilityConfigurations: publicLayerVisibility.configurations } : {}),
     ...(publicLayerSlots.length ? { sourcePublicLayerVisibilitySlots: publicLayerSlots } : {}),
     ...(sourceLayerBindingControls.length ? { sourceLayerBindingControls } : {}),

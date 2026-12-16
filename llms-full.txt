@@ -107,6 +107,14 @@ lexical scope. A line, Style, and Layer may all be named `Outline`. In
 selects the Layer, and an ordinary geometry reference selects the line.
 Only declarations in the same namespace shadow or collide with one another.
 
+At document root, `layer all Outline(visible: false)` is a Canvas setting, not
+a declaration. Its case-sensitive bare key matches actual Layer names, not
+public aliases. The Boolean literal overrides individual Layer visibility and
+public overrides without changing membership or formal output. Removing the
+setting restores the individual behavior. A not-yet-used name is valid, but
+`default` and duplicate keys are not. Settings in an imported file do not
+affect its caller. `layer all` still declares a Layer named `all`.
+
 ## Statement spellings
 
 The following table lists the statement words currently recognized by the
@@ -2362,7 +2370,9 @@ line Mirror = mirrorCopy(axis1: A, axis2: D, baseLines: [HalfPattern])
 or a template using `${...}` holes. `anchor` has the optional `point?` type, so
 it may be an available point or the ordinary absence value `none`; `size` is
 the font size used for drawing. Canvas, previews, and SVG draw each line with
-natural glyph shapes and spacing at its authored baseline.
+natural glyph shapes and spacing at its authored baseline. A text Style can set a
+[background](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modifiers.md#text-backgrounds) behind the full label block without
+changing its anchor or selection.
 
 **Notes:** A template hole accepts a string, number, or boolean. Choices must
 be made explicit with `string(...)`; see [Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md).
@@ -3172,6 +3182,8 @@ The common properties are:
 - `color`: a theme role such as `foreground`, or a literal `#RRGGBB`.
 - `fill`: a theme role, a literal `#RRGGBB`, or `none`; `none` clears an inherited fill.
 - `fillOpacity`: a finite number from `0` through `1`.
+- `background`: a theme role, a literal `#RRGGBB`, or `none`. Applies only to
+  text labels; omission contributes nothing and `none` clears inherited paint.
 
 The older combined `stroke` syntax is not part of `nui 1`. The normal drawing
 defaults are `1px`, `solid`, and `foreground` when no more-specific value
@@ -3230,13 +3242,13 @@ style Ear {
 line Pattern [Ear] = polyline(points: [(0, 0), (10, 0), (8, 7)], closed: true)
 ```
 
-A color or fill const must be initialized to a fixed six-digit hex string,
+A color, fill, or background const must be initialized to a fixed six-digit hex string,
 not a theme-role name. Width and opacity use direct number literals, with
 pixels implied for a width const. Neither expressions nor aliases are
-accepted. Direct theme roles, `fill: none`, and inline pixel widths are
+accepted. Direct theme roles, `none` paint values, and inline pixel widths are
 unchanged.
 
-For `color` and `fill`, an instance can provide a palette through its
+For `color`, `fill`, and `background`, an instance can provide a palette through its
 Module's public export table. The public name can differ from the backing
 const. The same syntax works when the Module comes from a saved import.
 
@@ -3262,7 +3274,7 @@ public palette entry is not allowed for `width` or `fillOpacity`.
 ## Colors supplied by a Module caller
 
 A Style inside a Module can use that Module's non-optional `string`
-parameter for `color` or `fill`. Each instance can use a different fixed
+parameter for `color`, `fill`, or `background`. Each instance can use a different fixed
 six-digit hex color. A caller may pass a quoted hex literal, a direct
 fixed-color const, or a valid public palette const. Forwarding is allowed
 when the original value is provably one of those fixed colors. An invalid
@@ -3284,6 +3296,23 @@ instance Brown = Patch()
 
 This does not accept computed strings, theme-role strings, or optional
 parameters as colors, and does not parameterize width or fill opacity.
+
+## Text backgrounds
+
+A text label with a background draws one opaque rectangle behind the full
+text block. It follows the label's angle and placement. The rectangle has no
+selection target of its own and is independent of the Canvas closed-fill
+toggle. Unstyled text and text with `background: none` have no rectangle.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+style LabelWhite {
+  color: #FFFFFF,
+  background: #333333,
+}
+text Note[LabelWhite] = label(text: "前身頃\n縫い代 10 mm", anchor: (10, 10), size: 3)
+```
 
 ## Inheritance and activity
 
@@ -3510,6 +3539,10 @@ When overlap is zero, the stride is the full paper size and no joining guides
 or labels are emitted. With positive overlap, guides are placed at the inset
 safe edges and joining labels appear only where a neighboring page exists.
 Print does not accept `margin`.
+
+A text [background](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modifiers.md#text-backgrounds) is included in the rendered
+extents for SVG and physical print containment. It does not increase the print
+page count. The background moves, rotates and scales with its label.
 
 An output with no drawable in the selected layers has zero bounds and no print
 pages. It does not select another layer or add geometry.

@@ -153,6 +153,15 @@ fn is_transient_unavailable_evaluation(evaluation: &ScalarEvaluation) -> bool {
 }
 
 pub(crate) trait ScalarDocumentBindingResolver {
+    fn inspect_retired_local(
+        &self,
+        _address: &crate::evaluation::local_loop_inspection::LocalConstAddress,
+        _owner_binding_id: &str,
+        _byte_budget: usize,
+    ) -> crate::evaluation::local_loop_inspection::Observed {
+        crate::evaluation::local_loop_inspection::Observed::Unproven
+    }
+
     fn defer_geometry_materialization(
         &self,
         _demand: super::geometry_builtin_runtime::GeometryMaterializationDemand,
@@ -177,7 +186,7 @@ pub(crate) trait ScalarDocumentBindingResolver {
     // program. Ordered evaluation keeps its own frame mechanics.
     fn iteration_declaration_resolver<'frame>(
         &'frame self,
-        _scopes: HashSet<String>,
+        _owner_binding_ids: HashSet<BindingId>,
         _binders: HashMap<BindingId, ScalarEvaluation>,
     ) -> Option<Box<dyn ScalarDocumentBindingResolver + 'frame>> {
         None
@@ -373,7 +382,7 @@ type BindingEvaluationFrame<'a> = (
 
 struct IterationDeclarationFrame<'a> {
     document: &'a dyn ScalarDocumentBindingResolver,
-    scopes: HashSet<String>,
+    owner_binding_ids: HashSet<BindingId>,
     binders: HashMap<BindingId, ScalarEvaluation>,
 }
 
@@ -382,10 +391,11 @@ pub(crate) struct ScalarBindingResolver<'a> {
     suspended_frames: RefCell<Option<Vec<BindingEvaluationFrame<'a>>>>,
     inspection_selector: Option<&'a InspectionSelector>,
     inspection: RefCell<Option<InspectionFrame>>,
+    local_probe_failure: std::cell::Cell<Option<bool>>,
 
     program: &'a ValidatedScalarProgram,
     statement_by_binding_id: Rc<HashMap<&'a str, &'a ValidatedScalarProgramStatement>>,
-    iteration_scopes: Rc<HashSet<&'a str>>,
+    iteration_owner_ids: Rc<HashSet<&'a str>>,
     iteration: Option<IterationDeclarationFrame<'a>>,
     cache: RefCell<HashMap<BindingId, ScalarEvaluation>>,
     in_progress: RefCell<HashSet<BindingId>>,
@@ -437,17 +447,17 @@ impl ScalarRecordMapBinderContext {
 impl<'a> ScalarBindingResolver<'a> {
     pub(crate) fn new(program: &'a ValidatedScalarProgram) -> Self {
         let mut statement_by_binding_id = HashMap::new();
-        let mut iteration_scopes = HashSet::new();
+        let mut iteration_owner_ids = HashSet::new();
         for statement in &program.statements {
             statement_by_binding_id.insert(statement.binding_id.as_str(), statement);
-            if statement.scope_id.starts_with("for:") {
-                iteration_scopes.insert(statement.scope_id.as_str());
+            if let Some(owner) = statement.iteration_owner_binding_id.as_deref() {
+                iteration_owner_ids.insert(owner);
             }
         }
         Self::with_index(
             program,
             Rc::new(statement_by_binding_id),
-            Rc::new(iteration_scopes),
+            Rc::new(iteration_owner_ids),
             None,
         )
     }
@@ -455,7 +465,7 @@ impl<'a> ScalarBindingResolver<'a> {
     fn with_index(
         program: &'a ValidatedScalarProgram,
         statement_by_binding_id: Rc<HashMap<&'a str, &'a ValidatedScalarProgramStatement>>,
-        iteration_scopes: Rc<HashSet<&'a str>>,
+        iteration_owner_ids: Rc<HashSet<&'a str>>,
         iteration: Option<IterationDeclarationFrame<'a>>,
     ) -> Self {
         Self {
@@ -464,8 +474,9 @@ impl<'a> ScalarBindingResolver<'a> {
             suspended_frames: RefCell::new(None),
             inspection_selector: None,
             inspection: RefCell::new(None),
+            local_probe_failure: std::cell::Cell::new(None),
             statement_by_binding_id,
-            iteration_scopes,
+            iteration_owner_ids,
             iteration,
             cache: RefCell::new(HashMap::new()),
             in_progress: RefCell::new(HashSet::new()),
@@ -508,13 +519,21 @@ impl<'a> ScalarBindingResolver<'a> {
             if let Some(value) = iteration.binders.get(binding_id) {
                 return value.clone();
             }
-            match self.statement_by_binding_id.get(binding_id) {
-                Some(statement) if iteration.scopes.contains(&statement.scope_id) => {}
-                Some(statement) if self.iteration_scopes.contains(statement.scope_id.as_str()) => {
-                    return unavailable_binding(binding_id);
-                }
-                _ => return iteration.document.resolve_binding(binding_id, state),
+            match self
+                .statement_by_binding_id
+                .get(binding_id)
+                .and_then(|statement| statement.iteration_owner_binding_id.as_ref())
+            {
+                Some(owner) if iteration.owner_binding_ids.contains(owner) => {}
+                Some(_) => return unavailable_binding(binding_id),
+                None => return iteration.document.resolve_binding(binding_id, state),
             }
+        } else if self
+            .statement_by_binding_id
+            .get(binding_id)
+            .is_some_and(|statement| statement.iteration_owner_binding_id.is_some())
+        {
+            return unavailable_binding(binding_id);
         }
         if let Some(cached) = self.cache.borrow().get(binding_id) {
             return cached.clone();
@@ -574,6 +593,26 @@ impl<'a> ScalarBindingResolver<'a> {
                 .and_then(|selector| {
                     self.inspection.borrow_mut().take();
                     InspectionFrame::new(selector, statement.initializer.as_ref().ok()?, state)
+                })
+                .or_else(|| {
+                    use crate::evaluation::local_loop_inspection::LocalProbe;
+                    let iteration = self.iteration.as_ref()?;
+                    let request = state.local_loop_inspection.as_ref()?;
+                    if !request.has_exact_local_frame(&iteration.owner_binding_ids) {
+                        return None;
+                    }
+                    let probe = request.generic_probe(statement, state)?;
+                    match probe {
+                        LocalProbe::Frame(frame) => Some(frame),
+                        LocalProbe::Budget => {
+                            self.local_probe_failure.set(Some(true));
+                            None
+                        }
+                        LocalProbe::Unproven => {
+                            self.local_probe_failure.set(Some(false));
+                            None
+                        }
+                    }
                 });
             (
                 statement,
@@ -653,7 +692,11 @@ impl<'a> ScalarBindingResolver<'a> {
                 self.cache
                     .borrow_mut()
                     .insert(statement.binding_id.clone(), evaluation.clone());
-                if matches!(evaluation, ScalarEvaluation::Ok { .. }) {
+                if matches!(evaluation, ScalarEvaluation::Ok { .. })
+                    || capture
+                        .as_ref()
+                        .is_some_and(InspectionFrame::is_loop_occurrence)
+                {
                     if let Some(capture) = capture.take() {
                         #[cfg(test)]
                         super::inspection::record_test_count(2);
@@ -820,7 +863,7 @@ impl<'a> ScalarBindingResolver<'a> {
     pub(crate) fn finalize(&self, state: &mut EvaluationState) -> Vec<Value> {
         let mut output = Vec::new();
         for statement in &self.program.statements {
-            if self.iteration_scopes.contains(statement.scope_id.as_str()) {
+            if statement.iteration_owner_binding_id.is_some() {
                 continue;
             }
             let evaluation =
@@ -1567,6 +1610,43 @@ impl<'a> ScalarBindingResolver<'a> {
 }
 
 impl ScalarDocumentBindingResolver for ScalarBindingResolver<'_> {
+    fn inspect_retired_local(
+        &self,
+        address: &crate::evaluation::local_loop_inspection::LocalConstAddress,
+        owner_binding_id: &str,
+        byte_budget: usize,
+    ) -> crate::evaluation::local_loop_inspection::Observed {
+        use crate::evaluation::local_loop_inspection::Observed;
+        let binding = &address.selector.binding_id;
+        let Some(statement) = self.statement_by_binding_id.get(binding.as_str()) else {
+            return Observed::Unproven;
+        };
+        if !self
+            .iteration
+            .as_ref()
+            .is_some_and(|frame| frame.owner_binding_ids.contains(owner_binding_id))
+            || statement.iteration_owner_binding_id.as_deref() != Some(owner_binding_id)
+            || !statement
+                .inspection_scope_id
+                .as_deref()
+                .is_some_and(|id| address.matches_lexical_scope(id, owner_binding_id))
+            || !statement.initializer.as_ref().is_ok_and(|root| {
+                address.matches(statement.source_order, &statement.declared_type, root)
+            })
+        {
+            return Observed::Unproven;
+        }
+        if address.expression {
+            address.observe_partial(
+                self.cache.borrow().get(binding),
+                self.inspection.borrow().as_ref(),
+                self.local_probe_failure.get(),
+            )
+        } else {
+            address.observe(self.cache.borrow().get(binding), byte_budget)
+        }
+    }
+
     fn defer_geometry_materialization(
         &self,
         demand: super::geometry_builtin_runtime::GeometryMaterializationDemand,
@@ -1593,22 +1673,22 @@ impl ScalarDocumentBindingResolver for ScalarBindingResolver<'_> {
 
     fn iteration_declaration_resolver<'frame>(
         &'frame self,
-        scopes: HashSet<String>,
+        owner_binding_ids: HashSet<BindingId>,
         binders: HashMap<BindingId, ScalarEvaluation>,
     ) -> Option<Box<dyn ScalarDocumentBindingResolver + 'frame>> {
-        if !scopes
+        if !owner_binding_ids
             .iter()
-            .any(|scope| self.iteration_scopes.contains(scope.as_str()))
+            .any(|owner| self.iteration_owner_ids.contains(owner.as_str()))
         {
             return None;
         }
         Some(Box::new(ScalarBindingResolver::with_index(
             self.program,
             Rc::clone(&self.statement_by_binding_id),
-            Rc::clone(&self.iteration_scopes),
+            Rc::clone(&self.iteration_owner_ids),
             Some(IterationDeclarationFrame {
                 document: self,
-                scopes,
+                owner_binding_ids,
                 binders,
             }),
         )))

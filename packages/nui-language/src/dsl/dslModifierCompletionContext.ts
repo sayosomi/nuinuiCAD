@@ -5,7 +5,7 @@ import { scanDslTypedDeclarationHeader } from "./dslDeclarationParser";
 import { directModuleExportConstAuthoringSpanAt } from "./dslExportParser";
 import { parseDslDeclaredValueType } from "./dslTypeParser";
 import { isDslGeometryValueType } from "./dslValueTypes";
-import { modifierPublicColorReference, modifierPropertyMetadata, modifierPropertySchema } from "./dslModifierAuthoring";
+import { isModifierColorProperty, modifierPublicColorReference, modifierPropertyMetadata, modifierPropertySchema, type ModifierPropertyKey } from "./dslModifierAuthoring";
 import { scanDslSource } from "./dslTokens";
 import {
   logicalSubstatement, logicalTextWithPhysicalNewlines, physicalSpanForLogicalRange, physicalToLogicalOffset
@@ -14,7 +14,7 @@ import {
 export type DslModifierCompletionContext =
   | { kind: "modifierReference"; from: number; to: number }
   | { kind: "modifierProperty"; from: number; to: number; options: readonly string[] }
-  | { kind: "modifierValue"; from: number; to: number; modifierLine: number; property: "visible" | "width" | "lineType" | "color" | "fill" | "fillOpacity"; publicColorReceiver?: DslReferencePath };
+  | { kind: "modifierValue"; from: number; to: number; modifierLine: number; property: ModifierPropertyKey; publicColorReceiver?: DslReferencePath };
 
 const lineAt = (source: string, offset: number) => {
   const before = source.slice(0, offset);
@@ -221,7 +221,7 @@ export const dslModifierCompletionContextAt = (
   const colon = code.indexOf(":");
   if (colon >= 0 && current.local >= colon + 1 && modifierPropertyMetadata(key)) {
     const range = tokenRange(code, current.local, /[^\s,]/);
-    if (key === "color" || key === "fill") {
+    if (isModifierColorProperty(key)) {
       const start = Math.max(colon + 1, range.from);
       const token = code.slice(start, range.to);
       if (token.startsWith("#")) return null;
@@ -235,7 +235,7 @@ export const dslModifierCompletionContextAt = (
           modifierLine, property: key, publicColorReceiver: reference.receiver.path };
       }
     }
-    return { kind: "modifierValue", from: current.start + range.from, to: current.start + range.to, modifierLine, property: key as "visible" | "width" | "lineType" | "color" | "fill" | "fillOpacity" };
+    return { kind: "modifierValue", from: current.start + range.from, to: current.start + range.to, modifierLine, property: key as ModifierPropertyKey };
   }
   if (colon < 0) {
     const range = tokenRange(code, current.local, /[A-Za-z0-9_]/);

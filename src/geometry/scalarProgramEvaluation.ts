@@ -39,14 +39,20 @@ import type { EffectiveDrawingModifierResolution, EffectiveDrawingModifierRuntim
 import type { GeometryInputCollectionNode, GeometryInputTarget } from "../types/geometry";
 import { scalarExpressionTypesEqual, styleOriginValueSelector, styleRuntimePropertyType, transformationStageKey } from "@nuinuicad/nui-language";
 
+export type ScalarIterationInspectionObserver = {
+  capture?: ScalarInspectionCapture;
+  onStableCache: (peek: (bindingId: BindingId) => ScalarEvaluation | undefined) => void;
+};
+
 /**
  * A scalar-program binding resolver for one compiled nui 1 document.
  */
 export type ScalarBindingResolver = {
   resolveBinding: (bindingId: BindingId) => ScalarEvaluation;
   forIteration?: (
-    scopes: ReadonlySet<string>,
-    binders: ReadonlyMap<BindingId, ScalarEvaluation>
+    activeIterationBindingIds: ReadonlySet<BindingId>,
+    binders: ReadonlyMap<BindingId, ScalarEvaluation>,
+    observer?: ScalarIterationInspectionObserver
   ) => (bindingId: BindingId) => ScalarEvaluation;
   resolveGeometryCollectionEndpoint?: (
     target: Extract<ScalarExpressionResolvedGeometryTarget, { kind: "geometryCollectionIndex" }>,
@@ -143,6 +149,18 @@ const geometrySnapshotFor = (
 };
 
 type OccurrenceIndexResolver = (expression: TypedScalarExpression, sourceOrder: number) => ScalarEvaluation;
+type OccurrenceIndexObserver = import("../scalars/scalarInspection").ScalarInspectionFrame["observe"];
+
+const indexReaderForProperty = (reference: TypedScalarGeometryPropertyReferenceNode,
+  evaluate: (expression: TypedScalarExpression, sourceOrder: number, observer?: OccurrenceIndexObserver) => ScalarEvaluation,
+  observer?: OccurrenceIndexObserver): OccurrenceIndexResolver => {
+  if (!observer) return evaluate;
+  const target = reference.geometryCollectionPropertyArgument?.target;
+  const borrowed = target?.kind === "geometryCollectionIndex" ? target.index : undefined;
+  return borrowed
+    ? (expression, order) => evaluate(expression, order, expression === borrowed ? observer : undefined)
+    : evaluate;
+};
 
 const selectGeneratedOccurrenceRow = (
   geometry: DocumentGeometryRuntime,
@@ -757,14 +775,16 @@ export const createDocumentScalarBindingResolver = (
     ? resolveDocumentGeometryCollectionEndpoint(geometry, target, index, environmentFor, sourceOrder)
     : { kind: "error", issueCode: "evaluation-collection-index-unavailable" };
   const resolveGeometryProperty = geometry
-    ? (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number): ScalarEvaluation =>
-        resolveDocumentGeometryProperty(geometry, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex, undefined, resolveGeometryCollectionEndpoint)
+    ? (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number, observer?: OccurrenceIndexObserver): ScalarEvaluation =>
+        resolveDocumentGeometryProperty(geometry, reference, sourceOrder, resolveGeometryCollectionLength,
+          observer ? indexReaderForProperty(reference, evaluateOccurrenceIndex, observer) : evaluateOccurrenceIndex,
+          undefined, resolveGeometryCollectionEndpoint)
     : undefined;
   const statements = new Map<BindingId, ScalarProgramStatement>();
-  const forScopes = new Set<string>();
+  const iterationOwners = new Set<BindingId>();
   for (const statement of program.statements) {
     statements.set(statement.bindingId, statement);
-    if (statement.scopeId.startsWith("for:")) forScopes.add(statement.scopeId);
+    if (statement.iterationOwnerBindingId) iterationOwners.add(statement.iterationOwnerBindingId);
   }
   const makeEvaluator = (
     capture?: ScalarInspectionCapture,
@@ -788,22 +808,25 @@ export const createDocumentScalarBindingResolver = (
     lookupGeometryTarget: (target) => resolveDocumentGeometryTarget(geometry!, target, sourceOrder, evaluateOccurrenceIndex),
     lookupGeometryCollectionEndpoint: (target, index) => resolveGeometryCollectionEndpoint(target, index, sourceOrder)
   });
-  const evaluateOccurrenceIndex: OccurrenceIndexResolver = (expression, sourceOrder) =>
-    evaluateTypedExpression(expression, environmentFor(sourceOrder));
+  const evaluateOccurrenceIndex = (expression: TypedScalarExpression, sourceOrder: number,
+    observer?: OccurrenceIndexObserver): ScalarEvaluation => {
+    const environment = environmentFor(sourceOrder);
+    return evaluateTypedExpression(expression, observer ? { ...environment, onExpressionEvaluated: observer } : environment);
+  };
 
   return {
     resolveBinding: evaluator.resolve,
-    forIteration: (scopes, binders) => {
-      if (![...scopes].some(scope => forScopes.has(scope))) return evaluator.resolve;
-      return makeEvaluator(undefined, {
-        scopes,
+    forIteration: (activeIterationBindingIds, binders, observer) => {
+      if (![...activeIterationBindingIds].some(owner => iterationOwners.has(owner))) return evaluator.resolve;
+      return makeEvaluator(observer?.capture, {
+        activeIterationBindingIds,
+        ...(observer ? { onStableCache: observer.onStableCache } : {}),
         lookupOutsideFrame: (bindingId) => {
           const binder = binders.get(bindingId);
           if (binder) return binder;
-          const scope = statements.get(bindingId)?.scopeId;
-          return scope && forScopes.has(scope)
-            ? { status: "error", type: { kind: "number" }, issueCode: "evaluation-binding-unavailable", bindingId }
-            : evaluator.resolve(bindingId);
+          // The document resolver rejects declarations owned by a different or
+          // inactive iteration frame instead of consulting a cached outer value.
+          return evaluator.resolve(bindingId);
         }
       }).resolve;
     },
@@ -820,7 +843,7 @@ export const createDocumentScalarBindingResolver = (
         collectionResolver.environmentFor(sourceOrder).lookupOptionalMember!(target, type)
     } : {}),
     ...(resolveGeometryCollectionLength ? { resolveGeometryCollectionLength } : {}),
-    finalize: () => finalizeScalarProgramEvaluation(program, evaluator, forScopes)
+    finalize: () => finalizeScalarProgramEvaluation(program, evaluator)
   };
 };
 
@@ -871,8 +894,10 @@ export const createDocumentLinearScalarBindingResolver = (
     ? resolveDocumentGeometryCollectionEndpoint(geometry, target, index, environmentFor, sourceOrder)
     : { kind: "error", issueCode: "evaluation-collection-index-unavailable" };
   const resolveGeometryProperty = geometry
-    ? (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number): ScalarEvaluation =>
-        resolveDocumentGeometryProperty(geometry, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex, undefined, resolveGeometryCollectionEndpoint)
+    ? (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number, observer?: OccurrenceIndexObserver): ScalarEvaluation =>
+        resolveDocumentGeometryProperty(geometry, reference, sourceOrder, resolveGeometryCollectionLength,
+          observer ? indexReaderForProperty(reference, evaluateOccurrenceIndex, observer) : evaluateOccurrenceIndex,
+          undefined, resolveGeometryCollectionEndpoint)
     : undefined;
   const evaluator = createIncrementalLinearMutationEvaluator(
     graph,
@@ -894,7 +919,9 @@ export const createDocumentLinearScalarBindingResolver = (
     evaluator.resolveCollectionSnapshot,
     resolveGeometryCollectionEndpoint
   );
-  const evaluateOccurrenceIndex: OccurrenceIndexResolver = (expression, sourceOrder) => evaluateTypedExpression(expression, {
+  const evaluateOccurrenceIndex = (expression: TypedScalarExpression, sourceOrder: number,
+    observeIndex?: OccurrenceIndexObserver): ScalarEvaluation => evaluateTypedExpression(expression, {
+    ...(observeIndex ? { onExpressionEvaluated: observeIndex } : {}),
     lookupBinding: evaluator.resolveCurrent,
     lookupGeometryProperty: (reference) => resolveDocumentGeometryProperty(geometry!, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex, undefined, resolveGeometryCollectionEndpoint),
     lookupGeometryTarget: (target) => resolveDocumentGeometryTarget(geometry!, target, sourceOrder, evaluateOccurrenceIndex),

@@ -7,7 +7,9 @@ use serde_json::{Map, Value};
 
 use super::errors::geometry_error;
 use super::scalar_expression_runtime::evaluate_document_typed_expression_with_optional_observer;
-use super::scalars::inspection::{DrawableNumericInspectionSelector, InspectionFrame};
+use super::scalars::inspection::{
+    DrawableNumericInspectionSelector, InspectionFrame, TransformationNumericInspectionSelector,
+};
 use super::scalars::{
     declared_scalar_expression_type, validate_typed_expression_payload,
     ScalarDocumentBindingResolver, ScalarEvaluation, ScalarEvaluationErrorContext, ScalarType,
@@ -976,8 +978,41 @@ pub(crate) fn apply_numeric_bindings_for_drawable_inspection(
         current_source_order,
         state,
         None,
-        Some((selector, observed)),
+        Some((NumericInspectionOwner::Drawable(selector), observed)),
     )
+}
+
+pub(crate) fn apply_numeric_bindings_for_transformation_inspection(
+    element: &Value,
+    entries: &Vec<ValidatedNumericBinding>,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    current_source_order: Option<usize>,
+    state: &mut EvaluationState,
+    selector: &TransformationNumericInspectionSelector,
+    observed: &mut Option<(InspectionFrame, f64)>,
+) -> Result<Value, Vec<DependencyError>> {
+    let mut matching = entries.iter().filter(|entry| {
+        entry.element_id == selector.recipe_id && entry.parameter_key == selector.parameter_key
+    });
+    let inspect = entries.len() <= 6
+        && matching
+            .next()
+            .is_some_and(|entry| entry.typed_expression.is_some())
+        && matching.next().is_none();
+    apply_numeric_bindings_with_inspection(
+        element,
+        Some(entries),
+        resolver,
+        current_source_order,
+        state,
+        None,
+        inspect.then_some((NumericInspectionOwner::Transformation(selector), observed)),
+    )
+}
+
+enum NumericInspectionOwner<'a> {
+    Drawable(&'a DrawableNumericInspectionSelector),
+    Transformation(&'a TransformationNumericInspectionSelector),
 }
 
 fn apply_numeric_bindings_with_inspection(
@@ -988,7 +1023,7 @@ fn apply_numeric_bindings_with_inspection(
     state: &mut EvaluationState,
     geometry_element_ids: Option<&HashMap<String, String>>,
     mut inspection: Option<(
-        &DrawableNumericInspectionSelector,
+        NumericInspectionOwner<'_>,
         &mut Option<(InspectionFrame, f64)>,
     )>,
 ) -> Result<Value, Vec<DependencyError>> {
@@ -1020,12 +1055,21 @@ fn apply_numeric_bindings_with_inspection(
             return Err(errors);
         }
         if let Some(expression) = entry.typed_expression.as_ref() {
-            let mut frame = inspection.as_ref().and_then(|(selector, _)| {
-                (selector.element_id == entry.element_id
-                    && selector.parameter_key() == entry.parameter_key
-                    && selector.terminal_kind(&materialized).is_some())
-                .then(|| InspectionFrame::for_drawable_numeric(selector, expression, state))
-                .flatten()
+            let mut frame = inspection.as_ref().and_then(|(owner, _)| match owner {
+                NumericInspectionOwner::Drawable(selector)
+                    if selector.element_id == entry.element_id
+                        && selector.parameter_key() == entry.parameter_key
+                        && selector.terminal_kind(&materialized).is_some() =>
+                {
+                    InspectionFrame::for_drawable_numeric(selector, expression, state)
+                }
+                NumericInspectionOwner::Transformation(selector)
+                    if selector.recipe_id == entry.element_id
+                        && selector.parameter_key == entry.parameter_key =>
+                {
+                    InspectionFrame::for_transformation_numeric(selector, expression)
+                }
+                _ => None,
             });
             let evaluation = evaluate_document_typed_expression_with_optional_observer(
                 expression,
@@ -1280,6 +1324,7 @@ mod tests {
 
     fn geometry_state(element: Value) -> EvaluationState {
         EvaluationState {
+            local_loop_inspection: None,
             effective_style: Default::default(),
             completed_transformation_recipe_indices: std::collections::HashSet::new(),
             completed_transformation_targets: HashMap::new(),
@@ -1341,6 +1386,7 @@ mod tests {
 
     fn state(element: Value) -> EvaluationState {
         EvaluationState {
+            local_loop_inspection: None,
             effective_style: Default::default(),
             completed_transformation_recipe_indices: std::collections::HashSet::new(),
             completed_transformation_targets: HashMap::new(),

@@ -46,7 +46,7 @@ import type {
   DslSpan,
   DslStatement
 } from "./dslTypes";
-import { modifierConstExpectedType, modifierConstReference, modifierConstScalarSource, modifierPublicColorReference, modifierPublicScalarSource, parseModifierConstLiteral } from "./dslModifierAuthoring";
+import { isModifierColorProperty, modifierConstExpectedType, modifierConstReference, modifierConstScalarSource, modifierPublicColorReference, modifierPublicScalarSource, parseModifierConstLiteral } from "./dslModifierAuthoring";
 import { scalarTypeOfDslValueType } from "./dslValueTypes";
 import { unquoteDslString } from "./dslTokens";
 import type { DslMajorVersion } from "./dslVersion";
@@ -120,6 +120,7 @@ const modifierPropertiesFrom = (
   ...(statement.lineType ? { lineType: statement.lineType } : {}),
   ...(statement.color ? { color: statement.color } : {}),
   ...(statement.fill ? { fill: statement.fill } : {}),
+  ...(statement.background ? { background: statement.background } : {}),
   ...(statement.fillOpacity !== null ? { fillOpacity: statement.fillOpacity } : {})
 });
 
@@ -186,12 +187,12 @@ const modifierDefinitionsFromStatements = (
         diagnostics.push({ ...base, exactSpanOnly: true,
           ...(span ? { physicalSpan: span, sourceRevision: span.sourceRevision } : {}) });
       };
-      if (!publicColor && (property.key === "fill" || property.key === "color") &&
+      if (!publicColor && isModifierColorProperty(property.key) &&
           !moduleAnalysis && stableIds && isPreflightStyleModuleParameter(sourceNamespace, stableIds, statements, ownerIndex, name)) {
         deferredPaint = true;
         continue;
       }
-      if (!publicColor && (property.key === "fill" || property.key === "color") &&
+      if (!publicColor && isModifierColorProperty(property.key) &&
           moduleAnalysis && stableIds && dependentStyles) {
         const proof = resolveStyleModuleParameter(sourceNamespace, stableIds, moduleAnalysis, ownerIndex, name);
         if (proof.kind === "parameter") {
@@ -230,13 +231,12 @@ const modifierDefinitionsFromStatements = (
             publicProof.slot.entryIndex, publicProof.slot.name)
           : local && modifierConstScalarSource(documentId, local.statementId, declaration.name);
         const key = property.key === "width" ? "widthPx" : property.key;
-        if (source && (key === "color" || key === "fill" || key === "widthPx" || key === "fillOpacity")) scalarSources[key] = source;
+        if (source && (isModifierColorProperty(key) || key === "widthPx" || key === "fillOpacity")) scalarSources[key] = source;
       }
       if (literal.kind === "error") {
         report(literal.code, `style の定数「${name}」は ${literal.message}`);
       } else if (literal.kind === "fixed") {
-        if (property.key === "color") properties.color = literal.color;
-        else properties.fill = literal.color;
+        if (isModifierColorProperty(property.key)) properties[property.key] = literal.color;
       } else {
         if (property.key === "width") properties.widthPx = literal.value;
         else properties.fillOpacity = literal.value;

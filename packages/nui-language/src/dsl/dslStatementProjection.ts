@@ -11,8 +11,11 @@ import type { DslSpan, DslStatement } from "./dslTypes";
 
 export type StatementProjection = {
   snapshot: SourceSnapshot;
-  parsed: ReturnType<typeof parseDslSnapshot>;
+  parsed: Pick<ReturnType<typeof parseDslSnapshot>, "sourceMap" | "statements" | "diagnostics">;
+  /** Present for a caller already holding the compiler-owned map entry. */
+  logicalStatement?: ReturnType<typeof parseDslSnapshot>["sourceMap"]["statements"][number] | null;
   statement: DslStatement;
+  statementIndex?: number;
 };
 
 /** The only bridge from parser logical offsets to editor physical offsets. */
@@ -29,22 +32,24 @@ export const statementProjectionAt = (
   return { ok: true, value: statement ? { snapshot, parsed, statement } : null };
 };
 
+export type StatementProjectionAt = (position: number) => SourceMapResult<StatementProjection | null>;
+
+const logicalStatementFor = (projection: StatementProjection) =>
+  projection.logicalStatement !== undefined ? projection.logicalStatement
+    : projection.parsed.sourceMap.statements.find(candidate =>
+      candidate.range.from === projection.statement.documentRange.from &&
+      candidate.range.to === projection.statement.documentRange.to);
+
 export const physicalSpanForStatementRange = (
   projection: StatementProjection,
   span: DslSpan
 ): DslPhysicalSpan | null => {
-  const logical = projection.parsed.sourceMap.statements.find((candidate) =>
-    candidate.range.from === projection.statement.documentRange.from &&
-    candidate.range.to === projection.statement.documentRange.to
-  );
+  const logical = logicalStatementFor(projection);
   return logical ? physicalSpanForLogicalRange(projection.parsed.sourceMap, logical, span) : null;
 };
 
 export const logicalTextForProjection = (projection: StatementProjection): string | null =>
-  projection.parsed.sourceMap.statements.find((candidate) =>
-    candidate.range.from === projection.statement.documentRange.from &&
-    candidate.range.to === projection.statement.documentRange.to
-  )?.logicalText ?? null;
+  logicalStatementFor(projection)?.logicalText ?? null;
 
 /** Maps a real source position within the projected statement to its logical
  * (row-joined) offset, e.g. to translate a CodeMirror cursor on any physical
@@ -53,10 +58,7 @@ export const logicalOffsetForPhysicalPosition = (
   projection: StatementProjection,
   physicalOffset: number
 ): number | null => {
-  const logical = projection.parsed.sourceMap.statements.find((candidate) =>
-    candidate.range.from === projection.statement.documentRange.from &&
-    candidate.range.to === projection.statement.documentRange.to
-  );
+  const logical = logicalStatementFor(projection);
   return logical ? physicalToLogicalOffset(projection.parsed.sourceMap, logical, physicalOffset) : null;
 };
 

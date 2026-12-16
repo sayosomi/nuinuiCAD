@@ -402,6 +402,10 @@
           "when": "activeWebviewPanelId == 'nuinuiCAD.canvas'"
         },
         {
+          "command": "nuinuiCAD.toggleCanvasDraggableTargets",
+          "when": "activeWebviewPanelId == 'nuinuiCAD.canvas'"
+        },
+        {
           "command": "nuinuiCAD.toggleCanvasElementNames",
           "when": "false"
         },
@@ -463,6 +467,14 @@
         },
         {
           "command": "nuinuiCAD.webview.hideCanvasFills",
+          "when": "false"
+        },
+        {
+          "command": "nuinuiCAD.webview.showCanvasDraggableTargets",
+          "when": "false"
+        },
+        {
+          "command": "nuinuiCAD.webview.hideCanvasDraggableTargets",
           "when": "false"
         },
         {
@@ -561,6 +573,16 @@
           "group": "1_modification@9"
         },
         {
+          "command": "nuinuiCAD.webview.showCanvasDraggableTargets",
+          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && !nuinuiCAD.showCanvasDraggableTargets",
+          "group": "2_view@4"
+        },
+        {
+          "command": "nuinuiCAD.webview.hideCanvasDraggableTargets",
+          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.showCanvasDraggableTargets",
+          "group": "2_view@4"
+        },
+        {
           "command": "nuinuiCAD.resetOutputPreviewView",
           "when": "webviewId == 'nuinuiCAD.outputPreview' && webviewSection == 'blank'",
           "group": "2_view@1"
@@ -648,6 +670,16 @@
           "command": "nuinuiCAD.webview.hideCanvasFills",
           "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && nuinuiCAD.showCanvasFills",
           "group": "1_display@5"
+        },
+        {
+          "command": "nuinuiCAD.webview.showCanvasDraggableTargets",
+          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && !nuinuiCAD.showCanvasDraggableTargets",
+          "group": "1_display@6"
+        },
+        {
+          "command": "nuinuiCAD.webview.hideCanvasDraggableTargets",
+          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && nuinuiCAD.showCanvasDraggableTargets",
+          "group": "1_display@6"
         }
       ],
       "nuinuiCAD.webview.canvasGrid": [
@@ -986,6 +1018,10 @@
         "title": "%command.toggleCanvasFills.title%"
       },
       {
+        "command": "nuinuiCAD.toggleCanvasDraggableTargets",
+        "title": "%command.toggleCanvasDraggableTargets.title%"
+      },
+      {
         "command": "nuinuiCAD.toggleCanvasElementNames",
         "title": "%command.toggleCanvasElementNames.title%"
       },
@@ -1049,6 +1085,14 @@
       {
         "command": "nuinuiCAD.webview.hideCanvasFills",
         "title": "%command.webview.hideCanvasFills.title%"
+      },
+      {
+        "command": "nuinuiCAD.webview.showCanvasDraggableTargets",
+        "title": "%command.webview.showCanvasDraggableTargets.title%"
+      },
+      {
+        "command": "nuinuiCAD.webview.hideCanvasDraggableTargets",
+        "title": "%command.webview.hideCanvasDraggableTargets.title%"
       },
       {
         "command": "nuinuiCAD.webview.showCanvasPoints",

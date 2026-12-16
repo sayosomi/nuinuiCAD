@@ -96,6 +96,17 @@ export type ForGroupExecutionExecutionPlan = {
   statements: readonly ForGroupExecutionStatement[];
   /** The document owner refreshes frame-local geometry before scalar execution. */
   onIterationStart?: () => void;
+  /** Read only the selected declaration produced by this iteration, not its history. */
+  inspectionDeclaration?: {
+    versionId: BindingVersionId;
+    captureForFrame?: (frame: ForGroupExecutionFrame<ScalarEvaluation>) => ScalarInspectionCapture | undefined;
+    onDeclared: (frame: ForGroupExecutionFrame<ScalarEvaluation>, evaluation: ScalarEvaluation) => void;
+  };
+  /** Inspection-only observation of the actual completed frame, after commits. */
+  onInspectionCommitted?: (
+    frame: ForGroupExecutionFrame<ScalarEvaluation>,
+    context: Omit<ForGroupExecutionExecutionContext, "statement">
+  ) => void;
   /** Called after the loop body's immutable carry snapshot has been committed. */
   onIterationComplete?: (
     frame: ForGroupExecutionFrame<ScalarEvaluation>,
@@ -173,7 +184,8 @@ const conditionalOwners = (graph: BindingVersionGraph): ReadonlyMap<string, read
  */
 export const createIncrementalLinearMutationEvaluator = (
   graph: BindingVersionGraph,
-  resolveGeometryProperty?: (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number) => ScalarEvaluation,
+  resolveGeometryProperty?: (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number,
+    observeIndex?: import("./scalarInspection").ScalarInspectionFrame["observe"]) => ScalarEvaluation,
   resolveGeometryTarget?: (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number) => GeometryBuiltinTargetLookupResult | undefined,
   collectionValues?: readonly ScalarProgramCollection[],
   resolveCollectionLength?: (collectionValueId: string, sourceOrder: number) => number | undefined,
@@ -444,6 +456,7 @@ export const createIncrementalLinearMutationEvaluator = (
       version.initialState.kind !== "poisoned" && version.initializer
       ? inspection.frame({ bindingId: version.bindingId, sourceOrder: version.sourceOrder, versionId: version.id, statementId: statementIdFor(version) }, version.initializer)
       : undefined;
+    const observeGeometryProperty = capture?.geometryPropertyLookup;
     const evaluation = version.initialState.kind === "poisoned" || !version.initializer
       ? poisoned(version)
       : resultForDeclaredType(evaluateTypedExpression(version.initializer, {
@@ -455,7 +468,12 @@ export const createIncrementalLinearMutationEvaluator = (
             resolveCollectionLength(collectionValueId, version.sourceOrder) ??
             collectionResolver?.environmentFor(version.sourceOrder).lookupCollectionLength?.(collectionValueId)
         } : {}),
-        ...(resolveGeometryProperty ? { lookupGeometryProperty: (reference) => resolveGeometryProperty(reference, version.sourceOrder) } : {}),
+        ...(resolveGeometryProperty ? {
+          lookupGeometryProperty: observeGeometryProperty
+            ? reference => observeGeometryProperty(reference, observeIndex =>
+                resolveGeometryProperty(reference, version.sourceOrder, observeIndex))
+            : reference => resolveGeometryProperty(reference, version.sourceOrder)
+        } : {}),
         ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, version.sourceOrder) } : {})
       }), version.declaredType);
     currentByBindingId.set(version.bindingId, evaluation);
@@ -550,9 +568,11 @@ export const createIncrementalLinearMutationEvaluator = (
 
   const evaluateFrameExpression = (
     expression: TypedScalarExpression, sourceOrder: number,
-    locals?: ReadonlyMap<BindingId, ScalarEvaluation>
+    locals?: ReadonlyMap<BindingId, ScalarEvaluation>,
+    onExpressionEvaluated?: import("./scalarInspection").ScalarInspectionFrame["observe"]
   ): ScalarEvaluation =>
     evaluateTypedExpression(expression, {
+      ...(onExpressionEvaluated ? { onExpressionEvaluated } : {}),
       ...(collectionResolver ? collectionResolver.environmentFor(sourceOrder) : {}),
       lookupBinding: bindingId => locals?.get(bindingId) ?? resolveCurrent(bindingId),
       ...(resolveCollectionLength ? {
@@ -564,7 +584,9 @@ export const createIncrementalLinearMutationEvaluator = (
       ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, sourceOrder) } : {})
     });
 
-  const executeLoopVersion = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
+  const executeLoopVersion = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>,
+    inspectionDeclaration?: ForGroupExecutionExecutionPlan["inspectionDeclaration"]
+  ) => {
     const control = activeControl(version, true);
     if (control !== "active") {
       historyByVersionId.set(version.id, {
@@ -573,12 +595,20 @@ export const createIncrementalLinearMutationEvaluator = (
       });
       return;
     }
+    const capture = version.initializer && version.initialState.kind !== "poisoned"
+      ? inspectionDeclaration?.captureForFrame?.(frame) : undefined;
+    const witness = version.initializer ? capture?.frame({
+      bindingId: version.bindingId, sourceOrder: version.sourceOrder, versionId: version.id, statementId: statementIdFor(version)
+    }, version.initializer) : undefined;
     const evaluation = version.initialState.kind === "poisoned" || !version.initializer
       ? poisoned(version)
-      : resultForDeclaredType(evaluateFrameExpression(version.initializer, version.sourceOrder), version.declaredType);
+      : resultForDeclaredType(evaluateFrameExpression(version.initializer, version.sourceOrder, undefined, witness?.observe), version.declaredType);
+    if (witness) capture?.accept(witness, evaluation.status === "ok");
     const isLoopLocal = version.control.ownerChain.length > 0;
-    if (isLoopLocal) frame.declareLocal(version.bindingId, evaluation);
-    else frame.commit(version.bindingId, evaluation);
+    if (isLoopLocal) {
+      frame.declareLocal(version.bindingId, evaluation);
+      inspectionDeclaration?.onDeclared(frame, evaluation);
+    } else frame.commit(version.bindingId, evaluation);
     historyByVersionId.set(version.id, {
       versionId: version.id, statementId: statementIdFor(version), bindingId: version.bindingId,
       status: evaluation.status === "error" ? "poisoned" : "executed", evaluation
@@ -717,7 +747,8 @@ export const createIncrementalLinearMutationEvaluator = (
     const executeOnce = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
       if (!loopBindingVersions || !executed.has(version.id)) {
         if (loopBindingVersions) executed.add(version.id);
-        executeLoopVersion(version, frame);
+        const selected = plan.inspectionDeclaration;
+        executeLoopVersion(version, frame, selected?.versionId === version.id ? selected : undefined);
       }
     };
     // Resolve the compiler's guards using this iteration's bindings. A
@@ -808,8 +839,12 @@ export const createIncrementalLinearMutationEvaluator = (
         ...(plan.iterationValueOverrides ? { iterationValueOverrides: plan.iterationValueOverrides } : {}),
         ...(plan.iterationRecordFieldOverrides ? { iterationRecordFieldOverrides: plan.iterationRecordFieldOverrides } : {}),
         generatedStatements: plan.statements,
-        ...(immutableCarryPlan || plan.onIterationComplete ? {
+        ...(immutableCarryPlan || plan.onIterationComplete || plan.onInspectionCommitted ? {
           onIterationComplete: (frame, context) => {
+            if (!immutableCarryPlan && !plan.onIterationComplete) {
+              plan.onInspectionCommitted?.(frame, context);
+              return "completed";
+            }
             const incomingBindings = new Map<BindingId, ScalarEvaluation>();
             if (immutableCarryPlan) {
             const collectionSnapshot = new Map(collectionCarrySnapshots);
@@ -865,7 +900,9 @@ export const createIncrementalLinearMutationEvaluator = (
                   : value);
               }
             }
-            return plan.onIterationComplete?.(frame, context, incomingBindings) ?? "completed";
+            const completion = plan.onIterationComplete?.(frame, context, incomingBindings) ?? "completed";
+            if (completion === "completed") plan.onInspectionCommitted?.(frame, context);
+            return completion;
           }
         } : {})
       }, (_frame: ForGroupExecutionFrame<ScalarEvaluation>, context: ForGroupIterationContext<ForGroupExecutionStatement>) => {

@@ -374,6 +374,7 @@ describe("VS Code native nui definition provider", () => {
     definitionProviderMocks.textDocuments = [document];
     const referenceLine = source.split("\n")[5]!;
     const position = new vscode.Position(5, referenceLine.indexOf("#start") + 2);
+    const token = { isCancellationRequested: false } as vscode.CancellationToken;
     host.start();
     let links: vscode.DefinitionLink[] | undefined;
     let hostResult: Awaited<ReturnType<typeof host.provideDefinition>>;
@@ -381,7 +382,7 @@ describe("VS Code native nui definition provider", () => {
       links = await provider.provideDefinition(
         document as vscode.TextDocument,
         position,
-        undefined as never
+        token
       ) as vscode.DefinitionLink[] | undefined;
       const result = hostDefinition.mock.results[0]?.value as Promise<Awaited<ReturnType<typeof host.provideDefinition>>> | undefined;
       if (!result) throw new Error("expected the real multi-document host to receive the definition query");
@@ -392,7 +393,7 @@ describe("VS Code native nui definition provider", () => {
     const declarationLine = source.split("\n")[3]!;
     const memberStart = declarationLine.indexOf("side_line:");
 
-    expect(hostDefinition).toHaveBeenCalledWith(document, position);
+    expect(hostDefinition).toHaveBeenCalledWith(document, position, token);
     expect(hostResult).toEqual({ handled: false });
     expect(definition).toHaveBeenCalledWith(document.offsetAt(position));
     expect(links).toHaveLength(1);

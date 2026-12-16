@@ -3,6 +3,30 @@ use crate::evaluation::types::EvaluationInput;
 use serde_json::{json, Value};
 
 #[test]
+fn transformation_wire_rejects_the_full_byte_budget_before_owning_any_field() {
+    use super::inspection::TransformationNumericInspectionSelector as Selector;
+    let selector = |id: String, owner: String| {
+        json!({
+            "mode":"transformation", "ownerKind":"transformationNumeric", "recipeId":id, "sourceStatementId":id,
+            "sourceStatementIndex":3, "sourceOrder":3, "construction":"move", "stageName":"$prefix:3",
+            "targets":[{"ownerId":owner,"stagePath":[]}], "parameterPath":"scale", "parameterKey":"scale",
+            "rootSpan":{"start":0,"end":1}, "targetSpan":{"start":0,"end":1},"targetPath":[]
+        })
+    };
+    let normal = selector("id".into(), "line".into());
+    assert!(Selector::bounded_wire_shape(&normal).is_some());
+    assert!(Selector::parse(&normal).is_some());
+    // A small target does not make an oversized non-target field permissible.
+    let oversized_id = selector("x".repeat(1_048_577), "line".into());
+    assert!(Selector::bounded_wire_shape(&oversized_id).is_none());
+    assert!(Selector::parse(&oversized_id).is_none());
+    // Each subtotal is below 1 MiB; their combined conservative bound is not.
+    let aggregate = selector("x".repeat(35_000), "t".repeat(130_000));
+    assert!(Selector::bounded_wire_shape(&aggregate).is_none());
+    assert!(Selector::parse(&aggregate).is_none());
+}
+
+#[test]
 fn omitted_selector_and_present_null_are_distinct_before_validation() {
     let absent: EvaluationInput = serde_json::from_value(json!({"elements": []})).unwrap();
     let null: EvaluationInput =

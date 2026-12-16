@@ -194,6 +194,21 @@ it("reaches Rust controller candidates from a saved-import source and preserves 
   expect(outlines).toHaveLength(1);
   expect(outlines[0]).toMatchObject({ kind: "line", start: { x: 0, y: 0 }, end: { x: 128, y: 0 } });
 
+  // #1718 archived the normalized schema before text backgrounds existed.
+  // Prove the sole additive default before projecting that historical schema;
+  // the full current TS/Rust payload comparison above remains unprojected.
+  const inspectedStyles = production.effectiveDrawingModifierResolutions;
+  assert.ok(inspectedStyles?.length, "expected production Style inspection rows");
+  const archivedShape = {
+    ...production,
+    effectiveDrawingModifierResolutions: inspectedStyles.map(({ elementId, resolution }) => {
+      const { background, ...archivedResolution } = resolution;
+      expect(background, `default text background for ${elementId}`).toEqual({
+        value: { kind: "none" }, winner: null
+      });
+      return { elementId, resolution: archivedResolution };
+    })
+  };
   const actualOracle = {
     rootSourceSha256: sha256(rootSource),
     librarySourceSha256: sha256(librarySource),
@@ -217,7 +232,7 @@ it("reaches Rust controller candidates from a saved-import source and preserves 
       warnings: []
     },
     preparedRustInputSha256: sha256(preparedText),
-    normalizedRustOutputSha256: sha256(JSON.stringify(normalizeParityPayload(production)))
+    normalizedRustOutputSha256: sha256(JSON.stringify(normalizeParityPayload(archivedShape)))
   };
   if (captureFixture) writeFileSync(oraclePath, `${JSON.stringify(actualOracle, null, 2)}\n`);
   else {

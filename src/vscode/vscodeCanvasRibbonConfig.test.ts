@@ -43,7 +43,8 @@ describe("fixed VS Code Canvas Ribbons", () => {
         ["toggleCanvasPointNames", "case-sensitive", false],
         ["toggleCanvasGeometryNames", "tag", false],
         ["toggleCanvasDirectionArrows", "arrow-right", false],
-        ["toggleCanvasFills", "paint-bucket", false]
+        ["toggleCanvasFills", "paint-bucket", false],
+        ["toggleCanvasDraggableTargets", "move", false]
       ],
       [
         ["toggleCanvasGrid", "grid-3x3", false],
@@ -96,6 +97,7 @@ describe("fixed Canvas Ribbon command model", () => {
       "toggleCanvasGeometryNames",
       "toggleCanvasDirectionArrows",
       "toggleCanvasFills",
+      "toggleCanvasDraggableTargets",
       "toggleCanvasGrid",
       "configureCanvasGrid",
       "toggleCanvasGridSnap"
@@ -154,6 +156,7 @@ describe("static VS Code Webview Lucide registry", () => {
       "magnet",
       "maximize",
       "minus",
+      "move",
       "paint-bucket",
       "plus",
       "rotate-ccw",

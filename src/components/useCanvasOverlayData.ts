@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { elementDragParameterChoicesFor, type ElementDragProofTarget } from "../model/elementDragTransforms";
 import { extractEditingSourceFor } from "../model/extractEditingSource";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { CanvasViewport } from "../state/cadUiStore";
@@ -46,6 +47,61 @@ import type {
   CanvasIdentityCandidate,
   CanvasOverlayData
 } from "./DrawingCanvasTypes";
+
+const projectBezierHandles = (
+  curveElement: Extract<CadElement, { type: "bezierCurve" }>,
+  curve: ComputedBezierCurve,
+  viewportSize: ViewportSize,
+  canvasViewport: CanvasViewport
+): BezierHandleOverlay[] => {
+  const handles: BezierHandleOverlay[] = [];
+  const firstSegment = curve.segments[0];
+  handles.push({
+    id: `${curve.elementId}:start`,
+    curveId: curve.elementId,
+    role: "start",
+    anchor: worldToScreen(firstSegment.start, viewportSize, canvasViewport),
+    control: worldToScreen(firstSegment.control1, viewportSize, canvasViewport)
+  });
+
+  curveElement.intermediatePoints.forEach((point, index) => {
+    const incomingSegment = curve.segments[index];
+    const outgoingSegment = curve.segments[index + 1];
+    if (incomingSegment) {
+      handles.push({
+        id: `${curve.elementId}:${point.id}:incoming`,
+        curveId: curve.elementId,
+        role: "intermediateIncoming",
+        intermediatePointId: point.id,
+        anchor: worldToScreen(incomingSegment.end, viewportSize, canvasViewport),
+        control: worldToScreen(incomingSegment.control2, viewportSize, canvasViewport)
+      });
+    }
+    if (outgoingSegment) {
+      handles.push({
+        id: `${curve.elementId}:${point.id}:outgoing`,
+        curveId: curve.elementId,
+        role: "intermediateOutgoing",
+        intermediatePointId: point.id,
+        anchor: worldToScreen(outgoingSegment.start, viewportSize, canvasViewport),
+        control: worldToScreen(outgoingSegment.control1, viewportSize, canvasViewport)
+      });
+    }
+  });
+
+  const lastSegment = curve.segments.at(-1);
+  if (lastSegment) {
+    handles.push({
+      id: `${curve.elementId}:end`,
+      curveId: curve.elementId,
+      role: "end",
+      anchor: worldToScreen(lastSegment.end, viewportSize, canvasViewport),
+      control: worldToScreen(lastSegment.control2, viewportSize, canvasViewport)
+    });
+  }
+
+  return handles;
+};
 
 const normalizedIdentityName = (name: string | null | undefined): string | null => {
   const trimmed = name?.trim();
@@ -100,6 +156,8 @@ export const useCanvasOverlayData = ({
   canvasLayerPresentation,
   moduleMaterialization,
   showCanvasPoints = true,
+  draggableSourceProof,
+  activeAdmittedPointId,
   resolveImageSourceUrl
 }: {
   compiledDocument?: CompiledDslDocument;
@@ -113,6 +171,8 @@ export const useCanvasOverlayData = ({
   canvasLayerPresentation?: CanvasLayerPresentation;
   moduleMaterialization?: Pick<ModuleMaterialization, "instanceBaseGeometrySnapshots">;
   showCanvasPoints?: boolean;
+  draggableSourceProof?: (element: CadElement, parameterKeys: readonly string[]) => boolean;
+  activeAdmittedPointId?: ElementId;
   resolveImageSourceUrl: (sourcePath: string, elementId?: ElementId) => string;
 }): CanvasOverlayData => {
   const visibleElementIds = useMemo(
@@ -129,22 +189,49 @@ export const useCanvasOverlayData = ({
       evaluation,
     ]
   );
-  const selectionEligibleElementIds = useMemo(
-    () => canvasSelectionEligibleElementIds({
-      elements,
-      evaluation,
-      moduleMaterialization,
-      showCanvasPoints,
-      canvasLayerPresentation
-    }),
-    [
-      canvasLayerPresentation,
-      elements,
-      evaluation,
-      moduleMaterialization,
-      showCanvasPoints,
-    ]
-  );
+  const dragTargetProofs = useMemo(() => {
+    if (!draggableSourceProof) return undefined;
+    const eligible = canvasSelectionEligibleElementIds({
+      elements, evaluation, moduleMaterialization, showCanvasPoints: true, canvasLayerPresentation
+    });
+    const parameterChoicesFor = elementDragParameterChoicesFor(elements, evaluation);
+    const supports = (element: CadElement, target: ElementDragProofTarget) => {
+      if (!eligible.has(element.id) || excludedInteractionElementIds?.has(element.id)) return false;
+      return parameterChoicesFor(target).some(keys => draggableSourceProof(element, keys));
+    };
+    const pointIds = new Set<ElementId>();
+    const handleIds = new Set<string>();
+    const curveIds = new Set<ElementId>();
+    for (const element of elements) {
+      if (element.type !== "bezierCurve") {
+        if (supports(element, { kind: "point", elementId: element.id })) pointIds.add(element.id);
+        continue;
+      }
+      if (!eligible.has(element.id)) continue;
+      const register = (role: Extract<ElementDragProofTarget, { kind: "bezier" }>["role"], id: string, intermediatePointId?: string) => {
+        if (supports(element, { kind: "bezier", elementId: element.id, role, intermediatePointId })) {
+          handleIds.add(id);
+          curveIds.add(element.id);
+        }
+      };
+      register("start", `${element.id}:start`);
+      register("end", `${element.id}:end`);
+      for (const point of element.intermediatePoints) {
+        register("intermediateIncoming", `${element.id}:${point.id}:incoming`, point.id);
+        register("intermediateOutgoing", `${element.id}:${point.id}:outgoing`, point.id);
+      }
+    }
+    return { pointIds, handleIds, curveIds };
+  }, [canvasLayerPresentation, draggableSourceProof, elements, evaluation, excludedInteractionElementIds, moduleMaterialization]);
+  const selectionEligibleElementIds = useMemo(() => {
+    const ordinary = canvasSelectionEligibleElementIds({
+      elements, evaluation, moduleMaterialization, showCanvasPoints, canvasLayerPresentation
+    });
+    if (showCanvasPoints) return ordinary;
+    if (activeAdmittedPointId && visibleElementIds.has(activeAdmittedPointId)) ordinary.add(activeAdmittedPointId);
+    return dragTargetProofs?.pointIds.size ? new Set([...ordinary, ...dragTargetProofs.pointIds]) : ordinary;
+  }, [activeAdmittedPointId, canvasLayerPresentation, dragTargetProofs, elements, evaluation, moduleMaterialization,
+    showCanvasPoints, visibleElementIds]);
   const geometries = useMemo(
     () => {
       const elementById = new Map(elements.map((element) => [element.id, element]));
@@ -445,54 +532,24 @@ export const useCanvasOverlayData = ({
     if (curve?.kind !== "bezierCurve") return [];
     if (!curve || curve.segments.length === 0) return [];
 
-    const handles: BezierHandleOverlay[] = [];
-    const firstSegment = curve.segments[0];
-    handles.push({
-      id: `${curve.elementId}:start`,
-      curveId: curve.elementId,
-      role: "start",
-      anchor: worldToScreen(firstSegment.start, viewportSize, canvasViewport),
-      control: worldToScreen(firstSegment.control1, viewportSize, canvasViewport)
-    });
+    return projectBezierHandles(curveElement, curve, viewportSize, canvasViewport);
 
-    curveElement.intermediatePoints.forEach((point, index) => {
-      const incomingSegment = curve.segments[index];
-      const outgoingSegment = curve.segments[index + 1];
-      if (incomingSegment) {
-        handles.push({
-          id: `${curve.elementId}:${point.id}:incoming`,
-          curveId: curve.elementId,
-          role: "intermediateIncoming",
-          intermediatePointId: point.id,
-          anchor: worldToScreen(incomingSegment.end, viewportSize, canvasViewport),
-          control: worldToScreen(incomingSegment.control2, viewportSize, canvasViewport)
-        });
-      }
-      if (outgoingSegment) {
-        handles.push({
-          id: `${curve.elementId}:${point.id}:outgoing`,
-          curveId: curve.elementId,
-          role: "intermediateOutgoing",
-          intermediatePointId: point.id,
-          anchor: worldToScreen(outgoingSegment.start, viewportSize, canvasViewport),
-          control: worldToScreen(outgoingSegment.control1, viewportSize, canvasViewport)
-        });
-      }
-    });
-
-    const lastSegment = curve.segments.at(-1);
-    if (lastSegment) {
-      handles.push({
-        id: `${curve.elementId}:end`,
-        curveId: curve.elementId,
-        role: "end",
-        anchor: worldToScreen(lastSegment.end, viewportSize, canvasViewport),
-        control: worldToScreen(lastSegment.control2, viewportSize, canvasViewport)
-      });
-    }
-
-    return handles;
   }, [canvasViewport, elements, evaluation.preMutationGeometry, extractedSource, selectedElementId, viewportSize, visibleElementIds]);
+
+  const draggableBezierHandles = useMemo(() => {
+    if (!dragTargetProofs?.curveIds.size) return undefined;
+    const alreadyShown = new Set(selectedBezierHandles.map(handle => handle.id));
+    return [
+      ...selectedBezierHandles,
+      ...elements.flatMap(element => {
+        if (element.type !== "bezierCurve" || !dragTargetProofs.curveIds.has(element.id)) return [];
+        const curve = evaluation.preMutationGeometry?.get(element.id);
+        if (curve?.kind !== "bezierCurve" || curve.segments.length === 0) return [];
+        return projectBezierHandles(element, curve, viewportSize, canvasViewport)
+          .filter(handle => dragTargetProofs.handleIds.has(handle.id) && !alreadyShown.has(handle.id));
+      })
+    ];
+  }, [canvasViewport, dragTargetProofs, elements, evaluation.preMutationGeometry, selectedBezierHandles, viewportSize]);
 
   return {
     lines,
@@ -520,6 +577,8 @@ export const useCanvasOverlayData = ({
     selectedExtractEditingHelper,
     overlayPointPickCandidates,
     overlayNumericReferenceCandidates,
-    selectedBezierHandles
+    selectedBezierHandles: draggableBezierHandles ?? selectedBezierHandles,
+    draggablePointIds: dragTargetProofs?.pointIds,
+    draggableHandleIds: dragTargetProofs?.handleIds
   };
 };
