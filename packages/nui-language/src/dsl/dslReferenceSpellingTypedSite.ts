@@ -10,12 +10,14 @@ import type { ScalarExpressionAst, ScalarReferenceNode } from "../scalars/expres
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { resolveCurrentBindingReference, type BindingReferenceSite } from "../scalars/bindingResolution";
 import { afterStatement, beforeStatement, readBindingVersionAtPosition } from "../scalars/bindingVersions";
+import { attributeValueSpan, transformationNumericInputs } from "../scalars/numericBindingCompiler";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { inheritedCallLocalArgument, type TypedScalarCallExpressionNode, type TypedScalarExpression, type TypedScalarReferenceNode, type TypedScalarCollectionIndexNode, type TypedScalarGeometryPropertyReferenceNode } from "../scalars/typedExpressionAst";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { constructionFor } from "./dslConstructions";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
+import { coordinateComponent } from "./dslParameterSpanScanner";
 import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, pointOffsetSpellingSiteAt, rootGeometrySpellingEndpoint } from "./dslReferenceSpellingSite";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
@@ -144,6 +146,67 @@ const slotAt = <T extends { span: DslSpan }>(
 ): T | undefined => {
   const i = slotIndexAt(entries, compiled, use, caret);
   return i === undefined ? undefined : entries[i];
+};
+
+/** R1: select only one already lowered authored numeric operation slot.
+ * The source-only sidecars keep compiler emission order; instance products
+ * and unresolved or ordered carriers are not queried as substitutes. */
+const transformationOccurrence = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: Extract<DslStatement, { kind: "transformation" }>,
+  statementId: string, useIndex: number, caret: number
+): ScalarOccurrence | null => {
+  const view = compiled.sourceTransformationSpelling;
+  const recipe = view?.recipesByStatementIndex.get(useIndex);
+  const reverse = compiled.statementMap?.statementIndexByStatementId;
+  const scopeId = compiled.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(useIndex);
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
+  if (!view || !recipe || !reverse || !scopeId || !logical || !recipe.enabled ||
+      recipe.id !== statementId || recipe.sourceStatementId !== statementId || recipe.sourceStatementIndex !== useIndex ||
+      recipe.construction !== use.construction || compiled.bindingVersions?.requiresExecutionOrdering) return null;
+  const entries = view.numericBindings;
+  let low = 0, high = entries.length;
+  while (low < high) {
+    const mid = low + Math.floor((high - low) / 2);
+    const index = reverse.get(entries[mid]!.recipeId);
+    if (index === undefined) return null;
+    if (index < useIndex) low = mid + 1;
+    else high = mid;
+  }
+  const operations = transformationNumericInputs(recipe.operation);
+  const seen = new Set<string>();
+  const hits: ScalarOccurrence[] = [];
+  for (let i = low; i < entries.length; i++) {
+    const entry = entries[i]!;
+    const index = reverse.get(entry.recipeId);
+    if (index === undefined || index < useIndex) return null;
+    if (index > useIndex) break;
+    if (entry.recipeId !== statementId || seen.has(entry.parameterPath)) return null;
+    seen.add(entry.parameterPath);
+    const operation = operations.find(input => input.parameterPath === entry.parameterPath);
+    const numeric = entry.binding;
+    if (!operation || operation.parameterKey !== numeric.parameterKey || !numeric.typedExpression) continue;
+    const outer = attributeValueSpan(use, operation.argumentKey);
+    const axis = entry.parameterPath.endsWith(".x") ? "x" : entry.parameterPath.endsWith(".y") ? "y" : undefined;
+    const slot = outer && (axis ? coordinateComponent(logical.logicalText, outer, axis) : outer);
+    if (!slot || !exactPhysicalSpan(compiled.spans, use, slot)?.segments.some(range =>
+        classifyDslCaretHit(range, caret, source.normalizedSource.length) !== "none")) continue;
+    const selected = scalarSite(source, compiled, useIndex, caret, numeric.typedExpression, slot.start);
+    if (!selected || selected.node.kind === "collectionIndex") continue;
+    const local = nameAndSpan(selected.node).nameSpan;
+    const nameSpan = { start: slot.start + local.start, end: slot.start + local.end };
+    if (nameSpan.start < slot.start || nameSpan.end > slot.end) continue;
+    if (selected.node.kind === "reference") {
+      const node = selected.node;
+      const refs = numeric.references.filter(ref => ref.name === node.name && sameSpan(ref.nameSpan, nameSpan) &&
+        ref.site.statementIndex === useIndex && ref.site.scopeId === scopeId && ref.bindingId === node.bindingId &&
+        ref.physicalNameSpan?.sourceRevision === source.sourceRevision && ref.physicalNameSpan.segments.length === 1 &&
+        ref.physicalNameSpan.segments[0]?.from === selected.span.from && ref.physicalNameSpan.segments[0]?.to === selected.span.to);
+      if (refs.length !== 1) continue;
+    }
+    hits.push({ selected, nameSpan, resolutionSite: { scopeId, statementIndex: useIndex },
+      ownerSite: { kind: "ownerless" }, sourceOrder: useIndex });
+  }
+  return hits.length === 1 ? hits[0]! : null;
 };
 
 const elementOccurrence = (
@@ -1669,7 +1732,8 @@ export const typedReferenceSpellingSiteAt = (
         ownerSite: { kind: "initializer", bindingId: ownerId }, sourceOrder: useVersion.sourceOrder };
     }
   } else {
-    occurrence = use.kind === "element" ? elementOccurrence(source, compiled, use, statementId, useIndex, caret) : null;
+    occurrence = use.kind === "element" ? elementOccurrence(source, compiled, use, statementId, useIndex, caret)
+      : use.kind === "transformation" ? transformationOccurrence(source, compiled, use, statementId, useIndex, caret) : null;
   }
   if (!occurrence) {
     if (use.kind === "element") {

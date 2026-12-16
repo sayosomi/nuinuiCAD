@@ -22,7 +22,7 @@ import type {
 } from "../types/geometry";
 import type { ForGroupElement, GeometryInputCollectionNode, GeometryInputTarget } from "../model/cadDocumentTypes";
 import { collectTransformationPrefixDeclarationsForSource, compileDslToElements, isPublicOutputLayerDiagnostic } from "./dslCompiler";
-import { resolveTransformationStageSelection } from "./transformationRecipes";
+import { resolveTransformationStageSelection, type TransformationRecipe } from "./transformationRecipes";
 import {
   buildRootScalarExecutionOrder,
   lowerScalarProgram,
@@ -299,6 +299,12 @@ export type CompiledDslDocument = {
   /** Compiled scalar inputs for transformation operation paths, keyed by the
    * stable recipe identity plus its exact operation parameter path. */
   transformationNumericBindings?: readonly CompiledTransformationNumericBinding[];
+  /** Borrowed authored recipe lookup and final ordered source numeric sidecars.
+   * Materialized instances remain in the existing independent runtime arrays. */
+  sourceTransformationSpelling?: {
+    recipesByStatementIndex: ReadonlyMap<number, TransformationRecipe>;
+    numericBindings: readonly CompiledTransformationNumericBinding[];
+  };
   /** Task 61 numeric consumers grouped by binding id, retaining the
    * compiler-owned occurrence key and exact `@name` reference span. */
   numericConsumerReferencesByBindingId?: ReadonlyMap<BindingId, readonly NumericBindingConsumerReference[]>;
@@ -5479,6 +5485,25 @@ export const compileDslDocument = (
         resolveGeometryStageSelection
       })
     : undefined;
+  // Both existing compiler consumers index the same authored recipe array.
+  // Share that product without adding a query-time pass or changing runtime order.
+  const authoredRecipeByStatementIndex = compiled.transformationRecipes?.length
+    ? new Map<number, TransformationRecipe>() : undefined;
+  let exactAuthoredRecipeIdentity = Boolean(authoredRecipeByStatementIndex && stableStatementIdByIndex);
+  if (authoredRecipeByStatementIndex) {
+    const identities = new Set<string>();
+    for (const recipe of compiled.transformationRecipes!) {
+      const index = recipe.sourceStatementIndex;
+      const id = recipe.sourceStatementId;
+      if (!id || identities.has(id) || authoredRecipeByStatementIndex.has(index) ||
+          stableStatementIdByIndex?.get(index) !== id || parsed.statements[index]?.kind !== "transformation") {
+        exactAuthoredRecipeIdentity = false;
+      }
+      if (id) identities.add(id);
+      // Preserve the existing compiler consumers' last-entry behavior.
+      authoredRecipeByStatementIndex.set(index, recipe);
+    }
+  }
   let numericBindingCompilation = scalarAnalysis
     ? compileNumericBindings({
         statements: parsed.statements,
@@ -5504,7 +5529,7 @@ export const compileDslDocument = (
         },
         additionalPropertyIssue: numericConstructionInputs?.propertyIssue,
         resolveGeometryStageSelection,
-        transformationRecipes: compiled.transformationRecipes,
+        sourceRecipeByStatementIndex: authoredRecipeByStatementIndex,
         materializedNumericBindings: moduleScalarCompilation?.materializedNumericBindings
       })
     : undefined;
@@ -5664,7 +5689,7 @@ export const compileDslDocument = (
         elements: compiled.elements,
         spans,
         includeStatement,
-        transformationRecipes: compiled.transformationRecipes,
+        sourceRecipeByStatementIndex: authoredRecipeByStatementIndex,
         authoredRoles: options.stagedRootScalarReferenceRoles
       })
     : undefined;
@@ -5764,6 +5789,9 @@ export const compileDslDocument = (
       ];
     }
   }
+  const sourceTransformationSpelling = authoredRecipeByStatementIndex && exactAuthoredRecipeIdentity
+      ? { recipesByStatementIndex: authoredRecipeByStatementIndex, numericBindings: numericBindingCompilation?.transformationBindings ?? [] }
+      : undefined;
   const sourceOrderByStatementIndex = moduleScalarCompilation?.scalarExecutionPositionByStatementIndex ??
     rootScalarExecutionOrder?.sourceOrderByStatementIndex;
   const bindingControlMetadata = scalarAnalysis && stableStatementIdByIndex
@@ -6784,6 +6812,7 @@ export const compileDslDocument = (
           }
         : {}),
       ...(transformationNumericBindings.length ? { transformationNumericBindings } : {}),
+      ...(sourceTransformationSpelling ? { sourceTransformationSpelling } : {}),
       ...(bindingVersions ? { bindingVersions } : {}),
       ...(typedDependencyGraph ? { typedDependencyGraph } : {}),
       ...(sourceLexicalNamespace ? { sourceLexicalNamespace } : {}),
@@ -7022,6 +7051,7 @@ export const compileDslDocument = (
         }
       : {}),
     ...(transformationNumericBindings.length ? { transformationNumericBindings } : {}),
+    ...(sourceTransformationSpelling ? { sourceTransformationSpelling } : {}),
     ...(conditionalGroupConditionCompilation
       ? { conditionalGroupConditions: conditionalGroupConditionCompilation.sourcesByOccurrenceKey }
       : {}),
