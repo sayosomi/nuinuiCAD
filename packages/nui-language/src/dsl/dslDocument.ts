@@ -1468,10 +1468,7 @@ export const compileDslDocument = (
         for (const [scopeId, slot] of iterationSlots) {
           const statement = parsed.statements[slot.statementIndex];
           if (statement?.kind !== "element" || statement.type !== "forGroup") continue;
-          if (statement.forSource === undefined) {
-            iterationSlots.set(scopeId, { ...slot, valueType: { kind: "number" } });
-            continue;
-          }
+          if (statement.forSource === undefined) continue;
           const parsedSource = parseDslSourceReference(statement.forSource);
           if (parsedSource.kind !== "valid") {
             if (!/^range\s*\(/.test(statement.forSource.trim())) {
@@ -1508,7 +1505,7 @@ export const compileDslDocument = (
           const valueType = declaredValueType ?? collectionSemantic?.declaredValueType ?? parameterValueType;
           if (valueType && isDslArrayValueType(valueType)) {
             iterationSlots.set(scopeId, { ...slot, valueType: valueType.elementType });
-          } else if (statement.forSource === undefined || /^range\s*\(/.test(statement.forSource.trim())) {
+          } else if (/^range\s*\(/.test(statement.forSource.trim())) {
             iterationSlots.set(scopeId, { ...slot, valueType: { kind: "number" } });
           }
         }
