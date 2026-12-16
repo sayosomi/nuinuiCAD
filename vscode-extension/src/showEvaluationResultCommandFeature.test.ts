@@ -2687,3 +2687,57 @@ it("#2468 presents genuine mixed Rust failure as a noncopy warning without hidin
     expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("12");
   } finally { await rust.dispose(); }
 });
+
+describe("#2159 S3a direct ordered declaration names for generated or finalized geometry", () => {
+  const suffix = (read: string) => [
+    "for j in range(min: 0, max: 1, step: 1) {", `  const selected: number = ${read}`,
+    "  point Checked = coordinate(x: selected, y: j)", "}"
+  ];
+  const generated = ["nui 1", "for i in range(min: 2, max: 4, step: 2) {",
+    "  line H = segment(start: (0, i * 10), end: (10 + 10 * i, i * 10))", "}"];
+  const carried = (ticks: string) => ["nui 1",
+    "curve Seed = bezier(start: (0, 0), end: (20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
+    "curve Next = bezier(start: (0, 0), end: (20, 5), startAngle: 40, startLength: 12, endAngle: 145, endLength: 8)",
+    `const ticks: number[] = ${ticks}`, "for i in ticks carry Edge: path = Seed {", "  next Edge = Next", "}"
+  ];
+  it.each([
+    { prelude: generated, read: "H[j]#length", values: ["30", "50"] },
+    { prelude: generated, read: "H[0 + 1]#length", values: ["50", "50"] },
+    { prelude: carried("[1]"), read: "Edge#startAngleDeg", values: ["40", "40"] },
+    { prelude: carried("[]"), read: "Edge#startAngleDeg", values: ["25", "25"] },
+  ])("shows the reached declaration for $read", async ({ prelude, read, values }) => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const { fixture, run, request, pickers, payload } = setup([...prelude, ...suffix(read)].join("\n"), "en", true, true, true);
+      request.mockImplementation(async input => {
+        const actual = await rust.evaluateInput(input);
+        expect(actual.localLoopInspectionResult).toEqual(payload(input).localLoopInspectionResult);
+        return actual;
+      });
+      fixture.editor.selection.active = { line: prelude.length + 1, character: 10 };
+      await run();
+      const picker = pickers[0]!;
+      expect(picker.items).toMatchObject(values.map((label, index) => ({
+        label, description: `= ${read}`, detail: `Iteration ${index + 1} (${index})`
+      })));
+      expect(request).toHaveBeenCalledOnce();
+      expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({ mode: "localRange",
+        selector: { selected: { kind: "const-name" }, requiresExecutionOrdering: true } });
+      picker.select(1);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(values[1]);
+    } finally { await rust.dispose(); }
+  });
+
+  it("does not offer the new lane in a Group-wrapped declaration", async () => {
+    const lines = [...generated, "for j in range(min: 0, max: 1, step: 1) {", "  group Body {",
+      "    const selected: number = H[j]#length", "    point Checked = coordinate(x: selected, y: j)", "  }", "}"];
+    const { fixture, run, request, pickers } = setup(lines.join("\n"), "en", true, true, true);
+    fixture.editor.selection.active = { line: generated.length + 2, character: 12 };
+    await run();
+    expect(request).not.toHaveBeenCalled();
+    expect(pickers[0]?.items).toEqual([expect.objectContaining({ label: "Close" })]);
+  });
+});

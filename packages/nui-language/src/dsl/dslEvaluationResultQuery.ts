@@ -270,6 +270,7 @@ type CollectionInspectionProof = ((node: TypedScalarExpression) => boolean) & {
   indexedCall: (node: TypedScalarCallExpressionNode) => boolean;
   escapedCarryCall: (node: TypedScalarCallExpressionNode) => boolean;
   generatedCall: (node: TypedScalarCallExpressionNode) => boolean;
+  generatedProperty: CollectionInspectionProof["indexedProperty"];
   escapedCarryProperty: (node: TypedScalarGeometryPropertyReferenceNode) => boolean;
   indexedProperty: (node: TypedScalarGeometryPropertyReferenceNode) =>
     { index: TypedScalarExpression; brackets: DslSpan } | undefined;
@@ -296,7 +297,8 @@ export const isInspectionCollectionLength = (node: TypedScalarGeometryPropertyRe
   node.stagePath === undefined;
 
 const sourceCollectionInspectionProof = (
-  compiled: CompiledDslDocument, consumerStatementId: string
+  compiled: CompiledDslDocument, consumerStatementId: string,
+  directRange?: { statementIndex: number; ownerStatementId: string; scopeId: string }
 ): CollectionInspectionProof | undefined => {
   if (compiled.moduleRuntimeContext || !compiled.bindingVersions) return undefined;
   const ordered = compiled.bindingVersions.requiresExecutionOrdering === true;
@@ -504,13 +506,23 @@ const sourceCollectionInspectionProof = (
     }
     return retained;
   };
+  // The caller supplies this only after proving the exact current root range
+  // and its direct local declaration. Do not admit other consumers/wrappers.
+  const isDirectRangeConsumer = (index: number) => {
+    if (directRange?.statementIndex !== index) return false;
+    const consumer = compiled.bindingVersions?.versionsById.get(consumerStatementId);
+    const owner = consumer?.control.ownerChain[0];
+    return consumer?.control.kind === "forGroup" && consumer.control.ownerChain.length === 1 &&
+      consumer.scopeId === directRange.scopeId && owner?.kind === "forGroup" &&
+      owner.scopeId === directRange.scopeId && owner.ownerStatementId === directRange.ownerStatementId;
+  };
   const generatedProperty: CollectionInspectionProof["indexedProperty"] = node => {
     const site = generatedProperties.get(node.span.start);
     const target = site?.target;
     const index = node.forGroupOccurrenceIndex;
     const templateId = node.forGroupOccurrenceTemplateElementId;
     const consumer = compiled.statementMap?.statementIndexByStatementId?.get(consumerStatementId);
-    if (!ordered || !hasCanonicalIndexedOwner() || consumer === undefined || !ordinaryCollectionScope(consumer) ||
+    if (!ordered || !hasCanonicalIndexedOwner() || consumer === undefined || !(ordinaryCollectionScope(consumer) || isDirectRangeConsumer(consumer)) ||
         !templateId || node.elementId !== null || node.type?.kind !== "number" || index?.type?.kind !== "number" ||
         node.forGroupInputBindingId !== undefined || node.geometryCarryBindingId !== undefined ||
         node.geometryValueOccurrence !== undefined || node.geometryValueBinderId !== undefined ||
@@ -686,7 +698,8 @@ const sourceCollectionInspectionProof = (
     const loop = compiled.statements[target.statementIndex];
     if (!plans || plans.size > maxInspectionNodes || loop?.kind !== "element" || loop.type !== "forGroup" || loop.category !== "for" ||
         !plan?.executionOwner || plan.ownerStatementId !== loopId || !plan.geometryCarries?.length ||
-        !consumer || consumer.control.kind !== "linear" || consumer.control.ownerChain.length ||
+        !consumer || (directRange ? !isDirectRangeConsumer(directRange.statementIndex)
+          : consumer.control.kind !== "linear" || consumer.control.ownerChain.length > 0) ||
         !ordinaryCollectionScope(target.statementIndex) || !ordinaryOrder(plan.executionOwner.exitSourceOrder) ||
         consumer.sourceOrder < plan.executionOwner.exitSourceOrder) return false;
     let declarations = 0;
@@ -734,7 +747,7 @@ const sourceCollectionInspectionProof = (
     }
     return proved;
   };
-  return Object.assign(proof, { indexedCall, indexedProperty, escapedCarryCall, escapedCarryProperty, generatedCall });
+  return Object.assign(proof, { indexedCall, indexedProperty, escapedCarryCall, escapedCarryProperty, generatedCall, generatedProperty });
 };
 
 const optionalInnerKind = (type: { kind: string; valueType?: { kind: string } } | null | undefined) =>
@@ -2390,7 +2403,21 @@ export const queryDslLocalRangeInspectionSite = (
       (owner.iterationBindingId !== undefined && owner.iterationBindingId !== iterationBindingId) ||
       version.initialState.kind === "poisoned" || !root || !primitive(version.declaredType.kind)) return null;
   const onName = classifyDslCaretHit(caretSpan(statement.nameSpan), site.local, site.logical.logicalText.length) !== "none";
-  const selection = selectionForInitializer(compiled, site.logical.logicalText, statement.payloadSpans.initializer, root,
+  // Name selection consumes the exact typed value already witnessed at
+  // ordered Exit. Child selections still require their own observation proof.
+  const initializer = statement.payloadSpans.initializer;
+  const boundedDirectName = onName && !ancestor && !collection && !lexical && !header.enclosing &&
+    version.control.kind === "forGroup" && bindingVersions.requiresExecutionOrdering === true &&
+    version.declaredType.kind === "number" && root.kind === "geometryProperty" &&
+    root.type?.kind === "number" && initializer.end - initializer.start <= maxInspectionBytes &&
+    root.span.start >= initializer.start && root.span.end <= initializer.end;
+  const propertyProof = boundedDirectName
+    ? sourceCollectionInspectionProof(compiled, statementId, { statementIndex: site.start, ownerStatementId, scopeId })
+    : undefined;
+  const provedName = root.kind === "geometryProperty" &&
+    (propertyProof?.generatedProperty(root) || propertyProof?.escapedCarryProperty(root));
+  const selection = provedName ? { node: root, tokenSpan: statement.nameSpan, path: [] }
+    : selectionForInitializer(compiled, site.logical.logicalText, statement.payloadSpans.initializer, root,
     onName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local);
   const valueType = selection?.node.type?.kind;
   if (!selection || !primitive(valueType)) return null;
