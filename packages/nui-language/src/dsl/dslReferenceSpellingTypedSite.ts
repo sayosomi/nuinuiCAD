@@ -1696,8 +1696,8 @@ const resolvedScalarExpressionSpellingAt = (
   } : null;
 };
 
-/** Approved shorthand A for an exact same-name required Number, point or line
- * in a local root call. Never lose a checked earlier argument slot. */
+/** Approved shorthand A for an exact same-name scalar, point or line
+ * supplied in a local root call. Never lose a checked earlier argument slot. */
 export const rootModuleSameNameArgumentSpellingEdits = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
@@ -1733,16 +1733,24 @@ export const rootModuleSameNameArgumentSpellingEdits = (
   const formal = binding ? definition.parameters[binding.parameterIndex] : undefined;
   const expression = binding?.value?.kind === "scalar" ? binding.value.expression : undefined;
   const name = binding?.parameterName;
-  const kind = formal?.valueType?.kind;
-  if (!name || !formal || formal.name !== name || formal.parameterIndex !== binding?.parameterIndex || !formal.required ||
-      (kind !== "number" && kind !== "point" && kind !== "line") || binding?.parameterValueType?.kind !== kind ||
+  const formalType = formal?.valueType;
+  const selectedOptionalNumber = formal?.optional === true && formalType?.kind === "optional" &&
+    formalType.valueType.kind === "number" && binding?.parameterValueType?.kind === "optional" &&
+    binding.parameterValueType.valueType.kind === "number";
+  const selectedDefaultableNumber = formal?.optional === false && formalType?.kind === "number" &&
+    formal.defaultValue !== null && formal.defaultSpan !== null;
+  const kind = selectedOptionalNumber ? "number" : formalType?.kind;
+  const scalar = kind === "number" || kind === "boolean" || kind === "string";
+  if (!name || !formal || formal.name !== name || formal.parameterIndex !== binding?.parameterIndex ||
+      (!formal.required && !selectedOptionalNumber && !selectedDefaultableNumber) ||
+      (!scalar && kind !== "point" && kind !== "line") || binding?.parameterValueType?.kind !== formalType?.kind ||
       binding.state !== "supplied" || binding.usesDefault || binding.argumentLabel !== argument.label ||
       !binding.argumentSpan || !sameSpan(binding.argumentSpan, argument.valueSpan) ||
       (argument.label !== null && argument.label !== name) ||
       (argument.value !== name && argument.value !== `::${name}`)) return null;
   let actual: { statementId: string; statementIndex: number };
-  if (kind === "number") {
-    if (expression?.type?.kind !== "number" || expression.ast.kind !== "reference" ||
+  if (scalar) {
+    if (expression?.type?.kind !== kind || expression.ast.kind !== "reference" ||
         expression.ast.localArgumentDotSpan || expression.ast.name !== argument.value ||
         !sameSpan(expression.ast.nameSpan, argument.valueSpan) || expression.references.length !== 1) return null;
     const reference = expression.references[0]!;
@@ -1769,9 +1777,9 @@ export const rootModuleSameNameArgumentSpellingEdits = (
     if (declaration?.scopeId !== namespace.scopeIndex.rootScopeId || declaration.statementId !== actual.statementId ||
         declaration.statementIndex !== actual.statementIndex) return false;
     const sourceElement = compiled.sourceElementsByStatementIndex.get(actual.statementIndex);
-    return kind === "number"
+    return scalar
       ? declaration.kind === "typedDeclaration" && declaration.statement.kind === "typedDeclaration" &&
-        declaration.statement.bindingKind === "const" && declaration.statement.valueType?.kind === "number"
+        declaration.statement.bindingKind === "const" && declaration.statement.valueType?.kind === kind
       : declaration.kind === "geometry" && declaration.statement.kind === "element" &&
         declaration.statement.category === kind && !declaration.statement.extractPart &&
         !!sourceElement && sourceElement.id === map.elementIdByStatementIndex.get(actual.statementIndex);
