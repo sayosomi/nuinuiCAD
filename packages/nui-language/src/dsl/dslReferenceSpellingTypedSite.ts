@@ -2791,12 +2791,17 @@ export const localControlledConstSpellingSiteAt = (
   const openingId = map.statementIdByStatementIndex?.get(openingIndex);
   if (!openingId || map.statementIndexByStatementId?.get(openingId) !== openingIndex) return null;
   const iteration = scope.kind === "forGroup" ? index.forGroupIterationSlots.get(scope.id) : undefined;
+  const openingElement = compiled.sourceElementsByStatementIndex.get(openingIndex);
+  const collectionLoop = opening?.kind === "element" && opening.forSource !== undefined &&
+    openingElement?.type === "forGroup" && openingElement.id === map.elementIdByStatementIndex.get(openingIndex) &&
+    openingElement.iterationSource === opening.forSource && openingElement.iterationElementValueType?.kind === "number" &&
+    !!openingElement.iterationSourceValueId && openingElement.iterationSourceOrder !== undefined;
   const exactScope = scope.kind === "example" && opening?.kind === "example" && scope.id === `example:${openingId}`
     || scope.kind === use.enclosing.branch && opening?.kind === "element" && opening.type === "conditionalGroup" &&
       scope.id === `if:${openingId}:${use.enclosing.branch}`
     || scope.kind === "forGroup" && opening?.kind === "element" && opening.type === "forGroup" &&
       opening.opensBlock && !opening.forCarries?.length &&
-      (opening.forSource === undefined || /^range\s*\(/u.test(opening.forSource.trim())) &&
+      (opening.forSource === undefined || /^range\s*\(/u.test(opening.forSource.trim()) || collectionLoop) &&
       scope.id === `for:${openingId}` && iteration?.scopeId === scope.id && iteration.statementIndex === openingIndex;
   if (!exactScope || (type !== "number" && scope.kind !== "then" && scope.kind !== "else")) return null;
   const id = map.statementIdByStatementIndex?.get(useIndex);
