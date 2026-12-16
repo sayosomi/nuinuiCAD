@@ -2600,6 +2600,10 @@ it.each([
     "for i in range(min: 0, max: 1, step: 1) {", "  for k in entries {",
     "    const selected: number = if (k) { 1 } else { 0 }",
     "    point P = coordinate(x: selected, y: i)", "  }", "}"]],
+  ["combined nested collection and Group/if", ["nui 1", "const entries: number[] = [2, 3]",
+    "for i in range(min: 0, max: 1, step: 1) {", "  for k in entries {", "    group W {", "      if (k > 2) {",
+    "        const selected: number = i + k + 12", "        point P = coordinate(x: selected, y: 0)",
+    "      }", "    }", "  }", "}"]],
   ["multiple Group wrappers", ["nui 1", "for i in range(min: 0, max: 1, step: 1) {",
     "  group Outer {", "    group Inner {", "      if (i > 0) {",
     "        const selected: number = i + 12", "        point P = coordinate(x: selected, y: 0)", "      }", "    }", "  }", "}"]],
@@ -2672,6 +2676,20 @@ it.each(["&&", "<"] as const)("#2468 C3c presents the actual nested condition on
     picker.accept();
     expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(token === "&&" ? "false" : "true");
   } finally { await rust.dispose(); }
+});
+
+it("#2468 C3a does not admit the unreviewed nested collection header binder", async () => {
+  const { fixture, run, request, pickers } = setup([
+    "nui 1", "const entries: number[] = [2, 3]", "for i in range(min: 0, max: 1, step: 1) {",
+    "  for k in entries {", "    point P = coordinate(x: k, y: i)", "  }", "}",
+  ].join("\n"), "en", true);
+  fixture.editor.selection.active = { line: 3, character: 6 };
+  await run();
+  expect(request).not.toHaveBeenCalled();
+  expect(pickers[0]?.items).toEqual([expect.objectContaining({ label: "Close" })]);
+  pickers[0]?.select(0);
+  pickers[0]?.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
 });
 
 it("#2468 C3a displays numeric members and distinct nested ordinals on the native command", async () => {

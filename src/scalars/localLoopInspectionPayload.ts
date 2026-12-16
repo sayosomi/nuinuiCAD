@@ -36,7 +36,7 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
         new Set(ancestor.lineage).size !== ancestor.lineage.length)) return undefined;
   }
   if (selected.kind === "binder") {
-    if (!shape(selected, ["kind"])) return undefined;
+    if (!shape(selected, ["kind"]) || (value.ancestor && value.collection)) return undefined;
   } else if (selected.kind === "condition") {
     if (Object.hasOwn(value, "ancestor") !== Object.hasOwn(value, "collection") ||
         !shape(selected, ["kind", "elementId", "valueType", "rootSpan", "targetSpan", "targetPath"]) ||
@@ -55,6 +55,7 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
         !valueKinds.some(kind => kind === selected.valueType) || !Array.isArray(selected.targetPath) ||
         selected.targetPath.length > maxNodes) return undefined;
     if (Object.hasOwn(selected, "lexical")) {
+      if (value.ancestor && value.collection) return undefined;
       const lexical = selected.lexical;
       if (!record(lexical) || !id(lexical.ownerId) || lexical.ownerId === value.ownerStatementId ||
         (lexical.kind === "group"

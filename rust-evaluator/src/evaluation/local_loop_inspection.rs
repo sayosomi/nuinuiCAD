@@ -438,7 +438,12 @@ impl LocalLoopInspection {
                 || id.len() > MAX_BYTES
                 || id == owner
                 || collection.as_ref().is_some_and(|(_, ty)| {
-                    *ty != ScalarType::Number || fields.contains_key("lineage")
+                    *ty != ScalarType::Number
+                        || fields.contains_key("lineage")
+                        || selection["kind"] == "binder"
+                        || address
+                            .as_ref()
+                            .is_some_and(|address| address.lexical.is_some())
                 })
             {
                 return None;

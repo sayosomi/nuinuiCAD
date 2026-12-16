@@ -2198,6 +2198,8 @@ export const queryDslLocalRangeInspectionSite = (
     if (currentElement.parentGroupId != null || (collection && ancestors.length !== 1)) return null;
     ancestor = { ownerId: ancestors[0]!, ...(ancestors.length > 1 ? { lineage: [...ancestors].reverse() } : {}) };
   } else if (loop.parentGroupId != null) return null;
+  // The proven wrapper and collection lanes do not authorize their cross-product.
+  if ((lexicalParent && (ancestor || collection)) || (ancestor && collection && (lexical || onHeader))) return null;
   const catalog = bindingAnalysis.catalog;
   const scopeId = `for:${ownerStatementId}`;
   if (lexicalParent) {
