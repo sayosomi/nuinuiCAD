@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+
 import { buildOutputPlan } from "../output/outputCore";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -48,7 +50,7 @@ it.each([
     expect(compiled.document?.layouts[0]).toMatchObject({
       id: "output:5", placements: [{ id: "output:6" }, { id: "output:7" }]
     });
-    if (!compiled.document) throw new Error("missing document");
+    if (!isLastGoodDslDocument(compiled)) throw new Error("missing current compiled document");
     const output = compiled.document.printOutputs[0]!;
     const evaluation = evaluateElementsReference(compiled.document.elements, buildEvaluationOptions({
       compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
