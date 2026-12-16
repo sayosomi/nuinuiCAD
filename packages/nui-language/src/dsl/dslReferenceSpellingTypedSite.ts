@@ -1681,6 +1681,77 @@ const resolvedScalarExpressionSpellingAt = (
   } : null;
 };
 
+/** G1: the exact root loop's named Group gives this generated receiver a
+ * relative lexical spelling, without any whole-document template fallback. */
+export const localGeneratedPropertySpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const use = compiled.statements[useIndex];
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  if (use?.kind !== "typedDeclaration" || use.bindingKind !== "const" || use.sourceRevision !== source.sourceRevision ||
+      !compiled.document || compiled.moduleRuntimeContext || !map || map.sourceRevision !== source.sourceRevision ||
+      !namespace || !use.enclosing || caret < use.documentRange.from || caret > use.documentRange.to) return null;
+  const scopeIndex = namespace.scopeIndex;
+  const rootLoopFor = (scopeId: string | undefined) => {
+    while (scopeId) {
+      const scope = scopeIndex.scopes.get(scopeId);
+      if (!scope) return null;
+      if (scope.kind === "forGroup") {
+        return scope.parentId === scopeIndex.rootScopeId && scope.openingStatementIndex !== null ? scope : null;
+      }
+      if (scope.kind !== "group") return null;
+      scopeId = scope.parentId ?? undefined;
+    }
+    return null;
+  };
+  const useScope = scopeIndex.scopeOfStatement.get(useIndex);
+  if (useScope === undefined || scopeIndex.scopes.get(useScope)?.kind !== "group") return null;
+  const loop = rootLoopFor(useScope);
+  const id = map.statementIdByStatementIndex?.get(useIndex);
+  const version = id ? compiled.bindingVersions?.versionsById.get(id) : undefined;
+  const initializer = version?.kind === "declare" ? version.initializer : undefined;
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const site = id ? semantic?.rootScalarExpressionsByStatementId.get(id) : undefined;
+  if (!loop || !id || map.statementIndexByStatementId?.get(id) !== useIndex ||
+      !use.payloadSpans.initializer || !site || !sameSpan(site.span, use.payloadSpans.initializer) ||
+      !initializer || initializer.kind !== "geometryProperty" || initializer.type?.kind !== "number" ||
+      version?.kind !== "declare" || version.declaredType.kind !== "number" ||
+      version.initialState.kind === "poisoned" || version.scopeId !== useScope ||
+      !initializer.forGroupOccurrenceTemplateElementId || initializer.elementId !== null) return null;
+  const selected = scalarSite(source, compiled, useIndex, caret, initializer);
+  const index = initializer.forGroupOccurrenceIndex;
+  if (selected?.node !== initializer || index?.kind !== "numberLiteral" ||
+      !Number.isSafeInteger(index.value) || index.value < 0) return null;
+  const props = site.expression.geometryProperties.filter(property =>
+    sameSpan(property.elementNameSpan, initializer.elementNameSpan) &&
+    sameSpan(property.propertySpan, initializer.propertySpan) && sameSpan(property.span, initializer.span));
+  const property = props.length === 1 ? props[0] : undefined;
+  const target = property?.target;
+  if (property?.resolution !== "resolved" || property.geometryName !== initializer.elementName ||
+      target?.kind !== "forGroupOccurrenceProperty" || target.property !== initializer.property ||
+      target.index?.ast.kind !== "numberLiteral" || target.index.ast.value !== index.value ||
+      !sameSpan(target.index.ast.span, index.span) || !target.occurrenceRange ||
+      target.occurrenceRange.start !== initializer.elementNameSpan.end ||
+      !target.occurrenceIndexSpan || !sameSpan(target.occurrenceIndexSpan, index.span) ||
+      JSON.stringify(target.stagePath ?? []) !== JSON.stringify(initializer.stagePath ?? []) ||
+      map.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
+      map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex ||
+      map.elementIdByStatementIndex.get(target.statementIndex) !== initializer.forGroupOccurrenceTemplateElementId ||
+      compiled.sourceElementsByStatementIndex.get(target.statementIndex)?.id !== initializer.forGroupOccurrenceTemplateElementId ||
+      (target.identity && target.identity.documentId !== semantic?.documentId)) return null;
+  const parsed = parseDslSourceReference(initializer.elementName);
+  if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.pathText !== initializer.elementName ||
+      parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return null;
+  const proof = resolveSourceLexicalPathSegments(namespace, useIndex, parsed.reference.path);
+  const declaration = proof.segments.at(-1);
+  if (proof.lookup.kind !== "resolved" || declaration?.kind !== "geometry" ||
+      declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex ||
+      rootLoopFor(declaration.scopeId)?.id !== loop.id) return null;
+  return { reference: parsed.reference, range: selected.span, declaration,
+    closedScopeId: loop.id, terminalNamespace: undefined };
+};
+
 /** R2's selected, closed Module geometry receiver is source-owned even
  * when the definition has no materialized instance. */
 export const moduleRecipePropertySpellingSiteAt = (

@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { evaluateElementsReferencePayload } from "../geometry/evaluationEngine";
 import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
@@ -1086,4 +1089,46 @@ it.each([
       expect(stableCompilerProof(recompiled.compiled)).toBe(originalProof);
     }
   }
+});
+
+describe("#2121 G1 generated numeric receiver inside the same named Group", () => {
+  const textFor = (receiver: string) => [
+    "for i in range(min: 0, max: 0, step: 1) {", "  group G {",
+    "    line Mark = segment(start: (0, 0), end: (10, 0))",
+    `    const Inside: number = ${receiver}[0]#length // preserve`,
+    "    point Consumer = coordinate(x: Inside, y: 0)", "  }", "}"
+  ].join("\n");
+  it.each([
+    ["Mark", "G::Mark", "expand"], ["G::Mark", "Mark", "shorten"],
+  ] as const)("proves %s → %s without shifting the occurrence index or property", (receiver, changed, direction) => {
+    const f = fixture(textFor(receiver));
+    const from = f.source.normalizedSource.indexOf(`${receiver}[0]#length`);
+    const edit = queryDslReferenceSpellingEdits(f.source, f.compiled, from + receiver.length - 1)[direction];
+    expect(edit).toEqual({ from, to: from + receiver.length, expectedText: receiver, newText: changed });
+    const alternate = f.source.normalizedSource.slice(0, edit!.from) + edit!.newText + f.source.normalizedSource.slice(edit!.to);
+    expect(alternate).toBe(`nui 1\n${textFor(changed)}`);
+    const checks = [f.compiled, fixture(textFor(changed)).compiled].map(compiled => {
+      if (!isLastGoodDslDocument(compiled)) throw new Error("missing compiled loop");
+      const version = compiled.bindingVersions?.versionsById.get("typed-spelling:4");
+      const initializer = version?.kind === "declare" ? version.initializer : undefined;
+      if (initializer?.kind !== "geometryProperty") throw new Error("missing exact selected property");
+      const result = evaluateElementsReferencePayload(compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.find(item => item.kind === "point" && item.name.endsWith("Consumer")))
+        .toMatchObject({ x: 10, y: 0 });
+      return [initializer.forGroupOccurrenceTemplateElementId, initializer.property, initializer.targetSourceOrder,
+        initializer.stagePath, initializer.forGroupOccurrenceIndex?.kind === "numberLiteral" ? initializer.forGroupOccurrenceIndex.value : null];
+    });
+    expect(checks[0]).toEqual(["typed-spelling:3", "length", 2, undefined, 0]);
+    expect(checks[1]).toEqual(checks[0]);
+  });
+
+  it("does not offer an invented qualified route to a template from outside the loop", () => {
+    const f = use([textFor("Mark"), "const Outside: number = Mark[0]#length"].join("\n"), "Mark");
+    expect(f.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(f.edit).toEqual({});
+    const wrong = fixture([textFor("Mark"), "const Outside: number = G::Mark[0]#length"].join("\n"));
+    expect(wrong.compiled.diagnostics.some(diagnostic => diagnostic.code === "geometry-property-invalid")).toBe(true);
+  });
 });
