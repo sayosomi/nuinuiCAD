@@ -8,7 +8,7 @@ import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 /** Both candidates must retain the exact authored import prefix and member.
  * The already-resolved graph supplies the saved callee; no alias enumeration
  * or second external lookup is needed for adding/removing root qualification. */
-export const importedRootModuleCalleeSpellingEdits = (
+export const importedModuleCalleeSpellingEdits = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
   const runtime = compiled.moduleRuntimeContext;
@@ -20,8 +20,19 @@ export const importedRootModuleCalleeSpellingEdits = (
   const indexes = map?.statementIndexByStatementId;
   if (!runtime?.valid || !compiled.document || !analysis || !namespace || !ids || !indexes ||
       use?.kind !== "moduleInstance" || !use.moduleNameSpan || use.sourceRevision !== source.sourceRevision ||
-      map?.sourceRevision !== source.sourceRevision || analysis.documentId !== runtime.rootDocumentId ||
-      namespace.scopeIndex.scopeOfStatement.get(useIndex) !== namespace.scopeIndex.rootScopeId) return null;
+      map?.sourceRevision !== source.sourceRevision || analysis.documentId !== runtime.rootDocumentId) return null;
+  const rootScope = namespace.scopeIndex.rootScopeId;
+  const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
+  if (!useScope) return null;
+  if (useScope !== rootScope) {
+    const scope = namespace.scopeIndex.scopes.get(useScope);
+    const opening = use.enclosing?.statementIndex;
+    const openingId = opening === undefined ? undefined : ids.get(opening);
+    if (scope?.kind !== "example" || scope.parentId !== rootScope ||
+        opening === undefined || scope.openingStatementIndex !== opening ||
+        !openingId || scope.id !== `example:${openingId}` || indexes.get(openingId) !== opening ||
+        compiled.statements[opening]?.kind !== "example") return null;
+  }
   const root = runtime.documentFor(runtime.rootDocumentId);
   if (root?.source.kind !== "root-current" || root.source.normalizedSource !== source.normalizedSource ||
       root.source.sourceRevision !== source.sourceRevision) return null;

@@ -78,3 +78,43 @@ it("does not offer the edit when the saved dependency is unavailable", async () 
   expect(runtime.valid).toBe(false);
   expect(query(input.indexOf("lib::Piece") + 1)).toEqual({});
 });
+
+const example = (callee: string, shadow = false) => [
+  "nui 1", 'import "./lib.nui" as lib', "example {",
+  ...(shadow ? ['  import "./other.nui" as lib'] : []),
+  `  instance Cut = ${callee}() // keep`, "  point Trial = offset(from:Cut.P,dx:0,dy:0)", "}"
+].join("\n");
+
+it.each([
+  ["lib::Piece", "expand", "::lib::Piece"],
+  ["::lib::Piece", "shorten", "lib::Piece"]
+] as const)("spells an Example's verified root import only: %s", async (form, direction, newText) => {
+  const input = example(form);
+  const from = input.indexOf(form);
+  const cache = new SavedDocumentArtifactCache();
+  const { compiled, query } = await compile(input, cache);
+  const edit = query(from + 1)[direction];
+  expect(edit).toEqual({ from, to: from + form.length, expectedText: form, newText });
+  const after = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+  expect(after).toBe(example(newText));
+  const authority = (value: typeof compiled) => {
+    expect(value.diagnostics).toEqual([]);
+    const instance = value.moduleSemanticAnalysis?.instances.find(i => i.name === "Cut");
+    expect(instance?.authoredCalleeImport).toMatchObject({ statementIndex: 1, memberName: "Piece" });
+    expect(instance?.callee?.definitionIdentity?.documentId).toBe(libId);
+    return instance?.callee?.definitionIdentity;
+  };
+  expect(authority((await compile(after, cache)).compiled)).toEqual(authority(compiled));
+});
+
+it.each([
+  ["lib::Piece", otherId],
+  ["::lib::Piece", libId]
+] as const)("does not change the saved source through an Example import shadow: %s", async (form, definingDocument) => {
+  const input = example(form, true);
+  const { compiled, query } = await compile(input);
+  expect(compiled.diagnostics).toEqual([]);
+  const selected = compiled.moduleSemanticAnalysis?.instances.find(i => i.name === "Cut");
+  expect(selected?.callee?.definitionIdentity?.documentId).toBe(definingDocument);
+  expect(query(input.indexOf(form) + 1)).toEqual({});
+});

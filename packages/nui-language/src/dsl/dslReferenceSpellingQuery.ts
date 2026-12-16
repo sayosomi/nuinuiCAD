@@ -1,5 +1,5 @@
 import { rootSimpleRecipeHeaderSpellingSiteAt } from "./dslReferenceSpellingRecipeHeader";
-import { importedRootModuleCalleeSpellingEdits } from "./dslReferenceSpellingImportedCallee";
+import { importedModuleCalleeSpellingEdits } from "./dslReferenceSpellingImportedCallee";
 import { localModuleGeometryArgumentSpellingSiteAt } from "./dslReferenceSpellingModuleGeometryArgument";
 import { localModuleCalleeSpellingSiteAt } from "./dslReferenceSpellingModuleCallee";
 import { moduleExportReferenceSpellingEdits } from "./dslReferenceSpellingModuleExport";
@@ -74,7 +74,7 @@ export const queryDslReferenceSpellingEdits = (
   const use = compiled.statements[useIndex];
   if (use?.kind === "moduleExportBlock") return moduleExportReferenceSpellingEdits(source, compiled, useIndex, caret);
   if (use?.kind === "moduleInstance") {
-    const argument = importedRootModuleCalleeSpellingEdits(source, compiled, useIndex, caret) ??
+    const argument = importedModuleCalleeSpellingEdits(source, compiled, useIndex, caret) ??
       rootModuleNumericArgumentSpellingEdits(source, compiled, useIndex, caret);
     if (argument) return argument;
   }
