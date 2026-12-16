@@ -36,12 +36,52 @@ it.each([false, true])("borrows the same immutable point value in the closed Mod
   }
 });
 
-it("does not reuse the immutable-value proof for a drawable of the same name", () => {
+it.each([false, true])("uses the separate final-stage drawable proof (instance = %s)", instantiate => {
+  for (const [name, direction, newText] of [
+    ["P", "expand", "Band::P"], ["Band::P", "shorten", "P"],
+  ] as const) {
+    const input = text(name, instantiate, true);
+    const from = input.indexOf(`= ${name} //`) + 2;
+    const { compiled, query } = compile(input);
+    expect(compiled.diagnostics).toEqual([]);
+    expect(compiled.moduleSemanticAnalysis?.geometryValuesByStatementIndex.get(5)?.initializer?.target).toMatchObject({
+      kind: "sourceGeometry", statementId: "m-alias:4", stagePath: ["final"]
+    });
+    expect(query(from + 1)[direction]).toEqual({ from, to: from + name.length, expectedText: name, newText });
+  }
+});
+
+it("fails closed for a non-final source carrier", () => {
   const input = text("P", true, true);
   const { compiled, query } = compile(input);
-  expect(compiled.diagnostics).toEqual([]);
-  expect(compiled.moduleSemanticAnalysis?.geometryValuesByStatementIndex.get(5)?.initializer?.target).toMatchObject({
-    kind: "sourceGeometry", statementId: "m-alias:4"
-  });
-  expect(query(input.indexOf("= P //") + 2)).toEqual({});
+  const alias = compiled.moduleSemanticAnalysis?.geometryValuesByStatementIndex.get(5);
+  const target = alias?.initializer?.target;
+  if (target?.kind !== "sourceGeometry") throw new Error("missing drawable carrier");
+  const old = target.stagePath;
+  target.stagePath = ["base"];
+  try {
+    expect(query(input.indexOf("= P //") + 2)).toEqual({});
+  } finally {
+    target.stagePath = old;
+  }
+});
+
+it.each([false, true])("uses the exact immutable or drawable segment carrier (drawable = %s)", drawable => {
+  for (const [name, direction, next] of [
+    ["P", "expand", "Band::P"], ["Band::P", "shorten", "P"],
+  ] as const) {
+    const input = [
+      "nui 1", "line P = segment(start:(0,0),end:(90,0))", "module M() {", "  group Band {",
+      `    ${drawable ? "line P" : "const P: line"} = segment(start:(0,0),end:(7,0))`,
+      `    const Alias: line = ${name} // preserve`, "    line Probe = from(source: Alias)",
+      "  }", "}", "instance Draw = M()"
+    ].join("\n");
+    const from = input.indexOf(`= ${name} //`) + 2;
+    const { compiled, query } = compile(input);
+    expect(compiled.diagnostics).toEqual([]);
+    expect(compiled.moduleSemanticAnalysis?.geometryValuesByStatementIndex.get(5)?.initializer?.target).toMatchObject({
+      kind: drawable ? "sourceGeometry" : "geometryValue", statementId: "m-alias:4"
+    });
+    expect(query(from + 1)[direction]).toEqual({ from, to: from + name.length, expectedText: name, newText: next });
+  }
 });
