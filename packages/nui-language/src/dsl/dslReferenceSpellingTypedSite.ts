@@ -1696,7 +1696,7 @@ const resolvedScalarExpressionSpellingAt = (
   } : null;
 };
 
-/** Approved shorthand A for an exact same-name scalar, point or line
+/** Approved shorthand A for an exact same-name supplied value
  * supplied in a local root or named Group call. Never lose a checked earlier argument slot. */
 export const rootModuleSameNameArgumentSpellingEdits = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
@@ -1745,7 +1745,7 @@ export const rootModuleSameNameArgumentSpellingEdits = (
   const scalar = kind === "number" || kind === "boolean" || kind === "string";
   if (!name || !formal || formal.name !== name || formal.parameterIndex !== binding?.parameterIndex ||
       (!formal.required && !selectedOptionalNumber && !selectedDefaultableNumber) ||
-      (!scalar && kind !== "point" && kind !== "line") || binding?.parameterValueType?.kind !== formalType?.kind ||
+      (!scalar && kind !== "point" && kind !== "line" && kind !== "array" && kind !== "record") || binding?.parameterValueType?.kind !== formalType?.kind ||
       binding.state !== "supplied" || binding.usesDefault || binding.argumentLabel !== argument.label ||
       !binding.argumentSpan || !sameSpan(binding.argumentSpan, argument.valueSpan) ||
       (argument.label !== null && argument.label !== name)) return null;
@@ -1774,6 +1774,30 @@ export const rootModuleSameNameArgumentSpellingEdits = (
         target.bindingId !== bindingIdForStableStatementId(target.statementId) ||
         !sameSpan(reference.nameSpan, argument.valueSpan)) return null;
     actual = target;
+  } else if (kind === "array") {
+    const value = binding.value?.kind === "collection" ? binding.value : undefined;
+    const arrays = namespace.geometryArraySemanticAnalysis;
+    const statementIndex = value?.targetValueId ? map.statementIndexByStatementId?.get(value.targetValueId) : undefined;
+    const semantic = arrays && statementIndex !== undefined ? collectionValueSemanticForStatement(arrays, statementIndex) : undefined;
+    if (!value?.targetValueId || statementIndex === undefined || value.source !== argument.value ||
+        !sameSpan(value.span, argument.valueSpan) || formalType?.kind !== "array" || formalType.elementType.kind !== "number" ||
+        binding.parameterValueType?.kind !== "array" || binding.parameterValueType.elementType.kind !== "number" ||
+        value.valueType.kind !== "array" || value.valueType.elementType.kind !== "number" ||
+        semantic?.statementId !== value.targetValueId || semantic.ownerModuleDefinitionStatementIndex !== null ||
+        semantic.value?.kind !== "literal" || semantic.declaredValueType?.kind !== "array" ||
+        semantic.declaredValueType.elementType.kind !== "number") return null;
+    actual = { statementId: value.targetValueId, statementIndex };
+  } else if (kind === "record") {
+    const reference = binding.value?.kind === "record" ? binding.value.reference : undefined;
+    const target = reference?.target;
+    const records = namespace.recordSemanticAnalysis;
+    const record = target?.kind === "recordValue" ? records?.valuesByStatementIndex.get(target.statementIndex) : undefined;
+    if (reference?.resolution !== "resolved" || reference.source !== argument.value || !sameSpan(reference.span, argument.valueSpan) ||
+        reference.constructor !== null || !formal.recordTypeIdentity || reference.typeIdentity !== formal.recordTypeIdentity ||
+        target?.kind !== "recordValue" || target.typeIdentity !== formal.recordTypeIdentity ||
+        record?.statementId !== target.statementId || record.typeIdentity !== target.typeIdentity || !record.constructor ||
+        records?.valuesByStatementId.get(target.statementId) !== record) return null;
+    actual = target;
   } else {
     const reference = binding.value?.kind === "geometry" ? binding.value.reference : undefined;
     const target = reference?.target;
@@ -1792,12 +1816,14 @@ export const rootModuleSameNameArgumentSpellingEdits = (
     if (declaration?.scopeId !== useScope || declaration.statementId !== actual.statementId ||
         declaration.statementIndex !== actual.statementIndex) return false;
     const sourceElement = compiled.sourceElementsByStatementIndex.get(actual.statementIndex);
-    return scalar
-      ? declaration.kind === "typedDeclaration" && declaration.statement.kind === "typedDeclaration" &&
-        declaration.statement.bindingKind === "const" && declaration.statement.valueType?.kind === kind
-      : declaration.kind === "geometry" && declaration.statement.kind === "element" &&
-        declaration.statement.category === kind && !declaration.statement.extractPart &&
-        !!sourceElement && sourceElement.id === map.elementIdByStatementIndex.get(actual.statementIndex);
+    if (scalar || kind === "array" || kind === "record") {
+      return declaration.kind === (kind === "record" ? "recordValue" : "typedDeclaration") &&
+        declaration.statement.kind === "typedDeclaration" && declaration.statement.bindingKind === "const" &&
+        declaration.statement.valueType?.kind === kind;
+    }
+    return declaration.kind === "geometry" && declaration.statement.kind === "element" &&
+      declaration.statement.category === kind && !declaration.statement.extractPart &&
+      !!sourceElement && sourceElement.id === map.elementIdByStatementIndex.get(actual.statementIndex);
   };
   if (!matches({ absolute: false, segments: [name] }) || !matches(absolutePath) || !matches(authoredPath)) return null;
   const pathEdit = (newText: string) => ({ ...span, expectedText: argument.value, newText });
