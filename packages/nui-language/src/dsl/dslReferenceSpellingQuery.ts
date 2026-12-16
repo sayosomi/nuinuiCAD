@@ -95,8 +95,10 @@ export const queryDslReferenceSpellingEdits = (
   const closedScopeId = special && "closedScopeId" in special && typeof special.closedScopeId === "string"
     ? special.closedScopeId : undefined;
   const ordinaryScope = special || groupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex)) !== null;
-  const controlled = !ordinaryScope && use?.kind === "typedDeclaration"
-    ? localControlledConstSpellingSiteAt(source, compiled, use, useIndex, caret) : null;
+  const controlled = ordinaryScope ? null
+    : use?.kind === "typedDeclaration" ? localControlledConstSpellingSiteAt(source, compiled, use, useIndex, caret)
+    : use?.kind === "place" ? typedReferenceSpellingSiteAt(source, compiled, useIndex, caret)
+    : null;
   if (!ordinaryScope && !controlled) return {};
   const typed = special ? null : controlled ?? typedReferenceSpellingSiteAt(source, compiled, useIndex, caret) ??
     immutableGeometryOperandSpellingSiteAt(source, compiled, useIndex, caret);

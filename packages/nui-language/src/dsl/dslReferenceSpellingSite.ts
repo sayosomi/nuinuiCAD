@@ -396,6 +396,22 @@ export const orderedProductFor = <T extends { id: string }>(
   return product;
 };
 
+/** Exact authored placement, not the ordinal among successfully compiled placements. */
+export const sourcePlacementFor = (compiled: CompiledDslDocument, use: DslStatement, useIndex: number, id: string) => {
+  if (use.kind !== "place" || !compiled.document) return null;
+  const map = compiled.statementMap;
+  const reverse = map?.statementIndexByStatementId;
+  if (!map || !reverse || reverse.get(id) !== useIndex) return null;
+  const ownerIndex = use.enclosing?.statementIndex;
+  const layoutId = ownerIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(ownerIndex);
+  if (ownerIndex === undefined || !layoutId || reverse.get(layoutId) !== ownerIndex ||
+      compiled.statements[ownerIndex]?.kind !== "layout" ||
+      map.byKey.get(`layout:${layoutId}`)?.statementIndex !== ownerIndex) return null;
+  const layout = orderedProductFor(compiled.document.layouts, reverse, ownerIndex, layoutId);
+  const placement = layout && orderedProductFor(layout.placements, reverse, useIndex, id);
+  return placement ? { placement, ownerIndex } : null;
+};
+
 /** For an already compiled public selector, a different lexical spelling
  * must reach the same caller-side instance. The export slot, its namespace
  * and its defining-document backing stay unchanged. */
@@ -495,13 +511,8 @@ export const outputOrPlacementReferenceSpellingSiteAt = (
   };
 
   if (use.kind === "place") {
-    const ownerIndex = use.enclosing?.statementIndex;
-    const layoutId = ownerIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(ownerIndex);
-    if (ownerIndex === undefined || !layoutId || reverse.get(layoutId) !== ownerIndex ||
-        compiled.statements[ownerIndex]?.kind !== "layout" ||
-        map.byKey.get(`layout:${layoutId}`)?.statementIndex !== ownerIndex) return null;
-    const layout = orderedProductFor(doc.layouts, reverse, ownerIndex, layoutId);
-    const placement = layout && orderedProductFor(layout.placements, reverse, useIndex, id);
+    const selected = sourcePlacementFor(compiled, use, useIndex, id);
+    const placement = selected?.placement;
     if (!placement) return null;
     const groupIndex = map.byElementId.get(placement.groupId)?.statementIndex;
     const groupId = groupIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(groupIndex);

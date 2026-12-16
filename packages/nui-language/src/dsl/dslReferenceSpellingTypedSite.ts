@@ -20,8 +20,9 @@ import { isRootNumericConstructionInputBinding, numericConstructionInputBindingI
 import { isModuleShorthandArgument } from "./dslModuleParser";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
+import { layoutScaleAttrKey, placeAtAttrKey, placeNumericAttrKeys, printOverlapAttrKey, svgMarginAttrKey } from "./dslPrintLayoutAttributes";
 import { coordinateComponent } from "./dslParameterSpanScanner";
-import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, orderedProductFor, pointOffsetSpellingSiteAt, rootGeometrySpellingEndpoint } from "./dslReferenceSpellingSite";
+import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, orderedProductFor, pointOffsetSpellingSiteAt, rootGeometrySpellingEndpoint, sourcePlacementFor } from "./dslReferenceSpellingSite";
 import { resolveLocalReferenceNameDeclaration } from "./dslReferenceNameSemantics";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
@@ -2165,12 +2166,16 @@ export const moduleRecipeNumericSpellingSiteAt = (
  * token and its actual declaration version before any alternate is tried. */
 const directNumericHeaderSlotSpellingAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
-  key: string, scopeId: string, sourceOrder: number, caret: number
+  key: string, scopeId: string, sourceOrder: number, caret: number,
+  { axis, declarationScope = scopeId }: { axis?: "x" | "y"; declarationScope?: string } = {}
 ) => {
-  const slot = attributeValueSpan(use, key);
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
+  const outer = attributeValueSpan(use, key);
+  const slot = outer && (axis ? logical && coordinateComponent(logical.logicalText, outer, axis) : outer);
   if (!slot) return null;
-  const numeric = compiled.numericBindings?.get(propertyBindingOccurrenceKey(useIndex, key));
-  if (numeric?.parameterKey !== key || numeric.typedExpression?.kind !== "reference" ||
+  const parameterKey = axis ? `${key}:${axis}` : key;
+  const numeric = compiled.numericBindings?.get(propertyBindingOccurrenceKey(useIndex, parameterKey));
+  if (numeric?.parameterKey !== parameterKey || numeric.typedExpression?.kind !== "reference" ||
       numeric.typedExpression.type?.kind !== "number" || !numeric.typedExpression.bindingId ||
       numeric.typedExpression.nameSpan.start !== 0 || numeric.typedExpression.nameSpan.end !== slot.end - slot.start ||
       numeric.references.length !== 1) return null;
@@ -2185,9 +2190,9 @@ const directNumericHeaderSlotSpellingAt = (
     selected, nameSpan: slot, resolutionSite: { scopeId, statementIndex: useIndex },
     ownerSite: { kind: "ownerless" }, sourceOrder
   });
-  if (!result || result.declaration.scopeId !== scopeId) return null;
-  const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
-  const separated = /\s/u.test(logical?.logicalText[slot.start - 1] ?? "");
+  if (!result || result.declaration.scopeId !== declarationScope) return null;
+  const previous = logical?.logicalText[slot.start - 1] ?? "";
+  const separated = /\s/u.test(previous) || (axis !== undefined && (previous === "(" || previous === ","));
   return { ...result, bindingProof: (name: string) =>
     (!name.startsWith("::") || separated) && result.bindingProof(name) };
 };
@@ -2213,20 +2218,40 @@ const rootRangeMaximumSpellingSiteAt = (
     : directNumericHeaderSlotSpellingAt(source, compiled, use, useIndex, "max", scopeId, sourceOrder, caret);
 };
 
-const rootSvgMarginSpellingSiteAt = (
+const rootOutputNumericSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
   statementId: string, caret: number
 ) => {
-  if (use.kind !== "svg" || compiled.moduleRuntimeContext || !compiled.document) return null;
+  if ((use.kind !== "layout" && use.kind !== "place" && use.kind !== "print" && use.kind !== "svg") ||
+      compiled.moduleRuntimeContext || !compiled.document) return null;
   const scope = compiled.sourceLexicalNamespace?.scopeIndex;
-  const reverse = compiled.statementMap?.statementIndexByStatementId;
-  if (!scope || !reverse || scope.scopeOfStatement.get(useIndex) !== scope.rootScopeId ||
-      compiled.statementMap?.byKey.get(`svg:${statementId}`)?.statementIndex !== useIndex) return null;
-  const output = orderedProductFor(compiled.document.svgOutputs, reverse, useIndex, statementId);
-  if (!output) return null;
-  // The output collector owns this statement position; no geometry or
-  // placement runtime ordinal participates in reading a root const here.
-  return directNumericHeaderSlotSpellingAt(source, compiled, use, useIndex, "margin", scope.rootScopeId, useIndex, caret);
+  const map = compiled.statementMap;
+  const reverse = map?.statementIndexByStatementId;
+  const scopeId = scope?.scopeOfStatement.get(useIndex);
+  if (!scope || !scopeId || !map || !reverse) return null;
+  if (use.kind === "place") {
+    const selected = sourcePlacementFor(compiled, use, useIndex, statementId);
+    const owner = scope.scopes.get(scopeId);
+    if (!selected || owner?.kind !== "layout" || owner.openingStatementIndex !== selected.ownerIndex ||
+        owner.parentId !== scope.rootScopeId) return null;
+    const proof = { declarationScope: scope.rootScopeId };
+    for (const key of placeNumericAttrKeys) {
+      const result = directNumericHeaderSlotSpellingAt(source, compiled, use, useIndex, key, scopeId, useIndex, caret, proof);
+      if (result) return result;
+    }
+    for (const axis of ["x", "y"] as const) {
+      const result = directNumericHeaderSlotSpellingAt(source, compiled, use, useIndex, placeAtAttrKey, scopeId,
+        useIndex, caret, { ...proof, axis });
+      if (result) return result;
+    }
+    return null;
+  }
+  if (scopeId !== scope.rootScopeId || map.byKey.get(`${use.kind}:${statementId}`)?.statementIndex !== useIndex) return null;
+  const doc = compiled.document;
+  const outputs = use.kind === "layout" ? doc.layouts : use.kind === "print" ? doc.printOutputs : doc.svgOutputs;
+  if (!orderedProductFor<{ id: string }>(outputs, reverse, useIndex, statementId)) return null;
+  const key = use.kind === "layout" ? layoutScaleAttrKey : use.kind === "print" ? printOverlapAttrKey : svgMarginAttrKey;
+  return directNumericHeaderSlotSpellingAt(source, compiled, use, useIndex, key, scopeId, useIndex, caret);
 };
 
 /** C: in an exact root branch, Example, or simple range-loop body, a direct
@@ -2403,8 +2428,8 @@ export const typedReferenceSpellingSiteAt = (
   const retained = rootFoldedNameOfSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     rootNumericConstructionInputSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     rootRangeMaximumSpellingSiteAt(source, compiled, use, useIndex, caret) ??
-    rootSvgMarginSpellingSiteAt(source, compiled, use, useIndex, statementId, caret);
-  if (retained) return retained;
+    rootOutputNumericSpellingSiteAt(source, compiled, use, useIndex, statementId, caret);
+  if (retained || use.kind === "place") return retained;
   const versionFor = (bindingId: string) => {
     const ids = graph?.versionIdsByBindingId.get(bindingId);
     if (ids?.length !== 1) return null;
