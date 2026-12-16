@@ -331,3 +331,147 @@ describe("#2469 Module transformation geometry-property slots", () => {
     expect(() => fixtureFromSource(moduleRecipeSource("Missing#x"), true)).toThrow("module-geometry-property-reference");
   });
 });
+
+describe("#2485 evaluates direct Module recipe measurement before the selected operation", () => {
+  let rust: ReturnType<typeof createRustStdioParityClient> | undefined;
+
+  beforeAll(() => {
+    const prebuilt = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof prebuilt !== "string" || !prebuilt) throw new Error("Missing prebuilt native evaluator");
+    rust = createRustStdioParityClient(repoRoot, { prebuiltBinaryPath: prebuilt });
+  }, 30000);
+  afterAll(() => rust?.dispose());
+
+  const fixtureFor = (localWidth: string, args: readonly [string, string, string], prefix: boolean, instantiate = true, endY = "0") => fixtureFromSource([
+    "nui 1",
+    "point P = coordinate(x: 88, y: 0)",
+    "line Guide = segment(start: (0, 0), end: (99, 0))",
+    prefix ? "module Piece(width: number) {" : "module Piece() {",
+    "  group Band {",
+    prefix ? "    point P = coordinate(x: 0, y: 0)" : "    point P = coordinate(x: 2, y: 0)",
+    `    point Q = coordinate(x: ${localWidth}, y: 0)`,
+    "    line Guide = segment(start: P, end: Q)",
+    "    line Edge = segment(start: (0, 0), end: (12, 0))",
+    ...(prefix ? ["    move Guide(from: (0, 0), to: (0, 0), scale: 2)"] : []),
+    `    move Edge(from: (0, 0), to: (pathDistance(path: ${args[0]}, point1: ${args[1]}, point2: ${args[2]}), ${endY}))`,
+    ...(prefix ? ["    move Guide(from: (0, 0), to: (0, 0), scale: 3)"] : []),
+    "  }",
+    "}",
+    ...(instantiate ? (prefix ? ["instance A = Piece(width: 10)", "instance B = Piece(width: 20)"] : ["instance A = Piece()"]) : [])
+  ].join("\n"), true);
+
+  const verify = async (
+    fixture: ReturnType<typeof fixtureFor>, prefix: boolean, values: Readonly<Record<string, number>>, hasScalarY = false
+  ) => {
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const compiled = fixture.compiled!.doc;
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    if (!prefix) {
+      // This recipe has a binding-free builtin, not a dummy scalar program.
+      expect(compiled.scalarProgram).toBeUndefined();
+      expect(input.scalarProgram).toBeUndefined();
+    }
+    const scope = compiled.moduleSemanticAnalysis;
+    if (!scope || !compiled.statementMap || !compiled.moduleMaterialization) throw new Error("missing canonical Module");
+    const body = scope.definitions[0]!.bodyStatements.find(statement =>
+      statement.scalarExpressions.some(slot => slot.expression.geometryBuiltinArguments.length === 3));
+    if (!body) throw new Error("missing authored distance recipe");
+    const recipes = compiled.runtimeTransformationRecipes?.filter(recipe => recipe.sourceStatementId === body.statementId) ?? [];
+    expect(recipes).toHaveLength(Object.keys(values).length);
+    const wire = input.transformationRecipes;
+    if (!wire || Array.isArray(wire) || !("numericBindings" in wire)) throw new Error("missing recipe wire bundle");
+    const results = [
+      ["TS", evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options))],
+      ["Rust", evaluationPayloadToResult(await rust!.evaluateInput(input))]
+    ] as const;
+    const seen = new Set<string>();
+    for (const recipe of recipes) {
+      const path = recipe.runtimeInstancePath;
+      expect(path).toHaveLength(1);
+      if (!prefix) {
+        expect(typeof recipe.runtimeSourceOrder).toBe("number");
+        expect(Number.isInteger(recipe.runtimeSourceOrder)).toBe(false);
+      }
+      const instance = scope.instances.find(row => row.statementId === path?.[0]);
+      const name = instance?.name;
+      if (!instance || !name || values[name] === undefined || seen.has(name)) throw new Error("unexpected instance owner");
+      seen.add(name);
+      const expected = values[name]!;
+      const ownerFor = (localName: string) => {
+        const sourceIndex = compiled.statements.findIndex(statement =>
+          statement.kind === "element" && statement.name === localName && !!statement.enclosing);
+        const sourceId = compiled.statementMap?.statementIdByStatementIndex?.get(sourceIndex);
+        const matching = Array.from(compiled.moduleMaterialization!.originByRuntimeElementId)
+          .filter(([, origin]) => origin.sourceStatementId === sourceId &&
+            origin.instancePath.length === 1 && origin.instancePath[0] === instance.statementId);
+        expect(matching).toHaveLength(1);
+        return matching[0]![0];
+      };
+      const guide = ownerFor("Guide"), edge = ownerFor("Edge");
+      const p = prefix ? guide : ownerFor("P");
+      const q = prefix ? guide : ownerFor("Q");
+      expect(recipe.targets).toMatchObject([{ ownerId: edge }]);
+      const stagePath = prefix ? [`$prefix:${body.statementIndex - 1}`] : ["final"];
+      const bindings = compiled.transformationNumericBindings?.filter(binding =>
+        binding.recipeId === recipe.id && binding.parameterPath === "endPoint.x") ?? [];
+      expect(bindings).toHaveLength(1);
+      expect(bindings[0]?.binding.references).toEqual([]);
+      const expression = bindings[0]?.binding.typedExpression;
+      expect(expression).toMatchObject({ kind: "call", target: { kind: "builtin", name: "pathDistance" }, args: [
+        { kind: "geometryReference", expectedGeometryType: "path", target: { statementId: guide, stagePath } },
+        { kind: "geometryReference", expectedGeometryType: "point",
+          target: { statementId: p, stagePath, ...(prefix ? { pointKey: "start" } : {}) } },
+        { kind: "geometryReference", expectedGeometryType: "point",
+          target: { statementId: q, stagePath, ...(prefix ? { pointKey: "end" } : {}) } }
+      ] });
+      const dependencies = Array.from(new Set([guide, p, q]), ownerId => ({ ownerId, stagePath }));
+      expect(compiled.typedDependencyGraph?.transformationPlans.find(plan => plan.recipeId === recipe.id)?.argumentDependencies)
+        .toEqual(dependencies);
+      expect(wire.dependencyPlans.find(plan => plan.recipeId === recipe.id)?.argumentDependencies).toEqual(dependencies);
+      expect(wire.numericBindings.filter(binding => binding.recipeId === recipe.id && binding.parameterPath === "endPoint.x"))
+        .toEqual([expect.objectContaining({ typedExpression: expression, references: [] })]);
+      for (const [engine, result] of results) {
+        expect(result.errors, engine).toEqual([]);
+        expect(result.computedGeometry.get(edge), engine).toMatchObject({
+          kind: "line", start: { x: expected, y: hasScalarY ? expected / 2 : 0 },
+          end: { x: expected + 12, y: hasScalarY ? expected / 2 : 0 }
+        });
+      }
+    }
+    expect(seen).toEqual(new Set(Object.keys(values)));
+  };
+
+  it.each([
+    ["Guide", "P", "Q"], ["Band::Guide", "P", "Q"], ["Guide", "Band::P", "Q"], ["Guide", "P", "Band::Q"]
+  ] as const)("retains all three typed roles and dependency stages: %s, %s, %s", async (guide, point1, point2) => {
+    await verify(fixtureFor("12", [guide, point1, point2], false), false, { A: 10 });
+  });
+
+  it("uses separate actual instance prefixes, not the later final lengths", async () => {
+    await verify(fixtureFor("width", ["Guide", "Guide#start", "Guide#end"], true), true, { A: 20, B: 40 });
+  });
+  it("keeps the direct operand position with a separate scalar slot on the same recipe", async () => {
+    await verify(fixtureFor("width", ["Guide", "Guide#start", "Guide#end"], true, true, "width"), true,
+      { A: 20, B: 40 }, true);
+  });
+
+  it("retains authored roles without inventing a materialized binding for an unused Module", () => {
+    const fixture = fixtureFor("12", ["Guide", "P", "Q"], false, false);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    const compiled = fixture.compiled!.doc;
+    const roles = compiled.moduleSemanticAnalysis?.definitions[0]?.bodyStatements
+      .flatMap(statement => statement.scalarExpressions.flatMap(slot => slot.expression.geometryBuiltinArguments));
+    expect(roles?.map(role => [role.builtinName, role.argumentIndex, role.reference.resolution])).toEqual([
+      ["pathDistance", 0, "resolved"], ["pathDistance", 1, "resolved"], ["pathDistance", 2, "resolved"]
+    ]);
+    expect(compiled.runtimeTransformationRecipes ?? []).toEqual([]);
+    expect(compiled.transformationNumericBindings ?? []).toEqual([]);
+  });
+
+  it("does not admit an unresolved Module measurement operand", () => {
+    expect(() => fixtureFor("12", ["MissingGuide", "P", "Q"], false))
+      .toThrow(/module-undefined-geometry-reference/u);
+  });
+});

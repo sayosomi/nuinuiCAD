@@ -11,9 +11,10 @@ use super::scalars::inspection::{
     DrawableNumericInspectionSelector, InspectionFrame, TransformationNumericInspectionSelector,
 };
 use super::scalars::{
-    declared_scalar_expression_type, validate_typed_expression_payload,
+    declared_scalar_expression_type, validate_typed_expression_payload, BuiltinFunctionName,
     ScalarDocumentBindingResolver, ScalarEvaluation, ScalarEvaluationErrorContext, ScalarType,
-    ScalarValue, TypedBuiltinArgument, TypedScalarExpression, ValidatedBindingVersions,
+    ScalarValue, TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression,
+    ValidatedBindingVersions,
 };
 use super::types::{
     element_display_name, element_id, element_name, element_type, DependencyError, EvaluationState,
@@ -34,6 +35,34 @@ pub(crate) struct ValidatedNumericBinding {
     expression: String,
     references: Vec<ValidatedNumericBindingReference>,
     typed_expression: Option<TypedScalarExpression>,
+}
+
+impl ValidatedNumericBinding {
+    /// This decoded builtin can consult drawable stages but cannot read a
+    /// scalar binding, directly or through a computed collection operand.
+    pub(crate) fn is_binding_free_direct_path_distance(&self) -> bool {
+        self.references.is_empty()
+            && matches!(
+                self.typed_expression.as_ref(),
+                Some(TypedScalarExpression::Call {
+                    target: TypedScalarCallTarget::Builtin(BuiltinFunctionName::PathDistance),
+                    args, r#type: Some(ScalarType::Number), ..
+                }) if args.len() == 3 && args.iter().all(|argument| {
+                        let target = match argument {
+                            TypedBuiltinArgument::GeometryReference { target, .. } |
+                            TypedBuiltinArgument::GeometryEndpoint { target, .. } => target.as_ref(),
+                            _ => None,
+                        };
+                        target.is_some_and(|target| {
+                            target.stage_path.as_ref().is_some_and(|stage| !stage.is_empty()) &&
+                            target.geometry_value_occurrence.is_none() &&
+                            target.geometry_value_binder_id.is_none() &&
+                            target.for_group_template_element_id.is_none() &&
+                            target.for_group_index.is_none()
+                        })
+                    })
+            )
+    }
 }
 
 fn payload_error(message: impl Into<String>) -> String {
@@ -955,7 +984,7 @@ pub(crate) fn apply_numeric_bindings_in_frame(
         element,
         entries,
         resolver,
-        current_source_order,
+        NumericBindingPosition::ordinary(current_source_order),
         state,
         geometry_element_ids,
         None,
@@ -975,7 +1004,7 @@ pub(crate) fn apply_numeric_bindings_for_drawable_inspection(
         element,
         entries,
         resolver,
-        current_source_order,
+        NumericBindingPosition::ordinary(current_source_order),
         state,
         None,
         Some((NumericInspectionOwner::Drawable(selector), observed)),
@@ -1003,10 +1032,34 @@ pub(crate) fn apply_numeric_bindings_for_transformation_inspection(
         element,
         Some(entries),
         resolver,
-        current_source_order,
+        NumericBindingPosition::ordinary(current_source_order),
         state,
         None,
         inspect.then_some((NumericInspectionOwner::Transformation(selector), observed)),
+    )
+}
+
+/// Module recipes carry a fractional canonical execution position. Keep it
+/// intact when evaluating their binding-free typed measurement.
+pub(crate) fn apply_numeric_bindings_at_recipe_position(
+    element: &Value,
+    entries: &Vec<ValidatedNumericBinding>,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    current_source_order: Option<usize>,
+    direct_measurement_position: Option<f64>,
+    state: &mut EvaluationState,
+) -> Result<Value, Vec<DependencyError>> {
+    apply_numeric_bindings_with_inspection(
+        element,
+        Some(entries),
+        resolver,
+        NumericBindingPosition {
+            direct_measurement: direct_measurement_position,
+            ..NumericBindingPosition::ordinary(current_source_order)
+        },
+        state,
+        None,
+        None,
     )
 }
 
@@ -1015,11 +1068,31 @@ enum NumericInspectionOwner<'a> {
     Transformation(&'a TransformationNumericInspectionSelector),
 }
 
+struct NumericBindingPosition {
+    ordinary: Option<f64>,
+    direct_measurement: Option<f64>,
+}
+
+impl NumericBindingPosition {
+    fn ordinary(source_order: Option<usize>) -> Self {
+        Self {
+            ordinary: source_order.map(|order| order as f64),
+            direct_measurement: None,
+        }
+    }
+
+    fn for_entry(&self, entry: &ValidatedNumericBinding) -> Option<f64> {
+        self.direct_measurement
+            .filter(|_| entry.is_binding_free_direct_path_distance())
+            .or(self.ordinary)
+    }
+}
+
 fn apply_numeric_bindings_with_inspection(
     element: &Value,
     entries: Option<&Vec<ValidatedNumericBinding>>,
     resolver: &dyn ScalarDocumentBindingResolver,
-    current_source_order: Option<usize>,
+    position: NumericBindingPosition,
     state: &mut EvaluationState,
     geometry_element_ids: Option<&HashMap<String, String>>,
     mut inspection: Option<(
@@ -1075,7 +1148,7 @@ fn apply_numeric_bindings_with_inspection(
                 expression,
                 resolver,
                 state,
-                current_source_order.map(|order| order as f64),
+                position.for_entry(entry),
                 geometry_element_ids,
                 frame.as_mut(),
             );
@@ -1424,6 +1497,54 @@ mod tests {
     impl ScalarDocumentBindingResolver for StubResolver {
         fn resolve_binding(&self, _binding_id: &str, _state: &EvaluationState) -> ScalarEvaluation {
             self.0.clone()
+        }
+    }
+
+    #[test]
+    fn only_the_direct_measurement_slot_receives_the_fractional_recipe_position() {
+        let operand = |id: &str, kind: &str| {
+            json!({
+                "kind": "geometryReference",
+                "expectedGeometryType": kind,
+                "target": {
+                    "statementId": id,
+                    "statementIndex": 8,
+                    "geometryType": kind,
+                    "stagePath": ["$prefix:8"]
+                }
+            })
+        };
+        let measurement = json!({
+            "kind": "call",
+            "span": {"start": 0, "end": 33},
+            "nameSpan": {"start": 0, "end": 8},
+            "name": "authored",
+            "target": {"kind": "builtin", "name": "pathDistance"},
+            "args": [operand("guide", "path"), operand("p", "point"), operand("q", "point")],
+            "type": number_type()
+        });
+        let binding =
+            |parameter_key: &str, expression: &str, typed: &Value| ValidatedNumericBinding {
+                element_id: "recipe".to_owned(),
+                parameter_key: parameter_key.to_owned(),
+                expression: expression.to_owned(),
+                references: vec![],
+                typed_expression: Some(validate_typed_expression_payload(typed).unwrap()),
+            };
+        let measurement_slot = binding(
+            "endPoint.x",
+            "authored(path: Guide, point1: P, point2: Q)",
+            &measurement,
+        );
+        let scalar_slot = binding("endPoint.y", "7", &number_literal(7.0));
+        let recipe_position = 11.75;
+        for (ordinary, expected_sibling) in [(None, None), (Some(11), Some(11.0))] {
+            let position = NumericBindingPosition {
+                direct_measurement: Some(recipe_position),
+                ..NumericBindingPosition::ordinary(ordinary)
+            };
+            assert_eq!(position.for_entry(&measurement_slot), Some(recipe_position));
+            assert_eq!(position.for_entry(&scalar_slot), expected_sibling);
         }
     }
 

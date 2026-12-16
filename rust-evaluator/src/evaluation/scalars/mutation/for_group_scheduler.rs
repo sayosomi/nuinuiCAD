@@ -2223,9 +2223,23 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
         target_source_order: f64,
         property_type: &ScalarType,
     ) -> ScalarEvaluation {
+        // The shared lookup evaluates the typed index again. Supply the same
+        // local/iteration bindings that a direct scalar read uses.
+        let iteration = self.resolver.for_group_binding_resolver(self.environment);
+        let with_locals =
+            self.locals.map(
+                |local_bindings| ForGroupExecutionBindingResolverWithLocals {
+                    resolver: &iteration,
+                    local_bindings,
+                },
+            );
+        let index_resolver: &dyn ScalarDocumentBindingResolver = match &with_locals {
+            Some(resolver) => resolver,
+            None => &iteration,
+        };
         lookup_for_group_geometry_property(
             self.state,
-            self.resolver,
+            index_resolver,
             ForGroupGeometryPropertyRequest {
                 current_element_ids: None,
                 template_element_id,
