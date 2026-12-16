@@ -161,7 +161,8 @@ export type CadDocumentState = {
   redoCanvasSelection: () => boolean;
   reconcileAuthoritativeHistory: (
     sourceText: string,
-    direction: "undo" | "redo"
+    direction: "undo" | "redo",
+    options?: { requireReset?: boolean }
   ) => "reconciled" | "reset";
   undo: () => void;
   redo: () => void;
@@ -923,7 +924,7 @@ export const useCadDocumentStore = create<CadDocumentState>((set, get) => ({
     useCadUiStore.getState().applySelection(useCadDocumentStore.getState().elements, restoredSelection);
     return true;
   },
-  reconcileAuthoritativeHistory: (sourceText, direction) => {
+  reconcileAuthoritativeHistory: (sourceText, direction, options) => {
     let outcome: "reconciled" | "reset" = "reset";
     const selectionResult: {
       value: {
@@ -934,7 +935,7 @@ export const useCadDocumentStore = create<CadDocumentState>((set, get) => ({
     } = { value: null };
     set((state) => {
       const adjacent = direction === "undo" ? state.past.at(-1) : state.future[0];
-      if (!adjacent || adjacent.text !== sourceText) {
+      if (options?.requireReset || !adjacent || adjacent.text !== sourceText) {
         const authoritative = compileFreshCanonicalText(sourceText);
         selectionResult.value = {
           elements: authoritative.doc.document.elements,
