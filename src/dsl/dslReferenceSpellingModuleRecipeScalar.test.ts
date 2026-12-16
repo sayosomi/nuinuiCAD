@@ -174,3 +174,47 @@ it("does not borrow literal-guard proof for a caller-supplied condition", () => 
   expect(compiled.diagnostics).toEqual([]);
   expect(query(input.lastIndexOf("dx") + 1)).toEqual({});
 });
+
+it.each([
+  ["Anchor", false], ["Delta", false], ["Anchor", true], ["Delta", true]
+] as const)("preserves the exact %s operand and instance ownership (materialized=%s)", (name, instantiate) => {
+  const fixture = (path: string) => [
+    "nui 1", "const Delta: number = 77", "module Piece(width: number) {", "  group Band {",
+    "    const Delta: number = 2", "    point Anchor = coordinate(x:width,y:0)", "    line Edge = segment(start:(0,0),end:(12,0))",
+    `    move Edge(from:(0,0),to:(${name === "Anchor" ? path : "Anchor"}#x+${name === "Delta" ? path : "Delta"},0))`,
+    "  }", "}", ...(instantiate ? ["instance A = Piece(width:3)", "instance B = Piece(width:7)"] : [])
+  ].join("\n");
+  for (const [path, direction, replacement] of [
+    [name, "expand", `Band::${name}`], [`Band::${name}`, "shorten", name]
+  ] as const) {
+    const input = fixture(path);
+    const from = input.lastIndexOf(path);
+    const { compiled, query } = compile(input);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+    const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(changed).toBe(fixture(replacement));
+    for (const candidate of [compiled, compile(changed).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      const body = candidate.moduleSemanticAnalysis?.definitionsByStatementId.get("r-mod-n:2")?.bodyStatements
+        .find(statement => statement.statementIndex === 7);
+      const x = body?.scalarExpressions.find(slot => slot.parameterKey === "endPoint.x")?.expression;
+      expect(x?.references).toMatchObject([{ target: { kind: "moduleLocal", statementId: "r-mod-n:4" } }]);
+      expect(x?.geometryProperties).toMatchObject([{ target: { kind: "sourceGeometryProperty", statementId: "r-mod-n:5", property: "x" } }]);
+      expect(candidate.sourceTransformationSpelling?.recipesByStatementIndex.get(7)).toMatchObject({
+        sourceStatementId: "r-mod-n:7", stageName: "$prefix:7", targets: [{ ownerId: "r-mod-n:6" }]
+      });
+      const recipes = (candidate.runtimeTransformationRecipes ?? []).filter(recipe => recipe.sourceStatementId === "r-mod-n:7");
+      expect(recipes).toHaveLength(instantiate ? 2 : 0);
+      expect(recipes.map(recipe => recipe.runtimeInstancePath)).toEqual(instantiate ? [["r-mod-n:10"], ["r-mod-n:11"]] : []);
+      expect(new Set(recipes.map(recipe => recipe.id)).size).toBe(recipes.length);
+      expect(new Set(recipes.map(recipe => recipe.targets[0]?.ownerId)).size).toBe(recipes.length);
+      for (const recipe of recipes) {
+        const target = recipe.targets[0]?.ownerId;
+        expect(target && candidate.moduleMaterialization?.originByRuntimeElementId.get(target)).toMatchObject({
+          sourceStatementId: "r-mod-n:6", instancePath: recipe.runtimeInstancePath
+        });
+      }
+    }
+  }
+});
