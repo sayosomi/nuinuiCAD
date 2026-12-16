@@ -73,6 +73,26 @@ export const canvasPresentationTranslationCatalog = {
     en: "nuinuiCAD: No active Canvas is available. Open Canvas and try again.",
     ja: "nuinuiCAD: アクティブな Canvas がありません。Canvas を開いてから再試行してください。"
   },
+  "canvas.history.undoSource": {
+    en: "Switched to the target Source editor. Use Undo again.",
+    ja: "対象のSourceエディターに切り替えました。再度元に戻す操作を行ってください。"
+  },
+  "canvas.history.redoSource": {
+    en: "Switched to the target Source editor. Use Redo again.",
+    ja: "対象のSourceエディターに切り替えました。再度やり直す操作を行ってください。"
+  },
+  "canvas.history.readOnly": {
+    en: "nuinuiCAD: The Source is read-only.",
+    ja: "nuinuiCAD: Source は読み取り専用です。"
+  },
+  "canvas.history.noSourceTab": {
+    en: "nuinuiCAD: No existing Source tab was found in another editor group.",
+    ja: "nuinuiCAD: 別のエディターグループに既存の Source タブがありません。"
+  },
+  "canvas.history.unavailable": {
+    en: "Could not confirm the switch to the target Source editor. Select the target Source manually.",
+    ja: "対象のSourceエディターに切り替わったことを確認できませんでした。対象のSourceを手動で選択してください。"
+  },
   "canvas.grid.configure.title": {
     en: "Configure Canvas Grid",
     ja: "Canvas グリッドを設定"

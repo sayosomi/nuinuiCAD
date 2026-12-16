@@ -300,12 +300,8 @@ type DocumentSession = VscodeWebviewSessionBase & {
   referencePickGraphReuse?: ReferencePickGraphEvaluationReuse;
   referenceCopy?: ReturnType<typeof createCanvasReferenceCopyFeature>;
   disposables: vscode.Disposable[];
-  inFlightCanvasHistory: {
-    direction: "undo" | "redo";
-    expectedDocumentVersion: number;
-    changeObserved: boolean;
-    commandCompleted: boolean;
-  } | null;
+  inFlightCanvasHistory: Extract<VscodeToExtensionMessage, { type: "canvasHistoryRequest" }> | null;
+  lastCanvasHistoryRequest?: { incarnationId: string; requestId: number };
   webviewReady: boolean;
   authoritativeDocumentVersion: number | null;
   hoverReady?: { generation: number; incarnation: string };
@@ -906,7 +902,6 @@ export const activate = (
   }
   let benchmarkStarted = false;
   let benchmarkEditorListener: vscode.Disposable | null = null;
-  const canvasHistoryHandoffContextKey = "nuinuiCAD.canvasHistoryHandoff";
   const activeCanvasTabContextKey = "nuinuiCAD.activeCanvasTab";
   const canvasCoordinatePointCreationContextKey = "nuinuiCAD.canvasCoordinatePointCreationActive";
   const canvasCoordinatePointCreationAvailabilityContextKey = "nuinuiCAD.canvasCoordinatePointCreationAvailable";
@@ -935,12 +930,12 @@ export const activate = (
   const compilerFailuresByDocument = new WeakMap<vscode.TextDocument, {
     documentVersion: number; message: string; graphOnly: boolean
   }>();
-  let canvasHistoryHandoffContextUpdate: Promise<void> = Promise.resolve();
   let nextNavigationRequestId = 1;
   const hiddenDragObservers = new Set<{ observe(): boolean; retire(): void }>();
   type DragAttempt = { stopObservingSource?: () => void };
   const dispatchedDragSourceObservers = new WeakMap<DocumentSession, Set<(document: vscode.TextDocument) => void>>();
   const currentDragAttempts = new WeakMap<DocumentSession, DragAttempt>();
+  const canvasCommitsInFlight = new WeakMap<DocumentSession, number>();
   let generatedDefinitionSession: DocumentSession | undefined;
   let definitionNoticeFocus: ReturnType<typeof generatedDefinitionFocusFor>;
   let inactiveDefinitionTransfer: { requestId: number; focus: NonNullable<typeof definitionNoticeFocus> } | undefined;
@@ -1232,13 +1227,7 @@ export const activate = (
     for (const session of sessions.valuesForSurface("canvas")) postCanvasGridConfiguration(session.panel, settings);
   };
 
-  const setCanvasHistoryHandoffContext = (enabled: boolean): Promise<void> => {
-    canvasHistoryHandoffContextUpdate = canvasHistoryHandoffContextUpdate
-      .catch(() => undefined)
-      .then(() => vscode.commands.executeCommand("setContext", canvasHistoryHandoffContextKey, enabled))
-      .then(() => undefined);
-    return canvasHistoryHandoffContextUpdate;
-  };
+
 
   const activeCanvasTabContextAvailable = (): boolean =>
     isNuiCanvasTab(activeEditorTabInput()) && sessions.valuesForSurface("canvas").some((session) =>
@@ -1456,15 +1445,10 @@ export const activate = (
     );
   };
 
-  const clearCanvasHistoryHandoff = (session: DocumentSession): void => {
+  const releaseSettledCanvasHistoryHandoff = (session: DocumentSession): void => {
     if (canvasHistoryHandoffSession !== session) return;
     canvasHistoryHandoffSession = null;
     updateCoordinatePointCreationContext();
-    void setCanvasHistoryHandoffContext(false).catch(() => undefined);
-  };
-
-  const clearCanvasHistoryHandoffIfReady = (session: DocumentSession): void => {
-    if (session.panel.active && session.inFlightCanvasHistory === null) clearCanvasHistoryHandoff(session);
   };
 
   const canvasSessionForCommand = (): DocumentSession | null => {
@@ -3688,7 +3672,6 @@ export const activate = (
         documentVersion: targetVersion, line: targetRange.start.line, character: targetRange.start.character
       });
       editor.revealRange(targetRange, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
-      clearCanvasHistoryHandoff(session);
       try {
         await vscode.commands.executeCommand("editor.unfold");
       } catch {
@@ -3828,7 +3811,6 @@ export const activate = (
           character: targetRange.start.character
         });
         editor.revealRange(targetRange, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
-        clearCanvasHistoryHandoff(session);
         return;
       }
     }
@@ -3866,7 +3848,6 @@ export const activate = (
       character: range.start.character
     });
     editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
-    clearCanvasHistoryHandoff(session);
   };
 
   const flushPendingCanvasFocus = (session: DocumentSession): void => {
@@ -3919,25 +3900,6 @@ export const activate = (
     session.inFlightCanvasNavigation = null;
     presentRevealInCanvasOutcome({ status: "failed", reason: message.reason });
     deliverPendingCanvasNavigation(session);
-  };
-
-  const completeCanvasHistory = (session: DocumentSession): void => {
-    const inFlightHistory = session.inFlightCanvasHistory;
-    if (!inFlightHistory) return;
-    if (!inFlightHistory.commandCompleted) return;
-    if (
-      inFlightHistory.changeObserved &&
-      session.authoritativeDocumentVersion !== session.document.version
-    ) return;
-    session.inFlightCanvasHistory = null;
-    updateCoordinatePointCreationContext();
-    session.panel.reveal(vscode.ViewColumn.Beside, false);
-    void session.panel.webview.postMessage({
-      type: "canvasHistoryResult",
-      direction: inFlightHistory.direction,
-      status: "completed",
-      documentVersion: session.document.version
-    } satisfies ExtensionToVscodeMessage);
   };
 
   const activeColorThemeListener = vscode.window.onDidChangeActiveColorTheme(() => {
@@ -4038,7 +4000,7 @@ export const activate = (
     };
     const nativeTimeline = nativeReleaseHostTimelines.get(session);
     const canvasSessionAndDocumentAreCurrent = (): boolean =>
-      sessions.get(session.documentUri, "canvas") === session &&
+      !canvasHistoryHandoffSession && sessions.get(session.documentUri, "canvas") === session &&
       session.document === document &&
       session.documentUri === documentUri &&
       document.uri.toString() === documentUri &&
@@ -4256,9 +4218,13 @@ export const activate = (
     else currentDragAttempts.delete(session);
     const placement = attempt && !visibleEditorFor(session.document) ? captureHiddenDragPlacement(session, session.document) : undefined;
     if (placement) hiddenDragObservers.add(placement);
+    canvasCommitsInFlight.set(session, (canvasCommitsInFlight.get(session) ?? 0) + 1);
     try {
       await applyCanvasCommitWithPlacement(session, message, placement, attempt);
     } finally {
+      const remaining = (canvasCommitsInFlight.get(session) ?? 1) - 1;
+      if (remaining > 0) canvasCommitsInFlight.set(session, remaining);
+      else canvasCommitsInFlight.delete(session);
       if (placement) hiddenDragObservers.delete(placement);
       attempt?.stopObservingSource?.();
       if (attempt && currentDragAttempts.get(session) === attempt) currentDragAttempts.delete(session);
@@ -4269,92 +4235,162 @@ export const activate = (
     session: DocumentSession,
     message: Extract<VscodeToExtensionMessage, { type: "canvasHistoryRequest" }>
   ): Promise<void> => {
-    session.pendingCanvasFocus = null;
-    const postResult = (status: "completed" | "resynced" | "failed") => {
+    const { requestId, incarnationId, direction, expectedDocumentVersion } = message;
+    const isCurrentIncarnation = () =>
+      sessions.get(session.documentUri, "canvas") === session &&
+      surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId);
+    if (!Number.isSafeInteger(requestId) || requestId < 1 || !isCurrentIncarnation()) return;
+    const previous = session.lastCanvasHistoryRequest;
+    if (previous?.incarnationId === incarnationId && requestId <= previous.requestId) return;
+    session.lastCanvasHistoryRequest = { incarnationId, requestId };
+
+    const reply = (
+      status: Extract<ExtensionToVscodeMessage, { type: "canvasHistoryResult" }>["status"],
+      notice: Parameters<typeof canvasPresentationTextFor>[0],
+      shouldResync = false
+    ) => {
+      if (!isCurrentIncarnation()) return;
+      if (shouldResync) resync(session);
       void session.panel.webview.postMessage({
-        type: "canvasHistoryResult",
-        direction: message.direction,
-        status,
-        documentVersion: session.document.version
+        type: "canvasHistoryResult", requestId, incarnationId, direction, expectedDocumentVersion, status
       } satisfies ExtensionToVscodeMessage);
+      void vscode.window.showInformationMessage(canvasPresentationTextFor(notice, extensionDisplayLanguage()));
     };
-    let sourceEditorActivated = false;
-    const failClosed = (status: "resynced" | "failed") => {
-      if (sessions.get(session.documentUri, "canvas") !== session) return;
-      session.pendingCanvasFocus = null;
-      session.inFlightCanvasHistory = null;
-      updateCoordinatePointCreationContext();
-      resync(session);
-      postResult(status);
-      if (sourceEditorActivated) {
-        session.panel.reveal(vscode.ViewColumn.Beside, false);
-        return;
-      }
-      clearCanvasHistoryHandoffIfReady(session);
-    };
-
-    if (!session.panel.active) {
-      failClosed("resynced");
-      return;
-    }
-    if (!isOpenDocument(session.document)) {
-      failClosed("resynced");
-      return;
-    }
-    if (session.document.version !== message.expectedDocumentVersion) {
-      failClosed("resynced");
+    if (session.inFlightCanvasHistory || canvasHistoryHandoffSession) {
+      reply("refused", "canvas.history.unavailable");
       return;
     }
 
-    const editor = visibleEditorFor(session.document);
-    if (!editor) {
-      failClosed("resynced");
-      return;
-    }
-
-    const expectedVersion = session.document.version;
-    session.inFlightCanvasHistory = {
-      direction: message.direction,
-      expectedDocumentVersion: expectedVersion,
-      changeObserved: false,
-      commandCompleted: false
-    };
     session.pendingCanvasFocus = null;
+    const doc = session.document;
+    const uri = documentKey(doc);
+    const rawSource = doc.getText();
+    const tabs = vscode.window.tabGroups;
+    const sourceFileSystemIsReadOnly = () => vscode.workspace.fs.isWritableFileSystem?.(doc.uri.scheme) === false;
+    const graphHost = activeVscodeMultiDocumentHost();
+    const graphState = graphHost?.diagnosticsStateFor(doc);
+    const graph = latestVscodeMultiDocumentGraphPublicationFor(uri);
+    const graphAuthorityIsCurrent = () => {
+      if (activeVscodeMultiDocumentHost() !== graphHost ||
+          latestVscodeMultiDocumentGraphPublicationFor(uri) !== graph) return false;
+      const live = graphHost?.diagnosticsStateFor(doc);
+      if (!graphState) return !live;
+      if (graphState.status !== "current" || live?.status !== "current" ||
+          live.owner !== graphState.owner || live.documentVersion !== expectedDocumentVersion ||
+          live.rootGeneration !== graphState.rootGeneration) return false;
+      return live.owner === "local" || (graphState.owner === "multi-document" &&
+        live.snapshot.graphRevision === graphState.snapshot.graphRevision &&
+        live.snapshot.graph.rootSource.sourceRevision === graphState.snapshot.graph.rootSource.sourceRevision);
+    };
+    const authorityIsCurrent = () => isCurrentIncarnation() && session.webviewReady &&
+      vscode.workspace.textDocuments.includes(doc) && session.document === doc && documentKey(doc) === uri &&
+      doc.version === expectedDocumentVersion && session.authoritativeDocumentVersion === expectedDocumentVersion &&
+      !canvasCommitsInFlight.has(session) && doc.getText() === rawSource && graphAuthorityIsCurrent();
+
+    const canvasGroup = tabs.activeTabGroup;
+    const canvasTab = canvasGroup.activeTab;
+    const canvasAtOrigin = () => vscode.window.state.focused && session.panel.active && session.panel.visible &&
+      tabs.activeTabGroup === canvasGroup && canvasGroup.activeTab === canvasTab;
+    if (!authorityIsCurrent() || !canvasTab || !isNuiCanvasTab(canvasTab.input) ||
+        !canvasGroup.tabs.includes(canvasTab) || !tabs.all.includes(canvasGroup) || !canvasAtOrigin()) {
+      reply("refused", "canvas.history.unavailable", true);
+      return;
+    }
+    if (sourceFileSystemIsReadOnly()) {
+      reply("refused", "canvas.history.readOnly", true);
+      return;
+    }
+
+    const groups = [...tabs.all];
+    const exactSourceTab = (tab: vscode.Tab) =>
+      tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === uri;
+    const candidates = groups.flatMap(group => {
+      const column = group.viewColumn;
+      if (group === canvasGroup || !Number.isSafeInteger(column) || column < 1 ||
+          groups.filter(item => item.viewColumn === column).length !== 1) return [];
+      return group.tabs.filter(exactSourceTab).map(tab => ({ group, column, tab }));
+    });
+    const target = candidates.find(({ group, column, tab }) =>
+      group.activeTab === tab && vscode.window.visibleTextEditors.some(editor =>
+        editor.document === doc && editor.viewColumn === column)) ?? candidates[0];
+    if (!target) {
+      reply("refused", "canvas.history.noSourceTab", true);
+      return;
+    }
+
+    const { group, tab, column } = target;
+    const preview = tab.isPreview;
+    const pinned = tab.isPinned;
+    const layout = groups.map(item => ({ item, column: item.viewColumn, tabs: [...item.tabs] }));
+    const layoutIsCurrent = () => tabs.all.length === layout.length &&
+      layout.every((entry, index) => tabs.all[index] === entry.item && entry.item.viewColumn === entry.column &&
+        entry.item.tabs.length === entry.tabs.length && entry.item.tabs.every((item, at) => item === entry.tabs[at])) &&
+      exactSourceTab(tab) && tab.isPreview === preview && tab.isPinned === pinned;
+    const initialEditor = vscode.window.activeTextEditor;
+    const initialTargetTab = group.activeTab;
+    let targetTabActivated = initialTargetTab === tab;
+    let transferStarted = false;
+    let sourceEditorActivated = false;
+    let canvasDeactivated = false;
+    let retired = false;
+    const exactEditor = (editor: vscode.TextEditor | undefined) =>
+      editor?.document === doc && editor.viewColumn === column;
+    const observe = () => {
+      if (retired || !isCurrentIncarnation()) {
+        retired = true;
+        return false;
+      }
+      const activeEditor = vscode.window.activeTextEditor;
+      const activeGroup = tabs.activeTabGroup;
+      // VS Code publishes the editor, panel and tab transitions separately.
+      // Once the target group or editor has appeared, leaving it retires this attempt.
+      const expectedDestination = activeGroup === group && group.activeTab === tab;
+      const targetTabIsValid = group.activeTab === tab || (!targetTabActivated && group.activeTab === initialTargetTab);
+      targetTabActivated ||= group.activeTab === tab;
+      sourceEditorActivated ||= exactEditor(activeEditor);
+      canvasDeactivated ||= !session.panel.active;
+      if (!vscode.window.state.focused || !session.panel.visible || !authorityIsCurrent() || !layoutIsCurrent() || !targetTabIsValid ||
+          canvasGroup.activeTab !== canvasTab ||
+          (activeGroup !== canvasGroup && !expectedDestination) ||
+          (transferStarted && !expectedDestination) ||
+          (canvasDeactivated && session.panel.active) ||
+          (sourceEditorActivated && !exactEditor(activeEditor)) ||
+          (activeEditor !== undefined && activeEditor !== initialEditor && !exactEditor(activeEditor))) retired = true;
+      transferStarted ||= expectedDestination;
+      return !retired;
+    };
+
+    session.inFlightCanvasHistory = message;
     canvasHistoryHandoffSession = session;
     updateCoordinatePointCreationContext();
+    const observers: vscode.Disposable[] = [];
+    let handedOff = false;
     try {
-      await setCanvasHistoryHandoffContext(true);
-      if (canvasHistoryHandoffSession !== session || sessions.get(session.documentUri, "canvas") !== session) return;
-      await vscode.window.showTextDocument(session.document, {
-        viewColumn: editor.viewColumn,
-        preserveFocus: false,
-        preview: false
-      });
-      if (canvasHistoryHandoffSession !== session || sessions.get(session.documentUri, "canvas") !== session) return;
-      sourceEditorActivated = true;
-      const nativeHistoryCommand = message.direction === "undo" ? "undo" : "redo";
-      await vscode.commands.executeCommand(nativeHistoryCommand);
+      observers.push(tabs.onDidChangeTabs(observe));
+      observers.push(tabs.onDidChangeTabGroups(observe));
+      observers.push(vscode.window.onDidChangeActiveTextEditor(observe));
+      observers.push(vscode.window.onDidChangeWindowState(observe));
+      observers.push(session.panel.onDidChangeViewState(observe));
+      if (!canvasAtOrigin() || !observe() || sourceFileSystemIsReadOnly()) return;
+      const editor = await vscode.window.showTextDocument(doc, { viewColumn: column, preserveFocus: false, preview });
+      handedOff = observe() && transferStarted && !session.panel.active && session.panel.visible &&
+        exactEditor(editor) && vscode.window.activeTextEditor === editor;
     } catch {
-      failClosed("failed");
-      return;
-    }
-
-    const inFlightHistory = session.inFlightCanvasHistory;
-    if (!inFlightHistory) return;
-    inFlightHistory.commandCompleted = true;
-
-    if (!isOpenDocument(session.document)) {
-      failClosed("resynced");
-      return;
-    }
-
-    if (inFlightHistory.changeObserved || session.document.version === inFlightHistory.expectedDocumentVersion) {
-      completeCanvasHistory(session);
-      canvasFreePointAtPointerFeature?.handleAuthoritativeDocumentReady(
-        session,
-        session.document,
-        session.document.version
-      );
+      // A failed native show is not retried and has no compensating focus action.
+    } finally {
+      for (const observer of observers) observer.dispose();
+      const shouldReply = session.inFlightCanvasHistory === message;
+      if (shouldReply) session.inFlightCanvasHistory = null;
+      // A renderer can retire its reply without cancelling the native show.
+      // Only this attempt's settlement can release the shared dispatch guard.
+      releaseSettledCanvasHistoryHandoff(session);
+      if (shouldReply) {
+        if (handedOff) {
+          reply("handed-off", direction === "undo" ? "canvas.history.undoSource" : "canvas.history.redoSource");
+        } else {
+          reply("failed", "canvas.history.unavailable", true);
+        }
+      }
     }
   };
 
@@ -4375,7 +4411,6 @@ export const activate = (
     session.hoverProjection = undefined;
     canvasHoverSourceByPanel.delete(session.panel);
     session.referenceCopy?.retire();
-    clearCanvasHistoryHandoff(session);
 
     // Observation removal is URI-scoped; do not remove a newly registered
     // replacement if a synchronous teardown callback already opened one.
@@ -4653,28 +4688,15 @@ export const activate = (
           updateGeneratedSelectionContext();
           observationFeature.invalidateDocumentRuntime(session.documentUri);
 
-          const inFlightHistory = session.inFlightCanvasHistory;
-          const documentChangedDuringCanvasHistory = inFlightHistory !== null
-            && !inFlightHistory.changeObserved
-            && event.document.version !== inFlightHistory.expectedDocumentVersion;
-          if (documentChangedDuringCanvasHistory) {
-            inFlightHistory.changeObserved = true;
-          }
           const sourceText = event.document.getText();
-          const effectiveReason = documentChangedDuringCanvasHistory
-            ? inFlightHistory.direction
-            : documentChangeReasonFor(event.reason);
           postDocumentText(
             panel,
             sourceText,
             event.document.version,
-            effectiveReason,
+            documentChangeReasonFor(event.reason),
             imageResourcesFor(panel, event.document),
             session.hostDocumentUri
           );
-          if (documentChangedDuringCanvasHistory && inFlightHistory.commandCompleted) {
-            completeCanvasHistory(session);
-          }
         }
       }));
     }
@@ -4710,7 +4732,6 @@ export const activate = (
       if (panel.active) {
         lastActiveCanvasSession = session;
       }
-      if (panel.active && session.inFlightCanvasHistory === null) clearCanvasHistoryHandoff(session);
       flushPendingCanvasFocus(session);
       handleInlineModuleCanvasViewStateChange();
       handleExtractModuleCanvasViewStateChange();
@@ -4879,6 +4900,9 @@ export const activate = (
       if (isVscodeSurfaceFeedbackIncarnationAcknowledgement(message)) {
         if (sessions.get(session.documentUri, "canvas") !== session || !openDocumentAnalysis.isOpen(session.document) || !panel.visible ||
             !surfaceFeedbackDiagnostics.confirmIncarnation(session.surfaceFeedbackSession, message)) return;
+        if (session.inFlightCanvasHistory && session.inFlightCanvasHistory.incarnationId !== message.incarnationId) {
+          session.inFlightCanvasHistory = null;
+        }
         session.referencePickGraphReuse?.invalidateDelivery();
         clearCanvasReferenceCopy(session);
         session.referenceCopy?.reset();
@@ -5104,7 +5128,6 @@ export const activate = (
           }, documentReadyReceivedAt);
         }
         updateCoordinatePointCreationContext();
-        completeCanvasHistory(session);
         canvasFreePointAtPointerFeature?.handleAuthoritativeDocumentReady(
           session,
           session.document,
@@ -6263,12 +6286,7 @@ export const activate = (
   });
 
   const executeCanvasCommand = (commandId: VscodeCanvasCommandId): void => {
-    const activeSession = canvasSessionForCommand();
-    const session = activeSession ?? (
-      commandId === "undo" || commandId === "redo"
-        ? canvasHistoryHandoffSession
-        : null
-    );
+    const session = canvasSessionForCommand();
     if (!session) {
       void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.noActiveCanvas", extensionDisplayLanguage()));
       return;

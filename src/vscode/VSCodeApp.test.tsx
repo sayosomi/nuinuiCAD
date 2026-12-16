@@ -343,6 +343,17 @@ vi.mock("./useVscodeMultiDocumentRuntimeEvaluation", async (importOriginal) => {
   };
 });
 
+const canvasHistoryReplyFor = (
+  api: { postMessage: { mock: { calls: unknown[][] } } },
+  status: "handed-off" | "refused" | "failed" = "handed-off"
+) => {
+  const request = api.postMessage.mock.calls.map(([value]) => value as
+    { type: string; expectedDocumentVersion: number; requestId: number; direction: "undo" | "redo"; incarnationId: string }
+  ).filter(value => value?.type === "canvasHistoryRequest").at(-1);
+  if (!request) throw new Error("Expected a Canvas history handoff request");
+  return { ...request, type: "canvasHistoryResult", status };
+};
+
 const sourceForSelectionChronology = (x: number) => dslTextForElements([
   { id: "a", name: "A", type: "freePoint", activity: "visible", x, y: 0 },
   { id: "b", name: "B", type: "freePoint", activity: "visible", x: x + 10, y: 0 }
@@ -4175,7 +4186,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     ]);
   });
 
-  it("keeps the creation selection contract through host Undo and Redo", async () => {
+  it.each([false, true])("#2307 restores free-point creation selection only with provable native history (gap=%s)", async gap => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
@@ -4208,13 +4219,16 @@ describe("VSCodeApp Canvas history coordinator", () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: { type: "canvasCommitResult", operationId: 44, status: "accepted", documentVersion: 8 }
       }));
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "commitText", sourceText: createdSource, documentVersion: 8, reason: "edit" }
+      }));
       publishAllCurrentElementsAsPresented();
     });
     expect(useCadUiStore.getState().selectedElementId).toBe(createdPoint.id);
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "commitText", sourceText: source, documentVersion: 9, reason: "undo" }
+        data: { type: "commitText", sourceText: source, documentVersion: gap ? 10 : 9, reason: "undo" }
       }));
       publishAllCurrentElementsAsPresented();
     });
@@ -4224,15 +4238,90 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "commitText", sourceText: createdSource, documentVersion: 10, reason: "redo" }
+        data: { type: "commitText", sourceText: createdSource, documentVersion: gap ? 11 : 10, reason: "redo" }
       }));
       publishAllCurrentElementsAsPresented();
     });
     expect(useCadDocumentStore.getState().sourceText).toBe(createdSource);
-    expect(useCadUiStore.getState().selectedElementId).toBe(createdPoint.id);
+    expect(useCadUiStore.getState().selectedElementId).toBe(gap ? null : createdPoint.id);
   });
 
-  it("queues Canvas history until the authoritative result and restores focus after completion", async () => {
+  it("#2307 ignores stale, cross-direction and duplicate handoff results without advancing Source", async () => {
+    const source = "nui 1\npoint A = coordinate(x: 12, y: 0)";
+    const api = { postMessage: vi.fn() };
+    render(<><VSCodeAppForTest api={api} /><input data-testid="manual-source-focus" /></>);
+    const sink = screen.getByTestId("manual-source-focus");
+    sink.focus();
+    const send = (data: unknown) => act(async () => { window.dispatchEvent(new MessageEvent("message", { data })); });
+    const requests = () => api.postMessage.mock.calls.filter(([message]) => message?.type === "canvasHistoryRequest");
+    await send({ type: "replaceTextDocument", sourceText: source, documentVersion: 1, hostDocumentUri: "file:///tmp/A.nui" });
+    await send({ type: "canvasCommand", commandId: "undo" });
+    const first = canvasHistoryReplyFor(api);
+    for (const result of [{ ...first, incarnationId: "retired" }, { ...first, expectedDocumentVersion: 2 },
+      { ...first, requestId: first.requestId + 1 }, { ...first, direction: "redo" }]) {
+      await send(result);
+      await send({ type: "canvasCommand", commandId: "redo" });
+    }
+    expect(requests()).toHaveLength(1);
+    await send(first);
+    expect(requests()).toHaveLength(1);
+    expect(screen.getByTestId("manual-source-focus")).toBe(document.activeElement);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(useCadDocumentStore.getState().sourceRevision).toBeGreaterThan(0);
+    expect(useCadDocumentStore.getState().past).toHaveLength(0);
+    await send({ type: "canvasCommand", commandId: "redo" });
+    const second = canvasHistoryReplyFor(api, "failed");
+    expect(second.requestId).toBeGreaterThan(first.requestId);
+    await send(first);
+    await send({ type: "canvasCommand", commandId: "undo" });
+    expect(requests()).toHaveLength(2);
+    await send(second);
+    await send({ type: "canvasCommand", commandId: "undo" });
+    expect(requests()).toHaveLength(3);
+  });
+
+  it.each(["before", "after", "unrequested", "ambiguous", "other URI"] as const)(
+    "#2307 reconciles only provable real Source Undo (%s handoff result)", async timing => {
+      const original = "nui 1\npoint A = coordinate(x: 0, y: 0)";
+      const moved = "nui 1\npoint A = coordinate(x: 12, y: 0)";
+      const intervening = "nui 1\npoint A = coordinate(x: 30, y: 0)";
+      const hostDocumentUri = "file:///tmp/A.nui";
+      const api = { postMessage: vi.fn() };
+      render(<VSCodeAppForTest api={api} />);
+      const send = (data: unknown) => act(async () => { window.dispatchEvent(new MessageEvent("message", { data })); });
+      await send({ type: "replaceTextDocument", sourceText: original, documentVersion: 1, hostDocumentUri });
+      const edit = async (sourceText: string, version: number, operationId: number) => {
+        await act(async () => {
+          useCadDocumentStore.getState().commitText(sourceText, "command");
+          drawingCanvasProps.postCanvasCommit!(operationId);
+        });
+        await send({ type: "canvasCommitResult", operationId, status: "accepted", documentVersion: version });
+        await send({ type: "commitText", reason: "edit", sourceText, documentVersion: version, hostDocumentUri });
+      };
+      let version = 1;
+      if (timing === "ambiguous") {
+        await edit(intervening, ++version, 910);
+        await edit(original, ++version, 911);
+      }
+      await edit(moved, ++version, 912);
+      if (timing !== "unrequested") {
+        await send({ type: "canvasCommand", commandId: "undo" });
+        const handoff = canvasHistoryReplyFor(api);
+        if (timing === "before") await send(handoff);
+      }
+      expect(useCadDocumentStore.getState().sourceText).toBe(moved);
+      const requestCount = api.postMessage.mock.calls.filter(([msg]) => msg?.type === "canvasHistoryRequest").length;
+      await send({ type: "commitText", reason: "undo", sourceText: original, documentVersion: version + 1,
+        hostDocumentUri: timing === "other URI" ? "file:///other/A.nui" : hostDocumentUri });
+      if (timing === "after") await send(canvasHistoryReplyFor(api));
+      const state = useCadDocumentStore.getState();
+      expect(state.sourceText).toBe(original);
+      expect(state.future.map(({ text }) => text)).toEqual(
+        timing === "ambiguous" || timing === "other URI" ? [] : [moved]);
+      expect(api.postMessage.mock.calls.filter(([msg]) => msg?.type === "canvasHistoryRequest")).toHaveLength(requestCount);
+    });
+
+  it("#2307 drops repeated Undo while busy and never restores Canvas focus", async () => {
     const oldSource = sourceForSelectionChronology(0);
     const newSource = sourceForSelectionChronology(40);
     useCadDocumentStore.getState().replaceTextDocument(oldSource, {
@@ -4252,7 +4341,6 @@ describe("VSCodeApp Canvas history coordinator", () => {
         <input data-testid="focus-sink" />
       </>
     );
-    const canvas = screen.getByTestId("canvas");
     const focusSink = screen.getByTestId("focus-sink");
     focusSink.focus();
     await act(async () => {
@@ -4271,11 +4359,11 @@ describe("VSCodeApp Canvas history coordinator", () => {
       ([message]) => message?.type === "canvasHistoryRequest"
     );
     expect(canvasHistoryRequests()).toHaveLength(1);
-    expect(canvasHistoryRequests()[0]?.[0]).toEqual({
+    expect(canvasHistoryRequests()[0]?.[0]).toEqual(expect.objectContaining({
       type: "canvasHistoryRequest",
       direction: "undo",
       expectedDocumentVersion: 1
-    });
+    }));
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
@@ -4302,23 +4390,24 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: {
-          type: "canvasHistoryResult",
-          direction: "undo",
-          status: "completed",
-          documentVersion: 2
-        }
+        data: canvasHistoryReplyFor(api)
       }));
       await Promise.resolve();
     });
 
-    expect(document.activeElement).toBe(canvas);
+    expect(document.activeElement).toBe(focusSink);
+    expect(useCadUiStore.getState().selectedElementId).toBe(b);
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "canvasCommand", commandId: "undo" }
+      }));
+    });
     expect(useCadUiStore.getState().selectedElementId).toBe(a);
     expect(useCadDocumentStore.getState().selectionPast).toHaveLength(0);
     expect(canvasHistoryRequests()).toHaveLength(1);
   });
 
-  it("restores an identity-changing Coordinate-to-Offset Source history selection after fresh Canvas presentation", async () => {
+  it("#2307 restores an identity-changing Coordinate-to-Offset Source history selection after fresh Canvas presentation", async () => {
     const oldSource = coordinateOffsetSourceForSelectionChronology("coordinate");
     const newSource = coordinateOffsetSourceForSelectionChronology("offset");
     const api = { postMessage: vi.fn() };
@@ -4384,11 +4473,11 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     await requestCanvasCommand("undo");
     expect(canvasHistoryRequests()).toHaveLength(1);
-    expect(canvasHistoryRequests()[0]?.[0]).toEqual({
+    expect(canvasHistoryRequests()[0]?.[0]).toEqual(expect.objectContaining({
       type: "canvasHistoryRequest",
       direction: "undo",
       expectedDocumentVersion: 2
-    });
+    }));
     expect(useCadDocumentStore.getState().sourceText).toBe(newSource);
     expect(useCadUiStore.getState().selectedElementId).toBe(postConversionB.id);
 
@@ -4417,10 +4506,12 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "canvasHistoryResult", direction: "undo", status: "completed", documentVersion: 3 }
+        data: canvasHistoryReplyFor(api)
       }));
       await Promise.resolve();
     });
+    expect(useCadUiStore.getState().selectedElementId).toBe(undoB.id);
+    await requestCanvasCommand("undo");
     expect(useCadUiStore.getState().selectedElementId).toBeNull();
     expect(useCadDocumentStore.getState().selectionPast).toHaveLength(0);
     expect(canvasHistoryRequests()).toHaveLength(1);
@@ -4451,7 +4542,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     await act(async () => {
       publishAllCurrentElementsAsPresented();
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "canvasHistoryResult", direction: "redo", status: "completed", documentVersion: 4 }
+        data: canvasHistoryReplyFor(api)
       }));
       await Promise.resolve();
     });
@@ -4460,7 +4551,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
   });
 
   it.each(["edit", "undo"] as const)(
-    "releases stale Canvas Source history before current Source confirmation for free-point creation (%s)",
+    "#2307 resumes free-point creation after the exact handoff result and real Source update (%s)",
     async (invalidationReason) => {
       const source = h3Source;
       const canvasSource = `${source}\n// Canvas Source mutation`;
@@ -4492,7 +4583,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
       publishAllCurrentElementsAsPresented();
       const guide = useCadDocumentStore.getState().elements.find((element) => element.name === "Guide")!;
       selectElement(guide.id, "replace", true);
-      await send({ type: "canvasHistoryResult", direction: "undo", status: "completed", documentVersion: 3 });
+      await send(canvasHistoryReplyFor(api));
 
       await send(observedOrdinaryDefinitionRequest(api, 316));
 
@@ -4608,7 +4699,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     )).toHaveLength(0);
   });
 
-  it.each(["resynced", "failed"] as const)("discards queued Canvas history after a %s result", async (status) => {
+  it.each(["refused", "failed"] as const)("#2307 discards busy Undo after a %s result", async (status) => {
     const oldSource = sourceForSelectionChronology(0);
     const newSource = sourceForSelectionChronology(40);
     useCadDocumentStore.getState().replaceTextDocument(oldSource, {
@@ -4646,7 +4737,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "canvasHistoryResult", direction: "undo", status, documentVersion: 2 }
+        data: canvasHistoryReplyFor(api, status)
       }));
       await Promise.resolve();
     });
@@ -4656,7 +4747,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(a).not.toBe(useCadUiStore.getState().selectedElementId);
   });
 
-  it("uses the second Undo for local selection history after authoritative source Undo", async () => {
+  it("#2307 uses the second Undo for local selection history after authoritative Source Undo", async () => {
     const oldSource = sourceForSelectionChronology(0);
     const newSource = sourceForSelectionChronology(40);
     useCadDocumentStore.getState().replaceTextDocument(oldSource, {
@@ -5076,7 +5167,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(api.postMessage.mock.calls.filter(([message]) => message?.type === "canvasNavigationResult" && message.status === "focused")).toHaveLength(0);
   });
 
-  it("does not complete pending focus after Canvas history handoff starts", async () => {
+  it("#2307 does not complete pending focus after Canvas history handoff starts", async () => {
     const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
     const source = [
       "nui 1",
@@ -5205,7 +5296,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     });
   });
 
-  it("blocks navigation while Canvas history is in flight", async () => {
+  it("#2307 blocks navigation while Canvas history is in flight", async () => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)"
@@ -5225,11 +5316,11 @@ describe("VSCodeApp Canvas history coordinator", () => {
       }));
     });
 
-    expect(api.postMessage).toHaveBeenCalledWith({
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: "canvasHistoryRequest",
       direction: "undo",
       expectedDocumentVersion: 1
-    });
+    }));
     expect(useCadUiStore.getState().selectedElementId).toBeNull();
     expect(api.postMessage).toHaveBeenCalledWith({
       type: "canvasNavigationResult",
@@ -6062,7 +6153,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     });
   });
 
-  it("keeps Canvas-origin Inline reselection out of selection history across Undo and Redo", async () => {
+  it("#2307 keeps Canvas-origin Inline reselection out of selection history across Undo and Redo", async () => {
     const source = [
       "nui 1",
       "module Stamp() {",
@@ -6199,11 +6290,11 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     await send({ type: "canvasCommand", commandId: "undo" });
     expect(canvasHistoryRequests()).toHaveLength(1);
-    expect(canvasHistoryRequests()[0]?.[0]).toEqual({
+    expect(canvasHistoryRequests()[0]?.[0]).toEqual(expect.objectContaining({
       type: "canvasHistoryRequest",
       direction: "undo",
       expectedDocumentVersion: 2
-    });
+    }));
     expect(useCadUiStore.getState().selectedElementIds).toEqual(generatedGeometryIds);
 
     await act(async () => {
@@ -6226,7 +6317,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(useCadDocumentStore.getState().selectionPast).toHaveLength(1);
     expect(canvasHistoryRequests()).toHaveLength(1);
 
-    await send({ type: "canvasHistoryResult", direction: "undo", status: "completed", documentVersion: 3 });
+    await send(canvasHistoryReplyFor(api));
     await send({ type: "canvasCommand", commandId: "undo" });
     expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
     expect(useCadDocumentStore.getState().selectionPast).toHaveLength(0);
@@ -6239,11 +6330,11 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     await send({ type: "canvasCommand", commandId: "redo" });
     expect(canvasHistoryRequests()).toHaveLength(2);
-    expect(canvasHistoryRequests()[1]?.[0]).toEqual({
+    expect(canvasHistoryRequests()[1]?.[0]).toEqual(expect.objectContaining({
       type: "canvasHistoryRequest",
       direction: "redo",
       expectedDocumentVersion: 3
-    });
+    }));
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
@@ -6263,7 +6354,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
         .map((element) => element.id)
     );
     expect(redoGeneratedGeometryIds).not.toHaveLength(0);
-    await send({ type: "canvasHistoryResult", direction: "redo", status: "completed", documentVersion: 4 });
+    await send(canvasHistoryReplyFor(api));
     for (const element of redoState.elements.filter((element) => element.name === "Anchor")) {
       drawingCanvasProps.evaluation.computedGeometry.set(element.id, {
         kind: "point",
