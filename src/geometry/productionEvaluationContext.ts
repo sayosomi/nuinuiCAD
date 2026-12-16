@@ -68,8 +68,15 @@ export const buildEvaluationOptions = ({
         compiledElements
     )
     : undefined;
-  const transformationNumericBindingEntries = scalarProgram && transformationNumericBindings
-    ? buildTransformationNumericBindingRuntimeEntries(transformationNumericBindings)
+  const runtimeModuleRecipeIds = !scalarProgram && transformationNumericBindings?.length
+    ? new Set(compiledDocument.runtimeTransformationRecipes?.filter(recipe => recipe.runtimeInstancePath).map(recipe => recipe.id))
+    : undefined;
+  const transformationNumericBindingEntries = transformationNumericBindings
+    ? buildTransformationNumericBindingRuntimeEntries(scalarProgram ? transformationNumericBindings
+      : transformationNumericBindings.filter(({ recipeId, binding }) =>
+        runtimeModuleRecipeIds?.has(recipeId) && binding.references.length === 0 &&
+        binding.typedExpression?.kind === "call" && binding.typedExpression.target?.kind === "builtin" &&
+        binding.typedExpression.target.name === "pathDistance"))
     : undefined;
   const conditionalGroupConditionsByElementId = scalarProgram &&
     (conditionalGroupConditions || materializedConditionalGroupConditions)
