@@ -2462,6 +2462,7 @@ export const compileModuleScalarRuntime = ({
   moduleSemanticAnalysis,
   moduleMaterialization,
   documentBindingAnalysis,
+  unavailableIterationRecordFields = [],
   documentScalarProgram,
   documentScalarSourceName,
   documentRecordDefaultAnalysis,
@@ -2486,6 +2487,7 @@ export const compileModuleScalarRuntime = ({
   moduleSemanticAnalysis: ModuleSemanticAnalysis;
   moduleMaterialization: ModuleMaterialization;
   documentBindingAnalysis?: BindingAnalysis;
+  unavailableIterationRecordFields?: readonly BindingId[];
   documentScalarProgram?: ScalarProgram;
   documentScalarSourceName?: (bindingId: BindingId) => string | null | undefined;
   documentRecordDefaultAnalysis?: import("./typedDeclarationAnalysis").TypedDeclarationAnalysis;
@@ -8078,6 +8080,9 @@ export const compileModuleScalarRuntime = ({
     unavailableBindingIds: new Set([
       ...disabledBindingIds,
       ...unresolvedForeignRecordDefaults,
+      // A source record field without a frame projection remains unavailable
+      // after Module rematerialization; keep that eligibility boundary.
+      ...unavailableIterationRecordFields,
       ...baseCatalog.bindings
         .filter((binding) => binding.kind === "typed" && binding.id.startsWith("value-for-binder:"))
         .map((binding) => binding.id)
