@@ -2576,6 +2576,41 @@ describe("#2468 actual Source picker lifecycle for local ranges", () => {
   });
 });
 
+it.each([
+  ["optional", "const entries: number?[] = [1, none, 2]", "(item ?? 0) + 10"],
+  ["choice", "const entries: choice(left, right)[] = [@left, @right]", "if (item == @left) { 11 } else { 12 }"],
+] as const)("#2468 does not start an inspection for a nonprimitive %s collection", async (_lane, declaration, read) => {
+  const lines = ["nui 1", declaration, "for item in entries {",
+    `  const selected: number = ${read}`, "  point Result = coordinate(x: selected, y: 0)", "}"];
+  const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", true);
+  fixture.editor.selection.active = { line: 3, character: lines[3]!.indexOf("selected") + 2 };
+  await run();
+  expect(request).not.toHaveBeenCalled();
+  expect(pickers[0]?.items).toEqual([expect.objectContaining({ label: "Close" })]);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["nested collection", ["nui 1", "const entries: number[] = [2, 3]", "for i in range(min: 0, max: 1, step: 1) {",
+    "  for k in entries {", "    const selected: number = i * 10 + k + 12",
+    "    point P = coordinate(x: selected, y: 0)", "  }", "}"]],
+  ["local Module owner", ["nui 1", "module Mark() {", "  for i in range(min: 0, max: 1, step: 1) {",
+    "    const selected: number = i + 12", "    point P = coordinate(x: selected, y: 0)", "  }", "}",
+    "instance One = Mark()"]],
+] as const)("#2468 keeps Source closed for an unproven %s frame", async (_lane, lines) => {
+  const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", true);
+  const line = lines.findIndex(text => text.includes("const selected"));
+  fixture.editor.selection.active = { line, character: lines[line]!.indexOf("selected") + 2 };
+  await run();
+  expect(request).not.toHaveBeenCalled();
+  expect(pickers[0]?.items).toEqual([expect.objectContaining({ label: "Close" })]);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
 it("#2468 evaluates a native registered picker request exactly once through real Rust stdio", async () => {
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
