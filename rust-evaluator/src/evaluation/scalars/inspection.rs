@@ -691,7 +691,7 @@ impl InspectionSelector {
         // Resolve the exact source path before allowing an absent trace edge to
         // mean unreachable. No condition expression is evaluated here.
         fn child_for(node: &Node, role: Role) -> Option<&Node> {
-            shape(node, false, true, true, false, false, false, None)?
+            shape(node, false, true, true, false, false, false, None, false)?
                 .2
                 .into_iter()
                 .find(|(step, _)| *step == role)
@@ -890,6 +890,20 @@ fn ordinary_point_key(point_key: Option<&str>) -> bool {
     matches!(point_key, None | Some("start" | "end" | "center"))
 }
 
+fn generated_geometry_target_index(
+    target: &ScalarExpressionResolvedGeometryTarget,
+) -> Option<(&str, &Node)> {
+    let template = target.for_group_template_element_id.as_deref()?;
+    let index = target.for_group_index.as_deref()?;
+    (!template.is_empty()
+        && template == target.statement_id
+        && ordinary_order(target.for_group_target_source_order?)
+        && target.geometry_value_occurrence.is_none()
+        && target.geometry_value_binder_id.is_none()
+        && super::expression_evaluator::static_expression_type(index) == Some(ScalarType::Number))
+    .then_some((template, index))
+}
+
 // Geometry operands remain opaque; successful evaluation of the call is the
 // only source of the result. The compiler's argument order remains unchanged.
 fn ordinary_geometry_call(
@@ -897,9 +911,11 @@ fn ordinary_geometry_call(
     args: &[TypedBuiltinArgument],
     allow_indexed: bool,
     allow_carry: bool,
+    allow_generated: bool,
 ) -> bool {
     let target_proved_shape = |target: &ScalarExpressionResolvedGeometryTarget| {
         ordinary_geometry_target(target)
+            || allow_generated && generated_geometry_target_index(target).is_some()
             || allow_carry
                 && target.geometry_value_binder_id.as_ref() == Some(&target.statement_id)
                 && !target.statement_id.is_empty()
@@ -1176,6 +1192,7 @@ fn geometry_provenance(
     node: &Node,
     prove_drawable: &mut impl FnMut(&str) -> bool,
     prove_carry: Option<&dyn Fn(&str) -> bool>,
+    mut prove_generated: Option<&mut dyn FnMut(&str) -> bool>,
 ) -> bool {
     match node {
         Node::GeometryProperty {
@@ -1196,7 +1213,11 @@ fn geometry_provenance(
                 target: Some(target),
                 ..
             } if target.geometry_value_occurrence.is_none() => {
-                if let Some(binding) = target.geometry_value_binder_id.as_deref() {
+                if let Some((template, _)) = generated_geometry_target_index(target) {
+                    prove_generated
+                        .as_deref_mut()
+                        .is_some_and(|prove| prove(template))
+                } else if let Some(binding) = target.geometry_value_binder_id.as_deref() {
                     prove_carry.is_some_and(|prove| prove(binding))
                 } else {
                     prove_drawable(&target.statement_id)
@@ -1326,6 +1347,7 @@ fn shape<'node>(
     allow_indexed_property: bool,
     allow_carry: bool,
     generated_index: Option<&'node Node>,
+    allow_generated: bool,
 ) -> Option<NodeShape<'node>> {
     use TypedScalarExpression::*;
     let (span, ty, children): (_, _, Vec<_>) = match node {
@@ -1526,12 +1548,31 @@ fn shape<'node>(
             r#type: Some(ty),
             ..
         } if args.len() < MAX_NODES => {
+            let allow_generated = allow_generated
+                && !args.iter().any(|argument| match argument {
+                    TypedBuiltinArgument::GeometryCollectionArgument { .. } => true,
+                    TypedBuiltinArgument::GeometryReference {
+                        target: Some(target),
+                        ..
+                    }
+                    | TypedBuiltinArgument::GeometryEndpoint {
+                        target: Some(target),
+                        ..
+                    } => target.geometry_value_binder_id.is_some(),
+                    _ => false,
+                });
             if args
                 .iter()
                 .any(|arg| !matches!(arg, TypedBuiltinArgument::Scalar { .. }))
                 && (!ordinary_numeric
                     || *ty != ScalarType::Number
-                    || !ordinary_geometry_call(*name, args, allow_indexed_geometry, allow_carry))
+                    || !ordinary_geometry_call(
+                        *name,
+                        args,
+                        allow_indexed_geometry,
+                        allow_carry,
+                        allow_generated,
+                    ))
             {
                 return None;
             }
@@ -1545,6 +1586,18 @@ fn shape<'node>(
                         index: expression, ..
                     } if allow_indexed_geometry => {
                         children.push((Role::GeometryArgumentIndex { index }, expression.as_ref()))
+                    }
+                    TypedBuiltinArgument::GeometryReference {
+                        target: Some(target),
+                        ..
+                    }
+                    | TypedBuiltinArgument::GeometryEndpoint {
+                        target: Some(target),
+                        ..
+                    } if allow_generated => {
+                        if let Some((_, expression)) = generated_geometry_target_index(target) {
+                            children.push((Role::GeometryArgumentIndex { index }, expression));
+                        }
                     }
                     _ => {}
                 }
@@ -1872,6 +1925,7 @@ impl InspectionFrame {
                 allow_indexed_property,
                 prove_carry.is_some(),
                 generated_index,
+                prove_generated.is_some(),
             )?;
             let prohibited_transform_node = matches!(lane, InspectionLane::Transformation)
                 && match node {
@@ -1888,7 +1942,14 @@ impl InspectionFrame {
                     || allow_collection && collection_length_node(node)
                     || generated_index.is_some()
                     || allow_indexed_property && indexed_geometry_property_index(node).is_some()
-                    || geometry_provenance(node, &mut prove_drawable, prove_carry))
+                    || geometry_provenance(
+                        node,
+                        &mut prove_drawable,
+                        prove_carry,
+                        prove_generated
+                            .as_mut()
+                            .map(|prove| prove as &mut dyn FnMut(&str) -> bool),
+                    ))
                 || control_witnesses.contains_key(&identity(node))
             {
                 return None;
@@ -2106,6 +2167,26 @@ impl InspectionFrame {
             Some(())
         };
         self.rejected = store().is_none();
+    }
+
+    /// A generated lookup may hold provisional observations until the
+    /// existing resume point commits. Count those against this frame, not a
+    /// second per-request budget.
+    pub(super) fn remaining_observation_budget(&self) -> (usize, usize) {
+        if self.rejected || self.exhausted || self.reach_only {
+            return (0, 0);
+        }
+        let unfilled = self
+            .nodes
+            .values()
+            .filter(|proof| proof.value.is_none())
+            .count()
+            + self
+                .control_witnesses
+                .values()
+                .filter(|witness| witness.is_none())
+                .count();
+        (unfilled, self.byte_limit.saturating_sub(self.retained))
     }
 
     pub(crate) fn is_loop_occurrence(&self) -> bool {

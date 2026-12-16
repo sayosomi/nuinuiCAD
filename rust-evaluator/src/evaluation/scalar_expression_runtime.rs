@@ -285,6 +285,25 @@ pub(crate) fn resolve_for_group_geometry_builtin_target(
         current_source_order,
         target,
         geometry_builtin_runtime::GeometryBuiltinTargetResolutionMode::StrictBuiltinArgument,
+        None,
+    )
+}
+
+pub(crate) fn resolve_for_group_geometry_builtin_target_observed<'node>(
+    state: &EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    current_source_order: f64,
+    target: &ScalarExpressionResolvedGeometryTarget,
+    index: &'node TypedScalarExpression,
+    observer: &mut ExpressionObserver<'node, '_>,
+) -> Result<GeometryBuiltinRuntimeTarget, GeometryBuiltinRuntimeError> {
+    resolve_for_group_geometry_target_with_mode(
+        state,
+        resolver,
+        current_source_order,
+        target,
+        geometry_builtin_runtime::GeometryBuiltinTargetResolutionMode::StrictBuiltinArgument,
+        Some((index, observer)),
     )
 }
 
@@ -301,15 +320,20 @@ pub(crate) fn resolve_for_group_geometry_carry_target(
         current_source_order,
         target,
         geometry_builtin_runtime::GeometryBuiltinTargetResolutionMode::ImmutableCarryValue,
+        None,
     )
 }
 
-fn resolve_for_group_geometry_target_with_mode(
+fn resolve_for_group_geometry_target_with_mode<'node>(
     state: &EvaluationState,
     resolver: &dyn ScalarDocumentBindingResolver,
     current_source_order: f64,
     target: &super::scalars::ScalarExpressionResolvedGeometryTarget,
     mode: geometry_builtin_runtime::GeometryBuiltinTargetResolutionMode,
+    observed_index: Option<(
+        &'node TypedScalarExpression,
+        &mut ExpressionObserver<'node, '_>,
+    )>,
 ) -> Result<super::scalars::GeometryBuiltinRuntimeTarget, super::scalars::GeometryBuiltinRuntimeError>
 {
     let resolve_target = match mode {
@@ -321,16 +345,28 @@ fn resolve_for_group_geometry_target_with_mode(
         }
     };
     if let Some(template_element_id) = target.for_group_template_element_id.as_deref() {
-        let generated_id = for_group_occurrence_element_id(
-            state,
-            resolver,
-            template_element_id,
-            target.for_group_index.as_deref(),
-            target
-                .for_group_target_source_order
-                .unwrap_or(target.statement_index),
-            Some(current_source_order),
-        )
+        let order = target
+            .for_group_target_source_order
+            .unwrap_or(target.statement_index);
+        let generated_id = match observed_index {
+            Some((index, observe)) => for_group_occurrence_element_id_observed(
+                state,
+                resolver,
+                template_element_id,
+                Some(index),
+                order,
+                Some(current_source_order),
+                Some(observe),
+            ),
+            None => for_group_occurrence_element_id(
+                state,
+                resolver,
+                template_element_id,
+                target.for_group_index.as_deref(),
+                order,
+                Some(current_source_order),
+            ),
+        }
         .map_err(|issue_code| match issue_code.as_str() {
             "evaluation-collection-index-invalid" => {
                 super::scalars::GeometryBuiltinRuntimeError::CollectionIndexInvalid

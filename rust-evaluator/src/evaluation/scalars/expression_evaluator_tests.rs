@@ -2201,3 +2201,126 @@ fn optional_match_observes_only_committed_arm_after_binding_suspend() {
         ]
     );
 }
+
+#[test]
+fn generated_builtin_commits_only_the_original_borrow_after_deferral() {
+    use super::expression_evaluator::{ExpressionEvaluation, ExpressionObserver};
+    use std::cell::Cell;
+    use std::ptr;
+
+    fn observed_number(value: f64) -> ScalarEvaluation {
+        ScalarEvaluation::Ok {
+            r#type: ScalarType::Number,
+            value: ScalarValue::Number(value),
+        }
+    }
+
+    struct Environment<'node> {
+        original_index: &'node TypedScalarExpression,
+        original_target: &'node ScalarExpressionResolvedGeometryTarget,
+        ready: Cell<bool>,
+        pending: Cell<bool>,
+        attempts: Cell<usize>,
+    }
+    impl ScalarEvaluationEnvironment for Environment<'_> {
+        fn lookup_binding(&self, _: &str) -> ScalarEvaluation {
+            panic!("this fixture must not look up another binding")
+        }
+        fn has_deferred_binding(&self) -> bool {
+            self.pending.get()
+        }
+        fn lookup_geometry_builtin_target(
+            &self,
+            target: &ScalarExpressionResolvedGeometryTarget,
+        ) -> Result<GeometryBuiltinRuntimeTarget, GeometryBuiltinRuntimeError> {
+            assert_eq!(target.statement_id, "anchor");
+            Ok(runtime_point("anchor", 0.0, 0.0))
+        }
+        fn lookup_geometry_builtin_target_observed<'node>(
+            &self,
+            normalized: &ScalarExpressionResolvedGeometryTarget,
+            borrowed: &'node TypedScalarExpression,
+            observer: &mut ExpressionObserver<'node, '_>,
+        ) -> Result<GeometryBuiltinRuntimeTarget, GeometryBuiltinRuntimeError> {
+            self.attempts.set(self.attempts.get() + 1);
+            assert!(ptr::eq(self.original_index, borrowed));
+            // The surrounding target is a normalized copy; the adapter
+            // still receives the compiler's original borrowed scalar.
+            assert!(!ptr::eq(self.original_target, normalized));
+            if !self.ready.get() {
+                observer(borrowed, &observed_number(99.0));
+                self.pending.set(true);
+                return Err(GeometryBuiltinRuntimeError::Unavailable);
+            }
+            observer(borrowed, &observed_number(1.0));
+            Ok(runtime_point("picked", 20.0, 0.0))
+        }
+    }
+
+    let mut argument = geometry_argument(
+        GeometryInterfaceType::Point,
+        "loop-point",
+        1,
+        GeometryInterfaceType::Point,
+    );
+    let TypedBuiltinArgument::GeometryReference {
+        target: Some(target),
+        ..
+    } = &mut argument
+    else {
+        panic!("expected the ordinary geometry carrier")
+    };
+    target.for_group_template_element_id = Some("loop-point".to_owned());
+    target.for_group_target_source_order = Some(1.0);
+    target.for_group_index = Some(std::sync::Arc::new(number_literal(1.0)));
+    let root = geometry_call(
+        BuiltinFunctionName::Distance,
+        vec![
+            argument,
+            geometry_argument(
+                GeometryInterfaceType::Point,
+                "anchor",
+                0,
+                GeometryInterfaceType::Point,
+            ),
+        ],
+        ScalarType::Number,
+    );
+    let TypedScalarExpression::Call { args, .. } = &root else {
+        unreachable!()
+    };
+    let TypedBuiltinArgument::GeometryReference {
+        target: Some(target),
+        ..
+    } = &args[0]
+    else {
+        unreachable!()
+    };
+    let index = target.for_group_index.as_deref().unwrap();
+    let environment = Environment {
+        original_index: index,
+        original_target: target,
+        ready: Cell::new(false),
+        pending: Cell::new(false),
+        attempts: Cell::new(0),
+    };
+    let mut execution = ExpressionEvaluation::new(&root);
+    let mut observations = Vec::new();
+    let mut resume = |observations: &mut Vec<(bool, ScalarEvaluation)>| {
+        execution.resume_with_bounded_nested_observer(
+            &environment,
+            &mut |node, result| observations.push((ptr::eq(node, index), result.clone())),
+            &|| (4, 1024),
+        )
+    };
+    assert!(resume(&mut observations).is_none());
+    assert!(observations.is_empty());
+    environment.pending.set(false);
+    environment.ready.set(true);
+    assert_eq!(resume(&mut observations), Some(observed_number(20.0)));
+    assert_eq!(
+        observations,
+        [(true, observed_number(1.0)), (false, observed_number(20.0))]
+    );
+    assert_eq!(environment.attempts.get(), 2);
+}

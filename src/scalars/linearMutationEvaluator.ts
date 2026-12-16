@@ -186,7 +186,8 @@ export const createIncrementalLinearMutationEvaluator = (
   graph: BindingVersionGraph,
   resolveGeometryProperty?: (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number,
     observeIndex?: import("./scalarInspection").ScalarInspectionFrame["observe"]) => ScalarEvaluation,
-  resolveGeometryTarget?: (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number) => GeometryBuiltinTargetLookupResult | undefined,
+  resolveGeometryTarget?: (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number,
+    observeIndex?: import("./scalarInspection").ScalarInspectionFrame["observe"]) => GeometryBuiltinTargetLookupResult | undefined,
   collectionValues?: readonly ScalarProgramCollection[],
   resolveCollectionLength?: (collectionValueId: string, sourceOrder: number) => number | undefined,
   resolveGeometryCollectionEndpoint?: GeometryCollectionEndpointResolver,
@@ -457,6 +458,7 @@ export const createIncrementalLinearMutationEvaluator = (
       ? inspection.frame({ bindingId: version.bindingId, sourceOrder: version.sourceOrder, versionId: version.id, statementId: statementIdFor(version) }, version.initializer)
       : undefined;
     const observeGeometryProperty = capture?.geometryPropertyLookup;
+    const observeGeneratedTarget = capture?.generatedTargetLookup;
     const evaluation = version.initialState.kind === "poisoned" || !version.initializer
       ? poisoned(version)
       : resultForDeclaredType(evaluateTypedExpression(version.initializer, {
@@ -474,7 +476,12 @@ export const createIncrementalLinearMutationEvaluator = (
                 resolveGeometryProperty(reference, version.sourceOrder, observeIndex))
             : reference => resolveGeometryProperty(reference, version.sourceOrder)
         } : {}),
-        ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, version.sourceOrder) } : {})
+        ...(resolveGeometryTarget ? {
+          lookupGeometryTarget: observeGeneratedTarget
+            ? target => observeGeneratedTarget(target, observeIndex =>
+                resolveGeometryTarget(target, version.sourceOrder, observeIndex))
+            : target => resolveGeometryTarget(target, version.sourceOrder)
+        } : {})
       }), version.declaredType);
     currentByBindingId.set(version.bindingId, evaluation);
     if (version.kind === "declare" && version.control.ownerChain.length) {

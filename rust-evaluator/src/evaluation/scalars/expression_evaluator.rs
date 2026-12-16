@@ -170,6 +170,17 @@ pub(crate) trait ScalarEvaluationEnvironment {
         Err(GeometryBuiltinRuntimeError::Unavailable)
     }
 
+    /// Retain the compiler's borrowed scalar even when a geometry signature
+    /// normalizes the surrounding target by cloning it.
+    fn lookup_geometry_builtin_target_observed<'node>(
+        &self,
+        target: &ScalarExpressionResolvedGeometryTarget,
+        _index: &'node TypedScalarExpression,
+        _observer: &mut ExpressionObserver<'node, '_>,
+    ) -> Result<GeometryBuiltinRuntimeTarget, GeometryBuiltinRuntimeError> {
+        self.lookup_geometry_builtin_target(target)
+    }
+
     fn lookup_geometry_collection_endpoint_target(
         &self,
         _endpoint: &TypedBuiltinArgument,
@@ -533,7 +544,7 @@ pub(crate) fn evaluate_typed_expression_internal<'node>(
     observer: Option<&mut ExpressionObserver<'node, '_>>,
 ) -> ScalarEvaluation {
     ExpressionEvaluation::new(node)
-        .run(environment, observer, false)
+        .run(environment, observer, None, false)
         .expect("ordinary expression evaluation does not suspend")
 }
 
@@ -558,7 +569,7 @@ impl<'a> ExpressionEvaluation<'a> {
         &mut self,
         environment: &impl ScalarEvaluationEnvironment,
     ) -> Option<ScalarEvaluation> {
-        self.run(environment, None, true)
+        self.run(environment, None, None, true)
     }
 
     pub(crate) fn resume_with_observer<F>(
@@ -569,13 +580,26 @@ impl<'a> ExpressionEvaluation<'a> {
     where
         F: FnMut(&TypedScalarExpression, &ScalarEvaluation),
     {
-        self.run(environment, Some(observer), true)
+        self.run(environment, Some(observer), None, true)
+    }
+
+    pub(super) fn resume_with_bounded_nested_observer<F>(
+        &mut self,
+        environment: &impl ScalarEvaluationEnvironment,
+        observer: &mut F,
+        remaining: &dyn Fn() -> (usize, usize),
+    ) -> Option<ScalarEvaluation>
+    where
+        F: FnMut(&TypedScalarExpression, &ScalarEvaluation),
+    {
+        self.run(environment, Some(observer), Some(remaining), true)
     }
 
     fn run(
         &mut self,
         environment: &dyn ScalarEvaluationEnvironment,
         mut observer: Option<&mut ExpressionObserver<'a, '_>>,
+        remaining_nested: Option<&dyn Fn() -> (usize, usize)>,
         suspend: bool,
     ) -> Option<ScalarEvaluation> {
         let mut work = std::mem::take(&mut self.work);
@@ -615,44 +639,59 @@ impl<'a> ExpressionEvaluation<'a> {
                     if observer.is_some() {
                         work.push(EvalWork::Record(node));
                     }
-                    let mut scratch_bytes = 0usize;
-                    let mut overflow = false;
-                    let mut collect =
-                        |node: &'a TypedScalarExpression, evaluation: &ScalarEvaluation| {
-                            if overflow {
-                                return;
-                            }
-                            if let ScalarEvaluation::Ok { value, .. } = evaluation {
-                                let payload = match value {
-                                    ScalarValue::String(value) => value.len().saturating_mul(6),
-                                    ScalarValue::Choice { value, options } => options.iter().fold(
-                                        value.len().saturating_mul(6),
-                                        |size, option| {
-                                            size.saturating_add(option.len().saturating_mul(12))
-                                                .saturating_add(48)
-                                        },
-                                    ),
-                                    _ => 32,
-                                };
-                                scratch_bytes =
-                                    scratch_bytes.saturating_add(payload.saturating_add(64));
-                                if arm_observations.len() >= 20_000 || scratch_bytes > 1_048_576 {
-                                    overflow = true;
-                                } else {
-                                    arm_observations.push((node, evaluation.clone()));
+                    if let Some(remaining) =
+                        remaining_nested.filter(|_| may_observe_generated_index(node))
+                    {
+                        let (nodes_remaining, bytes_remaining) = remaining();
+                        let mut scratch_bytes = 0usize;
+                        let mut overflow = false;
+                        let mut collect =
+                            |node: &'a TypedScalarExpression, evaluation: &ScalarEvaluation| {
+                                if overflow {
+                                    return;
                                 }
-                            }
-                        };
-                    eval_node(
-                        node,
-                        environment,
-                        collection_index_lookup_context,
-                        &mut work,
-                        &mut output,
-                        observer.is_some().then_some(&mut collect),
-                    );
-                    if overflow || !matches!(output.last(), Some(ScalarEvaluation::Ok { .. })) {
-                        arm_observations.clear();
+                                if let ScalarEvaluation::Ok { value, .. } = evaluation {
+                                    let payload = match value {
+                                        ScalarValue::String(value) => value.len().saturating_mul(6),
+                                        ScalarValue::Choice { value, options } => options
+                                            .iter()
+                                            .fold(value.len().saturating_mul(6), |size, option| {
+                                                size.saturating_add(option.len().saturating_mul(12))
+                                                    .saturating_add(48)
+                                            }),
+                                        _ => 32,
+                                    };
+                                    scratch_bytes =
+                                        scratch_bytes.saturating_add(payload.saturating_add(64));
+                                    if arm_observations.len() >= nodes_remaining
+                                        || scratch_bytes > bytes_remaining
+                                    {
+                                        overflow = true;
+                                    } else {
+                                        arm_observations.push((node, evaluation.clone()));
+                                    }
+                                }
+                            };
+                        eval_node(
+                            node,
+                            environment,
+                            collection_index_lookup_context,
+                            &mut work,
+                            &mut output,
+                            observer.is_some().then_some(&mut collect),
+                        );
+                        if overflow || !matches!(output.last(), Some(ScalarEvaluation::Ok { .. })) {
+                            arm_observations.clear();
+                        }
+                    } else {
+                        eval_node(
+                            node,
+                            environment,
+                            collection_index_lookup_context,
+                            &mut work,
+                            &mut output,
+                            None,
+                        );
                     }
                 }
                 EvalWork::Record(node) => {
@@ -942,6 +981,28 @@ impl<'a> ExpressionEvaluation<'a> {
                 .pop()
                 .expect("root result must be present when the work stack empties"),
         )
+    }
+}
+
+fn may_observe_generated_index(node: &TypedScalarExpression) -> bool {
+    match node {
+        TypedScalarExpression::GeometryProperty {
+            for_group_template_element_id: Some(_),
+            for_group_index: Some(_),
+            ..
+        } => true,
+        TypedScalarExpression::Call { args, .. } => args.iter().any(|argument| match argument {
+            TypedBuiltinArgument::GeometryReference {
+                target: Some(target),
+                ..
+            }
+            | TypedBuiltinArgument::GeometryEndpoint {
+                target: Some(target),
+                ..
+            } => target.for_group_template_element_id.is_some() && target.for_group_index.is_some(),
+            _ => false,
+        }),
+        _ => false,
     }
 }
 
@@ -1352,6 +1413,7 @@ fn eval_node<'a>(
                             args,
                             &[],
                             environment,
+                            observer,
                         ));
                     }
                 } else if args.iter().any(|argument| {
@@ -1539,6 +1601,7 @@ fn continue_geometry_builtin<'a>(
             args,
             &dynamic_endpoint_targets,
             environment,
+            None,
         ));
     }
 }

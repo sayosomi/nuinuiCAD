@@ -164,7 +164,7 @@ const ordinaryGeometryTarget = (target: ScalarExpressionResolvedGeometryTarget):
 /** Geometry arguments stay opaque. Admit only the compiler-resolved ordinary
  * carrier in the corresponding slot of the canonical geometry signature. */
 export const canInspectOrdinaryGeometryCall = (node: TypedScalarCallExpressionNode, allowOrderedCollection = false,
-  allowEscapedCarry = false): boolean => {
+  allowEscapedCarry = false, allowGenerated = false): boolean => {
   if (node.type?.kind !== "number" || !node.target || node.name !== node.target.name) return false;
   const definition = getBuiltinFunctionDefinition(node.target.name);
   return definition?.signatures.some(signature =>
@@ -183,6 +183,9 @@ export const canInspectOrdinaryGeometryCall = (node: TypedScalarCallExpressionNo
       } else if (target.kind === "geometryCarry") {
         if (!allowEscapedCarry || !target.bindingId || target.statementId !== target.bindingId ||
             !ordinaryOrder(target.statementIndex) || target.stagePath !== undefined) return false;
+      } else if (target.kind === "forGroupOccurrence") {
+        if (!allowGenerated || !target.templateElementId || target.statementId !== target.templateElementId ||
+            !ordinaryOrder(target.targetSourceOrder) || target.index?.type?.kind !== "number") return false;
       } else if (!ordinaryGeometryTarget(target)) return false;
       if (typeof type === "string") {
         return argument.kind === "geometryReference" && argument.expectedGeometryType === type &&
@@ -265,6 +268,7 @@ const sourceDrawableProof = (compiled: CompiledDslDocument): DrawableProof => {
 type CollectionInspectionProof = ((node: TypedScalarExpression) => boolean) & {
   indexedCall: (node: TypedScalarCallExpressionNode) => boolean;
   escapedCarryCall: (node: TypedScalarCallExpressionNode) => boolean;
+  generatedCall: (node: TypedScalarCallExpressionNode) => boolean;
   escapedCarryProperty: (node: TypedScalarGeometryPropertyReferenceNode) => boolean;
   indexedProperty: (node: TypedScalarGeometryPropertyReferenceNode) =>
     { index: TypedScalarExpression; brackets: DslSpan } | undefined;
@@ -540,6 +544,53 @@ const sourceCollectionInspectionProof = (
     }
     return undefined;
   };
+  const generatedCall = (node: TypedScalarCallExpressionNode): boolean => {
+    const consumer = compiled.statementMap?.statementIndexByStatementId?.get(consumerStatementId);
+    if (!ordered || !hasCanonicalIndexedOwner() || consumer === undefined || !ordinaryCollectionScope(consumer) ||
+        !canInspectOrdinaryGeometryCall(node, false, false, true)) return false;
+    let found = false;
+    for (const [slot, argument] of node.args.entries()) {
+      if (argument.kind === "scalar") continue;
+      const typed = argument.target;
+      if (!typed) return false;
+      const sites = builtinSlots.get(node.name + ":" + slot) ?? [];
+      const i = lowerBound(sites.length, n => sites[n]!.span.start < node.nameSpan.end);
+      const site = sites[i];
+      const source = site?.reference.target;
+      if (!site || !source || site.span.end > node.span.end || (sites[i + 1]?.span.start ?? Infinity) < node.span.end ||
+          (site.reference.resolution !== "resolved" && site.reference.resolution !== "deferred") ||
+          site.endpointKey !== (argument.kind === "geometryEndpoint" ? argument.endpointKey : undefined) ||
+          site.expectedGeometryType !== (argument.kind === "geometryEndpoint" ? "path" : argument.expectedGeometryType)) return false;
+      if (typed.kind !== "forGroupOccurrence") {
+        const exact = compiled.moduleGeometryRuntime?.resolveBuiltinTarget(source, [], site.expectedGeometryType);
+        if (!exact || exact.kind === "forGroupOccurrence" ||
+            exact.kind === "geometryCarry" || exact.pointKey !== typed.pointKey ||
+            !ordinaryStage(exact.stagePath) || !ordinaryStage(typed.stagePath) ||
+            (exact.geometryType !== typed.geometryType && !(exact.geometryType === "line" && typed.geometryType === "path"))) return false;
+        if (exact.kind === "drawable") {
+          if (typed.kind === "geometryValue" || exact.elementId !== typed.statementId) return false;
+        } else if (exact.kind !== "geometryValue" || typed.kind !== "geometryValue" ||
+            geometryValueOccurrenceKey(exact.occurrence) !== geometryValueOccurrenceKey(typed.occurrence)) return false;
+        continue;
+      }
+      const index = typed.index;
+      if (!index || source.kind !== "forGroupOccurrence" || !source.index ||
+          !source.occurrenceIndexSpan || !source.occurrenceRange || source.identity !== undefined ||
+          typed.templateElementId !== source.statementId || typed.statementIndex !== source.statementIndex ||
+          typed.targetSourceOrder !== compiled.scalarExecutionPositionByRuntimeElementId?.get(source.statementId) ||
+          typed.pointKey !== source.pointKey ||
+          (typed.stagePath ?? []).length !== (source.stagePath ?? []).length ||
+          typed.stagePath?.some((part, stage) => part !== source.stagePath?.[stage]) ||
+          !sameSpan(site.reference.span, source.referenceSpan) || !sameSpan(source.index.ast.span, index.span) ||
+          !sameSpan(source.occurrenceIndexSpan, index.span) ||
+          source.occurrenceRange.start < source.nameSpan.end || source.occurrenceRange.end !== source.referenceSpan.end ||
+          source.occurrenceRange.start >= index.span.start || source.occurrenceRange.end <= index.span.end ||
+          (site.endpointKey ? site.span.start !== source.referenceSpan.start || site.span.end <= source.referenceSpan.end
+            : !sameSpan(site.span, source.referenceSpan))) return false;
+      found = true;
+    }
+    return found;
+  };
   const indexedProperty: CollectionInspectionProof["indexedProperty"] = node => {
     if (node.forGroupOccurrenceTemplateElementId !== undefined) return generatedProperty(node);
     const argument = node.geometryCollectionPropertyArgument;
@@ -633,7 +684,7 @@ const sourceCollectionInspectionProof = (
     }
     return proved;
   };
-  return Object.assign(proof, { indexedCall, indexedProperty, escapedCarryCall, escapedCarryProperty });
+  return Object.assign(proof, { indexedCall, indexedProperty, escapedCarryCall, escapedCarryProperty, generatedCall });
 };
 
 const optionalInnerKind = (type: { kind: string; valueType?: { kind: string } } | null | undefined) =>
@@ -878,16 +929,20 @@ const inspectionChildren = (
       if (!node.target || node.args.length >= maxInspectionNodes) return null;
       const indexed = node.args.some(arg => arg.kind !== "scalar" && arg.target?.kind === "geometryCollectionIndex");
       const escapedCarry = node.args.some(arg => arg.kind !== "scalar" && arg.target?.kind === "geometryCarry");
+      const generated = node.args.some(arg => arg.kind !== "scalar" && arg.target?.kind === "forGroupOccurrence");
       if (node.args.some(arg => arg.kind !== "scalar") &&
-          (!proveDrawable || !(indexed ? proveCollection?.indexedCall(node) : escapedCarry
-            ? proveCollection?.escapedCarryCall(node) : canInspectOrdinaryGeometryCall(node)) ||
+          (!proveDrawable || !(generated ? proveCollection?.generatedCall(node) : indexed
+            ? proveCollection?.indexedCall(node) : escapedCarry ? proveCollection?.escapedCarryCall(node)
+            : canInspectOrdinaryGeometryCall(node)) ||
             node.args.some(arg => arg.kind !== "scalar" && arg.target &&
               arg.target.kind !== "geometryValue" && arg.target.kind !== "geometryCollectionIndex" &&
-              arg.target.kind !== "geometryCarry" && !proveDrawable(arg.target.statementId)))) return null;
+              arg.target.kind !== "geometryCarry" && arg.target.kind !== "forGroupOccurrence" &&
+              !proveDrawable(arg.target.statementId)))) return null;
       const children: ChildNode[] = [];
       for (const [index, arg] of node.args.entries()) {
         if (arg.kind === "scalar") children.push({ role: { role: "argument", index }, node: arg.expression });
-        else if (indexed && arg.target?.kind === "geometryCollectionIndex" && arg.target.index)
+        else if ((indexed && arg.target?.kind === "geometryCollectionIndex" ||
+          generated && arg.target?.kind === "forGroupOccurrence") && arg.target.index)
           children.push({ role: { role: "geometryArgumentIndex", index }, node: arg.target.index });
       }
       return children;

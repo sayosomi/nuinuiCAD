@@ -876,8 +876,11 @@ export const createDocumentLinearScalarBindingResolver = (
       }
     : undefined;
   const resolveGeometryTarget = geometry
-    ? (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number): GeometryBuiltinTargetLookupResult | undefined => {
-        return resolveDocumentGeometryTarget(geometry, target, sourceOrder, evaluateOccurrenceIndex);
+    ? (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number, observer?: OccurrenceIndexObserver): GeometryBuiltinTargetLookupResult | undefined => {
+        const borrowed = target.kind === "forGroupOccurrence" && observer ? target.index : undefined;
+        return resolveDocumentGeometryTarget(geometry, target, sourceOrder, borrowed
+          ? (expression, order) => evaluateOccurrenceIndex(expression, order, expression === borrowed ? observer : undefined)
+          : evaluateOccurrenceIndex);
       }
     : undefined;
   function environmentFor(sourceOrder: number): ScalarEvaluationEnvironment {

@@ -5774,11 +5774,75 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
     "  move L(from: (0, 0), to: (0, 0), angleDeg: 30)", "}",
     "const baseline: number = lineAngle(L_base[1]#start, Axis#start)",
     "const finalAngle: number = lineAngle(L[1]#start, Axis#start)",
+    "const secondEndpoint: number = lineAngle(Axis#start, L[1]#start)",
     "const occurrence: number = 1", "const selected: number = lineAngle(L_base[occurrence]#start, Axis#start)",
     "line Ordinary = polar(start: (20, 0), angle: 35, length: 10)",
     "line Ordinary_base = from(source: Ordinary)",
     "move Ordinary(from: (0, 0), to: (0, 0), angleDeg: 30)",
     "const ordinary: number = lineAngle(Ordinary_base#start, Axis#start)"];
+  const cloneRoute = ["nui 1", "point Anchor = coordinate(x: 0, y: 0)",
+    "for i in range(min: 0, max: 1, step: 1) {",
+    "  point G = coordinate(x: i * 20, y: 0)", "}",
+    "const cloneLookup: number = distance(G[1], Anchor)"];
+  it.each([
+    ["baseline", "L_base", "1", 35, 1, 0, "lineAngle", staged],
+    ["finalAngle", "L", "1", 65, 1, 0, "lineAngle", staged],
+    ["selected", "L_base", "occurrence", 35, 1, 0, "lineAngle", staged],
+    ["secondEndpoint", "L", "1", 65, 1, 1, "lineAngle", staged],
+    ["cloneLookup", "G", "1", 20, 1, 0, "distance", cloneRoute],
+  ] as const)("#2159 S1 admits only the borrowed generated builtin index in %s", async (name, receiver, ordinal, angle, index, slot, callee, lines) => {
+    const fixture = fixtureFromSource(lines.join("\r\n"), true);
+    const compiled = fixture.compiled!.doc;
+    const options = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(wire.bindingVersions).toBeDefined();
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+
+    const line = lines.findIndex(text => text.startsWith(`const ${name}:`));
+    const text = lines[line]!;
+    const inspect = (character: number) => queryDslEvaluationResult(compiled, { line, character });
+    const geometryStart = text.indexOf(`${receiver}[`);
+    const bracket = geometryStart + receiver.length;
+    const ordinalStart = bracket + 1;
+    expect(text.slice(ordinalStart, ordinalStart + ordinal.length)).toBe(ordinal);
+    expect(inspect(geometryStart + 1)).toBeNull();
+    expect(inspect(bracket)).toBeNull();
+    if (callee === "lineAngle") expect(inspect(text.indexOf("#start", ordinalStart) + 2)).toBeNull();
+    const root = inspect(text.indexOf(callee) + 2);
+    const selected = inspect(ordinalStart);
+    expect(root?.selector).toMatchObject({ mode: "ordered", targetPath: [] });
+    expect(selected?.selector).toMatchObject({ mode: "ordered", targetPath: [{ role: "geometryArgumentIndex", index: slot }] });
+
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const baselines = [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(wire)];
+      for (const [address, expected] of [[root, angle], [selected, index]] as const) {
+        if (!address?.selector) throw new Error("missing exact generated builtin Source proof");
+        const inspectionSelector = address.selector;
+        const withInspection = [
+          evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector }),
+          await rust.evaluateInput({ ...wire, inspectionSelector }),
+        ];
+        for (const [producer, result] of withInspection.entries()) {
+          const { inspectionResult, ...normal } = result;
+          expect(inspectionResult, producer === 0 ? "TypeScript capture" : "Rust capture").toMatchObject({ status: "ok", ownerRoot: { kind: "number", value: angle } });
+          expect(normal).toEqual(baselines[producer]);
+          const decoded = evaluationPayloadToResult(result);
+          const published = readDslEvaluationResult(address, decoded);
+          expect(readDslScalarInspectionRows(compiled, address, decoded.inspectionResult, published ?? undefined)?.[0])
+            .toMatchObject({ value: { kind: "number", value: expected } });
+        }
+      }
+      if (!selected?.selector) throw new Error("missing actual generated argument index");
+      const wrongSlot = { ...selected.selector, targetPath: [{ role: "geometryArgumentIndex", index: 1 - slot }] } as const;
+      for (const result of [
+        evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: wrongSlot }),
+        await rust.evaluateInput({ ...wire, inspectionSelector: wrongSlot })
+      ]) expect(result.inspectionResult?.status).not.toBe("ok");
+    } finally { await rust.dispose(); }
+  });
   const nested = [
     "nui 1", "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
     "  for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",
@@ -5999,47 +6063,34 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
             }));
           }
           const character = root.kind === "call" ? lines[line]!.indexOf(" = ") + 3 : lines[line]!.lastIndexOf("#") + 1;
-          if (templateName !== undefined && root.kind === "call") {
-            expect(queryDslEvaluationResult(compiled, { line, character })).toBeNull();
-            if (expected !== null) {
-              const selector = { bindingId: owner.bindingId, versionId: owner.versionId, statementId: owner.statementId,
-                mode: "ordered" as const, sourceOrder: version.sourceOrder, rootSpan: root.span,
-                targetSpan: root.span, targetPath: [] };
-              const candidate = { ...options, inspectionSelector: selector };
-              for (const [index, result] of [
-                evaluateElementsReferencePayload(fixture.elements, candidate),
-                await rust.evaluateInput({ ...wire, inspectionSelector: selector })
-              ].entries()) {
-                const { inspectionResult, ...original } = result;
-                expect(inspectionResult).toMatchObject({ selector, status: "unavailable" });
-                expect(original).toEqual(baselines[index]);
-              }
+          const selected = queryDslEvaluationResult(compiled, { line, character });
+          if (!selected?.selector) throw new Error("missing generated occurrence or escaped carry Source proof");
+          const selector = { bindingId: owner.bindingId, versionId: owner.versionId, statementId: owner.statementId,
+            mode: "ordered" as const, sourceOrder: version.sourceOrder, rootSpan: root.span,
+            targetSpan: root.span, targetPath: [] };
+          expect(selected.selector).toEqual(selector);
+          const candidate = { ...options, inspectionSelector: selector };
+          for (const [index, result] of [
+            evaluateElementsReferencePayload(fixture.elements, candidate),
+            await rust.evaluateInput({ ...wire, inspectionSelector: selector })
+          ].entries()) {
+            const { inspectionResult, ...original } = result;
+            if (expected === null) expect(inspectionResult?.status).not.toBe("ok");
+            else {
+              const head = { path: [], span: root.span, value: { kind: "number", value: expected } };
+              const propertyIndex = root.kind === "geometryProperty" ? root.forGroupOccurrenceIndex : undefined;
+              const endpoint = root.kind === "call" ? root.args[0] : undefined;
+              const builtinIndex = endpoint?.kind === "geometryEndpoint" && endpoint.target.kind === "forGroupOccurrence"
+                ? endpoint.target.index : undefined;
+              const borrowed = propertyIndex ?? builtinIndex;
+              expect(inspectionResult).toMatchObject({ selector, status: "ok",
+                ownerRoot: { kind: "number", value: expected },
+                nodes: borrowed ? expect.arrayContaining([
+                  head, { path: [builtinIndex ? { role: "geometryArgumentIndex", index: 0 } : { role: "index" }],
+                    span: borrowed.span, value: { kind: "number", value: ordinal } }
+                ]) : [head] });
             }
-          } else {
-            const selected = queryDslEvaluationResult(compiled, { line, character });
-            if (!selected?.selector) throw new Error("missing generated property or escaped carry Source proof");
-            const selector = { bindingId: owner.bindingId, versionId: owner.versionId, statementId: owner.statementId,
-              mode: "ordered" as const, sourceOrder: version.sourceOrder, rootSpan: root.span,
-              targetSpan: root.span, targetPath: [] };
-            expect(selected.selector).toEqual(selector);
-            const candidate = { ...options, inspectionSelector: selector };
-            for (const [index, result] of [
-              evaluateElementsReferencePayload(fixture.elements, candidate),
-              await rust.evaluateInput({ ...wire, inspectionSelector: selector })
-            ].entries()) {
-              const { inspectionResult, ...original } = result;
-              if (expected === null) expect(inspectionResult?.status).not.toBe("ok");
-              else {
-                const head = { path: [], span: root.span, value: { kind: "number", value: expected } };
-                const borrowed = root.kind === "geometryProperty" ? root.forGroupOccurrenceIndex : undefined;
-                expect(inspectionResult).toMatchObject({ selector, status: "ok",
-                  ownerRoot: { kind: "number", value: expected },
-                  nodes: borrowed ? expect.arrayContaining([
-                    head, { path: [{ role: "index" }], span: borrowed.span, value: { kind: "number", value: ordinal } }
-                  ]) : [head] });
-              }
-              expect(original).toEqual(baselines[index]);
-            }
+            expect(original).toEqual(baselines[index]);
           }
         }
         if (kind === "plain" && name === "scalar") {

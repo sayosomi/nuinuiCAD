@@ -636,3 +636,37 @@ it("#2148 flat literal keys are closed and cannot address an unrelated owner", (
   }
   expect(isScalarInspectionSelector({ ...literal, parameterKey: "dx" })).toBe(false);
 });
+
+it("#2159 discards provisional generated indices on deferral and commits the original replay", () => {
+  const lines = ["nui 1", "point Anchor = coordinate(x: 0, y: 0)",
+    "for i in range(min: 0, max: 1, step: 1) {",
+    "  point P = coordinate(x: i * 20, y: 0)", "}",
+    "const answer: number = distance(P[1], Anchor)"];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  const compiled = fixture.compiled!.doc;
+  const selection = queryDslEvaluationResult(compiled, { line: 5, character: lines[5]!.indexOf("[") + 1 });
+  if (selection?.selector?.mode !== "ordered") throw new Error("missing real generated argument selector");
+  const root = compiled.bindingVersions?.versionsById.get(selection.owner.versionId)?.initializer;
+  const argument = root?.kind === "call" ? root.args[0] : undefined;
+  const target = argument?.kind === "geometryReference" ? argument.target : undefined;
+  if (target?.kind !== "forGroupOccurrence" || !target.index || !root) throw new Error("missing borrowed index");
+  const borrowed = target.index;
+  const frame = inspection.createScalarInspectionCapture(selection.selector,
+    new Map(fixture.elements.map(element => [element.id, element]))).frame(selection.selector, root);
+  if (!frame?.generatedTargetLookup) throw new Error("missing selected occurrence frame");
+  const number = (value: number) => ({ status: "ok", type: { kind: "number" }, value: { kind: "number", value } } as const);
+  for (const deferred of ["binding", "geometry"]) {
+    const demand = new Error(deferred);
+    expect(() => frame.generatedTargetLookup!(target, observe => {
+      observe?.(borrowed, number(99));
+      throw demand;
+    })).toThrowError(demand);
+  }
+  frame.generatedTargetLookup(target, observe => {
+    observe?.(borrowed, number(1));
+    return { kind: "point", x: 20, y: 0 };
+  });
+  frame.observe(root, number(20));
+  expect(frame.finish(number(20))).toMatchObject({ status: "ok", ownerRoot: { kind: "number", value: 20 },
+    nodes: [{ path: [], span: borrowed.span, value: { kind: "number", value: 1 } }] });
+});

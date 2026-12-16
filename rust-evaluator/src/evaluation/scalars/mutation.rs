@@ -1102,9 +1102,12 @@ impl<'a> ScalarMutationResolver<'a> {
                         collection_traversal_seen: None,
                     };
                     if let Some(capture) = capture.as_deref_mut() {
-                        execution.resume_with_observer(&environment, &mut |node, evaluation| {
-                            capture.observe(node, evaluation);
-                        })
+                        let frame = std::cell::RefCell::new(capture);
+                        execution.resume_with_bounded_nested_observer(
+                            &environment,
+                            &mut |node, evaluation| frame.borrow_mut().observe(node, evaluation),
+                            &|| frame.borrow().remaining_observation_budget(),
+                        )
                     } else {
                         execution.resume(&environment)
                     }
@@ -2386,6 +2389,19 @@ impl ScalarEvaluationEnvironment for MutationEnvironment<'_, '_, '_> {
             self.source_order,
             target,
         )
+    }
+
+    fn lookup_geometry_builtin_target_observed<'node>(
+        &self,
+        target: &super::types::ScalarExpressionResolvedGeometryTarget,
+        index: &'node super::types::TypedScalarExpression,
+        observe: &mut super::expression_evaluator::ExpressionObserver<'node, '_>,
+    ) -> Result<
+        super::geometry_builtin_runtime::GeometryBuiltinRuntimeTarget,
+        super::geometry_builtin_runtime::GeometryBuiltinRuntimeError,
+    > {
+        crate::evaluation::scalar_expression_runtime::resolve_for_group_geometry_builtin_target_observed(
+            self.state, self.resolver, self.source_order, target, index, observe)
     }
 
     fn lookup_geometry_collection_endpoint_target(
