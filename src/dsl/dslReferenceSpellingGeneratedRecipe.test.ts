@@ -162,3 +162,36 @@ it.each([
       .toEqual(compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(4)?.operation);
   }
 });
+
+it.each([0, 1] as const)("preserves both ordered closed Module edge targets when editing member %s", ordinal => {
+  const name = ordinal === 0 ? "First" : "Second";
+  const text = (path: string) => [
+    "nui 1", "module Piece() {", "  group Band {",
+    "    line First = segment(start:(0,0),end:(7,0))", "    line Second = segment(start:(3,-10),end:(3,10))",
+    `    edge [${ordinal === 0 ? path : "First"}#end, ${ordinal === 1 ? path : "Second"}#start](index:0) // keep`,
+    "  }", "}"
+  ].join("\n");
+  for (const [path, direction, replacement] of [
+    [name, "expand", `Band::${name}`], [`Band::${name}`, "shorten", name]
+  ] as const) {
+    const input = text(path);
+    const { compiled, query } = compile(input);
+    const from = input.lastIndexOf(path);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+    const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(changed).toBe(text(replacement));
+    expect(query(from + path.length + 2)).toEqual({});
+    for (const candidate of [compiled, compile(changed).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      expect(candidate.sourceTransformationSpelling?.recipesByStatementIndex.get(5)).toMatchObject({
+        construction: "edge", sourceStatementId: "generated-recipe:5", stageName: "$prefix:5",
+        operation: { kind: "edge", intersectionIndex: 0 },
+        targets: [
+          { ownerId: "generated-recipe:3", endpointKey: "end", stagePath: [] },
+          { ownerId: "generated-recipe:4", endpointKey: "start", stagePath: [] }
+        ]
+      });
+    }
+  }
+});

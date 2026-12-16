@@ -2599,10 +2599,13 @@ export const localModuleDirectRecipeHeaderSpellingSiteAt = (
   const map = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  if (use?.kind !== "transformation" || use.stageName !== null || use.targets.length !== 1 ||
-      (use.construction !== "reverse" && use.construction !== "move" && use.construction !== "mirrorMove" && use.construction !== "extend") ||
+  if (use?.kind !== "transformation" || use.stageName !== null ||
+      (use.construction !== "reverse" && use.construction !== "move" && use.construction !== "mirrorMove" &&
+        use.construction !== "extend" && use.construction !== "edge") ||
       use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision || !namespace || !analysis ||
       !compiled.document || compiled.moduleRuntimeContext) return null;
+  const targetCount = use.construction === "edge" ? 2 : 1;
+  if (use.targets.length !== targetCount) return null;
   const ownerIndex = moduleOwnerIndexOf(compiled.statements, useIndex);
   if (ownerIndex === null) return null;
   const ids = map.statementIdByStatementIndex;
@@ -2610,7 +2613,6 @@ export const localModuleDirectRecipeHeaderSpellingSiteAt = (
   const owner = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
   const statementId = ids?.get(useIndex);
   const recipe = compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(useIndex);
-  const target = recipe?.targets.length === 1 ? recipe.targets[0] : undefined;
   if (!ownerId || owner?.statementId !== ownerId || owner.statementIndex !== ownerIndex ||
       map.statementIndexByStatementId?.get(ownerId) !== ownerIndex || !statementId ||
       map.statementIndexByStatementId?.get(statementId) !== useIndex ||
@@ -2619,42 +2621,53 @@ export const localModuleDirectRecipeHeaderSpellingSiteAt = (
       recipe.operation.kind !== use.construction || recipe.construction !== use.construction || recipe.recipeOwnerPath.length ||
       recipe.runtimeSourceOrder !== undefined || recipe.runtimeInstancePath !== undefined ||
       recipe.stageName !== transformationPrefixName(useIndex) ||
-      !recipe.enabled || !target || target.occurrenceIndex !== undefined ||
-      target.stagePath.length) return null;
+      !recipe.enabled || recipe.targets.length !== targetCount) return null;
   const scope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
   const groups = referenceSpellingGroupPath(compiled, namespace, scope, owner.bodyScopeId, false);
   if (!groups?.length) return null;
-  const authored = use.targets[0]!;
-  if (target.source !== authored.source) return null;
-  const ordinary = parseDslSourceReference(authored.source);
-  const endpoint = use.construction === "extend" ? "end" : null;
-  const reference = endpoint ? parseDslAuthoredTransformationTarget(authored.source)
-    : ordinary.kind === "valid" ? ordinary.reference : null;
-  if (!reference || reference.path.absolute || reference.pathRange.start !== 0 ||
-      reference.occurrenceIndex !== null || reference.property !== endpoint || target.endpointKey !== (endpoint ?? undefined) ||
-      authored.source.slice(reference.pathRange.end) !== (endpoint ? `#${endpoint}` : "")) return null;
-  const physical = exactPhysicalSpan(compiled.spans, use, authored.span);
-  const whole = physical?.segments[0];
-  if (!whole || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
-      source.normalizedSource.slice(whole.from, whole.to) !== authored.source) return null;
-  const range = { from: whole.from, to: whole.from + reference.pathRange.end };
-  if (classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
   const resolve = (path: DslReferencePath) => {
     if (path.absolute) return null;
     const found = resolveSourceLexicalPath(namespace, useIndex, path);
     return found.kind === "resolved" ? found.declaration : null;
   };
-  const declaration = resolve(reference.path);
-  if (declaration?.kind !== "geometry" || declaration.scopeId !== scope ||
-      declaration.statement.kind !== "element" || declaration.statement.category !== "line" ||
-      declaration.statement.construction !== "segment" || declaration.statement.extractPart ||
-      declaration.statementId !== target.ownerId || declaration.statementIndex >= useIndex ||
-      ids?.get(declaration.statementIndex) !== declaration.statementId ||
-      map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex ||
-      !moduleBodyEntryAt(owner.bodyStatements, declaration.statementIndex, declaration.statementId,
-        declaration.statement.kind, analysis.documentId)) return null;
-  return { reference, range, declaration, closedScopeId: owner.bodyScopeId,
-    terminalNamespace: undefined, candidateProof: (path: DslReferencePath) => resolve(path) === declaration };
+  const members = [];
+  for (let ordinal = 0; ordinal < targetCount; ordinal++) {
+    const authored = use.targets[ordinal]!;
+    const target = recipe.targets[ordinal];
+    if (!target || target.occurrenceIndex !== undefined || target.stagePath.length) return null;
+    if (target.source !== authored.source) return null;
+    const ordinary = parseDslSourceReference(authored.source);
+    const hasEndpoint = use.construction === "extend" || use.construction === "edge";
+    const reference = hasEndpoint ? parseDslAuthoredTransformationTarget(authored.source)
+      : ordinary.kind === "valid" ? ordinary.reference : null;
+    const endpoint = reference?.property ?? null;
+    if ((use.construction === "extend" && endpoint !== "end") ||
+        (use.construction === "edge" && endpoint !== "start" && endpoint !== "end")) return null;
+    if (!reference || reference.path.absolute || reference.pathRange.start !== 0 ||
+        reference.occurrenceIndex !== null || (!hasEndpoint && endpoint !== null) || target.endpointKey !== (endpoint ?? undefined) ||
+        authored.source.slice(reference.pathRange.end) !== (endpoint ? `#${endpoint}` : "")) return null;
+    const physical = exactPhysicalSpan(compiled.spans, use, authored.span);
+    const whole = physical?.segments[0];
+    if (!whole || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+        source.normalizedSource.slice(whole.from, whole.to) !== authored.source) return null;
+    const range = { from: whole.from, to: whole.from + reference.pathRange.end };
+    const declaration = resolve(reference.path);
+    if (declaration?.kind !== "geometry" || declaration.scopeId !== scope ||
+        declaration.statement.kind !== "element" || declaration.statement.category !== "line" ||
+        declaration.statement.construction !== "segment" || declaration.statement.extractPart ||
+        declaration.statementId !== target.ownerId || declaration.statementIndex >= useIndex ||
+        ids?.get(declaration.statementIndex) !== declaration.statementId ||
+        map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex ||
+        !moduleBodyEntryAt(owner.bodyStatements, declaration.statementIndex, declaration.statementId,
+          declaration.statement.kind, analysis.documentId)) return null;
+    members.push({ reference, range, declaration });
+  }
+  if (members.length === 2 && members[0]?.declaration === members[1]?.declaration) return null;
+  const hits = members.filter(({ range }) => classifyDslCaretHit(range, caret, source.normalizedSource.length) !== "none");
+  if (hits.length !== 1) return null;
+  const selected = hits[0]!;
+  return { ...selected, closedScopeId: owner.bodyScopeId,
+    terminalNamespace: undefined, candidateProof: (path: DslReferencePath) => resolve(path) === selected.declaration };
 };
 
 /** The selected closed Module numeric slot is source-owned even when the
