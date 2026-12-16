@@ -297,8 +297,28 @@ const sourceCollectionInspectionProof = (
   const lengths = new Map<number, (typeof semantic.geometryProperties)[number] | null>();
   const indexedProperties = new Map<number, (typeof semantic.geometryProperties)[number] | null>();
   const builtinIndices = new Map<string, (typeof semantic.geometryBuiltinArguments)[number] | null>();
+  const builtinSlots = new Map<string, (typeof semantic.geometryBuiltinArguments)[number][]>();
+  let canonicalOwner: boolean | undefined;
+  const hasCanonicalIndexedOwner = () => {
+    if (canonicalOwner !== undefined) return canonicalOwner;
+    const runtimeStatements = compiled.scalarProgram?.statements;
+    const selectedVersion = compiled.bindingVersions?.versionsById.get(consumerStatementId);
+    if (!runtimeStatements || runtimeStatements.length > maxInspectionNodes ||
+        !selectedVersion || selectedVersion.kind !== "declare" || !selectedVersion.initializer) return canonicalOwner = false;
+    const views = runtimeStatements.filter(statement => statement.bindingId === selectedVersion.bindingId);
+    const statement = views[0];
+    // The scalar program owns the canonical lowering and its execution clock.
+    // The binding-version view must retain that exact initializer, including
+    // its order, not another internally self-consistent typed tree.
+    return canonicalOwner = views.length === 1 && statement?.sourceOrder === selectedVersion.sourceOrder &&
+      statement.declaration.initializer === selectedVersion.initializer;
+  };
   if (semantic.references.length + semantic.geometryProperties.length + semantic.geometryBuiltinArguments.length > maxInspectionNodes) return undefined;
   for (const argument of semantic.geometryBuiltinArguments) {
+    const slot = argument.builtinName + ":" + argument.argumentIndex;
+    const entries = builtinSlots.get(slot) ?? [];
+    entries.push(argument);
+    builtinSlots.set(slot, entries);
     const target = argument.reference.target;
     if (target?.kind !== "collectionIndex") continue;
     const key = `${argument.builtinName}:${argument.argumentIndex}:${target.index.ast.span.start}`;
@@ -387,12 +407,48 @@ const sourceCollectionInspectionProof = (
       sameAuthoredOwner(target, node.elementName, { kind: "length" });
   };
 
+  for (const entries of builtinSlots.values()) entries.sort((a, b) => a.span.start - b.span.start);
   const indexedCall = (node: TypedScalarCallExpressionNode): boolean => {
-    if (!ordered || !canInspectOrdinaryGeometryCall(node, true)) return false;
+    if (!ordered || !hasCanonicalIndexedOwner() || !canInspectOrdinaryGeometryCall(node, true)) return false;
     let retained = false;
     for (const [slot, argument] of node.args.entries()) {
-      if (argument.kind === "scalar" || argument.target?.kind !== "geometryCollectionIndex") continue;
+      if (argument.kind === "scalar") continue;
       const target = argument.target;
+      if (!target) return false;
+      if (target.kind !== "geometryCollectionIndex") {
+        const sites = builtinSlots.get(node.name + ":" + slot) ?? [];
+        const i = lowerBound(sites.length, n => sites[n]!.span.start < node.nameSpan.end);
+        const site = sites[i];
+        if (!site || site.span.end > node.span.end || (sites[i + 1]?.span.start ?? Infinity) < node.span.end ||
+            site.endpointKey !== (argument.kind === "geometryEndpoint" ? argument.endpointKey : undefined) ||
+            site.expectedGeometryType !== (argument.kind === "geometryEndpoint" ? "path" : argument.expectedGeometryType))
+          return false;
+        const source = site.reference.target;
+        if (!source || (site.reference.resolution !== "resolved" && site.reference.resolution !== "deferred")) return false;
+        if (source.kind === "collectionIndex") {
+          const ordinal = source.index.ast;
+          const collection = compiled.moduleGeometryRuntime?.geometryCollectionNodesByValueId?.get(source.collectionValueId);
+          const owner = namespace.geometryArraySemanticAnalysis?.valuesByStatementId.get(source.collectionValueId);
+          if (ordinal.kind !== "numberLiteral" || !Number.isSafeInteger(ordinal.value) || ordinal.value < 0 ||
+              collection?.kind !== "leaf" || !owner || owner.statementIndex !== source.targetSourceOrder ||
+              owner.type.elementType !== source.elementInterfaceType || !sameSpan(source.referenceSpan, site.reference.span) ||
+              !sameAuthoredOwner({ statementId: owner.statementId, statementIndex: owner.statementIndex,
+                valueType: { kind: "array", elementType: { kind: source.elementInterfaceType } } },
+                owner.name, { kind: "length" })) return false;
+          const member = collection.targets[ordinal.value];
+          if (member?.kind !== "drawable" || target.statementId !== member.elementId ||
+              target.kind === "geometryValue" || target.pointKey !== member.pointKey ||
+              !ordinaryStage(target.stagePath) || !ordinaryStage(member.stagePath) ||
+              (member.geometryType !== target.geometryType && !(target.geometryType === "path" && member.geometryType === "line")))
+            return false;
+        } else {
+          const lowered = compiled.moduleGeometryRuntime?.resolveBuiltinTarget(source, [], site.expectedGeometryType);
+          if (lowered?.kind !== "drawable" || target.kind === "geometryValue" ||
+              lowered.elementId !== target.statementId || lowered.pointKey !== target.pointKey ||
+              !ordinaryStage(lowered.stagePath) || !ordinaryStage(target.stagePath)) return false;
+        }
+        continue;
+      }
       if (!target.index) return false;
       retained = true;
       const captured = builtinIndices.get(`${node.name}:${slot}:${target.index.span.start}`);
@@ -428,7 +484,8 @@ const sourceCollectionInspectionProof = (
   };
   const indexedProperty: CollectionInspectionProof["indexedProperty"] = node => {
     const argument = node.geometryCollectionPropertyArgument;
-    const target = argument?.target;
+    if (!argument || !hasCanonicalIndexedOwner()) return undefined;
+    const target = argument.target;
     const capture = indexedProperties.get(node.span.start);
     const authored = capture?.target;
     if (node.type?.kind !== "number" || node.elementId !== null || node.collectionValueId !== undefined ||

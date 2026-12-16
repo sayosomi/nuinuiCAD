@@ -5376,6 +5376,7 @@ describe("#2153 S2b canonical geometry builtin index", () => {
       "point P0 = coordinate(x: 0, y: 0)",
       "point P1 = coordinate(x: 50, y: 0)",
       "line A = segment(start: P0, end: P1)",
+      "line WrongPath = segment(start: (5, 5), end: (25, 5))",
       "const points: point[] = [P0, P1]",
       "const paths: path[] = [A]",
       "const pick: number = 1",
@@ -5415,6 +5416,31 @@ describe("#2153 S2b canonical geometry builtin index", () => {
           expect(select(start + bracket)).toBeNull();
         }
         if (name === "along") expect(select(source.indexOf("paths[0]") + "paths[".length)).toBeNull();
+        if (!group && name === "along") {
+          const ownerId = root.owner.versionId;
+          const version = doc.bindingVersions!.versionsById.get(ownerId)!;
+          const expression = version.initializer;
+          if (expression?.kind !== "call") throw new Error("missing compiled call");
+          const folded = expression.args[0];
+          const retained = expression.args[1];
+          if (folded?.kind !== "geometryReference" || !folded.target ||
+              retained?.kind !== "geometryReference" || retained.target?.kind !== "geometryCollectionIndex")
+            throw new Error("missing folded and retained operands");
+          const otherElement = fixture.elements.find(element => element.name === "WrongPath");
+          if (!otherElement) throw new Error("missing wrong-member control");
+          const rankChanged = { ...expression, args: expression.args.map((arg, i) => i === 1
+            ? { ...retained, target: { ...retained.target!, statementIndex: 0, targetSourceOrder: 0 } } : arg) };
+          const wrongMember = { ...expression, args: expression.args.map((arg, i) => i === 0
+            ? { ...folded, target: { ...folded.target!, statementId: otherElement.id } } : arg) };
+          for (const [initializer, replaceProgram] of [[rankChanged, false], [wrongMember, true]] as const) {
+            const versionsById = new Map(doc.bindingVersions!.versionsById);
+            versionsById.set(ownerId, { ...version, initializer } as typeof version);
+            const changed = { ...doc, bindingVersions: { ...doc.bindingVersions!, versionsById },
+              scalarProgram: replaceProgram ? { ...doc.scalarProgram!, statements: doc.scalarProgram!.statements.map(stmt =>
+                stmt.bindingId === version.bindingId ? { ...stmt, declaration: { ...stmt.declaration, initializer } } : stmt) } : doc.scalarProgram };
+            expect(queryDslEvaluationResult(changed, { line, character: source.indexOf("pathDistance") })).toBeNull();
+          }
+        }
         if (!group && name === "across") {
           const index = select(source.indexOf("points[0]") + "points[".length);
           if (!index?.selector) throw new Error("missing exact builtin index selector");
@@ -5506,6 +5532,21 @@ describe("#2153 S3 selected indexed geometry property", () => {
         }
         if (!target?.selector) throw new Error(`missing property selection for ${expr}`);
         expect(target.selector.targetPath).toEqual([]);
+        if (!group && expr.startsWith("paths")) {
+          const version = doc.bindingVersions!.versionsById.get(target.owner.versionId)!;
+          const root = version.initializer;
+          const arg = root?.kind === "geometryProperty" ? root.geometryCollectionPropertyArgument : undefined;
+          if (root?.kind !== "geometryProperty" || arg?.target?.kind !== "geometryCollectionIndex")
+            throw new Error("missing actual ordered property carrier");
+          const wrongOrder = arg.target.targetSourceOrder + 1;
+          const changedInitializer = { ...root, targetSourceOrder: wrongOrder,
+            geometryCollectionPropertyArgument: { ...arg, target: { ...arg.target,
+              targetSourceOrder: wrongOrder, statementIndex: wrongOrder } } };
+          const versionsById = new Map(doc.bindingVersions!.versionsById);
+          versionsById.set(version.id, { ...version, initializer: changedInitializer });
+          const changed = { ...doc, bindingVersions: { ...doc.bindingVersions!, versionsById } };
+          expect(queryDslEvaluationResult(changed, { line, character: offset })).toBeNull();
+        }
         for (const token of tokens) expect(query(expr.indexOf(token))?.selector).toEqual(target.selector);
         expect(query(expr.indexOf("#"))).toBeNull();
         const ordinal = query(expr.indexOf("[") + 1);
@@ -5563,4 +5604,67 @@ describe("#2153 S3 selected indexed geometry property", () => {
       }
     } finally { await rust.dispose(); }
   });
+});
+
+it.each([
+  ["paths[index ?? 0]#length", ["paths[index ?? 0]#length", "index ?? 0"], [30, 1]],
+  ["paths[match side { @first => 1 @second => 0 }]#length",
+    ["paths[match side { @first => 1 @second => 0 }]#length", "match side { @first => 1 @second => 0 }", "1"], [30, 1, 1]],
+] as const)("#2153 S3 retains actual borrowed control witnesses (%s)", async (expression, texts, values) => {
+  const lines = [
+    "nui 1",
+    "line Short = segment(start: (0, 0), end: (1, 0))",
+    "line Long = segment(start: (0, 0), end: (30, 0))",
+    "const paths: path[] = [Short, Long]",
+    "const count: number = paths.length",
+    expression.includes("??") ? "const index: number? = 1" : "const side: choice(first, second) = @first",
+    "const result: number = " + expression,
+  ];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const baselineInput = buildRustEvaluationInput(fixture.elements, options);
+    const baseline = await rust.evaluateInput(baselineInput);
+    const line = lines.length - 1;
+    const target = queryDslEvaluationResult(doc, { line, character: lines[line]!.indexOf("paths") });
+    if (!target?.selector) throw new Error("missing indexed property selection");
+    const selected = { ...options, inspectionSelector: target.selector };
+    const native = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, selected));
+    const reference = evaluateElementsReferencePayload(fixture.elements, selected);
+    const { inspectionResult, ...ordinary } = native;
+    expect(ordinary).toEqual(baseline);
+    expect(inspectionResult).toEqual(reference.inspectionResult);
+    for (const receipt of [native, reference]) {
+      const witness = readDslEvaluationResult(target, evaluationPayloadToResult(receipt));
+      expect(readDslScalarInspectionRows(doc, target, receipt.inspectionResult, witness)?.map(row => [
+        row.expression, row.value.value,
+      ])).toEqual(texts.map((text, i) => [text, values[i]]));
+    }
+  } finally { await rust.dispose(); }
+});
+
+it("#2153 keeps a nested geometry-property expression with no admitted scalar lowering out of Source inspection", () => {
+  const lines = [
+    "nui 1", "line Short = segment(start: (0, 0), end: (1, 0))",
+    "line Long = segment(start: (0, 0), end: (30, 0))", "const paths: path[] = [Short, Long]",
+    "const single: path[] = [Short]", "const count: number = paths.length",
+    "const result: number = paths[single[0]#length]#length",
+  ];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  const line = lines.length - 1;
+  const id = doc.statementMap!.statementIdByStatementIndex!.get(line)!;
+  const initializer = doc.bindingVersions!.versionsById.get(id)?.initializer;
+  // This compiler's evaluator-ready initializer has no numeric property
+  // carrier here. Do not lower it again or start a native inspection.
+  expect(initializer).toMatchObject({ kind: "noneLiteral", type: null });
+  for (const text of ["paths", "single", "length"]) {
+    expect(queryDslEvaluationResult(doc, { line, character: lines[line]!.indexOf(text) })).toBeNull();
+  }
 });

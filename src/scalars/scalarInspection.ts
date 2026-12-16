@@ -388,10 +388,23 @@ export const createScalarInspectionCapture = (
           // Never publish an index from a lookup that demanded another binding
           // or geometry. The retry uses the original reader and a fresh scratch.
           const scratch = new Map<TypedScalarExpression, ScalarEvaluation>();
+          const scratchWitnesses = new Map<TypedScalarExpression, { present: boolean } | { choice: string }>();
           let scratchBytes = 0;
           let invalidScratch = false;
           const result = lookup((node, evaluation) => {
             if (invalidScratch) return;
+            if (controlWitnesses.has(node)) {
+              if (controlWitnesses.get(node) !== null || scratchWitnesses.has(node) || evaluation.status !== "ok" ||
+                  !node.type || !scalarExpressionTypesEqual(evaluation.type, node.type) ||
+                  !scalarValueMatchesType(evaluation.type, evaluation.value)) { invalidScratch = true; return; }
+              if (evaluation.type.kind === "optional") scratchWitnesses.set(node, { present: evaluation.value.kind !== "none" });
+              else if (evaluation.type.kind === "choice" && evaluation.value.kind === "choice") {
+                scratchBytes += jsonStringBytes(evaluation.value.value);
+                if (exceeded(retained + scratchBytes)) { invalidScratch = true; return; }
+                scratchWitnesses.set(node, { choice: evaluation.value.value });
+              } else invalidScratch = true;
+              return;
+            }
             const value = valueFor(evaluation, node);
             if (!value || !childrenByNode.has(node) || values.has(node) || scratch.has(node) ||
                 values.size + scratch.size + controlWitnesses.size >= nodeBudget) {
@@ -404,9 +417,16 @@ export const createScalarInspectionCapture = (
           });
           if (result.status === "ok") {
             if (invalidScratch || !scratch.has(child.node)) invalid = true;
-            else for (const [node, evaluation] of scratch) {
-              scratch.delete(node);
-              frame.observe(node, evaluation);
+            else {
+              for (const [node, witness] of scratchWitnesses) {
+                scratchWitnesses.delete(node);
+                if ("choice" in witness) retained += jsonStringBytes(witness.choice);
+                controlWitnesses.set(node, witness);
+              }
+              for (const [node, evaluation] of scratch) {
+                scratch.delete(node);
+                frame.observe(node, evaluation);
+              }
             }
           }
           return result;
