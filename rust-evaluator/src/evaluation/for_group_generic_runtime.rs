@@ -242,6 +242,7 @@ impl<'a> GenericForGroupRuntime<'a> {
             } else if observing == local_loop_inspection::Observation::Parent {
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     request.retire_outer(
+                        &template_for_group_id,
                         iteration_index,
                         variable_value,
                         local_loop_inspection::Route::Generic,

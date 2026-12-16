@@ -4596,3 +4596,80 @@ it.each([false, true])("#2468 evaluates i*10+k+12 at each exact nested occurrenc
     }
   } finally { await rust.dispose(); }
 });
+
+it.each([false, true])("#2468 retires three actual numeric frames without inferring generated order (ordered=%s)", async ordered => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const prefix = ordered ? [
+      "for other in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const declaration = "      const v: number = i * 100 + j * 10 + k";
+    const fixture = fixtureFromSource([
+      "nui 1", ...prefix, "for i in range(min: 0, max: 1, step: 1) {",
+      "  for j in range(min: 0, max: 1, step: 1) {", "    for k in range(min: 0, max: 1, step: 1) {",
+      declaration, "      point P = coordinate(x: v, y: 0)", "    }", "  }", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+      line: 4 + prefix.length, character: declaration.lastIndexOf("+")
+    });
+    if (!target?.ancestor?.lineage || target.selected.kind !== "const-expression") throw new Error("missing deep canonical selection");
+    expect(target.ancestor.lineage).toHaveLength(2);
+    const options = optionsFor(fixture);
+    const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+    const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    expect(normal.errors).toEqual([]);
+    const result = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector }));
+    const { localLoopInspectionResult, ...ordinary } = result;
+    expect(ordinary).toEqual(normal);
+    expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, {
+      ...options, localLoopInspectionSelector
+    }).localLoopInspectionResult);
+    expect(localLoopInspectionResult?.rows.map(row => row.value.value)).toEqual([0, 1, 10, 11, 100, 101, 110, 111]);
+    expect(localLoopInspectionResult?.rows.map(row => row.path?.map(part => part.ordinal))).toEqual([
+      [0, 0, 0], [0, 0, 1], [0, 1, 0], [0, 1, 1], [1, 0, 0], [1, 0, 1], [1, 1, 0], [1, 1, 1]
+    ]);
+    expect(evaluationPayloadToResult(result).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+  } finally { await rust.dispose(); }
+});
+
+it.each([false, true].flatMap(ordered => ["group", "if"].map(wrapper => ({ wrapper, ordered }))))(
+  "#2468 observes only reached local declarations inside $wrapper (ordered=$ordered)", async ({ wrapper, ordered }) => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const prefix = ordered ? [
+      "for other in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const declaration = "    const v: number = i + 12";
+    const fixture = fixtureFromSource([
+      "nui 1", ...prefix, "for i in range(min: 0, max: 1, step: 1) {",
+      wrapper === "group" ? "  group G {" : "  if (i > 0) {", declaration, "    point P = coordinate(x: v, y: 0)", "  }", "}"
+    ].join("\n"), true);
+    const options = optionsFor(fixture);
+    const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    expect(normal.errors).toEqual([]);
+    for (const character of [declaration.indexOf("v:"), declaration.lastIndexOf("+")]) {
+      const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 3 + prefix.length, character });
+      if (!target || target.selected.kind === "binder") throw new Error("missing exact declaration in wrapper");
+      expect(target.selected.lexical?.kind).toBe(wrapper);
+      const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+      const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+      const result = await rust.evaluateInput(input);
+      const { localLoopInspectionResult, ...ordinary } = result;
+      expect(ordinary).toEqual(normal);
+      expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, {
+        ...options, localLoopInspectionSelector
+      }).localLoopInspectionResult);
+      expect(localLoopInspectionResult?.rows.map(row => [row.ordinal, row.value.value])).toEqual(
+        wrapper === "group" ? [[0, 12], [1, 13]] : [[1, 13]]
+      );
+      expect(localLoopInspectionResult?.unreached).toBe(wrapper === "if");
+      expect(evaluationPayloadToResult(result).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+    }
+  } finally { await rust.dispose(); }
+});

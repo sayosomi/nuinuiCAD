@@ -1,4 +1,4 @@
-import { createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
+import { localLoopAncestorIds, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
 import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { createScalarInspectionCapture, isScalarInspectionSelector, type ScalarInspectionFrame } from "../scalars/scalarInspection";
@@ -691,6 +691,7 @@ export const evaluateElements = (
   const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById) : undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;
   const localLoopRequest = options.localLoopInspectionSelector;
+  const localLoopAncestors = localLoopRequest?.ancestor ? localLoopAncestorIds(localLoopRequest) : undefined;
   let localLoopInvocations = 0;
   let nestedLoop: ReturnType<typeof createNestedNumericLoopInspection>;
   let nestedParentInvocations = 0;
@@ -3119,13 +3120,20 @@ export const evaluateElements = (
       // graph; a same-name value and final document history are not witnesses.
       const localConst = localSelection?.kind !== "binder" ? localSelection : undefined;
       const selectedVersion = localConst ? options.bindingVersions?.versionsById.get(localConst.statementId) : undefined;
-      const parentId = localLoopRequest?.ancestor?.ownerId;
       const selectedChain = selectedVersion?.control.ownerChain;
-      const selectedOwner = selectedChain?.at(-1);
+      const lexical = localConst?.lexical;
+      const branchOwner = lexical?.kind === "if" ? selectedChain?.at(-1) : undefined;
+      const selectedOwner = selectedChain?.at(lexical?.kind === "if" ? -2 : -1);
       const provenConst = localConst && selectedVersion?.kind === "declare" &&
         selectedVersion.bindingId === localConst.bindingId && selectedVersion.sourceOrder === localConst.sourceOrder &&
-        selectedVersion.scopeId === `for:${sourceForGroup.id}` && selectedChain?.length === (parentId ? 2 : 1) &&
-        (!parentId || selectedChain[0]?.kind === "forGroup" && selectedChain[0].ownerStatementId === parentId) &&
+        selectedVersion.scopeId === (lexical?.scopeId ?? `for:${sourceForGroup.id}`) &&
+        selectedChain?.length === (localLoopAncestors?.length ?? 0) + 1 + (lexical?.kind === "if" ? 1 : 0) &&
+        (lexical?.kind !== "if" || branchOwner?.kind === "conditionalBranch" && branchOwner.ownerStatementId === lexical.ownerId &&
+          branchOwner.scopeId === lexical.scopeId && branchOwner.branch === lexical.branch) &&
+        !localLoopAncestors?.some((id, index) => {
+          const parent = selectedChain[index];
+          return parent?.kind !== "forGroup" || parent.ownerStatementId !== id || parent.scopeId !== `for:${id}`;
+        }) &&
         selectedOwner?.kind === "forGroup" && selectedOwner.ownerStatementId === sourceForGroup.id &&
         selectedVersion.initialState.kind !== "poisoned" &&
         (localConst.kind === "const-expression" || selectedVersion.declaredType.kind === localConst.valueType) &&
@@ -3134,22 +3142,26 @@ export const evaluateElements = (
         (localConst.kind === "const-expression" ||
           (localConst.targetPath.length === 0 && localConst.targetSpan.start === localConst.rootSpan.start &&
             localConst.targetSpan.end === localConst.rootSpan.end));
-      const parentProof = parentId !== undefined && parentId === sourceForGroup.id && parentId === element.id &&
-        sourceForGroup.parentGroupId == null && ancestorOccurrencePath.length === 0 && iterationValueOverrides === undefined &&
-        forGroupElement.iterationSource === undefined;
-      const localParent = parentProof && localLoopRequest && ++nestedParentInvocations === 1
-        ? createNestedNumericLoopInspection(localLoopRequest, iterationValues.length) : undefined;
-      if (localParent) nestedLoop = localParent;
-      const outer = parentId !== undefined && ancestorOccurrencePath.length === 1 &&
-        ancestorIterationVariables.length === 1 && sourceForGroup.parentGroupId === parentId &&
-        ancestorOccurrencePath[0]?.templateForGroupId === parentId &&
-        ancestorIterationVariables[0]?.bindingId === `binding:iteration:${parentId}` &&
-        !ancestorIterationVariables[0]?.scalarValueOverride
-        ? { ordinal: ancestorOccurrencePath[0]!.iterationIndex, binder: ancestorIterationVariables[0]!.value } : undefined;
+      const ancestorDepth = localLoopAncestors?.indexOf(sourceForGroup.id) ?? -1;
+      const depth = ancestorDepth >= 0 ? ancestorDepth
+        : sourceForGroup.id === localLoopRequest?.ownerElementId ? localLoopAncestors?.length ?? -1 : -1;
+      const nestedPath = localLoopAncestors && depth >= 0 && ancestorOccurrencePath.length === depth &&
+        ancestorIterationVariables.length === depth && iterationValueOverrides === undefined && forGroupElement.iterationSource === undefined &&
+        (depth === 0 ? sourceForGroup.parentGroupId == null && element.id === sourceForGroup.id
+          : sourceForGroup.parentGroupId === localLoopAncestors[depth - 1] && element.id !== sourceForGroup.id) &&
+        ancestorOccurrencePath.every((step, i) => step.templateForGroupId === localLoopAncestors[i] &&
+          ancestorIterationVariables[i]?.bindingId === `binding:iteration:${step.templateForGroupId}` &&
+          !ancestorIterationVariables[i]?.scalarValueOverride)
+        ? ancestorOccurrencePath.map((step, i) => ({ ordinal: step.iterationIndex, binder: ancestorIterationVariables[i]!.value }))
+        : undefined;
+      if (nestedPath && depth === 0 && localLoopRequest && ++nestedParentInvocations === 1) {
+        nestedLoop = createNestedNumericLoopInspection(localLoopRequest);
+      }
       const observeLocalRange = localLoopRequest && (localSelection?.kind === "binder" || provenConst) &&
         localLoopRequest.ownerElementId === sourceForGroup.id &&
         localLoopRequest.ownerStatementId === sourceForGroup.id &&
-        (parentId ? outer && element.id !== sourceForGroup.id : sourceForGroup.id === element.id && sourceForGroup.parentGroupId == null) &&
+        (localLoopAncestors ? nestedPath && depth === localLoopAncestors.length
+          : sourceForGroup.id === element.id && sourceForGroup.parentGroupId == null) &&
         localLoopRequest.scopeId === `for:${sourceForGroup.id}` && localLoopRequest.iterationBindingId === iterationBindingId &&
         localLoopRequest.requiresExecutionOrdering === linearMutationEnabled &&
         (localLoopRequest.collection
@@ -3158,8 +3170,10 @@ export const evaluateElements = (
             forGroupElement.iterationElementType?.kind === localLoopRequest.collection.valueType
           : iterationValueOverrides === undefined && forGroupElement.iterationSource === undefined);
       const beginLocalLoopCapture = (route: "generic" | "ordered") => {
+        if (nestedPath && (ancestorDepth >= 0 || observeLocalRange)) {
+          return nestedLoop?.begin(nestedPath, route, iterationValues.length);
+        }
         if (!observeLocalRange) return undefined;
-        if (outer) return nestedLoop?.beginInner(outer.ordinal, outer.binder, route, iterationValues.length);
         localLoopInspectionResult = undefined;
         if (++localLoopInvocations !== 1) return undefined;
         return createLocalLoopInspectionCapture(localLoopRequest, { route, iterationCount: iterationValues.length });
@@ -3271,7 +3285,7 @@ export const evaluateElements = (
           ...(iterationValueOverrides ? { iterationValueOverrides } : {}),
           ...(iterationRecordFieldOverrides ? { iterationRecordFieldOverrides } : {}),
           statements,
-          ...(localLoopCapture || localParent ? {
+          ...(localLoopCapture ? {
             ...(localLoopCapture && provenConst && selectedVersion ? {
               inspectionDeclaration: {
                 versionId: selectedVersion.id,
@@ -3298,12 +3312,9 @@ export const evaluateElements = (
               if (frame.loopScopeId !== mutationOwner.scopeId || frame.iterationBindingId !== iterationBindingId ||
                   observedExit !== context.iterationIndex || frame.iterationIndex !== context.iterationIndex ||
                   binder !== (localLoopRequest?.collection ? prepared : context.iterationValue)) {
-                localLoopCapture?.finish("aborted");
-                localParent?.finish("aborted");
+                localLoopCapture.finish("aborted");
                 return;
               }
-              localParent?.retireOuter(context.iterationIndex, context.iterationValue);
-              if (!localLoopCapture) return;
               const witness = { route: "ordered", terminal: "committed" } as const;
               const member = memberFor(prepared);
               const position = context.iterationValue;
@@ -3354,7 +3365,7 @@ export const evaluateElements = (
           } : {})
         }, (statement, context) => {
           if (statement.kind === "exit") {
-            if ((localLoopCapture || localParent) && statement.sourceOrder === mutationOwner.exitSourceOrder) observedExit = context.iterationIndex;
+            if (localLoopCapture && statement.sourceOrder === mutationOwner.exitSourceOrder) observedExit = context.iterationIndex;
             return "completed";
           }
           if (expandedIteration !== context.iterationIndex) {
@@ -3409,10 +3420,9 @@ export const evaluateElements = (
           return "completed";
         });
         const completion = outcome === "completed" ? "complete" : "aborted";
-        if (localLoopCapture && (outer || localLoopInvocations === 1)) {
+        if (localLoopCapture && (nestedPath || localLoopInvocations === 1)) {
           localLoopInspectionResult = localLoopCapture.finish(completion);
         }
-        if (localParent) localLoopInspectionResult = localParent.finish(completion);
         if (outcome === "stopped") return;
         return;
       }
@@ -3454,7 +3464,7 @@ export const evaluateElements = (
           if (ownedTemplateIds.has(row.templateElementId)) forGroupGeneratedRows.push(row);
         }
         let peekSelectedBinding: ((bindingId: BindingId) => ScalarEvaluation | undefined) | undefined;
-        const expressionBudget = localLoopCapture && localConst?.kind === "const-expression"
+        const expressionBudget = localLoopCapture && provenConst && localConst?.kind === "const-expression"
           ? localLoopCapture.budgetForNext() : undefined;
         const expressionProbe = expressionBudget && localConst
           ? createLocalLoopExpressionProbe(localConst, "generic", expressionBudget) : undefined;
@@ -3486,14 +3496,13 @@ export const evaluateElements = (
           commitGeometryCollectionCarries();
           commitGeometryCarries();
         });
-        localParent?.retireOuter(iterationIndex, iterationVariable.value);
         if (localLoopCapture) {
           const witness = { route: "generic", terminal: "retired" } as const;
           const member = memberFor(iterationVariable.scalarValueOverride);
-          if (localConst) localRangeFrameObservers?.delete(childAncestorIterationVariables);
+          if (provenConst && localConst) localRangeFrameObservers?.delete(childAncestorIterationVariables);
           if (member === "failed") {
             localLoopCapture.retire(iterationIndex, iterationVariable.value, witness, { kind: "failed" });
-          } else if (localConst) {
+          } else if (provenConst && localConst) {
             const observed = peekSelectedBinding?.(localConst.bindingId);
             if (localConst.kind === "const-expression") {
               retireConstExpression(localLoopCapture, iterationIndex, iterationVariable.value, witness, observed, expressionProbe, member);
@@ -3502,8 +3511,7 @@ export const evaluateElements = (
             { kind: "success", value: member ?? { kind: "number", value: iterationVariable.value }, nodes: 1 }, member);
         }
       }
-      if (localLoopCapture && (outer || localLoopInvocations === 1)) localLoopInspectionResult = localLoopCapture.finish("complete");
-      if (localParent) localLoopInspectionResult = localParent.finish("complete");
+      if (localLoopCapture && (nestedPath || localLoopInvocations === 1)) localLoopInspectionResult = localLoopCapture.finish("complete");
       return;
     }
 

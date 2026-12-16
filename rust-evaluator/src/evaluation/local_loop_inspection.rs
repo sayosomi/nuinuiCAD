@@ -47,19 +47,66 @@ pub(super) enum Observation {
     Parent,
 }
 
+#[derive(Clone, Copy, PartialEq, serde::Serialize)]
+struct Step {
+    ordinal: usize,
+    binder: f64,
+}
+
+struct ParentInvocation {
+    runtime_id: String,
+    path: Vec<Step>,
+    route: Route,
+    count: usize,
+    next: usize,
+    receipt: Option<Step>,
+}
+
 struct AncestorState {
-    id: String,
-    parent: Option<(Route, usize)>,
-    next_parent: usize,
+    ids: Vec<String>,
+    stack: Vec<ParentInvocation>,
+    started: bool,
     child_route: Option<Route>,
-    active: Option<(usize, f64, bool)>,
+    child_path: Option<Vec<Step>>,
     child_seen: usize,
+}
+
+struct LexicalOwner {
+    scope: String,
+    conditional: Option<(String, String)>,
+}
+
+impl LexicalOwner {
+    fn parse(value: &Value) -> Option<Self> {
+        let m = value.as_object()?;
+        let owner = m.get("ownerId")?.as_str()?;
+        let scope = m.get("scopeId")?.as_str()?;
+        if owner.is_empty() || owner.len() > MAX_BYTES {
+            return None;
+        }
+        let conditional = match m.get("kind")?.as_str()? {
+            "group" if m.len() == 3 && scope == format!("group:{owner}") => None,
+            "if" if m.len() == 4 => {
+                let branch = m.get("branch")?.as_str()?;
+                if !matches!(branch, "then" | "else") || scope != format!("if:{owner}:{branch}") {
+                    return None;
+                }
+                Some((owner.into(), branch.into()))
+            }
+            _ => return None,
+        };
+        Some(Self {
+            scope: scope.into(),
+            conditional,
+        })
+    }
 }
 
 pub(crate) struct LocalConstAddress {
     pub(crate) selector: InspectionSelector,
     pub(crate) statement_id: String,
     expected: ScalarType,
+    lexical: Option<LexicalOwner>,
     pub(crate) expression: bool,
 }
 
@@ -70,7 +117,7 @@ impl LocalConstAddress {
         let binding = m.get("bindingId")?.as_str()?;
         let expression = m.get("kind")?.as_str()? == "const-expression";
         let path = m.get("targetPath")?.as_array()?;
-        if m.len() != 8
+        if m.len() != 8 + usize::from(m.contains_key("lexical"))
             || path.len() >= MAX_NODES
             || statement.is_empty()
             || statement.len() > MAX_BYTES
@@ -94,10 +141,16 @@ impl LocalConstAddress {
             projected["versionId"] = json!(statement);
             projected["statementId"] = json!(statement);
         }
+        let lexical = if let Some(owner) = m.get("lexical") {
+            Some(LexicalOwner::parse(owner)?)
+        } else {
+            None
+        };
         Some(Self {
             selector: InspectionSelector::parse(&projected)?,
             statement_id: statement.into(),
             expected,
+            lexical,
             expression,
         })
     }
@@ -298,20 +351,45 @@ impl LocalLoopInspection {
         let ancestor = if let Some(ancestor) = fields.get("ancestor") {
             let fields = ancestor.as_object()?;
             let id = fields.get("ownerId")?.as_str()?;
-            if collection.is_some()
-                || fields.len() != 1
-                || id.is_empty()
-                || id.len() > MAX_BYTES
-                || id == owner
-            {
+            if collection.is_some() || id.is_empty() || id.len() > MAX_BYTES || id == owner {
                 return None;
             }
+            let ids = if let Some(lineage) = fields.get("lineage") {
+                let values = lineage.as_array()?;
+                if fields.len() != 2
+                    || values.len() < 2
+                    || values.len() >= MAX_NODES
+                    || values.last().and_then(Value::as_str) != Some(id)
+                {
+                    return None;
+                }
+                let mut length = 0usize;
+                let mut unique = std::collections::HashSet::new();
+                let mut ids = Vec::with_capacity(values.len());
+                for item in values {
+                    let item = item.as_str()?;
+                    length = length.checked_add(item.len())?;
+                    if item.is_empty()
+                        || item == owner
+                        || length > MAX_BYTES
+                        || !unique.insert(item)
+                    {
+                        return None;
+                    }
+                    ids.push(item.to_owned());
+                }
+                ids
+            } else if fields.len() == 1 {
+                vec![id.into()]
+            } else {
+                return None;
+            };
             Some(AncestorState {
-                id: id.into(),
-                parent: None,
-                next_parent: 0,
+                ids,
+                stack: Vec::new(),
+                started: false,
                 child_route: None,
-                active: None,
+                child_path: None,
                 child_seen: 0,
             })
         } else {
@@ -355,8 +433,11 @@ impl LocalLoopInspection {
             return Observation::None;
         };
         let instance_id = instance.get("id").and_then(Value::as_str);
-        let parent = self.ancestor.as_ref().is_some_and(|a| a.id == template_id);
-        if !parent && template_id != self.owner {
+        let parent_depth = self
+            .ancestor
+            .as_ref()
+            .and_then(|a| a.ids.iter().position(|id| id == template_id));
+        if parent_depth.is_none() && template_id != self.owner {
             return Observation::None;
         }
         if !self.valid
@@ -368,40 +449,72 @@ impl LocalLoopInspection {
             return Observation::None;
         }
         if let Some(outer) = &mut self.ancestor {
-            if parent {
-                if !ancestors.0.is_empty()
-                    || !ancestors.1.is_empty()
-                    || instance_id != Some(template_id)
-                    || template
-                        .get("parentGroupId")
-                        .is_some_and(|value| !value.is_null())
-                    || outer.parent.is_some()
+            let depth = parent_depth.unwrap_or(outer.ids.len());
+            if depth != outer.stack.len()
+                || ancestors.0.len() != depth
+                || ancestors.1.len() != depth
+            {
+                self.invalidate();
+                return Observation::None;
+            }
+            let Some(runtime_id) = instance_id else {
+                self.invalidate();
+                return Observation::None;
+            };
+            if depth == 0 {
+                if runtime_id != template_id
+                    || template.get("parentGroupId").is_some_and(|v| !v.is_null())
+                    || outer.started
                 {
                     self.invalidate();
                     return Observation::None;
                 }
-                outer.parent = Some((route, count));
+                outer.started = true;
+            } else if runtime_id == template_id
+                || template["parentGroupId"].as_str() != Some(&outer.ids[depth - 1])
+            {
+                self.invalidate();
+                return Observation::None;
+            }
+            let mut path = Vec::with_capacity(depth);
+            for (i, (step, variable)) in ancestors.0.iter().zip(ancestors.1).enumerate() {
+                let Some(binder) = variable
+                    .get("value")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())
+                else {
+                    self.invalidate();
+                    return Observation::None;
+                };
+                let frame = &outer.stack[i];
+                if step.template_for_group_id != outer.ids[i]
+                    || step.iteration_index != frame.next
+                    || frame.next >= frame.count
+                    || variable["id"].as_str()
+                        != Some(format!("{}:iteration", frame.runtime_id).as_str())
+                    || frame.receipt.is_some()
+                    || frame.path != path
+                {
+                    self.invalidate();
+                    return Observation::None;
+                }
+                path.push(Step {
+                    ordinal: step.iteration_index,
+                    binder,
+                });
+            }
+            if parent_depth.is_some() {
+                outer.stack.push(ParentInvocation {
+                    runtime_id: runtime_id.into(),
+                    path,
+                    route,
+                    count,
+                    next: 0,
+                    receipt: None,
+                });
                 return Observation::Parent;
             }
-            let ([parent_step], [parent_variable]) = ancestors else {
-                self.invalidate();
-                return Observation::None;
-            };
-            let value = parent_variable.get("value").and_then(Value::as_f64);
-            let Some((_, parent_count)) = outer.parent else {
-                self.invalidate();
-                return Observation::None;
-            };
-            if template.get("parentGroupId").and_then(Value::as_str) != Some(outer.id.as_str())
-                || instance_id.is_none()
-                || instance_id == Some(template_id)
-                || parent_step.template_for_group_id != outer.id
-                || parent_variable["id"].as_str()
-                    != Some(format!("{}:iteration", outer.id).as_str())
-                || parent_step.iteration_index != outer.next_parent
-                || outer.next_parent >= parent_count
-                || !value.is_some_and(f64::is_finite)
-                || outer.active.is_some()
+            if outer.child_path.is_some()
                 || self.invocation.is_some()
                 || outer.child_route.is_some_and(|prior| prior != route)
             {
@@ -410,11 +523,7 @@ impl LocalLoopInspection {
             }
             outer.child_route = Some(route);
             outer.child_seen = 0;
-            outer.active = Some((
-                parent_step.iteration_index,
-                value.unwrap_or_default(),
-                false,
-            ));
+            outer.child_path = Some(path);
         } else if !ancestors.0.is_empty()
             || !ancestors.1.is_empty()
             || instance_id != Some(template_id)
@@ -430,18 +539,22 @@ impl LocalLoopInspection {
         Observation::Selected
     }
 
-    pub(super) fn retire_outer(&mut self, ordinal: usize, binder: f64, route: Route) {
+    pub(super) fn retire_outer(&mut self, owner: &str, ordinal: usize, binder: f64, route: Route) {
         if let Some(parent) = &mut self.ancestor {
-            if self.valid
-                && parent
-                    .parent
-                    .is_some_and(|(current, count)| current == route && ordinal < count)
-                && parent.next_parent == ordinal
-                && parent.active == Some((ordinal, binder, true))
-            {
-                parent.active = None;
-                parent.next_parent += 1;
-                return;
+            let depth = parent.stack.len().checked_sub(1);
+            if depth.is_some_and(|depth| parent.ids.get(depth).is_some_and(|id| id == owner)) {
+                if let Some(frame) = parent.stack.last_mut() {
+                    if self.valid
+                        && frame.route == route
+                        && ordinal < frame.count
+                        && frame.next == ordinal
+                        && frame.receipt == Some(Step { ordinal, binder })
+                    {
+                        frame.receipt = None;
+                        frame.next += 1;
+                        return;
+                    }
+                }
             }
         }
         self.invalidate();
@@ -510,31 +623,46 @@ impl LocalLoopInspection {
         let Some(owner) = self.selector["iterationBindingId"].as_str() else {
             return false;
         };
-        if let Some(parent) = &self.ancestor {
-            owners.len() == 2
-                && owners.contains(owner)
-                && owners.contains(&format!("binding:iteration:{}", parent.id))
-        } else {
-            owners.len() == 1 && owners.contains(owner)
-        }
+        let ancestors: &[_] = self
+            .ancestor
+            .as_ref()
+            .map_or(&[], |parent| parent.ids.as_slice());
+        owners.len() == ancestors.len() + 1
+            && owners.contains(owner)
+            && ancestors
+                .iter()
+                .all(|id| owners.contains(&format!("binding:iteration:{id}")))
     }
 
     pub(crate) fn exact_ordered_owner_chain(&self, control: &Value, selected_owner: &str) -> bool {
         let Some(chain) = control.get("ownerChain").and_then(Value::as_array) else {
             return false;
         };
+        let ancestors: &[_] = self
+            .ancestor
+            .as_ref()
+            .map_or(&[], |parent| parent.ids.as_slice());
+        let lexical = self
+            .address
+            .as_ref()
+            .and_then(|address| address.lexical.as_ref());
+        let conditional = lexical.and_then(|owner| owner.conditional.as_ref());
         let exact = |row: &Value, id: &str| {
             row["kind"] == "forGroup"
                 && row["ownerStatementId"] == id
                 && row["scopeId"] == format!("for:{id}")
         };
-        match (&self.ancestor, chain.as_slice()) {
-            (None, [selected]) => exact(selected, selected_owner),
-            (Some(outer), [parent, selected]) => {
-                exact(parent, &outer.id) && exact(selected, selected_owner)
-            }
-            _ => false,
-        }
+        chain.len() == ancestors.len() + 1 + usize::from(conditional.is_some())
+            && chain.iter().zip(ancestors).all(|(row, id)| exact(row, id))
+            && exact(&chain[ancestors.len()], selected_owner)
+            && lexical.map_or(true, |owner| control["scopeId"] == owner.scope)
+            && conditional.map_or(true, |(id, branch)| {
+                let row = &chain[ancestors.len() + 1];
+                row["kind"] == "conditionalBranch"
+                    && row["ownerStatementId"] == *id
+                    && row["branch"] == *branch
+                    && row["scopeId"] == format!("if:{id}:{branch}")
+            })
     }
 
     pub(crate) fn generic_probe(
@@ -652,7 +780,7 @@ impl LocalLoopInspection {
         if self
             .ancestor
             .as_ref()
-            .is_some_and(|outer| outer.id == owner)
+            .is_some_and(|outer| outer.ids.iter().any(|id| id == owner))
         {
             let binder = context.iteration_value;
             if context.loop_scope_id != format!("for:{owner}")
@@ -661,7 +789,7 @@ impl LocalLoopInspection {
             {
                 return self.invalidate();
             }
-            return self.retire_outer(context.iteration_index, binder, Route::Ordered);
+            return self.retire_outer(owner, context.iteration_index, binder, Route::Ordered);
         }
         if owner != self.owner
             || !self
@@ -758,15 +886,13 @@ impl LocalLoopInspection {
         }
         let flat_ordinal = self.seen;
         let path = if let Some(parent) = &mut self.ancestor {
-            let Some((outer_ordinal, outer_binder, false)) = parent.active else {
+            let Some(path) = &parent.child_path else {
                 return self.invalidate();
             };
             parent.child_seen += 1;
-            Some(
-                json!([{"ordinal":outer_ordinal, "binder":outer_binder}, {"ordinal":ordinal, "binder":binder}]),
-            )
+            !path.is_empty()
         } else {
-            None
+            false
         };
         self.seen += 1;
         let outcome = match outcome {
@@ -812,8 +938,18 @@ impl LocalLoopInspection {
             "value": null
         });
         row["value"] = value;
-        if let Some(path) = path {
-            row["path"] = path;
+        if path {
+            let path = self
+                .ancestor
+                .as_ref()
+                .and_then(|parent| parent.child_path.as_ref())
+                .expect("selected frame path");
+            let complete = path
+                .iter()
+                .copied()
+                .chain(std::iter::once(Step { ordinal, binder }))
+                .collect::<Vec<_>>();
+            row["path"] = json!(complete);
         }
         if let Some(member) = member {
             if binder != ordinal as f64 {
@@ -837,15 +973,27 @@ impl LocalLoopInspection {
             match observation {
                 Observation::None => {}
                 Observation::Parent => {
-                    self.finished = self.valid
-                        && completed
-                        && outer.active.is_none()
-                        && outer
-                            .parent
-                            .is_some_and(|(_, count)| count == outer.next_parent);
-                    self.valid &= self.finished;
+                    let Some(frame) = outer.stack.pop() else {
+                        return self.invalidate();
+                    };
+                    if !self.valid
+                        || !completed
+                        || frame.receipt.is_some()
+                        || frame.next != frame.count
+                    {
+                        return self.invalidate();
+                    }
+                    if let Some(parent) = outer.stack.last_mut() {
+                        parent.receipt = frame.path.last().copied();
+                        if parent.receipt.is_none() {
+                            self.invalidate();
+                        }
+                    } else {
+                        self.finished = true;
+                    }
                 }
                 Observation::Selected => {
+                    let path = outer.child_path.take();
                     if self.valid
                         && completed
                         && self
@@ -853,9 +1001,11 @@ impl LocalLoopInspection {
                             .take()
                             .is_some_and(|(_, count)| count == outer.child_seen)
                     {
-                        if let Some((_, _, finished)) = &mut outer.active {
-                            *finished = true;
-                            return;
+                        if let Some(parent) = outer.stack.last_mut() {
+                            parent.receipt = path.and_then(|path| path.last().copied());
+                            if parent.receipt.is_some() {
+                                return;
+                            }
                         }
                     }
                     self.invalidate();
