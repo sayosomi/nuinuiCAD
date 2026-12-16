@@ -33,7 +33,9 @@ const compile = async (
             normalizedSource: ["nui 1", "export module Piece() {",
               `  point P = coordinate(x:${other ? 90 : 7},y:2)`, "  const Width: number = 7",
               other ? "  const colors: number[] = [98]" : "  const colors: number[] = [3, 20, 9]",
-              "  export { P, Width, Colors: colors }", "}"].join("\n")
+              "  style Ink {", other ? "    width: 9px," : "    width: 4px,", "  }",
+              "  line Stitch[Ink] = segment(start:(0,0),end:(20,0))",
+              "  export { P, Width, Colors: colors, Stroke: Stitch }", "}"].join("\n")
           }
         };
       }
@@ -268,4 +270,38 @@ it.each([".length", "[1]"] as const)("preserves the saved public collection behi
     expect(queryDslReferenceSpellingEdits(source, { ...compiled, moduleRuntimeContext: after.runtime }, from + 2)).toEqual({});
     expect((await compile(input, new SavedDocumentArtifactCache(), true)).query(from + 2)).toEqual({});
   }
+});
+
+it.each([
+  ["Cut", "expand", "::Cut"], ["::Cut", "shorten", "Cut"]
+] as const)("preserves the effective Style width of the saved public drawable %s", async (receiver, direction, replacement) => {
+  const cache = new SavedDocumentArtifactCache();
+  const fixture = (name: string) => [
+    "nui 1", 'import "./lib.nui" as lib', 'import "./other.nui" as other',
+    "instance Cut = lib::Piece()", "instance Decoy = other::Piece()",
+    `const Read: number = ${name}.Stroke#style#width // keep`, "point Probe = coordinate(x: Read, y: 0)"
+  ].join("\n");
+  const input = fixture(receiver);
+  const { compiled, query, runtime, source } = await compile(input, cache);
+  const from = input.lastIndexOf(receiver);
+  const edit = query(from + 2)[direction];
+  expect(edit).toEqual({ from, to: from + receiver.length, expectedText: receiver, newText: replacement });
+  expect(query(input.indexOf("#width") + 2)).toEqual({});
+  const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+  expect(changed).toBe(fixture(replacement));
+  const ids = runtime.documentFor(rootId)?.statementIdByStatementIndex;
+  const after = await compile(changed, cache, false, ids);
+  const identity = (candidate: typeof compiled) => {
+    expect(candidate.diagnostics).toEqual([]);
+    const version = candidate.bindingVersions?.versionsById.get(ids!.get(5)!);
+    const node = version?.kind === "declare" ? version.initializer : undefined;
+    expect(node).toMatchObject({ kind: "geometryProperty", property: "style.width" });
+    if (node?.kind !== "geometryProperty" || !node.elementId) throw new Error("missing exact drawable");
+    const origin = candidate.moduleMaterialization?.originByRuntimeElementId.get(node.elementId);
+    expect(origin).toMatchObject({ sourceIdentity: { documentId: libId }, instancePath: [ids?.get(3)] });
+    return origin?.sourceIdentity;
+  };
+  expect(identity(after.compiled)).toEqual(identity(compiled));
+  expect(after.runtime.graph.dependencyFingerprints).toEqual(runtime.graph.dependencyFingerprints);
+  expect(queryDslReferenceSpellingEdits(source, { ...compiled, moduleRuntimeContext: after.runtime }, from + 2)).toEqual({});
 });

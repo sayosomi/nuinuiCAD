@@ -3118,12 +3118,17 @@ const rootPublicStyleWidthSpellingAt = (
   statementId: string, caret: number
 ) => {
   if (use.kind !== "typedDeclaration" || use.bindingKind !== "const" || use.valueType?.kind !== "number" ||
-      !use.payloadSpans.initializer || compiled.moduleRuntimeContext) return null;
+      !use.payloadSpans.initializer) return null;
   const analysis = compiled.moduleSemanticAnalysis;
   const namespace = compiled.sourceLexicalNamespace;
   const map = compiled.statementMap;
   const scope = namespace?.scopeIndex;
+  const runtime = compiled.moduleRuntimeContext;
   if (!analysis || !namespace || !map || !scope || scope.scopeOfStatement.get(useIndex) !== scope.rootScopeId) return null;
+  const root = runtime?.documentFor(runtime.rootDocumentId);
+  if (runtime && (!runtime.valid || analysis.documentId !== runtime.rootDocumentId ||
+      root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
+      root.source.normalizedSource !== source.normalizedSource || root.statementIdByStatementIndex.get(useIndex) !== statementId)) return null;
   const declarationVersion = compiled.bindingVersions?.versionsById.get(statementId);
   const node = declarationVersion?.kind === "declare" ? declarationVersion.initializer : undefined;
   const authored = analysis.rootScalarExpressionsByStatementId.get(statementId);
@@ -3166,6 +3171,25 @@ const rootPublicStyleWidthSpellingAt = (
   const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(node.elementId);
   if (origin?.kind !== "moduleBody" || origin.instancePath.length !== 1 ||
       origin.instancePath[0] !== declaration.statementId) return null;
+  if (runtime) {
+    const receiver = resolveSourcePublicModuleMemberReceiver(namespace, useIndex, read.reference.path, analysis, runtime);
+    const instance = proveModuleInstance(compiled, receiver?.instance);
+    const owner = receiver?.owner;
+    const definitionId = receiver?.instance.callee?.definitionIdentity;
+    if (!receiver || !instance || !definitionId || !owner || owner.documentId === runtime.rootDocumentId ||
+        owner.source.kind !== "dependency-saved" || owner.sourceIdentity.kind !== "dependency-saved" ||
+        owner.source.savedSourceFingerprint !== owner.sourceIdentity.savedSourceFingerprint ||
+        target.instanceIdentity?.documentId !== runtime.rootDocumentId ||
+        target.instanceIdentity.localIdentity !== declaration.statementId ||
+        root?.statementIdByStatementIndex.get(target.instanceStatementIndex) !== declaration.statementId ||
+        target.exportedIdentity?.documentId !== owner.documentId ||
+        target.exportedIdentity.localIdentity !== origin.sourceStatementId ||
+        origin.sourceIdentity?.documentId !== owner.documentId ||
+        origin.sourceIdentity.localIdentity !== origin.sourceStatementId ||
+        origin.moduleDefinitionIdentity?.documentId !== definitionId.documentId ||
+        origin.moduleDefinitionIdentity.localIdentity !== definitionId.localIdentity ||
+        owner.statementIdByStatementIndex.get(origin.sourceStatementIndex) !== origin.sourceStatementId) return null;
+  }
   const resolve = compiled.moduleGeometryRuntime?.resolveRootAuthoredDrawableMember;
   if (resolve?.(useIndex, read.reference.path, member.name) !== node.elementId) return null;
   const bindingProof = (candidate: string) => {
