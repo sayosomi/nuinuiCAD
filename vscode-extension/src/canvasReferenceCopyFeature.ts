@@ -1,6 +1,7 @@
 import { CANVAS_REFERENCE_COPY_ARRAY_KEY, validCanvasReferenceCopyGeneratedIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
 import type { CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import type {
+  CanvasReferenceCopyBatchPresentation,
   CanvasReferenceCopyBatchRefusal,
   CanvasReferenceCopyFromWebview,
   CanvasReferenceCopyIdentity,
@@ -11,7 +12,7 @@ import {
   referencePickReferenceKey
 } from "../../src/vscode/referencePickProtocol";
 import { isNumericComputedGeometryProperty } from "../../src/geometry/numericExpressions";
-import { writeCanonicalReferenceArrayToClipboard, writeCanonicalReferenceToClipboard } from "./referenceClipboard";
+import { formatCanonicalReferenceArray, writeCanonicalReferenceArrayToClipboard, writeCanonicalReferenceToClipboard } from "./referenceClipboard";
 
 type BatchMember = {
   identity: CanvasReferenceCopyIdentity;
@@ -35,6 +36,7 @@ type Invocation = {
   id: number;
   phase: "opening" | "choosing" | "checking" | "confirming" | "finalizing";
   leafKey?: string;
+  previewText?: string;
 };
 
 /** One proof and one invocation, owned by a single existing Canvas session. */
@@ -208,13 +210,25 @@ export const createCanvasReferenceCopyFeature = ({
       return false;
     }
   };
+  const authoredRolesFor = (identity: CanvasReferenceCopyIdentity): true | undefined =>
+    typeof stagedAuthoredGeometry === "function" ? stagedAuthoredGeometry(identity) : stagedAuthoredGeometry;
   const start = async (request: Invocation): Promise<void> => {
     invocation = request;
     if (!await awaitGraph(request) || !isCurrent(request)) { finish(request); return; }
     request.phase = "choosing";
     try {
-      if (!await post({ type: "canvasReferenceCopyOpen", requestId: request.id, generation: request.proof.identity.generation,
-        ...(request.proof.batch ? { batch: true as const } : {}) })) finish(request);
+      const { batch, identity } = request.proof;
+      const common = { type: "canvasReferenceCopyOpen" as const, requestId: request.id, generation: identity.generation };
+      if (!batch) {
+        if (!await post(common)) finish(request);
+        return;
+      }
+      const stamp = { incarnationId: identity.incarnationId, count: batch.identities.length };
+      const batchPresentation: CanvasReferenceCopyBatchPresentation = batch.rejections.length
+        ? { ...stamp, kind: "refusal" }
+        : { ...stamp, kind: "preview", text: formatCanonicalReferenceArray(batch.references, authoredRolesFor(identity)) };
+      if (batchPresentation.kind === "preview") request.previewText = batchPresentation.text;
+      if (!isCurrent(request) || !await post({ ...common, batch: true, batchPresentation })) finish(request);
     } catch {
       finish(request);
     }
@@ -266,11 +280,13 @@ export const createCanvasReferenceCopyFeature = ({
     invocation = null;
     writing = true;
     try {
-      const authoredRoles = typeof stagedAuthoredGeometry === "function"
-        ? stagedAuthoredGeometry(request.proof.identity) : stagedAuthoredGeometry;
+      const authoredRoles = authoredRolesFor(request.proof.identity);
       if (batch) {
         if (batch.rejections.length) rejectBatch(batch.rejections);
-        else await writeCanonicalReferenceArrayToClipboard(batch.references, authoredRoles);
+        else if (request.previewText !== undefined &&
+            formatCanonicalReferenceArray(batch.references, authoredRoles) === request.previewText) {
+          await writeCanonicalReferenceArrayToClipboard(batch.references, authoredRoles);
+        }
       } else if (leaf) {
         await writeCanonicalReferenceToClipboard(leaf.reference, leaf.kind === "numericProperty" ? leaf.property : undefined, authoredRoles);
       }

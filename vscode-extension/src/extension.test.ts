@@ -3533,6 +3533,20 @@ describe("VS Code production document lifecycle", () => {
         })));
         await act(async () => { await Promise.all([...pending]); });
       };
+      const confirmReferenceArray = async (literal: string, count: number, beforeInvocation: number, mode: "enter" | "click" = "enter") => {
+        const tree = await screen.findByRole("tree", { name: "Copy Reference" });
+        const row = within(tree).getByRole("treeitem", { name: literal });
+        expect(within(tree).getAllByRole("treeitem")).toEqual([row]);
+        expect(within(tree).getByRole("heading", { name: `${count} references` })).toBeVisible();
+        expect(row).toHaveAttribute("aria-selected", "true");
+        await vi.waitFor(() => expect(row.closest("[data-canvas-reference-array]")).toHaveAttribute("data-array-preview-presented", "true"));
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(beforeInvocation);
+        await act(async () => {
+          if (mode === "click") fireEvent.click(row);
+          else fireEvent.keyDown(tree, { key: "Enter" });
+          await Promise.all([...pending]);
+        });
+      };
       if (publicMultiCopyProbe) {
         for (const [index, subject] of subjects.entries()) {
           const p = worldToScreen(subject, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
@@ -3543,7 +3557,9 @@ describe("VS Code production document lifecycle", () => {
           });
         }
         await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanExplainMultiCopy")).toBe(true));
+        const prePublicWrites = mocks.writeReferenceClipboard.mock.calls.length;
         await act(async () => { await command({ canvasCopyShortcut: true }); await Promise.all([...pending]); });
+        await confirmReferenceArray("[Root.Out, G1::I.Out, G2::I.Out]", 3, prePublicWrites);
         await vi.waitFor(() => expect(mocks.writeReferenceClipboard)
           .toHaveBeenCalledExactlyOnceWith("[Root.Out, G1::I.Out, G2::I.Out]"));
         expect(counts()).toEqual(beforeCopy);
@@ -3670,16 +3686,21 @@ describe("VS Code production document lifecycle", () => {
           const noticeCount = notices();
           const previousWrites = mocks.writeReferenceClipboard.mock.calls.length;
           await invoke(args);
+          await confirmReferenceArray(literal, 2, previousWrites);
           await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(previousWrites + 1));
           expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(literal);
           expect(batchWork()).toHaveLength(beforeSelection + 1);
           expect(batchWork().at(-1)?.members).toHaveLength(2);
           expect(queried()).toBe(queriesAfterSingle + 2);
           await invoke(menu);
+          await confirmReferenceArray(literal, 2, previousWrites + 1, "click");
           await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(previousWrites + 2));
           await invoke();
+          await confirmReferenceArray(literal, 2, previousWrites + 2);
           await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(previousWrites + 3));
           expect(mocks.writeReferenceClipboard.mock.calls.slice(previousWrites)).toEqual([[literal], [literal], [literal]]);
+          expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
+          expect(viewport).toHaveFocus();
           expect(notices()).toBe(noticeCount);
           if (literal === "[RailA, RailB]") {
             const collect = toView.findLast(message => message.type === "canvasReferenceCopyCollectBatch");
@@ -3695,6 +3716,7 @@ describe("VS Code production document lifecycle", () => {
             expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(previousWrites + 3);
             expect(notices()).toBe(noticeCount);
             await invoke(args);
+            await confirmReferenceArray(literal, 2, previousWrites + 3);
             await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(previousWrites + 4));
             expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(literal);
             expect(queried()).toBe(queryCount + 2);
@@ -3739,6 +3761,7 @@ describe("VS Code production document lifecycle", () => {
             expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(heldWrites);
             expect(notices()).toBe(noticeCount);
             await invoke(args);
+            await confirmReferenceArray(literal, 2, heldWrites);
             await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(heldWrites + 1));
             expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(literal);
             expect(queried()).toBe(heldQueries + 2);
@@ -3843,17 +3866,46 @@ describe("VS Code production document lifecycle", () => {
           await click(...lastMixed, true);
         }
 
+        const preCancelWrites = mocks.writeReferenceClipboard.mock.calls.length;
+        for (const action of ["escape", "outside"]) {
+          await invoke(args);
+          const preview = await screen.findByRole("tree", { name: "Copy Reference" });
+          const opened = toView.findLast(message => message.type === "canvasReferenceCopyOpen" && message.batch === true);
+          expect(opened).toBeDefined();
+          await act(async () => { postToView(opened!); await Promise.all([...pending]); });
+          expect(screen.getByRole("tree", { name: "Copy Reference" })).toBe(preview);
+          expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(preCancelWrites);
+          await act(async () => {
+            if (action === "escape") fireEvent.keyDown(preview, { key: "Escape" });
+            else fireEvent.pointerDown(viewport, { clientX: 1, clientY: 1, pointerId: 2246, button: 0 });
+            await Promise.all([...pending]);
+          });
+          expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
+          expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(preCancelWrites);
+          expect(viewport).toHaveFocus();
+          await act(async () => { postToView(opened!); await Promise.all([...pending]); });
+          expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
+          expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(preCancelWrites);
+        }
+
         // An old menu or a held renderer response must not be accepted as a new attempt.
         const cursor = pointer(...lastMixed);
         fireEvent.contextMenu(viewport, { clientX: cursor.x, clientY: cursor.y });
         const oldMenu = JSON.parse(viewport.dataset.vscodeContext!);
         holdBatchConfirmation = true;
+        const preHeldWrites = mocks.writeReferenceClipboard.mock.calls.length;
         await invoke(args);
+        await confirmReferenceArray("[RailA, Mark[1]]", 2, preHeldWrites);
         await vi.waitFor(() => expect(heldBatchConfirmation).toMatchObject({ type: "canvasReferenceCopyConfirmed" }));
         const held = heldBatchConfirmation!;
         holdBatchConfirmation = false;
         const before = notices();
         const beforeWrites = mocks.writeReferenceClipboard.mock.calls.length;
+        await act(async () => {
+          fireEvent.pointerDown(viewport, { clientX: 1, clientY: 1, pointerId: 2246, button: 0 });
+          await Promise.all([...pending]);
+        });
+        expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
         await click(10, 5);
         await click(30, 5, true);
         await invoke(oldMenu);
