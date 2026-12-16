@@ -1710,8 +1710,8 @@ const resolvedScalarExpressionSpellingAt = (
 };
 
 /** Approved shorthand A for an exact same-name supplied value
- * supplied in a local root or named Group call. Never lose a checked earlier argument slot. */
-export const rootModuleSameNameArgumentSpellingEdits = (
+ * supplied in a local call. Never lose a checked earlier argument slot. */
+export const localModuleSameNameArgumentSpellingEdits = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
   const use = compiled.statements[useIndex];
@@ -1722,18 +1722,27 @@ export const rootModuleSameNameArgumentSpellingEdits = (
       !compiled.document || compiled.moduleRuntimeContext || !namespace || !map || !analysis ||
       map.sourceRevision !== source.sourceRevision) return null;
   const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
-  const groups = referenceSpellingGroupPath(compiled, namespace, useScope, namespace.scopeIndex.rootScopeId, false);
-  if (!useScope || !groups) return null;
+  if (!useScope) return null;
   const id = map.statementIdByStatementIndex?.get(useIndex);
   const instance = id ? analysis.instancesByStatementId.get(id) : undefined;
   const callee = instance?.callee;
   const definition = callee ? analysis.definitionsByStatementId.get(callee.definitionStatementId) : undefined;
   if (!id || map.statementIndexByStatementId?.get(id) !== useIndex ||
       instance?.statementId !== id || instance.statementIndex !== useIndex ||
-      instance.callerModuleDefinitionStatementId !== null || instance.calleeResolution !== "resolved" ||
+      instance.calleeResolution !== "resolved" || instance.authoredCalleeImport ||
       !callee || !definition || callee.definitionStatementId !== definition.statementId ||
       callee.definitionStatementIndex !== definition.statementIndex ||
       map.statementIndexByStatementId?.get(definition.statementId) !== definition.statementIndex) return null;
+  const callerId = instance.callerModuleDefinitionStatementId;
+  const caller = callerId ? analysis.definitionsByStatementId.get(callerId) : undefined;
+  if (callerId !== null && (!caller || caller.statementId !== callerId ||
+      map.statementIndexByStatementId?.get(callerId) !== caller.statementIndex ||
+      moduleOwnerIndexOf(compiled.statements, useIndex) !== caller.statementIndex ||
+      moduleOwnerIndexOf(compiled.statements, definition.statementIndex) !== caller.statementIndex ||
+      namespace.scopeIndex.scopes.get(caller.bodyScopeId)?.openingStatementIndex !== caller.statementIndex)) return null;
+  const groups = referenceSpellingGroupPath(compiled, namespace, useScope,
+    caller?.bodyScopeId ?? namespace.scopeIndex.rootScopeId, false);
+  if (!groups || (caller && !groups.length)) return null;
   const picks = use.arguments.flatMap((argument, index) => {
     const exact = exactPhysicalSpan(compiled.spans, use, argument.valueSpan);
     const span = exact?.segments[0];
@@ -1758,14 +1767,15 @@ export const rootModuleSameNameArgumentSpellingEdits = (
   const scalar = kind === "number" || kind === "boolean" || kind === "string";
   if (!name || !formal || formal.name !== name || formal.parameterIndex !== binding?.parameterIndex ||
       (!formal.required && !selectedOptionalNumber && !selectedDefaultableNumber) ||
+      (caller && !formal.required) ||
       (!scalar && kind !== "point" && kind !== "line" && kind !== "array" && kind !== "record") || binding?.parameterValueType?.kind !== formalType?.kind ||
       binding.state !== "supplied" || binding.usesDefault || binding.argumentLabel !== argument.label ||
       !binding.argumentSpan || !sameSpan(binding.argumentSpan, argument.valueSpan) ||
       (argument.label !== null && argument.label !== name)) return null;
-  const absolutePath = { absolute: true, segments: [...groups, name] };
+  const qualifiedPath = { absolute: !caller, segments: [...groups, name] };
   let qualified: string;
   try {
-    qualified = formatDslReferencePath(absolutePath);
+    qualified = formatDslReferencePath(qualifiedPath);
   } catch {
     return null;
   }
@@ -1773,8 +1783,8 @@ export const rootModuleSameNameArgumentSpellingEdits = (
   if (authored.kind !== "valid" || authored.reference.pathText !== argument.value ||
       authored.reference.property !== null || authored.reference.occurrenceIndex !== null) return null;
   const authoredPath = authored.reference.path;
-  const suffix = absolutePath.segments.slice(-authoredPath.segments.length);
-  if ((authoredPath.absolute && argument.value !== qualified) || suffix.length !== authoredPath.segments.length ||
+  const suffix = qualifiedPath.segments.slice(-authoredPath.segments.length);
+  if ((authoredPath.absolute && (caller || argument.value !== qualified)) || suffix.length !== authoredPath.segments.length ||
       !authoredPath.segments.every((segment, index) => segment === suffix[index])) return null;
   let actual: { statementId: string; statementIndex: number };
   if (scalar) {
@@ -1783,8 +1793,11 @@ export const rootModuleSameNameArgumentSpellingEdits = (
         !sameSpan(expression.ast.nameSpan, argument.valueSpan) || expression.references.length !== 1) return null;
     const reference = expression.references[0]!;
     const target = reference.target;
-    if (reference.resolution !== "resolved" || target?.kind !== "documentBinding" ||
-        target.bindingId !== bindingIdForStableStatementId(target.statementId) ||
+    if (reference.resolution !== "resolved" || (target?.kind !== "documentBinding" && target?.kind !== "moduleLocal") ||
+        (caller ? target.kind !== "moduleLocal" || target.carryBindingId ||
+          moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== caller.statementIndex
+          : target.kind !== "documentBinding" || target.bindingId !== bindingIdForStableStatementId(target.statementId)) ||
+        (target.identity && (target.identity.documentId !== analysis.documentId || target.identity.localIdentity !== target.statementId)) ||
         !sameSpan(reference.nameSpan, argument.valueSpan)) return null;
     actual = target;
   } else if (kind === "array") {
@@ -1796,7 +1809,7 @@ export const rootModuleSameNameArgumentSpellingEdits = (
         !sameSpan(value.span, argument.valueSpan) || formalType?.kind !== "array" || formalType.elementType.kind !== "number" ||
         binding.parameterValueType?.kind !== "array" || binding.parameterValueType.elementType.kind !== "number" ||
         value.valueType.kind !== "array" || value.valueType.elementType.kind !== "number" ||
-        semantic?.statementId !== value.targetValueId || semantic.ownerModuleDefinitionStatementIndex !== null ||
+        semantic?.statementId !== value.targetValueId || semantic.ownerModuleDefinitionStatementIndex !== (caller?.statementIndex ?? null) ||
         semantic.value?.kind !== "literal" || semantic.declaredValueType?.kind !== "array" ||
         semantic.declaredValueType.elementType.kind !== "number") return null;
     actual = { statementId: value.targetValueId, statementIndex };
@@ -1822,7 +1835,8 @@ export const rootModuleSameNameArgumentSpellingEdits = (
     actual = target;
   }
   if (map.statementIdByStatementIndex?.get(actual.statementIndex) !== actual.statementId ||
-      map.statementIndexByStatementId?.get(actual.statementId) !== actual.statementIndex) return null;
+      map.statementIndexByStatementId?.get(actual.statementId) !== actual.statementIndex ||
+      (caller && moduleOwnerIndexOf(compiled.statements, actual.statementIndex) !== caller.statementIndex)) return null;
   const matches = (path: DslReferencePath) => {
     const candidate = resolveSourceLexicalPath(namespace, useIndex, path);
     const declaration = candidate.kind === "resolved" ? candidate.declaration : undefined;
@@ -1836,9 +1850,11 @@ export const rootModuleSameNameArgumentSpellingEdits = (
     }
     return declaration.kind === "geometry" && declaration.statement.kind === "element" &&
       declaration.statement.category === kind && !declaration.statement.extractPart &&
-      !!sourceElement && sourceElement.id === map.elementIdByStatementIndex.get(actual.statementIndex);
+      (caller ? !!moduleBodyEntryAt(caller.bodyStatements, actual.statementIndex, actual.statementId,
+        declaration.statement.kind, analysis.documentId)
+        : !!sourceElement && sourceElement.id === map.elementIdByStatementIndex.get(actual.statementIndex));
   };
-  if (!matches({ absolute: false, segments: [name] }) || !matches(absolutePath) || !matches(authoredPath)) return null;
+  if (!matches({ absolute: false, segments: [name] }) || !matches(qualifiedPath) || !matches(authoredPath)) return null;
   const pathEdit = (newText: string) => ({ ...span, expectedText: argument.value, newText });
   if (isModuleShorthandArgument(argument)) {
     return argument.value === name ? { expand: pathEdit(`${name}: ${qualified}`) } : null;
@@ -1867,7 +1883,7 @@ export const rootModuleSameNameArgumentSpellingEdits = (
   const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
   const separated = /\s/u.test(logical?.logicalText[argument.valueSpan.start - 1] ?? "");
   return {
-    ...(argument.value !== qualified && (argument.label === null || separated) ? { expand: pathEdit(qualified) } : {}),
+    ...(argument.value !== qualified && (argument.label === null || !qualifiedPath.absolute || separated) ? { expand: pathEdit(qualified) } : {}),
     ...(collapse ? { shorten: collapse } : argument.value !== name ? { shorten: pathEdit(name) } : {})
   };
 };
