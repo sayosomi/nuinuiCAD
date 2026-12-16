@@ -73,6 +73,18 @@ export const canvasPresentationTranslationCatalog = {
     en: "nuinuiCAD: No active Canvas is available. Open Canvas and try again.",
     ja: "nuinuiCAD: アクティブな Canvas がありません。Canvas を開いてから再試行してください。"
   },
+  "canvas.snapshotHandoffReady": {
+    en: "Switched to the target Source editor. Set the insertion position, then run Duplicate as Snapshot again in Canvas.",
+    ja: "対象のSourceエディターに切り替えました。挿入位置を指定し、Canvasで再度「スナップショットとして複製」を実行してください。"
+  },
+  "canvas.snapshotHandoffNoSource": {
+    en: "The target Source has no open tab in another editor group. Open it manually and set the insertion position.",
+    ja: "対象のSourceが別のエディターグループで開かれていません。対象のSourceを手動で開き、挿入位置を指定してください。"
+  },
+  "canvas.snapshotHandoffUnavailable": {
+    en: "Could not confirm the switch to the target Source editor. Select the target Source manually and set the insertion position.",
+    ja: "対象のSourceエディターに切り替わったことを確認できませんでした。対象のSourceを手動で選択し、挿入位置を指定してください。"
+  },
   "canvas.history.undoSource": {
     en: "Switched to the target Source editor. Use Undo again.",
     ja: "対象のSourceエディターに切り替えました。再度元に戻す操作を行ってください。"
