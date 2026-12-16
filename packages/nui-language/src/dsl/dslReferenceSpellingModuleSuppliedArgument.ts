@@ -68,7 +68,7 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
     offset?.start === arg.valueSpan.start && offset.end === arg.valueSpan.end;
   if (!binding || !formal || (!formal.required && !optionalNumber && !suppliedDefaultableNumber) ||
       (!formal.required && value?.kind !== "scalar") ||
-      (caller && (value?.kind !== "scalar" || !formal.required || kind !== "number")) || formal.parameterIndex !== binding.parameterIndex ||
+      (caller && !formal.required) || formal.parameterIndex !== binding.parameterIndex ||
       formal.name !== arg.label || binding.argumentLabel !== arg.label || binding.parameterName !== arg.label ||
       slotType?.kind !== formalType?.kind || binding.state !== "supplied" ||
       binding.usesDefault || !same(binding.argumentSpan)) return null;
@@ -78,13 +78,15 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
   const proof = resolveSourceLexicalPathSegments(namespace, useIndex, parsed.reference.path);
   const declaration = proof.segments.at(-1);
   if (proof.lookup.kind !== "resolved" || !declaration || declaration.scopeId !== useScope ||
-      indexes.get(declaration.statementId) !== declaration.statementIndex) return null;
+      indexes.get(declaration.statementId) !== declaration.statementIndex ||
+      (caller && moduleOwnerIndexOf(compiled.statements, declaration.statementIndex) !== caller.statementIndex)) return null;
   if (value?.kind === "geometry") {
     const reference = value.reference;
     const target = reference.target;
     if ((kind !== "point" && kind !== "line") || reference.resolution !== "resolved" ||
         reference.source !== arg.value || reference.coordinate !== null || !same(reference.span) || !same(reference.nameSpan) ||
         target?.kind !== "sourceGeometry" || target.pointKey !== undefined || target.geometryKind !== kind ||
+        (caller && (target.stagePath?.length !== 1 || target.stagePath[0] !== "final")) ||
         reference.expectedGeometryKind !== kind || declaration.kind !== "geometry" ||
         declaration.statement.kind !== "element" || declaration.statement.extractPart ||
         declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex ||
@@ -100,7 +102,7 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
         declaration.kind !== "typedDeclaration" || declaration.statement.kind !== "typedDeclaration" ||
         declaration.statement.bindingKind !== "const" ||
         !semantic || semantic.statementId !== declaration.statementId || semantic.statementIndex !== declaration.statementIndex ||
-        semantic.ownerModuleDefinitionStatementIndex !== null || semantic.value?.kind !== "literal" ||
+        semantic.ownerModuleDefinitionStatementIndex !== (caller?.statementIndex ?? null) || semantic.value?.kind !== "literal" ||
         semantic.declaredValueType?.kind !== "array" || semantic.declaredValueType.elementType.kind !== "number" ||
         value.targetValueId !== semantic.statementId) return null;
   } else if (value?.kind === "record") {
