@@ -286,12 +286,15 @@ export const buildModuleGeometryRuntime = ({
     // silently turn an abstract/forwarded value or an indexed export into a
     // concrete drawable just because a model element has the same name.
     if (context?.instance !== instance || !entry?.exported.category || entry.exported.backingTarget) return null;
-    const row = runtimeEntryForBody(moduleMaterialization, path, entry.exported.exportedStatementId);
     const id = entry.alias.kind === "line" ? entry.alias.elementId :
       entry.alias.kind === "point" && entry.alias.anchor.mode === "reference" ? entry.alias.anchor.pointId : null;
-    if (!row || row.runtimeElementId !== id) return null;
+    if (!id) return null;
+    const origin = moduleMaterialization.originByRuntimeElementId.get(id);
+    const actualPath = origin?.runtimeInstancePath ?? origin?.instancePath;
+    if (origin?.kind !== "moduleBody" || origin.sourceStatementId !== entry.exported.exportedStatementId ||
+        actualPath?.length !== path.length || !path.every((part, i) => part === actualPath[i])) return null;
     const identity = entry.exported.exportedIdentity;
-    return !identity || row.origin?.sourceDocumentId === identity.documentId ? id : null;
+    return !identity || origin.sourceDocumentId === identity.documentId ? id : null;
   };
 
   const geometryArrayRuntime = geometryArrays = buildModuleGeometryArrayRuntime({

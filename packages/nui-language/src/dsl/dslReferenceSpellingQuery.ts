@@ -1,4 +1,5 @@
 import { rootSimpleRecipeHeaderSpellingSiteAt } from "./dslReferenceSpellingRecipeHeader";
+import { importedPublicPointSpellingEdits } from "./dslReferenceSpellingImportedPoint";
 import { importedModuleCalleeSpellingEdits } from "./dslReferenceSpellingImportedCallee";
 import { localModuleSuppliedArgumentSpellingSiteAt } from "./dslReferenceSpellingModuleSuppliedArgument";
 import { localModuleCalleeSpellingSiteAt } from "./dslReferenceSpellingModuleCallee";
@@ -78,6 +79,8 @@ export const queryDslReferenceSpellingEdits = (
       rootModuleNumericArgumentSpellingEdits(source, compiled, useIndex, caret);
     if (argument) return argument;
   }
+  const publicPoint = use?.kind === "element" ? importedPublicPointSpellingEdits(source, compiled, useIndex, caret) : null;
+  if (publicPoint) return publicPoint;
   const special = use?.kind === "element" && use.type === "symmetricCopyLine"
     ? mirrorCopySpellingSiteAt(source, compiled, useIndex, caret)
     : use?.kind === "element" && use.construction === "offset" && use.enclosing

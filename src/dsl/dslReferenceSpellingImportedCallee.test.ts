@@ -118,3 +118,33 @@ it.each([
   expect(selected?.callee?.definitionIdentity?.documentId).toBe(definingDocument);
   expect(query(input.indexOf(form) + 1)).toEqual({});
 });
+
+it.each([
+  ["Cut", "expand", "::Cut"], ["::Cut", "shorten", "Cut"],
+] as const)("spells the same saved point receiver without touching the public member: %s", async (name, direction, alternate) => {
+  const input = text("lib::Piece").replace("from:Cut.P", `from: ${name}.P`);
+  const cache = new SavedDocumentArtifactCache();
+  const from = input.lastIndexOf(name);
+  const { compiled, query } = await compile(input, cache);
+  const edit = query(from + 1)[direction];
+  expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: alternate });
+  expect(query(from + name.length + 2)).toEqual({});
+  const result = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+  expect(result).toBe(text("lib::Piece").replace("from:Cut.P", `from: ${alternate}.P`));
+  const backing = (candidate: typeof compiled) => {
+    expect(candidate.diagnostics).toEqual([]);
+    const anchor = candidate.document?.elements.find(e => e.type === "offsetPoint" && e.name === "Probe");
+    if (anchor?.type !== "offsetPoint" || anchor.fromPoint?.mode !== "reference") throw new Error("missing lowered anchor");
+    const origin = candidate.moduleMaterialization?.originByRuntimeElementId.get(anchor.fromPoint.pointId);
+    expect(origin?.sourceDocumentId).toBe(libId);
+    expect(origin?.instancePath).toEqual([candidate.moduleSemanticAnalysis?.instances[0]?.statementId]);
+    return origin?.sourceStatementId;
+  };
+  expect(backing((await compile(result, cache)).compiled)).toEqual(backing(compiled));
+  const missing = await compile(input, cache, true);
+  expect(missing.query(from + 1)).toEqual({});
+  if (name === "Cut") {
+    const compact = await compile(input.replace("from: Cut.P", "from:Cut.P"), cache);
+    expect(compact.query(compact.source.normalizedSource.lastIndexOf("Cut") + 1)).toEqual({});
+  }
+});
