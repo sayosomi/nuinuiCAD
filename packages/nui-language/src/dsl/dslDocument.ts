@@ -2839,7 +2839,7 @@ export const compileDslDocument = (
   // used by the existing record collection runtime; the execution owner will
   // provide the per-iteration values rather than materializing mutable slots.
   const iterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
-  const genericIterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
+  const literalRootIterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
   const iterationRecordFieldBindingSeeds: readonly BindingSeed[] = sourceLexicalNamespace && stableStatementIdByIndex
     ? compiled.elements.flatMap((element) => {
         if (element.type !== "forGroup" || !element.iterationSource) return [];
@@ -2889,7 +2889,7 @@ export const compileDslDocument = (
             scopeId === sourceLexicalNamespace.scopeIndex.rootScopeId) {
           const numericFields = fields.filter((field) => field.type.kind === "number");
           if (numericFields.length) {
-            genericIterationRecordProjections.set(element.id, { typeIdentity: definition.statementId, fields: numericFields });
+            literalRootIterationRecordProjections.set(element.id, { typeIdentity: definition.statementId, fields: numericFields });
           }
         }
         return leaves.map(({ type, name }, index) => ({
@@ -3106,7 +3106,7 @@ export const compileDslDocument = (
   // These preResolvedOnly dependencies are supplied by the ordered iteration
   // frame, not emitted as declarations. Keep their users eligible without
   // adding them to the ordinary binding-version graph.
-  const frameProjectionBindingIds = new Set([...iterationRecordProjections.values()]
+  const frameProjectionBindingIds = new Set([...iterationRecordProjections.values(), ...literalRootIterationRecordProjections.values()]
     .flatMap(projection => projection.fields.map(field => field.bindingId)));
   const unavailableDuringScalarAnalysis = new Set([...geometryCarryControllerNonProgramBindingIds]
     .filter(id => !frameProjectionBindingIds.has(id)));
@@ -5288,6 +5288,8 @@ export const compileDslDocument = (
       moduleMaterialization: compiled.moduleMaterialization,
       numericConstructionInputs,
       documentBindingAnalysis: documentScalarAnalysis?.bindingAnalysis,
+      unavailableIterationRecordFields: iterationRecordFieldBindingSeeds.flatMap(seed =>
+        frameProjectionBindingIds.has(seed.id) ? [] : [seed.id]),
       documentScalarSourceName: documentScalarAnalysis?.scalarSourceName,
       documentScalarProgram,
       ...((hasDeferredRecordDefaults || hasComputedRecordMembers) && documentScalarAnalysis
@@ -6595,16 +6597,14 @@ export const compileDslDocument = (
         // indexing. Publish its existing node before publishing the element.
         geometryCollectionNodeForValueId(valueId);
       }
-      const isGenericRecordRoot = bindingVersionsBase && !element.parentGroupId && !element.carries?.length &&
+      const hasLiteralRootRecordProjection = bindingVersionsBase && !element.parentGroupId && !element.carries?.length &&
         !immutableForGroups.has(element.id) && !moduleScalarCompilation?.forGroupMutationOwnerByElementId.has(element.id) &&
-        genericIterationRecordProjections.has(element.id) && !bindingVersionsBase.versions.some((version) =>
-          version.control.ownerChain.some((owner) => owner.kind === "forGroup" && owner.ownerStatementId === element.id)
-        );
+        literalRootIterationRecordProjections.has(element.id);
       const iterationRecordProjection = !literalCollectionValueIds.has(valueId)
         ? undefined
         : element.carries?.length
           ? iterationRecordProjections.get(element.id)
-          : isGenericRecordRoot ? genericIterationRecordProjections.get(element.id) : undefined;
+          : hasLiteralRootRecordProjection ? literalRootIterationRecordProjections.get(element.id) : undefined;
       return {
         ...element,
         iterationSourceValueId: valueId,
