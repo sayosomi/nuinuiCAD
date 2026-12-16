@@ -159,6 +159,26 @@ describe("fixed-color Canvas contrast warnings", () => {
     expect(projected()).toEqual([]);
   });
 
+  it("resolves a role backdrop against the active theme at a shared const's literal", () => {
+    const source = [
+      "nui 1",
+      'const Ink: string = "#ffffff"',
+      "style InkStyle {", "  color: Ink,", "}",
+      "style Backdrop {", "  background: accent,", "}",
+      'text Note[InkStyle, Backdrop] = label(text: "Note", anchor: (0, 0), size: 4)',
+    ].join("\n");
+    const fixedColors = createNuiLanguageSession(source).fixedColors();
+    const background = "#ffffff";
+    const from = source.indexOf("#ffffff");
+    const warnings = (accent: string) => fixedColorContrastWarningsFor({
+      fixedColors, background, theme: { ...LEGACY_CANVAS_THEME, background, accent },
+    });
+    expect(warnings("#222222")).toEqual([]);
+    expect(warnings("#ffffff")).toMatchObject([
+      { message: expect.stringContaining("Note"), range: { from, to: from + 7 } },
+    ]);
+  });
+
   it("uses already-resolved fixed colors and fails closed for unparseable backgrounds", () => {
     const source = styleSource(["#eeeeee"]);
     const session = createNuiLanguageSession(source);
@@ -276,5 +296,37 @@ describe("Canvas theme warning observation lifecycle", () => {
     feature.removeCanvasSession({ sessionToken: secondToken, sessionDocumentUri: "file:///second.nui" });
     expect(feature.currentCanvasTheme()).toBeNull();
     feature.dispose();
+  });
+});
+
+describe("#2416 label contrast uses the effective background", () => {
+  const source = (color: string, backdrop: string, shapes: readonly string[]) => [
+    "nui 1", "style Ink {", "  color: " + color + ",", "}",
+    "style Plate {", "  background: " + backdrop + ",", "}",
+    "style Clear {", "  background: none,", "}", ...shapes,
+  ].join("\n");
+  const backed = 'text Backed[Ink, Plate] = label(text: "AB", anchor: (0, 0), size: 4)';
+  const bare = 'text Bare[Ink, Plate, Clear] = label(text: "AB", anchor: (10, 0), size: 4)';
+  const line = 'line Ordinary[Ink, Plate] = segment(start: (0, 0), end: (10, 0))';
+  it("does not warn white on dark even when the surrounding Canvas is light", () => {
+    expect(warningsFor(source("#FFFFFF", "#333333", [backed]), "#FFFFFF")).toEqual([]);
+    expect(warningsFor(source("#FFFFFF", "#333333", [backed]), "#222222")).toEqual([]);
+  });
+  it("warns white on a white text background even when the Canvas is dark", () => {
+    const warning = warningsFor(source("#FFFFFF", "#FFFFFF", [backed]), "#222222")[0];
+    expect(warning?.message).toContain("Backed");
+    const text = source("#FFFFFF", "#FFFFFF", [backed]);
+    expect(text.slice(warning?.range.from, warning?.range.to)).toBe("#FFFFFF");
+  });
+  it("reports the failing backdrop-less text when the same Style also has a good use", () => {
+    const warnings = warningsFor(source("#FFFFFF", "#333333", [backed, bare]), "#FFFFFF");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.message).toContain("Bare");
+    expect(warnings[0]?.message).not.toContain("Backed");
+  });
+  it("keeps the legacy Canvas warning when the fixed color is also applied to a non-text drawable", () => {
+    const warnings = warningsFor(source("#FFFFFF", "#333333", [backed, line]), "#FFFFFF");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.message).toContain("current Canvas background");
   });
 });

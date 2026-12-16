@@ -269,6 +269,20 @@ impl<'a> IterationScalarBindingResolver<'a> {
         self
     }
 
+    pub(crate) fn inspect_retired_local(
+        &self,
+        address: &super::local_loop_inspection::LocalConstAddress,
+        owner_binding_id: &str,
+        byte_budget: usize,
+    ) -> super::local_loop_inspection::Observed {
+        self.declarations.as_deref().map_or(
+            super::local_loop_inspection::Observed::Unproven,
+            |declarations| {
+                declarations.inspect_retired_local(address, owner_binding_id, byte_budget)
+            },
+        )
+    }
+
     fn declaration_resolver(&self) -> &dyn ScalarDocumentBindingResolver {
         self.declarations.as_deref().unwrap_or(self.base)
     }
@@ -851,6 +865,7 @@ mod tests {
     fn state_for(element: Value) -> EvaluationState {
         let id = element["id"].as_str().unwrap().to_owned();
         EvaluationState {
+            local_loop_inspection: None,
             effective_style: Default::default(),
             completed_transformation_recipe_indices: std::collections::HashSet::new(),
             completed_transformation_targets: HashMap::new(),

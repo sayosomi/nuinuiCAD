@@ -41,6 +41,7 @@ import { parseScalarExpression } from "./expressionParser";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { typecheckScalarExpression } from "./expressionTypecheck";
 import { resolveGeometryPropertyMetadata } from "./typedGeometryPropertyResolution";
+import { eagerRecipeMeasurementDependencies } from "./typedDependencyGraph";
 import { createElementNameContext } from "../model/elementNames";
 import type { ScalarExpressionAst } from "./expressionAst";
 import type { ScalarExpressionResolvedGeometryTarget, ScalarExpressionResolvedReference, TypedScalarExpression } from "./typedExpressionAst";
@@ -616,12 +617,21 @@ export const compileNumericBindings = ({
     return elementId ? { ...target, statementId: elementId } : target;
   };
   for (const candidate of candidates) {
-    // Only construction numeric sites gain direct geometry calls. Resolve
-    // their operands through the same typed owner as scalar declarations;
-    // retain its identities instead of sending source names to the legacy parser.
-    const geometryResolution = candidate.elementId && candidate.statement.kind === "element" &&
+    // Root recipe slots and construction parameters use the same lexical
+    // operand and source-use stage resolution. Recipe slots have no elementId.
+    const isConstructionGeometrySite = candidate.elementId && candidate.statement.kind === "element" &&
       isGeometryDeclarationCategory(candidate.statement.category) &&
-      candidate.statement.category !== "text" && candidate.statement.category !== "image" &&
+      candidate.statement.category !== "text" && candidate.statement.category !== "image";
+    const isRootRecipeGeometrySite = stagedRootScalarReferenceRoles && candidate.transformationIdentity && (() => {
+      let enclosing = candidate.statement.enclosing;
+      while (enclosing) {
+        const owner = statements[enclosing.statementIndex];
+        if (owner?.kind !== "group") return false;
+        enclosing = owner.enclosing;
+      }
+      return true;
+    })();
+    const geometryResolution = (isConstructionGeometrySite || isRootRecipeGeometrySite) &&
       hasGeometryBuiltinCall(candidate.source) && candidate.scalarParseResult.ast
       ? resolveBuiltinGeometryArguments({
           ast: candidate.scalarParseResult.ast,
@@ -1058,8 +1068,13 @@ export const compileNumericBindings = ({
       references.sort((a, b) => a.span.start - b.span.start);
     }
     if (!rejected && (references.length || typedExpression)) {
+      const recipeMeasurementDependencies = isRootRecipeGeometrySite && geometryResolution && typedExpression
+        ? eagerRecipeMeasurementDependencies(typedExpression)
+        : [];
+      if (!recipeMeasurementDependencies || recipeMeasurementDependencies.some(({ ownerId }) => !byId.has(ownerId))) continue;
       if (candidate.transformationIdentity && references.length === 0 &&
-          !(stagedRootScalarReferenceRoles && typedExpression && candidate.source.includes("#"))) continue;
+          !(stagedRootScalarReferenceRoles && typedExpression &&
+            (recipeMeasurementDependencies.length > 0 || candidate.source.includes("#")))) continue;
       const binding: CompiledNumericBinding = {
         parameterKey: candidate.parameterKey,
         expression: candidate.expression,

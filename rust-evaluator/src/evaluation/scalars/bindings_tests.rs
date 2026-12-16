@@ -335,6 +335,7 @@ fn declare(
     initializer: TypedScalarExpression,
 ) -> ValidatedScalarProgramStatement {
     ValidatedScalarProgramStatement {
+        inspection_scope_id: None,
         binding_id: binding_id.to_owned(),
         iteration_owner_binding_id: None,
         source_order,
@@ -408,6 +409,7 @@ fn iteration_declarations_require_the_exact_owner_and_do_not_escape_to_the_docum
 
 fn empty_state() -> EvaluationState {
     EvaluationState {
+        local_loop_inspection: None,
         effective_style: Default::default(),
         completed_transformation_recipe_indices: std::collections::HashSet::new(),
         completed_transformation_targets: HashMap::new(),

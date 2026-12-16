@@ -16,7 +16,8 @@ export type NuiReferenceSessionFor = (document: vscode.TextDocument) => NuiLangu
 export const createNuiReferenceProvider = (
   sessionFor: NuiReferenceSessionFor
 ): vscode.ReferenceProvider => ({
-  provideReferences: (document, position, context) => {
+  provideReferences: (document, position, context, token) => {
+    if (token?.isCancellationRequested) return [];
     if (document.uri.scheme !== "file" || !document.fileName.endsWith(".nui")) return [];
 
     const provideSingleDocument = (): vscode.Location[] => {
@@ -38,8 +39,8 @@ export const createNuiReferenceProvider = (
 
     const multiDocument = activeVscodeMultiDocumentHost();
     return multiDocument
-      ? multiDocument.provideReferences(document, position, context.includeDeclaration).then((handled) =>
-          handled.handled ? handled.value : provideSingleDocument()
+      ? multiDocument.provideReferences(document, position, context.includeDeclaration, token).then((handled) =>
+          token?.isCancellationRequested ? [] : handled.handled ? handled.value : provideSingleDocument()
         )
       : provideSingleDocument();
   }

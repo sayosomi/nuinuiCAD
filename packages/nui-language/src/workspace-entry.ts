@@ -9,6 +9,8 @@ export {
   planMultiDocumentRename,
   projectDslSemanticDocumentView,
   queryMultiDocumentDefinition,
+  queryMultiDocumentImportFileTarget,
+  queryMultiDocumentImportFileReferences,
   queryMultiDocumentReferences,
   selectProvenExportShorthandBacking,
   type DslSemanticIdentityResolver,

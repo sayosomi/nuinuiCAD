@@ -1,4 +1,6 @@
-import { isCurrentDrawableNumericInspectionSelector, isCurrentDrawableNumericLiteralInspectionSelector, isCurrentTransformationNumericInspectionSelector, materializedRuntimeElementId, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
+import { localLoopInspectionSelectorFor, type LocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionCapture";
+import { parseLocalLoopInspectionSelector, sameLocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionPayload";
+import { isCurrentDrawableNumericInspectionSelector, isCurrentDrawableNumericLiteralInspectionSelector, isCurrentTransformationNumericInspectionSelector, materializedRuntimeElementId, queryDslLocalRangeInspectionSite, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { isScalarInspectionSelector, sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
@@ -47,6 +49,7 @@ export type NuiRuntimeEvaluationRequest = {
   session: NuiLanguageSession;
   graphAuthority?: VscodeGraphScalarEvaluationAuthority;
   inspectionSelector?: ScalarInspectionSelector;
+  localLoopInspection?: { caret: { line: number; character: number }; selector: LocalLoopInspectionSelector };
   selectedModuleInstanceIds?: readonly string[];
   allowRustFallback?: boolean;
   isCancelled?: () => boolean;
@@ -62,6 +65,7 @@ type CapturedDocument = {
   compiled: LastGoodDslDocument;
   session: NuiLanguageSession;
   inspectionSelector?: ScalarInspectionSelector;
+  localLoopInspectionSelector?: LocalLoopInspectionSelector;
   selectedModuleInstanceIds?: readonly string[];
   allowRustFallback: boolean;
 };
@@ -97,7 +101,8 @@ const sameCapturedDocument = (left: CapturedDocument, right: CapturedDocument): 
   left.session === right.session && left.compiled === right.compiled && sameProof(left.proof, right.proof) &&
   left.allowRustFallback === right.allowRustFallback &&
   sameSelectedModuleInstances(left.selectedModuleInstanceIds, right.selectedModuleInstanceIds) &&
-  sameScalarInspectionSelector(left.inspectionSelector, right.inspectionSelector);
+  sameScalarInspectionSelector(left.inspectionSelector, right.inspectionSelector) &&
+  sameLocalLoopInspectionSelector(left.localLoopInspectionSelector, right.localLoopInspectionSelector);
 
 const mustFailClosedAfterRustError = (
   scalarProgram: ReturnType<typeof buildEvaluationOptions>["scalarProgram"],
@@ -188,6 +193,15 @@ export class NuiRuntimeEvaluationService {
     const local = graph ? null : request.session.runtimeEvaluationSnapshot();
     const compiled = graph?.compiled ?? local?.compiled;
     if (!compiled) return undefined;
+    const loopRequest = request.localLoopInspection;
+    let localLoopInspectionSelector: LocalLoopInspectionSelector | undefined;
+    if (loopRequest) {
+      if (graph || request.inspectionSelector || request.selectedModuleInstanceIds) return undefined;
+      const selector = parseLocalLoopInspectionSelector(loopRequest.selector);
+      const site = selector && queryDslLocalRangeInspectionSite(compiled, loopRequest.caret);
+      if (!site || !sameLocalLoopInspectionSelector(selector, localLoopInspectionSelectorFor(site))) return undefined;
+      localLoopInspectionSelector = selector;
+    }
     const selected = request.selectedModuleInstanceIds;
     if (selected !== undefined) {
       if (!request.inspectionSelector || request.inspectionSelector.ownerKind !== undefined ||
@@ -243,6 +257,7 @@ export class NuiRuntimeEvaluationService {
       session: request.session,
       allowRustFallback: !graph && request.allowRustFallback !== false,
       ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {}),
+      ...(localLoopInspectionSelector ? { localLoopInspectionSelector } : {}),
       ...(selected ? { selectedModuleInstanceIds: [...selected] } : {})
     };
   }
@@ -269,7 +284,9 @@ export class NuiRuntimeEvaluationService {
       evaluationLimitIndex: captured.compiled.document.evaluationLimitIndex
     });
     const selector = captured.inspectionSelector;
-    const options = selector ? { ...baseOptions, inspectionSelector: selector } : baseOptions;
+    const loop = captured.localLoopInspectionSelector;
+    const options = loop ? { ...baseOptions, localLoopInspectionSelector: loop }
+      : selector ? { ...baseOptions, inspectionSelector: selector } : baseOptions;
     // Typed drawable inspection still requires its compiler-produced program.
     if (selector?.ownerKind === "drawableNumeric" && !options.scalarProgram) return undefined;
     const transformation = selector?.mode === "transformation";
@@ -279,6 +296,7 @@ export class NuiRuntimeEvaluationService {
     const selected = captured.selectedModuleInstanceIds;
     const accepts = (evaluation: EvaluationResult) => (!selector ||
       sameScalarInspectionSelector(selector, evaluation.inspectionResult?.selector)) &&
+      (!loop || sameLocalLoopInspectionSelector(loop, evaluation.localLoopInspectionResult?.selector)) &&
       (!selected || selected.every(id => evaluation.instanceBaseGeometry?.has(id) &&
         evaluation.evaluatedElementIds?.has(id) && evaluation.effectiveEnabledElementIds?.has(id) &&
         !evaluation.conditionInactiveElementIds?.has(id)));
@@ -303,8 +321,10 @@ export class NuiRuntimeEvaluationService {
           compiledTransformations.recipes !== options.transformationRecipes ||
           compiledTransformations.numericBindings !== options.transformationNumericBindingEntries) return undefined;
     }
-    if (selector && ((!transformation && selector.mode !== mode) ||
-        !sameScalarInspectionSelector(selector, prepared.input.inspectionSelector))) return undefined;
+    const wire = prepared.input.inspectionSelector;
+    if (selector && ((!transformation && selector.mode !== mode) || wire?.mode === "localRange" ||
+        !sameScalarInspectionSelector(selector, wire))) return undefined;
+    if (loop && (wire?.mode !== "localRange" || !sameLocalLoopInspectionSelector(loop, wire.selector))) return undefined;
     const transport: RustEvaluationTransport = async (input) =>
       this.dependencies.rustProcessOwner.get().request(input) as Promise<EvaluationPayload>;
 
@@ -323,7 +343,7 @@ export class NuiRuntimeEvaluationService {
       // failures may use the TypeScript reference path, while scalar-program
       // or scalar-output failures must fail closed rather than inventing
       // current runtime values.
-      if (!captured.allowRustFallback || selector || mustFailClosedAfterRustError(options.scalarProgram, error)) return undefined;
+      if (!captured.allowRustFallback || selector || loop || mustFailClosedAfterRustError(options.scalarProgram, error)) return undefined;
       return {
         evaluation: evaluateElementsReference(elements, options),
         source: "fallback",

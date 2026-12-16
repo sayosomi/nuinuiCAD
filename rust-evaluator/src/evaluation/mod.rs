@@ -77,6 +77,7 @@ mod line_tangent_offset_point_evaluator;
 #[cfg(test)]
 mod line_tangent_offset_point_tests;
 mod line_transform;
+mod local_loop_inspection;
 #[cfg(test)]
 mod materialized_tests;
 mod math;
@@ -202,12 +203,13 @@ use scalars::inspection::{
 use scalars::{
     validate_binding_versions_payload, validate_condition_expressions_payload,
     validate_control_boolean_bindings_payload, validate_property_bindings_payload,
-    validate_scalar_program_payload, validate_text_property_bindings_payload,
-    validate_text_templates_payload, validate_typed_expression_payload, DependencyBindingSchedule,
-    ForGroupExecutionRunOutcome, ForGroupExecutionStatement, GeometryValueReleaseContext,
-    ScalarBindingResolver, ScalarDocumentBindingResolver, ScalarEvaluation, ScalarMutationResolver,
-    TypedScalarExpression, ValidatedBindingVersions, ValidatedConditionExpression,
-    ValidatedPropertyBinding, ValidatedScalarProgram, ValidatedTextTemplate,
+    validate_scalar_program_for_inspection, validate_scalar_program_payload,
+    validate_text_property_bindings_payload, validate_text_templates_payload,
+    validate_typed_expression_payload, DependencyBindingSchedule, ForGroupExecutionRunOutcome,
+    ForGroupExecutionStatement, GeometryValueReleaseContext, ScalarBindingResolver,
+    ScalarDocumentBindingResolver, ScalarEvaluation, ScalarMutationResolver, TypedScalarExpression,
+    ValidatedBindingVersions, ValidatedConditionExpression, ValidatedPropertyBinding,
+    ValidatedScalarProgram, ValidatedTextTemplate,
 };
 use split_line_evaluator::evaluate_split_line;
 use text_evaluator::{evaluate_text, TextTemplateContext};
@@ -1411,7 +1413,16 @@ pub fn evaluate_document(
     let scalar_program = input
         .scalar_program
         .as_ref()
-        .map(validate_scalar_program_payload)
+        .map(|program| {
+            match input
+                .inspection_selector
+                .as_ref()
+                .and_then(local_loop_inspection::requested_const_binding)
+            {
+                Some(binding) => validate_scalar_program_for_inspection(program, Some(binding)),
+                None => validate_scalar_program_payload(program),
+            }
+        })
         .transpose()
         .map_err(|error| EvaluationCommandError {
             code: error.code.as_str().to_owned(),
@@ -2032,6 +2043,14 @@ fn evaluate_element_by_type_with_literal_observer(
                     );
                     let (active_branch, trace) =
                         resolve_conditional_group_condition(expression, resolver, state);
+                    if let Some(request) = state.local_loop_inspection.as_mut() {
+                        request.observe_condition(
+                            condition_context.lookup_id,
+                            &element,
+                            expression,
+                            &trace,
+                        );
+                    }
                     state.condition_evaluation_traces.push(serde_json::json!({
                         "elementId": id.clone(),
                         "trace": trace,
@@ -3374,7 +3393,16 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
     let scalar_program = input
         .scalar_program
         .as_ref()
-        .map(validate_scalar_program_payload)
+        .map(|program| {
+            match input
+                .inspection_selector
+                .as_ref()
+                .and_then(local_loop_inspection::requested_const_binding)
+            {
+                Some(binding) => validate_scalar_program_for_inspection(program, Some(binding)),
+                None => validate_scalar_program_payload(program),
+            }
+        })
         .transpose()
         .expect("evaluation test input scalar_program must be valid");
     let binding_versions = input
@@ -3724,6 +3752,18 @@ fn evaluate_document_input_with_scalar_program(
     let activities = effective_activity_by_runtime(&source_effective_drawing_modifier_runtime);
     let group_states = group_state_by_element_id(&input.elements, &activities);
     let mut state = EvaluationState {
+        local_loop_inspection: input
+            .inspection_selector
+            .as_ref()
+            .filter(|_| {
+                input.module_materialization.is_none() && input.evaluation_limit_index.is_none()
+            })
+            .and_then(|request| {
+                local_loop_inspection::LocalLoopInspection::parse(
+                    request,
+                    binding_versions.is_some(),
+                )
+            }),
         effective_style: source_effective_drawing_modifier_runtime,
         lazy_geometry_value_programs: input
             .geometry_value_program
@@ -6663,6 +6703,9 @@ fn evaluate_document_input_with_scalar_program(
         computed_scalar_bindings,
         computed_scalar_binding_versions,
         inspection_result,
+        local_loop_inspection_result: state
+            .local_loop_inspection
+            .and_then(local_loop_inspection::LocalLoopInspection::result),
     }
 }
 

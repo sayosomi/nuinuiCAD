@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 
 type LayerResetTarget = { kind: "layer"; layer: CanvasLayerRow } | { kind: "name"; name: string; setting: boolean };
 type LayerResetMenu = LayerResetTarget & { anchor: HTMLElement; restoreFocus: HTMLElement };
-type LayerNamePreview = { label: string; anchor: HTMLElement };
+type LayerNamePreview = { label: string; description?: string; anchor: HTMLElement };
 
 type CanvasLayerPanelPosition = { left: number; top: number };
 type CanvasLayerPanelSize = { width: number; height: number };
@@ -219,6 +219,11 @@ const initialPositionFor = (
   return best;
 };
 
+const LayersGlyph = () => <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16"
+  fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+  <path d="M8 2 14 5.5 8 9 2 5.5 8 2ZM2 8.5l6 3.5 6-3.5M2 11.5l6 3.5 6-3.5" />
+</svg>;
+
 const LayerImpactInfo = ({ name, ja, onDefinition }: { name: string; ja: boolean; onDefinition?: () => void }) => {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -426,7 +431,8 @@ export const CanvasLayerPanel = ({
     const place = () => {
       // Keep observing the active name even while it fits, so a narrower
       // split can reveal it without another focus or pointer event.
-      popover.hidden = anchor.scrollWidth <= anchor.clientWidth || anchor.textContent !== namePreview.label;
+      popover.hidden = (!namePreview.description && anchor.scrollWidth <= anchor.clientWidth) ||
+        anchor.textContent !== namePreview.label || anchor.dataset.layerDescription !== namePreview.description;
       if (!popover.hidden && !placeLayerOverlay(anchor, popover, win)) popover.hidden = true;
     };
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
@@ -441,7 +447,7 @@ export const CanvasLayerPanel = ({
       win.removeEventListener("resize", place);
       win.removeEventListener("scroll", place, true);
     };
-  }, [namePreview, currentReset]);
+  }, [namePreview, currentReset, layers, namedGroups]);
   const safeTopInset = Number.isFinite(topInset) ? Math.max(0, topInset) : 0;
 
   useLayoutEffect(() => {
@@ -719,10 +725,11 @@ export const CanvasLayerPanel = ({
   });
   const previewAnchor = (target: HTMLElement) =>
     target.classList.contains("canvas-layer-name") ? target : target.querySelector<HTMLElement>(".canvas-layer-name");
-  const nameHandlers = (label: string) => {
+  const nameHandlers = (label: string, description?: string) => {
     const track = (row: HTMLElement, set: React.Dispatch<React.SetStateAction<LayerNamePreview | null>>) => {
       const anchor = previewAnchor(row);
-      if (anchor) set(current => current?.anchor === anchor && current.label === label ? current : { label, anchor });
+      if (anchor) set(current => current?.anchor === anchor && current.label === label && current.description === description
+        ? current : { label, description, anchor });
     };
     const forget = (row: HTMLElement, set: React.Dispatch<React.SetStateAction<LayerNamePreview | null>>) => {
       const anchor = previewAnchor(row);
@@ -766,16 +773,21 @@ export const CanvasLayerPanel = ({
     const gate = detail ? (layer.effectiveSourceVisible === null
       ? (ja ? "実効: 不明" : "Effective: unknown")
       : layer.effectiveSourceVisible ? (ja ? "実効: 表示" : "Effective: shown") : (ja ? "実効: 非表示" : "Effective: hidden")) : undefined;
+    const description = [originalDescription, gate, reason].filter(Boolean).join(" · ") || undefined;
+    const disabled = sourceEdits && (sourceEditsDisabled || !!reason);
     const definition = impact && onGroupDefinition && !sourceEditsDisabled ? () => onGroupDefinition(impact.bindingId) : undefined;
     return <div key={layer.id} className="canvas-layer-entry" {...resetRowHandlers({ kind: "layer", layer })}>
       <div className={impact ? "canvas-layer-impact-row" : undefined}>
-        <label className="canvas-layer-row" title={reason} {...nameHandlers(layer.label)}>
+        <label className="canvas-layer-row" {...nameHandlers(layer.label, description)}
+          tabIndex={disabled && description ? 0 : undefined}
+          aria-label={disabled && description ? layer.label : undefined}
+          aria-description={disabled ? description : undefined}>
           <input type="checkbox" aria-label={detail && ja ? `${layer.label}を表示（個別）` : `Show layer ${layer.label}`}
             aria-checked={originalUnknown ? "mixed" : undefined}
-            aria-description={[originalDescription, reason, gate].filter(Boolean).join(" ") || undefined}
+            aria-description={description}
             ref={control => { if (control && detail) control.indeterminate = originalUnknown; }}
             checked={detail ? layer.sourceVisible === true : !hiddenLayerIds.has(layer.id)}
-            disabled={sourceEdits && (sourceEditsDisabled || !!reason)}
+            disabled={disabled}
             onKeyDown={event => {
               if (event.key !== "F12" || !definition) return;
               event.preventDefault();
@@ -784,11 +796,10 @@ export const CanvasLayerPanel = ({
             }}
             onChange={event => completedToggle(event, () => onToggle(layer.id))}
           />
-          <span className="canvas-layer-name">{layer.label}</span>{reason && <small>{reason}</small>}
+          <span className="canvas-layer-name" data-layer-description={description}>{layer.label}</span>
         </label>
         {impact && <LayerImpactInfo name={impact.name} ja={ja} onDefinition={definition} />}
       </div>
-      {gate && <small className="canvas-layer-gate">{[originalDescription, gate].filter(Boolean).join(" · ")}</small>}
     </div>;
   };
 
@@ -801,21 +812,25 @@ export const CanvasLayerPanel = ({
       : group.state === "mixed" ? (ja ? "混在" : "Mixed")
       : group.state === "unavailable" ? (ja ? "表示状態が不明" : "Visibility unknown")
       : group.rows.length === 0 ? (ja ? "設定のみ" : "Setting only") : undefined;
+    const disabled = sourceEditsDisabled || !onNamedToggle || !group.editableName;
     return <div key={group.name} className="canvas-layer-named-group">
       <div className="canvas-layer-named-header">
-        <label className="canvas-layer-row" title={status} {...nameHandlers(group.name)}
+        <label className="canvas-layer-row" {...nameHandlers(group.name, status)}
+          tabIndex={disabled && status ? 0 : undefined}
+          aria-label={disabled && status ? group.name : undefined}
+          aria-description={disabled ? status : undefined}
           {...(group.setting === undefined ? {} : resetRowHandlers({ kind: "name", name: group.name, setting: group.setting }))}>
           <input type="checkbox" aria-label={ja ? `${group.name}のレイヤーをまとめて表示` : `Show all layers named ${group.name}`}
             aria-checked={indeterminate ? "mixed" : group.state === "on"}
             aria-description={status}
-            checked={group.state === "on"} disabled={sourceEditsDisabled || !onNamedToggle || !group.editableName}
+            checked={group.state === "on"} disabled={disabled}
             ref={control => { if (control) control.indeterminate = indeterminate; }}
             onChange={event => {
               completedToggle(event, () => onNamedToggle?.(group.name));
               event.currentTarget.indeterminate = indeterminate;
             }}
           />
-          <span className="canvas-layer-name">{group.name}</span>
+          <span className="canvas-layer-name" data-layer-description={status}>{group.name}</span>
         </label>
         {group.rows.length > 0 && <button type="button" className="canvas-layer-disclosure"
           aria-label={detailsLabel} title={detailsLabel} aria-expanded={open} aria-controls={detailsId}
@@ -875,13 +890,14 @@ export const CanvasLayerPanel = ({
       }}
     >
       <legend>{namedMode ? <button type="button" className="canvas-layer-panel-disclosure"
-        aria-label={ja ? "レイヤーパネル" : "Layers panel"} aria-expanded={panelExpanded} aria-controls={panelId}
+        aria-label={ja ? "レイヤーパネル" : "Layers panel"} title={ja ? "レイヤーパネル" : "Layers panel"}
+        aria-expanded={panelExpanded} aria-controls={panelId}
         onClick={() => {
           setResetMenu(null);
           setFocusedName(null);
           setHoveredName(null);
           setPanelExpanded(value => !value);
-        }}>{panelExpanded ? "▾" : "▸"} {ja ? "レイヤー" : "Layers"}</button> : "Layers"}</legend>
+        }}><span aria-hidden="true">{panelExpanded ? "▾" : "▸"}</span><LayersGlyph /></button> : <LayersGlyph />}</legend>
       <button
         type="button"
         className="canvas-layer-move-handle command-ribbon-handle"
@@ -904,8 +920,12 @@ export const CanvasLayerPanel = ({
           const unknownImpact = ja ? "他の用途への影響は未確認" : "Other Source effects unknown";
           return <div key={group.bindingId} className="canvas-layer-binding-group">
             <div className={knownImpact ? "canvas-layer-impact-row" : undefined}>
-              <label className="canvas-layer-row" title={knownImpact ? undefined : unknownImpact} {...nameHandlers(group.name)}>
+              <label className="canvas-layer-row" {...nameHandlers(group.name, knownImpact ? undefined : unknownImpact)}
+                tabIndex={!knownImpact && groupDisabled ? 0 : undefined}
+                aria-label={!knownImpact && groupDisabled ? group.name : undefined}
+                aria-description={!knownImpact && groupDisabled ? unknownImpact : undefined}>
                 <input type="checkbox" aria-label={`Show layer group ${group.name}`}
+                  aria-description={knownImpact ? undefined : unknownImpact}
                   checked={children.every(child => child.sourceVisible === true)}
                   disabled={groupDisabled}
                   onKeyDown={event => {
@@ -916,14 +936,14 @@ export const CanvasLayerPanel = ({
                   }}
                   onChange={event => completedToggle(event, () => onGroupToggle?.(children))}
                 />
-                <span className="canvas-layer-name">{group.name}</span>
-                {!knownImpact && <small>{unknownImpact}</small>}
+                <span className="canvas-layer-name" data-layer-description={knownImpact ? undefined : unknownImpact}>{group.name}</span>
               </label>
               {knownImpact && <LayerImpactInfo name={group.name} ja={ja}
                 onDefinition={!groupDisabled && onGroupDefinition ? () => onGroupDefinition(group.bindingId) : undefined} />}
             </div>
             <details>
-              <summary>{ja ? "対象Layer" : "Controlled Layers"}</summary>
+              <summary className="canvas-layer-controlled-disclosure"
+                aria-label={ja ? "対象Layer" : "Controlled Layers"} title={ja ? "対象Layer" : "Controlled Layers"} />
               {children.map(child => <span key={child.id} className="canvas-layer-child canvas-layer-name" tabIndex={0}
                 {...nameHandlers(child.label)} {...resetRowHandlers({ kind: "layer", layer: child })}>{child.label}</span>)}
             </details>
@@ -931,7 +951,10 @@ export const CanvasLayerPanel = ({
         })}
       </div>
       {namePreview && !currentReset && createPortal(<div ref={namePreviewRef} role="tooltip" hidden
-        className="canvas-layer-name-popover">{namePreview.label}</div>, namePreview.anchor.ownerDocument.body)}
+        className="canvas-layer-name-popover">
+        <div>{namePreview.label}</div>
+        {namePreview.description && <div className="canvas-layer-name-popover-description">{namePreview.description}</div>}
+      </div>, namePreview.anchor.ownerDocument.body)}
       {currentReset && createPortal(<>
         <div className="canvas-layer-context-shield" aria-hidden="true"
           onPointerDown={event => {

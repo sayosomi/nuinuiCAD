@@ -51,7 +51,7 @@ import {
   outputPreviewSourceDiagnosticIdentityMatchesFor
 } from "../../src/vscode/outputPreviewDiagnostics";
 import { outputPreviewCandidateForKey, outputPreviewCandidatesFor } from "../../src/vscode/outputPreviewSelection";
-import { analyzeDslLintDiagnostics, sourceOwnerForRuntimeElementId, type DslDiagnostic } from "@nuinuicad/nui-language";
+import { analyzeDslLintDiagnostics, queryDslFixedColors, sourceOwnerForRuntimeElementId, type DslDiagnostic } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument, NormalizedSourceRange } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor, qualifySourceLocation, sourceIdentityOf } from "@nuinuicad/nui-language/workspace";
 import { RustEvaluationProcess } from "./rustEvaluationProcess";
@@ -2423,12 +2423,27 @@ export const activate = (
       .filter((diagnostic): diagnostic is CompilerDiagnostic => diagnostic !== null)
       .map((diagnostic) => toVscodeDiagnostic(document, diagnostic));
     const canvasSession = sessions.get(key, "canvas");
+    const fixedColorsForCurrentOwner = () => {
+      if (!capturedState || (capturedState.status === "current" && capturedState.owner === "local")) {
+        return session.fixedColors();
+      }
+      // When the saved graph owns this root, the standalone cascade does not
+      // describe an imported or inherited label. Never use it for a stale graph.
+      if (capturedState.status !== "current") return [];
+      const { compiled, graph } = capturedState.snapshot;
+      const source = graph.rootSource;
+      if (!compiled || capturedState.documentVersion !== version ||
+          source.normalizedSource !== normalizedSourceFor(sourceText) ||
+          compiled.spans.sourceMap.source !== source.normalizedSource ||
+          compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return [];
+      return queryDslFixedColors({ source, semantic: { sourceRevision: source.sourceRevision, compiled } });
+    };
     const canvasThemeWarnings = canvasSession
       ? canvasThemeWarningFeature.warningsFor({
           sessionToken: canvasSession,
           documentUri: key,
           documentVersion: document.version,
-          fixedColors: session.fixedColors()
+          fixedColors: fixedColorsForCurrentOwner()
         })
       : [];
 

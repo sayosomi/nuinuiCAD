@@ -1,3 +1,5 @@
+import { queryDslLocalRangeInspectionSite } from "@nuinuicad/nui-language";
+import { localLoopInspectionSelectorFor } from "../src/scalars/localLoopInspectionCapture";
 import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, queryDslDefinition, readDslEvaluationResult, tokenizeScalarExpression, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
@@ -5,7 +7,7 @@ import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, doc
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { describe, expect, inject, it } from "vitest";
+import { describe, expect, inject, it, vi } from "vitest";
 import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -4301,4 +4303,1415 @@ it.each([
   } finally {
     await rust.dispose();
   }
+});
+
+it.each([
+  { ordered: false, owned: false }, { ordered: true, owned: false }, { ordered: true, owned: true }
+])("#2468 reads binder from actual Rust retirement (ordered=$ordered, owned=$owned)", async ({ ordered, owned }) => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    const unrelated = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const fixture = fixtureFromSource([
+      "nui 1", ...unrelated, "for i in range(min: 5, max: 7, step: 2) {",
+      ...(owned ? ["  const v: number = i + 12"] : []),
+      `  point P = coordinate(x: ${owned ? "v" : "i"}, y: 0)`, "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 1 + unrelated.length, character: 4 });
+    if (!target) throw new Error("missing compiler-proven range binder");
+    const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+    const options = optionsFor(fixture);
+    const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    expect(normal.errors).toEqual([]);
+    const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+    expect(input.inspectionSelector).toEqual({ mode: "localRange", selector: localLoopInspectionSelector });
+    const result = await rust.evaluateInput(input);
+    const { localLoopInspectionResult, ...ordinary } = result;
+    expect(ordinary).toEqual(normal);
+    expect(localLoopInspectionResult).toMatchObject({
+      selector: localLoopInspectionSelector, status: "complete", failed: false, unreached: false,
+      rows: [5, 7].map((binder, ordinal) => ({
+        binder, ordinal, value: { kind: "number", value: binder },
+        route: owned ? "ordered" : "generic", terminal: owned ? "committed" : "retired"
+      }))
+    });
+    expect(evaluationPayloadToResult(result).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+    const stale = await rust.evaluateInput({
+      ...input, inspectionSelector: { mode: "localRange", selector: { ...localLoopInspectionSelector, scopeId: "for:wrong" } }
+    });
+    expect(stale).toEqual(normal);
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it.each([false, true])("#2468 reads reached Rust const names without re-evaluation (ordered=%s)", async ordered => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    const unrelated = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    for (const { declaration, consumer, rows, kind, failed } of [
+      { declaration: "const v: number = 1 / (i - 5)", consumer:"point P = coordinate(x: v, y: 0)",
+        rows: [[1, 1]], kind: "number", failed: true },
+      { declaration: "const v: boolean = i > 5", consumer:"point P = coordinate(x: if (v) { 1 } else { 0 }, y: 0)",
+        rows: [[0, false], [1, true]], kind: "boolean", failed: false },
+      { declaration: 'const v: string = "前身頃"', consumer:"text T = label(text: v, anchor: none, size: 3)",
+        rows: [[0, "前身頃"], [1, "前身頃"]], kind: "string", failed: false }
+    ] as const) {
+      const fixture = fixtureFromSource([
+        "nui 1", ...unrelated, "for i in range(min: 5, max: 6, step: 1) {",
+        `  ${declaration}`, `  ${consumer}`, "}"
+      ].join("\n"), true);
+      const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2 + unrelated.length, character: 8 });
+      if (!target || target.selected.kind !== "const-name") throw new Error("wrong const target");
+      const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+      const options = optionsFor(fixture);
+      const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+      const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+      const { localLoopInspectionResult, ...ordinary } = await rust.evaluateInput(input);
+      expect(ordinary).toEqual(normal);
+      expect(localLoopInspectionResult).toMatchObject({
+        selector: localLoopInspectionSelector, status: "complete", failed, unreached: false,
+        rows: rows.map(([ordinal, value]) => ({
+          ordinal, binder: 5 + ordinal, route: ordered ? "ordered" : "generic", terminal: ordered ? "committed" : "retired",
+          value: { kind, value }
+        }))
+      });
+      const stale = await rust.evaluateInput({ ...input, inspectionSelector: { mode: "localRange",
+        selector: { ...localLoopInspectionSelector, selected: { ...target.selected, sourceOrder: target.selected.sourceOrder + 1 } }
+      } });
+      expect(stale).toEqual(normal);
+    }
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it.each([false, true])("#2468 proves reached partial-expression Rust observations (ordered=%s)", async ordered => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    const unrelated = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const declaration = "  const v: number = if (i > 5) { i + 12 } else { i + 50 }";
+    const fixture = fixtureFromSource([
+      "nui 1", ...unrelated, "for i in range(min: 5, max: 6, step: 1) {",
+      declaration, "  point P = coordinate(x: v, y: 0)", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+      line: 2 + unrelated.length, character: declaration.indexOf("12") + 1
+    });
+    if (!target || target.selected.kind !== "const-expression") throw new Error("wrong partial expression target");
+    const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+    const options = optionsFor(fixture);
+    const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+    const result = await rust.evaluateInput(input);
+    const { localLoopInspectionResult, ...ordinary } = result;
+    expect(ordinary).toEqual(baseline);
+    expect(localLoopInspectionResult).toMatchObject({
+      selector: localLoopInspectionSelector, status: "complete", failed: false, unreached: true,
+      rows: [{ ordinal: 1, binder: 6, route: ordered ? "ordered" : "generic",
+        terminal: ordered ? "committed" : "retired", value: { kind: "number", value: 12 }
+      }]
+    });
+    expect(evaluationPayloadToResult(result).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+    const forged = await rust.evaluateInput({ ...input, inspectionSelector: { mode: "localRange",
+      selector: { ...localLoopInspectionSelector, selected: { ...target.selected, targetPath: [] } }
+    } });
+    expect(forged).toEqual(baseline);
+  } finally {
+    await rust.dispose();
+  }
+});
+
+const primitiveLoopFixtureCases = [
+  { kind: "number", values: [42, 7, 42], consumer: "point P = coordinate(x: selected, y: 0)" },
+  { kind: "boolean", values: [false, true, false], consumer: "point P = coordinate(x: if (selected) { 7 } else { 3 }, y: 0)" },
+  { kind: "string", values: ["", "縫う", ""], consumer: "text T = label(text: selected, anchor: (0, 0))" },
+  { kind: "string", values: [], consumer: "text T = label(text: selected, anchor: (0, 0))" }
+] as const;
+
+it.each(primitiveLoopFixtureCases.flatMap(fixture => [false, true].map(ordered => ({ ...fixture, ordered }))))(
+  "#2468 preserves the $kind collection member rather than its ordinal (ordered=$ordered)",
+  async ({ kind, values, consumer, ordered }) => {
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+    try {
+      const unrelated = ordered ? [
+        "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+        "  next total = total + 1", "}"
+      ] : [];
+      for (const useConst of [false, true]) {
+        const fixture = fixtureFromSource([
+          "nui 1", ...unrelated, `const entries: ${kind}[] = ${JSON.stringify(values)}`, "for item in entries {",
+          ...(useConst ? [`  const selected: ${kind} = item`] : []),
+          `  ${useConst ? consumer : consumer.replace("selected", "item")}`, "}"
+        ].join("\n"), true);
+        const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+          line: (useConst ? 3 : 2) + unrelated.length, character: useConst ? 8 : 4
+        });
+        if (!target?.collection) throw new Error("missing compiler-proven primitive collection");
+        expect(target.collection.valueType).toBe(kind);
+        const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+        const options = optionsFor(fixture);
+        const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+        expect(baseline.errors).toEqual([]);
+        const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+        const rustResult = await rust.evaluateInput(input);
+        const tsResult = evaluateElementsReferencePayload(fixture.elements, { ...options, localLoopInspectionSelector });
+        const { localLoopInspectionResult, ...ordinary } = rustResult;
+        expect(ordinary).toEqual(baseline);
+        expect(localLoopInspectionResult).toEqual(tsResult.localLoopInspectionResult);
+        const owned = ordered && useConst;
+        expect(localLoopInspectionResult).toMatchObject({
+          selector: localLoopInspectionSelector, status: "complete", failed: false, unreached: false,
+          rows: values.map((value, ordinal) => ({
+            ordinal, binder: ordinal, route: owned ? "ordered" : "generic", terminal: owned ? "committed" : "retired",
+            member: { kind, value }, value: { kind, value }
+          }))
+        });
+        expect(evaluationPayloadToResult(rustResult).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+      }
+    } finally {
+      await rust.dispose();
+    }
+  }
+);
+
+it.each([false, true])("#2468 proves both nested frame identities in Rust (ordered document=%s)", async ordered => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const prefix = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    for (const owned of [false, true]) {
+      const fixture = fixtureFromSource([
+        "nui 1", ...prefix, "for i in range(min: 3, max: 4, step: 1) {",
+        "  for k in range(min: i, max: i + 1, step: 1) {",
+        ...(owned ? ["    const v: number = k + 10"] : []),
+        `    point P = coordinate(x: ${owned ? "v" : "k"}, y: i)`, "  }", "}"
+      ].join("\n"), true);
+      const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2 + prefix.length, character: 6 });
+      if (!target?.ancestor) throw new Error("missing compiler-proven parent scope");
+      const options = optionsFor(fixture);
+      const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+      const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+      expect(normal.errors).toEqual([]);
+      const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+      const raw = await rust.evaluateInput(input);
+      const { localLoopInspectionResult, ...ordinary } = raw;
+      expect(ordinary).toEqual(normal);
+      expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, {
+        ...options, localLoopInspectionSelector
+      }).localLoopInspectionResult);
+      expect(localLoopInspectionResult?.rows.map(row => row.path)).toEqual([
+        [{ordinal: 0, binder: 3}, {ordinal: 0, binder: 3}],
+        [{ordinal: 0, binder: 3}, {ordinal: 1, binder: 4}],
+        [{ordinal: 1, binder: 4}, {ordinal: 0, binder: 4}],
+        [{ordinal: 1, binder: 4}, {ordinal: 1, binder: 5}]
+      ]);
+      expect(evaluationPayloadToResult(raw).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+      const wrong = await rust.evaluateInput({ ...input, inspectionSelector: { mode: "localRange",
+        selector: { ...localLoopInspectionSelector, ancestor: { ownerId: "unrelated" } }
+      } });
+      expect(wrong).toEqual(normal);
+    }
+  } finally { await rust.dispose(); }
+});
+
+it("#2468 retains exactly the first 1,000 nested occurrences without reordering binder values", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const fixture = fixtureFromSource([
+      "nui 1", "for i in range(min: 0, max: 10, step: 1) {",
+      "  for k in range(min: 0, max: 90, step: 1) {",
+      "    point P = coordinate(x: k, y: i)", "  }", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2, character: 6 });
+    if (!target?.ancestor) throw new Error("missing nested target");
+    const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+    const rustOutput = await rust.evaluateInput(input);
+    expect(rustOutput.errors).toEqual([]);
+    const result = evaluationPayloadToResult(rustOutput).localLoopInspectionResult;
+    expect(result).toEqual(evaluateElementsReferencePayload(fixture.elements, { ...options, localLoopInspectionSelector }).localLoopInspectionResult);
+    expect(result?.status).toBe("truncated");
+    expect(result?.rows).toHaveLength(1000);
+    expect(result?.rows.at(-1)).toMatchObject({
+      ordinal: 999, binder: 89, path: [{ordinal: 10, binder: 10}, {ordinal: 89, binder: 89}]
+    });
+  } finally { await rust.dispose(); }
+});
+
+it.each([false, true])("#2468 evaluates i*10+k+12 at each exact nested occurrence (ordered=%s)", async ordered => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const prefix = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const declaration = "    const v: number = i * 10 + k + 12";
+    const fixture = fixtureFromSource([
+      "nui 1", ...prefix, "for i in range(min: 0, max: 1, step: 1) {",
+      "  for k in range(min: 0, max: 1, step: 1) {",
+      declaration, "    point P = coordinate(x: v, y: i)", "  }", "}"
+    ].join("\n"), true);
+    const options = optionsFor(fixture);
+    const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    expect(normal.errors).toEqual([]);
+    for (const character of [declaration.indexOf("v:"), declaration.lastIndexOf("+")]) {
+      const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 3 + prefix.length, character });
+      if (!target?.ancestor || target.selected.kind === "binder") throw new Error("missing exact nested declaration selection");
+      const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+      const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+      const raw = await rust.evaluateInput(input);
+      const { localLoopInspectionResult, ...ordinary } = raw;
+      expect(ordinary).toEqual(normal);
+      expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, {
+        ...options, localLoopInspectionSelector
+      }).localLoopInspectionResult);
+      expect(localLoopInspectionResult?.rows.map(row => row.value.value)).toEqual([12, 13, 22, 23]);
+      expect(evaluationPayloadToResult(raw).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+    }
+  } finally { await rust.dispose(); }
+});
+
+it.each([false, true])("#2468 retires three actual numeric frames without inferring generated order (ordered=%s)", async ordered => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const prefix = ordered ? [
+      "for other in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const declaration = "      const v: number = i * 100 + j * 10 + k";
+    const fixture = fixtureFromSource([
+      "nui 1", ...prefix, "for i in range(min: 0, max: 1, step: 1) {",
+      "  for j in range(min: 0, max: 1, step: 1) {", "    for k in range(min: 0, max: 1, step: 1) {",
+      declaration, "      point P = coordinate(x: v, y: 0)", "    }", "  }", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+      line: 4 + prefix.length, character: declaration.lastIndexOf("+")
+    });
+    if (!target?.ancestor?.lineage || target.selected.kind !== "const-expression") throw new Error("missing deep canonical selection");
+    expect(target.ancestor.lineage).toHaveLength(2);
+    const options = optionsFor(fixture);
+    const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+    const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    expect(normal.errors).toEqual([]);
+    const result = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector }));
+    const { localLoopInspectionResult, ...ordinary } = result;
+    expect(ordinary).toEqual(normal);
+    expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, {
+      ...options, localLoopInspectionSelector
+    }).localLoopInspectionResult);
+    expect(localLoopInspectionResult?.rows.map(row => row.value.value)).toEqual([0, 1, 10, 11, 100, 101, 110, 111]);
+    expect(localLoopInspectionResult?.rows.map(row => row.path?.map(part => part.ordinal))).toEqual([
+      [0, 0, 0], [0, 0, 1], [0, 1, 0], [0, 1, 1], [1, 0, 0], [1, 0, 1], [1, 1, 0], [1, 1, 1]
+    ]);
+    expect(evaluationPayloadToResult(result).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+  } finally { await rust.dispose(); }
+});
+
+it.each([false, true].flatMap(ordered => ["group", "if"].map(wrapper => ({ wrapper, ordered }))))(
+  "#2468 observes only reached local declarations inside $wrapper (ordered=$ordered)", async ({ wrapper, ordered }) => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const prefix = ordered ? [
+      "for other in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const declaration = "    const v: number = i + 12";
+    const fixture = fixtureFromSource([
+      "nui 1", ...prefix, "for i in range(min: 0, max: 1, step: 1) {",
+      wrapper === "group" ? "  group G {" : "  if (i > 0) {", declaration, "    point P = coordinate(x: v, y: 0)", "  }", "}"
+    ].join("\n"), true);
+    const options = optionsFor(fixture);
+    const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    expect(normal.errors).toEqual([]);
+    for (const character of [declaration.indexOf("v:"), declaration.lastIndexOf("+")]) {
+      const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 3 + prefix.length, character });
+      if (!target || (target.selected.kind !== "const-name" && target.selected.kind !== "const-expression")) throw new Error("missing exact declaration in wrapper");
+      expect(target.selected.lexical?.kind).toBe(wrapper);
+      const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+      const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+      const result = await rust.evaluateInput(input);
+      const { localLoopInspectionResult, ...ordinary } = result;
+      expect(ordinary).toEqual(normal);
+      expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, {
+        ...options, localLoopInspectionSelector
+      }).localLoopInspectionResult);
+      expect(localLoopInspectionResult?.rows.map(row => [row.ordinal, row.value.value])).toEqual(
+        wrapper === "group" ? [[0, 12], [1, 13]] : [[1, 13]]
+      );
+      expect(localLoopInspectionResult?.unreached).toBe(wrapper === "if");
+      expect(evaluationPayloadToResult(result).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+      const forgedLexical = target.selected.lexical?.kind === "if"
+        ? { kind: "if" as const, ownerId: "other-condition", scopeId: "if:other-condition:then", branch: "then" as const }
+        : { kind: "group" as const, ownerId: "other-group", scopeId: "group:other-group" };
+      const forged = await rust.evaluateInput({ ...input, inspectionSelector: {
+        mode: "localRange", selector: { ...localLoopInspectionSelector, selected: { ...target.selected, lexical: forgedLexical } }
+      } });
+      expect(forged).toEqual(normal);
+    }
+  } finally { await rust.dispose(); }
+});
+
+it.each([false, true])("#2468 consumes the real for-owned condition trace (ordered=%s)", async ordered => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const prefix = ordered ? [
+      "for other in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const conditional = "  if (i > 0 && i < 2) {";
+    const fixture = fixtureFromSource([
+      "nui 1", ...prefix, "for i in range(min: 0, max: 1, step: 1) {",
+      conditional, "    const v: number = i + 12", "    point P = coordinate(x: v, y: 0)", "  }", "}"
+    ].join("\n"), true);
+    const options = optionsFor(fixture);
+    const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    expect(normal.errors).toEqual([]);
+    for (const [token, expected, unreached] of [
+      ["&&", [[0, false], [1, true]], false], ["2", [[1, 2]], true]
+    ] as const) {
+      const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+        line: 2 + prefix.length, character: conditional.indexOf(token)
+      });
+      if (target?.selected.kind !== "condition") throw new Error("missing for-owned condition address");
+      const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+      const result = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector }));
+      const { localLoopInspectionResult, ...ordinary } = result;
+      expect(ordinary).toEqual(normal);
+      expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, {
+        ...options, localLoopInspectionSelector
+      }).localLoopInspectionResult);
+      expect(localLoopInspectionResult?.rows.map(row => [row.ordinal, row.value.value])).toEqual(expected);
+      expect(localLoopInspectionResult?.unreached).toBe(unreached);
+      expect(evaluationPayloadToResult(result).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+    }
+  } finally { await rust.dispose(); }
+});
+
+it.each([false, true])("#2468 does not mark a skipped 1,001st expression as truncated (ordered=%s)", async ordered => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const prefix = ordered ? [
+      "for other in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const line = "    const v: number = if (i * 91 + j < 1000) { i + j + 12 } else { 0 }";
+    const f = fixtureFromSource([
+      "nui 1", ...prefix, "for i in range(min: 0, max: 10, step: 1) {",
+      "  for j in range(min: 0, max: 90, step: 1) {", line,
+      "    point P = coordinate(x: v, y: i)", "  }", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(f.compiled!.doc, { line: 3 + prefix.length, character: line.indexOf("12") + 1 });
+    if (!target) throw new Error("missing nested fragment");
+    const options = { ...optionsFor(f), localLoopInspectionSelector: localLoopInspectionSelectorFor(target) };
+    const reference = evaluateElementsReferencePayload(f.elements, options);
+    const native = await rust.evaluateInput(buildRustEvaluationInput(f.elements, options));
+    expect(native.localLoopInspectionResult).toEqual(reference.localLoopInspectionResult);
+    const actual = evaluationPayloadToResult(native).localLoopInspectionResult;
+    expect(actual).toMatchObject({ status: "complete", unreached: true, failed: false });
+    expect(actual?.rows).toHaveLength(1000);
+    expect(actual?.rows.at(-1)).toMatchObject({ ordinal: 999, value: { kind: "number", value: 12 } });
+  } finally { await rust.dispose(); }
+});
+
+it("#2468 keeps the actual successes on either side of a failed selected initializer", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const f = fixtureFromSource([
+      "nui 1", "for i in range(min: 0, max: 2, step: 1) {",
+      "  const v: number = 12 / (i - 1)", "  point P = coordinate(x: v, y: 0)", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(f.compiled!.doc, { line: 2, character: 23 });
+    if (!target || target.selected.kind !== "const-expression") throw new Error("missing selection");
+    const options = optionsFor(f);
+    const baseline = await rust.evaluateInput(buildRustEvaluationInput(f.elements, options));
+    expect(baseline.errors.length).toBeGreaterThan(0);
+    const inspectedOptions = { ...options, localLoopInspectionSelector: localLoopInspectionSelectorFor(target) };
+    const { localLoopInspectionResult, ...ordinary } = await rust.evaluateInput(buildRustEvaluationInput(f.elements, inspectedOptions));
+    expect(ordinary).toEqual(baseline);
+    expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(f.elements, inspectedOptions).localLoopInspectionResult);
+    expect(localLoopInspectionResult).toMatchObject({ failed: true, unreached: false, status: "complete" });
+    expect(localLoopInspectionResult?.rows.map(row => [row.ordinal, row.value.value])).toEqual([[0, -12], [2, 12]]);
+  } finally { await rust.dispose(); }
+});
+
+it("#2468 does not confuse exhausting trace evidence with reaching a short-circuited condition", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const operand = ["12", ...Array(20).fill("0")].join(" + ");
+    const line = `  if (i < 800 && (${operand} > 0)) {`;
+    const fixture = fixtureFromSource([
+      "nui 1", "for i in range(min: 0, max: 800, step: 1) {", line, "  }", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2, character: line.indexOf("12") + 1 });
+    if (target?.selected.kind !== "condition") throw new Error("missing condition leaf");
+    expect(target.selected.targetPath).toHaveLength(23);
+    const options = { ...optionsFor(fixture), localLoopInspectionSelector: localLoopInspectionSelectorFor(target) };
+    const native = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const reference = evaluateElementsReferencePayload(fixture.elements, options);
+    expect(native.localLoopInspectionResult).toEqual(reference.localLoopInspectionResult);
+    const result = evaluationPayloadToResult(native).localLoopInspectionResult;
+    expect(result).toMatchObject({ status: "complete", unreached: true, failed: false, nodeCount: 20_000 });
+    expect(result?.rows).toHaveLength(800);
+  } finally { await rust.dispose(); }
+});
+
+it.each(["a", "縫"])("#2468 debits an observed fragment that exceeds the shared byte prefix (%s)", async character => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const long = character.repeat(1400);
+    const line = `  const v: string = "${long}"`;
+    const fixture = fixtureFromSource([
+      "nui 1", "for i in range(min: 0, max: 999, step: 1) {",
+      line, "  text T = label(text: v, anchor: (0, 0))", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2, character: line.indexOf('"') + 2 });
+    if (target?.selected.kind !== "const-expression") throw new Error("missing literal fragment");
+    const options = { ...optionsFor(fixture), localLoopInspectionSelector: localLoopInspectionSelectorFor(target) };
+    const native = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const reference = evaluateElementsReferencePayload(fixture.elements, options);
+    expect(native.errors).toEqual([]);
+    expect(native.localLoopInspectionResult).toEqual(reference.localLoopInspectionResult);
+    const actual = evaluationPayloadToResult(native).localLoopInspectionResult;
+    expect(actual?.status).toBe("truncated");
+    expect(actual?.rows.length).toBeGreaterThan(0);
+    expect(actual?.rows.length).toBeLessThan(1000);
+    expect(actual?.rows.every((row, i) => row.ordinal === i && row.value.value === long)).toBe(true);
+    expect(actual?.nodeCount).toBeGreaterThan(actual?.rows.reduce((sum, row) => sum + row.nodes, 0) ?? 0);
+  } finally { await rust.dispose(); }
+});
+
+describe("#2153 S1 compiled geometry collections across both current evaluators", () => {
+  const definitions = [
+    "point P0 = coordinate(x: 0, y: 0)",
+    "point P1 = coordinate(x: 50, y: 0)",
+    "line A = segment(start: P0, end: P1)",
+    "line B = segment(start: (50, 0), end: (50, 30))",
+    "line Curve = polyline(points: [(0, 0), (30, 0), (30, 40)], closed: false)",
+    "const points: point[] = [P0, P1]",
+    "const paths: path[] = [A, B]",
+    "const curves: path[] = [Curve]",
+    "const lines: line[] = [A, B]",
+    "const emptyPaths: path[] = []",
+    "const emptyLines: line[] = []",
+    "const emptyPoints: point[] = []",
+    "const takeBoth: boolean = true",
+    "const chosen: path[] = if (takeBoth) { paths } else { emptyPaths }",
+    "const alias: path[] = paths",
+    "const index: number = 1",
+    "const indexes: number[] = [1]",
+    "const seeds: point[] = [(2, 0), (3, 0)]",
+    "const mapped: point[] = for item in seeds { coordinate(x: item#x + 10, y: item#y) }"
+  ];
+  const values = [
+    ["first", "paths[0]#length", 50],
+    ["second", "paths[1]#length", 30],
+    ["dynamic", "paths[index]#length", 30],
+    ["curveLength", "curves[0]#length", 70],
+    ["sumIndex", "paths[0 + 1]#length", 30],
+    ["nestedIndex", "paths[indexes[0]]#length", 30],
+    ["pathCount", "paths.length", 2],
+    ["pointCount", "points.length", 2],
+    ["lineCount", "lines.length", 2],
+    ["emptyPathCount", "emptyPaths.length", 0],
+    ["emptyLineCount", "emptyLines.length", 0],
+    ["emptyPointCount", "emptyPoints.length", 0],
+    ["aliasReading", "alias[1]#length", 30],
+    ["conditionalReading", "chosen[1]#length", 30],
+    ["across", "distance(points[0], points[index])", 50],
+    ["along", "pathDistance(point2: points[1], path: paths[0], point1: points[0])", 50],
+    ["mappedFirst", "mapped[0]#x", 12],
+    ["mappedSecond", "mapped[1]#x", 13]
+  ] as const;
+
+  it.each(["root", "group"] as const)("retains the authored canonical operands and independently expected values in %s", async scope => {
+    const lines = [...definitions, ...values.map(([name, value]) => `const ${name}: number = ${value}`)];
+    const source = ["nui 1", ...(scope === "root" ? lines : ["group Measure {", ...lines.map(line => `  ${line}`), "}"])].join("\n");
+    const fixture = fixtureFromSource(source, true);
+    const doc = fixture.compiled!.doc;
+    expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    expect.soft(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    expect.soft(input.bindingVersions).toBeDefined();
+    expect.soft(input.scalarProgram).toBeUndefined();
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const compiledEntry = (name: string) => {
+      const statementIndex = doc.statements.findIndex(statement => statement.kind === "typedDeclaration" && statement.name === name);
+      const statementId = doc.statementMap.statementIdByStatementIndex!.get(statementIndex)!;
+      const id = `binding:${statementId}`;
+      const binding = doc.bindingAnalysis!.catalog.bindingsById.get(id);
+      expect(binding).toMatchObject({name, kind: "typed", declaredType: {kind: "number"}, statementIndex});
+      const expression = input.bindingVersions?.versions.find(version => version.bindingId === id)?.initializer;
+      const statement = doc.statements[statementIndex]!;
+      const logical = doc.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+      if (!logical || !expression) throw new Error(`Missing canonical authored initializer for ${name}`);
+      const projection = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, expression.span);
+      expect(projection?.segments, name).toHaveLength(1);
+      const physical = projection!.segments[0]!;
+      const authored = values.find(([candidate]) => candidate === name)?.[1];
+      if (!authored) throw new Error(`Missing independent fixture text for ${name}`);
+      expect(source.slice(physical.from, physical.to), `${name} Source initializer`).toBe(authored);
+      const assertToken = (token: { start: number; end: number }, start: number, spelling: string, role: string) => {
+        const mapped = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, token);
+        expect(mapped?.segments, `${name} ${role}`).toEqual([{ from: physical.from + start,
+          to: physical.from + start + spelling.length }]);
+        expect(source.slice(mapped!.segments[0]!.from, mapped!.segments[0]!.to), role).toBe(spelling);
+      };
+      if (expression.kind === "geometryProperty") {
+        const point = authored.endsWith("#x");
+        const indexed = authored.includes("[");
+        const property = point ? "x" : "length";
+        const separator = indexed ? "#" : ".";
+        const receiver = authored.slice(0, authored.indexOf(indexed ? "[" : separator));
+        expect(expression).toMatchObject({ elementName: receiver, property });
+        assertToken(expression.elementNameSpan!, 0, receiver, "property receiver");
+        assertToken(expression.propertySpan!, authored.lastIndexOf(property), property, "property terminal");
+        if (indexed) {
+          const target = expression.geometryCollectionPropertyArgument?.target;
+          if (target?.kind !== "geometryCollectionIndex") throw new Error(`Missing retained property index ${name}`);
+          const first = authored.indexOf("[") + 1;
+          const indexText = authored.slice(first, authored.lastIndexOf("]"));
+          const expectedKind = name === "sumIndex" ? "binary" : name === "nestedIndex" ? "collectionIndex"
+            : name === "dynamic" ? "reference" : "numberLiteral";
+          expect(target.index.kind).toBe(expectedKind);
+          assertToken(target.index.span, first, indexText, "property/index");
+          if (target.index.kind === "binary") {
+            expect(target.index.operator).toBe("+");
+            assertToken(target.index.left.span, first, "0", "property/index/left");
+            assertToken(target.index.right.span, first + indexText.lastIndexOf("1"), "1", "property/index/right");
+          } else if (target.index.kind === "collectionIndex") {
+            assertToken(target.index.nameSpan!, first, "indexes", "property/index/receiver");
+            assertToken(target.index.index.span, first + indexText.indexOf("0"), "0", "property/index/index");
+          }
+        } else {
+          expect(expression.geometryCollectionPropertyArgument).toBeUndefined();
+          const receiverIndex = doc.statements.findIndex(stmt => stmt.kind === "typedDeclaration" && stmt.name === receiver);
+          expect(expression.collectionValueId).toBe(doc.statementMap!.statementIdByStatementIndex!.get(receiverIndex));
+        }
+      } else if (expression.kind === "call") {
+        assertToken(expression.nameSpan!, 0, expression.name, "builtin callee");
+        const operands = name === "along"
+          ? [[1, "points[0]", "0"], [2, "points[1]", "1"]] as const
+          : [[0, "points[0]", "0"], [1, "points[index]", "index"]] as const;
+        for (const [slot, spelling, text] of operands) {
+          const argument = expression.args[slot];
+          if (argument?.kind !== "geometryReference" || argument.target.kind !== "geometryCollectionIndex")
+            throw new Error(`Missing retained canonical builtin slot ${slot}`);
+          assertToken(argument.target.index.span, authored.indexOf(spelling) + spelling.indexOf("[") + 1,
+            text, `argument/${slot}/index`);
+        }
+      } else {
+        throw new Error(`Unexpected canonical initializer: ${name}: ${expression.kind}`);
+      }
+      return {statementIndex, statementId, id, expression};
+    };
+    const distance = compiledEntry("across");
+    const pathDistance = compiledEntry("along");
+    expect.soft(distance.expression).toMatchObject({kind: "call", name: "distance", args: [
+      {kind: "geometryReference", target: {kind: "geometryCollectionIndex", index: {kind: "numberLiteral", value: 0}}},
+      {kind: "geometryReference", target: {kind: "geometryCollectionIndex", index: {kind: "reference"}}}
+    ]});
+    const pathIndex = doc.statements.findIndex(statement => statement.kind === "element" && statement.name === "A");
+    const authoredPathId = doc.statementMap.statementIdByStatementIndex!.get(pathIndex);
+    expect(authoredPathId).toBeTruthy();
+    // Existing pathDistance lowers the first literal-index operand to a direct
+    // authored line. No runtime numeric index node can be inferred from it.
+    expect.soft(pathDistance.expression).toMatchObject({kind: "call", name: "pathDistance", args: [
+      {kind: "geometryReference", expectedGeometryType: "path", target: {geometryType: "path", statementId: authoredPathId}},
+      {kind: "geometryReference", expectedGeometryType: "point", target: {kind: "geometryCollectionIndex", index: {kind: "numberLiteral", value: 0}}},
+      {kind: "geometryReference", expectedGeometryType: "point", target: {kind: "geometryCollectionIndex", index: {kind: "numberLiteral", value: 1}}}
+    ]});
+    if (pathDistance.expression?.kind !== "call" || pathDistance.expression.args[0]?.kind !== "geometryReference") {
+      throw new Error("Expected canonical path argument");
+    }
+    expect(pathDistance.expression.args[0].target).not.toHaveProperty("index");
+    for (const [name, owner] of [["mappedFirst", 0], ["mappedSecond", 1]] as const) {
+      const projection = compiledEntry(name).expression;
+      expect.soft(projection, name).toMatchObject({kind: "geometryProperty", property: "x",
+        geometryCollectionPropertyArgument: {target: {kind: "geometryCollectionIndex", index: {kind: "numberLiteral", value: owner}}}});
+    }
+    const mappedIndex = doc.statements.findIndex(statement => statement.kind === "typedDeclaration" && statement.name === "mapped");
+    const mappedId = doc.statementMap.statementIdByStatementIndex!.get(mappedIndex)!;
+    const mappedTargets = (input.geometryValueProgram ?? [])
+      .filter(entry => entry.occurrence.sourceStatementId === mappedId && entry.occurrence.mappedMemberIndex !== undefined)
+      .sort((left, right) => left.occurrence.mappedMemberIndex! - right.occurrence.mappedMemberIndex!);
+    expect.soft(mappedTargets.map(entry => [entry.occurrence.instancePath, entry.occurrence.mappedMemberIndex])).toEqual([[[], 0], [[], 1]]);
+    for (const name of ["sumIndex", "along"] as const) {
+      const {statementIndex} = compiledEntry(name);
+      const line = source.split("\n")[statementIndex]!;
+      const token = name === "sumIndex" ? "paths" : "pathDistance";
+      const target = queryDslEvaluationResult(doc, { line: statementIndex, character: line.indexOf(token) + 1 });
+      if (name === "sumIndex") {
+        expect.soft(target?.selector?.targetPath).toEqual([]);
+        expect.soft(target?.expression).toBe("paths[0 + 1]#length");
+      } else {
+        expect.soft(target?.selector?.targetPath).toEqual([]);
+        expect.soft(queryDslEvaluationResult(doc, {
+          line: statementIndex, character: line.indexOf("paths[0]") + "paths[".length,
+        })).toBeNull(); // Main keeps the first operand folded.
+      }
+    }
+
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing prebuilt Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath: binary});
+    try {
+      for (const [engine, result] of [
+        ["TS reference", evaluateElementsReferencePayload(fixture.elements, options)],
+        ["Rust stdio", await rust.evaluateInput(input)]
+      ] as const) {
+        expect.soft(result.errors ?? [], engine).toEqual([]);
+        const decoded = evaluationPayloadToResult(result);
+        const scalars = decoded.computedScalarBindings;
+        for (const [ordinal, entry] of mappedTargets.entries()) {
+          const key = geometryValueOccurrenceKey(entry.occurrence);
+          const raw = result.computedGeometryValues?.find(value => geometryValueOccurrenceKey(value.occurrence) === key);
+          expect.soft(raw, `${engine} mapped raw ${ordinal}`).toMatchObject({occurrence: entry.occurrence, value: {kind: "point", x: 12 + ordinal, y: 0}});
+          expect.soft(decoded.computedGeometryValues.get(key), `${engine} mapped decode ${ordinal}`).toEqual(raw);
+        }
+        for (const [name, , value] of values) {
+          const {id, statementId} = compiledEntry(name);
+          expect.soft(scalars?.get(id), `${engine} ${name} public`).toMatchObject({status: "ok", value: {kind: "number", value}});
+          expect.soft(result.computedScalarBindingVersions?.find(version => version.bindingId === id), `${engine} ${name} actual version`).toMatchObject({
+            versionId: statementId, statementId, status: "executed", evaluation: {status: "ok", value: {kind: "number", value}}
+          });
+        }
+      }
+    } finally { rust.dispose(); }
+  }, 60_000);
+});
+
+it.each(["forward", "late"] as const)("#2153 S1 H-q03 nested canonical argument (%s)", async order => {
+  const definitions = [
+    "line Axis = segment(start: (30, 30), end: (40, 30))",
+    "line Diagonal = segment(start: (0, 0), end: (10, 10))",
+    "const Paths: path[] = [Axis, Diagonal]",
+    "const selectors: number[] = [1]"
+  ];
+  const resultLine = "const result: number = lineAngle(Paths[selectors[0]]#start, Axis#end)";
+  const lines = ["nui 1", ...(order === "forward" ? [resultLine, ...definitions] : [...definitions, resultLine])];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  const options = optionsFor(fixture);
+  expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const input = buildRustEvaluationInput(fixture.elements, options);
+  const absoluteId = (start: string) => doc.statementMap.statementIdByStatementIndex!.get(lines.findIndex(line => line.startsWith(start)))!;
+  const statementId = absoluteId("const result");
+  const bindingId = `binding:${statementId}`;
+  const axisId = absoluteId("line Axis");
+  const selectorId = absoluteId("const selectors");
+  const version = input.bindingVersions?.versions.find(candidate => candidate.bindingId === bindingId);
+  expect(version).toMatchObject({statementId, versionId: statementId, initializer: {kind: "call", name: "lineAngle", args: [
+    {kind: "geometryEndpoint", endpointKey: "start", target: {kind: "geometryCollectionIndex",
+      index: {kind: "collectionIndex", collectionValueId: selectorId, index: {kind: "numberLiteral", value: 0}}}},
+    {kind: "geometryEndpoint", endpointKey: "end", target: {statementId: axisId}}
+  ]}});
+  // Dense canonical ranks are not the authoring line numbers. The early
+  // spelling keeps its later prerequisite descriptors instead of inventing
+  // a second version or relying only on the successful value.
+  const [consumerRank, collectionRank, selectorRank, axisRank] =
+    order === "forward" ? [0, 2.5, 3, 1] : [3, 1.5, 2, 0];
+  expect(input.bindingVersions?.versions).toHaveLength(1);
+  expect(version).toMatchObject({ sourceOrder: consumerRank, control: { ownerChain: [], kind: "linear" },
+    initializer: { args: [
+      { target: { targetSourceOrder: collectionRank, index: { targetSourceOrder: selectorRank } } },
+      { target: { statementIndex: axisRank } }
+    ] }
+  });
+  expect(input.bindingVersions?.collectionValues?.map(value => value.valueId)).toEqual(
+    expect.arrayContaining([absoluteId("const Paths"), selectorId])
+  );
+  const logical = doc.spans.logicalStatementByRangeFrom.get(doc.statements[lines.indexOf(resultLine)]!.documentRange.from)!;
+  const firstEndpoint = version?.initializer?.kind === "call" ? version.initializer.args[0] : undefined;
+  if (firstEndpoint?.kind !== "geometryEndpoint" || firstEndpoint.target.kind !== "geometryCollectionIndex" ||
+      firstEndpoint.target.index.kind !== "collectionIndex") throw new Error("missing H-q03 physical typed carriers");
+  const nested = firstEndpoint.target.index;
+  const raw = lines.join("\n");
+  const checkPhysical = (span: { start: number; end: number }, expected: string) => {
+    const matched = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, span)?.segments;
+    expect(matched).toHaveLength(1);
+    const segment = matched![0]!;
+    expect(raw.slice(segment.from, segment.to)).toBe(expected);
+  };
+  checkPhysical(nested.span, "selectors[0]");
+  checkPhysical(nested.nameSpan, "selectors");
+  checkPhysical(nested.index.span, "0");
+  const driver = await import("../src/scalars/expressionEvaluator");
+  const actual = driver.evaluateTypedExpressionWithGeometryDemands;
+  const history: Array<readonly [string, unknown, unknown?]> = [];
+  const normal = evaluateElementsReferencePayload(fixture.elements, options);
+  const spy = vi.spyOn(driver, "evaluateTypedExpressionWithGeometryDemands").mockImplementation((expr, env, service) => {
+    if (expr.kind !== "call" || expr.name !== "lineAngle") return actual(expr, env, service);
+    const resolveIndex = env.lookupCollectionIndex;
+    const resolveEndpoint = env.lookupGeometryCollectionEndpoint;
+    const resolveTarget = env.lookupGeometryTarget;
+    if (!resolveIndex || !resolveEndpoint || !resolveTarget) throw new Error("missing actual LineAngle environment");
+    const result = actual(expr, {
+      ...env,
+      lookupCollectionIndex: (...args) => {
+        const resolved = resolveIndex(...args);
+        history.push(["primitive index", [args[0], args[1], args[4]], resolved]);
+        return resolved;
+      },
+      lookupGeometryCollectionEndpoint: (...args) => {
+        const resolved = resolveEndpoint(...args);
+        history.push(["indexed endpoint", [args[0].collectionValueId, args[1]], resolved]);
+        return resolved;
+      },
+      lookupGeometryTarget: target => {
+        const resolved = resolveTarget(target);
+        history.push(["geometry target", target.statementId, resolved?.kind]);
+        return resolved;
+      }
+    }, service);
+    history.push(["returned", result]);
+    return result;
+  });
+  try {
+    expect(evaluateElementsReferencePayload(fixture.elements, options)).toEqual(normal);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(history.map(entry => entry[0])).toEqual([
+    "primitive index", "indexed endpoint", "geometry target", "geometry target", "returned"
+  ]);
+  expect(history[0]).toEqual(["primitive index", [selectorId, 0, selectorRank],
+    { status: "ok", type: { kind: "number" }, value: { kind: "number", value: 1 } }]);
+  expect(history[1]).toMatchObject(["indexed endpoint", [absoluteId("const Paths"), 1],
+    { kind: "resolved", target: { statementId: absoluteId("line Diagonal") } }]);
+  expect(history[2]).toEqual(["geometry target", absoluteId("line Diagonal"), "line"]);
+  expect(history[3]).toEqual(["geometry target", axisId, "line"]);
+  expect(history[4]).toEqual(["returned", { status: "ok", type: { kind: "number" }, value: { kind: "number", value: 45 } }]);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath: binary});
+  try {
+    for (const [engine, evaluated] of [
+      ["TS", evaluateElementsReferencePayload(fixture.elements, options)],
+      ["Rust", await rust.evaluateInput(input)]
+    ] as const) {
+      expect(evaluated.errors ?? [], engine).toEqual([]);
+      expect(evaluationPayloadToResult(evaluated).computedScalarBindings?.get(bindingId), engine)
+        .toMatchObject({status: "ok", value: {kind: "number", value: 45}});
+      expect(evaluated.computedScalarBindingVersions, engine).toEqual([{
+        bindingId, versionId: statementId, statementId, status: "executed",
+        evaluation: { status: "ok", type: { kind: "number" }, value: { kind: "number", value: 45 } }
+      }]);
+    }
+    const line = lines.indexOf(resultLine);
+    const at = (character: number) => queryDslEvaluationResult(doc, { line, character });
+    const selected = at(resultLine.indexOf("lineAngle"));
+    if (!selected?.selector) throw new Error("missing H-q03 selected canonical builtin");
+    expect(at(resultLine.indexOf("Paths"))).toBeNull();
+    expect(at(resultLine.indexOf("#start") + 1)).toBeNull();
+    expect(at(resultLine.indexOf("selectors"))?.selector?.targetPath)
+      .toEqual([{ role: "geometryArgumentIndex", index: 0 }]);
+    const literal = at(resultLine.indexOf("[0]") + 1);
+    expect(literal?.selector?.targetPath).toEqual([{ role: "geometryArgumentIndex", index: 0 }, { role: "index" }]);
+    const selectedOptions = { ...options, inspectionSelector: selected.selector };
+    const selectedInput = buildRustEvaluationInput(fixture.elements, selectedOptions);
+    const native = await rust.evaluateInput(selectedInput);
+    const reference = evaluateElementsReferencePayload(fixture.elements, selectedOptions);
+    expect(native.inspectionResult).toEqual(reference.inspectionResult);
+    for (const receipt of [native, reference]) {
+      const owner = readDslEvaluationResult(selected, evaluationPayloadToResult(receipt));
+      expect(owner?.kind).toBe("number");
+      expect(receipt.inspectionResult).toMatchObject({ status: "ok", nodes: [
+        { path: [], value: { kind: "number", value: 45 } },
+        { path: [{ role: "geometryArgumentIndex", index: 0 }], value: { kind: "number", value: 1 } },
+        { path: [{ role: "geometryArgumentIndex", index: 0 }, { role: "index" }], value: { kind: "number", value: 0 } },
+      ] });
+      expect(readDslScalarInspectionRows(doc, selected, receipt.inspectionResult, owner)?.map(row => row.expression))
+        .toEqual([resultLine.slice(resultLine.indexOf("lineAngle")), "selectors[0]", "0"]);
+    }
+  } finally { rust.dispose(); }
+  // Forward source order alone does not establish a runtime demand or retry.
+}, 60_000);
+
+it("#2153 S1b keeps equal-valued indexed members distinct in compiled paths and physical Source", async () => {
+  const lines = [
+    "nui 1",
+    "line A = segment(start: (0, 0), end: (30, 0))",
+    "line B = segment(start: (0, 5), end: (30, 5))",
+    "const paths: path[] = [A, B]",
+    "const indexes: number[] = [0, 1]",
+    "const left: number = paths[indexes[0]]#length",
+    "const right: number = paths[indexes[1]]#length"
+  ];
+  const source = lines.join("\n");
+  const f = fixtureFromSource(source, true);
+  const doc = f.compiled!.doc;
+  const opts = optionsFor(f);
+  const input = buildRustEvaluationInput(f.elements, opts);
+  const collectionId = doc.statementMap!.statementIdByStatementIndex!.get(3)!;
+  expect(canUseRustEvaluationForElements(f.elements, opts)).toBe(true);
+  expect(opts.bindingVersions?.requiresExecutionOrdering).toBe(true);
+  const proof = ([5, 6] as const).map((line, index) => {
+    const statementId = doc.statementMap!.statementIdByStatementIndex!.get(line)!;
+    const bindingId = `binding:${statementId}`;
+    const init = input.bindingVersions?.versions.find(version => version.bindingId === bindingId)?.initializer;
+    expect(init).toMatchObject({ kind: "geometryProperty", property: "length", geometryCollectionPropertyArgument: {
+      target: { kind: "geometryCollectionIndex", collectionValueId: collectionId, index: { kind: "collectionIndex", index: { kind: "numberLiteral", value: index } } }
+    } });
+    if (init?.kind !== "geometryProperty" || !init.geometryCollectionPropertyArgument?.target ||
+        init.geometryCollectionPropertyArgument.target.kind !== "geometryCollectionIndex") throw new Error("missing actual index");
+    const logical = doc.spans.logicalStatementByRangeFrom.get(doc.statements[line]!.documentRange.from)!;
+    const carrier = init.geometryCollectionPropertyArgument.target.index;
+    if (carrier.kind !== "collectionIndex") throw new Error("missing actual nested index");
+    const numeric = lines[line]!.lastIndexOf("[") + 1;
+    const absolute = lines.slice(0, line).reduce((n, text) => n + text.length + 1, 0);
+    const span = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, carrier.index.span);
+    expect(span?.segments).toEqual([{ from: absolute + numeric, to: absolute + numeric + 1 }]);
+    expect(source.slice(span!.segments[0]!.from, span!.segments[0]!.to)).toBe(String(index));
+    const at = (character: number) => queryDslEvaluationResult(doc, { line, character });
+    for (const character of [lines[line]!.indexOf("paths") + 1, lines[line]!.indexOf("["),
+      lines[line]!.lastIndexOf("]"), lines[line]!.indexOf("length") + 1]) {
+      expect(at(character)?.selector?.targetPath).toEqual([]);
+    }
+    expect(at(numeric)?.selector?.targetPath).toEqual([{ role: "index" }, { role: "index" }]);
+    return { statementId, bindingId };
+  });
+  expect(proof[0].statementId).not.toBe(proof[1].statementId);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const payload of [evaluateElementsReferencePayload(f.elements, opts), await rust.evaluateInput(input)]) {
+      expect(payload.errors).toEqual([]);
+      expect(payload.inspectionResult).toBeUndefined();
+      for (const { statementId, bindingId } of proof) {
+        expect(payload.computedScalarBindingVersions?.filter(version => version.bindingId === bindingId)).toEqual([{
+          statementId, bindingId, versionId: statementId, status: "executed",
+          evaluation: { status: "ok", type: { kind: "number" }, value: { kind: "number", value: 30 } }
+        }]);
+      }
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+it.each(["root", "group"] as const)("#2153 S1b canonical mapped builtin keeps equal-valued demand occurrences distinct (%s)", async scope => {
+  const body = ["point Origin = coordinate(x: 0, y: 0)",
+    "const seeds: point[] = [(2, 0), (-2, 0)]",
+    "const mapped: point[] = for item in seeds { coordinate(x: item#x * 5, y: item#y) }",
+    "const first: number = distance(mapped[0], Origin)",
+    "const second: number = distance(mapped[1], Origin)"];
+  const lines = ["nui 1", ...(scope === "root" ? body : ["group Measure {", ...body.map(line => "  " + line), "}"])];
+  const f = fixtureFromSource(lines.join("\n"), true);
+  const doc = f.compiled!.doc;
+  const options = optionsFor(f);
+  const input = buildRustEvaluationInput(f.elements, options);
+  expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+  expect(canUseRustEvaluationForElements(f.elements, options)).toBe(true);
+  const idFor = (name: string) => doc.statementMap!.statementIdByStatementIndex!.get(
+    doc.statements.findIndex(statement => statement.kind === "typedDeclaration" && statement.name === name)
+  )!;
+  const mappedId = idFor("mapped");
+  const consumers = ["first", "second"].map(idFor);
+  const canonical = input.bindingVersions?.versions.filter(version => consumers.includes(version.statementId)) ?? [];
+  expect(canonical).toHaveLength(2);
+  canonical.forEach((version, index) => {
+    expect(version.initializer).toMatchObject({ kind: "call", name: "distance", args: [
+      { kind: "geometryReference", target: { kind: "geometryCollectionIndex",
+        index: { kind: "numberLiteral", value: index } } },
+      { kind: "geometryReference" }
+    ] });
+  });
+  const baseline = evaluateElementsReferencePayload(f.elements, options);
+  const driver = await import("../src/scalars/expressionEvaluator");
+  const original = driver.evaluateTypedExpressionWithGeometryDemands;
+  const order: unknown[] = [];
+  const spy = vi.spyOn(driver, "evaluateTypedExpressionWithGeometryDemands").mockImplementation((expr, env, service) => {
+    const target = expr.kind === "call" && expr.name === "distance";
+    if (target) order.push(["enter"]);
+    const result = original(expr, env, service && target ? demand => {
+      const { sourceOrder, target: { occurrence } } = demand;
+      order.push(["request", sourceOrder, occurrence]);
+      service(demand);
+      order.push(["service", sourceOrder, occurrence]);
+    } : service);
+    if (target) order.push(["return", result]);
+    return result;
+  });
+  try {
+    expect(evaluateElementsReferencePayload(f.elements, options)).toEqual(baseline);
+  } finally {
+    spy.mockRestore();
+  }
+  const numberTen = { status: "ok", type: { kind: "number" }, value: { kind: "number", value: 10 } };
+  expect(order).toEqual(canonical.flatMap((version, index) => {
+    const occurrence = { sourceStatementId: mappedId, instancePath: [], mappedMemberIndex: index };
+    return [["enter"], ["request", version.sourceOrder, occurrence], ["service", version.sourceOrder, occurrence],
+      ["return", numberTen]];
+  }));
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const actual of [baseline, await rust.evaluateInput(input)]) {
+      expect(actual.errors).toEqual([]);
+      expect(actual.inspectionResult).toBeUndefined();
+      expect(actual.computedScalarBindingVersions?.filter(version => consumers.includes(version.statementId)))
+        .toEqual(consumers.map(statementId => ({ statementId, versionId: statementId,
+          bindingId: `binding:${statementId}`, status: "executed", evaluation: numberTen })));
+      const occurrences = actual.computedGeometryValues?.filter(row => row.occurrence.sourceStatementId === mappedId)
+        .sort((left, right) => left.occurrence.mappedMemberIndex! - right.occurrence.mappedMemberIndex!);
+      expect(occurrences).toEqual([10, -10].map((x, index) => expect.objectContaining({
+        occurrence: { sourceStatementId: mappedId, instancePath: [], mappedMemberIndex: index },
+        value: expect.objectContaining({ kind: "point", x, y: 0 })
+      })));
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
+describe("#2153 S2a geometry collection cardinality", () => {
+  it.each([false, true])("reads exact runtime cardinality from both Source tokens (group=%s)", async group => {
+    const setup = [
+      "point P = coordinate(x: 3, y: 4)",
+      "line A = segment(start: (0, 0), end: (50, 0))",
+      "line B = segment(start: (50, 0), end: (50, 30))",
+      "const paths: path[] = [A, B]",
+      "const lines: line[] = [A, B]",
+      "const points: point[] = [P, P]",
+      "const emptyPaths: path[] = []",
+      "const emptyLines: line[] = []",
+      "const emptyPoints: point[] = []",
+      "const alias: path[] = paths",
+      "const flag: boolean = false",
+      "const conditional: path[] = if (flag) { paths } else { emptyPaths }",
+    ];
+    const expected = { paths: 2, lines: 2, points: 2, emptyPaths: 0, emptyLines: 0, emptyPoints: 0, alias: 2, conditional: 0 };
+    const sources = [...setup, ...Object.keys(expected).map((name, i) => `const count${i}: number = ${name}.length`)];
+    const lines = ["nui 1", ...(group ? ["group Details {", ...sources.map(text => `  ${text}`), "}"] : sources)];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    const doc = fixture.compiled!.doc;
+    expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const baseOptions = buildRustEvaluationInput(fixture.elements, options);
+      const ordinaryTs = evaluateElementsReferencePayload(fixture.elements, options);
+      const ordinaryRust = await rust.evaluateInput(baseOptions);
+      expect(ordinaryTs.errors).toEqual([]);
+      expect(ordinaryRust.errors).toEqual([]);
+      for (const [name, value] of Object.entries(expected)) {
+        const expression = `${name}.length`;
+        const line = lines.findIndex(text => text.endsWith(`= ${expression}`));
+        const receiver = lines[line]!.lastIndexOf(expression);
+        const onReceiver = queryDslEvaluationResult(doc, { line, character: receiver });
+        const onLength = queryDslEvaluationResult(doc, { line, character: receiver + name.length + 1 });
+        if (!onReceiver?.selector || !onLength?.selector) throw new Error(`missing cardinality selection for ${name}`);
+        expect(onLength.selector).toEqual(onReceiver.selector);
+        expect(onLength.expression).toBe(expression);
+        expect(onReceiver.expression).toBe(expression);
+        expect(onReceiver.selector).toMatchObject({ mode: "ordered", targetPath: [] });
+        const selectedOptions = { ...options, inspectionSelector: onReceiver.selector };
+        const selectedInput = buildRustEvaluationInput(fixture.elements, selectedOptions);
+        expect(selectedInput.inspectionSelector).toEqual(onReceiver.selector);
+        for (const [actual, baseline] of [
+          [evaluateElementsReferencePayload(fixture.elements, selectedOptions), ordinaryTs],
+          [await rust.evaluateInput(selectedInput), ordinaryRust],
+        ] as const) {
+          const { inspectionResult, ...unchanged } = actual;
+          expect(unchanged).toEqual(baseline);
+          const owner = readDslEvaluationResult(onReceiver, evaluationPayloadToResult(actual));
+          expect(owner).toEqual({ kind: "number", value });
+          expect(readDslScalarInspectionRows(doc, onReceiver, inspectionResult, owner)).toEqual([
+            { expression, value: { kind: "number", value } },
+          ]);
+        }
+      }
+    } finally { await rust.dispose(); }
+  });
+});
+
+describe("#2153 S2b canonical geometry builtin index", () => {
+  it.each([false, true])("observes only retained scalar indices in canonical argument slots (group=%s)", async group => {
+    const sources = [
+      "point P0 = coordinate(x: 0, y: 0)",
+      "point P1 = coordinate(x: 50, y: 0)",
+      "line A = segment(start: P0, end: P1)",
+      "line WrongPath = segment(start: (5, 5), end: (25, 5))",
+      "const points: point[] = [P0, P1]",
+      "const paths: path[] = [A]",
+      "const pick: number = 1",
+      "const across: number = distance(points[0],points[pick])",
+      "const along: number = pathDistance(point2: points[1],path: paths[0],point1: points[0])",
+    ];
+    const lines = ["nui 1", ...(group ? ["group Details {", ...sources.map(text => `  ${text}`), "}"] : sources)];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    const doc = fixture.compiled!.doc;
+    expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const tsBase = evaluateElementsReferencePayload(fixture.elements, options);
+      const rustBase = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+      for (const [name, fragments, slots] of [
+        ["across", ["points[0]", "points[pick]"], [0, 1]],
+        ["along", ["points[0]", "points[1]"], [1, 2]],
+      ] as const) {
+        const line = lines.findIndex(text => text.includes(`const ${name}:`));
+        const source = lines[line]!;
+        const expression = source.slice(source.indexOf(" = ") + 3);
+        const select = (character: number) => queryDslEvaluationResult(doc, { line, character });
+        const root = select(source.indexOf(expression));
+        if (!root?.selector) throw new Error(`missing geometry builtin selection for ${name}`);
+        expect(root.selector.targetPath).toEqual([]);
+        for (const [i, fragment] of fragments.entries()) {
+          const start = source.indexOf(fragment);
+          const bracket = fragment.indexOf("[");
+          const index = select(start + bracket + 1);
+          expect(index?.selector?.targetPath).toEqual([{ role: "geometryArgumentIndex", index: slots[i] }]);
+          expect(select(start)).toBeNull();
+          expect(select(start + bracket)).toBeNull();
+        }
+        if (name === "along") expect(select(source.indexOf("paths[0]") + "paths[".length)).toBeNull();
+        if (!group && name === "along") {
+          const ownerId = root.owner.versionId;
+          const version = doc.bindingVersions!.versionsById.get(ownerId)!;
+          const expression = version.initializer;
+          if (expression?.kind !== "call") throw new Error("missing compiled call");
+          const folded = expression.args[0];
+          const retained = expression.args[1];
+          if (folded?.kind !== "geometryReference" || !folded.target ||
+              retained?.kind !== "geometryReference" || retained.target?.kind !== "geometryCollectionIndex")
+            throw new Error("missing folded and retained operands");
+          const otherElement = fixture.elements.find(element => element.name === "WrongPath");
+          if (!otherElement) throw new Error("missing wrong-member control");
+          const rankChanged = { ...expression, args: expression.args.map((arg, i) => i === 1
+            ? { ...retained, target: { ...retained.target!, statementIndex: 0, targetSourceOrder: 0 } } : arg) };
+          const wrongMember = { ...expression, args: expression.args.map((arg, i) => i === 0
+            ? { ...folded, target: { ...folded.target!, statementId: otherElement.id } } : arg) };
+          for (const [initializer, replaceProgram] of [[rankChanged, false], [wrongMember, true]] as const) {
+            const versionsById = new Map(doc.bindingVersions!.versionsById);
+            versionsById.set(ownerId, { ...version, initializer } as typeof version);
+            const changed = { ...doc, bindingVersions: { ...doc.bindingVersions!, versionsById },
+              scalarProgram: replaceProgram ? { ...doc.scalarProgram!, statements: doc.scalarProgram!.statements.map(stmt =>
+                stmt.bindingId === version.bindingId ? { ...stmt, declaration: { ...stmt.declaration, initializer } } : stmt) } : doc.scalarProgram };
+            expect(queryDslEvaluationResult(changed, { line, character: source.indexOf("pathDistance") })).toBeNull();
+          }
+        }
+        if (!group && name === "across") {
+          const index = select(source.indexOf("points[0]") + "points[".length);
+          if (!index?.selector) throw new Error("missing exact builtin index selector");
+          const chosenIndex = { ...options, inspectionSelector: index.selector };
+          const input = buildRustEvaluationInput(fixture.elements, chosenIndex);
+          const native = await rust.evaluateInput(input);
+          const ts = evaluateElementsReferencePayload(fixture.elements, chosenIndex);
+          expect(native.inspectionResult).toEqual(ts.inspectionResult);
+          expect(native.inspectionResult).toMatchObject({ status: "ok", nodes: [
+            { path: [], value: { kind: "number", value: 0 } },
+          ] });
+          expect(native.inspectionResult?.selector.targetPath).toEqual([{ role: "geometryArgumentIndex", index: 0 }]);
+          for (const path of [
+            [{ role: "argument", index: 0 }], [{ role: "geometryArgumentIndex", index: 1 }],
+            [{ role: "geometryArgumentIndex", index: 0, extra: true }], [{ role: "geometryArgumentIndex" }],
+          ]) {
+            const wrong = { ...index.selector, targetPath: path } as unknown as ScalarInspectionSelector;
+            const invalidRust = await rust.evaluateInput({ ...input, inspectionSelector: wrong });
+            const invalidTs = evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: wrong });
+            for (const denied of [invalidRust, invalidTs]) expect(denied.inspectionResult?.status).not.toBe("ok");
+          }
+        }
+        const chosen = { ...options, inspectionSelector: root.selector };
+        const typed = buildRustEvaluationInput(fixture.elements, chosen);
+        expect(typed.inspectionSelector).toEqual(root.selector);
+        for (const [receipt, baseline] of [
+          [evaluateElementsReferencePayload(fixture.elements, chosen), tsBase],
+          [await rust.evaluateInput(typed), rustBase],
+        ] as const) {
+          const { inspectionResult, ...unchanged } = receipt;
+          expect(unchanged).toEqual(baseline);
+          expect(inspectionResult).toMatchObject({ status: "ok", nodes: [
+            { path: [], value: { kind: "number", value: 50 } },
+            { path: [{ role: "geometryArgumentIndex", index: slots[0] }], value: { kind: "number", value: 0 } },
+            { path: [{ role: "geometryArgumentIndex", index: slots[1] }], value: { kind: "number", value: 1 } },
+          ] });
+          const owner = readDslEvaluationResult(root, evaluationPayloadToResult(receipt));
+          expect(owner).toEqual({ kind: "number", value: 50 });
+          expect(readDslScalarInspectionRows(doc, root, inspectionResult, owner)).toMatchObject([
+            { expression, value: { kind: "number", value: 50 } },
+            { expression: "0", value: { kind: "number", value: 0 } },
+            { expression: name === "across" ? "pick" : "1", value: { kind: "number", value: 1 } },
+          ]);
+        }
+      }
+    } finally { await rust.dispose(); }
+  });
+});
+
+describe("#2153 S3 selected indexed geometry property", () => {
+  it.each([[false, false], [true, false], [false, true], [true, true]] as const)(
+    "observes only the canonical property and reached index subtree (group=%s, ordered=%s)", async (group, ordered) => {
+    const body = [
+      "line A = segment(start: (0, 0), end: (50, 0))",
+      "line B = segment(start: (50, 0), end: (50, 30))",
+      "const paths: path[] = [A, B]",
+      "const seeds: point[] = [(1, 2), (3, 4)]",
+      "const mapped: point[] = for item in seeds { coordinate(x: item#x + 10, y: item#y) }",
+      "const length: number = paths[0 + 1]#length",
+      "const x: number = mapped[1]#x",
+      ...(ordered ? ["const count: number = paths.length"] : []),
+    ];
+    const lines = ["nui 1", ...(group ? ["group Details {", ...body.map(text => `  ${text}`), "}"] : body)];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    const doc = fixture.compiled!.doc;
+    expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    expect(Boolean(options.bindingVersions?.requiresExecutionOrdering)).toBe(ordered);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const tsBase = evaluateElementsReferencePayload(fixture.elements, options);
+      const rustBase = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+      for (const [expr, values, tokens] of [
+        ["paths[0 + 1]#length", [30, 1, 0, 1], ["paths", "[", "]", "length"]],
+        ["mapped[1]#x", [13, 1], ["mapped", "[", "]", "x"]],
+      ] as const) {
+        const line = lines.findIndex(source => source.endsWith(expr));
+        const offset = lines[line]!.lastIndexOf(expr);
+        const query = (local: number) => queryDslEvaluationResult(doc, { line, character: offset + local });
+        const target = query(0);
+        if (expr.startsWith("mapped") && !ordered) {
+          // The ordinary program did not materialize this map. Do not choose
+          // another resolver or manufacture a selectable evaluated property.
+          expect(target).toBeNull();
+          continue;
+        }
+        if (!target?.selector) throw new Error(`missing property selection for ${expr}`);
+        expect(target.selector.targetPath).toEqual([]);
+        if (!group && expr.startsWith("paths")) {
+          const version = doc.bindingVersions!.versionsById.get(target.owner.versionId)!;
+          const root = version.initializer;
+          const arg = root?.kind === "geometryProperty" ? root.geometryCollectionPropertyArgument : undefined;
+          if (root?.kind !== "geometryProperty" || arg?.target?.kind !== "geometryCollectionIndex")
+            throw new Error("missing actual ordered property carrier");
+          const wrongOrder = arg.target.targetSourceOrder + 1;
+          const changedInitializer = { ...root, targetSourceOrder: wrongOrder,
+            geometryCollectionPropertyArgument: { ...arg, target: { ...arg.target,
+              targetSourceOrder: wrongOrder, statementIndex: wrongOrder } } };
+          const versionsById = new Map(doc.bindingVersions!.versionsById);
+          versionsById.set(version.id, { ...version, initializer: changedInitializer });
+          const changed = { ...doc, bindingVersions: { ...doc.bindingVersions!, versionsById } };
+          expect(queryDslEvaluationResult(changed, { line, character: offset })).toBeNull();
+        }
+        for (const token of tokens) expect(query(expr.indexOf(token))?.selector).toEqual(target.selector);
+        expect(query(expr.indexOf("#"))).toBeNull();
+        const ordinal = query(expr.indexOf("[") + 1);
+        expect(ordinal?.selector?.targetPath).toEqual(expr.includes("+")
+          ? [{ role: "index" }, { role: "left" }] : [{ role: "index" }]);
+        if (expr.includes("+")) expect(query(expr.indexOf("+"))?.selector?.targetPath).toEqual([{ role: "index" }]);
+        const selectedOptions = { ...options, inspectionSelector: target.selector };
+        const selectedInput = buildRustEvaluationInput(fixture.elements, selectedOptions);
+        const rustSelected = await rust.evaluateInput(selectedInput);
+        const driver = await import("../src/scalars/expressionEvaluator");
+        const evaluate = driver.evaluateTypedExpressionWithGeometryDemands;
+        const mappedDemand: string[] = [];
+        const spy = expr.startsWith("mapped") ? vi.spyOn(driver, "evaluateTypedExpressionWithGeometryDemands")
+          .mockImplementation((node, environment, service) => {
+            if (node.kind !== "geometryProperty" || node.elementName !== "mapped" || !service ||
+                !environment.lookupGeometryProperty) return evaluate(node, environment, service);
+            const lookup = environment.lookupGeometryProperty;
+            return evaluate(node, {
+              ...environment,
+              lookupGeometryProperty: reference => {
+                mappedDemand.push("lookup");
+                try { return lookup(reference); }
+                catch (error) {
+                  if (error instanceof driver.GeometryMaterializationDemand) {
+                    const statementIndex = lines.findIndex(text => text.trimStart().startsWith("const mapped:"));
+                    const mappedId = doc.statementMap!.statementIdByStatementIndex!.get(statementIndex);
+                    expect(error.target.occurrence).toEqual({ sourceStatementId: mappedId, instancePath: [], mappedMemberIndex: 1 });
+                    mappedDemand.push("demand");
+                  }
+                  throw error;
+                }
+              }
+            }, demand => {
+              mappedDemand.push("service");
+              return service(demand);
+            });
+          }) : undefined;
+        let tsSelected: ReturnType<typeof evaluateElementsReferencePayload>;
+        try { tsSelected = evaluateElementsReferencePayload(fixture.elements, selectedOptions); }
+        finally { spy?.mockRestore(); }
+        if (spy) expect(mappedDemand).toEqual(["lookup", "demand", "service", "lookup"]);
+        expect(rustSelected.inspectionResult).toEqual(tsSelected.inspectionResult);
+        for (const [actual, baseline] of [[tsSelected, tsBase], [rustSelected, rustBase]] as const) {
+          const { inspectionResult, ...ordinary } = actual;
+          expect(ordinary).toEqual(baseline);
+          const owner = readDslEvaluationResult(target, evaluationPayloadToResult(actual));
+          expect(owner).toEqual({ kind: "number", value: values[0] });
+          expect(readDslScalarInspectionRows(doc, target, inspectionResult, owner)?.map(row => row.value.value))
+            .toEqual(values);
+          const path = expr.includes("+")
+            ? [[], [{ role: "index" }], [{ role: "index" }, { role: "left" }], [{ role: "index" }, { role: "right" }]]
+            : [[], [{ role: "index" }]];
+          expect(inspectionResult?.status === "ok" && inspectionResult.nodes.map(node => node.path)).toEqual(path);
+        }
+      }
+    } finally { await rust.dispose(); }
+  });
+});
+
+it.each([
+  ["paths[index ?? 0]#length", ["paths[index ?? 0]#length", "index ?? 0"], [30, 1]],
+  ["paths[match side { @first => 1 @second => 0 }]#length",
+    ["paths[match side { @first => 1 @second => 0 }]#length", "match side { @first => 1 @second => 0 }", "1"], [30, 1, 1]],
+] as const)("#2153 S3 retains actual borrowed control witnesses (%s)", async (expression, texts, values) => {
+  const lines = [
+    "nui 1",
+    "line Short = segment(start: (0, 0), end: (1, 0))",
+    "line Long = segment(start: (0, 0), end: (30, 0))",
+    "const paths: path[] = [Short, Long]",
+    "const count: number = paths.length",
+    expression.includes("??") ? "const index: number? = 1" : "const side: choice(first, second) = @first",
+    "const result: number = " + expression,
+  ];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const baselineInput = buildRustEvaluationInput(fixture.elements, options);
+    const baseline = await rust.evaluateInput(baselineInput);
+    const line = lines.length - 1;
+    const target = queryDslEvaluationResult(doc, { line, character: lines[line]!.indexOf("paths") });
+    if (!target?.selector) throw new Error("missing indexed property selection");
+    const selected = { ...options, inspectionSelector: target.selector };
+    const native = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, selected));
+    const reference = evaluateElementsReferencePayload(fixture.elements, selected);
+    const { inspectionResult, ...ordinary } = native;
+    expect(ordinary).toEqual(baseline);
+    expect(inspectionResult).toEqual(reference.inspectionResult);
+    for (const receipt of [native, reference]) {
+      const witness = readDslEvaluationResult(target, evaluationPayloadToResult(receipt));
+      expect(readDslScalarInspectionRows(doc, target, receipt.inspectionResult, witness)?.map(row => [
+        row.expression, row.value.value,
+      ])).toEqual(texts.map((text, i) => [text, values[i]]));
+    }
+  } finally { await rust.dispose(); }
+});
+
+it("#2153 keeps a nested geometry-property expression with no admitted scalar lowering out of Source inspection", () => {
+  const lines = [
+    "nui 1", "line Short = segment(start: (0, 0), end: (1, 0))",
+    "line Long = segment(start: (0, 0), end: (30, 0))", "const paths: path[] = [Short, Long]",
+    "const single: path[] = [Short]", "const count: number = paths.length",
+    "const result: number = paths[single[0]#length]#length",
+  ];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  const line = lines.length - 1;
+  const id = doc.statementMap!.statementIdByStatementIndex!.get(line)!;
+  const initializer = doc.bindingVersions!.versionsById.get(id)?.initializer;
+  // This compiler's evaluator-ready initializer has no numeric property
+  // carrier here. Do not lower it again or start a native inspection.
+  expect(initializer).toMatchObject({ kind: "noneLiteral", type: null });
+  for (const text of ["paths", "single", "length"]) {
+    expect(queryDslEvaluationResult(doc, { line, character: lines[line]!.indexOf(text) })).toBeNull();
+  }
+});
+
+it("#2153 S2b retains the exact unqualified immutable other geometry operand", async () => {
+  const lines = ["nui 1", "point P0 = coordinate(x: 0, y: 0)",
+    "const P1: point = coordinate(x: 50, y: 0)", "const Other: point = coordinate(x: 50, y: 0)",
+    "const points: point[] = [P0]", "const count: number = points.length",
+    "const result: number = distance(points[0], P1)"];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const line = lines.length - 1;
+  const caret = { line, character: lines[line]!.indexOf("distance") };
+  const selected = queryDslEvaluationResult(doc, caret);
+  if (!selected?.selector) throw new Error("missing retained index plus immutable operand");
+  expect(queryDslEvaluationResult(doc, { line, character: lines[line]!.indexOf("P1") })).toBeNull();
+  const version = doc.bindingVersions!.versionsById.get(selected.owner.versionId)!;
+  const initializer = version.initializer;
+  if (initializer?.kind !== "call") throw new Error("missing immutable call");
+  const operand = initializer.args[1];
+  if (operand?.kind !== "geometryReference" || operand.target?.kind !== "geometryValue")
+    throw new Error("missing actual immutable geometry carrier");
+  const wrongId = doc.statementMap!.statementIdByStatementIndex!.get(3)!;
+  const changedInitializer = { ...initializer, args: initializer.args.map((arg, i) => i === 1
+    ? { ...operand, target: { ...operand.target!, statementId: wrongId, occurrence: { sourceStatementId: wrongId, instancePath: [] } } }
+    : arg) };
+  const versionsById = new Map(doc.bindingVersions!.versionsById);
+  versionsById.set(version.id, { ...version, initializer: changedInitializer });
+  const changed = { ...doc, bindingVersions: { ...doc.bindingVersions!, versionsById }, scalarProgram: {
+    ...doc.scalarProgram!, statements: doc.scalarProgram!.statements.map(stmt => stmt.bindingId === version.bindingId
+      ? { ...stmt, declaration: { ...stmt.declaration, initializer: changedInitializer } } : stmt),
+  } };
+  expect(queryDslEvaluationResult(changed, caret)).toBeNull();
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const request = { ...options, inspectionSelector: selected.selector };
+    const native = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, request));
+    const reference = evaluateElementsReferencePayload(fixture.elements, request);
+    expect(native.inspectionResult).toEqual(reference.inspectionResult);
+    expect(native.inspectionResult).toMatchObject({ status: "ok", nodes: [
+      { path: [], value: { kind: "number", value: 50 } },
+      { path: [{ role: "geometryArgumentIndex", index: 0 }], value: { kind: "number", value: 0 } },
+    ] });
+  } finally { await rust.dispose(); }
 });

@@ -26,6 +26,7 @@ const SPAN: ScalarSpan = ScalarSpan { start: 0, end: 0 };
 
 fn evaluation_state() -> EvaluationState {
     EvaluationState {
+        local_loop_inspection: None,
         effective_style: Default::default(),
         elements: Vec::new(),
         elements_by_id: HashMap::new(),
