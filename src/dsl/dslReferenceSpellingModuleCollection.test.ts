@@ -41,9 +41,65 @@ it.each([false, true])("keeps the exact Module-local collection and index (insta
   }
 });
 
-it("does not admit a computed index through the literal-index proof", () => {
-  const input = text("cfg", "i", true);
+it("does not admit arbitrary computed indices through the direct-index proof", () => {
+  const input = text("cfg", "i+0", true);
   const { compiled, query } = compile(input);
   expect(compiled.diagnostics).toEqual([]);
-  expect(query(input.lastIndexOf("cfg[i]") + 1)).toEqual({});
+  expect(query(input.lastIndexOf("cfg[i+0]") + 1)).toEqual({});
+});
+
+it.each(["base", "index"] as const)("can select the Module collection %s independently", selected => {
+  const base = selected === "base";
+  const name = base ? "cfg" : "i";
+  for (const [path, direction, replacement] of [
+    [name, "expand", `Band::${name}`], [`Band::${name}`, "shorten", name]
+  ] as const) {
+    const input = text(base ? path : "cfg", base ? "i" : path, false).replace("i: number = 0", "i: number = 1");
+    const { compiled, query } = compile(input);
+    const from = input.indexOf(path, input.indexOf("const V:"));
+    const edit = query(from + (path.length === 1 ? 0 : 1))[direction];
+    expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+    const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(changed).toBe(text(base ? replacement : "cfg", base ? "i" : replacement, false).replace("i: number = 0", "i: number = 1"));
+    for (const candidate of [compiled, compile(changed).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      const body = candidate.moduleSemanticAnalysis?.definitionsByStatementId.get("m-list:2")?.bodyStatements
+        .find(statement => statement.statementIndex === 6);
+      expect(body?.scalarExpressions[0]?.expression.references).toMatchObject([
+        { target: { kind: "collectionValue", statementId: "m-list:4" } },
+        { target: { kind: "moduleLocal", statementId: "m-list:5" } }
+      ]);
+    }
+  }
+});
+
+it("does not borrow a direct index from an out-of-range local literal", () => {
+  const input = text("cfg", "i", false).replace("i: number = 0", "i: number = 2");
+  const { query } = compile(input);
+  expect(query(input.indexOf("cfg[i]") + 1)).toEqual({});
+  expect(query(input.indexOf("cfg[i]") + 4)).toEqual({});
+});
+
+it.each([false, true])("changes only the receiver of Module-local collection length (instance = %s)", instantiate => {
+  const fixture = (name: string) => text(name, "0", instantiate).replace(`${name}[0]`, `${name}.length`);
+  for (const [path, direction, replacement] of [
+    ["cfg", "expand", "Band::cfg"], ["Band::cfg", "shorten", "cfg"]
+  ] as const) {
+    const input = fixture(path);
+    const { compiled, query } = compile(input);
+    const from = input.lastIndexOf(path);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+    const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(changed).toBe(fixture(replacement));
+    expect(query(from + path.length + 3)).toEqual({});
+    for (const candidate of [compiled, compile(changed).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      const body = candidate.moduleSemanticAnalysis?.definitionsByStatementId.get("m-list:2")?.bodyStatements
+        .find(statement => statement.statementIndex === 6);
+      expect(body?.scalarExpressions[0]?.expression.geometryProperties).toMatchObject([
+        { target: { kind: "collectionValueLength", statementId: "m-list:4", length: 2 } }
+      ]);
+    }
+  }
 });

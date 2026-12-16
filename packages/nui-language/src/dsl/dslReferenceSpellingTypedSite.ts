@@ -2277,26 +2277,19 @@ const directModuleNumericInputOperandAt = (
   return { reference: parsed.reference, range, declaration, candidateProof: (path: DslReferencePath) => resolve(path) === declaration };
 };
 
-const directModulePrimitiveConstOperandAt = (
+const modulePrimitiveConstReference = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
-  caret: number, initializer: DslSpan, expression: ModuleScalarExpressionSemantic, ownerIndex: number,
-  allowRecipeOperand = false
+  expression: ModuleScalarExpressionSemantic, node: ScalarReferenceNode, kind: "number" | "boolean" | "string",
+  ownerIndex: number
 ) => {
   const namespace = compiled.sourceLexicalNamespace;
   const map = compiled.statementMap;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const useScope = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
-  const kind = expression.type?.kind;
   if (!namespace || !map || !analysis || !useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group" ||
-      (kind !== "number" && kind !== "boolean" && kind !== "string") ||
-      (allowRecipeOperand && kind !== "number") || !sameSpan(expression.ast.span, initializer)) return null;
-  if (expression.ast.kind === "reference") {
-    if (!sameSpan(expression.ast.nameSpan, initializer) || expression.references.length !== 1) return null;
-  } else if (!allowRecipeOperand || !expression.authoredReferenceRoles) return null;
-  const chosen = authoredScalarReadAt(source, compiled, use, caret, expression, true);
-  if (!chosen || chosen.binder || !sameSpan(chosen.node.span, chosen.node.nameSpan)) return null;
-  const selected = expression.references.filter(ref => ref.name === chosen.node.name &&
-    sameSpan(ref.nameSpan, chosen.node.nameSpan) && sameSpan(ref.span, chosen.node.nameSpan));
+      node.localArgumentDotSpan || !sameSpan(node.span, node.nameSpan)) return null;
+  const selected = expression.references.filter(ref => ref.name === node.name &&
+    sameSpan(ref.nameSpan, node.nameSpan) && sameSpan(ref.span, node.nameSpan));
   const checked = selected.length === 1 ? selected[0] : undefined;
   if (!checked || checked.authoredMember || checked.authoredCollectionIndexSpan || checked.blockedAuthoredMember) return null;
   const target = checked.target;
@@ -2306,7 +2299,11 @@ const directModulePrimitiveConstOperandAt = (
       moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== ownerIndex ||
       map.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
       map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex) return null;
-  const { span: range, node: { name } } = chosen;
+  const { name } = node;
+  const physical = exactPhysicalSpan(compiled.spans, use, node.nameSpan);
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== name) return null;
   const parsed = parseDslSourceReference(name);
   if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.property !== null ||
       parsed.reference.occurrenceIndex !== null || parsed.reference.pathText !== name) return null;
@@ -2317,6 +2314,23 @@ const directModulePrimitiveConstOperandAt = (
       declaration.statement.valueType?.kind !== kind || declaration.scopeId !== useScope ||
       declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex) return null;
   return { reference: parsed.reference, declaration, range };
+};
+
+const directModulePrimitiveConstOperandAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  caret: number, initializer: DslSpan, expression: ModuleScalarExpressionSemantic, ownerIndex: number,
+  allowRecipeOperand = false
+) => {
+  const kind = expression.type?.kind;
+  if ((kind !== "number" && kind !== "boolean" && kind !== "string") ||
+      (allowRecipeOperand && kind !== "number") || !sameSpan(expression.ast.span, initializer)) return null;
+  if (expression.ast.kind === "reference") {
+    if (!sameSpan(expression.ast.nameSpan, initializer) || expression.references.length !== 1) return null;
+  } else if (!allowRecipeOperand || !expression.authoredReferenceRoles) return null;
+  const chosen = authoredScalarReadAt(source, compiled, use, caret, expression, true);
+  return chosen && !chosen.binder
+    ? modulePrimitiveConstReference(source, compiled, use, useIndex, expression, chosen.node, kind, ownerIndex)
+    : null;
 };
 
 /** Exact ordinary nominal field in a closed Module's numeric const. Keep
@@ -2401,33 +2415,49 @@ const directModuleCollectionOperandAt = (
   const ast = expression.ast;
   if (!namespace || !map || !arrays || !useScope || expression.type?.kind !== "number" ||
       ast.kind !== "referenceAccess" || ast.receiver.kind !== "reference" || ast.postfix.length !== 1 ||
-      !sameSpan(ast.span, initializer) || expression.references.length !== 1 ||
-      expression.geometryProperties.length || expression.optionalMembers?.length) return null;
+      !sameSpan(ast.span, initializer) || expression.optionalMembers?.length) return null;
   const receiver = ast.receiver;
-  const subscript = ast.postfix[0];
-  if (receiver.localArgumentDotSpan || !sameSpan(receiver.span, receiver.nameSpan) ||
-      subscript?.kind !== "index" || subscript.index.kind !== "numberLiteral" ||
-      subscript.range.start !== receiver.nameSpan.end || subscript.range.end !== initializer.end) return null;
-  const selected = subscript.index.value;
-  const occurrence = expression.references[0]!;
-  const target = occurrence.target;
-  if (target?.kind !== "collectionValue" || target.valueType.kind !== "array" || target.valueType.elementType.kind !== "number" ||
-      occurrence.resolution !== "resolved" || occurrence.name !== receiver.name ||
-      !sameSpan(occurrence.nameSpan, receiver.nameSpan) || occurrence.collectionValueId !== target.statementId ||
-      occurrence.collectionElementType?.kind !== "number" || occurrence.targetSourceOrder !== target.statementIndex ||
-      !Number.isSafeInteger(selected) || selected < 0 || selected >= (occurrence.collectionLength ?? 0) ||
+  const access = ast.postfix[0];
+  if (!access || receiver.localArgumentDotSpan || !sameSpan(receiver.span, receiver.nameSpan)) return null;
+  const checked = (() => {
+    if (access.kind === "index") {
+      if ((access.index.kind !== "numberLiteral" && access.index.kind !== "reference") || expression.geometryProperties.length ||
+          expression.references.length !== (access.index.kind === "reference" ? 2 : 1) ||
+          access.range.start !== receiver.nameSpan.end || access.range.end !== initializer.end) return null;
+      const matches = expression.references.filter(read => read.name === receiver.name && sameSpan(read.nameSpan, receiver.nameSpan));
+      const occurrence = matches.length === 1 ? matches[0] : undefined;
+      const target = occurrence?.target;
+      return target?.kind === "collectionValue" && occurrence?.resolution === "resolved" &&
+        occurrence.collectionValueId === target.statementId && occurrence.collectionElementType?.kind === "number" &&
+        occurrence.targetSourceOrder === target.statementIndex && occurrence.collectionLength !== undefined &&
+        occurrence.collectionLength !== null ? { target, length: occurrence.collectionLength } : null;
+    }
+    if (access.kind !== "member" || access.optional || access.name !== "length" || expression.references.length ||
+        access.markerRange.start !== receiver.nameSpan.end || access.nameRange.start !== access.markerRange.end ||
+        access.nameRange.end !== initializer.end || expression.geometryProperties.length !== 1) return null;
+    const property = expression.geometryProperties[0];
+    const target = property?.target;
+    return property?.authoredOrdinaryMember && property.resolution === "resolved" && property.geometryName === receiver.name &&
+      property.property === access.name && property.type?.kind === "number" &&
+      sameSpan(property.elementNameSpan, receiver.nameSpan) && sameSpan(property.propertySpan, access.nameRange) &&
+      sameSpan(property.span, initializer) && target?.kind === "collectionValueLength" &&
+      target.valueId === target.statementId ? { target, length: target.length } : null;
+  })();
+  if (!checked) return null;
+  const { target, length } = checked;
+  if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 0 ||
+      target.valueType.kind !== "array" || target.valueType.elementType.kind !== "number" || target.statementIndex >= useIndex ||
       map.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
       map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex) return null;
   const value = collectionValueSemanticForStatement(arrays, target.statementIndex);
   if (!value || value.ownerModuleDefinitionStatementIndex !== ownerIndex || value.statementId !== target.statementId ||
       value.statementIndex !== target.statementIndex || value.value?.kind !== "literal" ||
       value.declaredValueType?.kind !== "array" || value.declaredValueType.elementType.kind !== "number" ||
-      collectionLengthForValueId(arrays, target.statementId) !== occurrence.collectionLength) return null;
+      collectionLengthForValueId(arrays, target.statementId) !== length) return null;
   const physical = exactPhysicalSpan(compiled.spans, use, receiver.nameSpan);
   const range = physical?.segments[0];
   if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
-      source.normalizedSource.slice(range.from, range.to) !== receiver.name ||
-      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+      source.normalizedSource.slice(range.from, range.to) !== receiver.name) return null;
   const parsed = parseDslSourceReference(receiver.name);
   if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.property !== null ||
       parsed.reference.occurrenceIndex !== null || parsed.reference.pathText !== receiver.name) return null;
@@ -2440,8 +2470,34 @@ const directModuleCollectionOperandAt = (
       candidate.statementId === target.statementId && candidate.statementIndex === target.statementIndex ? candidate : null;
   };
   const declaration = find(parsed.reference.path);
-  return declaration ? { reference: parsed.reference, range, declaration,
-    candidateProof: (path: DslReferencePath) => find(path) === declaration } : null;
+  if (!declaration) return null;
+  if (access.kind === "index") {
+    const index = access.index;
+    let ordinal: number;
+    let indexSite: ReturnType<typeof modulePrimitiveConstReference> = null;
+    if (index.kind === "numberLiteral") ordinal = index.value;
+    else {
+      if (index.kind !== "reference" || !expression.authoredReferenceRoles) return null;
+      indexSite = modulePrimitiveConstReference(source, compiled, use, useIndex, expression, index, "number", ownerIndex);
+      if (!indexSite) return null;
+      const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+      const ownerId = map.statementIdByStatementIndex?.get(ownerIndex);
+      const owner = ownerId ? analysis?.definitionsByStatementId.get(ownerId) : undefined;
+      if (!analysis || !owner || owner.statementIndex !== ownerIndex || owner.statementId !== ownerId) return null;
+      const entry = moduleBodyEntryAt(owner.bodyStatements, indexSite.declaration.statementIndex,
+        indexSite.declaration.statementId, indexSite.declaration.statement.kind, analysis.documentId);
+      const initializerEntry = entry?.scalarExpressions.length === 1 ? entry.scalarExpressions[0] : undefined;
+      const indexInitializer = initializerEntry?.expression;
+      if (!initializerEntry || initializerEntry.parameterKey !== null || indexInitializer?.type?.kind !== "number" ||
+          indexInitializer.ast.kind !== "numberLiteral" || indexInitializer.references.length ||
+          !sameSpan(indexInitializer.ast.span, initializerEntry.span)) return null;
+      ordinal = indexInitializer.ast.value;
+    }
+    if (!Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= length) return null;
+    if (indexSite && classifyDslCaretHit(indexSite.range, caret, source.normalizedSource.length) !== "none") return indexSite;
+  }
+  if (classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  return { reference: parsed.reference, range, declaration, candidateProof: (path: DslReferencePath) => find(path) === declaration };
 };
 
 /** A point or line alias in a closed Module uses either a definition-owned
