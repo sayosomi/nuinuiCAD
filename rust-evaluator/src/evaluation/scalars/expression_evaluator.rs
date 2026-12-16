@@ -138,6 +138,31 @@ pub(crate) trait ScalarEvaluationEnvironment {
         }
     }
 
+    /// Selected ordered lookups may report the borrowed index they already
+    /// evaluated. Other environments retain their ordinary property reader.
+    #[allow(clippy::too_many_arguments)]
+    fn lookup_for_group_geometry_property_observed<'node>(
+        &self,
+        template_element_id: &str,
+        index: &'node TypedScalarExpression,
+        point_key: Option<&str>,
+        stage_path: Option<&[String]>,
+        property: &str,
+        target_source_order: f64,
+        property_type: &ScalarType,
+        _observer: &mut ExpressionObserver<'node, '_>,
+    ) -> ScalarEvaluation {
+        self.lookup_for_group_geometry_property(
+            template_element_id,
+            Some(index),
+            point_key,
+            stage_path,
+            property,
+            target_source_order,
+            property_type,
+        )
+    }
+
     fn lookup_geometry_builtin_target(
         &self,
         _target: &ScalarExpressionResolvedGeometryTarget,
@@ -480,7 +505,7 @@ where
     evaluate_typed_expression_internal(node, environment, Some(observer))
 }
 
-pub(super) type ExpressionObserver<'node, 'callback> =
+pub(crate) type ExpressionObserver<'node, 'callback> =
     dyn FnMut(&'node TypedScalarExpression, &ScalarEvaluation) + 'callback;
 
 pub(super) fn evaluate_typed_expression_with_local_binding<'node>(
@@ -502,7 +527,7 @@ pub(super) fn evaluate_typed_expression_with_local_binding<'node>(
     evaluate_typed_expression_internal(node, &local, observer)
 }
 
-fn evaluate_typed_expression_internal<'node>(
+pub(crate) fn evaluate_typed_expression_internal<'node>(
     node: &'node TypedScalarExpression,
     environment: &dyn ScalarEvaluationEnvironment,
     observer: Option<&mut ExpressionObserver<'node, '_>>,
@@ -590,13 +615,45 @@ impl<'a> ExpressionEvaluation<'a> {
                     if observer.is_some() {
                         work.push(EvalWork::Record(node));
                     }
+                    let mut scratch_bytes = 0usize;
+                    let mut overflow = false;
+                    let mut collect =
+                        |node: &'a TypedScalarExpression, evaluation: &ScalarEvaluation| {
+                            if overflow {
+                                return;
+                            }
+                            if let ScalarEvaluation::Ok { value, .. } = evaluation {
+                                let payload = match value {
+                                    ScalarValue::String(value) => value.len().saturating_mul(6),
+                                    ScalarValue::Choice { value, options } => options.iter().fold(
+                                        value.len().saturating_mul(6),
+                                        |size, option| {
+                                            size.saturating_add(option.len().saturating_mul(12))
+                                                .saturating_add(48)
+                                        },
+                                    ),
+                                    _ => 32,
+                                };
+                                scratch_bytes =
+                                    scratch_bytes.saturating_add(payload.saturating_add(64));
+                                if arm_observations.len() >= 20_000 || scratch_bytes > 1_048_576 {
+                                    overflow = true;
+                                } else {
+                                    arm_observations.push((node, evaluation.clone()));
+                                }
+                            }
+                        };
                     eval_node(
                         node,
                         environment,
                         collection_index_lookup_context,
                         &mut work,
                         &mut output,
+                        observer.is_some().then_some(&mut collect),
                     );
+                    if overflow || !matches!(output.last(), Some(ScalarEvaluation::Ok { .. })) {
+                        arm_observations.clear();
+                    }
                 }
                 EvalWork::Record(node) => {
                     if let Some(observer) = observer.as_deref_mut() {
@@ -904,6 +961,7 @@ fn eval_node<'a>(
     collection_index_lookup_context: CollectionIndexLookupContext,
     work: &mut Vec<EvalWork<'a>>,
     output: &mut Vec<ScalarEvaluation>,
+    observer: Option<&mut ExpressionObserver<'a, '_>>,
 ) {
     match node {
         TypedScalarExpression::NumberLiteral { value, r#type, .. } => {
@@ -1045,15 +1103,28 @@ fn eval_node<'a>(
                     },
                 }
             } else if let Some(template_element_id) = for_group_template_element_id {
-                environment.lookup_for_group_geometry_property(
-                    template_element_id,
-                    for_group_index.as_deref(),
-                    geometry_value_point_key.as_deref(),
-                    stage_path.as_deref(),
-                    property,
-                    for_group_target_source_order.unwrap_or(*target_source_order),
-                    r#type,
-                )
+                if let (Some(index), Some(observer)) = (for_group_index.as_deref(), observer) {
+                    environment.lookup_for_group_geometry_property_observed(
+                        template_element_id,
+                        index,
+                        geometry_value_point_key.as_deref(),
+                        stage_path.as_deref(),
+                        property,
+                        for_group_target_source_order.unwrap_or(*target_source_order),
+                        r#type,
+                        observer,
+                    )
+                } else {
+                    environment.lookup_for_group_geometry_property(
+                        template_element_id,
+                        for_group_index.as_deref(),
+                        geometry_value_point_key.as_deref(),
+                        stage_path.as_deref(),
+                        property,
+                        for_group_target_source_order.unwrap_or(*target_source_order),
+                        r#type,
+                    )
+                }
             } else if let Some(binder_id) = geometry_value_binder_id {
                 environment.lookup_geometry_value_binder_property(
                     binder_id,

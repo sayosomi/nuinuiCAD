@@ -303,6 +303,7 @@ const sourceCollectionInspectionProof = (
   const lengths = new Map<number, (typeof semantic.geometryProperties)[number] | null>();
   const indexedProperties = new Map<number, (typeof semantic.geometryProperties)[number] | null>();
   const carryProperties = new Map<number, (typeof semantic.geometryProperties)[number] | null>();
+  const generatedProperties = new Map<number, (typeof semantic.geometryProperties)[number] | null>();
   const builtinIndices = new Map<string, (typeof semantic.geometryBuiltinArguments)[number] | null>();
   const builtinSlots = new Map<string, (typeof semantic.geometryBuiltinArguments)[number][]>();
   let canonicalOwner: boolean | undefined;
@@ -338,7 +339,8 @@ const sourceCollectionInspectionProof = (
   for (const property of semantic.geometryProperties) {
     const matches = property.target?.kind === "geometryCollectionIndexProperty" ? indexedProperties
       : property.target?.kind === "collectionValueLength" ? lengths
-      : property.target?.kind === "geometryCarry" ? carryProperties : undefined;
+      : property.target?.kind === "geometryCarry" ? carryProperties
+      : property.target?.kind === "forGroupOccurrenceProperty" ? generatedProperties : undefined;
     if (matches) matches.set(property.span.start, matches.has(property.span.start) ? null : property);
   }
   let remainingScopes = maxInspectionNodes;
@@ -497,7 +499,49 @@ const sourceCollectionInspectionProof = (
     }
     return retained;
   };
+  const generatedProperty: CollectionInspectionProof["indexedProperty"] = node => {
+    const site = generatedProperties.get(node.span.start);
+    const target = site?.target;
+    const index = node.forGroupOccurrenceIndex;
+    const templateId = node.forGroupOccurrenceTemplateElementId;
+    const consumer = compiled.statementMap?.statementIndexByStatementId?.get(consumerStatementId);
+    if (!ordered || !hasCanonicalIndexedOwner() || consumer === undefined || !ordinaryCollectionScope(consumer) ||
+        !templateId || node.elementId !== null || node.type?.kind !== "number" || index?.type?.kind !== "number" ||
+        node.forGroupInputBindingId !== undefined || node.geometryCarryBindingId !== undefined ||
+        node.geometryValueOccurrence !== undefined || node.geometryValueBinderId !== undefined ||
+        node.collectionValueId !== undefined || node.geometryCollectionPropertyArgument !== undefined ||
+        !ordinaryOrder(node.targetSourceOrder) || node.targetSourceOrder !== compiled.scalarExecutionPositionByRuntimeElementId?.get(templateId) ||
+        site?.resolution !== "resolved" || site.type?.kind !== "number" ||
+        target?.kind !== "forGroupOccurrenceProperty" || target.identity !== undefined ||
+        target.numericInputParameterKey !== undefined || target.statementId !== templateId ||
+        !target.index || !target.occurrenceIndexSpan || !target.occurrenceRange ||
+        site.geometryName !== node.elementName || site.property !== node.property || target.property !== node.property ||
+        target.pointKey !== node.forGroupOccurrencePointKey || !ordinaryStage(target.stagePath) || !ordinaryStage(node.stagePath) ||
+        !sameSpan(site.span, node.span) || !sameSpan(site.elementNameSpan, node.elementNameSpan) ||
+        !sameSpan(site.propertySpan, node.propertySpan) ||
+        !sameSpan(target.index.ast.span, index.span) || !sameSpan(target.occurrenceIndexSpan, index.span)) return undefined;
+    const brackets = target.occurrenceRange;
+    if (brackets.start < node.elementNameSpan.end || brackets.end >= node.propertySpan.start ||
+        brackets.start >= index.span.start || brackets.end <= index.span.end) return undefined;
+    const template = compiled.statements[target.statementIndex];
+    if (template?.kind !== "element" || template.name !== node.elementName ||
+        compiled.statementMap?.statementIdByStatementIndex?.get(target.statementIndex) !== templateId) return undefined;
+    // A valid current template belongs to at least one authored loop. Reject
+    // Module/conditional and other owners rather than looking up equal shapes.
+    let scope = namespace.scopeIndex.scopeOfStatement.get(target.statementIndex);
+    let foundLoop = false;
+    while (scope && --remainingScopes >= 0) {
+      const entry = namespace.scopeIndex.scopes.get(scope);
+      if (!entry) return undefined;
+      if (entry.kind === "root") return foundLoop && entry.parentId === null ? { index, brackets } : undefined;
+      if (entry.kind === "forGroup") foundLoop = true;
+      else if (entry.kind !== "group") return undefined;
+      scope = entry.parentId ?? undefined;
+    }
+    return undefined;
+  };
   const indexedProperty: CollectionInspectionProof["indexedProperty"] = node => {
+    if (node.forGroupOccurrenceTemplateElementId !== undefined) return generatedProperty(node);
     const argument = node.geometryCollectionPropertyArgument;
     if (!argument || !hasCanonicalIndexedOwner()) return undefined;
     const target = argument.target;

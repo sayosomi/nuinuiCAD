@@ -691,7 +691,7 @@ impl InspectionSelector {
         // Resolve the exact source path before allowing an absent trace edge to
         // mean unreachable. No condition expression is evaluated here.
         fn child_for(node: &Node, role: Role) -> Option<&Node> {
-            shape(node, false, true, true, false, false, false)?
+            shape(node, false, true, true, false, false, false, None)?
                 .2
                 .into_iter()
                 .find(|(step, _)| *step == role)
@@ -1098,6 +1098,80 @@ fn indexed_geometry_property_index(node: &Node) -> Option<&Node> {
     .then_some(index.as_ref())
 }
 
+fn generated_geometry_property_index(node: &Node) -> Option<(&str, &Node)> {
+    let Node::GeometryProperty {
+        element_id,
+        r#type: ScalarType::Number,
+        for_group_template_element_id: Some(template),
+        for_group_index: Some(index),
+        target_source_order,
+        for_group_target_source_order,
+        collection_value_id: None,
+        collection_length: None,
+        geometry_value_occurrence: None,
+        geometry_value_binder_id: None,
+        geometry_collection_property_argument: None,
+        geometry_collection_point_key: None,
+        geometry_collection_declared_member_type: None,
+        stage_path,
+        property,
+        ..
+    } = node
+    else {
+        return None;
+    };
+    (element_id.is_empty()
+        && !template.is_empty()
+        && !property.starts_with("binding:")
+        && ordinary_order(for_group_target_source_order.unwrap_or(*target_source_order))
+        && ordinary_stage(stage_path.as_deref())
+        && super::expression_evaluator::static_expression_type(index) == Some(ScalarType::Number))
+    .then_some((template.as_str(), index.as_ref()))
+}
+
+fn generated_template_provenance(state: &EvaluationState) -> impl FnMut(&str) -> bool + '_ {
+    let mut checked = HashMap::new();
+    let mut remaining = MAX_NODES;
+    move |id| {
+        if let Some(&allowed) = checked.get(id) {
+            return allowed;
+        }
+        let lookup = |key| {
+            state
+                .elements_by_id
+                .get(key)
+                .and_then(|index| state.elements.get(*index))
+        };
+        let mut element = lookup(id);
+        let mut valid = element.and_then(element_type).is_some_and(|ty| {
+            !matches!(
+                ty,
+                "moduleInstance" | "forGroup" | "conditionalGroup" | "group"
+            )
+        });
+        let mut saw_loop = false;
+        while valid {
+            let Some(parent) = element.and_then(|value| value.get("parentGroupId")) else {
+                break;
+            };
+            if parent.is_null() {
+                break;
+            }
+            let Some(next) = remaining.checked_sub(1) else {
+                valid = false;
+                break;
+            };
+            remaining = next;
+            element = parent.as_str().and_then(lookup);
+            let kind = element.and_then(element_type);
+            saw_loop |= kind == Some("forGroup");
+            valid = matches!(kind, Some("forGroup" | "group"));
+        }
+        checked.insert(id.to_owned(), valid && saw_loop);
+        valid && saw_loop
+    }
+}
+
 fn geometry_provenance(
     node: &Node,
     prove_drawable: &mut impl FnMut(&str) -> bool,
@@ -1242,15 +1316,17 @@ fn primitive_optional_witness(node: &Node) -> bool {
     }
 }
 
-fn shape(
-    node: &Node,
+#[allow(clippy::too_many_arguments)] // Closed lane flags and independently proved borrowed child.
+fn shape<'node>(
+    node: &'node Node,
     ordinary_numeric: bool,
     allow_collection: bool,
     allow_optional: bool,
     allow_indexed_geometry: bool,
     allow_indexed_property: bool,
     allow_carry: bool,
-) -> Option<NodeShape<'_>> {
+    generated_index: Option<&'node Node>,
+) -> Option<NodeShape<'node>> {
     use TypedScalarExpression::*;
     let (span, ty, children): (_, _, Vec<_>) = match node {
         NumberLiteral { span, r#type, .. }
@@ -1339,6 +1415,9 @@ fn shape(
         {
             (span, ty, vec![(Role::Index, index.as_ref())])
         }
+        GeometryProperty {
+            span, r#type: ty, ..
+        } if generated_index.is_some() => (span, ty, vec![(Role::Index, generated_index?)]),
         GeometryProperty {
             span,
             r#type: ty,
@@ -1584,15 +1663,22 @@ impl InspectionFrame {
         root: &Node,
         state: &EvaluationState,
     ) -> Option<Self> {
-        Self::with_drawable_proof(selector, root, drawable_provenance(state))
+        Self::with_declaration_proofs(
+            selector,
+            root,
+            drawable_provenance(state),
+            None,
+            Some(state),
+        )
     }
 
+    #[cfg(test)]
     pub(super) fn with_drawable_proof(
         selector: &InspectionSelector,
         root: &Node,
         prove_drawable: impl FnMut(&str) -> bool,
     ) -> Option<Self> {
-        Self::with_declaration_proofs(selector, root, prove_drawable, None)
+        Self::with_declaration_proofs(selector, root, prove_drawable, None, None)
     }
 
     pub(super) fn with_escaped_carry_proof(
@@ -1606,6 +1692,7 @@ impl InspectionFrame {
             root,
             drawable_provenance(state),
             Some(prove_carry),
+            Some(state),
         )
     }
 
@@ -1614,6 +1701,7 @@ impl InspectionFrame {
         root: &Node,
         prove_drawable: impl FnMut(&str) -> bool,
         prove_carry: Option<&dyn Fn(&str) -> bool>,
+        generated_state: Option<&EvaluationState>,
     ) -> Option<Self> {
         let lane = if selector.mode == InspectionMode::Ordinary {
             InspectionLane::Ordinary
@@ -1634,6 +1722,7 @@ impl InspectionFrame {
             root,
             prove_drawable,
             prove_carry,
+            generated_state,
             lane,
             MAX_NODES,
             None,
@@ -1657,6 +1746,7 @@ impl InspectionFrame {
             root,
             drawable_provenance(state),
             None,
+            None,
             InspectionLane::Drawable,
             MAX_NODES,
             None,
@@ -1676,6 +1766,7 @@ impl InspectionFrame {
             selector.target_span,
             root,
             |_| false,
+            None,
             None,
             InspectionLane::Transformation,
             MAX_NODES.checked_sub(selector.targets.len())?,
@@ -1701,6 +1792,7 @@ impl InspectionFrame {
             root,
             drawable_provenance(state),
             None,
+            None,
             lane,
             budget.nodes,
             Some(budget),
@@ -1715,6 +1807,7 @@ impl InspectionFrame {
         root: &Node,
         mut prove_drawable: impl FnMut(&str) -> bool,
         prove_carry: Option<&dyn Fn(&str) -> bool>,
+        generated_state: Option<&EvaluationState>,
         lane: InspectionLane,
         node_budget: usize,
         budget: Option<&OccurrenceBudget>,
@@ -1729,6 +1822,9 @@ impl InspectionFrame {
             None
         };
         let allow_indexed_geometry = allow_optional && budget.is_none();
+        let mut prove_generated = generated_state
+            .filter(|_| allow_optional && budget.is_none())
+            .map(generated_template_provenance);
         let allow_indexed_property = budget.is_none()
             && matches!(
                 lane,
@@ -1763,6 +1859,10 @@ impl InspectionFrame {
                 limit_exceeded();
                 return None;
             }
+            let generated_index = prove_generated.as_mut().and_then(|prove| {
+                let (template, index) = generated_geometry_property_index(node)?;
+                prove(template).then_some(index)
+            });
             let (span, ty, children) = shape(
                 node,
                 ordinary_numeric,
@@ -1771,6 +1871,7 @@ impl InspectionFrame {
                 allow_indexed_geometry,
                 allow_indexed_property,
                 prove_carry.is_some(),
+                generated_index,
             )?;
             let prohibited_transform_node = matches!(lane, InspectionLane::Transformation)
                 && match node {
@@ -1785,6 +1886,7 @@ impl InspectionFrame {
                 || !parent.contains(span)
                 || !(!ordinary_numeric
                     || allow_collection && collection_length_node(node)
+                    || generated_index.is_some()
                     || allow_indexed_property && indexed_geometry_property_index(node).is_some()
                     || geometry_provenance(node, &mut prove_drawable, prove_carry))
                 || control_witnesses.contains_key(&identity(node))

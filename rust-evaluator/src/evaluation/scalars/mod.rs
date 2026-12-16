@@ -85,7 +85,8 @@ pub(crate) use condition_expression_payload::{
 pub(crate) use control_boolean_payload::validate_control_boolean_bindings_payload;
 #[allow(unused_imports)]
 pub(crate) use expression_evaluator::{
-    evaluate_typed_expression, ExpressionEvaluation, ScalarEvaluationEnvironment,
+    evaluate_typed_expression, evaluate_typed_expression_internal, ExpressionEvaluation,
+    ExpressionObserver, ScalarEvaluationEnvironment,
 };
 pub(crate) use expression_payload::validate_typed_expression_payload;
 pub(crate) use expression_shape_payload::decode_geometry_target_payload;

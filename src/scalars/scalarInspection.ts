@@ -161,9 +161,32 @@ const runtimeDrawableProof = (elements: ReadonlyMap<string, CadElement> | undefi
   };
 };
 
+const runtimeGeneratedTemplateProof = (elements: ReadonlyMap<string, CadElement> | undefined): DrawableProof => {
+  const checked = new Map<string, boolean>();
+  let remaining = MAX_NODES;
+  return id => {
+    const cached = checked.get(id);
+    if (cached !== undefined) return cached;
+    const element = elements?.get(id);
+    let parentId = element?.parentGroupId;
+    let sawLoop = false;
+    let valid = !!element && element.type !== "moduleInstance" && element.type !== "forGroup" &&
+      element.type !== "conditionalGroup" && element.type !== "group";
+    while (valid && parentId != null) {
+      const parent = elements?.get(parentId);
+      if (parent?.type === "forGroup") sawLoop = true;
+      valid = --remaining >= 0 && (parent?.type === "forGroup" || parent?.type === "group");
+      parentId = parent?.parentGroupId;
+    }
+    checked.set(id, valid && sawLoop);
+    return valid && sawLoop;
+  };
+};
+
 const childrenFor = (
   node: TypedScalarExpression, proveDrawable: DrawableProof | undefined, allowCollection: boolean, allowOptional: boolean,
-  allowIndexedGeometry: boolean, allowIndexedProperty: boolean, proveCarry?: (id: string) => boolean
+  allowIndexedGeometry: boolean, allowIndexedProperty: boolean, proveCarry?: (id: string) => boolean,
+  proveGenerated?: DrawableProof
 ): Child[] | null => {
   if (node.type?.kind !== "number" && node.type?.kind !== "boolean" && node.type?.kind !== "string") return null;
   switch (node.kind) {
@@ -202,6 +225,16 @@ const childrenFor = (
         ? [{ role: { role: "index" }, node: node.index }] : null;
     case "geometryProperty":
       if (allowCollection && isInspectionCollectionLength(node)) return [];
+      if (node.type.kind === "number" && node.elementId === null && node.forGroupOccurrenceTemplateElementId &&
+          node.forGroupOccurrenceIndex?.type?.kind === "number" && node.forGroupInputBindingId === undefined &&
+          node.collectionValueId === undefined && node.geometryCollectionPropertyArgument === undefined &&
+          node.geometryValueOccurrence === undefined && node.geometryValueBinderId === undefined &&
+          node.geometryCarryBindingId === undefined && node.targetSourceOrder !== null &&
+          Number.isFinite(node.targetSourceOrder) && node.targetSourceOrder >= 0 &&
+          (node.stagePath === undefined || node.stagePath.length === 1 && node.stagePath[0] === "final") &&
+          proveGenerated?.(node.forGroupOccurrenceTemplateElementId)) {
+        return [{ role: { role: "index" }, node: node.forGroupOccurrenceIndex }];
+      }
       if (node.type?.kind === "number" && node.elementId === null && node.geometryCarryBindingId &&
           (node.geometryCarryPointKey === undefined || node.geometryCarryPointKey === "start" || node.geometryCarryPointKey === "end") &&
           !node.geometryValueOccurrence && !node.geometryCollectionPropertyArgument && !node.forGroupOccurrenceTemplateElementId &&
@@ -333,6 +366,8 @@ export const createScalarInspectionCapture = (
       const childrenByNode = new Map<TypedScalarExpression, readonly Child[]>();
       const pending = [root];
       const proveDrawable = root.type?.kind === "number" ? runtimeDrawableProof(elements) : undefined;
+      const proveGenerated = allowOptional && !limits && selector.mode === "ordered"
+        ? runtimeGeneratedTemplateProof(elements) : undefined;
       const controlWitnesses = new Map<TypedScalarExpression, { present: boolean } | { choice: string } | null>();
       while (pending.length) {
         const node = pending.pop()!;
@@ -348,7 +383,7 @@ export const createScalarInspectionCapture = (
         if (selector.ownerKind === "drawableNumeric" && !isStaticDrawableNumericInspectionNode(node) ||
             selector.mode === "transformation" && !isStaticTransformationNumericInspectionNode(node)) return undefined;
         const children = childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits,
-          selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional), proveCarry);
+          selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional), proveCarry, proveGenerated);
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;
         const witness = node.kind === "valueMatch" ? node.scrutinee :

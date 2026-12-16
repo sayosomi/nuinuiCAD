@@ -2344,6 +2344,35 @@ impl ScalarEvaluationEnvironment for MutationEnvironment<'_, '_, '_> {
         )
     }
 
+    fn lookup_for_group_geometry_property_observed<'node>(
+        &self,
+        template_element_id: &str,
+        index: &'node super::types::TypedScalarExpression,
+        point_key: Option<&str>,
+        stage_path: Option<&[String]>,
+        property: &str,
+        target_source_order: f64,
+        property_type: &ScalarType,
+        observer: &mut super::expression_evaluator::ExpressionObserver<'node, '_>,
+    ) -> ScalarEvaluation {
+        crate::evaluation::scalar_expression_runtime::lookup_for_group_geometry_property_observed(
+            self.state,
+            self.resolver,
+            ForGroupGeometryPropertyRequest {
+                current_element_ids: None,
+                template_element_id,
+                index: Some(index),
+                point_key,
+                stage_path,
+                property,
+                target_source_order,
+                current_source_order: Some(self.source_order),
+                property_type,
+            },
+            Some(observer),
+        )
+    }
+
     fn lookup_geometry_builtin_target(
         &self,
         target: &super::types::ScalarExpressionResolvedGeometryTarget,

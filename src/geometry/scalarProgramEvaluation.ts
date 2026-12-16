@@ -156,7 +156,9 @@ const indexReaderForProperty = (reference: TypedScalarGeometryPropertyReferenceN
   observer?: OccurrenceIndexObserver): OccurrenceIndexResolver => {
   if (!observer) return evaluate;
   const target = reference.geometryCollectionPropertyArgument?.target;
-  const borrowed = target?.kind === "geometryCollectionIndex" ? target.index : undefined;
+  const borrowed = target?.kind === "geometryCollectionIndex" ? target.index
+    : reference.forGroupOccurrenceTemplateElementId && !reference.forGroupInputBindingId
+      ? reference.forGroupOccurrenceIndex : undefined;
   return borrowed
     ? (expression, order) => evaluate(expression, order, expression === borrowed ? observer : undefined)
     : evaluate;

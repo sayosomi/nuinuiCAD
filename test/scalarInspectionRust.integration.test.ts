@@ -5725,6 +5725,47 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
     "const first: number = H[0]#length", "const second: number = H[1]#length",
     "const expressionIndex: number = H[0 + 1]#length",
     "const ordinal: number = 1", "const dynamic: number = H[ordinal]#length"];
+  it("#2159 S1 reads the generated property and its existing scalar index in both producers", async () => {
+    const lines = lineRead(2, 4, 2);
+    const fixture = fixtureFromSource(lines.join("\r\n"), true);
+    const compiled = fixture.compiled!.doc;
+    const options = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(wire.bindingVersions).toBeDefined();
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const baselines = [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(wire)];
+      const line = lines.findIndex(text => text.startsWith("const expressionIndex:"));
+      const text = lines[line]!;
+      const root = queryDslEvaluationResult(compiled, { line, character: text.indexOf("[") });
+      const child = queryDslEvaluationResult(compiled, { line, character: text.indexOf("+") });
+      expect(root?.selector).toMatchObject({ mode: "ordered", targetPath: [] });
+      expect(child?.selector).toMatchObject({ mode: "ordered", targetPath: [{ role: "index" }] });
+      for (const [selection, expected] of [[root, 50], [child, 1]] as const) {
+        if (!selection?.selector) throw new Error("missing generated selection proof");
+        const inspectionSelector = selection.selector;
+        const withInspection = [
+          evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector }),
+          await rust.evaluateInput({ ...wire, inspectionSelector }),
+        ];
+        for (const [index, result] of withInspection.entries()) {
+          const { inspectionResult, ...normal } = result;
+          expect(inspectionResult, index === 0 ? "TypeScript capture" : "Rust capture").toMatchObject({ status: "ok", ownerRoot: { kind: "number", value: 50 } });
+          const decoded = evaluationPayloadToResult(result);
+          const published = readDslEvaluationResult(selection, decoded);
+          expect(published).toEqual({ kind: "number", value: 50 });
+          expect(readDslScalarInspectionRows(compiled, selection, decoded.inspectionResult, published ?? undefined)?.[0],
+            index === 0 ? "TypeScript presentation" : "Rust presentation").toMatchObject({
+            value: { kind: "number", value: expected },
+          });
+          expect(normal).toEqual(baselines[index]);
+        }
+      }
+    } finally { await rust.dispose(); }
+  });
   const staged = [
     "nui 1", "line Axis = segment(start: (100, 40), end: (110, 40))",
     "for i in range(min: 0, max: 1, step: 1) {",
@@ -5958,7 +5999,7 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
             }));
           }
           const character = root.kind === "call" ? lines[line]!.indexOf(" = ") + 3 : lines[line]!.lastIndexOf("#") + 1;
-          if (templateName !== undefined) {
+          if (templateName !== undefined && root.kind === "call") {
             expect(queryDslEvaluationResult(compiled, { line, character })).toBeNull();
             if (expected !== null) {
               const selector = { bindingId: owner.bindingId, versionId: owner.versionId, statementId: owner.statementId,
@@ -5976,7 +6017,7 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
             }
           } else {
             const selected = queryDslEvaluationResult(compiled, { line, character });
-            if (!selected?.selector) throw new Error("missing escaped carry Source proof");
+            if (!selected?.selector) throw new Error("missing generated property or escaped carry Source proof");
             const selector = { bindingId: owner.bindingId, versionId: owner.versionId, statementId: owner.statementId,
               mode: "ordered" as const, sourceOrder: version.sourceOrder, rootSpan: root.span,
               targetSpan: root.span, targetPath: [] };
@@ -5988,9 +6029,15 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
             ].entries()) {
               const { inspectionResult, ...original } = result;
               if (expected === null) expect(inspectionResult?.status).not.toBe("ok");
-              else expect(inspectionResult).toMatchObject({ selector, status: "ok",
-                ownerRoot: { kind: "number", value: expected },
-                nodes: [{ path: [], span: root.span, value: { kind: "number", value: expected } }] });
+              else {
+                const head = { path: [], span: root.span, value: { kind: "number", value: expected } };
+                const borrowed = root.kind === "geometryProperty" ? root.forGroupOccurrenceIndex : undefined;
+                expect(inspectionResult).toMatchObject({ selector, status: "ok",
+                  ownerRoot: { kind: "number", value: expected },
+                  nodes: borrowed ? expect.arrayContaining([
+                    head, { path: [{ role: "index" }], span: borrowed.span, value: { kind: "number", value: ordinal } }
+                  ]) : [head] });
+              }
               expect(original).toEqual(baselines[index]);
             }
           }
