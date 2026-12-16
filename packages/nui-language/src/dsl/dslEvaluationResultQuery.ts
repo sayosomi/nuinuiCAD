@@ -3118,6 +3118,7 @@ type ScalarInspectionPresentationRow = {
   expression: string;
   value: EvaluationValue;
   lengthPresentation?: ScalarInspectionLengthPresentation;
+  indexedGeometryLength?: true;
 };
 
 export const readDslScalarInspectionRows = (
@@ -3273,12 +3274,14 @@ export const readDslScalarInspectionRows = (
     const children = inspectionChildren(node, proveDrawable, proveCollection, proveOptional);
     if (!children) return null;
     let lengthPresentation: ScalarInspectionLengthPresentation | undefined;
+    let indexedGeometryLength: true | undefined;
     if (presentation?.includeLength && rows.length === 0 && captured.value.kind === "number" &&
         node.kind === "geometryProperty" && node.property === "length") {
       if (isInspectionCollectionLength(node) && proveCollection?.(node)) {
         lengthPresentation = { kind: "array" };
       } else if (proveCollection?.indexedProperty(node)) {
         lengthPresentation = { kind: "indexedGeometry" };
+        indexedGeometryLength = true;
         const argument = node.geometryCollectionPropertyArgument?.target;
         const borrowed = result.nodes[rows.length + 1];
         // Only an actual captured index into an exact published leaf proves a
@@ -3305,7 +3308,8 @@ export const readDslScalarInspectionRows = (
     rows.push({
       expression: logical.logicalText.slice(argumentOffset + captured.span.start, argumentOffset + captured.span.end),
       value: captured.value,
-      ...(lengthPresentation ? { lengthPresentation } : {})
+      ...(lengthPresentation ? { lengthPresentation } : {}),
+      ...(indexedGeometryLength ? { indexedGeometryLength } : {})
     });
     if (visit.node.kind === "binary" && visit.node.operator === "??") {
       // A single optional carrier is an internal witness, not a visible row.

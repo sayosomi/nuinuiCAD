@@ -141,7 +141,12 @@ const successRowForSelectedInspection = (row: SelectedInspectionRow,
     const entry = evaluation.computedGeometryValues?.get(key);
     if (entry && geometryValueOccurrenceKey(entry.occurrence) === key) concrete = entry.value.kind;
   }
-  return successRowForLength(row.value.value, geometryLengthKindFor(concrete) ?? "geometry", locale, row.expression);
+  const kind = geometryLengthKindFor(concrete) ?? "geometry";
+  if (row.indexedGeometryLength) {
+    const rawCopy = numberText(row.value.value);
+    return { rawCopy, valueLabel: rawCopy + "mm", explanation: `${row.expression} (${lengthLabels[locale][kind]})` };
+  }
+  return successRowForLength(row.value.value, kind, locale, row.expression);
 };
 
 const successRowForDrawable = (row: DrawableResultRow, locale: ResultLocale): SuccessRow => {
