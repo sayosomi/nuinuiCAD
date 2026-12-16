@@ -128,18 +128,13 @@ export const CanvasOverlay = ({
 }: CanvasOverlayProps) => {
   const pickSelected = (elementId: ElementId) =>
     pickSelectedElementIdSet.has(elementId) || draftLinePickElementIds.has(elementId);
-  const draftLinePickMarker = (
-    elementId: ElementId,
-    center: { x: number; y: number }
-  ) =>
-    draftLinePickElementIds.has(elementId) ? (
-      <g className="overlay-draft-line-pick-marker">
-        <circle cx={center.x} cy={center.y} r={9} />
-        <path d={`M ${center.x - 4} ${center.y} L ${center.x - 1} ${center.y + 3} L ${center.x + 5} ${center.y - 4}`} />
-      </g>
-    ) : null;
-  const centerOf = (points: readonly { x: number; y: number }[]) =>
-    points[Math.floor(points.length / 2)] ?? { x: 0, y: 0 };
+  const linePickSelectionMarker = (center: ScreenPoint) => (
+    <g className="overlay-draft-line-pick-marker" pointerEvents="none">
+      <circle cx={center.x} cy={center.y} r={9} />
+      <path d={`M ${center.x - 4} ${center.y} L ${center.x - 1} ${center.y + 3} L ${center.x + 5} ${center.y - 4}`} />
+    </g>
+  );
+  const centerOf = (points: readonly ScreenPoint[]) => points[Math.floor(points.length / 2)];
   const pickCandidateAttributes = (elementId: ElementId) => ({
     "data-numeric-reference-candidate":
       isNumericReferencePickActive && pickCandidateLineIds.has(elementId) ? "true" : undefined,
@@ -154,7 +149,7 @@ export const CanvasOverlay = ({
   const renderLineLike = (
     elementId: ElementId,
     shape: LineShape,
-    markerCenter: ScreenPoint,
+    markerCenter: ScreenPoint | undefined,
     pointerTransparent = false
   ) => {
     const isPickSelected = pickSelected(elementId);
@@ -190,7 +185,7 @@ export const CanvasOverlay = ({
           {...candidateAttributes}
           style={pointerTransparent ? { pointerEvents: "none" } : undefined}
         />
-        {draftLinePickMarker(elementId, markerCenter)}
+        {isPickSelected && markerCenter ? linePickSelectionMarker(markerCenter) : null}
       </g>
     );
   };
