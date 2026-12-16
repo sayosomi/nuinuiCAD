@@ -3110,10 +3110,10 @@ const rootPublicNumberSpellingAt = (
   } };
 };
 
-/** A direct public Module drawable may supply effective Style width.
+/** A direct public Module drawable may supply numeric effective Style values.
  * Prove the selected member against its existing runtime export and change
  * only the caller-side receiver, never the public member or Style suffix. */
-const rootPublicStyleWidthSpellingAt = (
+const rootPublicNumericStyleSpellingAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
   statementId: string, caret: number
 ) => {
@@ -3135,7 +3135,10 @@ const rootPublicStyleWidthSpellingAt = (
   const site = authored?.expression.geometryProperties.length === 1 ? authored.expression.geometryProperties[0] : undefined;
   const target = site?.target;
   const initializer = use.payloadSpans.initializer;
-  if (node?.kind !== "geometryProperty" || node.type?.kind !== "number" || node.property !== "style.width" ||
+  const styleKey = node?.kind === "geometryProperty"
+    ? node.property === "style.width" ? "width" : node.property === "style.fillOpacity" ? "fillOpacity" : null
+    : null;
+  if (node?.kind !== "geometryProperty" || node.type?.kind !== "number" || !styleKey ||
       !node.elementId || node.stagePath?.length || !authored || !sameSpan(authored.span, initializer) ||
       !sameSpan(node.span, initializer) || site?.resolution !== "deferred" || !site.authoredModuleMember ||
       site.geometryName !== node.elementName || site.property !== node.property || !sameSpan(site.span, node.span) ||
@@ -3149,9 +3152,13 @@ const rootPublicStyleWidthSpellingAt = (
       ast.receiver.nameSpan.start !== node.elementNameSpan.start || ast.receiver.nameSpan.end !== member.markerRange.start) return null;
   const sourceName = ast.receiver.name;
   const read = parseDslSourceReference(sourceName);
-  if (read.kind !== "valid" || read.reference.pathText !== sourceName || read.reference.path.segments.length !== 1 ||
-      read.reference.path.segments[0] !== target.instanceName || read.reference.property !== null ||
+  if (read.kind !== "valid" || read.reference.pathText !== sourceName || read.reference.path.segments.at(-1) !== target.instanceName || read.reference.property !== null ||
       read.reference.occurrenceIndex !== null) return null;
+  const receiverSegments = readDslReferencePathSegments(sourceName, 0, sourceName.length);
+  const terminal = receiverSegments.kind === "valid" ? receiverSegments.segments.at(-1) : undefined;
+  if (!terminal || !sameSpan(target.instanceSpan, {
+    start: ast.receiver.nameSpan.start + terminal.start, end: ast.receiver.nameSpan.start + terminal.end
+  })) return null;
   const whole = exactPhysicalSpan(compiled.spans, use, initializer);
   const physical = exactPhysicalSpan(compiled.spans, use, ast.receiver.nameSpan);
   const range = physical?.segments[0];
@@ -3159,11 +3166,11 @@ const rootPublicStyleWidthSpellingAt = (
   if (!range || !token || physical?.sourceRevision !== source.sourceRevision || whole?.sourceRevision !== source.sourceRevision ||
       physical.segments.length !== 1 || whole.segments.length !== 1 || range.from !== token.from ||
       source.normalizedSource.slice(range.from, range.to) !== sourceName ||
-      source.normalizedSource.slice(range.to, token.to) !== `.${member.name}#style#width` ||
+      source.normalizedSource.slice(range.to, token.to) !== `.${member.name}#style#${styleKey}` ||
       classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
   const original = resolveSourceLexicalPath(namespace, useIndex, read.reference.path, { authoredRolePath: true });
   if (original.kind !== "resolved" || original.declaration.kind !== "moduleInstance" ||
-      original.declaration.scopeId !== scope.rootScopeId || original.declaration.statementId !== target.instanceStatementId ||
+      original.declaration.statementId !== target.instanceStatementId ||
       original.declaration.statementIndex !== target.instanceStatementIndex ||
       map.statementIdByStatementIndex?.get(target.instanceStatementIndex) !== target.instanceStatementId ||
       map.statementIndexByStatementId?.get(target.instanceStatementId) !== target.instanceStatementIndex) return null;
@@ -3258,7 +3265,7 @@ export const typedReferenceSpellingSiteAt = (
     rootNumericConstructionInputSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     rootPublicNumberSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootPublicCollectionSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
-    rootPublicStyleWidthSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
+    rootPublicNumericStyleSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootRangeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
     rootCollectionForSourceSpellingAt(source, compiled, use, useIndex, caret) ??
     rootCarryOperandSpellingAt(source, compiled, use, useIndex, statementId, caret) ??

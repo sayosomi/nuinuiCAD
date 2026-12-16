@@ -33,9 +33,11 @@ const compile = async (
             normalizedSource: ["nui 1", "export module Piece() {",
               `  point P = coordinate(x:${other ? 90 : 7},y:2)`, "  const Width: number = 7",
               other ? "  const colors: number[] = [98]" : "  const colors: number[] = [3, 20, 9]",
-              "  style Ink {", other ? "    width: 9px," : "    width: 4px,", "  }",
+              "  style Ink {", other ? "    width: 9px," : "    width: 4px,",
+              "    fill: #ABCDEF,", other ? "    fillOpacity: 0.9," : "    fillOpacity: 0.4,", "  }",
               "  line Stitch[Ink] = segment(start:(0,0),end:(20,0))",
-              "  export { P, Width, Colors: colors, Stroke: Stitch }", "}"].join("\n")
+              "  line Paint[Ink] = polyline(points:[(0,0),(20,0),(20,20)],closed:true)",
+              "  export { P, Width, Colors: colors, Stroke: Stitch, Filled: Paint }", "}"].join("\n")
           }
         };
       }
@@ -304,4 +306,38 @@ it.each([
   expect(identity(after.compiled)).toEqual(identity(compiled));
   expect(after.runtime.graph.dependencyFingerprints).toEqual(runtime.graph.dependencyFingerprints);
   expect(queryDslReferenceSpellingEdits(source, { ...compiled, moduleRuntimeContext: after.runtime }, from + 2)).toEqual({});
+});
+
+it.each([
+  ["G::Cut", "expand", "::G::Cut"], ["::G::Cut", "shorten", "G::Cut"]
+] as const)("preserves the effective fill opacity of the group-qualified saved public drawable %s", async (receiver, direction, replacement) => {
+  const cache = new SavedDocumentArtifactCache();
+  const fixture = (name: string) => [
+    "nui 1", 'import "./lib.nui" as lib', 'import "./other.nui" as other',
+    "group G {", "  instance Cut = lib::Piece()", "}", "instance Decoy = other::Piece()",
+    `const Read: number = ${name}.Filled#style#fillOpacity // keep`, "point Probe = coordinate(x: Read, y: 0)"
+  ].join("\n");
+  const input = fixture(receiver);
+  const { compiled, query, runtime } = await compile(input, cache);
+  const from = input.lastIndexOf(receiver);
+  const edit = query(from + 2)[direction];
+  expect(edit).toEqual({ from, to: from + receiver.length, expectedText: receiver, newText: replacement });
+  expect(query(input.indexOf("#fillOpacity") + 2)).toEqual({});
+  const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+  expect(changed).toBe(fixture(replacement));
+  const ids = runtime.documentFor(rootId)?.statementIdByStatementIndex;
+  const after = await compile(changed, cache, false, ids);
+  const endpoint = (candidate: typeof compiled) => {
+    expect(candidate.diagnostics).toEqual([]);
+    const statementId = ids!.get(7)!;
+    const site = candidate.moduleSemanticAnalysis?.rootScalarExpressionsByStatementId.get(statementId)?.expression.geometryProperties[0];
+    expect(site?.target).toMatchObject({ exportName: "Filled", instanceStatementId: ids!.get(4), exportedIdentity: { documentId: libId } });
+    const version = candidate.bindingVersions?.versionsById.get(statementId);
+    const node = version?.kind === "declare" ? version.initializer : undefined;
+    expect(node).toMatchObject({ kind: "geometryProperty", property: "style.fillOpacity" });
+    if (node?.kind !== "geometryProperty" || !node.elementId) throw new Error("missing exact drawable");
+    return candidate.moduleMaterialization?.originByRuntimeElementId.get(node.elementId)?.sourceIdentity;
+  };
+  expect(endpoint(compiled)).toBeDefined();
+  expect(endpoint(after.compiled)).toEqual(endpoint(compiled));
 });
