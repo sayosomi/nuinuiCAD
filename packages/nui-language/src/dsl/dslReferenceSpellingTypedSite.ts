@@ -2197,9 +2197,9 @@ const directNumericHeaderSlotSpellingAt = (
     (!name.startsWith("::") || separated) && result.bindingProof(name) };
 };
 
-/** Match the range maximum to the actual compiled numeric slot at the
+/** Match a bound or step to its actual compiled numeric slot at the
  * header's scope and execution position, before its iteration binding. */
-const rootRangeMaximumSpellingSiteAt = (
+const rootRangeHeaderSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
 ) => {
   if (use.kind !== "element" || use.type !== "forGroup" || !use.opensBlock || use.forSource !== undefined ||
@@ -2214,8 +2214,12 @@ const rootRangeMaximumSpellingSiteAt = (
       compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== id) return null;
   const sourceOrder = compiled.scalarExecutionPositionByRuntimeElementId?.get(id) ??
     (compiled.bindingVersions?.requiresExecutionOrdering ? undefined : info.statementIndex);
-  return sourceOrder === undefined ? null
-    : directNumericHeaderSlotSpellingAt(source, compiled, use, useIndex, "max", scopeId, sourceOrder, caret);
+  if (sourceOrder === undefined) return null;
+  for (const key of ["min", "max", "step"]) {
+    const result = directNumericHeaderSlotSpellingAt(source, compiled, use, useIndex, key, scopeId, sourceOrder, caret);
+    if (result) return result;
+  }
+  return null;
 };
 
 const rootOutputNumericSpellingSiteAt = (
@@ -2427,7 +2431,7 @@ export const typedReferenceSpellingSiteAt = (
   if (!semantic || semantic.documentId !== documentId) return null;
   const retained = rootFoldedNameOfSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     rootNumericConstructionInputSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
-    rootRangeMaximumSpellingSiteAt(source, compiled, use, useIndex, caret) ??
+    rootRangeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
     rootOutputNumericSpellingSiteAt(source, compiled, use, useIndex, statementId, caret);
   if (retained || use.kind === "place") return retained;
   const versionFor = (bindingId: string) => {

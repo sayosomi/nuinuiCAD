@@ -47,3 +47,29 @@ it("does not turn a compact named bound into a triple-colon token", () => {
   expect(query(compact.lastIndexOf("Limit") + 1)).toEqual({});
   expect(compile(text("::Band::Limit", "")).compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
 });
+
+it.each([
+  ["min", "Start", 4], ["step", "Size", 5],
+] as const)("uses the exact authored %s slot, not a neighboring control argument", (slot, name, bindingIndex) => {
+  const before = [
+    "nui 1", "const Start: number = 9", "const Size: number = 9", "group Band {",
+    "  const Start: number = 2", "  const Size: number = 3",
+    "  for i in range(min: Start,max:9,step: Size) {",
+    "    point Probe = coordinate(x:i,y:0)", "  }", "}"
+  ].join("\n");
+  const from = before.lastIndexOf(name);
+  const qualified = `::Band::${name}`;
+  const after = before.slice(0, from) + qualified + before.slice(from + name.length);
+  for (const [input, oldText, direction, newText] of [
+    [before, name, "expand", qualified], [after, qualified, "shorten", name],
+  ] as const) {
+    const { compiled, query } = compile(input);
+    expect(compiled.diagnostics).toEqual([]);
+    expect(compiled.numericBindings?.get(`6:${slot}`)).toMatchObject({
+      typedExpression: { kind: "reference", bindingId: `binding:c-range:${bindingIndex}` },
+      references: [{ bindingId: `binding:c-range:${bindingIndex}`, site: { statementIndex: 6, scopeId: "group:c-range:3" } }]
+    });
+    expect(compiled.numericBindings?.get("7:x")?.typedExpression).toMatchObject({ bindingId: "binding:iteration:c-range:6" });
+    expect(query(from + oldText.length)[direction]).toEqual({ from, to: from + oldText.length, expectedText: oldText, newText });
+  }
+});
