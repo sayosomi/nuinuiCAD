@@ -5715,3 +5715,126 @@ it("#2153 S2b retains the exact unqualified immutable other geometry operand", a
     ] });
   } finally { await rust.dispose(); }
 });
+
+describe("#2200 S0 exact ordinary geometry reference carriers", () => {
+  const openRust = () => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+    return createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  };
+  const actualGeometry = async (source: string) => {
+    const fixture = fixtureFromSource(source, true);
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const options = optionsFor(fixture);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const rust = openRust();
+    try {
+      const evaluations = [evaluateElementsReferencePayload(fixture.elements, options),
+        await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))].map(payload => evaluationPayloadToResult(payload));
+      for (const evaluation of evaluations) {
+        expect(evaluation.errors).toEqual([]);
+        expect(evaluation.geometryValueErrors ?? []).toEqual([]);
+      }
+      return { fixture, evaluations };
+    } finally { await rust.dispose(); }
+  };
+
+  it("connects each authored segment operand to its own point, not a same-value twin or shadow", async () => {
+    const lines = ["nui 1", "point P = coordinate(x: 4, y: 6)", "point Twin = coordinate(x: 4, y: 6)",
+      "line Use = segment(start: P, end: (0, 0))", "line UseTwin = segment(start: Twin, end: (0, 0))",
+      "group G {", "  point P = coordinate(x: 8, y: 9)", "  line Nested = segment(start: P, end: (0, 0))", "}"];
+    const { fixture, evaluations } = await actualGeometry(lines.join("\n"));
+    const doc = fixture.compiled!.doc;
+    const analysis = doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis;
+    const ids = doc.statementMap!;
+    const points = new Set<string>();
+    for (const [row, ownerRow, token, x, y] of [[3, 1, "P", 4, 6], [4, 2, "Twin", 4, 6], [7, 6, "P", 8, 9]] as const) {
+      const indexAt = (sourceRow: number) => doc.statements.findIndex(statement =>
+        statement.documentRange.from === lines.slice(0, sourceRow).join("\n").length + 1);
+      const index = indexAt(row), ownerIndex = indexAt(ownerRow);
+      const consumerStatement = ids.statementIdByStatementIndex!.get(index)!;
+      const pointStatement = ids.statementIdByStatementIndex!.get(ownerIndex)!;
+      const consumer = ids.elementIdByStatementIndex.get(index)!;
+      const point = ids.elementIdByStatementIndex.get(ownerIndex)!;
+      expect(point).toBeTruthy();
+      expect(consumer).not.toEqual(point);
+      points.add(point);
+      const sites = analysis?.rootGeometryReferencesByStatementId.get(consumerStatement)?.filter(site =>
+        !site.runtimeOnly && site.parameterKey === "startPoint");
+      expect(sites).toHaveLength(1);
+      const reference = sites![0]!.reference;
+      expect(reference).toMatchObject({ source: token, resolution: "resolved", target: {
+        kind: "sourceGeometry", statementId: pointStatement, statementIndex: ownerIndex, stagePath: ["final"]
+      } });
+      const logical = doc.spans.sourceMap.statements.find(statement => statement.range.startLine === row + 1)!;
+      const character = lines[row]!.indexOf("start: ") + "start: ".length;
+      const from = lines.slice(0, row).join("\n").length + 1 + character;
+      expect(logical.range.sourceRevision).toBe(doc.spans.sourceMap.sourceRevision);
+      for (const span of [reference.span, reference.nameSpan!]) {
+        expect(physicalSpanForLogicalRange(doc.spans.sourceMap, logical, span)?.segments)
+          .toEqual([{ from, to: from + token.length }]);
+      }
+      expect(fixture.elements.find(element => element.id === consumer))
+        .toMatchObject({ type: "line", startPoint: { mode: "reference", pointId: point } });
+      // The carrier exists, but these existing narrow queries must not pretend it is a declaration or a scalar result.
+      for (const caret of [character, character + token.length]) {
+        expect(queryDslPointEvaluationResult(doc, { line: row, character: caret })).toBeNull();
+        expect(queryDslEvaluationResult(doc, { line: row, character: caret })).toBeNull();
+      }
+      for (const evaluation of evaluations) {
+        expect(evaluation.computedGeometry.get(point)).toMatchObject({ kind: "point", elementId: point, x, y });
+        expect(evaluation.computedGeometry.get(consumer)).toMatchObject({
+          kind: "line", elementId: consumer, start: { elementId: point, x, y }, end: { x: 0, y: 0 }
+        });
+      }
+    }
+    expect(points.size).toBe(3);
+  });
+
+  it("binds the specification's saved initializer uses to their source-position prefix", async () => {
+    const source = `nui 1
+line L = segment(start: (0, 0), end: (100, 0))
+const original: line = L
+move L(from: (0, 0), to: (10, 0))
+const shifted: line = L
+reverse L()
+const reversedStart: point = L#start
+line original_preview = from(source: original)
+line shifted_preview = from(source: shifted)`;
+    const { fixture, evaluations } = await actualGeometry(source);
+    const doc = fixture.compiled!.doc;
+    const analysis = doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis;
+    const ids = doc.statementMap!;
+    const index = (name: string) => doc.statements.findIndex(statement => statement.name === name);
+    const statementId = (name: string) => ids.statementIdByStatementIndex!.get(index(name))!;
+    const elementId = (name: string) => ids.elementIdByStatementIndex.get(index(name))!;
+    const owner = elementId("L");
+    const line = (start: number, end: number) => ({ kind: "line", start: { x: start, y: 0 }, end: { x: end, y: 0 } });
+    for (const [name, token, stage, expected, pointKey] of [
+      ["original", "L", "base", line(0, 100), undefined],
+      ["shifted", "L", "$prefix:3", line(10, 110), undefined],
+      ["reversedStart", "L#start", "$prefix:5", { kind: "point", x: 110, y: 0 }, "start"]
+    ] as const) {
+      const sid = statementId(name), occurrence = { sourceStatementId: sid, instancePath: [] };
+      const sites = analysis?.rootGeometryReferencesByStatementId.get(sid)?.filter(site => !site.runtimeOnly);
+      expect(sites).toHaveLength(1);
+      expect(sites![0]!.reference).toMatchObject({ source: token, resolution: "resolved", target: {
+        kind: "sourceGeometry", statementId: statementId("L"), stagePath: [stage], ...(pointKey ? { pointKey } : {})
+      } });
+      for (const evaluation of evaluations) {
+        expect(evaluation.computedGeometryValues?.get(geometryValueOccurrenceKey(occurrence)))
+          .toMatchObject({ occurrence, value: expected });
+        const publication = stage === "base" ? evaluation.preMutationGeometry?.get(owner)
+          : evaluation.transformationStageGeometry?.get(transformationStageKey(owner, undefined, [stage]));
+        expect(publication).toMatchObject({ elementId: owner, ...(pointKey ? line(110, 10) : expected) });
+        if (!pointKey) {
+          const preview = elementId(name + "_preview");
+          expect(preview).not.toEqual(owner);
+          expect(doc.geometryInputTargetsByElementId?.get(preview)?.get("source")).toMatchObject({ kind: "geometryValue", occurrence });
+          expect(evaluation.computedGeometry.get(preview)).toMatchObject({ elementId: preview, ...expected });
+        }
+        expect(evaluation.computedGeometry.get(owner)).toMatchObject({ elementId: owner, ...line(110, 10) });
+      }
+    }
+  });
+});
