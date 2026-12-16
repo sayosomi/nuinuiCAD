@@ -2195,7 +2195,7 @@ it("#2154 selects only a proven authored required scalar field token", () => {
     "nui 1", "record Config(amount: number, label: string, inherited: number = 8)",
     'const cfg: Config = Config(amount: 12, label: "")',
     "const alias: Config = cfg", "const direct: number = cfg.amount",
-    "const mixed: number = cfg.amount + 1", "const unsupported: number = cfg.inherited",
+    "const mixed: number = cfg.amount + 1", "const inheritedRead: number = cfg.inherited",
     "const aliasRead: number = alias.amount", "group Front {",
     '  const cfg: Config = Config(amount: 19, label: "ok")',
     "  const sameName: number = cfg.amount", "}"
@@ -2235,9 +2235,41 @@ it("#2154 selects only a proven authored required scalar field token", () => {
   const inside = at(10, "amount");
   expect(inside?.reference?.bindingId).toBeTruthy();
   expect(inside?.reference?.bindingId).not.toBe(direct?.reference?.bindingId);
-  for (const [line, token] of [[4, "cfg"], [6, "inherited"], [7, "amount"]] as const) {
-    expect(at(line, token)).toBeNull();
+  expect(at(4, "cfg")).toBeNull();
+  const inherited = at(6, "inherited");
+  expect(inherited?.expression).toBe("cfg.inherited");
+  expect(inherited?.reference?.bindingId).not.toBe(direct?.reference?.bindingId);
+  const alias = at(7, "amount");
+  expect(alias?.expression).toBe("alias.amount");
+  expect(alias?.reference?.bindingId).toBe(direct?.reference?.bindingId);
+
+  const semantic = doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis!;
+  const aliasIndex = doc.statements.findIndex(statement => statement.name === "alias");
+  const aliasId = doc.statementMap!.statementIdByStatementIndex!.get(aliasIndex)!;
+  const aliasEvidence = semantic.rootRecordValuesByStatementId.get(aliasId)!;
+  if (aliasEvidence.valueExpression?.kind !== "reference" || aliasEvidence.target?.kind !== "recordValue") {
+    throw new Error("missing authored alias provenance");
   }
+  const cycle = new Map(semantic.rootRecordValuesByStatementId).set(aliasId, {
+    ...aliasEvidence, valueExpression: {
+      ...aliasEvidence.valueExpression,
+      reference: { ...aliasEvidence.valueExpression.reference, target: aliasEvidence.target }
+    }
+  });
+  const stale = { ...doc, moduleSemanticAnalysis: { ...semantic, rootRecordValuesByStatementId: cycle } };
+  expect(queryDslEvaluationResult(stale, { line: 7, character: lines[7]!.indexOf("amount") })).toBeNull();
+  expect(queryDslEvaluationResult(stale, caret)?.reference?.bindingId).toBe(direct?.reference?.bindingId);
+
+  const namespace = doc.sourceLexicalNamespace!;
+  const records = namespace.recordSemanticAnalysis!;
+  const definitionId = doc.statementMap!.statementIdByStatementIndex!.get(1)!;
+  const definition = records.definitionsByStatementId.get(definitionId)!;
+  const ambiguousDefinitions = new Map(records.definitionsByStatementId).set(definitionId, {
+    ...definition, fields: [...definition.fields, definition.fields[0]!]
+  });
+  expect(queryDslEvaluationResult({ ...doc, sourceLexicalNamespace: { ...namespace, recordSemanticAnalysis: {
+    ...records, definitionsByStatementId: ambiguousDefinitions
+  } } }, caret)).toBeNull();
 });
 
 describe("#2468 directly authored local range selection proof", () => {

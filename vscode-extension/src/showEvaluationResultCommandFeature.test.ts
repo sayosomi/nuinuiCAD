@@ -2486,12 +2486,12 @@ it("#2154 shows one record-field row and copies only its value on the registered
   const lines = ["nui 1", "record Config(amount: number, flag: boolean, label: string, fallback: number = 99)",
     'const cfg: Config = Config(amount: 12, flag: false, label: "")', "const direct: number = cfg.amount",
     "const compound: number = cfg.amount + 1", "const flag: boolean = cfg.flag", "const text: string = cfg.label",
-    "const unsupported: number = cfg.fallback"];
+    "const fallbackRead: number = cfg.fallback"];
   const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true);
   for (const [line, token, expression, value] of [
     [3, "amount", "cfg.amount", "12"], [4, "amount", "cfg.amount", "12"],
     [4, "+", "cfg.amount + 1", "13"], [4, "1", "1", "1"],
-    [5, "flag", "cfg.flag", "false"], [6, "label", "cfg.label", ""]
+    [5, "flag", "cfg.flag", "false"], [6, "label", "cfg.label", ""], [7, "fallback", "cfg.fallback", "99"]
   ] as const) {
     fixture.editor.selection.active = { line, character: lines[line]!.lastIndexOf(token) };
     await run();
@@ -2501,21 +2501,62 @@ it("#2154 shows one record-field row and copies only its value on the registered
     picker.accept();
     expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
   }
-  for (const [line, token] of [[3, "cfg"], [7, "fallback"]] as const) {
+  for (const [line, token] of [[3, "cfg"], [7, "cfg"]] as const) {
     fixture.editor.selection.active = { line, character: lines[line]!.indexOf(token) };
     await run();
   }
-  expect(request).toHaveBeenCalledTimes(6);
+  expect(request).toHaveBeenCalledTimes(7);
   fixture.editor.selection.active = { line: 3, character: lines[3]!.indexOf("amount") };
   await run();
   pickers.at(-1)!.esc();
-  expect(mocks.clipboard).toHaveBeenCalledTimes(6);
+  expect(mocks.clipboard).toHaveBeenCalledTimes(7);
   await run();
   const stale = pickers.at(-1)!;
   stale.select(0);
   fixture.doc.version += 1;
   stale.accept();
-  expect(mocks.clipboard).toHaveBeenCalledTimes(6);
+  expect(mocks.clipboard).toHaveBeenCalledTimes(7);
+});
+
+it("#2168 shows the reached record read through the registered command and real Rust, not its producer expression", async () => {
+  const lines = ["nui 1", "record Size(value: number)", "record Pair(size: Size)",
+    'record Config(amount: number = 12, label: string = "") {', "  const doubled: number = self.amount * 2", "}",
+    "const nested: Pair = Pair(size: Size(value: 40 + 2))", "const forwarded: Pair = nested",
+    "const source: Config = Config()", "const alias: Config = source",
+    "const dimensional: number = forwarded.size.value",
+    "const doubled: number = alias.doubled", "const empty: string = alias.label"];
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    for (const [line, token, expression, value] of [
+      [10, "value", "forwarded.size.value", "42"], [11, "doubled", "alias.doubled", "24"],
+      [12, "label", "alias.label", ""]
+    ] as const) {
+      fixture.editor.selection.active = { line, character: lines[line]!.lastIndexOf(token) };
+      await run();
+      const picker = pickers.at(-1)!;
+      expect(picker.items).toEqual([{ label: value === "" ? '""' : value, description: "= " + expression, copy: value }]);
+      picker.select(0);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+    }
+    expect(request).toHaveBeenCalledTimes(3);
+    fixture.editor.selection.active = { line: 10, character: lines[10]!.indexOf(".size.") + 2 };
+    await run();
+    expect(request).toHaveBeenCalledTimes(3);
+    fixture.editor.selection.active = { line: 10, character: lines[10]!.lastIndexOf("value") };
+    await run();
+    const stale = pickers.at(-1)!;
+    stale.select(0);
+    fixture.doc.version += 1;
+    stale.accept();
+    expect(mocks.clipboard).toHaveBeenCalledTimes(3);
+  } finally {
+    await rust.dispose();
+  }
 });
 
 describe("#2468 actual Source picker lifecycle for local ranges", () => {
