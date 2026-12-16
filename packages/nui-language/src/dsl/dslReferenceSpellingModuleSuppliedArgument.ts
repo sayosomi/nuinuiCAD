@@ -86,6 +86,22 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
         semantic.ownerModuleDefinitionStatementIndex !== null || semantic.value?.kind !== "literal" ||
         semantic.declaredValueType?.kind !== "array" || semantic.declaredValueType.elementType.kind !== "number" ||
         value.targetValueId !== semantic.statementId) return null;
+  } else if (value?.kind === "record") {
+    const reference = value.reference;
+    const target = reference.target;
+    const identity = formal.recordTypeIdentity;
+    const records = namespace.recordSemanticAnalysis;
+    const record = records?.valuesByStatementIndex.get(declaration.statementIndex);
+    if (kind !== "record" || !identity || reference.resolution !== "resolved" ||
+        reference.constructor !== null || reference.source !== arg.value || !same(reference.span) ||
+        reference.typeIdentity !== identity || target?.kind !== "recordValue" || target.typeIdentity !== identity ||
+        declaration.kind !== "recordValue" || declaration.statement.kind !== "typedDeclaration" ||
+        declaration.statement.bindingKind !== "const" || declaration.statementId !== target.statementId ||
+        declaration.statementIndex !== target.statementIndex || record?.statementId !== target.statementId ||
+        record.statementIndex !== target.statementIndex || record.typeIdentity !== identity || !record.constructor ||
+        records?.valuesByStatementId.get(target.statementId) !== record ||
+        (target.identity && (target.identity.documentId !== analysis.documentId ||
+          target.identity.localIdentity !== target.statementId))) return null;
   } else return null;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
   // The argument scanner cannot distinguish the label's colon from a
