@@ -373,6 +373,52 @@ export const pointOffsetSpellingSiteAt = (
   return hits.length === 1 ? hits[0]! : null;
 };
 
+/** Borrow the selected output's compiler-owned Layer slots, never the
+ * authored ordinal of a filtered product or a second document-wide index. */
+export const outputLayerReferenceSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const use = compiled.statements[useIndex];
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const doc = compiled.document;
+  if ((use?.kind !== "print" && use?.kind !== "svg") || !doc || !namespace || !map ||
+      map.sourceRevision !== source.sourceRevision || use.sourceRevision !== source.sourceRevision ||
+      caret < use.documentRange.from || caret > use.documentRange.to) return null;
+  const id = map.statementIdByStatementIndex?.get(useIndex);
+  const reverse = map.statementIndexByStatementId;
+  if (!id || !reverse || reverse.get(id) !== useIndex ||
+      map.byKey.get(`${use.kind}:${id}`)?.statementIndex !== useIndex) return null;
+  const outputs = use.kind === "print" ? doc.printOutputs : doc.svgOutputs;
+  let low = 0, high = outputs.length;
+  // Each per-kind array is appended in order by the canonical output compiler.
+  while (low < high) {
+    const mid = low + Math.floor((high - low) / 2);
+    const index = reverse.get(outputs[mid]!.id);
+    if (index === undefined) return null;
+    if (index < useIndex) low = mid + 1;
+    else high = mid;
+  }
+  const output = outputs[low];
+  if (output?.id !== id ||
+      (low > 0 && !((reverse.get(outputs[low - 1]!.id) ?? Infinity) < useIndex)) ||
+      (low + 1 < outputs.length && !((reverse.get(outputs[low + 1]!.id) ?? -Infinity) > useIndex))) return null;
+  const selected = selectDslCaretTarget(output.layers.map(layer => ({
+    layer, span: { from: layer.sourceSpan.start, to: layer.sourceSpan.end }
+  })), caret, source.normalizedSource.length);
+  if (!selected || selected.layer.publicLayer || selected.layer.scopeId === "builtin" ||
+      selected.span.from < use.documentRange.from || selected.span.to > use.documentRange.to ||
+      source.normalizedSource.slice(selected.span.from, selected.span.to) !== selected.layer.reference) return null;
+  const parsed = parseDslSourceReference(selected.layer.reference);
+  if (parsed.kind !== "valid" || parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null ||
+      parsed.reference.pathText !== selected.layer.reference) return null;
+  const lookup = resolveSourceLexicalPath(namespace, useIndex, parsed.reference.path, { terminalNamespace: "layer" });
+  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "layer" ||
+      lookup.declaration.statementId !== selected.layer.identity || lookup.declaration.name !== selected.layer.name ||
+      lookup.declaration.scopeId !== selected.layer.scopeId) return null;
+  return { reference: parsed.reference, range: selected.span, declaration: lookup.declaration };
+};
+
 export const ordinaryReferenceSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
