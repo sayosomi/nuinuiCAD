@@ -4615,7 +4615,7 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
             const last = row.occurrencePath.at(-1);
             expect(last?.iterationIndex).toBe(row.iterationIndex);
             if (row.occurrencePath.length === 1) expect(last?.templateForGroupId).toBe(row.forGroupId);
-            const geometry = evaluated.computedGeometry.get(rows.find(other => other.forGroupId === row.forGroupId && other.iterationIndex !== row.iterationIndex)!.generatedElementId);
+            const geometry = evaluated.computedGeometry.get(row.generatedElementId);
             if (geometry && geometry.kind !== "point") throw new Error("expected point geometry or a skipped occurrence");
             const list = byOwner.get(row.forGroupId) ?? [];
             list.push([row.occurrencePath.map(step => step.iterationIndex).join("."),
