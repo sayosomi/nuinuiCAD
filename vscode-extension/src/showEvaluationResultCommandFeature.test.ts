@@ -2695,7 +2695,9 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
   ];
   const generated = ["nui 1", "for i in range(min: 2, max: 4, step: 2) {",
     "  line H = segment(start: (0, i * 10), end: (10 + 10 * i, i * 10))", "}"];
-  const carried = (ticks: string) => ["nui 1",
+  const generatedPoints = ["nui 1", "point Anchor = coordinate(x: 0, y: 0)",
+    "for i in range(min: 2, max: 4, step: 2) {", "  point G = coordinate(x: i * 10, y: 0)", "}"];
+  const carried = (ticks: string) => ["nui 1", "line Axis = segment(start: (30, 30), end: (40, 30))",
     "curve Seed = bezier(start: (0, 0), end: (20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
     "curve Next = bezier(start: (0, 0), end: (20, 5), startAngle: 40, startLength: 12, endAngle: 145, endLength: 8)",
     `const ticks: number[] = ${ticks}`, "for i in ticks carry Edge: path = Seed {", "  next Edge = Next", "}"
@@ -2705,6 +2707,8 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
     { prelude: generated, read: "H[0 + 1]#length", values: ["50", "50"] },
     { prelude: carried("[1]"), read: "Edge#startAngleDeg", values: ["40", "40"] },
     { prelude: carried("[]"), read: "Edge#startAngleDeg", values: ["25", "25"] },
+    { prelude: generatedPoints, read: "distance(G[1], Anchor)", values: ["40", "40"] },
+    { prelude: carried("[1]"), read: "lineAngle(Edge#start, Axis#start)", values: ["40", "40"] },
   ])("shows the reached declaration for $read", async ({ prelude, read, values }) => {
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
     if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
@@ -2729,6 +2733,15 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
       picker.accept();
       expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(values[1]);
     } finally { await rust.dispose(); }
+  });
+
+  it("does not admit a generated builtin that reads a dynamic index", async () => {
+    const { fixture, run, request, pickers } = setup([...generatedPoints, ...suffix("distance(G[j], Anchor)")].join("\n"),
+      "en", true, true, true);
+    fixture.editor.selection.active = { line: generatedPoints.length + 1, character: 10 };
+    await run();
+    expect(request).not.toHaveBeenCalled();
+    expect(pickers[0]?.items).toEqual([expect.objectContaining({ label: "Close" })]);
   });
 
   it("does not offer the new lane in a Group-wrapped declaration", async () => {

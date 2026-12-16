@@ -597,7 +597,7 @@ const sourceCollectionInspectionProof = (
   };
   const generatedCall = (node: TypedScalarCallExpressionNode): boolean => {
     const consumer = compiled.statementMap?.statementIndexByStatementId?.get(consumerStatementId);
-    if (!ordered || !hasCanonicalIndexedOwner() || consumer === undefined || !ordinaryCollectionScope(consumer) ||
+    if (!ordered || !hasCanonicalIndexedOwner() || consumer === undefined || !(ordinaryCollectionScope(consumer) || isDirectRangeConsumer(consumer)) ||
         !canInspectOrdinaryGeometryCall(node, false, false, true)) return false;
     const authored = authoredCallFor(node);
     const signature = authored && getBuiltinFunctionDefinition(node.name)?.signatures.find(candidate =>
@@ -2408,17 +2408,26 @@ export const queryDslLocalRangeInspectionSite = (
   const initializer = statement.payloadSpans.initializer;
   const boundedDirectName = onName && !ancestor && !collection && !lexical && !header.enclosing &&
     version.control.kind === "forGroup" && bindingVersions.requiresExecutionOrdering === true &&
-    version.declaredType.kind === "number" && root.kind === "geometryProperty" &&
-    root.type?.kind === "number" && initializer.end - initializer.start <= maxInspectionBytes &&
+    version.declaredType.kind === "number" && root.type?.kind === "number" &&
+    initializer.end - initializer.start <= maxInspectionBytes &&
     root.span.start >= initializer.start && root.span.end <= initializer.end;
-  const propertyProof = boundedDirectName
+  const directCall = boundedDirectName && root.kind === "call" && root.args.length < maxInspectionNodes ? root : undefined;
+  const generatedArguments = directCall?.args.flatMap(arg =>
+    arg.kind !== "scalar" && arg.target?.kind === "forGroupOccurrence" ? [arg.target] : []) ?? [];
+  const fixedGeneratedCall = generatedArguments.length > 0 && generatedArguments.every(({ index }) =>
+    index?.kind === "numberLiteral" && Number.isSafeInteger(index.value) && index.value >= 0);
+  const finalizedCarryCall = generatedArguments.length === 0 && directCall?.args.some(
+    arg => arg.kind !== "scalar" && arg.target?.kind === "geometryCarry");
+  const geometryProof = boundedDirectName && (root.kind === "geometryProperty" || fixedGeneratedCall || finalizedCarryCall)
     ? sourceCollectionInspectionProof(compiled, statementId, { statementIndex: site.start, ownerStatementId, scopeId })
     : undefined;
   const provedName = root.kind === "geometryProperty" &&
-    (propertyProof?.generatedProperty(root) || propertyProof?.escapedCarryProperty(root));
+    (geometryProof?.generatedProperty(root) || geometryProof?.escapedCarryProperty(root));
+  const callProof = fixedGeneratedCall || finalizedCarryCall ? geometryProof : undefined;
   const selection = provedName ? { node: root, tokenSpan: statement.nameSpan, path: [] }
-    : selectionForInitializer(compiled, site.logical.logicalText, statement.payloadSpans.initializer, root,
-    onName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local);
+    : selectionForInitializer(compiled, site.logical.logicalText, initializer, root,
+      onName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local,
+      callProof ? sourceDrawableProof(compiled) : undefined, false, undefined, undefined, callProof);
   const valueType = selection?.node.type?.kind;
   if (!selection || !primitive(valueType)) return null;
   const token = projectToken(onName ? statement.nameSpan : selection.tokenSpan);
