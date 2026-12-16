@@ -1767,7 +1767,6 @@ export const localModuleSameNameArgumentSpellingEdits = (
   const scalar = kind === "number" || kind === "boolean" || kind === "string";
   if (!name || !formal || formal.name !== name || formal.parameterIndex !== binding?.parameterIndex ||
       (!formal.required && !selectedOptionalNumber && !selectedDefaultableNumber) ||
-      (caller && !formal.required) ||
       (!scalar && kind !== "point" && kind !== "line" && kind !== "array" && kind !== "record") || binding?.parameterValueType?.kind !== formalType?.kind ||
       binding.state !== "supplied" || binding.usesDefault || binding.argumentLabel !== argument.label ||
       !binding.argumentSpan || !sameSpan(binding.argumentSpan, argument.valueSpan) ||
@@ -2009,7 +2008,7 @@ export const localGeneratedPropertySpellingSiteAt = (
 
 /** M1: a nested Module's parameter default is evaluated at its declaration
  * site, not in its body or at the caller. Admit only the same named Group's
- * direct numeric const; an own parameter can override the bare spelling. */
+ * direct primitive const; an own parameter can override the bare spelling. */
 export const localModuleParameterDefaultSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
@@ -2046,11 +2045,12 @@ export const localModuleParameterDefaultSpellingSiteAt = (
     const authored = parameter.defaultSpan;
     const checked = definition.parameters[index];
     const expression = checked?.defaultExpression;
+    const kind = parameter.valueType?.kind;
     if (!authored || !checked?.defaultSpan || !sameSpan(checked.defaultSpan, authored) ||
         checked.definitionStatementId !== id || checked.parameterIndex !== index ||
         checked.name !== parameter.name || checked.defaultValue !== parameter.defaultValue ||
-        parameter.valueType?.kind !== "number" || checked.valueType?.kind !== "number" ||
-        expression?.type?.kind !== "number" || expression.ast.kind !== "reference" ||
+        (kind !== "number" && kind !== "boolean" && kind !== "string") || checked.valueType?.kind !== kind ||
+        expression?.type?.kind !== kind || expression.ast.kind !== "reference" ||
         !sameSpan(expression.ast.nameSpan, authored) || !sameSpan(expression.ast.span, authored) ||
         expression.ast.name !== parameter.defaultValue || expression.references.length !== 1) return [];
     const occurrence = expression.references[0]!;
@@ -2067,7 +2067,7 @@ export const localModuleParameterDefaultSpellingSiteAt = (
     const parsed = parseDslSourceReference(expression.ast.name);
     return parsed.kind === "valid" && !parsed.reference.path.absolute && parsed.reference.property === null &&
       parsed.reference.occurrenceIndex === null && parsed.reference.pathText === expression.ast.name
-      ? [{ span, reference: parsed.reference, target }] : [];
+      ? [{ span, reference: parsed.reference, target, kind }] : [];
   });
   const selected = selectDslCaretTarget(picks, caret, source.normalizedSource.length);
   if (!selected) return null;
@@ -2082,7 +2082,7 @@ export const localModuleParameterDefaultSpellingSiteAt = (
   };
   const declaration = resolve(selected.reference.path);
   if (declaration?.kind !== "typedDeclaration" || declaration.statement.kind !== "typedDeclaration" ||
-      declaration.statement.bindingKind !== "const" || declaration.statement.valueType?.kind !== "number" ||
+      declaration.statement.bindingKind !== "const" || declaration.statement.valueType?.kind !== selected.kind ||
       declaration.scopeId !== useScope || declaration.statementId !== selected.target.statementId ||
       declaration.statementIndex !== selected.target.statementIndex) return null;
   const candidateProof = (path: DslReferencePath) => {
@@ -2277,7 +2277,7 @@ const directModuleNumericInputOperandAt = (
   return { reference: parsed.reference, range, declaration, candidateProof: (path: DslReferencePath) => resolve(path) === declaration };
 };
 
-const directModuleNumericConstOperandAt = (
+const directModulePrimitiveConstOperandAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
   caret: number, initializer: DslSpan, expression: ModuleScalarExpressionSemantic, ownerIndex: number,
   allowRecipeOperand = false
@@ -2286,8 +2286,10 @@ const directModuleNumericConstOperandAt = (
   const map = compiled.statementMap;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const useScope = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
+  const kind = expression.type?.kind;
   if (!namespace || !map || !analysis || !useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group" ||
-      expression.type?.kind !== "number" || !sameSpan(expression.ast.span, initializer)) return null;
+      (kind !== "number" && kind !== "boolean" && kind !== "string") ||
+      (allowRecipeOperand && kind !== "number") || !sameSpan(expression.ast.span, initializer)) return null;
   if (expression.ast.kind === "reference") {
     if (!sameSpan(expression.ast.nameSpan, initializer) || expression.references.length !== 1) return null;
   } else if (!allowRecipeOperand || !expression.authoredReferenceRoles) return null;
@@ -2312,7 +2314,7 @@ const directModuleNumericConstOperandAt = (
   const declaration = proof.segments.at(-1);
   if (proof.lookup.kind !== "resolved" || declaration?.kind !== "typedDeclaration" ||
       declaration.statement.kind !== "typedDeclaration" || declaration.statement.bindingKind !== "const" ||
-      declaration.statement.valueType?.kind !== "number" || declaration.scopeId !== useScope ||
+      declaration.statement.valueType?.kind !== kind || declaration.scopeId !== useScope ||
       declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex) return null;
   return { reference: parsed.reference, declaration, range };
 };
@@ -2528,7 +2530,9 @@ export const localModuleConstInitializerSpellingSiteAt = (
   const map = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  if (use?.kind !== "typedDeclaration" || use.bindingKind !== "const" || (use.valueType?.kind !== "number" && use.valueType?.kind !== "point" && use.valueType?.kind !== "line") ||
+  const kind = use?.kind === "typedDeclaration" ? use.valueType?.kind : undefined;
+  if (use?.kind !== "typedDeclaration" || use.bindingKind !== "const" ||
+      (kind !== "number" && kind !== "boolean" && kind !== "string" && kind !== "point" && kind !== "line") ||
       !use.payloadSpans.initializer || use.sourceRevision !== source.sourceRevision ||
       !compiled.document || compiled.moduleRuntimeContext || !analysis || !namespace || !map ||
       map.sourceRevision !== source.sourceRevision) return null;
@@ -2547,14 +2551,14 @@ export const localModuleConstInitializerSpellingSiteAt = (
       !useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group") return null;
   const entry = moduleBodyEntryAt(owner.bodyStatements, useIndex, id, use.kind, analysis.documentId);
   const initializer = use.payloadSpans.initializer;
-  if (use.valueType.kind === "point" || use.valueType.kind === "line") {
+  if (kind === "point" || kind === "line") {
     const selected = entry && directModuleGeometryAliasOperandAt(source, compiled, use, useIndex, caret,
       initializer, entry, ownerIndex, ownerId);
     return selected ? { ...selected, closedScopeId, terminalNamespace: undefined } : null;
   }
   const site = entry?.scalarExpressions.length === 1 ? entry.scalarExpressions[0] : undefined;
-  if (!site || site.parameterKey !== null || !sameSpan(site.span, initializer)) return null;
-  const selected = directModuleNumericConstOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex) ??
+  if (!site || site.parameterKey !== null || site.expression.type?.kind !== kind || !sameSpan(site.span, initializer)) return null;
+  const selected = directModulePrimitiveConstOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex) ??
     directModuleNumericInputOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex) ??
     directModuleRecordFieldOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex) ??
     directModuleCollectionOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex);
@@ -2792,7 +2796,7 @@ const moduleRecipeNumericSpellingSiteAt = (
     const matches = entry.scalarExpressions.filter(site => site.parameterKey === slot.parameterPath && sameSpan(site.span, range));
     const site = matches.length === 1 ? matches[0] : undefined;
     if (site?.expression.type?.kind !== "number") continue;
-    const numeric = directModuleNumericConstOperandAt(source, compiled, use, useIndex, caret, range, site.expression, ownerIndex, true);
+    const numeric = directModulePrimitiveConstOperandAt(source, compiled, use, useIndex, caret, range, site.expression, ownerIndex, true);
     if (numeric) picks.push({ ...numeric, span: numeric.range });
     for (const property of site.expression.geometryProperties) {
       const span = property.elementNameSpan;

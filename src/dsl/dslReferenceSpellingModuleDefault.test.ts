@@ -61,3 +61,33 @@ it("does not offer a spelling for an earlier own parameter without an alternate"
   expect(selectedDefault(compiled, "value")?.target).toMatchObject({ kind: "parameter", parameterIndex: 0 });
   expect(query(source.indexOf("= x)") + 2)).toEqual({});
 });
+
+it.each([
+  ["boolean", "false", "true"],
+  ["string", '"decoy"', '"face"']
+] as const)("preserves the declaration-site %s default and its formal slot", (type, decoy, value) => {
+  const fixture = (path: string) => [
+    "nui 1", `const Source: ${type} = ${decoy}`, "module Picture() {", "  group Band {",
+    `    const Source: ${type} = ${value}`, `    module Inner(value: ${type} = ${path}) { // keep`,
+    "    }", "  }", "}"
+  ].join("\n");
+  for (const [path, direction, replacement] of [
+    ["Source", "expand", "Band::Source"], ["Band::Source", "shorten", "Source"]
+  ] as const) {
+    const input = fixture(path);
+    const { compiled, query } = compile(input);
+    const from = input.lastIndexOf(path);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+    const edited = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(edited).toBe(fixture(replacement));
+    for (const candidate of [compiled, compile(edited).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      expect(candidate.moduleSemanticAnalysis?.definitionsByStatementId.get("m1-default:5")?.parameters[0]).toMatchObject({
+        parameterIndex: 0, name: "value", valueType: { kind: type }, defaultExpression: {
+          references: [{ target: { kind: "moduleLocal", statementId: "m1-default:4" } }]
+        }
+      });
+    }
+  }
+});

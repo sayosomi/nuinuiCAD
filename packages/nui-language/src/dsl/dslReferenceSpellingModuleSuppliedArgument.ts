@@ -68,7 +68,7 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
     offset?.start === arg.valueSpan.start && offset.end === arg.valueSpan.end;
   if (!binding || !formal || (!formal.required && !optionalNumber && !suppliedDefaultableNumber) ||
       (!formal.required && value?.kind !== "scalar") ||
-      (caller && !formal.required) || formal.parameterIndex !== binding.parameterIndex ||
+      formal.parameterIndex !== binding.parameterIndex ||
       formal.name !== arg.label || binding.argumentLabel !== arg.label || binding.parameterName !== arg.label ||
       slotType?.kind !== formalType?.kind || binding.state !== "supplied" ||
       binding.usesDefault || !same(binding.argumentSpan)) return null;

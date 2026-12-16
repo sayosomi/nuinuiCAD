@@ -60,3 +60,34 @@ it("does not widen the adapter to complex expressions", () => {
   expect(compiled.diagnostics).toEqual([]);
   expect(query(source.lastIndexOf("width + 1") + 1)).toEqual({});
 });
+
+it.each([
+  ["boolean", "false", "true", "Local"],
+  ["string", '"decoy"', '"face"', 'Local == "face"']
+] as const)("keeps the exact closed Module %s source", (type, other, value, use) => {
+  const fixture = (path: string) => [
+    "nui 1", `const Source: ${type} = ${other}`, "module Picture() {", "  group Band {",
+    `    const Source: ${type} = ${value}`, `    const Local: ${type} = ${path}`,
+    `    point Result = coordinate(x:if (${use}) { 7 } else { 21 },y:0)`, "  }", "}"
+  ].join("\n");
+  for (const [path, direction, replacement] of [
+    ["Source", "expand", "Band::Source"], ["Band::Source", "shorten", "Source"]
+  ] as const) {
+    const input = fixture(path);
+    const source = { normalizedSource: input, sourceRevision: 1 };
+    const preparsed = parseDslSnapshot(source, true);
+    const compiled = compileDslDocument(input, {
+      preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `module-primitive:${i}`]))
+    });
+    expect(compiled.diagnostics).toEqual([]);
+    const original = compiled.moduleSemanticAnalysis?.definitionsByStatementId.get("module-primitive:2")
+      ?.bodyStatements.find(statement => statement.statementIndex === 5)?.scalarExpressions[0]?.expression;
+    expect(original).toMatchObject({
+      type: { kind: type }, references: [{ target: { kind: "moduleLocal", statementId: "module-primitive:4" } }]
+    });
+    const from = input.lastIndexOf(path);
+    const edit = queryDslReferenceSpellingEdits(source, compiled, from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+    expect(input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to)).toBe(fixture(replacement));
+  }
+});
