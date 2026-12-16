@@ -2530,8 +2530,11 @@ describe("#2159 real registered generated and escaped-carry Source commands", ()
     "const ticks: number[] = [1]", "for i in ticks carry Edge: path = Curve25 {", "  next Edge = Curve40", "}"];
   it.each([
     ["property", generated, "H[0 * mapped[1]#x + 1]#length", "length", "H[0 * mapped[1]#x + 1]#length (Geometry length)", "30mm", "30"],
+    ["property index", generated, "H[0 * mapped[1]#x + 1]#length", "+ 1", "0 * mapped[1]#x + 1", "1", "1"],
     ["builtin", generated, "distance(G[0 + 1], Anchor) + mapped[1]#x", "distance", "distance(G[0 + 1], Anchor)", "20", "20"],
+    ["builtin index", generated, "distance(G[0 + 1], Anchor) + mapped[1]#x", "+ 1", "0 + 1", "1", "1"],
     ["carry", carry, "lineAngle(Edge#start, Axis#start)", "lineAngle", "lineAngle(Edge#start, Axis#start)", "40", "40"],
+    ["carry property", carry, "Edge#startAngleDeg", "startAngleDeg", "Edge#startAngleDeg", "40", "40"],
   ] as const)("keeps exact value, explanation and copy on the native %s route", async (_lane, lines, expression, token, shown, label, value) => {
     const declaration = `const selected: number = ${expression}`;
     const { fixture, run, request, pickers } = setup([...lines, declaration].join("\n"), "en", true, true, true);
