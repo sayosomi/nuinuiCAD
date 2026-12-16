@@ -34,8 +34,9 @@ import type {
 import { divisionPointGeometryKernel, polarPointGeometryKernel } from "../geometry/geometryValueKernels";
 import { anchorReferenceElementId, resolveDerivedPoint } from "../model/pointAnchors";
 import { CanvasCandidateMenus } from "./CanvasCandidateMenus";
-import { candidateWheelDeltaFor } from "./canvasCandidateWheel";
+import { candidateWheelDeltaFor, canvasCandidatePopupForWheel, canvasCandidatePopupScrollport, canvasCandidateWheelPixels } from "./canvasCandidateWheel";
 import { CanvasOverlay, type MirrorCopyPreviewLabel } from "./CanvasOverlay";
+import { CanvasPointCandidatePreview } from "./CanvasOverlapCandidateMenu";
 import { moduleInstanceSelectionFrameOverlays } from "./moduleInstanceSelectionFrame";
 import {
   PointDragAxisLockFeedback,
@@ -251,6 +252,30 @@ type CoordinatePointCreationGesture = {
 
 const BEZIER_HANDLE_HIT_RADIUS_PX = 9;
 const POINT_PICK_CANDIDATE_RADIUS_PX = 10;
+const conversionPointCandidateId = (point: PointPickCandidate): string | null => {
+  if (!point.candidateElementId || (point.anchor.mode !== "reference" && point.anchor.mode !== "derived")) return null;
+  const ref = point.sourceReference;
+  return encodeURIComponent(JSON.stringify([
+    pickRefKey(pickRefForOption(point.candidateElementId, { kind: "point", label: point.label, anchor: point.anchor })),
+    point.anchor.stagePath,
+    ref?.base, ref?.pointKey, ref?.occurrenceIndex, ref?.authoredMember?.receiver, ref?.authoredMember?.name
+  ]));
+};
+
+type ConversionPointMenu = {
+  identity: number;
+  requestId: number;
+  sourceRevision: number;
+  compiledRevision: number;
+  scope: CanvasHostAdapter["selectionSessionScope"];
+  evaluation: EvaluationResult;
+  viewport: CanvasViewport;
+  size: ViewportSize;
+  anchor: ScreenPoint;
+  ids: string[];
+  activeIndex: number;
+  previews: { pointer?: string; focus?: string };
+};
 const DEFERRED_BEZIER_HANDLE_DRAG_THRESHOLD_PX = 3;
 const POINT_DRAG_THRESHOLD_PX = 8;
 const DEFERRED_POINTER_TIMEOUT_MS = 5000;
@@ -570,6 +595,15 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     useState<PointPickCandidateMenu | null>(null);
   const [linePickCandidateMenu, setLinePickCandidateMenu] =
     useState<LinePickCandidateMenu | null>(null);
+  const [conversionPointMenu, setConversionPointMenu] = useState<ConversionPointMenu | null>(null);
+  const conversionPointMenuRef = useRef<ConversionPointMenu | null>(null);
+  const conversionPointMenuIdentity = useRef(0);
+  const conversionPointWheelRemainder = useRef(0);
+  const updateConversionPointMenu = useCallback((menu: ConversionPointMenu | null) => {
+    if (conversionPointMenuRef.current?.identity !== menu?.identity) conversionPointWheelRemainder.current = 0;
+    conversionPointMenuRef.current = menu;
+    setConversionPointMenu(menu);
+  }, []);
   const [overlapPopupViewport, setOverlapPopupViewport] = useState<HTMLDivElement | null>(null);
   const bindCanvasViewport = useCallback((viewport: HTMLDivElement | null) => {
     canvasFocusRef.current = viewport;
@@ -1631,6 +1665,75 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     });
     setPointPickCandidateMenu(null);
   }, [hostAdapter]);
+  const conversionMenuCandidates = useCallback((menu: ConversionPointMenu) => {
+    const current = hostAdapter.getCurrentCanonicalDocument();
+    if (menu.requestId !== hostAdapter.conversionPointPickRequestId || !isPointPickActive ||
+        !evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) ||
+        menu.scope !== hostAdapter.selectionSessionScope || menu.evaluation !== evaluation ||
+        menu.viewport !== canvasViewport || menu.size !== viewportSize ||
+        menu.sourceRevision !== current.sourceRevision || menu.compiledRevision !== current.compiledDocumentRevision) return null;
+    const hits = hitTestPointPickCandidates(menu.anchor, overlayPointPickCandidates, POINT_PICK_CANDIDATE_RADIUS_PX);
+    return hits.length === menu.ids.length && hits.every((point, index) => conversionPointCandidateId(point) === menu.ids[index])
+      ? hits : null;
+  }, [canvasViewport, compiledDocumentRevision, evaluation, evaluationState, hostAdapter, isPointPickActive, overlayPointPickCandidates, viewportSize]);
+
+  useLayoutEffect(() => {
+    const menu = conversionPointMenuRef.current;
+    if (menu && !conversionMenuCandidates(menu)) updateConversionPointMenu(null);
+  }, [conversionMenuCandidates, updateConversionPointMenu]);
+
+  const openConversionPointMenu = useCallback((anchor: ScreenPoint, points: PointPickCandidate[]) => {
+    const requestId = hostAdapter.conversionPointPickRequestId;
+    if (requestId === undefined) return;
+    const ids = points.map(conversionPointCandidateId);
+    if (!ids.every((id): id is string => id !== null) || new Set(ids).size !== ids.length) return;
+    const current = hostAdapter.getCurrentCanonicalDocument();
+    updateConversionPointMenu({ identity: ++conversionPointMenuIdentity.current, requestId,
+      sourceRevision: current.sourceRevision, compiledRevision: current.compiledDocumentRevision,
+      scope: hostAdapter.selectionSessionScope, evaluation, viewport: canvasViewport, size: viewportSize,
+      anchor, ids, activeIndex: 0, previews: {} });
+  }, [canvasViewport, evaluation, hostAdapter, updateConversionPointMenu, viewportSize]);
+
+  const chooseConversionPoint = (identity: number, id: string | undefined) => {
+    const menu = conversionPointMenuRef.current;
+    if (!menu || menu.identity !== identity || !id) return;
+    const point = conversionMenuCandidates(menu)?.find(candidate => conversionPointCandidateId(candidate) === id);
+    updateConversionPointMenu(null);
+    if (point) applyPointPickCandidate(point);
+    canvasFocusRef.current?.focus();
+  };
+  const cycleConversionPoint = useCallback((cycles: number) => {
+    const menu = conversionPointMenuRef.current;
+    if (!menu || !conversionMenuCandidates(menu)) return;
+    const count = menu.ids.length;
+    updateConversionPointMenu({ ...menu, activeIndex: ((menu.activeIndex + cycles) % count + count) % count, previews: {} });
+  }, [conversionMenuCandidates, updateConversionPointMenu]);
+
+  useEffect(() => {
+    if (!overlapPopupViewport) return;
+    const onWheel = (event: WheelEvent) => {
+      const menu = conversionPointMenuRef.current;
+      const popup = canvasCandidatePopupForWheel(event);
+      if (!menu || !popup?.classList.contains("conversion-point-candidate-menu") || !conversionMenuCandidates(menu)) return;
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      const scrollport = canvasCandidatePopupScrollport(popup, event);
+      if (scrollport) {
+        // Own the wheel inside the portaled list; don't chain the scroll into the Canvas.
+        scrollport.scrollTop += canvasCandidateWheelPixels(event.deltaY, event.deltaMode, scrollport.clientHeight);
+        return;
+      }
+      const wheel = candidateWheelDeltaFor({
+        remainder: conversionPointWheelRemainder.current,
+        deltaY: event.deltaY, deltaMode: event.deltaMode, viewportHeight: viewportSize.height
+      });
+      conversionPointWheelRemainder.current = wheel.remainder;
+      if (wheel.cycles) cycleConversionPoint(wheel.cycles);
+    };
+    overlapPopupViewport.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    return () => overlapPopupViewport.removeEventListener("wheel", onWheel, { capture: true });
+  }, [conversionMenuCandidates, cycleConversionPoint, overlapPopupViewport, viewportSize.height]);
+
   /** Resolves a drawn overlay line to the id a line pick would apply, || null when
    * the line is not pickable for the active line-pick target. */
   const pickableLineIdForLinePick = useCallback((lineElementId: ElementId) => {
@@ -2413,7 +2516,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       const candidates = hitTestPointPickCandidates(screen, overlayPointPickCandidates, POINT_PICK_CANDIDATE_RADIUS_PX);
       focusCanvas();
       if (candidates.length === 1) applyPointPickCandidate(candidates[0]);
-      else if (candidates.length > 1) setPointPickCandidateMenu({ screen, candidates });
+      else if (candidates.length > 1 && hostAdapter.conversionPointPickRequestId !== undefined) {
+        openConversionPointMenu(screen, candidates);
+      } else if (candidates.length > 1) setPointPickCandidateMenu({ screen, candidates });
       else setPointPickCandidateMenu(null);
       return;
     }
@@ -2707,6 +2812,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     activeNumericReferencePickTarget,
     applyLinePickCandidate,
     applyPointPickCandidate,
+    openConversionPointMenu,
     beginRectangleSelection,
     showCanvasFills,
     canvasViewport.zoom,
@@ -2887,6 +2993,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
 
   const handleCanvasBlur = useCallback((event: ReactFocusEvent<HTMLDivElement>) => {
     const destination = event.relatedTarget;
+    if (conversionPointMenuRef.current &&
+        (!(destination instanceof Element) || !event.currentTarget.contains(destination))) updateConversionPointMenu(null);
     if (destination instanceof Element &&
         !event.currentTarget.contains(destination) &&
         !destination.closest(".canvas-overlap-candidate-menu--ordinary")) {
@@ -2895,7 +3003,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     spaceHeldRef.current = false;
     clearPendingSpacePickApply();
     if (panDragRef.current?.mode === "space-primary") stopPanningSession();
-  }, [clearPendingSpacePickApply, stopPanningSession]);
+  }, [clearPendingSpacePickApply, stopPanningSession, updateConversionPointMenu]);
 
   useEffect(() => {
     if (!hostAdapter.spacePrimaryPanEnabled) {
@@ -3035,6 +3143,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       return;
     }
     markReactPointerEvent(event);
+    if (conversionPointMenuRef.current) updateConversionPointMenu(null);
     if (event.button === 0) generatedGesture.current = null;
     if (event.button === 0 && renderDragProjection) cancelGeometryDrag();
     const spacePanActive = hostAdapter.spacePrimaryPanEnabled && spaceHeldRef.current;
@@ -3168,6 +3277,27 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
 
   const handleCanvasKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (hostAdapter.canvasReferenceCopyPopupOpen) return;
+    const conversionSession = conversionPointMenuRef.current;
+    const conversionRow = event.target instanceof Element
+      ? event.target.closest<HTMLButtonElement>(".conversion-point-candidate-menu [role=option]") : null;
+    if (conversionSession && (conversionRow || event.currentTarget === document.activeElement) &&
+        !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+        ["ArrowDown", "ArrowUp", "Enter", "Escape", " "].includes(event.key)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Enter") {
+        const id = conversionRow ? conversionRow.id.slice("conversion-point-candidate-".length)
+          : conversionSession.ids[conversionSession.activeIndex];
+        chooseConversionPoint(conversionSession.identity, id);
+      } else if (event.key === "Escape") {
+        updateConversionPointMenu(null);
+        event.currentTarget.focus();
+      } else if (event.key !== " ") {
+        cycleConversionPoint(event.key === "ArrowDown" ? 1 : -1);
+        event.currentTarget.focus();
+      }
+      return;
+    }
     if (
       hostAdapter.spacePrimaryPanEnabled &&
       (event.key === " " || event.code === "Space") &&
@@ -3368,6 +3498,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
 
   const handleContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (hostAdapter.canvasReferenceCopyPopupOpen) { event.preventDefault(); return; }
+    if (conversionPointMenuRef.current) updateConversionPointMenu(null);
     const screen = screenPointForPointerEvent(event);
     const pointer = publishWorldPointerForScreen(screen);
     const kind = evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) &&
@@ -3745,6 +3876,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     shouldFallback: nativePointerBoundaryFallback ? canvasPointerBoundaryFallbackShouldRun : undefined
   });
 
+  const conversionCandidates = conversionPointMenu && conversionMenuCandidates(conversionPointMenu);
+  const conversionPreviewId = conversionPointMenu?.previews.pointer ?? conversionPointMenu?.previews.focus ??
+    conversionPointMenu?.ids[conversionPointMenu.activeIndex];
+  const conversionPreview = conversionCandidates && conversionCandidates.find(candidate =>
+    conversionPointCandidateId(candidate) === conversionPreviewId);
+
   return (
     <section className="canvas-panel">
       <div
@@ -3869,7 +4006,30 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             canvasModeChromeHeight,
             referenceCopyAnchorFor: hostAdapter.canvasReferenceCopyPopupOpen ? referenceCopyAnchorFor : undefined
           })}
+          {conversionPreview && conversionPreviewId ? (
+            <svg className="drawing-overlay" style={{ pointerEvents: "none" }} aria-hidden="true"
+              viewBox={`0 0 ${viewportSize.width} ${viewportSize.height}`}>
+              <CanvasPointCandidatePreview candidateId={conversionPreviewId} screen={conversionPreview.screen} />
+            </svg>
+          ) : null}
           <CanvasCandidateMenus
+            conversionPointMenu={conversionPointMenu && conversionCandidates ? {
+              anchor: conversionPointMenu.anchor,
+              rows: conversionCandidates.map((candidate, index) => ({
+                id: conversionPointMenu.ids[index]!, name: candidate.label,
+                detail: hostAdapter.presentation?.text("canvas.referencePick.target.point", "点") ?? "点"
+              })),
+              activeIndex: conversionPointMenu.activeIndex,
+              visibleTopInset: canvasModeChromeHeight,
+              onActivate: index => chooseConversionPoint(conversionPointMenu.identity, conversionPointMenu.ids[index]),
+              onPreview: (index, input, active) => {
+                const current = conversionPointMenuRef.current;
+                const id = conversionPointMenu.ids[index];
+                if (!current || current.identity !== conversionPointMenu.identity || !id ||
+                    (!active && current.previews[input] !== id)) return;
+                updateConversionPointMenu({ ...current, previews: { ...current.previews, [input]: active ? id : undefined } });
+              }
+            } : null}
             measurementCandidateMenu={measurementCandidateMenu}
             pointPickCandidateMenu={pointPickCandidateMenu}
             linePickCandidateMenu={linePickCandidateMenu}

@@ -22,6 +22,14 @@ import type { CanvasPresentation } from "./canvasPresentation";
 type CanvasCandidateMenusProps = {
   measurementCandidateMenu: MeasurementCandidateMenu | null;
   pointPickCandidateMenu: PointPickCandidateMenu | null;
+  conversionPointMenu?: {
+    anchor: { x: number; y: number };
+    rows: { id: string; name: string; detail: string }[];
+    activeIndex: number;
+    visibleTopInset: number;
+    onActivate: (index: number) => void;
+    onPreview: (index: number, input: "pointer" | "focus", active: boolean) => void;
+  } | null;
   linePickCandidateMenu: LinePickCandidateMenu | null;
   overlapCandidateSession: CanvasOverlapCandidateSession | null;
   overlapElements?: CadElement[];
@@ -60,6 +68,7 @@ const overlapGroupPathFor = (elementId: string, context: ElementNameContext | nu
 export const CanvasCandidateMenus = ({
   measurementCandidateMenu,
   pointPickCandidateMenu,
+  conversionPointMenu,
   linePickCandidateMenu,
   overlapCandidateSession,
   overlapElements,
@@ -113,6 +122,23 @@ export const CanvasCandidateMenus = ({
     />
   ) : null;
 
+  const conversionMenu = conversionPointMenu ? (
+    <CanvasOverlapCandidateMenu
+      anchor={conversionPointMenu.anchor}
+      candidates={conversionPointMenu.rows}
+      activeIndex={conversionPointMenu.activeIndex}
+      viewportSize={viewportSize}
+      visibleTopInset={conversionPointMenu.visibleTopInset}
+      idPrefix="conversion-point-candidate"
+      className="reference-pick-candidate-menu conversion-point-candidate-menu"
+      referencePickAffordance
+      ariaLabel={presentation?.text("canvas.candidate.point", "点選択候補") ?? "点選択候補"}
+      onFocusViewport={onFocusCanvas}
+      onActivate={conversionPointMenu.onActivate}
+      onOptionPreview={conversionPointMenu.onPreview}
+    />
+  ) : null;
+
   return (
   <>
     {measurementCandidateMenu ? (
@@ -139,7 +165,8 @@ export const CanvasCandidateMenus = ({
         ))}
       </div>
     ) : null}
-    {pointPickCandidateMenu ? (
+    {conversionMenu && overlapPopupViewport ? createPortal(conversionMenu, overlapPopupViewport) : conversionMenu}
+    {!conversionMenu && pointPickCandidateMenu ? (
       <div
         className="measurement-candidate-menu"
         style={popupStyle(pointPickCandidateMenu.screen, { width: 180, height: 220 })}
