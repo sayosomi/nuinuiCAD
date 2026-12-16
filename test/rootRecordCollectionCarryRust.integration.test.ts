@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
-import { moduleRecordCollectionBinderFieldIdForPath } from "@nuinuicad/nui-language";
+import { moduleRecordCollectionBinderFieldIdForPath, physicalSpanForLogicalRange, recordScalarBindingIdForPath } from "@nuinuicad/nui-language";
 import {
   createRustStdioParityClient,
   fixtureFromSource,
@@ -1236,4 +1236,219 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
       }
     }
   }, 60_000);
+
+  it.each([false, true])("#2170 proves actual default/computed slots without treating an alias as a producer (ordered=%s)", async ordered => {
+    const lines = ["nui 1", ...(ordered ? [
+      "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {", "  next total = total + 1", "}"
+    ] : []), "record Config(amount: number = 12) {", "  const doubled: number = self.amount * 2", "}",
+    "const first: Config = Config()", "const copied: Config = first",
+    "const same: Config = Config()", "const overridden: Config = Config(amount: 15)"];
+    const fixture = fixtureFromSource(lines.join("\n"), true), compiled = fixture.compiled!, doc = compiled.doc;
+    expect(compiled.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture), wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(Boolean(wire.bindingVersions)).toBe(ordered);
+    expect(wire).not.toHaveProperty("inspectionSelector");
+    const ownerFor = (name: string) => {
+      const i = doc.statements.findIndex(statement => statement.name === name);
+      const id = doc.statementMap?.statementIdByStatementIndex?.get(i);
+      if (!id) throw new Error("missing exact statement owner for " + name);
+      return { id, index: i };
+    };
+    const def = ownerFor("Config").id;
+    const bindings = doc.bindingAnalysis!.catalog.bindingsById;
+    const amount = { recordStatementId: def, fieldIndex: 0 }, doubled = { recordStatementId: def, fieldIndex: 1 };
+    const known = [["first", 12], ["same", 12], ["overridden", 15]] as const;
+    const ids = known.flatMap(([name, value]) => [amount, doubled].map((field, index) => ({
+      owner: ownerFor(name), field, value: index ? value * 2 : value
+    }))).map(slot => ({
+      ...slot, id: recordScalarBindingIdForPath(slot.owner.id, [slot.field])
+    }));
+    expect(new Set(ids.map(slot => slot.id)).size).toBe(6);
+    const orderByOwner = new Map<string, number[]>();
+    for (const slot of ids) {
+      const binding = bindings.get(slot.id);
+      expect(binding).toMatchObject({ statementIndex: slot.owner.index, resolutionMode: "preResolvedOnly" });
+      if (ordered) {
+        const versionId = binding!.declarationVersionId!;
+        expect(doc.bindingVersions?.versionIdsByBindingId.get(slot.id)).toEqual([versionId]);
+        const producer = doc.bindingVersions?.versionsById.get(versionId);
+        expect(producer).toMatchObject({
+          id: versionId, kind: "declare", bindingId: slot.id, control: { kind: "linear", ownerChain: [] }
+        });
+        expect(wire.bindingVersions!.versions.find(version => version.bindingId === slot.id)).toMatchObject({
+          versionId, sourceOrder: producer!.sourceOrder
+        });
+        orderByOwner.set(slot.owner.id, [...orderByOwner.get(slot.owner.id) ?? [], producer!.sourceOrder]);
+      } else {
+        const producer = doc.scalarProgram!.statements.find(statement => statement.bindingId === slot.id);
+        expect(producer).toMatchObject({ bindingId: slot.id });
+        expect(wire.scalarProgram?.statements.find(statement => statement.bindingId === slot.id)).toMatchObject({
+          sourceOrder: producer!.sourceOrder
+        });
+        orderByOwner.set(slot.owner.id, [...orderByOwner.get(slot.owner.id) ?? [], producer!.sourceOrder]);
+      }
+    }
+    const [firstOrder, sameOrder, overrideOrder] = [...orderByOwner.values()] as [number[], number[], number[]];
+    expect(Math.max(...firstOrder)).toBeLessThan(Math.min(...sameOrder));
+    expect(Math.max(...sameOrder)).toBeLessThan(Math.min(...overrideOrder));
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rustStdio!.evaluateInput(wire)]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      for (const slot of ids) {
+        expect(evaluated.computedScalarBindings?.get(slot.id)).toMatchObject({
+          status: "ok", value: { kind: "number", value: slot.value }
+        });
+        if (ordered) {
+          const versionId = bindings.get(slot.id)!.declarationVersionId!;
+          expect(evaluated.computedScalarBindingVersions?.get(versionId)).toMatchObject({
+            versionId, bindingId: slot.id, status: "executed",
+            evaluation: { status: "ok", value: { kind: "number", value: slot.value } }
+          });
+        }
+      }
+      for (const field of [amount, doubled]) {
+        const aliasId = recordScalarBindingIdForPath(ownerFor("copied").id, [field]);
+        expect(bindings.has(aliasId)).toBe(false);
+        expect(evaluated.computedScalarBindings?.has(aliasId)).toBe(false);
+      }
+    }
+  });
+
+  it("#2170 keeps collection and carry candidate headers distinct from observed record slots", async () => {
+    const source = [
+      "nui 1", "record Config(amount: number = 12)",
+      "record Wrapper(inner: Config)", "record Other(amount: number)",
+      "const first: Config = Config()", "const wrap: Wrapper = Wrapper(inner: first)",
+      "const rows: Config[] = [first]",
+      "const forwardRows: Config[] = rows",
+      "const rowsOfWrap: Wrapper[] = [wrap]",
+      "const mapped: Config[] = for row in rows { Config(amount: row.amount + 3) }",
+      "const maybeRows: Config[]? = rows",
+      "const nums: number[] = [0, 1]",
+      "const others: Other[] = [Other(amount: 33)]",
+      "for i in nums carry cfg: Config = first carry total: number = 0 {",
+      "  next cfg = cfg",
+      "  next total = total + 1",
+      "}",
+      "const viaNested: number = wrap.inner.amount",
+      "const viaWrappedIndex: number = rowsOfWrap[1 - 1].inner.amount",
+      "const viaInlineIndex: number = forwardRows[1 - 1].amount",
+      "const viaMap: number = mapped[0].amount",
+      "const viaLength: number = maybeRows?.length ?? 17",
+      "const viaCarry: number = cfg.amount",
+      "const unrelated: number = others[0].amount + nums.length + total"
+    ].join("\n");
+    const fixture = fixtureFromSource(source, true), compiled = fixture.compiled!, doc = compiled.doc;
+    expect(compiled.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const ownerFor = (name: string) => {
+      const index = doc.statements.findIndex(statement => statement.name === name);
+      return doc.statementMap!.statementIdByStatementIndex!.get(index)!;
+    };
+    const nominal = ownerFor("Config");
+    const namespace = doc.sourceLexicalNamespace!;
+    const generic = namespace.geometryArraySemanticAnalysis!.genericValuesByStatementId;
+    for (const [name, identity] of [
+      ["rows", nominal], ["forwardRows", nominal], ["mapped", nominal],
+      ["rowsOfWrap", ownerFor("Wrapper")], ["maybeRows", nominal], ["others", ownerFor("Other")]
+    ] as const) {
+      expect(generic.get(ownerFor(name))).toMatchObject({ valueType: {
+        kind: "array", elementType: { kind: "record", identity }
+      } });
+    }
+    expect(generic.get(ownerFor("maybeRows"))?.declaredValueType).toMatchObject({
+      kind: "optional", valueType: { kind: "array", elementType: { kind: "record", identity: nominal } }
+    });
+    expect(generic.get(ownerFor("nums"))?.valueType).toMatchObject({ kind: "array", elementType: { kind: "number" } });
+    for (const [name, kind] of [["rows", "literal"], ["forwardRows", "alias"], ["mapped", "map"]] as const) {
+      expect(generic.get(ownerFor(name))?.value?.kind).toBe(kind);
+    }
+
+    const index = doc.statements.findIndex(statement => statement.kind === "element" && statement.type === "forGroup");
+    const loop = doc.statements[index];
+    const loopId = doc.statementMap!.statementIdByStatementIndex!.get(index)!;
+    const slot = namespace.scopeIndex.forGroupIterationSlots.get(`for:${loopId}`);
+    expect(slot).toMatchObject({ name: "i", statementIndex: index, scopeId: `for:${loopId}` });
+    expect(loop).toMatchObject({ forCarries: [
+      { name: "cfg", valueType: { kind: "record", name: "Config" } },
+      { name: "total", valueType: { kind: "number" } }
+    ] });
+
+    const options = optionsFor(fixture), wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(wire.bindingVersions?.immutableForGroups).toHaveLength(1);
+    expect(wire).not.toHaveProperty("inspectionSelector");
+    const directBindingId = recordScalarBindingIdForPath(ownerFor("first"), [{ recordStatementId: nominal, fieldIndex: 0 }]);
+    const known = [
+      ["viaNested", 12], ["viaWrappedIndex", 12], ["viaInlineIndex", 12], ["viaMap", 15],
+      ["viaLength", 1], ["viaCarry", 12], ["unrelated", 37]
+    ] as const;
+    const catalog = doc.bindingAnalysis!.catalog;
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rustStdio!.evaluateInput(wire)]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(result.computedScalarBindings?.get(directBindingId)).toMatchObject({ status: "ok", value: { kind: "number", value: 12 } });
+      for (const [name, n] of known) {
+        const statementIndex = doc.statements.findIndex(statement => statement.name === name);
+        const binding = catalog.bindings.find(entry => entry.statementIndex === statementIndex && entry.name === name)!;
+        expect(binding, name).toMatchObject({ kind: "typed", statementIndex });
+        expect(result.computedScalarBindings?.get(binding.id), name).toMatchObject({
+          status: "ok", value: { kind: "number", value: n }
+        });
+        const versionIds = doc.bindingVersions!.versionIdsByBindingId.get(binding.id);
+        expect(versionIds, name).toHaveLength(1);
+        expect(result.computedScalarBindingVersions?.get(versionIds![0]!), name).toMatchObject({
+          bindingId: binding.id, status: "executed", evaluation: { status: "ok", value: { kind: "number", value: n } }
+        });
+      }
+    }
+  });
+
+  it.each([
+    [true, 15, 12, 101], [false, 15, 15, 202], [false, 12, 12, 202]
+  ] as const)("#2170 retains both authored branch candidates (condition=%s, else=%s)", async (condition, otherAmount, expectedAmount, expectedMarker) => {
+    const lines = [
+      "nui 1", "record Config(amount: number = 12, marker: number)",
+      "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {", "  next total = total + 1", "}",
+      `const chosen: Config = if (${condition}) { Config(marker: 101) } else { Config(amount: ${otherAmount}, marker: 202) }`,
+      "const actual: number = chosen.amount", "const branchMarker: number = chosen.marker"
+    ];
+    const source = lines.join("\n");
+    const fixture = fixtureFromSource(source, true), compiled = fixture.compiled!, doc = compiled.doc;
+    expect(compiled.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const id = (name: string) => doc.statementMap!.statementIdByStatementIndex!.get(
+      doc.statements.findIndex(statement => statement.name === name)
+    )!;
+    const runtime = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!.rootRecordValuesByStatementId.get(id("chosen"));
+    expect(runtime?.value.typeIdentity).toBe(id("Config"));
+    expect(runtime?.value.constructor).toBeNull();
+    const branches = runtime?.valueExpression;
+    expect(branches?.kind).toBe("if");
+    if (branches?.kind !== "if") throw new Error("missing authored branch candidates");
+    const sourceMap = doc.spans.sourceMap;
+    const logical = sourceMap.statements.find(statement => statement.range.startLine === 6)!;
+    const leaves = [branches.thenBranch, branches.elseBranch];
+    expect(leaves.map(branch => {
+      if (branch?.kind !== "constructor") throw new Error("missing nominal constructor branch");
+      const segments = physicalSpanForLogicalRange(sourceMap, logical, branch.span)!.segments;
+      expect(segments).toHaveLength(1);
+      return source.slice(segments[0]!.from, segments[0]!.to);
+    })).toEqual(["Config(marker: 101)", `Config(amount: ${otherAmount}, marker: 202)`]);
+    expect(leaves[0]?.span.end).toBeLessThan(leaves[1]!.span.start);
+    const options = optionsFor(fixture), wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(wire.bindingVersions?.immutableForGroups).toHaveLength(1);
+    expect(wire).not.toHaveProperty("inspectionSelector");
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rustStdio!.evaluateInput(wire)]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(scalarFor(fixture, payload, "actual")).toMatchObject({
+        status: "ok", value: { kind: "number", value: expectedAmount }
+      });
+      expect(scalarFor(fixture, payload, "branchMarker")).toMatchObject({
+        status: "ok", value: { kind: "number", value: expectedMarker }
+      });
+    }
+  });
+
 });
