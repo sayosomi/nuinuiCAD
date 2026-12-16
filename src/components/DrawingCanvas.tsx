@@ -3620,8 +3620,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (event.button === 0 && !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey &&
           selectStaleReference === staleClick.select && canvasReferenceCopyReady &&
           Math.hypot(event.clientX - staleClick.clientX, event.clientY - staleClick.clientY) < POINT_DRAG_THRESHOLD_PX) {
-        const first = hitCandidatesAt(screenPointForPointerEvent(event))[0];
-        staleClick.select(first?.elementId ?? null);
+        const anchor = screenPointForPointerEvent(event);
+        const ids = [...new Set(hitCandidatesAt(anchor).map(hit => hit.elementId))];
+        if (hostAdapter.staleReferenceCopy?.onInspect) hostAdapter.staleReferenceCopy.onInspect(ids, anchor);
+        else staleClick.select(ids[0] ?? null);
       }
       return;
     }

@@ -5,7 +5,7 @@ import type { ViewportSize } from "../components/canvasViewport";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
 import { isCanonicalReferencePickReference, referencePickReferenceKey } from "./referencePickProtocol";
-import { CANVAS_REFERENCE_COPY_ARRAY_KEY, type CanvasReferenceCopyBatchPresentation, type CanvasReferenceCopyFromWebview, type CanvasReferenceCopyIdentity, type CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
+import { CANVAS_REFERENCE_COPY_ARRAY_KEY, MAX_STALE_REFERENCE_COPY_CANDIDATES, type CanvasReferenceCopyBatchPresentation, type CanvasReferenceCopyFromWebview, type CanvasReferenceCopyIdentity, type CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 
 export type CanvasReferenceCopyPreparation = {
   identity: Omit<CanvasReferenceCopyIdentity, "generation">;
@@ -123,6 +123,10 @@ export const useVSCodeCanvasReferenceCopy = ({
   const generation = useRef(0);
   const proofRef = useRef<Proof | null>(null);
   const requestRef = useRef<CopyRequest | null>(null);
+  const staleCandidates = useRef<{
+    generation: number; incarnationId: string; ids: readonly string[];
+    complete: (ids: readonly string[]) => void;
+  } | null>(null);
   // Request IDs increase within the current Canvas transport. Retirement
   // clears live state, not the replay fence. A Finish may overtake Collect.
   const lastBatchRequest = useRef<{ incarnationId: string; id: number } | null>(null);
@@ -150,6 +154,7 @@ export const useVSCodeCanvasReferenceCopy = ({
   const cancel = useCallback(() => stop(true), [stop]);
 
   const retire = useCallback(() => {
+    staleCandidates.current = null;
     const previous = proofRef.current;
     if (!previous) return;
     proofRef.current = null;
@@ -159,6 +164,30 @@ export const useVSCodeCanvasReferenceCopy = ({
     if (!previous.batch) post?.({ type: "canvasReferenceCopyProof", generation: ++generation.current, incarnationId: previous.identity.incarnationId, identity: null });
   }, [cancel, post]);
 
+  const probeStaleCandidates = useCallback((
+    preparations: readonly CanvasReferenceCopyPreparation[], complete: (ids: readonly string[]) => void
+  ) => {
+    retire();
+    if (!post || !incarnationId || preparations.length === 0 ||
+        preparations.length > MAX_STALE_REFERENCE_COPY_CANDIDATES ||
+        !preparations.every(item => item.identity.staleGraph && item.identity.incarnationId === incarnationId)) {
+      complete([]);
+      return;
+    }
+    const normalizedSource = preparations[0]!.identity.normalizedSource;
+    const ids = preparations.map(item => item.identity.runtimeElementId);
+    if (new Set(ids).size !== ids.length || preparations.some(item => item.identity.normalizedSource !== normalizedSource)) {
+      complete([]);
+      return;
+    }
+    const next = ++generation.current;
+    staleCandidates.current = { generation: next, incarnationId, ids, complete };
+    post({ type: "canvasReferenceCopyStaleCandidates", generation: next, incarnationId, normalizedSource,
+      identities: preparations.map(({ identity }) => ({
+        generation: next, incarnationId: identity.incarnationId, hostDocumentUri: identity.hostDocumentUri,
+        documentVersion: identity.documentVersion, runtimeElementId: identity.runtimeElementId, staleGraph: identity.staleGraph
+      })) });
+  }, [incarnationId, post, retire]);
   // Unmount or a changed transport always retires. In-place render updates
   // retain only a still-current, equivalent verified graph-generated proof.
   useLayoutEffect(() => retire, [retire]);
@@ -205,6 +234,21 @@ export const useVSCodeCanvasReferenceCopy = ({
   }, [cancel, isCurrent, popupFits, post]);
 
   const receive = useCallback((message: CanvasReferenceCopyToWebview): void => {
+    if (message.type === "canvasReferenceCopyStaleCandidatesResult") {
+      const pending = staleCandidates.current;
+      if (!pending || pending.generation !== message.generation || pending.incarnationId !== message.incarnationId ||
+          pending.incarnationId !== incarnationId || !Array.isArray(message.eligibleIds) ||
+          message.eligibleIds.length > pending.ids.length) return;
+      staleCandidates.current = null;
+      const eligible = new Set(message.eligibleIds);
+      const ordered = pending.ids.filter(id => eligible.has(id));
+      if (ordered.length !== message.eligibleIds.length || ordered.some((id, index) => id !== message.eligibleIds[index])) {
+        pending.complete([]);
+        return;
+      }
+      pending.complete(ordered);
+      return;
+    }
     if (message.type === "canvasReferenceCopyCollectBatch") {
       if (!advanceBatchRequest(message.requestId, message.incarnationId)) return;
       if (!post || requestRef.current || isEditableFocusTarget(document.activeElement)) {
@@ -326,5 +370,5 @@ export const useVSCodeCanvasReferenceCopy = ({
     return Boolean(proof?.privateModule && proof.generation === generation && isCurrent(proof));
   }, [isCurrent]);
   const currentPreparation = useCallback(() => proofRef.current, []);
-  return { available, popup, refused, currentPreparation, hasCurrentPrivateRefusal, receive, choose, cancel, retire };
+  return { available, popup, refused, currentPreparation, hasCurrentPrivateRefusal, receive, choose, cancel, retire, probeStaleCandidates };
 };

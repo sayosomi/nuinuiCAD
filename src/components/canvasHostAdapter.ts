@@ -163,6 +163,7 @@ export type CanvasHostAdapter = {
   /** A separate, presentation-only gesture. Never updates normal selection. */
   staleReferenceCopy?: {
     onSelect: (id: ElementId | null) => void;
+    onInspect?: (ids: readonly ElementId[], anchor: { x: number; y: number }) => void;
     highlightedElementId: ElementId | null;
   };
   /** Optional host projection for the semantic context of the latest right click. */
