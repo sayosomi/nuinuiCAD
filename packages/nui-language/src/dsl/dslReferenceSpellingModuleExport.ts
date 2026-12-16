@@ -5,8 +5,9 @@ import type { DslSpan } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { resolveModuleExportEntryTarget } from "./moduleLexicalResolution";
 
-/** The same-name spelling pair changes the authored entry form, never its
- * public name/namespace or its internal binding. Borrow the selected table. */
+/** The same-name collapse changes the entry form, not its public namespace
+ * or internal binding. A direct-body shorthand has no legal expansion:
+ * an explicit mapping to the same path is not qualification and :: is invalid. */
 export const moduleExportReferenceSpellingEdits = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
@@ -37,7 +38,7 @@ export const moduleExportReferenceSpellingEdits = (
   const textAt = (range: { from: number; to: number }) => source.normalizedSource.slice(range.from, range.to);
   const selected = selectDslCaretTarget((definition.sourceExportEntries ?? []).flatMap(slot => {
     if (slot.blockStatementId !== id || slot.blockStatementIndex !== useIndex ||
-        slot.directConstSpan || slot.targetSegments.length !== 1 ||
+        slot.shorthand || slot.directConstSpan || slot.targetSegments.length !== 1 ||
         slot.declarationStatementIds.length !== 1) return [];
     const authored = use.entries[slot.entryIndex];
     const backing = slot.targetSegments[0]!;
@@ -68,11 +69,6 @@ export const moduleExportReferenceSpellingEdits = (
 
   const publicName = rangeFor(authored.nameSpan);
   if (!publicName || textAt(publicName) !== slot.name) return {};
-  if (slot.shorthand) {
-    if (publicName.from !== span.from || publicName.to !== span.to) return {};
-    return { expand: { ...span, expectedText: slot.name, newText: `${slot.name}: ${typedLayer ? "layer " : ""}${slot.name}` } };
-  }
-
   const first = authored.publicLayerKeywordSpan ?? authored.nameSpan;
   const whole = rangeFor({ start: first.start, end: authored.targetSpan.end });
   if (!whole || whole.to !== span.to) return {};

@@ -37,37 +37,41 @@ const identities = (compiled: ReturnType<typeof compile>["compiled"]) => {
 };
 
 it.each([
-  { shorthand: "Outline", explicit: "Outline: Outline", expansion: "Outline: Outline" },
-  { shorthand: "Bright", explicit: "Bright: Bright", expansion: "Bright: Bright" },
-  { shorthand: "layer Outline", explicit: "layer Outline: layer Outline", expansion: "Outline: layer Outline" }
-])("changes only the selected export entry: $shorthand", ({ shorthand, explicit, expansion }) => {
-  for (const direction of ["expand", "shorten"] as const) {
-    const table = direction === "expand" ? short : long;
-    const entry = direction === "expand" ? shorthand : explicit;
-    const input = textFor(table);
-    const start = input.indexOf(table) + table.indexOf(entry);
-    const token = entry.endsWith("Bright") ? "Bright" : "Outline";
-    const from = start + entry.lastIndexOf(token);
-    const { compiled, editAt } = compile(input);
-    expect(editAt(from + 1)).toEqual({
-      [direction]: direction === "expand"
-        ? { from, to: from + token.length, expectedText: token, newText: expansion }
-        : { from: start, to: start + entry.length, expectedText: entry, newText: shorthand }
-    });
-    const edit = editAt(from + 1)[direction]!;
-    const after = input.slice(0, edit.from) + edit.newText + input.slice(edit.to);
-    expect(after).toBe(input.slice(0, start) + (direction === "expand" ? explicit : shorthand) + input.slice(start + entry.length));
-    const initial = identities(compiled);
-    expect(new Set(initial.map(x => x.backingId)).size).toBe(3);
-    expect(identities(compile(after).compiled)).toEqual(initial);
+  { shorthand: "Outline", explicit: "Outline: Outline" },
+  { shorthand: "Bright", explicit: "Bright: Bright" },
+  { shorthand: "layer Outline", explicit: "layer Outline: layer Outline" }
+])("shortens only the selected export entry: $shorthand", ({ shorthand, explicit }) => {
+  const input = textFor(long);
+  const start = input.indexOf(long) + long.indexOf(explicit);
+  const token = explicit.endsWith("Bright") ? "Bright" : "Outline";
+  const from = start + explicit.lastIndexOf(token);
+  const { compiled, editAt } = compile(input);
+  expect(editAt(from + 1)).toEqual({
+    shorten: { from: start, to: start + explicit.length, expectedText: explicit, newText: shorthand }
+  });
+  const edit = editAt(from + 1).shorten!;
+  const edited = input.slice(0, edit.from) + edit.newText + input.slice(edit.to);
+  expect(edited).toBe(input.slice(0, start) + shorthand + input.slice(start + explicit.length));
+  const initial = identities(compiled);
+  expect(new Set(initial.map(x => x.backingId)).size).toBe(3);
+  expect(identities(compile(edited).compiled)).toEqual(initial);
+});
+
+it("does not offer an explicit mapping without a genuinely more qualified internal target", () => {
+  const input = textFor(short);
+  const { compiled, editAt } = compile(input);
+  expect(identities(compiled)).toHaveLength(3);
+  const start = input.indexOf(short);
+  for (const name of ["Outline", "Bright", "layer Outline"]) {
+    expect(editAt(start + short.indexOf(name) + (name === "layer Outline" ? "layer O".length : 1))).toEqual({});
   }
 });
 
 it("uses the canonical table for an uninstantiated Module", () => {
-  const input = textFor(short, false);
+  const input = textFor(long, false);
   const { compiled, editAt } = compile(input);
   expect(compiled.moduleSemanticAnalysis!.instances).toHaveLength(0);
-  expect(editAt(input.lastIndexOf("layer Outline") + "layer O".length).expand?.newText).toBe("Outline: layer Outline");
+  expect(editAt(input.lastIndexOf("layer Outline") + "layer O".length).shorten?.newText).toBe("layer Outline");
 });
 
 it("leaves public-only names, renamed targets, direct const declarations, and invalid tables unchanged", () => {
