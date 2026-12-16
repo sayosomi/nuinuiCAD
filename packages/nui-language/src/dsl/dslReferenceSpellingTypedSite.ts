@@ -2474,6 +2474,50 @@ const rootRangeHeaderSpellingSiteAt = (
   return null;
 };
 
+/** Borrow the compiled loop's selected collection, resolving from the
+ * header (not the child scope where the iteration variable is active). */
+const rootCollectionForSourceSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
+) => {
+  if (use.kind !== "element" || use.type !== "forGroup" || !use.opensBlock || !use.forSource || !use.forSourceSpan ||
+      use.forCarries?.length || !compiled.document || compiled.moduleRuntimeContext) return null;
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const arrays = namespace?.geometryArraySemanticAnalysis;
+  const loop = compiled.sourceElementsByStatementIndex.get(useIndex);
+  const id = map?.elementIdByStatementIndex.get(useIndex);
+  const owner = id ? map?.byElementId.get(id) : undefined;
+  if (!namespace || !arrays || !id || !map || owner?.statementIndex !== useIndex ||
+      owner.sourceRevision !== source.sourceRevision || loop?.type !== "forGroup" || loop.id !== id ||
+      loop.iterationSource !== use.forSource || loop.iterationElementValueType?.kind !== "number" ||
+      loop.iterationElementType?.kind !== "number" || loop.iterationSourceOrder === undefined) return null;
+  const parsed = parseDslSourceReference(use.forSource);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== use.forSource ||
+      parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, use.forSourceSpan);
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== use.forSource ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const selected = resolveSourceLexicalPath(namespace, useIndex, parsed.reference.path);
+  if (selected.kind !== "resolved" || selected.declaration.kind !== "typedDeclaration") return null;
+  const { declaration } = selected;
+  const { statementId, statementIndex, statement } = declaration;
+  const value = collectionValueSemanticForStatement(arrays, statementIndex);
+  if (statement.kind !== "typedDeclaration" || statement.bindingKind !== "const" || statement.valueType?.kind !== "array" ||
+      statement.valueType.elementType.kind !== "number" || statementIndex >= useIndex ||
+      loop.iterationSourceValueId !== statementId || !value?.value ||
+      value.ownerModuleDefinitionStatementIndex !== null || value.statementId !== statementId ||
+      map.statementIdByStatementIndex?.get(statementIndex) !== statementId ||
+      map.statementIndexByStatementId?.get(statementId) !== statementIndex) return null;
+  const bindingProof = (name: string) => {
+    const candidate = parseDslSourceReference(name);
+    const resolution = candidate.kind === "valid" ? resolveSourceLexicalPath(namespace, useIndex, candidate.reference.path) : null;
+    return resolution?.kind === "resolved" && resolution.declaration === declaration;
+  };
+  return { reference: parsed.reference, range, declaration, bindingProof };
+};
+
 const rootSingleRangeCarryProof = (
   compiled: CompiledDslDocument, use: DslStatement, useIndex: number, statementId: string
 ) => {
@@ -2999,6 +3043,7 @@ export const typedReferenceSpellingSiteAt = (
     rootPublicNumberSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootPublicStyleWidthSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootRangeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
+    rootCollectionForSourceSpellingAt(source, compiled, use, useIndex, caret) ??
     rootRangeCarryOperandSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootOutputNumericSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     localLayerVisibilitySpellingAt(source, compiled, use, useIndex, caret);
