@@ -6424,9 +6424,10 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
   it.each([
     ["root point", "source-first"], ["root point", "predecessor before ACK and Source"],
     ["root point", "predecessor after ACK before Source"], ["point", "ack-first"], ["point", "source-first"],
-    ["handle", "ack-first"], ["handle", "source-first"], ["point", "native benchmark"],
+    ["handle", "ack-first"], ["handle", "source-first"], ["point", "source-first quiet"],
+    ["offset", "ack-first quiet"], ["handle", "ack-first quiet"], ["point", "native benchmark"],
     ["offset", "native benchmark"], ["handle", "native benchmark"],
-    ["point", "changed dependency at commit"], ["point", "superseding dependency"],
+    ["point", "changed dependency at commit"], ["point", "changed dependency during quiet"], ["point", "superseding dependency"],
     ["point", "superseding Source"], ["handle", "reopen"]
   ] as const)("preserves each rendered %s frame until %s", async (kind, order) => {
     dragReleaseIntegration.useRealCanvas = true;
@@ -6434,6 +6435,8 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     // Advance the native source quiet window explicitly; do not sleep.
     const flushSourceQuietWindow = async () => { await act(async () => vi.advanceTimersByTimeAsync(200)); };
     const rootOnly = kind === "root point";
+    const exactReleaseDuringQuiet = order === "source-first quiet" || order === "ack-first quiet";
+    const changedDependencyDuringQuiet = order === "changed dependency during quiet";
     localEvaluationStateControl.enabled = rootOnly;
     const baseFixture = await buildIssue1651ImportedModuleCanvasEditFixture(true);
     const uri = issue1651RootDocumentUri;
@@ -6533,7 +6536,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
       expect(rootIdentities?.size).toBeGreaterThan(0);
     } else {
       await send(initial);
-      await flushSourceQuietWindow();
+      if (!exactReleaseDuringQuiet && !changedDependencyDuringQuiet) await flushSourceQuietWindow();
       await complete(initial);
     }
     const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
@@ -6648,7 +6651,8 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     // The actual Host publishes this advisory before its Source callback.
     stages.push(building(nextVersion));
     stages.push(...(predecessorAfterAck ? [sourceMessage] :
-      order === "ack-first" ? [ack, sourceMessage] : [sourceMessage, ack]));
+      order === "source-first quiet" ? [sourceMessage] :
+      order === "ack-first" || order === "ack-first quiet" ? [ack, sourceMessage] : [sourceMessage, ack]));
     for (const message of stages) {
       clear();
       await send(message);
@@ -6674,12 +6678,24 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
       return;
     }
 
-    const changedBeforeEvaluation = order === "changed dependency at commit";
+    const changedBeforeEvaluation = order === "changed dependency at commit" || changedDependencyDuringQuiet;
     const formal = await publicationFor(updated, nextVersion, 42, changedBeforeEvaluation);
     clear();
     await send(formal);
     if (nativeCapture) await send({ type: "canvasUpdateProgress", generation: 2, documentVersion: nextVersion });
-    await flushSourceQuietWindow();
+    const releaseRequests = () => api.postMessage.mock.calls.map(([message]) => message).filter(message =>
+      message.type === "rustEvaluationRequest" && message.canvasGraphIdentity?.graphRevision === 42);
+    if (exactReleaseDuringQuiet) {
+      expect(releaseRequests(), "#2231 the exact imported release must send once before the Source quiet deadline").toHaveLength(1);
+      if (order === "source-first quiet") {
+        await send(ack);
+        await send(formal); // Neither an ACK nor a repeated graph can enqueue again.
+        expect(releaseRequests()).toHaveLength(1);
+      }
+    } else {
+      if (changedDependencyDuringQuiet) expect(releaseRequests()).toHaveLength(0);
+      await flushSourceQuietWindow();
+    }
     const oldRequest = rustRequest(42); // Keep the commit's evaluation in flight.
     await redrawFrame();
     if (!changedBeforeEvaluation) assertFrames(startX + 22, surroundingX, "projected");
