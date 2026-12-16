@@ -1696,9 +1696,9 @@ const resolvedScalarExpressionSpellingAt = (
   } : null;
 };
 
-/** Approved shorthand A, initially for the exact same-name required
- * number in a local root call. Never lose a checked earlier argument slot. */
-export const rootModuleNumericArgumentSpellingEdits = (
+/** Approved shorthand A for an exact same-name required Number, point or line
+ * in a local root call. Never lose a checked earlier argument slot. */
+export const rootModuleSameNameArgumentSpellingEdits = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
   const use = compiled.statements[useIndex];
@@ -1733,28 +1733,48 @@ export const rootModuleNumericArgumentSpellingEdits = (
   const formal = binding ? definition.parameters[binding.parameterIndex] : undefined;
   const expression = binding?.value?.kind === "scalar" ? binding.value.expression : undefined;
   const name = binding?.parameterName;
-  if (!name || formal?.name !== name || formal.parameterIndex !== binding?.parameterIndex || !formal.required ||
-      formal.valueType?.kind !== "number" || binding?.parameterValueType?.kind !== "number" ||
+  const kind = formal?.valueType?.kind;
+  if (!name || !formal || formal.name !== name || formal.parameterIndex !== binding?.parameterIndex || !formal.required ||
+      (kind !== "number" && kind !== "point" && kind !== "line") || binding?.parameterValueType?.kind !== kind ||
       binding.state !== "supplied" || binding.usesDefault || binding.argumentLabel !== argument.label ||
       !binding.argumentSpan || !sameSpan(binding.argumentSpan, argument.valueSpan) ||
       (argument.label !== null && argument.label !== name) ||
-      (argument.value !== name && argument.value !== `::${name}`) ||
-      expression?.type?.kind !== "number" || expression.ast.kind !== "reference" ||
-      expression.ast.localArgumentDotSpan || expression.ast.name !== argument.value ||
-      !sameSpan(expression.ast.nameSpan, argument.valueSpan) || expression.references.length !== 1) return null;
-  const reference = expression.references[0]!;
-  const actual = reference.target;
-  if (reference.resolution !== "resolved" || actual?.kind !== "documentBinding" ||
-      actual.bindingId !== bindingIdForStableStatementId(actual.statementId) ||
-      !sameSpan(reference.nameSpan, argument.valueSpan) ||
+      (argument.value !== name && argument.value !== `::${name}`)) return null;
+  let actual: { statementId: string; statementIndex: number };
+  if (kind === "number") {
+    if (expression?.type?.kind !== "number" || expression.ast.kind !== "reference" ||
+        expression.ast.localArgumentDotSpan || expression.ast.name !== argument.value ||
+        !sameSpan(expression.ast.nameSpan, argument.valueSpan) || expression.references.length !== 1) return null;
+    const reference = expression.references[0]!;
+    const target = reference.target;
+    if (reference.resolution !== "resolved" || target?.kind !== "documentBinding" ||
+        target.bindingId !== bindingIdForStableStatementId(target.statementId) ||
+        !sameSpan(reference.nameSpan, argument.valueSpan)) return null;
+    actual = target;
+  } else {
+    const reference = binding.value?.kind === "geometry" ? binding.value.reference : undefined;
+    const target = reference?.target;
+    if (reference?.resolution !== "resolved" || reference.source !== argument.value || reference.coordinate !== null ||
+        reference.role !== (kind === "point" ? "pointReference" : "lineReference") || reference.expectedGeometryKind !== kind || !reference.nameSpan ||
+        !sameSpan(reference.span, argument.valueSpan) || !sameSpan(reference.nameSpan, argument.valueSpan) ||
+        target?.kind !== "sourceGeometry" || target.geometryKind !== kind || target.pointKey !== undefined ||
+        target.stagePath?.length !== 1 || target.stagePath[0] !== "final") return null;
+    actual = target;
+  }
+  if (map.statementIdByStatementIndex?.get(actual.statementIndex) !== actual.statementId ||
       map.statementIndexByStatementId?.get(actual.statementId) !== actual.statementIndex) return null;
   const matches = (absolute: boolean) => {
     const candidate = resolveSourceLexicalPath(namespace, useIndex, { absolute, segments: [name] });
     const declaration = candidate.kind === "resolved" ? candidate.declaration : undefined;
-    return declaration?.kind === "typedDeclaration" && declaration.statement.kind === "typedDeclaration" &&
-      declaration.statement.bindingKind === "const" && declaration.statement.valueType?.kind === "number" &&
-      declaration.scopeId === namespace.scopeIndex.rootScopeId && declaration.statementId === actual.statementId &&
-      declaration.statementIndex === actual.statementIndex;
+    if (declaration?.scopeId !== namespace.scopeIndex.rootScopeId || declaration.statementId !== actual.statementId ||
+        declaration.statementIndex !== actual.statementIndex) return false;
+    const sourceElement = compiled.sourceElementsByStatementIndex.get(actual.statementIndex);
+    return kind === "number"
+      ? declaration.kind === "typedDeclaration" && declaration.statement.kind === "typedDeclaration" &&
+        declaration.statement.bindingKind === "const" && declaration.statement.valueType?.kind === "number"
+      : declaration.kind === "geometry" && declaration.statement.kind === "element" &&
+        declaration.statement.category === kind && !declaration.statement.extractPart &&
+        !!sourceElement && sourceElement.id === map.elementIdByStatementIndex.get(actual.statementIndex);
   };
   if (!matches(false) || !matches(true)) return null;
   const pathEdit = (newText: string) => ({ ...span, expectedText: argument.value, newText });
@@ -1768,7 +1788,8 @@ export const rootModuleNumericArgumentSpellingEdits = (
     if (later.argumentIndex === null || later.argumentIndex <= index) return true;
     if (later.value?.kind !== "scalar") return false;
     for (const earlier of later.value.expression.localArgumentOccurrences?.values() ?? []) {
-      if (earlier === expression || sameSpan(earlier.ast.span, expression.ast.span)) return false;
+      if (earlier === expression || sameSpan(earlier.ast.span, argument.valueSpan) ||
+          (expression && sameSpan(earlier.ast.span, expression.ast.span))) return false;
     }
     return true;
   });

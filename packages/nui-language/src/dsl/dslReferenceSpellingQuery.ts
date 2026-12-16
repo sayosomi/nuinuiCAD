@@ -5,7 +5,7 @@ import { importedModuleCalleeSpellingEdits } from "./dslReferenceSpellingImporte
 import { localModuleSuppliedArgumentSpellingSiteAt } from "./dslReferenceSpellingModuleSuppliedArgument";
 import { localModuleCalleeSpellingSiteAt } from "./dslReferenceSpellingModuleCallee";
 import { moduleExportReferenceSpellingEdits } from "./dslReferenceSpellingModuleExport";
-import { localModuleCollectionForSourceSpellingSiteAt, localControlledConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, moduleRecipeNumericSpellingSiteAt, rootModuleNumericArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
+import { localModuleCollectionForSourceSpellingSiteAt, localControlledConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, moduleRecipeNumericSpellingSiteAt, rootModuleSameNameArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
 import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt, publicLayerVisibilityReceiverSpellingSiteAt, publicStyleColorSpellingSiteAt } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -77,7 +77,7 @@ export const queryDslReferenceSpellingEdits = (
   if (use?.kind === "moduleExportBlock") return moduleExportReferenceSpellingEdits(source, compiled, useIndex, caret);
   if (use?.kind === "moduleInstance") {
     const argument = importedModuleCalleeSpellingEdits(source, compiled, useIndex, caret) ??
-      rootModuleNumericArgumentSpellingEdits(source, compiled, useIndex, caret);
+      rootModuleSameNameArgumentSpellingEdits(source, compiled, useIndex, caret);
     if (argument) return argument;
   }
   const publicPoint = use?.kind === "element" ? importedPublicPointSpellingEdits(source, compiled, useIndex, caret) : null;
