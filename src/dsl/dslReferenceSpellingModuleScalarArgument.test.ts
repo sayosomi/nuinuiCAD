@@ -176,3 +176,31 @@ it.each([["Width", "expand", "::Width"], ["::Width", "shorten", "Width"]] as con
     expect(input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to)).toBe(fixture(replacement));
   }
 );
+
+it.each([
+  ["for i in range(min: 0, max: 2, step: 1) {", "Width", "expand", "::Width"],
+  ["for i in range(min: 0, max: 2, step: 1) {", "::Width", "shorten", "Width"],
+  ["example {", "Width", "expand", "::Width"],
+  ["example {", "::Width", "shorten", "Width"]
+] as const)("keeps the canonical caller and root binder inside %s (%s)", (block, form, direction, replacement) => {
+  const fixture = (path: string) => [
+    "nui 1", "const Width: number = 7", "module Shape(p: number) {",
+    "  point P = coordinate(x: p, y: 0)", "  export { P }", "}",
+    block, `  instance Cut = Shape(p: ${path}) // keep`, "}"
+  ].join("\n");
+  const input = fixture(form);
+  const from = input.lastIndexOf(form);
+  const { compiled, query } = compile(input);
+  for (const candidate of [compiled, compile(fixture(replacement)).compiled]) {
+    expect(candidate.diagnostics).toEqual([]);
+    expect(candidate.moduleSemanticAnalysis?.instancesByStatementId.get("m2-num:7")).toMatchObject({
+      callee: { definitionStatementId: "m2-num:2" },
+      parameterBindings: [{ argumentIndex: 0, parameterIndex: 0, argumentLabel: "p", value: {
+        expression: { references: [{ target: { kind: "documentBinding", statementId: "m2-num:1" } }] }
+      } }]
+    });
+  }
+  const edit = query(from + 1)[direction];
+  expect(edit).toEqual({ from, to: from + form.length, expectedText: form, newText: replacement });
+  expect(input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to)).toBe(fixture(replacement));
+});
