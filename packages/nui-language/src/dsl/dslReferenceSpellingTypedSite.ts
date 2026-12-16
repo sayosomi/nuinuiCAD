@@ -3074,16 +3074,20 @@ const rootPublicNumberSpellingAt = (
   if (supplierName !== undefined) {
     const definitionDocument = foreign && runtime ? runtime.documentFor(foreign.documentId) : undefined;
     const supplier = (definitionDocument?.statements ?? compiled.statements)[target.exportedStatementIndex];
-    // Direct authored provenance only. A forwarded export or fall-through
-    // witness requires its own supplier chain, not just an equal string.
-    if (supplier?.kind !== "typedDeclaration" || supplier.name !== supplierName ||
-        supplier.name !== target.exportName || !proven.exported.sourceSlot) return null;
+    // This exact direct operand is lowered to the *public* name, not the
+    // backing declaration's name. No alias-chain/string-equality inference.
+    if (supplier?.kind !== "typedDeclaration" || supplierName !== target.exportName ||
+        !proven.exported.sourceSlot) return null;
   }
   const receiver = ast.receiver;
   const parsed = parseDslSourceReference(receiver.name);
-  if (parsed.kind !== "valid" || parsed.reference.pathText !== receiver.name || parsed.reference.path.segments.length !== 1 ||
-      parsed.reference.path.segments[0] !== target.instanceName || parsed.reference.property !== null ||
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== receiver.name || parsed.reference.path.segments.at(-1) !== target.instanceName || parsed.reference.property !== null ||
       parsed.reference.occurrenceIndex !== null) return null;
+  const receiverSegments = readDslReferencePathSegments(receiver.name, 0, receiver.name.length);
+  const terminal = receiverSegments.kind === "valid" ? receiverSegments.segments.at(-1) : undefined;
+  if (!terminal || !sameSpan(target.instanceSpan, {
+    start: receiver.nameSpan.start + terminal.start, end: receiver.nameSpan.start + terminal.end
+  })) return null;
   const physical = exactPhysicalSpan(compiled.spans, use, receiver.nameSpan);
   const whole = exactPhysicalSpan(compiled.spans, use, ast.span);
   const range = physical?.segments[0];
@@ -3099,7 +3103,7 @@ const rootPublicNumberSpellingAt = (
       (!runtime || resolved.documentId === foreign?.documentId) ? resolved.receiver.segments.at(-1) : undefined;
   };
   const declaration = proof(parsed.reference.path);
-  if (!declaration || declaration.scopeId !== scope.rootScopeId || declaration.statementId !== target.instanceStatementId) return null;
+  if (!declaration || declaration.statementId !== target.instanceStatementId) return null;
   return { reference: parsed.reference, range, declaration, bindingProof: (candidate: string) => {
     const alternate = parseDslSourceReference(candidate);
     return alternate.kind === "valid" && proof(alternate.reference.path) === declaration;

@@ -23,3 +23,42 @@ it.each([
   expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: replacement });
   expect(queryDslReferenceSpellingEdits(source, compiled, normalizedSource.lastIndexOf("Width") + 1)).toEqual({});
 });
+
+it.each([
+  ["Cut", "expand", "::Cut", false], ["::Cut", "shorten", "Cut", false],
+  ["G::Cut", "expand", "::G::Cut", true], ["::G::Cut", "shorten", "G::Cut", true]
+] as const)("retains the renamed public sourceName receiver %s (%s to %s, grouped %s)", (name, direction, replacement, grouped) => {
+  const fixture = (receiver: string) => [
+    "nui 1", "module Piece() {", "  const RealWidth: number = 7", "  export { Width: RealWidth }", "}",
+    ...(grouped ? ["group G {", "  instance Cut = Piece()", "}"] : ["instance Cut = Piece()"]),
+    `const Read: string? = sourceName(${receiver}.Width) // keep`
+  ].join("\n");
+  const compile = (normalizedSource: string) => {
+    const source = { normalizedSource, sourceRevision: 1 };
+    const preparsed = parseDslSnapshot(source, true);
+    const compiled = compileDslDocument(normalizedSource, {
+      preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `pub-name:${i}`]))
+    });
+    return { compiled, query: (caret: number) => queryDslReferenceSpellingEdits(source, compiled, caret) };
+  };
+  const input = fixture(name);
+  const from = input.lastIndexOf(name);
+  const { compiled, query } = compile(input);
+  const edit = query(from + 1)[direction];
+  expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: replacement });
+  expect(query(from + name.length + 2)).toEqual({});
+  const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+  expect(changed).toBe(fixture(replacement));
+  const statementId = grouped ? "pub-name:8" : "pub-name:6";
+  for (const checked of [compiled, compile(changed).compiled]) {
+    expect(checked.diagnostics).toEqual([]);
+    expect(checked.moduleSemanticAnalysis?.rootScalarExpressionsByStatementId.get(statementId)?.expression.references)
+      .toMatchObject([{ target: { exportName: "Width", exportedStatementId: "pub-name:2",
+        instanceStatementId: grouped ? "pub-name:6" : "pub-name:5" } }]);
+    const version = checked.bindingVersions?.versionsById.get(statementId);
+    expect(version?.kind === "declare" ? version.initializer : undefined).toMatchObject({
+      kind: "valueMatch", arms: [expect.objectContaining({ label: "none" }),
+        { label: "some", expression: { kind: "stringLiteral", value: "Width" } }]
+    });
+  }
+});
