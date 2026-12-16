@@ -723,7 +723,7 @@ it("#2149 selects a geometry callee and property token, not their geometry recei
   expect(at(line.lastIndexOf("B#"))).toBeNull();
 });
 
-it("#2149 does not admit generated or collection geometry arguments", () => {
+it("#2153 keeps geometry-only tokens opaque when admitting the existing call and its retained index", () => {
   const lines = [
     "nui 1",
     "point Base = coordinate(x: 0, y: 0)",
@@ -735,7 +735,14 @@ it("#2149 does not admit generated or collection geometry arguments", () => {
   expect(owner).not.toBeNull();
   const version = doc.bindingVersions!.versionsById.get(owner!.owner.versionId);
   expect(version?.kind === "declare" && version.initializer?.type?.kind).toBe("number");
-  expect(queryDslEvaluationResult(doc, { line: 3, character: lines[3]!.indexOf("distance") })).toBeNull();
+  const at = (text: string, offset = 0) => queryDslEvaluationResult(doc, {
+    line: 3, character: lines[3]!.indexOf(text) + offset,
+  });
+  expect(at("distance")?.selector?.targetPath).toEqual([]);
+  expect(at("Points")).toBeNull();
+  expect(at("[0]")).toBeNull();
+  expect(at("[0]", 1)?.selector?.targetPath).toEqual([{ role: "geometryArgumentIndex", index: 0 }]);
+  expect(at("Base")).toBeNull();
 });
 
 it("#2148 finds the selected authored typed coordinate subtree without using normalized spelling", () => {
@@ -2280,5 +2287,61 @@ describe("#2468 directly authored local range selection proof", () => {
       expression: "i", selected: { kind: "binder" }
     });
     expect(queryDslLocalRangeInspectionSite(nested, { line: 2, character: 6 })).toBeNull();
+  });
+});
+
+describe("#2153 S2a authored geometry cardinality proof", () => {
+  it("pairs receiver and property while rejecting inconsistent inventory, paths, and authored scope", () => {
+    const lines = ["nui 1", "line Edge = segment(start: (0, 0), end: (3, 0))",
+      "const paths: path[] = [Edge]", "const items: number[] = [1]",
+      "const result: number = paths.length  // paths.length"];
+    const original = compiled(lines.join("\r\n"), true);
+    const namespace = original.sourceLexicalNamespace!;
+    const arrays = namespace.geometryArraySemanticAnalysis!;
+    const [geometry] = arrays.values;
+    const [primitive] = arrays.genericValues;
+    if (!geometry || !primitive) throw new Error("missing compiled inventories");
+    const receiver = lines[4]!.indexOf("paths");
+    const property = lines[4]!.indexOf("length");
+    const query = (character: number, doc = original) => queryDslEvaluationResult(doc, { line: 4, character });
+    const first = query(receiver)!;
+    const last = query(property)!;
+    expect(first).toMatchObject({ expression: "paths.length", selector: { mode: "ordered", targetPath: [] } });
+    expect(last.selector).toEqual(first.selector);
+    expect(query(lines[4]!.lastIndexOf("length"))).toBeNull();
+    const reject = (doc: typeof original) => {
+      expect(query(receiver, doc)).toBeNull();
+      expect(query(property, doc)).toBeNull();
+    };
+    const withArrays = (partial: Partial<typeof arrays>) => ({
+      ...original, sourceLexicalNamespace: { ...namespace, geometryArraySemanticAnalysis: { ...arrays, ...partial } },
+    });
+    reject(withArrays({ valuesByStatementIndex: new Map([[geometry.statementIndex, { ...geometry }]]) }));
+    reject(withArrays({ valuesByStatementId: new Map() }));
+    for (const alternative of [
+      { ...geometry, statementId: "wrong" },
+      { ...geometry, statementIndex: geometry.statementIndex - 1 },
+      { ...geometry, type: { ...geometry.type, elementType: "line" as const } },
+      { ...geometry, ownerModuleDefinitionStatementIndex: 1 },
+    ]) {
+      reject(withArrays({ valuesByStatementId: new Map([[geometry.statementId, alternative]]),
+        valuesByStatementIndex: new Map([[geometry.statementIndex, alternative]]) }));
+    }
+    reject(withArrays({ genericValuesByStatementIndex: new Map([[geometry.statementIndex, primitive]]) }));
+    reject(withArrays({ genericValuesByStatementId: new Map([[geometry.statementId, primitive]]) }));
+    const scopeOfStatement = new Map(namespace.scopeIndex.scopeOfStatement);
+    scopeOfStatement.delete(geometry.statementIndex);
+    reject({ ...original, sourceLexicalNamespace: { ...namespace, scopeIndex: { ...namespace.scopeIndex, scopeOfStatement } } });
+    const semantic = (original.moduleSemanticAnalysis ?? original.sourceSemanticAnalysis)!;
+    const expressions = new Map(semantic.rootScalarExpressionsByStatementId);
+    const owner = first.owner.statementId;
+    const originalOwner = expressions.get(owner)!;
+    const expression = originalOwner.expression;
+    expressions.set(owner, { ...originalOwner, expression: { ...expression,
+      geometryProperties: expression.geometryProperties.map(entry => ({
+        ...entry, propertySpan: { start: entry.propertySpan.start + 1, end: entry.propertySpan.end },
+      })) } });
+    reject({ ...original, moduleSemanticAnalysis: undefined,
+      sourceSemanticAnalysis: { ...semantic, rootScalarExpressionsByStatementId: expressions } });
   });
 });
