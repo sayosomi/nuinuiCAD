@@ -1,4 +1,4 @@
-import { proveModuleScalarExportIdentity } from "./dslModuleScalarSourceProof";
+import { proveModuleInstance, proveModuleScalarExportIdentity } from "./dslModuleScalarSourceProof";
 import type { GeometryInputTarget } from "../types/geometry";
 import type { ScalarProgramCollection } from "../scalars/scalarProgram";
 import type { DslArraySemanticValue } from "./geometryArraySemantics";
@@ -8,6 +8,7 @@ import { recordComputedReceiverKeyFor, recordDefaultKeyFor, recordFieldCollectio
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { ScalarExpressionAst, ScalarReferenceNode } from "../scalars/expressionAst";
+import { moduleCollectionValueIdFor } from "../scalars/moduleScalarRuntime";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { resolveCurrentBindingReference, type BindingReferenceSite } from "../scalars/bindingResolution";
 import { afterStatement, beforeStatement, readBindingVersionAtPosition } from "../scalars/bindingVersions";
@@ -2887,6 +2888,93 @@ const rootNumericConstructionInputSpellingSiteAt = (
   return { reference: read.reference, range, declaration, bindingProof };
 };
 
+/** A direct public numeric collection read: length or a literal index.
+ * The edited receiver must retain the compiler-selected instance and slot;
+ * the public name and the selected operation are never part of the edit. */
+const rootPublicCollectionSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  statementId: string, caret: number
+) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis;
+  const map = compiled.statementMap;
+  if (use.kind !== "typedDeclaration" || use.bindingKind !== "const" || use.valueType?.kind !== "number" ||
+      !use.payloadSpans.initializer || !compiled.document || compiled.moduleRuntimeContext ||
+      !namespace || !analysis || !map ||
+      namespace.scopeIndex.scopeOfStatement.get(useIndex) !== namespace.scopeIndex.rootScopeId) return null;
+  const version = compiled.bindingVersions?.versionsById.get(statementId);
+  const node = version?.kind === "declare" ? version.initializer : undefined;
+  const site = analysis.rootScalarExpressionsByStatementId.get(statementId);
+  const ast = site?.expression.ast;
+  if (!node || node.type?.kind !== "number" || (node.kind !== "geometryProperty" && node.kind !== "collectionIndex") ||
+      !site || !ast || ast.kind !== "referenceAccess" || ast.receiver.kind !== "reference" ||
+      ast.postfix.length !== 2 || !sameSpan(site.span, use.payloadSpans.initializer) ||
+      !sameSpan(ast.span, site.span) || !sameSpan(node.span, site.span) ||
+      ast.receiver.nameSpan.start !== ast.span.start) return null;
+  const [member, access] = ast.postfix;
+  if (member?.kind !== "member" || member.optional || !access ||
+      ast.receiver.nameSpan.end !== member.markerRange.start) return null;
+  const reference = site.expression.references.length === 1 ? site.expression.references[0] : undefined;
+  const property = site.expression.geometryProperties.length === 1 ? site.expression.geometryProperties[0] : undefined;
+  let target;
+  if (node.kind === "collectionIndex") {
+    if (access.kind !== "index" || access.index.kind !== "numberLiteral" || !Number.isSafeInteger(access.index.value) ||
+        access.index.value < 0 || access.range.start !== member.nameRange.end || access.range.end !== ast.span.end ||
+        node.index.kind !== "numberLiteral" || node.index.value !== access.index.value ||
+        !sameSpan(node.index.span, access.index.span) || node.nameSpan.end !== member.nameRange.end ||
+        reference?.resolution !== "resolved" || !reference.authoredCollectionIndexSpan ||
+        !sameSpan(reference.authoredCollectionIndexSpan, ast.span) ||
+        reference.target?.kind !== "deferredModuleCollectionExport") return null;
+    target = reference.target;
+  } else {
+    if (access.kind !== "member" || access.optional || access.name !== "length" ||
+        access.markerRange.start !== member.nameRange.end || access.nameRange.end !== ast.span.end ||
+        node.property !== "length" || node.elementId !== null || !sameSpan(node.propertySpan, access.nameRange) ||
+        property?.resolution !== "deferred" || !property.authoredOrdinaryMember ||
+        property.target?.kind !== "deferredModuleCollectionExportLength" ||
+        !sameSpan(property.span, ast.span)) return null;
+    target = property.target;
+  }
+  const nameSpan = node.kind === "collectionIndex" ? node.nameSpan : node.elementNameSpan;
+  if (nameSpan.start !== ast.span.start || nameSpan.end !== member.nameRange.end ||
+      target.exportName !== member.name || !sameSpan(target.memberSpan, member.nameRange) ||
+      target.valueType.elementType.kind !== "number") return null;
+  const found = parseDslSourceReference(ast.receiver.name);
+  if (found.kind !== "valid" || found.reference.pathText !== ast.receiver.name ||
+      found.reference.property !== null || found.reference.occurrenceIndex !== null) return null;
+  const resolve = (path: DslReferencePath) => resolveSourcePublicModuleMemberReceiver(namespace, useIndex, path, analysis);
+  const receiver = resolve(found.reference.path);
+  if (!receiver || receiver.instance.statementId !== target.instanceStatementId ||
+      receiver.instance.statementIndex !== target.instanceStatementIndex) return null;
+  const selected = proveModuleInstance(compiled, receiver.instance);
+  if (!selected || selected.definition !== receiver.definition ||
+      node.collectionValueId !== moduleCollectionValueIdFor(selected.path, target.exportedStatementId)) return null;
+  const exported = receiver.definition.exports.find(item => item.name === member.name &&
+    item.exportedStatementId === target.exportedStatementId && item.exportedStatementIndex === target.exportedStatementIndex);
+  const slot = exported?.sourceSlot;
+  const block = slot ? compiled.statements[slot.blockStatementIndex] : undefined;
+  if (exported?.kind !== "collection" || exported.valueType.elementType.kind !== "number" || !slot ||
+      receiver.definition.sourceExportEntries?.[slot.entryIndex] !== slot ||
+      slot.targetStatementId !== target.exportedStatementId || slot.targetStatementIndex !== target.exportedStatementIndex ||
+      map.statementIdByStatementIndex?.get(slot.targetStatementIndex) !== slot.targetStatementId ||
+      map.statementIdByStatementIndex?.get(slot.blockStatementIndex) !== slot.blockStatementId ||
+      block?.kind !== "moduleExportBlock" || block.enclosing?.statementIndex !== receiver.definition.statementIndex ||
+      block.entries[slot.entryIndex]?.name !== member.name) return null;
+  const declaration = receiver.receiver.segments.at(-1);
+  if (declaration?.kind !== "moduleInstance" || declaration.statementId !== target.instanceStatementId) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, ast.receiver.nameSpan);
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== ast.receiver.name ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const bindingProof = (candidate: string) => {
+    const parsed = parseDslSourceReference(candidate);
+    const next = parsed.kind === "valid" ? resolve(parsed.reference.path) : null;
+    return next?.instance === receiver.instance && next.definition === receiver.definition;
+  };
+  return { reference: found.reference, range, declaration, bindingProof };
+};
+
 /** A direct numeric public member of a local or saved Module. Borrow the canonical
  * inspection identity check without requesting documentation or rebuilding
  * the graph. Change only the caller-side receiver token. */
@@ -3120,6 +3208,7 @@ export const typedReferenceSpellingSiteAt = (
   const retained = rootFoldedNameOfSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     rootNumericConstructionInputSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     rootPublicNumberSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
+    rootPublicCollectionSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootPublicStyleWidthSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootRangeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
     rootCollectionForSourceSpellingAt(source, compiled, use, useIndex, caret) ??
