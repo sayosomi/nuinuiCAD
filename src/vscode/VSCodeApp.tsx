@@ -78,7 +78,8 @@ import { emitCreationRecipe, creationRecipeForType } from "../commands/creationR
 import {
   sourceCreationTextForElements,
   sourceCreationInsertionUnsafeError,
-  sourceTextInsertionAtOffset
+  sourceTextInsertionAtOffset,
+  sourceOffsetForLineCharacter
 } from "../commands/sourceCreationInsertion";
 import type { SelectionSnapshot } from "../state/cadDocumentStore";
 import type { ElementId } from "../types/geometry";
@@ -204,22 +205,6 @@ const canvasOpenRenderSurfaceFor = (viewport: HTMLElement | null): BenchmarkRend
     backingHeightPx: canvas.height,
     devicePixelRatio: window.devicePixelRatio || 1
   };
-};
-
-const sourceOffsetForLineCharacter = (sourceText: string, line: number, character: number): number | null => {
-  if (!Number.isInteger(line) || line < 0 || !Number.isInteger(character) || character < 0) return null;
-  let lineIndex = 0;
-  let lineStart = 0;
-  let cursor = 0;
-  while (true) {
-    let lineEnd = cursor;
-    while (lineEnd < sourceText.length && sourceText[lineEnd] !== "\r" && sourceText[lineEnd] !== "\n") lineEnd += 1;
-    if (lineIndex === line) return character <= lineEnd - lineStart ? lineStart + character : null;
-    if (lineEnd === sourceText.length) return null;
-    cursor = sourceText[lineEnd] === "\r" && sourceText[lineEnd + 1] === "\n" ? lineEnd + 2 : lineEnd + 1;
-    lineStart = cursor;
-    lineIndex += 1;
-  }
 };
 
 const sourcePositionAtOffset = (sourceText: string, offset: number): { line: number; character: number } => {
@@ -2307,7 +2292,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       const graphSourceText = graphBacked ? runtimePresentation?.sourceEditing?.sourceText : undefined;
       const commandElements = graphBacked ? runtimePresentation?.elements : initialElements;
       const commandCompiled = graphBacked ? graphCompiled : initialCompiled;
-      const initialSourceText = graphBacked ? graphSourceText : initialState.sourceText;
+      // Graph authority proves normalized text; the editor caret addresses raw Source.
+      const initialSourceText = initialState.sourceText;
+      const initialNormalizedSource = normalizedSourceFor(initialSourceText);
       const initialSourceRevision = graphBacked
         ? runtimePresentation?.sourceEditing?.sourceRevision
         : initialCompiled.statementMap.sourceRevision;
@@ -2356,6 +2343,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const currentState = useCadDocumentStore.getState();
         if (!currentHost || currentHost.source.hostDocumentUri !== message.hostDocumentUri ||
             !initialSourceText || currentState.sourceText !== initialSourceText ||
+            (graphBacked && graphSourceText !== initialNormalizedSource) ||
             (!graphBacked && currentState.docText !== initialSourceText) || !selectionIsCurrent() ||
             evaluationRef.current !== capturedEvaluation ||
             evaluationStateRef.current.evaluation !== capturedEvaluation) return false;
@@ -2417,7 +2405,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         duplicateSnapshotSourceCursor: sourceCursor,
         duplicateSnapshotGraphBacked: graphBacked,
         duplicateSnapshotCompiledDocument: graphBacked ? graphCompiled : undefined,
-        duplicateSnapshotSourceText: graphBacked ? graphSourceText : undefined,
+        duplicateSnapshotSourceText: graphBacked ? initialSourceText : undefined,
         duplicateSnapshotElements: graphBacked ? runtimePresentation?.elements : undefined,
         duplicateSnapshotEvaluationRevision: graphBacked ? initialEvaluationRevision : undefined,
         duplicateSnapshotRuntimeSourceOwnership: graphBacked ? runtimePresentation?.sourceOwnership : undefined,

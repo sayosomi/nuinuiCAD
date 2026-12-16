@@ -4020,8 +4020,16 @@ describe("VS Code production document lifecycle", () => {
           holdSnapshotCommit = true;
           await invokeSnapshot();
           await vi.waitFor(() => expect(commits()).toHaveLength(1));
-          expect(commits()[0]).toMatchObject({ mutationKind: "model-patch", expectedDocumentVersion: 1 });
-          expect(commits()[0]?.sourceText).toContain("group {\n  line = segment(start: (0, -20), end: (10, -20))\n}");
+          const offset = source.indexOf("line RailA = segment(start: (0, -20), end: (10, -20))");
+          expect(offset).toBeGreaterThan(0);
+          const insertedText = "group {\n  line = segment(start: (0, -20), end: (10, -20))\n}\n";
+          expect(commits()[0]).toMatchObject({
+            mutationKind: "text-insertion",
+            expectedDocumentVersion: 1,
+            textInsertion: { originalSourceText: source, offset, insertedText },
+            sourceText: source.slice(0, offset) + insertedText + source.slice(offset)
+          });
+          expect(mocks.applyEdit.mock.calls.length + editor.edit.mock.calls.length).toBe(edits);
         }
         expect(errors).toEqual([]);
         return;

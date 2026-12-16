@@ -35,6 +35,23 @@ export const sourceCreationTextForElements = (insertedElements: CadElement[]): s
   return lines.length === 0 ? null : lines.join("\n");
 };
 
+/** Convert a Text Editor caret's UTF-16 line/character into an offset in raw Source. */
+export const sourceOffsetForLineCharacter = (sourceText: string, line: number, character: number): number | null => {
+  if (!Number.isInteger(line) || line < 0 || !Number.isInteger(character) || character < 0) return null;
+  let lineIndex = 0;
+  let lineStart = 0;
+  let cursor = 0;
+  while (true) {
+    let lineEnd = cursor;
+    while (lineEnd < sourceText.length && sourceText[lineEnd] !== "\r" && sourceText[lineEnd] !== "\n") lineEnd += 1;
+    if (lineIndex === line) return character <= lineEnd - lineStart ? lineStart + character : null;
+    if (lineEnd === sourceText.length) return null;
+    cursor = sourceText[lineEnd] === "\r" && sourceText[lineEnd + 1] === "\n" ? lineEnd + 2 : lineEnd + 1;
+    lineStart = cursor;
+    lineIndex += 1;
+  }
+};
+
 export type SourceTextInsertionAtOffset = {
   insertedText: string;
   declarationOffset: number;
