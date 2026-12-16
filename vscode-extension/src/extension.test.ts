@@ -7362,6 +7362,21 @@ describe("VS Code production document lifecycle", () => {
         mocks.writeReferenceClipboard.mockClear();
 
         await click(40, 0);
+        const tabMenu = await screen.findByRole("listbox", { name: "Choose geometry to copy" });
+        const secondOption = within(tabMenu).getByRole("option", { name: /Visible/ });
+        await vi.waitFor(() => expect(document.activeElement).toBe(tabMenu));
+        // jsdom cannot perform native Tab traversal; focus its second actual
+        // button, then deliver Enter to that active element independently.
+        await act(async () => { secondOption.focus(); });
+        expect(document.activeElement).toBe(secondOption);
+        await act(async () => { fireEvent.keyDown(document.activeElement!, { key: "Enter" }); });
+        await assertSelection(visible, "focused second option confirmed Visible");
+        await open();
+        await chooseReference("Visible", "start");
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible#start");
+        mocks.writeReferenceClipboard.mockClear();
+
+        await click(40, 0);
         const mouseMenu = await screen.findByRole("listbox", { name: "Choose geometry to copy" });
         await act(async () => { fireEvent.click(within(mouseMenu).getByRole("option", { name: /Sibling/ })); });
         await assertSelection(sibling, "mouse confirmed Sibling");

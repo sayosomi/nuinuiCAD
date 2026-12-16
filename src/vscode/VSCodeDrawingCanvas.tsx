@@ -2856,19 +2856,29 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
               autoFocus
               onFocusViewport={() => {}}
               onActivate={activateStaleCopyChoice}
+              onOptionPreview={(index, input, active) => {
+                if (input !== "focus" || !active || !staleChoiceMenuLive.current) return;
+                staleChoiceIndex.current = index;
+                setStaleCopyChoices(current => current ? { ...current, activeIndex: index } : null);
+              }}
               onKeyDown={event => {
                 if (!["ArrowUp", "ArrowDown", "Enter", "Escape"].includes(event.key)) return;
                 event.preventDefault();
                 event.stopPropagation();
+                const focusedOption = event.target instanceof Element ? event.target.closest('[role="option"]') : null;
+                const focusedIndex = focusedOption && event.currentTarget.contains(focusedOption)
+                  ? staleCopyChoices.ids.findIndex(id => focusedOption.id === `stale-reference-copy-candidate-${id}`) : -1;
+                const currentIndex = focusedIndex >= 0 ? focusedIndex : staleChoiceIndex.current;
                 if (event.key === "Escape") {
                   selectStaleReference(null);
                   canvasFocusRef.current?.focus({ preventScroll: true });
                 } else if (event.key === "Enter") {
-                  activateStaleCopyChoice(staleChoiceIndex.current);
+                  activateStaleCopyChoice(currentIndex);
                 } else {
                   const offset = event.key === "ArrowUp" ? -1 : 1;
                   const count = staleCopyChoices.ids.length;
-                  const activeIndex = (staleChoiceIndex.current + offset + count) % count;
+                  const activeIndex = (currentIndex + offset + count) % count;
+                  if (focusedOption) event.currentTarget.focus({ preventScroll: true });
                   staleChoiceIndex.current = activeIndex;
                   setStaleCopyChoices(current => current ? { ...current, activeIndex } : null);
                 }
