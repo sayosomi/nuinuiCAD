@@ -21,7 +21,7 @@ type Terminal =
   | { route: "generic"; terminal: "retired" }
   | { route: "ordered"; terminal: "committed" };
 type Skip = { kind: "unreached" | "failed" | "budget"; nodes?: number };
-type Success = { kind: "success"; value: PrimitiveValue; nodes: number };
+type Success = { kind: "success"; value: PrimitiveValue; nodes: number; probed?: true };
 type Outcome = Skip | Success;
 
 export type LocalLoopInspectionRow = Terminal & {
@@ -44,6 +44,14 @@ export type LocalLoopInspectionResult = {
 
 const encoder = new TextEncoder();
 const bytesOf = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
+// JSON engines print finite floats differently. Give every runtime numeric
+// field the same cross-engine bound, then measure the identical string keys.
+const measuredRowBytes = (row: LocalLoopInspectionRow): number => {
+  const bound = (value: number) => 32 - bytesOf(value);
+  return bytesOf(row) + bound(row.binder) + (row.value.kind === "number" ? bound(row.value.value) : 0) +
+    (row.member?.kind === "number" ? bound(row.member.value) : 0) +
+    (row.path?.reduce((size, step) => size + bound(step.binder), 0) ?? 0);
+};
 const natural = (value: number) => Number.isSafeInteger(value) && value >= 0;
 const validValue = (value: PrimitiveValue, expected: PrimitiveValue["kind"]) => value.kind === expected &&
   (value.kind === "number" ? Number.isFinite(value.value) :
@@ -99,7 +107,13 @@ export const createLocalLoopInspectionCapture = (
         else failed = true;
         return;
       }
-      if (outcome.kind === "budget") { truncated = true; return; }
+      if (outcome.kind === "budget") {
+        const spent = outcome.nodes ?? 0;
+        if (!natural(spent) || spent > remainingNodes) { valid = false; return; }
+        remainingNodes -= spent;
+        truncated = true;
+        return;
+      }
       if (outcome.kind !== "success" || !validValue(outcome.value, expected) ||
           !natural(outcome.nodes) || outcome.nodes === 0 ||
           (selector.collection ? (!member || !validValue(member, selector.collection.valueType) || binder !== ordinal)
@@ -112,7 +126,12 @@ export const createLocalLoopInspectionCapture = (
         return;
       }
       const nodes = outcome.nodes + identityNodes;
-      if (truncated || rows.length === rowLimit || nodes > remainingNodes ||
+      if (outcome.probed) {
+        if (outcome.nodes > remainingNodes) { valid = false; return; }
+        remainingNodes -= outcome.nodes;
+      }
+      const rowDebit = outcome.probed ? identityNodes : nodes;
+      if (truncated || rows.length === rowLimit || rowDebit > remainingNodes ||
           (outcome.value.kind === "string" && outcome.value.value.length > remainingBytes) ||
           (member?.kind === "string" && member.value.length > remainingBytes)) {
         truncated = true;
@@ -123,13 +142,13 @@ export const createLocalLoopInspectionCapture = (
         ...(ancestry ? { path: [...ancestry.prefix, { ordinal: ancestry.innerOrdinal, binder }] } : {}),
         value: outcome.value
       };
-      const bytes = bytesOf(row) + (rows.length ? 1 : 0);
+      const bytes = measuredRowBytes(row) + (rows.length ? 1 : 0);
       if (bytes > remainingBytes) {
         truncated = true;
         return;
       }
       remainingBytes -= bytes;
-      remainingNodes -= nodes;
+      remainingNodes -= rowDebit;
       rows.push(row);
     },
     finish(completion: "complete" | "aborted", nestedCount?: number): LocalLoopInspectionResult | undefined {
@@ -186,6 +205,7 @@ export const createLocalLoopExpressionProbe = (
       lightweight = {
         observe: (node, evaluation) => { if (node === known.target) mark(evaluation); },
         finish: () => null,
+        occurrenceValue: () => undefined,
         targetWasReached: () => hit !== "unreached"
       };
       return lightweight;
@@ -195,6 +215,7 @@ export const createLocalLoopExpressionProbe = (
       else full?.accept(frame, stable);
     },
     result: published => full?.result(published),
+    occurrenceValue: published => full?.occurrenceValue(published),
     targetWasReached: published => acceptedLightweight ? lightweight?.targetWasReached(published) : full?.targetWasReached(published)
   };
   return {
@@ -204,14 +225,13 @@ export const createLocalLoopExpressionProbe = (
       if (!published) return { kind: "unreached", nodes };
       if (published.status !== "ok") return { kind: "failed", nodes };
       const finishBudget = (): Outcome => !witnessed || hit === "reached"
-        ? { kind: "budget" }
+        ? { kind: "budget", nodes }
         : { kind: hit, nodes };
       if (exhausted) return finishBudget();
       if (capture.targetWasReached(published) === false) return { kind: "unreached", nodes };
-      const proven = capture.result(published);
+      const value = capture.occurrenceValue(published);
       if (exhausted) return finishBudget();
-      const value = proven?.status === "ok" ? proven.nodes[0]?.value : undefined;
-      return value?.kind === selected.valueType && nodes > 0 ? { kind: "success", value, nodes } : undefined;
+      return value?.kind === selected.valueType && nodes > 0 ? { kind: "success", value, nodes, probed: true } : undefined;
     }
   };
 };

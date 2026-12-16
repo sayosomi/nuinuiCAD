@@ -4769,3 +4769,53 @@ it("#2468 keeps the actual successes on either side of a failed selected initial
     expect(localLoopInspectionResult?.rows.map(row => [row.ordinal, row.value.value])).toEqual([[0, -12], [2, 12]]);
   } finally { await rust.dispose(); }
 });
+
+it("#2468 does not confuse exhausting trace evidence with reaching a short-circuited condition", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const operand = ["12", ...Array(20).fill("0")].join(" + ");
+    const line = `  if (i < 800 && (${operand} > 0)) {`;
+    const fixture = fixtureFromSource([
+      "nui 1", "for i in range(min: 0, max: 800, step: 1) {", line, "  }", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2, character: line.indexOf("12") + 1 });
+    if (target?.selected.kind !== "condition") throw new Error("missing condition leaf");
+    expect(target.selected.targetPath).toHaveLength(23);
+    const options = { ...optionsFor(fixture), localLoopInspectionSelector: localLoopInspectionSelectorFor(target) };
+    const native = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const reference = evaluateElementsReferencePayload(fixture.elements, options);
+    expect(native.localLoopInspectionResult).toEqual(reference.localLoopInspectionResult);
+    const result = evaluationPayloadToResult(native).localLoopInspectionResult;
+    expect(result).toMatchObject({ status: "complete", unreached: true, failed: false, nodeCount: 20_000 });
+    expect(result?.rows).toHaveLength(800);
+  } finally { await rust.dispose(); }
+});
+
+it.each(["a", "縫"])("#2468 debits an observed fragment that exceeds the shared byte prefix (%s)", async character => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const long = character.repeat(1400);
+    const line = `  const v: string = "${long}"`;
+    const fixture = fixtureFromSource([
+      "nui 1", "for i in range(min: 0, max: 999, step: 1) {",
+      line, "  text T = label(text: v, anchor: (0, 0))", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2, character: line.indexOf('"') + 2 });
+    if (target?.selected.kind !== "const-expression") throw new Error("missing literal fragment");
+    const options = { ...optionsFor(fixture), localLoopInspectionSelector: localLoopInspectionSelectorFor(target) };
+    const native = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const reference = evaluateElementsReferencePayload(fixture.elements, options);
+    expect(native.errors).toEqual([]);
+    expect(native.localLoopInspectionResult).toEqual(reference.localLoopInspectionResult);
+    const actual = evaluationPayloadToResult(native).localLoopInspectionResult;
+    expect(actual?.status).toBe("truncated");
+    expect(actual?.rows.length).toBeGreaterThan(0);
+    expect(actual?.rows.length).toBeLessThan(1000);
+    expect(actual?.rows.every((row, i) => row.ordinal === i && row.value.value === long)).toBe(true);
+    expect(actual?.nodeCount).toBeGreaterThan(actual?.rows.reduce((sum, row) => sum + row.nodes, 0) ?? 0);
+  } finally { await rust.dispose(); }
+});

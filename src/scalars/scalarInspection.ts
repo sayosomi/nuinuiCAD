@@ -214,6 +214,7 @@ const childrenFor = (
 export type ScalarInspectionFrame = {
   observe: (node: TypedScalarExpression, evaluation: ScalarEvaluation) => void;
   finish: (published: ScalarEvaluation) => ScalarInspectionResult | null;
+  occurrenceValue: (published: ScalarEvaluation) => Value | undefined;
   targetWasReached: (published: ScalarEvaluation) => boolean | undefined;
 };
 
@@ -226,6 +227,7 @@ export type ScalarInspectionCapture = {
     node: TypedScalarExpression) => ScalarInspectionFrame | undefined;
   accept: (frame: ScalarInspectionFrame, stable: boolean) => void;
   result: (published?: ScalarEvaluation) => ScalarInspectionResult | undefined;
+  occurrenceValue: (published: ScalarEvaluation) => Value | undefined;
   targetWasReached: (published: ScalarEvaluation) => boolean | undefined;
 };
 
@@ -354,6 +356,13 @@ export const createScalarInspectionCapture = (
           sameValue(ownerRoot, published.value) ? ownerRoot : undefined;
       };
       return {
+        occurrenceValue: published => {
+          if (!provenRoot(published) || enclosingOptional.some(({ owner, witness, right }) => {
+            const confirmation = controlWitnesses.get(witness);
+            return !values.has(owner) || !confirmation || !("present" in confirmation) || confirmation.present || !values.has(right);
+          })) return undefined;
+          return values.get(target);
+        },
         targetWasReached: published => provenRoot(published) ? values.has(target) : undefined,
         observe: (node, evaluation) => {
           if (node === target) limits?.onTargetEvaluation?.(evaluation);
@@ -447,6 +456,7 @@ export const createScalarInspectionCapture = (
       };
     },
     accept: (frame, stable) => { accepted = stable ? frame : undefined; },
+    occurrenceValue: published => accepted?.occurrenceValue(published),
     targetWasReached: published => accepted?.targetWasReached(published),
     result: (published) => {
       const absent = () => unavailableBytes(selector) <= byteBudget &&

@@ -2665,10 +2665,12 @@ export const evaluateElements = (
         const ordinal = ancestorOccurrencePath[0]!.iterationIndex;
         const nodes = conditionRequest.targetPath.length + 1;
         const budget = conditionBudget();
+        const fits = !!budget && nodes <= budget.nodes;
+        const selected = conditionReceipt ? undefined :
+          readDslLocalLoopCondition(typedCondition, conditionRequest, resolvedTypedCondition.trace);
         conditionReceipt = {
-          ordinal, nodes,
-          result: conditionReceipt ? undefined : !budget || nodes > budget.nodes ? "budget"
-            : readDslLocalLoopCondition(typedCondition, conditionRequest, resolvedTypedCondition.trace)
+          ordinal, nodes: fits ? nodes : 0,
+          result: !fits && selected?.kind === "success" ? "budget" : selected
         };
       }
       const activeBranch = resolvedTypedCondition
@@ -3215,7 +3217,7 @@ export const evaluateElements = (
         else if (receipt.ordinal !== ordinal || !receipt.result) capture.finish("aborted");
         else if (receipt.result === "budget") capture.retire(ordinal, binder, witness, { kind: "budget" });
         else if (receipt.result.kind === "success") capture.retire(ordinal, binder, witness,
-          { kind: "success", value: receipt.result.value, nodes: receipt.nodes });
+          { kind: "success", value: receipt.result.value, nodes: receipt.nodes, probed: true });
         else capture.retire(ordinal, binder, witness, { kind: receipt.result.kind, nodes: receipt.nodes });
       };
       const retireConstName = (capture: NonNullable<ReturnType<typeof beginLocalLoopCapture>>,

@@ -48,6 +48,22 @@ fn bounded_json_bytes(value: &Value, max: usize) -> Option<usize> {
     Some(counter.bytes)
 }
 
+fn row_numerical_padding(row: &Value) -> usize {
+    let bound = |value: &Value| -> usize {
+        if value.is_number() {
+            32usize.saturating_sub(bounded_json_bytes(value, 32).unwrap_or(32))
+        } else {
+            0
+        }
+    };
+    bound(&row["binder"])
+        + bound(&row["value"]["value"])
+        + bound(&row["member"]["value"])
+        + row["path"].as_array().map_or(0, |path| {
+            path.iter().map(|part| bound(&part["binder"])).sum()
+        })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Route {
     Generic,
@@ -761,18 +777,15 @@ impl LocalLoopInspection {
         }
         let nodes = condition.selector.condition_nodes_required();
         let remaining = MAX_BYTES.saturating_sub(self.bytes);
-        if nodes > self.remaining_nodes
-            || self.truncated
-            || remaining == 0
-            || self.rows.len() == MAX_ROWS
-        {
-            self.condition_observed = Some(Observed::Budget);
-            return;
-        }
-        let value = match condition
-            .selector
-            .read_condition_trace(expression, trace, remaining)
-        {
+        let fits = nodes <= self.remaining_nodes.saturating_sub(self.identity_nodes())
+            && !self.truncated
+            && remaining > 0
+            && self.rows.len() < MAX_ROWS;
+        let value = match condition.selector.read_condition_trace(
+            expression,
+            trace,
+            if fits { remaining } else { 0 },
+        ) {
             OccurrenceValue::Value(value)
                 if value["kind"].as_str() == Some(condition.kind.as_str()) =>
             {
@@ -783,7 +796,10 @@ impl LocalLoopInspection {
             OccurrenceValue::Budget => Observed::Budget,
             _ => Observed::Unproven,
         };
-        self.condition_observed = Some(Observed::Probe(Box::new(value), nodes));
+        self.condition_observed = Some(Observed::Probe(
+            Box::new(value),
+            if fits { nodes } else { 0 },
+        ));
     }
 
     pub(crate) fn generic_probe(
@@ -1105,13 +1121,15 @@ impl LocalLoopInspection {
             row["member"] = member;
         }
         let separator = usize::from(!self.rows.is_empty());
-        let Some(row_bytes) =
-            bounded_json_bytes(&row, MAX_BYTES.saturating_sub(self.bytes + separator))
-        else {
+        let padding = row_numerical_padding(&row);
+        let Some(row_bytes) = bounded_json_bytes(
+            &row,
+            MAX_BYTES.saturating_sub(self.bytes + separator + padding),
+        ) else {
             self.truncated = true;
             return;
         };
-        self.bytes += row_bytes + separator;
+        self.bytes += row_bytes + separator + padding;
         self.remaining_nodes -= additional_nodes;
         self.rows.push(row);
     }

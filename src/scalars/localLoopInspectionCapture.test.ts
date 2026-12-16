@@ -110,11 +110,11 @@ it("debits every retained ancestry identity before materializing the row", () =>
   const capture = createLocalLoopInspectionCapture(selected, { route: "generic", iterationCount: 1000 })!;
   const ancestry = lineage.map(() => ({ ordinal: 0, binder: 0 }));
   for (let ordinal = 0; ordinal < 1000; ordinal++) {
-    capture.retire(ordinal, ordinal, retired, success(ordinal), undefined, { prefix: ancestry, innerOrdinal: ordinal });
+    capture.retire(ordinal, ordinal, retired, success(ordinal, 6), undefined, { prefix: ancestry, innerOrdinal: ordinal });
   }
   const result = capture.finish("complete")!;
   expect(result.status).toBe("truncated");
-  expect(result.rows).toHaveLength(769);
-  expect(result.nodeCount).toBe(19_994);
-  expect(result.rows.every(row => row.nodes === 26)).toBe(true);
+  expect(result.rows).toHaveLength(645);
+  expect(result.nodeCount).toBe(19_995);
+  expect(result.rows.every(row => row.nodes === 31)).toBe(true);
 });

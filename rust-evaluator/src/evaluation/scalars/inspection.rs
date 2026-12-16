@@ -1824,6 +1824,27 @@ impl InspectionFrame {
         {
             return OccurrenceValue::Unproven;
         }
+        if self
+            .enclosing_optional
+            .iter()
+            .any(|&(owner, witness, right)| {
+                !matches!(
+                    self.control_witnesses.get(&witness),
+                    Some(Some(ControlWitness::Optional(false)))
+                ) || self
+                    .nodes
+                    .get(&owner)
+                    .and_then(|node| node.value.as_ref())
+                    .is_none()
+                    || self
+                        .nodes
+                        .get(&right)
+                        .and_then(|node| node.value.as_ref())
+                        .is_none()
+            })
+        {
+            return OccurrenceValue::Unproven;
+        }
         let Some(target) = self.nodes.get(&self.target) else {
             return OccurrenceValue::Unproven;
         };
