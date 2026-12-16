@@ -38,9 +38,10 @@ export const rootSimpleRecipeHeaderSpellingSiteAt = (
   if (use.kind !== "transformation" || use.sourceRevision !== source.sourceRevision ||
       !compiled.document || compiled.moduleRuntimeContext || !namespace || !map ||
       map.sourceRevision !== source.sourceRevision) return null;
-  const paired = use.construction === "move" || use.construction === "edge" || use.construction === "mirrorMove";
+  const oneOrTwo = use.construction === "move" || use.construction === "mirrorMove";
   const endpointOperation = use.construction === "extend" || use.construction === "edge";
-  if (use.targets.length !== (paired ? 2 : 1)) return null;
+  if (oneOrTwo ? use.targets.length !== 1 && use.targets.length !== 2
+    : use.targets.length !== (use.construction === "edge" ? 2 : 1)) return null;
   const sites = use.targets.flatMap((authored, ordinal) => {
     const physical = exactPhysicalSpan(compiled.spans, use, authored.span);
     const span = physical?.segments[0];

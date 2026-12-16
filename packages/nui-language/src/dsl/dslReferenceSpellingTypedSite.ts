@@ -1641,7 +1641,14 @@ const resolvedScalarOccurrenceSpellingAt = (
     const offset = nameSpan.start - node.elementNameSpan.start;
     const useLogical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
     const propertySpan = { start: node.propertySpan.start + offset, end: node.propertySpan.end + offset };
-    if (!useLogical || useLogical.logicalText.slice(nameSpan.end, propertySpan.end) !== "#" + node.property) return null;
+    const suffix = useLogical?.logicalText.slice(nameSpan.end, propertySpan.end);
+    // Effective width has two authored selectors, but the canonical
+    // property key is dotted. Borrow the actual direct drawable, final
+    // stage and source proof; do not treat other dotted keys as selectors.
+    if (node.property === "style.width") {
+      if (suffix !== "#style#width" || !sourceExpression || runtimeTarget.kind !== "sourceGeometryProperty" ||
+          node.stagePath?.length !== 1 || node.stagePath[0] !== "final") return null;
+    } else if (suffix !== "#" + node.property) return null;
     if (sourceExpression) {
       const props = sourceExpression.geometryProperties.filter(property => property.geometryName === name &&
         sameSpan(property.elementNameSpan, nameSpan) && sameSpan(property.propertySpan, propertySpan));
@@ -2671,6 +2678,71 @@ const rootNumericConstructionInputSpellingSiteAt = (
   return { reference: read.reference, range, declaration, bindingProof };
 };
 
+/** A direct public Module drawable may supply effective Style width.
+ * Prove the selected member against its existing runtime export and change
+ * only the caller-side receiver, never the public member or Style suffix. */
+const rootPublicStyleWidthSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  statementId: string, caret: number
+) => {
+  if (use.kind !== "typedDeclaration" || use.bindingKind !== "const" || use.valueType?.kind !== "number" ||
+      !use.payloadSpans.initializer || compiled.moduleRuntimeContext) return null;
+  const analysis = compiled.moduleSemanticAnalysis;
+  const namespace = compiled.sourceLexicalNamespace;
+  const map = compiled.statementMap;
+  const scope = namespace?.scopeIndex;
+  if (!analysis || !namespace || !map || !scope || scope.scopeOfStatement.get(useIndex) !== scope.rootScopeId) return null;
+  const declarationVersion = compiled.bindingVersions?.versionsById.get(statementId);
+  const node = declarationVersion?.kind === "declare" ? declarationVersion.initializer : undefined;
+  const authored = analysis.rootScalarExpressionsByStatementId.get(statementId);
+  const site = authored?.expression.geometryProperties.length === 1 ? authored.expression.geometryProperties[0] : undefined;
+  const target = site?.target;
+  const initializer = use.payloadSpans.initializer;
+  if (node?.kind !== "geometryProperty" || node.type?.kind !== "number" || node.property !== "style.width" ||
+      !node.elementId || node.stagePath?.length || !authored || !sameSpan(authored.span, initializer) ||
+      !sameSpan(node.span, initializer) || site?.resolution !== "deferred" || !site.authoredModuleMember ||
+      site.geometryName !== node.elementName || site.property !== node.property || !sameSpan(site.span, node.span) ||
+      !sameSpan(site.elementNameSpan, node.elementNameSpan) || !sameSpan(site.propertySpan, node.propertySpan) ||
+      target?.kind !== "deferredModuleExportProperty" || target.property !== node.property ||
+      !sameSpan(target.referenceSpan, node.span)) return null;
+  const ast = authored.expression.ast;
+  const member = ast.kind === "referenceAccess" && ast.postfix.length === 3 ? ast.postfix[0] : undefined;
+  if (ast.kind !== "referenceAccess" || ast.receiver.kind !== "reference" || member?.kind !== "member" || member.optional ||
+      member.name !== target.exportName || !sameSpan(member.nameRange, target.memberSpan) ||
+      ast.receiver.nameSpan.start !== node.elementNameSpan.start || ast.receiver.nameSpan.end !== member.markerRange.start) return null;
+  const sourceName = ast.receiver.name;
+  const read = parseDslSourceReference(sourceName);
+  if (read.kind !== "valid" || read.reference.pathText !== sourceName || read.reference.path.segments.length !== 1 ||
+      read.reference.path.segments[0] !== target.instanceName || read.reference.property !== null ||
+      read.reference.occurrenceIndex !== null) return null;
+  const whole = exactPhysicalSpan(compiled.spans, use, initializer);
+  const physical = exactPhysicalSpan(compiled.spans, use, ast.receiver.nameSpan);
+  const range = physical?.segments[0];
+  const token = whole?.segments[0];
+  if (!range || !token || physical?.sourceRevision !== source.sourceRevision || whole?.sourceRevision !== source.sourceRevision ||
+      physical.segments.length !== 1 || whole.segments.length !== 1 || range.from !== token.from ||
+      source.normalizedSource.slice(range.from, range.to) !== sourceName ||
+      source.normalizedSource.slice(range.to, token.to) !== `.${member.name}#style#width` ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const original = resolveSourceLexicalPath(namespace, useIndex, read.reference.path, { authoredRolePath: true });
+  if (original.kind !== "resolved" || original.declaration.kind !== "moduleInstance" ||
+      original.declaration.scopeId !== scope.rootScopeId || original.declaration.statementId !== target.instanceStatementId ||
+      original.declaration.statementIndex !== target.instanceStatementIndex ||
+      map.statementIdByStatementIndex?.get(target.instanceStatementIndex) !== target.instanceStatementId ||
+      map.statementIndexByStatementId?.get(target.instanceStatementId) !== target.instanceStatementIndex) return null;
+  const declaration = original.declaration;
+  const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(node.elementId);
+  if (origin?.kind !== "moduleBody" || origin.instancePath.length !== 1 ||
+      origin.instancePath[0] !== declaration.statementId) return null;
+  const resolve = compiled.moduleGeometryRuntime?.resolveRootAuthoredDrawableMember;
+  if (resolve?.(useIndex, read.reference.path, member.name) !== node.elementId) return null;
+  const bindingProof = (candidate: string) => {
+    const parsed = parseDslSourceReference(candidate);
+    return parsed.kind === "valid" && resolve(useIndex, parsed.reference.path, member.name) === node.elementId;
+  };
+  return { reference: read.reference, range, declaration, bindingProof };
+};
+
 /** The compiler folded a whole local nameOf initializer to a string but
  * retained its authored operand. Compound/binder contexts require their own
  * proof; this direct initializer has no intervening expression scope. */
@@ -2728,6 +2800,7 @@ export const typedReferenceSpellingSiteAt = (
   if (!semantic || semantic.documentId !== documentId) return null;
   const retained = rootFoldedNameOfSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     rootNumericConstructionInputSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
+    rootPublicStyleWidthSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootRangeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
     rootRangeCarryOperandSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootOutputNumericSpellingSiteAt(source, compiled, use, useIndex, statementId, caret);
