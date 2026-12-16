@@ -1,5 +1,5 @@
 import { readDslLocalLoopCondition } from "@nuinuicad/nui-language";
-import { localLoopAncestorIds, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
+import { localLoopAncestorIds, localLoopMemberTypeMatches, localLoopMemberMatches, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
 import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { createScalarInspectionCapture, isScalarInspectionSelector, type ScalarInspectionFrame } from "../scalars/scalarInspection";
@@ -3193,8 +3193,11 @@ export const evaluateElements = (
         (localLoopRequest.collection
           ? iterationValueOverrides !== undefined && forGroupElement.iterationSource !== undefined &&
             forGroupElement.iterationSourceValueId === localLoopRequest.collection.valueId &&
-            forGroupElement.iterationElementType?.kind === localLoopRequest.collection.valueType
+            localLoopMemberTypeMatches(localLoopRequest.collection.valueType, forGroupElement.iterationElementType)
           : iterationValueOverrides === undefined && forGroupElement.iterationSource === undefined);
+      const selectedMemberType = observeLocalRange ? localLoopRequest?.collection?.valueType : undefined;
+      const choiceMember = typeof selectedMemberType === "object" && selectedMemberType.kind === "choice"
+        ? { bindingId: iterationBindingId, type: selectedMemberType } : undefined;
       const beginLocalLoopCapture = (route: "generic" | "ordered") => {
         if (nestedPath && (ancestorDepth >= 0 || observeLocalRange)) {
           const capture = nestedLoop?.begin(nestedPath, route, iterationValues.length);
@@ -3216,8 +3219,8 @@ export const evaluateElements = (
       const memberFor = (prepared: ScalarEvaluation | undefined): Member | "failed" | undefined => {
         const type = selectedCollectionLeaf ? localLoopRequest?.collection?.valueType : undefined;
         if (!type) return undefined;
-        if (!prepared || prepared.status !== "ok" || prepared.type.kind !== type || prepared.value.kind !== type ||
-            (prepared.value.kind === "number" && !Number.isFinite(prepared.value.value))) return "failed";
+        if (!prepared || prepared.status !== "ok" || !localLoopMemberTypeMatches(type, prepared.type) ||
+            !localLoopMemberMatches(type, prepared.value)) return "failed";
         return prepared.value;
       };
       const retireCondition = (capture: NonNullable<ReturnType<typeof beginLocalLoopCapture>>,
@@ -3337,7 +3340,7 @@ export const evaluateElements = (
                 ...(localConst?.kind === "const-expression" ? {
                   captureForFrame: () => {
                     const budget = localLoopCapture.budgetForNext();
-                    expressionProbe = reachIndex ? createLocalLoopExpressionProbe(localConst, "ordered", budget, reachIndex) : undefined;
+                    expressionProbe = reachIndex ? createLocalLoopExpressionProbe(localConst, "ordered", budget, reachIndex, choiceMember) : undefined;
                     return expressionProbe?.capture;
                   }
                 } : {}),
@@ -3374,6 +3377,10 @@ export const evaluateElements = (
                 return;
               }
               if (!provenConst || !localConst) {
+                if (member?.kind === "choice" || member?.kind === "none") {
+                  localLoopCapture.finish("aborted");
+                  return;
+                }
                 localLoopCapture.retire(context.iterationIndex, position, witness,
                   { kind: "success", value: member ?? { kind: "number", value: position }, nodes: 1 }, member);
                 return;
@@ -3521,7 +3528,7 @@ export const evaluateElements = (
         const expressionBudget = localLoopCapture && provenConst && localConst?.kind === "const-expression"
           ? localLoopCapture.budgetForNext() : undefined;
         const expressionProbe = reachIndex && localLoopCapture && provenConst && localConst?.kind === "const-expression"
-          ? createLocalLoopExpressionProbe(localConst, "generic", expressionBudget, reachIndex) : undefined;
+          ? createLocalLoopExpressionProbe(localConst, "generic", expressionBudget, reachIndex, choiceMember) : undefined;
         if (localLoopCapture && provenConst) {
           localRangeFrameObservers?.set(childAncestorIterationVariables, {
             ...(expressionProbe ? { capture: expressionProbe.capture } : {}),
@@ -3564,6 +3571,8 @@ export const evaluateElements = (
             if (localConst.kind === "const-expression") {
               retireConstExpression(localLoopCapture, iterationIndex, iterationVariable.value, witness, observed, expressionProbe, member);
             } else retireConstName(localLoopCapture, iterationIndex, iterationVariable.value, witness, observed, member);
+          } else if (member?.kind === "choice" || member?.kind === "none") {
+            localLoopCapture.finish("aborted");
           } else localLoopCapture.retire(iterationIndex, iterationVariable.value, witness,
             { kind: "success", value: member ?? { kind: "number", value: iterationVariable.value }, nodes: 1 }, member);
         }

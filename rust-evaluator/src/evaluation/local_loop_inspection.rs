@@ -1,8 +1,10 @@
 //! Request-local proof for a single authored numeric root range.
 //! Only the actual expansion/ordered Exit can supply a row.
 use super::scalars::{
+    decode_scalar_type,
     inspection::{InspectionFrame, InspectionSelector, OccurrenceBudget, OccurrenceValue},
-    ForGroupIterationContext, ScalarEvaluation, ScalarType, ScalarValue, TypedScalarExpression,
+    scalar_value_matches_type, ForGroupIterationContext, ScalarEvaluation, ScalarType, ScalarValue,
+    TypedScalarExpression,
 };
 use serde_json::{json, Value};
 use std::io::{self, Write};
@@ -404,10 +406,26 @@ impl LocalLoopInspection {
             if value.len() != 2 || id.is_empty() || id.len() > MAX_BYTES {
                 return None;
             }
-            let ty = match value.get("valueType")?.as_str()? {
-                "number" => ScalarType::Number,
-                "boolean" => ScalarType::Boolean,
-                "string" => ScalarType::String,
+            let wire_type = value.get("valueType")?;
+            let ty = match wire_type.as_str() {
+                Some("number") => ScalarType::Number,
+                Some("boolean") => ScalarType::Boolean,
+                Some("string") => ScalarType::String,
+                None if wire_type["kind"] == "choice"
+                    || wire_type["kind"] == "optional"
+                        && wire_type.pointer("/valueType/kind").and_then(Value::as_str)
+                            == Some("number") =>
+                {
+                    bounded_json_bytes(wire_type, MAX_BYTES)?;
+                    let decoded = decode_scalar_type(wire_type).ok()?;
+                    if let ScalarType::Choice { options } = &decoded {
+                        let unique = options.iter().collect::<std::collections::HashSet<_>>();
+                        if options.is_empty() || unique.len() != options.len() {
+                            return None;
+                        }
+                    }
+                    decoded
+                }
                 _ => return None,
             };
             Some((id.into(), ty))
@@ -423,6 +441,15 @@ impl LocalLoopInspection {
             }
             _ => return None,
         };
+        if collection.as_ref().is_some_and(|(_, ty)| {
+            matches!(ty, ScalarType::Optional { .. } | ScalarType::Choice { .. })
+        }) && (fields.contains_key("ancestor")
+            || !address
+                .as_ref()
+                .is_some_and(|address| address.lexical.is_none()))
+        {
+            return None;
+        }
         let condition = if selection.get("kind")?.as_str()? == "condition" {
             if collection.is_some() != fields.contains_key("ancestor") {
                 return None;
@@ -669,25 +696,21 @@ impl LocalLoopInspection {
         selected: bool,
     ) -> bool {
         if let Some((value_id, kind)) = self.collection.as_ref().filter(|_| selected) {
-            let kind = match kind {
-                ScalarType::Number => "number",
-                ScalarType::Boolean => "boolean",
-                ScalarType::String => "string",
-                _ => return false,
+            let exact_type = |field: &str| match kind {
+                ScalarType::Number => element[field]["kind"] == "number",
+                ScalarType::Boolean => element[field]["kind"] == "boolean",
+                ScalarType::String => element[field]["kind"] == "string",
+                ScalarType::Optional { .. } | ScalarType::Choice { .. } => {
+                    element[field] == self.selector["collection"]["valueType"]
+                }
             };
             element
                 .get("iterationSource")
                 .and_then(Value::as_str)
                 .is_some()
                 && element["iterationSourceValueId"].as_str() == Some(value_id)
-                && element
-                    .pointer("/iterationElementType/kind")
-                    .and_then(Value::as_str)
-                    == Some(kind)
-                && element
-                    .pointer("/iterationElementValueType/kind")
-                    .and_then(Value::as_str)
-                    == Some(kind)
+                && exact_type("iterationElementType")
+                && exact_type("iterationElementValueType")
                 && (scalar_overrides || count == 0)
         } else {
             !scalar_overrides
@@ -716,7 +739,39 @@ impl LocalLoopInspection {
         } else {
             remaining
         };
-        match observed_primitive(ty, actual, member_budget) {
+        let observed = match ty {
+            ScalarType::Optional { .. } | ScalarType::Choice { .. } => match actual {
+                None => Observed::Unreached,
+                Some(ScalarEvaluation::Error { .. }) => Observed::Failed,
+                Some(ScalarEvaluation::Ok { r#type, value })
+                    if r#type == ty && scalar_value_matches_type(ty, value) =>
+                {
+                    match value {
+                        ScalarValue::None => Observed::Value(json!({"kind":"none"})),
+                        ScalarValue::Number(number) if number.is_finite() => {
+                            Observed::Value(json!({"kind":"number","value":number}))
+                        }
+                        ScalarValue::Choice { value, options } => {
+                            let wire_options = &self.selector["collection"]["valueType"]["options"];
+                            if value.len() > member_budget
+                                || bounded_json_bytes(wire_options, member_budget - value.len())
+                                    .is_none()
+                            {
+                                Observed::Budget
+                            } else {
+                                Observed::Value(
+                                    json!({"kind":"choice","value":value,"options":options}),
+                                )
+                            }
+                        }
+                        _ => Observed::Unproven,
+                    }
+                }
+                _ => Observed::Unproven,
+            },
+            _ => observed_primitive(ty, actual, member_budget),
+        };
+        match observed {
             Observed::Value(value) => {
                 let size = bounded_json_bytes(&value, member_budget).ok_or(Observed::Budget)?;
                 Ok((Some(value), remaining - size))
@@ -890,6 +945,13 @@ impl LocalLoopInspection {
             nodes,
             bytes,
             exhausted: std::cell::Cell::new(false),
+            choice_member: self.collection.as_ref().and_then(|(_, ty)| {
+                if let ScalarType::Choice { .. } = ty {
+                    Some((self.selector["iterationBindingId"].as_str()?, ty))
+                } else {
+                    None
+                }
+            }),
         };
         match InspectionFrame::for_loop_occurrence(&address.selector, root, state, &budget) {
             Some(frame) => {

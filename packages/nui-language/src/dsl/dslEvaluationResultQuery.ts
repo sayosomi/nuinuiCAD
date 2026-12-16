@@ -25,7 +25,7 @@ import { tokenizeScalarExpression, type ScalarExpressionToken } from "../scalars
 import { getBuiltinFunctionDefinition, isScalarBuiltinParameterType } from "../scalars/builtinFunctions";
 import type { ScalarExpressionResolvedGeometryTarget, TypedScalarCallExpressionNode,
   TypedScalarExpression, TypedScalarGeometryPropertyReferenceNode } from "../scalars/typedExpressionAst";
-import type { ScalarEvaluation, ScalarValue } from "../scalars/types";
+import { scalarTypesEqual, type ChoiceScalarType, type ScalarEvaluation, type ScalarValue } from "../scalars/types";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslSpan } from "./dslTypes";
@@ -924,7 +924,8 @@ const selectionForInitializer = (
   proveDrawable?: DrawableProof, staticDrawableOnly = false, admitsNode?: (node: TypedScalarExpression) => boolean,
   moduleReferenceAt?: (node: Extract<TypedScalarExpression, { kind: "reference" }>) => ModuleScalarReference | null | undefined,
   proveCollection?: CollectionInspectionProof, proveOptional?: OptionalInspectionProof, recordFieldAt?: RecordFieldReadProofFor,
-  nodeBudget = maxInspectionNodes
+  nodeBudget = maxInspectionNodes,
+  isLoopChoiceComparison?: (node: TypedScalarExpression) => boolean
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
   const length = logicalText.length;
   const local = typeof selection === "number" ? selection : selection.caret;
@@ -1000,7 +1001,7 @@ const selectionForInitializer = (
         nameSpan: node.elementNameSpan, span: { start: node.span.start, end: indexed.brackets.end }, index: indexed.index }) : null;
     if ((node.kind === "collectionIndex" || indexed) && !array) return null;
     if (indexed && array && array.open.span.start !== indexed.brackets.start) return null;
-    const children = inspectionChildren(node, proveDrawable, proveCollection, proveOptional);
+    const children = isLoopChoiceComparison?.(node) ? [] : inspectionChildren(node, proveDrawable, proveCollection, proveOptional);
     if (!children || visited.size + stack.length + children.length > nodeBudget) return null;
     for (const child of children) {
       if (child.node.span.start < node.span.start || child.node.span.end > node.span.end) return null;
@@ -2103,7 +2104,7 @@ export type DslLocalRangeInspectionSite = {
   scopeId: string;
   iterationBindingId: string;
   requiresExecutionOrdering: boolean;
-  collection?: { valueId: string; valueType: Primitive };
+  collection?: { valueId: string; valueType: Primitive | { kind: "optional"; valueType: { kind: "number" } } | ChoiceScalarType };
   ancestor?: { ownerId: string; lineage?: readonly string[] };
   sourceRevision: number;
   token: { from: number; to: number };
@@ -2168,11 +2169,22 @@ export const queryDslLocalRangeInspectionSite = (
   if (!ownerStatementId || !ownerElementId || loop?.type !== "forGroup" || loop.id !== ownerElementId ||
       statementMap.statementIndexByStatementId?.get(ownerStatementId) !== headerIndex ||
       statementMap.byElementId.get(ownerElementId)?.statementIndex !== headerIndex) return null;
-  const collectionType = loop.iterationElementType?.kind;
+  const scalarMemberType = loop.iterationElementType;
+  const authoredMemberType = loop.iterationElementValueType;
+  const collectionType = scalarMemberType?.kind;
+  const rootSelectedConst = !onHeader && !header.enclosing && !lexical && !lexicalParent &&
+    statement.kind === "typedDeclaration" && statement.bindingKind === "const";
+  const exactCollectionType: NonNullable<DslLocalRangeInspectionSite["collection"]>["valueType"] | undefined =
+    primitive(collectionType) && authoredMemberType?.kind === collectionType ? collectionType
+      : rootSelectedConst && scalarMemberType?.kind === "optional" && authoredMemberType?.kind === "optional" &&
+        scalarMemberType.valueType.kind === "number" && authoredMemberType.valueType.kind === "number"
+        ? { kind: "optional", valueType: { kind: "number" } }
+      : rootSelectedConst && scalarMemberType?.kind === "choice" && authoredMemberType?.kind === "choice" &&
+        scalarTypesEqual(scalarMemberType, authoredMemberType) ? scalarMemberType : undefined;
   const collection = header.forSource !== undefined && loop.iterationSource === header.forSource &&
-    loop.iterationSourceValueId && primitive(collectionType) && loop.iterationElementValueType?.kind === collectionType &&
+    loop.iterationSourceValueId && exactCollectionType !== undefined &&
     compiled.scalarProgram?.collectionValues?.some(entry => entry.valueId === loop.iterationSourceValueId)
-    ? { valueId: loop.iterationSourceValueId, valueType: collectionType } : undefined;
+    ? { valueId: loop.iterationSourceValueId, valueType: exactCollectionType } : undefined;
   if (header.forSource !== undefined ? !collection : loop.iterationSource !== undefined) return null;
   let ancestor: DslLocalRangeInspectionSite["ancestor"];
   if (header.enclosing) {
@@ -2214,10 +2226,16 @@ export const queryDslLocalRangeInspectionSite = (
   const slot = catalog.scopeIndex.forGroupIterationSlots.get(scopeId);
   const iterationBindingId = `binding:iteration:${ownerStatementId}`;
   const binder = catalog.bindingsById.get(iterationBindingId);
+  const memberType = collection?.valueType;
+  const declaredMember = binder?.declaredType;
+  const binderTypeMatches = memberType === undefined || typeof memberType === "string"
+    ? declaredMember?.kind === (memberType ?? "number")
+    : memberType.kind === "optional" ? declaredMember?.kind === "optional" && declaredMember.valueType.kind === "number"
+      : declaredMember?.kind === "choice" && scalarTypesEqual(memberType, declaredMember);
   if (scope?.kind !== "forGroup" || scope.parentId !== (ancestor ? `for:${ancestor.ownerId}` : catalog.scopeIndex.rootScopeId) ||
       scope.openingStatementIndex !== headerIndex || scope.exitStatementIndex === undefined ||
       site.start >= scope.exitStatementIndex || slot?.statementIndex !== headerIndex || !slot.nameSpan ||
-      binder?.kind !== "iteration" || binder.effectiveScopeId !== scopeId || binder.declaredType?.kind !== (collection?.valueType ?? "number") ||
+      binder?.kind !== "iteration" || binder.effectiveScopeId !== scopeId || !binderTypeMatches ||
       binder.name !== slot.name || !binder.nameSpan || !sameSpan(binder.nameSpan, slot.nameSpan)) return null;
 
   const identity = {
@@ -2288,8 +2306,22 @@ export const queryDslLocalRangeInspectionSite = (
       (owner.iterationBindingId !== undefined && owner.iterationBindingId !== iterationBindingId) ||
       version.initialState.kind === "poisoned" || !root || !primitive(version.declaredType.kind)) return null;
   const onName = classifyDslCaretHit(caretSpan(statement.nameSpan), site.local, site.logical.logicalText.length) !== "none";
+  const choiceMember = typeof memberType === "object" && memberType.kind === "choice" ? memberType : undefined;
+  const isLoopChoiceComparison = choiceMember ? (node: TypedScalarExpression): boolean => {
+    if (node.kind !== "binary" || node.type?.kind !== "boolean" ||
+        (node.operator !== "==" && node.operator !== "!=")) return false;
+    const operandsMatch = (ref: TypedScalarExpression, literal: TypedScalarExpression) =>
+      ref.kind === "reference" && ref.bindingId === iterationBindingId && ref.type?.kind === "choice" &&
+      scalarTypesEqual(ref.type, choiceMember) && literal.kind === "choiceLiteral" &&
+      literal.type?.kind === "choice" && scalarTypesEqual(literal.type, choiceMember) &&
+      choiceMember.options.includes(literal.value) &&
+      [ref, literal].every(operand => operand.span.start >= node.span.start &&
+        operand.span.start < operand.span.end && operand.span.end <= node.span.end);
+    return operandsMatch(node.left, node.right) || operandsMatch(node.right, node.left);
+  } : undefined;
   const selection = selectionForInitializer(compiled, site.logical.logicalText, statement.payloadSpans.initializer, root,
-    onName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local);
+    onName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local,
+    undefined, false, undefined, undefined, undefined, undefined, undefined, maxInspectionNodes, isLoopChoiceComparison);
   const valueType = selection?.node.type?.kind;
   if (!selection || !primitive(valueType)) return null;
   const token = projectToken(onName ? statement.nameSpan : selection.tokenSpan);

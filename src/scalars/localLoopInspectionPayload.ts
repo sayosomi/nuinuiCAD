@@ -13,6 +13,26 @@ const shape = (value: Record<string, unknown>, keys: readonly string[]) =>
 const id = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= maxBytes;
 const valueKinds = ["number", "boolean", "string"] as const;
 const natural = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+type MemberType = NonNullable<LocalLoopInspectionSelector["collection"]>["valueType"];
+const exactMemberType = (value: unknown): value is MemberType => {
+  if (valueKinds.some(kind => kind === value)) return true;
+  if (!record(value)) return false;
+  if (value.kind === "optional") {
+    return shape(value, ["kind", "valueType"]) && record(value.valueType) &&
+      shape(value.valueType, ["kind"]) && value.valueType.kind === "number";
+  }
+  if (value.kind !== "choice" || !shape(value, ["kind", "options"]) || !Array.isArray(value.options) ||
+      !value.options.length || value.options.length > 256) return false;
+  let remaining = maxBytes;
+  return value.options.every(option => id(option) && (remaining -= option.length) >= 0) &&
+    new Set(value.options).size === value.options.length;
+};
+
+const sameMemberType = (left: MemberType | undefined, right: MemberType | undefined): boolean =>
+  left === right || typeof left === "object" && typeof right === "object" &&
+    (left.kind === "optional" ? right.kind === "optional" && left.valueType.kind === right.valueType.kind
+      : right.kind === "choice" && left.options.length === right.options.length &&
+        left.options.every((option, index) => option === right.options[index]));
 
 export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspectionSelector | undefined => {
   if (!record(value) || !shape(value, [
@@ -22,9 +42,14 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
   ]) || !id(value.ownerStatementId) || value.ownerElementId !== value.ownerStatementId ||
       value.scopeId !== `for:${value.ownerStatementId}` || value.iterationBindingId !== `binding:iteration:${value.ownerStatementId}` ||
       typeof value.requiresExecutionOrdering !== "boolean" || !record(value.selected)) return undefined;
-  if (Object.hasOwn(value, "collection") && (!record(value.collection) || !shape(value.collection, ["valueId", "valueType"]) ||
-      !id(value.collection.valueId) || !valueKinds.some(kind => kind === (value.collection as Record<string, unknown>).valueType))) return undefined;
   const selected = value.selected;
+  if (Object.hasOwn(value, "collection")) {
+    if (!record(value.collection) || !shape(value.collection, ["valueId", "valueType"]) ||
+        !id(value.collection.valueId) || !exactMemberType(value.collection.valueType)) return undefined;
+    if (typeof value.collection.valueType === "object" &&
+        ((selected.kind !== "const-name" && selected.kind !== "const-expression") ||
+          Object.hasOwn(value, "ancestor") || Object.hasOwn(selected, "lexical"))) return undefined;
+  }
   if (Object.hasOwn(value, "ancestor")) {
     const ancestor = value.ancestor;
     if (!record(ancestor) || !shape(ancestor, ["ownerId", ...(Object.hasOwn(ancestor, "lineage") ? ["lineage"] : [])]) ||
@@ -93,11 +118,25 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
   let previousPath: LocalLoopInspectionResult["rows"][number]["path"];
   const depth = localLoopAncestorIds(selector).length + 1;
   let route: unknown;
-  const expected = selector.selected.kind === "binder" ? selector.collection?.valueType ?? "number" : selector.selected.valueType;
+  const memberType = selector.collection?.valueType;
+  const expected = selector.selected.kind === "binder"
+    ? typeof memberType === "string" ? memberType : "number"
+    : selector.selected.valueType;
   const validValue = (candidate: unknown, kind: typeof valueKinds[number], remaining: number): candidate is Record<string, unknown> =>
     record(candidate) && shape(candidate, ["kind", "value"]) && candidate.kind === kind && typeof candidate.value === kind &&
       (kind !== "number" || Number.isFinite(candidate.value)) &&
       (kind !== "string" || (candidate.value as string).length <= remaining);
+  const validMember = (candidate: unknown, type: MemberType, remaining: number): boolean => {
+    if (typeof type === "string") return validValue(candidate, type, remaining);
+    if (!record(candidate)) return false;
+    if (type.kind === "optional") {
+      return candidate.kind === "none" ? shape(candidate, ["kind"]) : validValue(candidate, "number", remaining);
+    }
+    return shape(candidate, ["kind", "value", "options"]) && candidate.kind === "choice" &&
+      typeof candidate.value === "string" && type.options.includes(candidate.value) &&
+      Array.isArray(candidate.options) && candidate.options.length === type.options.length &&
+      type.options.every((option, index) => option === (candidate.options as unknown[])[index]);
+  };
   for (const row of value.rows) {
     if (!record(row) || !shape(row, [
       "route", "terminal", "ordinal", "binder", "value", "nodes", ...(selector.collection ? ["member"] : []), ...(selector.ancestor ? ["path"] : [])
@@ -111,7 +150,7 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
         !(row.route === "generic" ? row.terminal === "retired" :
           row.route === "ordered" && row.terminal === "committed" && selector.requiresExecutionOrdering) ||
         !validValue(row.value, expected, maxBytes - total) ||
-        (selector.collection && (!validValue(row.member, selector.collection.valueType, maxBytes - total) || (!selector.ancestor && row.binder !== row.ordinal))) ||
+        (selector.collection && (!validMember(row.member, selector.collection.valueType, maxBytes - total) || (!selector.ancestor && row.binder !== row.ordinal))) ||
         (selector.selected.kind === "binder" &&
           row.value.value !== (record(row.member) ? row.member.value : row.binder))) return undefined;
     if (selector.ancestor) {
@@ -145,7 +184,7 @@ export const sameLocalLoopInspectionSelector = (
       left.ownerStatementId !== right.ownerStatementId || left.scopeId !== right.scopeId ||
       left.iterationBindingId !== right.iterationBindingId ||
       left.requiresExecutionOrdering !== right.requiresExecutionOrdering ||
-      left.collection?.valueId !== right.collection?.valueId || left.collection?.valueType !== right.collection?.valueType ||
+      left.collection?.valueId !== right.collection?.valueId || !sameMemberType(left.collection?.valueType, right.collection?.valueType) ||
       left.ancestor?.ownerId !== right.ancestor?.ownerId ||
       left.ancestor?.lineage?.length !== right.ancestor?.lineage?.length ||
       left.ancestor?.lineage?.some((id, index) => id !== right.ancestor?.lineage?.[index]) ||

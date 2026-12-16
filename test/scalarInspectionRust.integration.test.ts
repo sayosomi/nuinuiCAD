@@ -4524,7 +4524,7 @@ describe("#2468 C1/C2 nonprimitive admission boundaries", () => {
     [ "record-independent", 'record Pair(x: number, label: string)\nconst entries: Pair[] = [Pair(x: 1, label: "one"), Pair(x: 2, label: "two")]', "12", [12, 12] ],
     [ "optional empty", "const entries: number?[] = []", "(item ?? 0) + 10", [] ],
     [ "choice empty", "const entries: choice(left, right)[] = []", "if (item == @left) { 11 } else { 12 }", [] ],
-  ] as const)("characterizes %s ordinary results without assuming nonprimitive inspection admission", async (lane, declaration, read, xs) => {
+  ] as const)("characterizes %s ordinary results and bounded authored inspection", async (lane, declaration, read, xs) => {
     const source = loop([declaration], read);
     const fixture = fixtureFromSource(source, true);
     const options = optionsFor(fixture);
@@ -4534,7 +4534,8 @@ describe("#2468 C1/C2 nonprimitive admission boundaries", () => {
     const lines = source.split("\n");
     const line = lines.findIndex(text => text.includes("const selected"));
     const selected = queryDslLocalRangeInspectionSite(doc, { line, character: lines[line]!.indexOf("selected") + 1 });
-    if (lane === "primitive") expect(selected?.selected.kind).toEqual("const-name");
+    const admitted = lane !== "record-independent";
+    if (admitted) expect(selected?.selected.kind).toEqual("const-name");
     else expect(selected).toBeNull();
     const selector = selected ? localLoopInspectionSelectorFor(selected) : undefined;
     const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
@@ -4555,7 +4556,7 @@ describe("#2468 C1/C2 nonprimitive admission boundaries", () => {
         expect(rows.map(row => evaluated.computedGeometry.get(row.generatedElementId))).toEqual(
           xs.map(x => expect.objectContaining({ kind: "point", x, y: 0 }))
         );
-        if (lane === "primitive") expect(evaluated.localLoopInspectionResult).toMatchObject({
+        if (admitted) expect(evaluated.localLoopInspectionResult).toMatchObject({
           status: "complete", rows: xs.map((value, ordinal) => ({ ordinal, terminal: "retired", value: { kind: "number", value } })),
         });
         else expect(evaluated.localLoopInspectionResult).toBeUndefined();
@@ -4563,6 +4564,106 @@ describe("#2468 C1/C2 nonprimitive admission boundaries", () => {
     } finally { await rust.dispose(); }
   });
 });
+
+it.each(([
+  { label: "optional", type: "number?", array: "[1, none, 2]", read: "(item ?? 0) + 10", values: [11, 10, 12],
+    token: "??", child: [1, 0, 2], childKind: "number", skipped: { token: "0", value: 0, ordinal: 1 }, members: [
+      { kind: "number", value: 1 }, { kind: "none" }, { kind: "number", value: 2 }
+    ], authored: { kind: "optional", valueType: { kind: "number" } } },
+  { label: "choice", type: "choice(left, right)", array: "[@left, @right]", read: "if (item == @left) { 11 } else { 12 }", values: [11, 12],
+    token: "==", child: [true, false], childKind: "boolean", skipped: { token: "11", value: 11, ordinal: 0 }, members: [
+      { kind: "choice", options: ["left", "right"], value: "left" },
+      { kind: "choice", options: ["left", "right"], value: "right" }
+    ], authored: { kind: "choice", options: ["left", "right"] } },
+] as const).flatMap(lane => [false, true].map(ordered => ({ ...lane, ordered }))))(
+  "#2468 C2 proves authored root $label through the existing runtime (ordered document=$ordered)",
+  async ({ type, array, read, values, authored, ordered, token, child, childKind, members, skipped }) => {
+    const prefix = ordered ? [
+      "for other in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const declaration = `  const selected: number = ${read}`;
+    const fixture = fixtureFromSource([
+      "nui 1", ...prefix, `const entries: ${type}[] = ${array}`, "for item in entries {",
+      declaration, "  point Result = coordinate(x: selected, y: 0)", "}"
+    ].join("\n"), true);
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const options = optionsFor(fixture);
+    const loop = fixture.elements.find(element => element.type === "forGroup" && element.iterationSource === "entries");
+    if (loop?.type !== "forGroup" || !loop.iterationSourceValueId) throw new Error("missing canonical collection loop");
+    expect(loop.iterationElementType).toEqual(authored);
+    expect(loop.iterationElementValueType).toEqual(authored);
+    expect(options.scalarProgram?.collectionValues?.filter(value => value.valueId === loop.iterationSourceValueId)).toHaveLength(1);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    expect(Boolean(input.bindingVersions)).toBe(ordered);
+    expect(input.inspectionSelector).toBeUndefined();
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const ordinaryRust = await rust.evaluateInput(input);
+      const ordinaryTs = evaluateElementsReferencePayload(fixture.elements, options);
+      for (const payload of [ordinaryTs, ordinaryRust]) {
+        expect(payload.errors).toEqual([]);
+        expect(payload.localLoopInspectionResult).toBeUndefined();
+        const evaluated = evaluationPayloadToResult(payload);
+        const point = fixture.elements.find(element => element.name === "Result");
+        if (!point) throw new Error("missing authored point");
+        const rows = evaluated.forGroupGeneratedRows?.filter(row => row.templateElementId === point.id) ?? [];
+        expect(rows.map(row => row.occurrencePath.map(step => step.iterationIndex))).toEqual(values.map((_, ordinal) => [ordinal]));
+        expect(rows.map(row => evaluated.computedGeometry.get(row.generatedElementId))).toEqual(
+          values.map(x => expect.objectContaining({ kind: "point", x, y: 0 })));
+      }
+      for (const [caret, expected, kind, reached] of [
+        ["selected", values, "number", undefined],
+        [token, child, childKind, undefined],
+        [skipped.token, [skipped.value], "number", skipped.ordinal]
+      ] as const) {
+        const selected = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+          line: 3 + prefix.length, character: declaration.indexOf(caret)
+        });
+        if (!selected || (selected.selected.kind !== "const-name" && selected.selected.kind !== "const-expression")) {
+          throw new Error(`missing canonical C2 selection for ${caret}`);
+        }
+        expect(selected.collection).toEqual({ valueId: loop.iterationSourceValueId, valueType: authored });
+        const localLoopInspectionSelector = localLoopInspectionSelectorFor(selected);
+        const request = { ...options, localLoopInspectionSelector };
+        const rustInput = buildRustEvaluationInput(fixture.elements, request);
+        expect(rustInput.inspectionSelector).toEqual({ mode: "localRange", selector: localLoopInspectionSelector });
+        const native = await rust.evaluateInput(rustInput);
+        const ts = evaluateElementsReferencePayload(fixture.elements, request);
+        for (const [payload, baseline] of [[native, ordinaryRust], [ts, ordinaryTs]] as const) {
+          const { localLoopInspectionResult, ...withoutInspection } = payload;
+          expect(withoutInspection).toEqual(baseline);
+          expect(localLoopInspectionResult).toMatchObject({
+            selector: localLoopInspectionSelector, status: "complete", failed: false, unreached: reached !== undefined,
+            rows: expected.map((value, index) => {
+              const ordinal = reached ?? index;
+              return { ordinal, binder: ordinal, member: members[ordinal], value: { kind, value },
+                route: ordered ? "ordered" : "generic", terminal: ordered ? "committed" : "retired" };
+            })
+          });
+          expect(evaluationPayloadToResult(payload).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+        }
+        expect(native.localLoopInspectionResult).toEqual(ts.localLoopInspectionResult);
+        const wrongType = authored.kind === "choice" ? { ...authored, options: ["right", "left"] } : "number";
+        const forged = await rust.evaluateInput({ ...rustInput, inspectionSelector: {
+          mode: "localRange", selector: { ...localLoopInspectionSelector,
+            collection: { valueId: loop.iterationSourceValueId, valueType: wrongType } }
+        } });
+        expect(forged).toEqual(ordinaryRust);
+        const reported = native.localLoopInspectionResult!;
+        const [first, ...rest] = reported.rows;
+        const wrongMember = authored.kind === "choice"
+          ? { kind: "choice" as const, value: "left", options: ["right", "left"] }
+          : { kind: "boolean" as const, value: true };
+        expect(evaluationPayloadToResult({ ...native, localLoopInspectionResult: {
+          ...reported, rows: [{ ...first!, member: wrongMember }, ...rest]
+        } }).localLoopInspectionResult).toBeUndefined();
+      }
+    } finally { await rust.dispose(); }
+  }
+);
 
 describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
   const moduleRows = ["nui 1", "module Mark() {", "  for i in range(min: 0, max: 1, step: 1) {",

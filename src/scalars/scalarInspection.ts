@@ -266,6 +266,7 @@ export const createScalarInspectionCapture = (
     onExhausted: () => void;
     onTarget?: (root: TypedScalarExpression, target: TypedScalarExpression) => void;
     onTargetEvaluation?: (evaluation: ScalarEvaluation) => void;
+    isLoopChoiceComparison?: (node: TypedScalarExpression) => boolean;
   }
 ): ScalarInspectionCapture => {
   let remainingNodes = Math.min(MAX_NODES, limits?.nodes ?? MAX_NODES);
@@ -338,13 +339,15 @@ export const createScalarInspectionCapture = (
         }
         if (selector.ownerKind === "drawableNumeric" && !isStaticDrawableNumericInspectionNode(node) ||
             selector.mode === "transformation" && !isStaticTransformationNumericInspectionNode(node)) return undefined;
-        const children = childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits,
+        const choiceComparison = node.kind === "binary" && limits?.isLoopChoiceComparison?.(node);
+        const children = choiceComparison ? [] : childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits,
           selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional));
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;
-        const witness = node.kind === "valueMatch" ? node.scrutinee :
-          node.kind === "binary" && node.operator === "??" ? node.left : null;
-        if (witness) {
+        const witnesses = choiceComparison && node.kind === "binary" ? [node.left, node.right]
+          : node.kind === "valueMatch" ? [node.scrutinee]
+          : node.kind === "binary" && node.operator === "??" ? [node.left] : [];
+        for (const witness of witnesses) {
           if (!spanValid(witness.span) || witness.span.start < node.span.start || witness.span.end > node.span.end ||
               childrenByNode.has(witness) || controlWitnesses.has(witness)) return undefined;
           if (limits) {

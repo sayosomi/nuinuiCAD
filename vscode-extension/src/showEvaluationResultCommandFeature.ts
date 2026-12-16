@@ -97,6 +97,10 @@ const successRowFor = (
   };
 };
 
+const loopMemberLabel = (member: NonNullable<LocalLoopInspectionResult["rows"][number]["member"]>) =>
+  member.kind === "none" ? "none" : member.kind === "choice" ? `@${member.value}`
+    : successRowFor(member, { expression: "" }).valueLabel;
+
 const drawableFields = {
   en: { coordinates: "Coordinates", x: "x", y: "y", radius: "Radius", start: "Start point",
     end: "End point", center: "Center point", anchor: "Anchor", origin: "Origin", startAngleDeg: "Start angle",
@@ -374,9 +378,9 @@ export const registerVscodeShowEvaluationResultFeature = ({
             ...successRowFor(row.value, { expression }),
             ...(distinguish ? { documentationDetail: row.path
               ? `${text.iteration} ${row.path.map(step => step.ordinal + 1).join(" / ")} (${row.path.map((step, index, path) => index === path.length - 1 && row.member
-                ? successRowFor(row.member, { expression }).valueLabel : numberText(step.binder)).join(" / ")})`
+                ? loopMemberLabel(row.member) : numberText(step.binder)).join(" / ")})`
               : `${text.iteration} ${row.ordinal + 1} (${row.member
-                ? successRowFor(row.member, { expression }).valueLabel : numberText(row.binder)})` } : {})
+                ? loopMemberLabel(row.member) : numberText(row.binder)})` } : {})
           }));
         }
         more = visible.length < result.rows.length ? { label: text.more, alwaysShow: true } : undefined;

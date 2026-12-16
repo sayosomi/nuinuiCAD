@@ -1,10 +1,12 @@
-import type { DslLocalRangeInspectionSite, ScalarEvaluation, ScalarValue, TypedScalarExpression } from "@nuinuicad/nui-language";
+import { scalarTypesEqual, scalarValueMatchesType, type DslLocalRangeInspectionSite, type ScalarEvaluation,
+  type ScalarValue, type TypedScalarExpression } from "@nuinuicad/nui-language";
 import { createScalarInspectionCapture, type ScalarInspectionCapture, type ScalarInspectionFrame } from "./scalarInspection";
 
 const rowLimit = 1_000;
 const nodeLimit = 20_000;
 const byteLimit = 1_048_576;
 type PrimitiveValue = Extract<ScalarValue, { kind: "number" | "boolean" | "string" }>;
+type MemberType = NonNullable<DslLocalRangeInspectionSite["collection"]>["valueType"];
 export type LocalLoopInspectionSelector = Omit<DslLocalRangeInspectionSite, "token" | "expression" | "sourceRevision">;
 export const localLoopInspectionSelectorFor = (site: DslLocalRangeInspectionSite): LocalLoopInspectionSelector => ({
   ownerStatementId: site.ownerStatementId,
@@ -28,7 +30,7 @@ export type LocalLoopInspectionRow = Terminal & {
   ordinal: number;
   binder: number;
   nodes: number;
-  member?: PrimitiveValue;
+  member?: ScalarValue;
   path?: readonly { ordinal: number; binder: number }[];
   value: PrimitiveValue;
 };
@@ -57,6 +59,20 @@ const validValue = (value: PrimitiveValue, expected: PrimitiveValue["kind"]) => 
   (value.kind === "number" ? Number.isFinite(value.value) :
     value.kind === "string" ? typeof value.value === "string" : typeof value.value === "boolean");
 
+export const localLoopMemberTypeMatches = (
+  expected: MemberType, actual: ScalarEvaluation["type"] | undefined
+): boolean => typeof expected === "string" ? actual?.kind === expected
+  : expected.kind === "optional" ? actual?.kind === "optional" && actual.valueType.kind === "number"
+    : actual?.kind === "choice" && scalarTypesEqual(expected, actual);
+
+export const localLoopMemberMatches = (expected: MemberType, value: ScalarValue): boolean => {
+  if (value.kind === "number" && !Number.isFinite(value.value)) return false;
+  if (typeof expected === "string") {
+    return (value.kind === "number" || value.kind === "boolean" || value.kind === "string") && validValue(value, expected);
+  }
+  return scalarValueMatchesType(expected, value);
+};
+
 /**
  * Collect from a single canonical root range invocation, not from its generated
  * geometry or final binding history. The owner supplies the actual preparation
@@ -84,13 +100,17 @@ export const createLocalLoopInspectionCapture = (
   let truncated = false;
   let unreached = false;
   let failed = false;
-  const expected = selector.selected.kind === "binder" ? selector.collection?.valueType ?? "number" : selector.selected.valueType;
+  const collectionType = selector.collection?.valueType;
+  if (selector.selected.kind === "binder" && typeof collectionType === "object") return undefined;
+  const expected = selector.selected.kind === "binder"
+    ? typeof collectionType === "string" ? collectionType : "number"
+    : selector.selected.valueType;
 
   return {
     /** The observer must not allocate a frame larger than this request budget. */
     budgetForNext: () => valid && !completed && !truncated && rows.length < rowLimit && remainingBytes > 0 && remainingNodes > identityNodes
       ? { nodes: remainingNodes - identityNodes, bytes: remainingBytes } : undefined,
-    retire(ordinal: number, binder: number, witness: Terminal, outcome: Outcome, member?: PrimitiveValue, ancestry?: { prefix: NonNullable<LocalLoopInspectionRow["path"]>; innerOrdinal: number }) {
+    retire(ordinal: number, binder: number, witness: Terminal, outcome: Outcome, member?: ScalarValue, ancestry?: { prefix: NonNullable<LocalLoopInspectionRow["path"]>; innerOrdinal: number }) {
       if (!valid || completed || !natural(ordinal) || ordinal !== attempted ||
           (prepared.iterationCount !== undefined && ordinal >= prepared.iterationCount) ||
           !Number.isFinite(binder) || witness.route !== prepared.route ||
@@ -116,12 +136,12 @@ export const createLocalLoopInspectionCapture = (
       }
       if (outcome.kind !== "success" || !validValue(outcome.value, expected) ||
           !natural(outcome.nodes) || outcome.nodes === 0 ||
-          (selector.collection ? (!member || !validValue(member, selector.collection.valueType) || binder !== (ancestry?.innerOrdinal ?? ordinal))
+          (selector.collection ? (!member || !localLoopMemberMatches(selector.collection.valueType, member) || binder !== (ancestry?.innerOrdinal ?? ordinal))
             : member !== undefined) ||
           Boolean(ancestry) !== Boolean(selector.ancestor) ||
           (ancestry && (ancestry.prefix.length !== ancestorDepth || !natural(ancestry.innerOrdinal) ||
             !ancestry.prefix.every(step => natural(step.ordinal) && Number.isFinite(step.binder)))) ||
-          (selector.selected.kind === "binder" && (member ? outcome.value.value !== member.value : outcome.value.value !== binder))) {
+          (selector.selected.kind === "binder" && (member && member.kind !== "none" ? outcome.value.value !== member.value : outcome.value.value !== binder))) {
         valid = false;
         return;
       }
@@ -167,7 +187,8 @@ type SelectedExpression = Extract<LocalLoopInspectionSelector["selected"], { kin
 type ReachIdentity = { root: TypedScalarExpression; target: TypedScalarExpression };
 export const createLocalLoopExpressionProbe = (
   selected: SelectedExpression, route: Route, budget: { nodes: number; bytes: number } | undefined,
-  index: { target?: ReachIdentity }
+  index: { target?: ReachIdentity },
+  choiceMember?: { bindingId: string; type: Extract<MemberType, { kind: "choice" }> }
 ) => {
   let nodes = 0;
   let exhausted = !budget;
@@ -183,7 +204,19 @@ export const createLocalLoopExpressionProbe = (
   }, undefined, {
     ...budget, onNode: () => { nodes++; }, onExhausted: () => { exhausted = true; },
     onTarget: (root, target) => { index.target = { root, target }; witnessed = true; },
-    onTargetEvaluation: mark
+    onTargetEvaluation: mark,
+    ...(choiceMember ? { isLoopChoiceComparison: (node: TypedScalarExpression) => {
+      if (node.kind !== "binary" || node.type?.kind !== "boolean" ||
+          (node.operator !== "==" && node.operator !== "!=")) return false;
+      const operandsMatch = (ref: TypedScalarExpression, literal: TypedScalarExpression) =>
+        ref.kind === "reference" && ref.bindingId === choiceMember.bindingId && ref.type?.kind === "choice" &&
+        scalarTypesEqual(ref.type, choiceMember.type) && literal.kind === "choiceLiteral" &&
+        literal.type?.kind === "choice" && scalarTypesEqual(literal.type, choiceMember.type) &&
+        choiceMember.type.options.includes(literal.value) &&
+        [ref, literal].every(operand => operand.span.start >= node.span.start &&
+          operand.span.start < operand.span.end && operand.span.end <= node.span.end);
+      return operandsMatch(node.left, node.right) || operandsMatch(node.right, node.left);
+    } } : {})
   }) : undefined;
   let lightweight: ScalarInspectionFrame | undefined;
   let acceptedLightweight = false;
@@ -274,7 +307,7 @@ export const createNestedNumericLoopInspection = (selector: LocalLoopInspectionS
       stack.push(active);
       return {
         budgetForNext: () => selected ? capture?.budgetForNext() : undefined,
-        retire(ordinal: number, binder: number, witness: Terminal, value: Outcome, member?: PrimitiveValue) {
+        retire(ordinal: number, binder: number, witness: Terminal, value: Outcome, member?: ScalarValue) {
           if (!valid || stack.at(-1) !== active || ordinal !== active.next ||
               ordinal >= active.count || witness.route !== active.route || !Number.isFinite(binder) || (!selected && member !== undefined))
             return invalidate();

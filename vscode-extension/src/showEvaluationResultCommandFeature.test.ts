@@ -2579,17 +2579,46 @@ describe("#2468 actual Source picker lifecycle for local ranges", () => {
 it.each([
   ["optional", "const entries: number?[] = [1, none, 2]", "(item ?? 0) + 10"],
   ["choice", "const entries: choice(left, right)[] = [@left, @right]", "if (item == @left) { 11 } else { 12 }"],
-] as const)("#2468 does not start an inspection for a nonprimitive %s collection", async (_lane, declaration, read) => {
+] as const)("#2468 does not inspect or copy the nonprimitive %s header binder", async (_lane, declaration, read) => {
   const lines = ["nui 1", declaration, "for item in entries {",
     `  const selected: number = ${read}`, "  point Result = coordinate(x: selected, y: 0)", "}"];
   const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", true);
-  fixture.editor.selection.active = { line: 3, character: lines[3]!.indexOf("selected") + 2 };
+  fixture.editor.selection.active = { line: 2, character: lines[2]!.indexOf("item") + 1 };
   await run();
   expect(request).not.toHaveBeenCalled();
   expect(pickers[0]?.items).toEqual([expect.objectContaining({ label: "Close" })]);
   pickers[0]!.select(0);
   pickers[0]!.accept();
   expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["optional", "const entries: number?[] = [1, none, 2]", "(item ?? 0) + 10",
+    ["11", "10", "12"], ["1", "none", "2"]],
+  ["choice", "const entries: choice(left, right)[] = [@left, @right]", "if (item == @left) { 11 } else { 12 }",
+    ["11", "12"], ["@left", "@right"]],
+] as const)("#2468 presents the actual typed %s members on the registered command", async (_lane, collection, expression, values, members) => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const declaration = `  const selected: number = ${expression}`;
+    const { fixture, run, request, pickers } = setup([
+      "nui 1", collection, "for item in entries {", declaration, "  point Result = coordinate(x: selected, y: 0)", "}"
+    ].join("\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    fixture.editor.selection.active = { line: 3, character: declaration.indexOf("selected") };
+    await run();
+    const picker = pickers[0]!;
+    expect(picker.items).toMatchObject(values.map((label, index) => ({
+      label, description: `= ${expression}`, detail: `Iteration ${index + 1} (${members[index]})`
+    })));
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    picker.select(1);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(values[1]);
+    expect(request).toHaveBeenCalledOnce();
+  } finally { await rust.dispose(); }
 });
 
 it.each([
