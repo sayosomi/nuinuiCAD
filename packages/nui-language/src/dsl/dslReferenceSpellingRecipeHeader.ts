@@ -14,16 +14,18 @@ export const rootSimpleRecipeHeaderSpellingSiteAt = (
 ) => {
   const map = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
-  if (use.kind !== "transformation" || (use.construction !== "reverse" && use.construction !== "move" && use.construction !== "extend") ||
-      (use.construction === "move" ? use.targets.length !== 2 : use.targets.length !== 1) ||
-      use.sourceRevision !== source.sourceRevision || !compiled.document || compiled.moduleRuntimeContext ||
-      !namespace || !map || map.sourceRevision !== source.sourceRevision) return null;
-  const selected = selectDslCaretTarget(use.targets.flatMap((authored, ordinal) => {
+  if (use.kind !== "transformation" || use.sourceRevision !== source.sourceRevision ||
+      !compiled.document || compiled.moduleRuntimeContext || !namespace || !map ||
+      map.sourceRevision !== source.sourceRevision) return null;
+  const paired = use.construction === "move" || use.construction === "edge" || use.construction === "mirrorMove";
+  const endpointOperation = use.construction === "extend" || use.construction === "edge";
+  if (use.targets.length !== (paired ? 2 : 1)) return null;
+  const sites = use.targets.flatMap((authored, ordinal) => {
     const physical = exactPhysicalSpan(compiled.spans, use, authored.span);
     const span = physical?.segments[0];
     if (!span || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
         source.normalizedSource.slice(span.from, span.to) !== authored.source) return [];
-    const parsed = use.construction === "extend"
+    const parsed = endpointOperation
       ? parseDslAuthoredTransformationTarget(authored.source)
       : (() => {
           const ordinary = parseDslSourceReference(authored.source);
@@ -31,14 +33,16 @@ export const rootSimpleRecipeHeaderSpellingSiteAt = (
         })();
     if (!parsed || parsed.occurrenceIndex !== null || parsed.pathRange.start !== 0) return [];
     const endpoint = parsed.property;
-    if (use.construction === "extend" ? endpoint !== "start" && endpoint !== "end"
+    if (endpointOperation ? endpoint !== "start" && endpoint !== "end"
       : endpoint !== null || parsed.pathText !== authored.source) return [];
     if (endpoint && authored.source.slice(parsed.pathRange.end) !== `#${endpoint}`) return [];
     const pathSpan = { from: span.from, to: span.from + parsed.pathRange.end };
     return [{ span: pathSpan, endpoint, reference: parsed, ordinal }];
-  }), caret, source.normalizedSource.length);
+  });
+  if (sites.length !== use.targets.length) return null;
+  const selected = selectDslCaretTarget(sites, caret, source.normalizedSource.length);
   if (!selected) return null;
-  const { span: range, endpoint, reference, ordinal } = selected;
+  const { span: range, reference, ordinal } = selected;
   const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
   if (!useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group") return null;
   for (let scopeId = useScope; scopeId !== namespace.scopeIndex.rootScopeId;) {
@@ -58,7 +62,7 @@ export const rootSimpleRecipeHeaderSpellingSiteAt = (
       new Set(recipe.targets.map(target => target.ownerId)).size !== use.targets.length ||
       !recipe.targets.every((target, index) => target.source === use.targets[index]?.source &&
         target.stagePath.length === 0 && target.occurrenceIndex === undefined &&
-        target.endpointKey === (use.construction === "extend" ? endpoint : undefined))) return null;
+        target.endpointKey === (sites[index]?.endpoint ?? undefined))) return null;
   const target = recipe.targets[ordinal]!;
   const proof = resolveSourceLexicalPathSegments(namespace, useIndex, reference.path);
   const declaration = proof.segments.at(-1);
