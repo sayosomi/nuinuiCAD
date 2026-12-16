@@ -1548,6 +1548,7 @@ pub(crate) struct InspectionFrame {
     byte_limit: usize,
     exhausted: bool,
     loop_occurrence: bool,
+    strict_choice_member: bool,
     reach_only: bool,
     loop_target_observed: Option<bool>,
 }
@@ -1899,6 +1900,7 @@ impl InspectionFrame {
             byte_limit,
             exhausted: false,
             loop_occurrence: budget.is_some(),
+            strict_choice_member: budget.is_some_and(|budget| budget.choice_member.is_some()),
             reach_only: false,
             loop_target_observed: None,
         })
@@ -1920,6 +1922,7 @@ impl InspectionFrame {
             byte_limit: 0,
             exhausted: false,
             loop_occurrence: true,
+            strict_choice_member: false,
             reach_only: true,
             loop_target_observed: None,
         })
@@ -1938,6 +1941,11 @@ impl InspectionFrame {
             if let ScalarEvaluation::Ok { r#type: ty, value } = evaluation {
                 let exact_type = match node {
                     Node::OptionalMember { r#type, .. } => r#type.as_ref() == Some(ty),
+                    Node::Reference { r#type, .. } | Node::ChoiceLiteral { r#type, .. }
+                        if self.strict_choice_member =>
+                    {
+                        r#type.as_ref() == Some(ty)
+                    }
                     _ => true,
                 };
                 if witness.is_none()
