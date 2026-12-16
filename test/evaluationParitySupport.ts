@@ -100,7 +100,15 @@ export const evaluateWithRustOptions = (
   const evaluate = (executable: string) => {
     const input = measureParity(trace, "rust-input", () => buildRustEvaluationInput(elements, options));
     const serialized = measureParity(trace, "json-serialize", () => JSON.stringify(input));
-    const env = trace?.childEnv();
+    // The child selector is reserved for this invocation, not ambient configuration
+    // that another suite or a legacy helper invocation may inherit.
+    let env = trace?.childEnv();
+    if (!env && (process.env.NUINUICAD_PARITY_CHILD_TRACE_DIR !== undefined ||
+        process.env.NUINUICAD_PARITY_CHILD_TRACE_ID !== undefined)) {
+      env = { ...process.env };
+      delete env.NUINUICAD_PARITY_CHILD_TRACE_DIR;
+      delete env.NUINUICAD_PARITY_CHILD_TRACE_ID;
+    }
     const output = measureParity(trace, "one-shot-exec", () => {
       try {
         const result = execFileSync(executable, [], {

@@ -55,7 +55,7 @@ it("preserves a known thrown operation, scopes records and reserves one sidecar 
   });
 });
 
-it("joins only the exact reserved child, distinguishes complete failure, and rejects a partial trace", async () => {
+it("requires the expected inputs, ordered phases, and exact child join before calling evidence complete", async () => {
   const directory = temporaryTraceDirectory();
   const sha = "1".repeat(40);
   writeFileSync(join(directory, "metadata.json"), JSON.stringify({
@@ -65,26 +65,61 @@ it("joins only the exact reserved child, distinguishes complete failure, and rej
   let childId: string | undefined;
   await trace.runCase("fixture1", "near tolerance", async () => {
     const input = trace.input({ distance: 0 })!;
+    for (const phase of ["compile", "options", "compile-diagnostics-assert", "ts-reference-eval", "binary-validate", "rust-input", "json-serialize"]) {
+      input.measure(phase, () => 1);
+    }
     childId = input.childEnv()?.NUINUICAD_PARITY_CHILD_TRACE_ID;
+    for (const phase of ["one-shot-exec", "json-parse", "normalize", "strict-parity-assert", "rust-result-materialize", "ts-result-materialize"]) {
+      input.measure(phase, () => 1);
+    }
+    input.event("fixture-channels", "observed");
     input.event("input", "end");
+    input.measure("independent-assertions", () => 1);
   });
   trace.finish();
   const file = join(directory, `extract-${childId}.jsonl`);
   const line = (id: string, phase: string, state: string, us: number) => JSON.stringify({
     version: 1, clock: "rust-monotonic-us", childId: id, pid: 42, phase, state, us
   }) + "\n";
-  writeFileSync(file, line(childId!, "process", "start", 1) + line(childId!, "process", "throw", 2));
-  expect(summarizeParityTimingTrace(directory)).toMatchObject({
-    status: "complete", reasons: [], reservedChildren: 1, joinedChildren: 1, failedChildren: 1
+  const events = [
+    ["process", "start"], ["read", "start"], ["read", "end"], ["deserialize", "start"], ["deserialize", "end"],
+    ["evaluate", "start"], ["evaluate", "end"], ["serialize", "start"], ["serialize", "end"],
+    ["stdout", "start"], ["stdout", "end"], ["process", "end"]
+  ] as const;
+  const full = events.map(([phase, state], index) => line(childId!, phase, state, index)).join("");
+  const one = { cases: 1, inputs: 1 };
+  writeFileSync(file, full);
+  expect(summarizeParityTimingTrace(directory, one)).toMatchObject({
+    status: "complete", reasons: [], reservedChildren: 1, joinedChildren: 1, failedChildren: 0
   });
-  writeFileSync(file, line(childId!, "process", "start", 1) + line("child-42-2", "process", "end", 2));
-  expect(summarizeParityTimingTrace(directory)).toMatchObject({
-    status: "incomplete", reasons: expect.arrayContaining(["unfinished-child", "missing-child-result"])
-  });
-  writeFileSync(file, line(childId!, "process", "start", 1));
-  expect(summarizeParityTimingTrace(directory).reasons).toContain("unfinished-child");
+  expect(summarizeParityTimingTrace(directory).reasons).toContain("unfinished-parent");
+  expect(summarizeParityTimingTrace(directory, { cases: 1, inputs: 2 }).reasons).toContain("incomplete-input-phases");
+  expect(summarizeParityTimingTrace(directory, { ...one, junitPath: join(directory, "missing.xml") }).reasons)
+    .toContain("missing-junit");
+
+  const parent = join(directory, readdirSync(directory).find(name => name.startsWith("extract-parent-"))!);
+  const parentRows = readFileSync(parent, "utf8");
+  writeFileSync(parent, parentRows.split("\n").filter(row => !row.includes('"phase":"json-parse"')).join("\n"));
+  expect(summarizeParityTimingTrace(directory, one).reasons).toContain("incomplete-input-phases");
+  writeFileSync(parent, parentRows);
+  writeFileSync(file, events.filter(([phase]) => phase !== "evaluate")
+    .map(([phase, state], index) => line(childId!, phase, state, index)).join(""));
+  expect(summarizeParityTimingTrace(directory, one).reasons).toContain("unfinished-child");
+  writeFileSync(file, events.slice(0, 6).map(([phase, state], index) => line(childId!, phase, state, index)).join(""));
+  expect(summarizeParityTimingTrace(directory, one).reasons).toContain("unfinished-child");
+  const thrown = events.slice(0, 4).map(([phase, state], index) => line(childId!, phase, state, index)).join("") +
+    line(childId!, "deserialize", "throw", 4) + line(childId!, "process", "throw", 5);
+  writeFileSync(file, thrown);
+  writeFileSync(parent, parentRows.replace('"phase":"one-shot-exec","state":"end"', '"phase":"one-shot-exec","state":"throw"'));
+  const aborted = summarizeParityTimingTrace(directory, one);
+  expect(aborted).toMatchObject({ status: "incomplete", joinedChildren: 1, failedChildren: 1 });
+  expect(aborted.reasons).not.toContain("unfinished-child");
+  expect(aborted.reasons).not.toContain("child-outcome-mismatch");
+  writeFileSync(parent, parentRows);
+  writeFileSync(file, full.replace(childId!, "child-42-2"));
+  expect(summarizeParityTimingTrace(directory, one).reasons).toContain("unfinished-child");
   writeFileSync(file, "x".repeat(parityTraceChildBytes + 1));
-  expect(summarizeParityTimingTrace(directory).reasons).toContain("invalid-child-trace");
+  expect(summarizeParityTimingTrace(directory, one).reasons).toContain("invalid-child-trace");
 });
 
 it("does not overwrite a prior collector or issue more than its bounded trace reservations", async () => {

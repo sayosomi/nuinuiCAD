@@ -64,7 +64,10 @@ const attempt = (directory: string) => {
       event,
       input(detail?: Detail): ParityTimingSpan {
         const inputOrdinal = ++inputs;
-        const scope = { inputOrdinal, ...detail };
+        const fixtureKey = `${testOrdinal}:${inputOrdinal}`;
+        const scope = {
+          inputOrdinal, drawableFixtureId: `${fixtureKey}:drawable`, pureFixtureId: `${fixtureKey}:pure`, ...detail
+        };
         let childIssued = false;
         const emit = (phase: string, state: string, extra?: Detail) => event(phase, state, extra, scope);
         emit("input", "start");
@@ -120,7 +123,9 @@ const parentFile = /^extract-parent-[0-9]+-(?:[0-9]+|unknown)\.jsonl$/;
 const childFile = /^extract-(child-[0-9]{1,10}-[0-9]{1,10})\.jsonl$/;
 const childIdentity = /^child-[0-9]{1,10}-[0-9]{1,10}$/;
 type Row = { phase: string; state: string; us: number; caseName?: string;
-  testOrdinal?: number; childId?: string; detail?: { childId?: string } };
+  testId?: string; testOrdinal?: number; inputOrdinal?: number; drawableFixtureId?: string; pureFixtureId?: string;
+  childId?: string; distance?: number; detail?: { childId?: string } };
+type TraceCoverage = { cases?: number; inputs?: number; junitPath?: string };
 const readTrace = (file: string, cap: number) => {
   const stats = lstatSync(file);
   if (!stats.isFile() || stats.size > cap) throw new Error("unreadable bounded trace");
@@ -138,13 +143,67 @@ const readTrace = (file: string, cap: number) => {
   });
 };
 
-export const summarizeParityTimingTrace = (directory: string) => {
+// The production Parity command selects the whole extract suite, not a
+// filtered sample. A subset is useful evidence but not full collection.
+const normalExtractCoverage = { cases: 46, inputs: 64 };
+const nativePhases = ["read", "deserialize", "evaluate", "serialize", "stdout"];
+
+const childOutcome = (rows: Row[], id: string): "end" | "throw" | undefined => {
+  const first = rows[0];
+  if (rows.some(row => row.childId !== id) || first?.phase !== "process" || first.state !== "start") return;
+  let cursor = 1;
+  for (const phase of nativePhases) {
+    if (rows[cursor]?.phase !== phase || rows[cursor]?.state !== "start") return;
+    const terminal = rows[++cursor];
+    if (terminal?.phase !== phase) return;
+    cursor++;
+    if (terminal.state === "throw") {
+      return cursor + 1 === rows.length && rows[cursor]?.phase === "process" && rows[cursor]?.state === "throw" ? "throw" : undefined;
+    }
+    if (terminal.state !== "end") return;
+  }
+  return cursor + 1 === rows.length && rows[cursor]?.phase === "process" && rows[cursor]?.state === "end" ? "end" : undefined;
+};
+
+const hasOrderedInput = (rows: Row[]) => {
+  const first = rows[0];
+  const phases = ["compile", "options", "compile-diagnostics-assert", "ts-reference-eval", "binary-validate", "rust-input",
+    "json-serialize", "one-shot-exec", "json-parse", "normalize", "strict-parity-assert", "rust-result-materialize",
+    "ts-result-materialize"];
+  if (!first || first.phase !== "input" || first.state !== "start" || !first.drawableFixtureId ||
+      !first.pureFixtureId || first.pureFixtureId === first.drawableFixtureId ||
+      rows.some(row => row.drawableFixtureId !== first.drawableFixtureId || row.pureFixtureId !== first.pureFixtureId)) return false;
+  const ordered = phases.flatMap(phase => [`${phase}:start`, `${phase}:end`]);
+  ordered.push("fixture-channels:observed", "input:end", "independent-assertions:start", "independent-assertions:end");
+  let progress = 0;
+  for (const row of rows) {
+    if (`${row.phase}:${row.state}` === ordered[progress]) progress++;
+  }
+  const reservations = rows.map((row, index) => row.phase === "child-sidecar" && row.state === "reserved" ? index : -1)
+    .filter(index => index >= 0);
+  return progress === ordered.length && reservations.length === 1 &&
+    reservations[0]! < rows.findIndex(row => row.phase === "one-shot-exec" && row.state === "start");
+};
+
+export const summarizeParityTimingTrace = (directory: string, coverage: TraceCoverage = {}) => {
+  const expected = { cases: coverage.cases ?? normalExtractCoverage.cases, inputs: coverage.inputs ?? normalExtractCoverage.inputs };
   const reasons = new Set<string>();
   const children = new Set<string>();
   const joined = new Set<string>();
-  const started = new Set<number>();
+  const started = new Map<number, string>();
   const ended = new Set<number>();
+  const suiteIds = new Set<string>();
+  const inputs = new Map<string, Row[]>();
+  const childInputs = new Map<string, string>();
   let failedCases = 0, failedChildren = 0;
+  let junit = "not-requested";
+  if (coverage.junitPath !== undefined) {
+    try {
+      const file = lstatSync(coverage.junitPath);
+      if (!file.isFile() || !file.size) throw new Error("JUnit unavailable");
+      junit = "present";
+    } catch { reasons.add("missing-junit"); junit = "missing"; }
+  }
   try {
     const entries = readdirSync(directory);
     if (entries.includes(traceMarker)) reasons.add("collector-reported-incomplete");
@@ -167,25 +226,58 @@ export const summarizeParityTimingTrace = (directory: string) => {
     if (parentFiles.length !== 1) reasons.add("incorrect-parent-count");
     else {
       try {
-        for (const row of readTrace(join(directory, parentFiles[0]!), parentAllowance)) {
-          if (row.phase === "collector") {
-            if (row.state === "start") collectorStarted = true;
-            if (row.state === "end") collectorEnded = true;
-          } else if (row.phase === "case" && typeof row.testOrdinal === "number") {
-            if (row.state === "start") started.add(row.testOrdinal);
-            if (row.state === "end" || row.state === "throw") ended.add(row.testOrdinal);
+        const rows = readTrace(join(directory, parentFiles[0]!), parentAllowance);
+        collectorStarted = rows[0]?.phase === "collector" && rows[0].state === "start";
+        collectorEnded = rows.at(-1)?.phase === "collector" && rows.at(-1)?.state === "end";
+        for (const row of rows) {
+          if (row.phase === "case" && typeof row.testOrdinal === "number") {
+            const ordinal = row.testOrdinal;
+            if (row.state === "start") {
+              if (started.has(ordinal) || !row.caseName || !row.testId || suiteIds.has(row.testId)) reasons.add("invalid-case-identity");
+              else { started.set(ordinal, row.caseName); suiteIds.add(row.testId); }
+            }
+            if (row.state === "end" || row.state === "throw") {
+              if (ended.has(ordinal) || started.get(ordinal) !== row.caseName) reasons.add("invalid-case-identity");
+              ended.add(ordinal);
+            }
             if (row.state === "throw") failedCases++;
-          } else if (row.phase === "child-sidecar" && row.state === "reserved") {
+          }
+          if (typeof row.inputOrdinal === "number" && typeof row.testOrdinal === "number") {
+            if (!started.has(row.testOrdinal) || ended.has(row.testOrdinal)) reasons.add("invalid-input-scope");
+            const key = `${row.testOrdinal}:${row.inputOrdinal}`;
+            const items = inputs.get(key) ?? [];
+            items.push(row);
+            inputs.set(key, items);
+          }
+          if (row.phase === "child-sidecar" && row.state === "reserved") {
             const id = row.detail?.childId;
             if (!id || !childIdentity.test(id) || children.has(id) || children.size === childCount) {
               reasons.add("invalid-child-reservation");
-            } else children.add(id);
+            } else {
+              children.add(id);
+              childInputs.set(id, `${row.testOrdinal}:${row.inputOrdinal}`);
+            }
           }
         }
       } catch { reasons.add("invalid-parent-trace"); }
     }
-    if (!collectorStarted || !collectorEnded || started.size === 0 || ![...started].every(item => ended.has(item))) {
+    if (!collectorStarted || !collectorEnded || started.size !== expected.cases || ended.size !== expected.cases) {
       reasons.add("unfinished-parent");
+    }
+    if (inputs.size !== expected.inputs || [...inputs.values()].some(rows => !hasOrderedInput(rows))) {
+      reasons.add("incomplete-input-phases");
+    }
+    if (coverage.cases === undefined && coverage.inputs === undefined) {
+      const signCases = new Map<number, Set<number>>();
+      for (const rows of inputs.values()) {
+        const row = rows[0];
+        if (row?.distance === undefined || row.testOrdinal === undefined) continue;
+        const distances = signCases.get(row.testOrdinal) ?? new Set<number>();
+        distances.add(row.distance);
+        signCases.set(row.testOrdinal, distances);
+      }
+      if (signCases.size !== 9 || [...signCases.values()].some(values =>
+        values.size !== 3 || ![-1, 0, 1].every(value => values.has(value)))) reasons.add("missing-signed-cases");
     }
     for (const name of entries) {
       const id = childFile.exec(name)?.[1];
@@ -193,19 +285,20 @@ export const summarizeParityTimingTrace = (directory: string) => {
       if (!children.has(id)) { reasons.add("unexpected-child"); continue; }
       try {
         const rows = readTrace(join(directory, name), parityTraceChildBytes);
-        const first = rows[0], last = rows.at(-1);
-        if (rows.some(row => row.childId !== id) || first?.phase !== "process" || first.state !== "start" ||
-            last?.phase !== "process" || (last.state !== "end" && last.state !== "throw")) {
-          reasons.add("unfinished-child");
-        } else {
+        const outcome = childOutcome(rows, id);
+        if (!outcome) reasons.add("unfinished-child");
+        else {
           joined.add(id);
-          if (last.state === "throw") failedChildren++;
+          if (outcome === "throw") failedChildren++;
+          const parentAttempt = inputs.get(childInputs.get(id) ?? "")?.find(row =>
+            row.phase === "one-shot-exec" && (row.state === "end" || row.state === "throw"));
+          if (parentAttempt?.state !== outcome) reasons.add("child-outcome-mismatch");
         }
       } catch { reasons.add("invalid-child-trace"); }
     }
-    if (!children.size || children.size !== joined.size) reasons.add("missing-child-result");
+    if (children.size !== expected.inputs || joined.size !== expected.inputs) reasons.add("missing-child-result");
   } catch { reasons.add("missing-trace-directory"); }
-  return { version: 1, status: reasons.size ? "incomplete" : "complete", reasons: [...reasons],
-    startedCases: started.size, endedCases: ended.size, failedCases, reservedChildren: children.size,
-    joinedChildren: joined.size, failedChildren };
+  return { version: 1, status: reasons.size ? "incomplete" : "complete", reasons: [...reasons], junit,
+    expected, startedCases: started.size, endedCases: ended.size, inputs: inputs.size, failedCases,
+    reservedChildren: children.size, joinedChildren: joined.size, failedChildren };
 };
