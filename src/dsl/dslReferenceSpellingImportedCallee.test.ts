@@ -28,7 +28,7 @@ const compile = async (normalizedSource: string, cache = new SavedDocumentArtifa
             kind: "dependency-saved", documentId: other ? otherId : libId,
             savedSourceFingerprint: savedSourceFingerprintFromHost(other ? "spell-other-1" : "spell-lib-1"),
             normalizedSource: ["nui 1", "export module Piece() {",
-              `  point P = coordinate(x:${other ? 90 : 7},y:2)`, "  export { P }", "}"].join("\n")
+              `  point P = coordinate(x:${other ? 90 : 7},y:2)`, "  const Width: number = 7", "  export { P, Width }", "}"].join("\n")
           }
         };
       }
@@ -147,4 +147,44 @@ it.each([
     const compact = await compile(input.replace("from: Cut.P", "from:Cut.P"), cache);
     expect(compact.query(compact.source.normalizedSource.lastIndexOf("Cut") + 1)).toEqual({});
   }
+});
+
+it.each([
+  ["Cut", "expand", "::Cut"], ["::Cut", "shorten", "Cut"]
+] as const)("spells only the caller receiver of an exact saved public Number: %s", async (name, direction, alternate) => {
+  const input = text("lib::Piece").replace("point Probe = offset(from:Cut.P,dx:0,dy:0)",
+    `const Read: number = ${name}.Width\npoint Probe = coordinate(x:Read,y:0)`);
+  const from = input.lastIndexOf(name);
+  const cache = new SavedDocumentArtifactCache();
+  const { compiled, query } = await compile(input, cache);
+  expect(compiled.diagnostics).toEqual([]);
+  const edit = query(from + 1)[direction];
+  expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: alternate });
+  expect(query(input.lastIndexOf("Width") + 1)).toEqual({});
+  const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+  const after = await compile(changed, cache);
+  const authority = (candidate: typeof compiled) => {
+    expect(candidate.diagnostics).toEqual([]);
+    const id = candidate.statementMap?.statementIdByStatementIndex?.get(4);
+    const target = id ? candidate.moduleSemanticAnalysis?.rootScalarExpressionsByStatementId.get(id)
+      ?.expression.references[0]?.target : undefined;
+    expect(target).toMatchObject({ kind: "deferredModuleScalarExport", exportName: "Width", instanceStatementIndex: 3,
+      exportedIdentity: { documentId: libId } });
+    return target?.kind === "deferredModuleScalarExport" ? target.exportedIdentity : undefined;
+  };
+  expect(authority(after.compiled)).toEqual(authority(compiled));
+  expect((await compile(input, cache, true)).query(from + 1)).toEqual({});
+});
+
+it.each([
+  ["Cut", "expand", "::Cut"], ["::Cut", "shorten", "Cut"]
+] as const)("preserves direct sourceName provenance of a saved public Number: %s", async (name, direction, alternate) => {
+  const input = text("lib::Piece").replace("point Probe = offset(from:Cut.P,dx:0,dy:0)",
+    `const Read: string? = sourceName(${name}.Width)`);
+  const from = input.lastIndexOf(name);
+  const { compiled, query } = await compile(input);
+  expect(compiled.diagnostics).toEqual([]);
+  const edit = query(from + 1)[direction];
+  expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: alternate });
+  expect(query(input.lastIndexOf("Width") + 1)).toEqual({});
 });

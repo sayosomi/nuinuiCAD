@@ -1,3 +1,4 @@
+import { proveModuleScalarExportIdentity } from "./dslModuleScalarSourceProof";
 import type { GeometryInputTarget } from "../types/geometry";
 import type { ScalarProgramCollection } from "../scalars/scalarProgram";
 import type { DslArraySemanticValue } from "./geometryArraySemantics";
@@ -32,7 +33,7 @@ import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import type { ModuleBodyStatementSemantic, ModuleGeometryConstructionSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
-import { resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 const sameSpan = (a: DslSpan, b: DslSpan): boolean => a.start === b.start && a.end === b.end;
 
@@ -2763,6 +2764,116 @@ const rootNumericConstructionInputSpellingSiteAt = (
   return { reference: read.reference, range, declaration, bindingProof };
 };
 
+/** A direct numeric public member of a local or saved Module. Borrow the canonical
+ * inspection identity check without requesting documentation or rebuilding
+ * the graph. Change only the caller-side receiver token. */
+const rootPublicNumberSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  statementId: string, caret: number
+) => {
+  if (use.kind !== "typedDeclaration" || use.bindingKind !== "const" ||
+      !use.payloadSpans.initializer || !compiled.document ||
+      (use.valueType?.kind !== "number" && !(use.valueType?.kind === "optional" && use.valueType.valueType.kind === "string"))) return null;
+  const runtime = compiled.moduleRuntimeContext;
+  const semantic = compiled.moduleSemanticAnalysis;
+  const namespace = compiled.sourceLexicalNamespace;
+  const scope = namespace?.scopeIndex;
+  if (!semantic || !namespace || !scope || scope.scopeOfStatement.get(useIndex) !== scope.rootScopeId ||
+      (runtime && (!runtime.valid || semantic.documentId !== runtime.rootDocumentId))) return null;
+  const root = runtime?.documentFor(runtime.rootDocumentId);
+  if (runtime && (root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
+      root.source.normalizedSource !== source.normalizedSource ||
+      root.statementIdByStatementIndex.get(useIndex) !== statementId)) return null;
+  const initializer = use.payloadSpans.initializer;
+  const version = compiled.bindingVersions?.versionsById.get(statementId);
+  const lowered = version?.kind === "declare" ? version.initializer : undefined;
+  const authored = semantic.rootScalarExpressionsByStatementId.get(statementId);
+  const outer = authored?.expression.ast;
+  const site = authored?.expression.references.length === 1 ? authored.expression.references[0] : undefined;
+  if (!lowered || !authored || !sameSpan(authored.span, initializer) || !sameSpan(lowered.span, initializer) ||
+      !outer || !sameSpan(outer.span, initializer) || !site?.authoredMember) return null;
+
+  let ast: ScalarExpressionAst = outer;
+  let node: TypedScalarExpression = lowered;
+  let supplierName: string | undefined;
+  if (use.valueType.kind === "optional") {
+    const arg = outer.kind === "call" && outer.name === "sourceName" && outer.args.length === 1 ? outer.args[0] : undefined;
+    const scrutinee = lowered.kind === "valueMatch" ? lowered.scrutinee : undefined;
+    const [none, some] = lowered.kind === "valueMatch" && lowered.arms.length === 2 ? lowered.arms : [];
+    if (arg?.kind !== "positional" || scrutinee?.kind !== "valueIf" ||
+        scrutinee.condition.kind !== "booleanLiteral" || scrutinee.condition.value !== true ||
+        scrutinee.elseBranch.kind !== "noneLiteral" || none?.label !== "none" || none.expression.kind !== "noneLiteral" ||
+        some?.label !== "some" || some.expression.kind !== "stringLiteral" ||
+        !sameSpan(arg.span, arg.expression.span)) return null;
+    ast = arg.expression;
+    node = scrutinee.thenBranch;
+    supplierName = some.expression.value;
+  }
+  if (node.kind !== "reference" || node.type?.kind !== "number" || !sameSpan(node.span, ast.span) ||
+      !sameSpan(node.nameSpan, ast.span) || ast.kind !== "referenceAccess" || ast.receiver.kind !== "reference" ||
+      ast.postfix.length !== 1) return null;
+  const member = ast.postfix[0];
+  if (member?.kind !== "member" || member.optional ||
+      ast.receiver.nameSpan.start !== ast.span.start || ast.receiver.nameSpan.end !== member.markerRange.start ||
+      member.nameRange.end !== ast.span.end) return null;
+  const proven = proveModuleScalarExportIdentity(compiled, node, site);
+  const foreign = proven?.instance.callee?.definitionIdentity;
+  const target = proven?.target;
+  if (!proven || !target || target.exportName !== member.name || !sameSpan(target.memberSpan, member.nameRange)) return null;
+  if (runtime) {
+    if (!foreign || foreign.documentId === runtime.rootDocumentId ||
+        target.exportedIdentity?.documentId !== foreign.documentId ||
+        root?.statementIdByStatementIndex.get(target.instanceStatementIndex) !== target.instanceStatementId) return null;
+    const owner = runtime.documentFor(foreign.documentId);
+    if (owner?.source.kind !== "dependency-saved" || owner.sourceIdentity.kind !== "dependency-saved" ||
+        owner.sourceIdentity.savedSourceFingerprint !== owner.source.savedSourceFingerprint) return null;
+  } else {
+    const slot = proven.exported.sourceSlot;
+    const block = slot && compiled.statements[slot.blockStatementIndex];
+    const ids = compiled.statementMap?.statementIdByStatementIndex;
+    if (!slot || block?.kind !== "moduleExportBlock" ||
+        proven.selected.definition.sourceExportEntries?.[slot.entryIndex] !== slot ||
+        ids?.get(slot.blockStatementIndex) !== slot.blockStatementId ||
+        block.enclosing?.statementIndex !== proven.selected.definition.statementIndex ||
+        block.entries[slot.entryIndex]?.name !== target.exportName || slot.targetStatementId !== target.exportedStatementId ||
+        slot.targetStatementIndex !== target.exportedStatementIndex ||
+        ids?.get(target.exportedStatementIndex) !== target.exportedStatementId) return null;
+  }
+  if (supplierName !== undefined) {
+    const definitionDocument = foreign && runtime ? runtime.documentFor(foreign.documentId) : undefined;
+    const supplier = (definitionDocument?.statements ?? compiled.statements)[target.exportedStatementIndex];
+    // Direct authored provenance only. A forwarded export or fall-through
+    // witness requires its own supplier chain, not just an equal string.
+    if (supplier?.kind !== "typedDeclaration" || supplier.name !== supplierName ||
+        supplier.name !== target.exportName || !proven.exported.sourceSlot) return null;
+  }
+  const receiver = ast.receiver;
+  const parsed = parseDslSourceReference(receiver.name);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== receiver.name || parsed.reference.path.segments.length !== 1 ||
+      parsed.reference.path.segments[0] !== target.instanceName || parsed.reference.property !== null ||
+      parsed.reference.occurrenceIndex !== null) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, receiver.nameSpan);
+  const whole = exactPhysicalSpan(compiled.spans, use, ast.span);
+  const range = physical?.segments[0];
+  const token = whole?.segments[0];
+  if (!range || !token || physical?.sourceRevision !== source.sourceRevision || whole?.sourceRevision !== source.sourceRevision ||
+      physical.segments.length !== 1 || whole.segments.length !== 1 || range.from !== token.from ||
+      source.normalizedSource.slice(range.from, range.to) !== receiver.name ||
+      source.normalizedSource.slice(range.to, token.to) !== `.${member.name}` ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const proof = (path: DslReferencePath) => {
+    const resolved = resolveSourcePublicModuleMemberReceiver(namespace, useIndex, path, semantic, runtime);
+    return resolved?.instance === proven.instance && resolved.definition === proven.selected.definition &&
+      (!runtime || resolved.documentId === foreign?.documentId) ? resolved.receiver.segments.at(-1) : undefined;
+  };
+  const declaration = proof(parsed.reference.path);
+  if (!declaration || declaration.scopeId !== scope.rootScopeId || declaration.statementId !== target.instanceStatementId) return null;
+  return { reference: parsed.reference, range, declaration, bindingProof: (candidate: string) => {
+    const alternate = parseDslSourceReference(candidate);
+    return alternate.kind === "valid" && proof(alternate.reference.path) === declaration;
+  } };
+};
+
 /** A direct public Module drawable may supply effective Style width.
  * Prove the selected member against its existing runtime export and change
  * only the caller-side receiver, never the public member or Style suffix. */
@@ -2885,6 +2996,7 @@ export const typedReferenceSpellingSiteAt = (
   if (!semantic || semantic.documentId !== documentId) return null;
   const retained = rootFoldedNameOfSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     rootNumericConstructionInputSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
+    rootPublicNumberSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootPublicStyleWidthSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootRangeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
     rootRangeCarryOperandSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
