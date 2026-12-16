@@ -1,3 +1,5 @@
+import { queryDslLocalRangeInspectionSite } from "@nuinuicad/nui-language";
+import { localLoopInspectionSelectorFor } from "../src/scalars/localLoopInspectionCapture";
 import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, queryDslDefinition, readDslEvaluationResult, tokenizeScalarExpression, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
@@ -4301,4 +4303,519 @@ it.each([
   } finally {
     await rust.dispose();
   }
+});
+
+it.each([
+  { ordered: false, owned: false }, { ordered: true, owned: false }, { ordered: true, owned: true }
+])("#2468 reads binder from actual Rust retirement (ordered=$ordered, owned=$owned)", async ({ ordered, owned }) => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    const unrelated = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const fixture = fixtureFromSource([
+      "nui 1", ...unrelated, "for i in range(min: 5, max: 7, step: 2) {",
+      ...(owned ? ["  const v: number = i + 12"] : []),
+      `  point P = coordinate(x: ${owned ? "v" : "i"}, y: 0)`, "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 1 + unrelated.length, character: 4 });
+    if (!target) throw new Error("missing compiler-proven range binder");
+    const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+    const options = optionsFor(fixture);
+    const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    expect(normal.errors).toEqual([]);
+    const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+    expect(input.inspectionSelector).toEqual({ mode: "localRange", selector: localLoopInspectionSelector });
+    const result = await rust.evaluateInput(input);
+    const { localLoopInspectionResult, ...ordinary } = result;
+    expect(ordinary).toEqual(normal);
+    expect(localLoopInspectionResult).toMatchObject({
+      selector: localLoopInspectionSelector, status: "complete", failed: false, unreached: false,
+      rows: [5, 7].map((binder, ordinal) => ({
+        binder, ordinal, value: { kind: "number", value: binder },
+        route: owned ? "ordered" : "generic", terminal: owned ? "committed" : "retired"
+      }))
+    });
+    expect(evaluationPayloadToResult(result).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+    const stale = await rust.evaluateInput({
+      ...input, inspectionSelector: { mode: "localRange", selector: { ...localLoopInspectionSelector, scopeId: "for:wrong" } }
+    });
+    expect(stale).toEqual(normal);
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it.each([false, true])("#2468 reads reached Rust const names without re-evaluation (ordered=%s)", async ordered => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    const unrelated = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    for (const { declaration, consumer, rows, kind, failed } of [
+      { declaration: "const v: number = 1 / (i - 5)", consumer:"point P = coordinate(x: v, y: 0)",
+        rows: [[1, 1]], kind: "number", failed: true },
+      { declaration: "const v: boolean = i > 5", consumer:"point P = coordinate(x: if (v) { 1 } else { 0 }, y: 0)",
+        rows: [[0, false], [1, true]], kind: "boolean", failed: false },
+      { declaration: 'const v: string = "前身頃"', consumer:"text T = label(text: v, anchor: none, size: 3)",
+        rows: [[0, "前身頃"], [1, "前身頃"]], kind: "string", failed: false }
+    ] as const) {
+      const fixture = fixtureFromSource([
+        "nui 1", ...unrelated, "for i in range(min: 5, max: 6, step: 1) {",
+        `  ${declaration}`, `  ${consumer}`, "}"
+      ].join("\n"), true);
+      const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2 + unrelated.length, character: 8 });
+      if (!target || target.selected.kind !== "const-name") throw new Error("wrong const target");
+      const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+      const options = optionsFor(fixture);
+      const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+      const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+      const { localLoopInspectionResult, ...ordinary } = await rust.evaluateInput(input);
+      expect(ordinary).toEqual(normal);
+      expect(localLoopInspectionResult).toMatchObject({
+        selector: localLoopInspectionSelector, status: "complete", failed, unreached: false,
+        rows: rows.map(([ordinal, value]) => ({
+          ordinal, binder: 5 + ordinal, route: ordered ? "ordered" : "generic", terminal: ordered ? "committed" : "retired",
+          value: { kind, value }
+        }))
+      });
+      const stale = await rust.evaluateInput({ ...input, inspectionSelector: { mode: "localRange",
+        selector: { ...localLoopInspectionSelector, selected: { ...target.selected, sourceOrder: target.selected.sourceOrder + 1 } }
+      } });
+      expect(stale).toEqual(normal);
+    }
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it.each([false, true])("#2468 proves reached partial-expression Rust observations (ordered=%s)", async ordered => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    const unrelated = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const declaration = "  const v: number = if (i > 5) { i + 12 } else { i + 50 }";
+    const fixture = fixtureFromSource([
+      "nui 1", ...unrelated, "for i in range(min: 5, max: 6, step: 1) {",
+      declaration, "  point P = coordinate(x: v, y: 0)", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+      line: 2 + unrelated.length, character: declaration.indexOf("12") + 1
+    });
+    if (!target || target.selected.kind !== "const-expression") throw new Error("wrong partial expression target");
+    const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+    const options = optionsFor(fixture);
+    const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+    const result = await rust.evaluateInput(input);
+    const { localLoopInspectionResult, ...ordinary } = result;
+    expect(ordinary).toEqual(baseline);
+    expect(localLoopInspectionResult).toMatchObject({
+      selector: localLoopInspectionSelector, status: "complete", failed: false, unreached: true,
+      rows: [{ ordinal: 1, binder: 6, route: ordered ? "ordered" : "generic",
+        terminal: ordered ? "committed" : "retired", value: { kind: "number", value: 12 }
+      }]
+    });
+    expect(evaluationPayloadToResult(result).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+    const forged = await rust.evaluateInput({ ...input, inspectionSelector: { mode: "localRange",
+      selector: { ...localLoopInspectionSelector, selected: { ...target.selected, targetPath: [] } }
+    } });
+    expect(forged).toEqual(baseline);
+  } finally {
+    await rust.dispose();
+  }
+});
+
+const primitiveLoopFixtureCases = [
+  { kind: "number", values: [42, 7, 42], consumer: "point P = coordinate(x: selected, y: 0)" },
+  { kind: "boolean", values: [false, true, false], consumer: "point P = coordinate(x: if (selected) { 7 } else { 3 }, y: 0)" },
+  { kind: "string", values: ["", "縫う", ""], consumer: "text T = label(text: selected, anchor: (0, 0))" },
+  { kind: "string", values: [], consumer: "text T = label(text: selected, anchor: (0, 0))" }
+] as const;
+
+it.each(primitiveLoopFixtureCases.flatMap(fixture => [false, true].map(ordered => ({ ...fixture, ordered }))))(
+  "#2468 preserves the $kind collection member rather than its ordinal (ordered=$ordered)",
+  async ({ kind, values, consumer, ordered }) => {
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+    try {
+      const unrelated = ordered ? [
+        "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+        "  next total = total + 1", "}"
+      ] : [];
+      for (const useConst of [false, true]) {
+        const fixture = fixtureFromSource([
+          "nui 1", ...unrelated, `const entries: ${kind}[] = ${JSON.stringify(values)}`, "for item in entries {",
+          ...(useConst ? [`  const selected: ${kind} = item`] : []),
+          `  ${useConst ? consumer : consumer.replace("selected", "item")}`, "}"
+        ].join("\n"), true);
+        const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+          line: (useConst ? 3 : 2) + unrelated.length, character: useConst ? 8 : 4
+        });
+        if (!target?.collection) throw new Error("missing compiler-proven primitive collection");
+        expect(target.collection.valueType).toBe(kind);
+        const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+        const options = optionsFor(fixture);
+        const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+        expect(baseline.errors).toEqual([]);
+        const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+        const rustResult = await rust.evaluateInput(input);
+        const tsResult = evaluateElementsReferencePayload(fixture.elements, { ...options, localLoopInspectionSelector });
+        const { localLoopInspectionResult, ...ordinary } = rustResult;
+        expect(ordinary).toEqual(baseline);
+        expect(localLoopInspectionResult).toEqual(tsResult.localLoopInspectionResult);
+        const owned = ordered && useConst;
+        expect(localLoopInspectionResult).toMatchObject({
+          selector: localLoopInspectionSelector, status: "complete", failed: false, unreached: false,
+          rows: values.map((value, ordinal) => ({
+            ordinal, binder: ordinal, route: owned ? "ordered" : "generic", terminal: owned ? "committed" : "retired",
+            member: { kind, value }, value: { kind, value }
+          }))
+        });
+        expect(evaluationPayloadToResult(rustResult).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+      }
+    } finally {
+      await rust.dispose();
+    }
+  }
+);
+
+it.each([false, true])("#2468 proves both nested frame identities in Rust (ordered document=%s)", async ordered => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const prefix = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    for (const owned of [false, true]) {
+      const fixture = fixtureFromSource([
+        "nui 1", ...prefix, "for i in range(min: 3, max: 4, step: 1) {",
+        "  for k in range(min: i, max: i + 1, step: 1) {",
+        ...(owned ? ["    const v: number = k + 10"] : []),
+        `    point P = coordinate(x: ${owned ? "v" : "k"}, y: i)`, "  }", "}"
+      ].join("\n"), true);
+      const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2 + prefix.length, character: 6 });
+      if (!target?.ancestor) throw new Error("missing compiler-proven parent scope");
+      const options = optionsFor(fixture);
+      const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+      const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+      expect(normal.errors).toEqual([]);
+      const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+      const raw = await rust.evaluateInput(input);
+      const { localLoopInspectionResult, ...ordinary } = raw;
+      expect(ordinary).toEqual(normal);
+      expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, {
+        ...options, localLoopInspectionSelector
+      }).localLoopInspectionResult);
+      expect(localLoopInspectionResult?.rows.map(row => row.path)).toEqual([
+        [{ordinal: 0, binder: 3}, {ordinal: 0, binder: 3}],
+        [{ordinal: 0, binder: 3}, {ordinal: 1, binder: 4}],
+        [{ordinal: 1, binder: 4}, {ordinal: 0, binder: 4}],
+        [{ordinal: 1, binder: 4}, {ordinal: 1, binder: 5}]
+      ]);
+      expect(evaluationPayloadToResult(raw).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+      const wrong = await rust.evaluateInput({ ...input, inspectionSelector: { mode: "localRange",
+        selector: { ...localLoopInspectionSelector, ancestor: { ownerId: "unrelated" } }
+      } });
+      expect(wrong).toEqual(normal);
+    }
+  } finally { await rust.dispose(); }
+});
+
+it("#2468 retains exactly the first 1,000 nested occurrences without reordering binder values", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const fixture = fixtureFromSource([
+      "nui 1", "for i in range(min: 0, max: 10, step: 1) {",
+      "  for k in range(min: 0, max: 90, step: 1) {",
+      "    point P = coordinate(x: k, y: i)", "  }", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2, character: 6 });
+    if (!target?.ancestor) throw new Error("missing nested target");
+    const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+    const rustOutput = await rust.evaluateInput(input);
+    expect(rustOutput.errors).toEqual([]);
+    const result = evaluationPayloadToResult(rustOutput).localLoopInspectionResult;
+    expect(result).toEqual(evaluateElementsReferencePayload(fixture.elements, { ...options, localLoopInspectionSelector }).localLoopInspectionResult);
+    expect(result?.status).toBe("truncated");
+    expect(result?.rows).toHaveLength(1000);
+    expect(result?.rows.at(-1)).toMatchObject({
+      ordinal: 999, binder: 89, path: [{ordinal: 10, binder: 10}, {ordinal: 89, binder: 89}]
+    });
+  } finally { await rust.dispose(); }
+});
+
+it.each([false, true])("#2468 evaluates i*10+k+12 at each exact nested occurrence (ordered=%s)", async ordered => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const prefix = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const declaration = "    const v: number = i * 10 + k + 12";
+    const fixture = fixtureFromSource([
+      "nui 1", ...prefix, "for i in range(min: 0, max: 1, step: 1) {",
+      "  for k in range(min: 0, max: 1, step: 1) {",
+      declaration, "    point P = coordinate(x: v, y: i)", "  }", "}"
+    ].join("\n"), true);
+    const options = optionsFor(fixture);
+    const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    expect(normal.errors).toEqual([]);
+    for (const character of [declaration.indexOf("v:"), declaration.lastIndexOf("+")]) {
+      const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 3 + prefix.length, character });
+      if (!target?.ancestor || target.selected.kind === "binder") throw new Error("missing exact nested declaration selection");
+      const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+      const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+      const raw = await rust.evaluateInput(input);
+      const { localLoopInspectionResult, ...ordinary } = raw;
+      expect(ordinary).toEqual(normal);
+      expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, {
+        ...options, localLoopInspectionSelector
+      }).localLoopInspectionResult);
+      expect(localLoopInspectionResult?.rows.map(row => row.value.value)).toEqual([12, 13, 22, 23]);
+      expect(evaluationPayloadToResult(raw).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+    }
+  } finally { await rust.dispose(); }
+});
+
+it.each([false, true])("#2468 retires three actual numeric frames without inferring generated order (ordered=%s)", async ordered => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const prefix = ordered ? [
+      "for other in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const declaration = "      const v: number = i * 100 + j * 10 + k";
+    const fixture = fixtureFromSource([
+      "nui 1", ...prefix, "for i in range(min: 0, max: 1, step: 1) {",
+      "  for j in range(min: 0, max: 1, step: 1) {", "    for k in range(min: 0, max: 1, step: 1) {",
+      declaration, "      point P = coordinate(x: v, y: 0)", "    }", "  }", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+      line: 4 + prefix.length, character: declaration.lastIndexOf("+")
+    });
+    if (!target?.ancestor?.lineage || target.selected.kind !== "const-expression") throw new Error("missing deep canonical selection");
+    expect(target.ancestor.lineage).toHaveLength(2);
+    const options = optionsFor(fixture);
+    const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+    const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    expect(normal.errors).toEqual([]);
+    const result = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector }));
+    const { localLoopInspectionResult, ...ordinary } = result;
+    expect(ordinary).toEqual(normal);
+    expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, {
+      ...options, localLoopInspectionSelector
+    }).localLoopInspectionResult);
+    expect(localLoopInspectionResult?.rows.map(row => row.value.value)).toEqual([0, 1, 10, 11, 100, 101, 110, 111]);
+    expect(localLoopInspectionResult?.rows.map(row => row.path?.map(part => part.ordinal))).toEqual([
+      [0, 0, 0], [0, 0, 1], [0, 1, 0], [0, 1, 1], [1, 0, 0], [1, 0, 1], [1, 1, 0], [1, 1, 1]
+    ]);
+    expect(evaluationPayloadToResult(result).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+  } finally { await rust.dispose(); }
+});
+
+it.each([false, true].flatMap(ordered => ["group", "if"].map(wrapper => ({ wrapper, ordered }))))(
+  "#2468 observes only reached local declarations inside $wrapper (ordered=$ordered)", async ({ wrapper, ordered }) => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const prefix = ordered ? [
+      "for other in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const declaration = "    const v: number = i + 12";
+    const fixture = fixtureFromSource([
+      "nui 1", ...prefix, "for i in range(min: 0, max: 1, step: 1) {",
+      wrapper === "group" ? "  group G {" : "  if (i > 0) {", declaration, "    point P = coordinate(x: v, y: 0)", "  }", "}"
+    ].join("\n"), true);
+    const options = optionsFor(fixture);
+    const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    expect(normal.errors).toEqual([]);
+    for (const character of [declaration.indexOf("v:"), declaration.lastIndexOf("+")]) {
+      const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 3 + prefix.length, character });
+      if (!target || (target.selected.kind !== "const-name" && target.selected.kind !== "const-expression")) throw new Error("missing exact declaration in wrapper");
+      expect(target.selected.lexical?.kind).toBe(wrapper);
+      const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+      const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+      const result = await rust.evaluateInput(input);
+      const { localLoopInspectionResult, ...ordinary } = result;
+      expect(ordinary).toEqual(normal);
+      expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, {
+        ...options, localLoopInspectionSelector
+      }).localLoopInspectionResult);
+      expect(localLoopInspectionResult?.rows.map(row => [row.ordinal, row.value.value])).toEqual(
+        wrapper === "group" ? [[0, 12], [1, 13]] : [[1, 13]]
+      );
+      expect(localLoopInspectionResult?.unreached).toBe(wrapper === "if");
+      expect(evaluationPayloadToResult(result).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+      const forgedLexical = target.selected.lexical?.kind === "if"
+        ? { kind: "if" as const, ownerId: "other-condition", scopeId: "if:other-condition:then", branch: "then" as const }
+        : { kind: "group" as const, ownerId: "other-group", scopeId: "group:other-group" };
+      const forged = await rust.evaluateInput({ ...input, inspectionSelector: {
+        mode: "localRange", selector: { ...localLoopInspectionSelector, selected: { ...target.selected, lexical: forgedLexical } }
+      } });
+      expect(forged).toEqual(normal);
+    }
+  } finally { await rust.dispose(); }
+});
+
+it.each([false, true])("#2468 consumes the real for-owned condition trace (ordered=%s)", async ordered => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const prefix = ordered ? [
+      "for other in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const conditional = "  if (i > 0 && i < 2) {";
+    const fixture = fixtureFromSource([
+      "nui 1", ...prefix, "for i in range(min: 0, max: 1, step: 1) {",
+      conditional, "    const v: number = i + 12", "    point P = coordinate(x: v, y: 0)", "  }", "}"
+    ].join("\n"), true);
+    const options = optionsFor(fixture);
+    const normal = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    expect(normal.errors).toEqual([]);
+    for (const [token, expected, unreached] of [
+      ["&&", [[0, false], [1, true]], false], ["2", [[1, 2]], true]
+    ] as const) {
+      const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+        line: 2 + prefix.length, character: conditional.indexOf(token)
+      });
+      if (target?.selected.kind !== "condition") throw new Error("missing for-owned condition address");
+      const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+      const result = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector }));
+      const { localLoopInspectionResult, ...ordinary } = result;
+      expect(ordinary).toEqual(normal);
+      expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, {
+        ...options, localLoopInspectionSelector
+      }).localLoopInspectionResult);
+      expect(localLoopInspectionResult?.rows.map(row => [row.ordinal, row.value.value])).toEqual(expected);
+      expect(localLoopInspectionResult?.unreached).toBe(unreached);
+      expect(evaluationPayloadToResult(result).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+    }
+  } finally { await rust.dispose(); }
+});
+
+it.each([false, true])("#2468 does not mark a skipped 1,001st expression as truncated (ordered=%s)", async ordered => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const prefix = ordered ? [
+      "for other in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const line = "    const v: number = if (i * 91 + j < 1000) { i + j + 12 } else { 0 }";
+    const f = fixtureFromSource([
+      "nui 1", ...prefix, "for i in range(min: 0, max: 10, step: 1) {",
+      "  for j in range(min: 0, max: 90, step: 1) {", line,
+      "    point P = coordinate(x: v, y: i)", "  }", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(f.compiled!.doc, { line: 3 + prefix.length, character: line.indexOf("12") + 1 });
+    if (!target) throw new Error("missing nested fragment");
+    const options = { ...optionsFor(f), localLoopInspectionSelector: localLoopInspectionSelectorFor(target) };
+    const reference = evaluateElementsReferencePayload(f.elements, options);
+    const native = await rust.evaluateInput(buildRustEvaluationInput(f.elements, options));
+    expect(native.localLoopInspectionResult).toEqual(reference.localLoopInspectionResult);
+    const actual = evaluationPayloadToResult(native).localLoopInspectionResult;
+    expect(actual).toMatchObject({ status: "complete", unreached: true, failed: false });
+    expect(actual?.rows).toHaveLength(1000);
+    expect(actual?.rows.at(-1)).toMatchObject({ ordinal: 999, value: { kind: "number", value: 12 } });
+  } finally { await rust.dispose(); }
+});
+
+it("#2468 keeps the actual successes on either side of a failed selected initializer", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const f = fixtureFromSource([
+      "nui 1", "for i in range(min: 0, max: 2, step: 1) {",
+      "  const v: number = 12 / (i - 1)", "  point P = coordinate(x: v, y: 0)", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(f.compiled!.doc, { line: 2, character: 23 });
+    if (!target || target.selected.kind !== "const-expression") throw new Error("missing selection");
+    const options = optionsFor(f);
+    const baseline = await rust.evaluateInput(buildRustEvaluationInput(f.elements, options));
+    expect(baseline.errors.length).toBeGreaterThan(0);
+    const inspectedOptions = { ...options, localLoopInspectionSelector: localLoopInspectionSelectorFor(target) };
+    const { localLoopInspectionResult, ...ordinary } = await rust.evaluateInput(buildRustEvaluationInput(f.elements, inspectedOptions));
+    expect(ordinary).toEqual(baseline);
+    expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(f.elements, inspectedOptions).localLoopInspectionResult);
+    expect(localLoopInspectionResult).toMatchObject({ failed: true, unreached: false, status: "complete" });
+    expect(localLoopInspectionResult?.rows.map(row => [row.ordinal, row.value.value])).toEqual([[0, -12], [2, 12]]);
+  } finally { await rust.dispose(); }
+});
+
+it("#2468 does not confuse exhausting trace evidence with reaching a short-circuited condition", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const operand = ["12", ...Array(20).fill("0")].join(" + ");
+    const line = `  if (i < 800 && (${operand} > 0)) {`;
+    const fixture = fixtureFromSource([
+      "nui 1", "for i in range(min: 0, max: 800, step: 1) {", line, "  }", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2, character: line.indexOf("12") + 1 });
+    if (target?.selected.kind !== "condition") throw new Error("missing condition leaf");
+    expect(target.selected.targetPath).toHaveLength(23);
+    const options = { ...optionsFor(fixture), localLoopInspectionSelector: localLoopInspectionSelectorFor(target) };
+    const native = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const reference = evaluateElementsReferencePayload(fixture.elements, options);
+    expect(native.localLoopInspectionResult).toEqual(reference.localLoopInspectionResult);
+    const result = evaluationPayloadToResult(native).localLoopInspectionResult;
+    expect(result).toMatchObject({ status: "complete", unreached: true, failed: false, nodeCount: 20_000 });
+    expect(result?.rows).toHaveLength(800);
+  } finally { await rust.dispose(); }
+});
+
+it.each(["a", "縫"])("#2468 debits an observed fragment that exceeds the shared byte prefix (%s)", async character => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const long = character.repeat(1400);
+    const line = `  const v: string = "${long}"`;
+    const fixture = fixtureFromSource([
+      "nui 1", "for i in range(min: 0, max: 999, step: 1) {",
+      line, "  text T = label(text: v, anchor: (0, 0))", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2, character: line.indexOf('"') + 2 });
+    if (target?.selected.kind !== "const-expression") throw new Error("missing literal fragment");
+    const options = { ...optionsFor(fixture), localLoopInspectionSelector: localLoopInspectionSelectorFor(target) };
+    const native = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const reference = evaluateElementsReferencePayload(fixture.elements, options);
+    expect(native.errors).toEqual([]);
+    expect(native.localLoopInspectionResult).toEqual(reference.localLoopInspectionResult);
+    const actual = evaluationPayloadToResult(native).localLoopInspectionResult;
+    expect(actual?.status).toBe("truncated");
+    expect(actual?.rows.length).toBeGreaterThan(0);
+    expect(actual?.rows.length).toBeLessThan(1000);
+    expect(actual?.rows.every((row, i) => row.ordinal === i && row.value.value === long)).toBe(true);
+    expect(actual?.nodeCount).toBeGreaterThan(actual?.rows.reduce((sum, row) => sum + row.nodes, 0) ?? 0);
+  } finally { await rust.dispose(); }
 });

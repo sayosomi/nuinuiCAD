@@ -214,6 +214,8 @@ const childrenFor = (
 export type ScalarInspectionFrame = {
   observe: (node: TypedScalarExpression, evaluation: ScalarEvaluation) => void;
   finish: (published: ScalarEvaluation) => ScalarInspectionResult | null;
+  occurrenceValue: (published: ScalarEvaluation) => Value | undefined;
+  targetWasReached: (published: ScalarEvaluation) => boolean | undefined;
 };
 
 export type ScalarInspectionCapture = {
@@ -225,12 +227,29 @@ export type ScalarInspectionCapture = {
     node: TypedScalarExpression) => ScalarInspectionFrame | undefined;
   accept: (frame: ScalarInspectionFrame, stable: boolean) => void;
   result: (published?: ScalarEvaluation) => ScalarInspectionResult | undefined;
+  occurrenceValue: (published: ScalarEvaluation) => Value | undefined;
+  targetWasReached: (published: ScalarEvaluation) => boolean | undefined;
 };
 
 export const createScalarInspectionCapture = (
   selector: ScalarInspectionSelector,
-  elements?: ReadonlyMap<string, CadElement>
+  elements?: ReadonlyMap<string, CadElement>,
+  limits?: {
+    nodes: number;
+    bytes: number;
+    onNode: () => void;
+    onExhausted: () => void;
+    onTarget?: (root: TypedScalarExpression, target: TypedScalarExpression) => void;
+    onTargetEvaluation?: (evaluation: ScalarEvaluation) => void;
+  }
 ): ScalarInspectionCapture => {
+  let remainingNodes = Math.min(MAX_NODES, limits?.nodes ?? MAX_NODES);
+  const byteBudget = Math.min(MAX_BYTES, limits?.bytes ?? MAX_BYTES);
+  const exceeded = (used: number) => {
+    if (used <= byteBudget) return false;
+    limits?.onExhausted();
+    return true;
+  };
   let accepted: ScalarInspectionFrame | undefined;
   let geometryAttempts = 0;
   let requestedGeometryFrame = false;
@@ -276,15 +295,22 @@ export const createScalarInspectionCapture = (
 
       // Index only this owner. Parent paths are not copied during discovery.
       const allowOptional = selector.ownerKind === undefined && isLocalOptionalInspectionAddress(selector);
-      const nodeBudget = selector.mode === "transformation" ? MAX_NODES - selector.targets.length : MAX_NODES;
+      const nodeBudget = selector.mode === "transformation" ? remainingNodes - selector.targets.length : remainingNodes;
       const childrenByNode = new Map<TypedScalarExpression, readonly Child[]>();
       const pending = [root];
       const proveDrawable = root.type?.kind === "number" ? runtimeDrawableProof(elements) : undefined;
       const controlWitnesses = new Map<TypedScalarExpression, { present: boolean } | { choice: string } | null>();
       while (pending.length) {
         const node = pending.pop()!;
-        if (childrenByNode.size + controlWitnesses.size >= nodeBudget || childrenByNode.has(node) || controlWitnesses.has(node) || !spanValid(node.span) ||
+        if (childrenByNode.size + controlWitnesses.size >= nodeBudget) { limits?.onExhausted(); return undefined; }
+        if (childrenByNode.has(node) || controlWitnesses.has(node) || !spanValid(node.span) ||
             node.span.start < root.span.start || node.span.end > root.span.end) return undefined;
+        if (limits) {
+          remainingNodes--;
+          limits.onNode();
+          const potentialWideChildren = node.kind === "call" ? node.args.length : node.kind === "valueMatch" ? node.arms.length : 0;
+          if (potentialWideChildren > remainingNodes) { limits.onExhausted(); return undefined; }
+        }
         if (selector.ownerKind === "drawableNumeric" && !isStaticDrawableNumericInspectionNode(node) ||
             selector.mode === "transformation" && !isStaticTransformationNumericInspectionNode(node)) return undefined;
         const children = childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional);
@@ -295,10 +321,18 @@ export const createScalarInspectionCapture = (
         if (witness) {
           if (!spanValid(witness.span) || witness.span.start < node.span.start || witness.span.end > node.span.end ||
               childrenByNode.has(witness) || controlWitnesses.has(witness)) return undefined;
+          if (limits) {
+            if (remainingNodes <= 0) { limits.onExhausted(); return undefined; }
+            remainingNodes--;
+            limits.onNode();
+          }
           controlWitnesses.set(witness, null);
         }
         childrenByNode.set(node, children);
-        if (childrenByNode.size + controlWitnesses.size + pending.length + children.length > nodeBudget) return undefined;
+        if (childrenByNode.size + controlWitnesses.size + pending.length + children.length > nodeBudget) {
+          limits?.onExhausted();
+          return undefined;
+        }
         for (const child of children) pending.push(child.node);
       }
       let target = root;
@@ -312,11 +346,26 @@ export const createScalarInspectionCapture = (
         target = child.node;
       }
       if (!sameSpan(target.span, selector.targetSpan)) return undefined;
+      limits?.onTarget?.(root, target);
       const values = new Map<TypedScalarExpression, Value>();
       let retained = 0;
       let invalid = false;
+      const provenRoot = (published: ScalarEvaluation) => {
+        const ownerRoot = values.get(root);
+        return !invalid && ownerRoot && published.status === "ok" && published.type.kind === ownerRoot.kind &&
+          sameValue(ownerRoot, published.value) ? ownerRoot : undefined;
+      };
       return {
+        occurrenceValue: published => {
+          if (!provenRoot(published) || enclosingOptional.some(({ owner, witness, right }) => {
+            const confirmation = controlWitnesses.get(witness);
+            return !values.has(owner) || !confirmation || !("present" in confirmation) || confirmation.present || !values.has(right);
+          })) return undefined;
+          return values.get(target);
+        },
+        targetWasReached: published => provenRoot(published) ? values.has(target) : undefined,
         observe: (node, evaluation) => {
+          if (node === target) limits?.onTargetEvaluation?.(evaluation);
           if (invalid) return;
           if (controlWitnesses.has(node)) {
             if (controlWitnesses.get(node) !== null || evaluation.status !== "ok" || !node.type ||
@@ -326,7 +375,7 @@ export const createScalarInspectionCapture = (
               controlWitnesses.set(node, { present: evaluation.value.kind !== "none" });
             } else if (evaluation.type.kind === "choice" && evaluation.value.kind === "choice") {
               retained += jsonStringBytes(evaluation.value.value);
-              if (retained > MAX_BYTES) { invalid = true; return; }
+              if (exceeded(retained)) { invalid = true; return; }
               controlWitnesses.set(node, { choice: evaluation.value.value });
             } else invalid = true;
             return;
@@ -334,13 +383,12 @@ export const createScalarInspectionCapture = (
           const value = valueFor(evaluation, node);
           if (!value || !childrenByNode.has(node) || values.has(node)) { invalid = true; return; }
           retained += valueBytes(value) + (values.size ? 1 : 2);
-          if (retained > MAX_BYTES) { invalid = true; return; }
+          if (exceeded(retained)) { invalid = true; return; }
           values.set(node, value);
         },
         finish: (published) => {
-          const ownerRoot = values.get(root);
-          if (invalid || !ownerRoot || published.status !== "ok" ||
-              published.type.kind !== ownerRoot.kind || !sameValue(ownerRoot, published.value)) return null;
+          const ownerRoot = provenRoot(published);
+          if (!ownerRoot) return null;
           for (const { owner, witness, right } of enclosingOptional) {
             const observation = controlWitnesses.get(witness);
             if (!values.has(owner) || !observation || !("present" in observation) || observation.present || !values.has(right)) return null;
@@ -355,7 +403,7 @@ export const createScalarInspectionCapture = (
             const value = values.get(row.node);
             if (!value || rows.length >= nodeBudget) return null;
             bytes += (rows.length ? 1 : 0) + rowBytes(row.pathBytes, value);
-            if (bytes > MAX_BYTES) return null;
+            if (exceeded(bytes)) return null;
             const path: ScalarInspectionRole[] = [];
             for (let current: Row | null = row; current?.role; current = current.parent) path.push(current.role);
             path.reverse();
@@ -403,21 +451,23 @@ export const createScalarInspectionCapture = (
             }
           }
           const result = { selector, status: "ok", ownerRoot, nodes: rows } as const;
-          return new TextEncoder().encode(JSON.stringify(result)).length <= MAX_BYTES ? result : null;
+          return exceeded(new TextEncoder().encode(JSON.stringify(result)).length) ? null : result;
         }
       };
     },
     accept: (frame, stable) => { accepted = stable ? frame : undefined; },
+    occurrenceValue: published => accepted?.occurrenceValue(published),
+    targetWasReached: published => accepted?.targetWasReached(published),
     result: (published) => {
-      const absent = () => unavailableBytes(selector) <= MAX_BYTES &&
-        new TextEncoder().encode(JSON.stringify(unavailable)).length <= MAX_BYTES ? unavailable : undefined;
+      const absent = () => unavailableBytes(selector) <= byteBudget &&
+        new TextEncoder().encode(JSON.stringify(unavailable)).length <= byteBudget ? unavailable : undefined;
       if (selector.ownerKind === "drawableNumericLiteral") {
         if (geometryAttempts !== 1 || published?.status !== "ok" || published.type.kind !== "number" ||
             published.value.kind !== "number" || !Number.isFinite(published.value.value)) return absent();
         const value = published.value;
         const literal = { selector, status: "ok", ownerRoot: value,
           nodes: [{ path: [], span: selector.rootSpan, value }] } as const;
-        return new TextEncoder().encode(JSON.stringify(literal)).length <= MAX_BYTES ? literal : absent();
+        return exceeded(new TextEncoder().encode(JSON.stringify(literal)).length) ? absent() : literal;
       }
       return (!ambiguousGeometry && (selector.ownerKind === undefined || geometryAttempts === 1) &&
         published && accepted?.finish(published)) || absent();

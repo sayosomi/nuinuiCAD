@@ -9,6 +9,7 @@ import { parseDslSnapshot } from "./dslParser";
 import { parseDslCallStatement } from "./dslCallParser";
 import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
+import { queryDslLocalRangeInspectionSite } from "./dslEvaluationResultQuery";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
 const compiled = (text: string, authored?: true) => {
@@ -2230,4 +2231,54 @@ it("#2154 selects only a proven authored required scalar field token", () => {
   for (const [line, token] of [[4, "cfg"], [6, "inherited"], [7, "amount"]] as const) {
     expect(at(line, token)).toBeNull();
   }
+});
+
+describe("#2468 directly authored local range selection proof", () => {
+  it.each([false, true])("selects only the exact binder and required const (ordered document=%s)", ordered => {
+    const prefix = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const header = "for i in range(min: 0, max: 1, step: 1) {";
+    const body = "  const v: number = i + 12";
+    const lines = ["nui 1", ...prefix, header, body, "  point P = coordinate(x: v, y: 0)", "}"];
+    const doc = compiled(lines.join("\n"), true);
+    const line = 1 + prefix.length;
+    const ownerStatementId = doc.statementMap!.statementIdByStatementIndex!.get(line);
+    const ownerElementId = doc.statementMap!.elementIdByStatementIndex.get(line);
+    const statementId = doc.statementMap!.statementIdByStatementIndex!.get(line + 1);
+    const at = (line: number, character: number) => queryDslLocalRangeInspectionSite(doc, { line, character });
+    const expected = {
+      ownerStatementId, ownerElementId, scopeId: `for:${ownerStatementId}`,
+      iterationBindingId: `binding:iteration:${ownerStatementId}`, requiresExecutionOrdering: ordered
+    };
+    expect(at(line, 4)).toMatchObject({ ...expected, expression: "i", selected: { kind: "binder" } });
+    expect(at(line, 5)).toEqual(at(line, 4));
+    expect(at(line, header.indexOf("min"))).toBeNull();
+    expect(at(line + 1, body.indexOf("v:"))).toMatchObject({
+      ...expected, expression: "i + 12",
+      selected: { kind: "const-name", bindingId: `binding:${statementId}`, statementId, valueType: "number", targetPath: [] }
+    });
+    expect(at(line + 1, body.lastIndexOf("12"))).toMatchObject({
+      ...expected, expression: "12", selected: { kind: "const-expression", targetPath: [{ role: "right" }], valueType: "number" }
+    });
+    expect(at(line + 2, 0)).toBeNull();
+  });
+
+  it("admits a compiled primitive collection but not an unrelated enclosing Group", () => {
+    const collection = compiled([
+      "nui 1", "const values: number[] = [5, 7]",
+      "for i in values {", "  point P = coordinate(x: i, y: 0)", "}"
+    ].join("\n"), true);
+    const nested = compiled([
+      "nui 1", "group Panel {", "  for i in range(min: 0, max: 1, step: 1) {",
+      "    point P = coordinate(x: i, y: 0)", "  }", "}"
+    ].join("\n"), true);
+    expect(queryDslLocalRangeInspectionSite(collection, { line: 2, character: 4 })).toMatchObject({
+      collection: { valueId: collection.sourceElementsByStatementIndex.get(2)?.type === "forGroup"
+        ? collection.statementMap?.statementIdByStatementIndex?.get(1) : undefined, valueType: "number" },
+      expression: "i", selected: { kind: "binder" }
+    });
+    expect(queryDslLocalRangeInspectionSite(nested, { line: 2, character: 6 })).toBeNull();
+  });
 });

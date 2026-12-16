@@ -390,6 +390,7 @@ mod tests {
         let mut computed_geometry = HashMap::new();
         computed_geometry.insert("curve".to_owned(), source_geometry("bezierCurve"));
         let mut state = EvaluationState {
+            local_loop_inspection: None,
             effective_style: Default::default(),
             completed_transformation_recipe_indices: std::collections::HashSet::new(),
             completed_transformation_targets: HashMap::new(),
@@ -449,6 +450,7 @@ mod tests {
         let mut computed_geometry = HashMap::new();
         computed_geometry.insert("curve".to_owned(), source_geometry("line"));
         let mut state = EvaluationState {
+            local_loop_inspection: None,
             effective_style: Default::default(),
             completed_transformation_recipe_indices: std::collections::HashSet::new(),
             completed_transformation_targets: HashMap::new(),

@@ -39,6 +39,11 @@ import type { EffectiveDrawingModifierResolution, EffectiveDrawingModifierRuntim
 import type { GeometryInputCollectionNode, GeometryInputTarget } from "../types/geometry";
 import { scalarExpressionTypesEqual, styleOriginValueSelector, styleRuntimePropertyType, transformationStageKey } from "@nuinuicad/nui-language";
 
+export type ScalarIterationInspectionObserver = {
+  capture?: ScalarInspectionCapture;
+  onStableCache: (peek: (bindingId: BindingId) => ScalarEvaluation | undefined) => void;
+};
+
 /**
  * A scalar-program binding resolver for one compiled nui 1 document.
  */
@@ -46,7 +51,8 @@ export type ScalarBindingResolver = {
   resolveBinding: (bindingId: BindingId) => ScalarEvaluation;
   forIteration?: (
     activeIterationBindingIds: ReadonlySet<BindingId>,
-    binders: ReadonlyMap<BindingId, ScalarEvaluation>
+    binders: ReadonlyMap<BindingId, ScalarEvaluation>,
+    observer?: ScalarIterationInspectionObserver
   ) => (bindingId: BindingId) => ScalarEvaluation;
   resolveGeometryCollectionEndpoint?: (
     target: Extract<ScalarExpressionResolvedGeometryTarget, { kind: "geometryCollectionIndex" }>,
@@ -793,10 +799,11 @@ export const createDocumentScalarBindingResolver = (
 
   return {
     resolveBinding: evaluator.resolve,
-    forIteration: (activeIterationBindingIds, binders) => {
+    forIteration: (activeIterationBindingIds, binders, observer) => {
       if (![...activeIterationBindingIds].some(owner => iterationOwners.has(owner))) return evaluator.resolve;
-      return makeEvaluator(undefined, {
+      return makeEvaluator(observer?.capture, {
         activeIterationBindingIds,
+        ...(observer ? { onStableCache: observer.onStableCache } : {}),
         lookupOutsideFrame: (bindingId) => {
           const binder = binders.get(bindingId);
           if (binder) return binder;

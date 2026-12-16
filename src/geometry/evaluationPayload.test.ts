@@ -279,3 +279,52 @@ it("#2171 enforces the declared shape of every selected geometry kind without ti
     ] }, ["Other"]).instanceBaseGeometry?.get("Other")).toEqual([]);
   }
 });
+
+describe("#2468 local-range inspection transport", () => {
+  const selector = {
+    ownerElementId: "loop", ownerStatementId: "loop", scopeId: "for:loop", iterationBindingId: "binding:iteration:loop",
+    requiresExecutionOrdering: false, selected: { kind: "binder" as const }
+  };
+  const row = (ordinal: number) => ({
+    route: "generic" as const, terminal: "retired" as const, ordinal, binder: ordinal + 5, nodes: 2,
+    value: { kind: "number" as const, value: ordinal + 5 }
+  });
+  const inspection = { selector, status: "complete" as const, unreached: false, failed: false, nodeCount: 4, rows: [row(0), row(1)] };
+  const ordinary = () => evaluationResultToPayload(evaluateElements([]));
+
+  it("round-trips observed rows without adding an inspection field to ordinary evaluations", () => {
+    const payload = ordinary();
+    expect(evaluationPayloadToResult(payload)).not.toHaveProperty("localLoopInspectionResult");
+    const parsed = evaluationPayloadToResult(JSON.parse(JSON.stringify({ ...payload, localLoopInspectionResult: inspection })));
+    expect(parsed.localLoopInspectionResult).toEqual(inspection);
+    expect(evaluationResultToPayload(parsed).localLoopInspectionResult).toEqual(inspection);
+  });
+
+  it.each([
+    { ...inspection, extra: true },
+    { ...inspection, selector: { ...selector, scopeId: "for:other" } },
+    { ...inspection, selector: { ...selector, selected: { kind: "binder", bindingId: "elsewhere" } } },
+    { ...inspection, failed: true },
+    { ...inspection, rows: [row(0), row(0)] },
+    { ...inspection, rows: [{ ...row(0), nodes: 1 }] },
+    { ...inspection, nodeCount: 20001 },
+    { ...inspection, nodeCount: 3 },
+    { ...inspection, rows: [row(1)] },
+    { ...inspection, rows: [{ ...row(0), terminal: "committed" }] },
+    { ...inspection, rows: [{ ...row(0), route: "ordered", terminal: "committed" }] },
+    { ...inspection, rows: [{ ...row(0), value: { kind: "number", value: 99 } }] },
+    { ...inspection, rows: Array.from({ length: 1001 }, (_, index) => row(index)) },
+    {
+      ...inspection,
+      selector: { ...selector, selected: {
+        kind: "const-name", bindingId: "binding:v", statementId: "v", valueType: "string", sourceOrder: 3,
+        rootSpan: { start: 0, end: 4 }, targetSpan: { start: 0, end: 4 }, targetPath: []
+      } },
+      rows: [{ ...row(0), value: { kind: "string", value: "縫".repeat(350_000) } }]
+    }
+  ])("withholds bad inspection evidence without changing ordinary evaluation (%#)", localLoopInspectionResult => {
+    const payload = ordinary();
+    const decoded = evaluationPayloadToResult({ ...payload, localLoopInspectionResult } as EvaluationPayload);
+    expect(decoded).toEqual(evaluationPayloadToResult(payload));
+  });
+});

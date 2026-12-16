@@ -644,6 +644,7 @@ export const createLazyScalarProgramEvaluator = (
     iteration?: {
       activeIterationBindingIds: ReadonlySet<BindingId>;
       lookupOutsideFrame: (bindingId: BindingId) => ScalarEvaluation;
+      onStableCache?: (peek: (bindingId: BindingId) => ScalarEvaluation | undefined) => void;
     };
   }
 ): LazyScalarProgramEvaluator => {
@@ -652,6 +653,7 @@ export const createLazyScalarProgramEvaluator = (
     new Map(program.statements.map(statement => [statement.bindingId, statement]));
 
   const cache = new Map<BindingId, ScalarEvaluation>();
+  iteration?.onStableCache?.(bindingId => cache.get(bindingId));
   // Defense-in-depth only (see module comment): a compiled program is already
   // proven acyclic before it reaches this module. Guards against this new
   // on-demand resolution ever silently looping forever if that upstream

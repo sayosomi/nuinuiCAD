@@ -98,6 +98,24 @@ impl<T: Clone> ForGroupExecutionEnvironment<T> {
             .map(LoopRead::Slot)
     }
 
+    pub(crate) fn read_current_binder(&self, binding: &str) -> Option<LoopRead<&T>> {
+        let frame = self
+            .frames
+            .last()
+            .filter(|frame| frame.iteration_binding_id == binding)?;
+        Some(
+            frame
+                .iteration_value_override
+                .as_ref()
+                .map(LoopRead::TypedIteration)
+                .unwrap_or(LoopRead::Iteration(frame.iteration_value)),
+        )
+    }
+
+    pub(crate) fn read_current_local(&self, binding_id: &str) -> Option<&T> {
+        self.frames.last()?.locals.get(binding_id)
+    }
+
     /// Snapshot the values visible through `read` without changing the frame
     /// stack. Later active frames overlay earlier frames and outer slots, so
     /// runtime adapters can preserve the same lexical precedence while

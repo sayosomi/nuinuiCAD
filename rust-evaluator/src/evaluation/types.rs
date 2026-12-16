@@ -360,6 +360,8 @@ pub struct EvaluationPayload {
     pub(crate) computed_scalar_bindings: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) inspection_result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) local_loop_inspection_result: Option<Value>,
     /// Source-ordered runtime history for every executed or poisoned binding
     /// version, when binding-version evaluation is present.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -405,6 +407,7 @@ pub(crate) enum Token {
 }
 
 pub(crate) struct EvaluationState {
+    pub(crate) local_loop_inspection: Option<super::local_loop_inspection::LocalLoopInspection>,
     pub(crate) effective_style:
         HashMap<ElementId, super::activity::EffectiveDrawingModifierRuntime>,
     pub(crate) elements: Vec<Value>,

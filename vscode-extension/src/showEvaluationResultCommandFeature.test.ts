@@ -1,5 +1,7 @@
+import { isAbsolute } from "node:path";
+import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import type * as vscode from "vscode";
 import { compileDslDocument, createModuleRuntimeContext, queryDslLocalImmutablePointEvaluationResult } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -73,7 +75,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number = width", language = "en", authored?: true, allowDocumentedDetail = false) {
+function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number = width", language = "en", authored?: true, allowDocumentedDetail = false, allowAuxiliary = false) {
   const host = {};
   const createDocument = (source: string) => ({
     languageId: "nui", fileName: "/tmp/inspection.nui", version: 1,
@@ -90,9 +92,10 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
   const payload = (input?: EvaluateDocumentInput) => {
     const compiled = liveSession.runtimeEvaluationSnapshot()!.compiled;
     const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+    const wire = input?.inspectionSelector;
     return evaluationResultToPayload(evaluateElementsReference(
-      compiled.document.elements, input?.inspectionSelector
-        ? { ...options, inspectionSelector: input.inspectionSelector } : options
+      compiled.document.elements, wire?.mode === "localRange" ? { ...options, localLoopInspectionSelector: wire.selector }
+        : wire ? { ...options, inspectionSelector: wire } : options
     ));
   };
   const request = vi.fn<(input: EvaluateDocumentInput) => Promise<EvaluationPayload>>()
@@ -106,7 +109,7 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
   function pickerFor() {
     const hide = mocks.event<void>();
     const accept = mocks.event<void>();
-    type ObservedItem = { label: string; description?: string; detail?: string; copy?: string };
+    type ObservedItem = { label: string; description?: string; detail?: string; copy?: string; alwaysShow?: boolean };
     let published: readonly ObservedItem[] = [];
     const picker = {
       hide: vi.fn(() => hide.emit()), dispose: vi.fn(), busy: false,
@@ -124,6 +127,8 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
             expect(typeof item.copy).toBe("string");
             expect(item.description).toMatch(/^= (?![= ]).+/u);
             if (!allowDocumentedDetail) expect(item.detail).toBeUndefined();
+          } else if (allowAuxiliary && item.alwaysShow) {
+            expect(item.description).toBeUndefined();
           } else {
             expect(item.label).toBe(language.startsWith("ja") ? "閉じる" : "Close");
             expect(item.description).toBeUndefined();
@@ -767,15 +772,17 @@ it("#1940 uses the existing condition trace for an ordinary Group and a resolved
   expect(pickers[1]?.items.map(item => item.label)).toEqual(["5"]);
 });
 
-it("#1940 leaves generated condition occurrences unsupported without a unique occurrence proof", async () => {
+it("#2468 admits a direct generated condition only with an executed frame receipt", async () => {
   const line = "  if (i < 1) {";
   const { fixture, run, pickers, request } = setup([
     "nui 1", "for i in range(min: 0, max: 1, step: 1) {", line, "  }", "}"
-  ].join("\n"));
+  ].join("\n"), "en", true, true, true);
   fixture.editor.selection.active = { line: 2, character: line.indexOf("<") };
   await run();
-  expect(pickers[0]?.items).toEqual([{ label: "Close", detail: expect.stringContaining("cursor") }]);
-  expect(request).not.toHaveBeenCalled();
+  expect(pickers[0]?.items.map(item => [item.label, item.detail])).toEqual([
+    ["true", "Iteration 1 (0)"], ["false", "Iteration 2 (1)"]
+  ]);
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({ mode: "localRange", selector: { selected: { kind: "condition" } } });
 });
 
 it("#1940 rejects a current-looking trace whose selected comparison operator is not the source operator", async () => {
@@ -2443,4 +2450,120 @@ it("#2154 shows one record-field row and copies only its value on the registered
   fixture.doc.version += 1;
   stale.accept();
   expect(mocks.clipboard).toHaveBeenCalledTimes(6);
+});
+
+describe("#2468 actual Source picker lifecycle for local ranges", () => {
+  const source = ["nui 1", "for i in range(min: 0, max: 44, step: 1) {",
+    "  const v: number = i * 0 + 12", "  point P = coordinate(x: v, y: 0)", "}"].join("\n");
+
+  it("opens 20 duplicate occurrences, appends pages without re-evaluating, and copies only the raw selected value", async () => {
+    const { fixture, request, run, pickers } = setup(source, "en", true, true, true);
+    fixture.editor.selection.active = { line: 2, character: 8 };
+    await run();
+    const picker = pickers[0]!;
+    expect(picker.items).toHaveLength(21);
+    expect(picker.items[0]).toMatchObject({ label: "12", description: "= i * 0 + 12", detail: "Iteration 1 (0)" });
+    expect(picker.items[19]).toMatchObject({ label: "12", detail: "Iteration 20 (19)" });
+    expect(picker.items[20]).toEqual({ label: "More…", alwaysShow: true });
+    picker.select(20);
+    picker.accept();
+    expect(pickers).toHaveLength(1);
+    expect(picker.items).toHaveLength(41);
+    expect(picker.activeItems[0]).toMatchObject({ label: "12", detail: "Iteration 21 (20)" });
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    picker.select(40);
+    picker.accept();
+    expect(picker.items).toHaveLength(45);
+    expect(picker.activeItems[0]).toMatchObject({ label: "12", detail: "Iteration 41 (40)" });
+    expect(request).toHaveBeenCalledOnce();
+    picker.select(44);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("12");
+    expect(picker.dispose).toHaveBeenCalledOnce();
+  });
+
+  it.each(["stale", "escape", "new invocation", "forged echo"] as const)(
+    "never copies a dismissed or invalid occurrence (%s)", async scenario => {
+    const { fixture, request, run, pickers, payload } = setup(source, "en", true, true, true);
+    fixture.editor.selection.active = { line: 1, character: 4 };
+    if (scenario === "forged echo") request.mockImplementation(async input => {
+      const output = payload(input);
+      if (!output.localLoopInspectionResult) throw new Error("missing inspection result");
+      return { ...output, localLoopInspectionResult: {
+        ...output.localLoopInspectionResult,
+        selector: { ...output.localLoopInspectionResult.selector, requiresExecutionOrdering: true }
+      } };
+    });
+    await run();
+    const first = pickers[0]!;
+    if (scenario === "stale") {
+      fixture.generation++;
+      first.select(20);
+    } else if (scenario === "escape") first.esc();
+    else if (scenario === "new invocation") await run();
+    else expect(first.items[0]?.label).toBe("Close");
+    first.select(scenario === "stale" ? 20 : 0);
+    first.accept();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(scenario === "new invocation" ? 2 : 1);
+    expect(first.dispose).toHaveBeenCalledOnce();
+  });
+});
+
+it("#2468 evaluates a native registered picker request exactly once through real Rust stdio", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const { fixture, run, request, pickers } = setup([
+      "nui 1", "for i in range(min: 0, max: 40, step: 1) {",
+      "  const v: number = i * 0 + 12", "  point P = coordinate(x: v, y: 0)", "}"
+    ].join("\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    fixture.editor.selection.active = { line: 2, character: 8 };
+    await run();
+    const picker = pickers[0]!;
+    expect(picker.items).toHaveLength(21);
+    expect(picker.items[0]?.label).toBe("12");
+    for (const index of [20, 40]) {
+      picker.select(index);
+      picker.accept();
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    }
+    expect(picker.items).toHaveLength(41);
+    expect(picker.items[40]?.detail).toBe("Iteration 41 (40)");
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[0].inspectionSelector?.mode).toBe("localRange");
+    picker.select(40);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("12");
+  } finally { await rust.dispose(); }
+});
+
+it("#2468 presents genuine mixed Rust failure as a noncopy warning without hiding the successful occurrences", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const declaration = "  const v: number = 12 / (i - 1)";
+    const { fixture, run, request, pickers } = setup([
+      "nui 1", "for i in range(min: 0, max: 2, step: 1) {", declaration,
+      "  point P = coordinate(x: v, y: 0)", "}"
+    ].join("\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    fixture.editor.selection.active = { line: 2, character: declaration.indexOf("/") };
+    await run();
+    const picker = pickers[0]!;
+    expect(picker.items).toMatchObject([
+      { label: "-12", detail: "Iteration 1 (0)" }, { label: "12", detail: "Iteration 3 (2)" },
+      { label: "Evaluation failed in some iterations.", alwaysShow: true }
+    ]);
+    picker.select(2);
+    picker.accept();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledOnce();
+    picker.select(1);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("12");
+  } finally { await rust.dispose(); }
 });

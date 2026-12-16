@@ -665,6 +665,7 @@ impl ScalarMutationResolver<'_> {
                                     environment,
                                     state,
                                     Some(locals),
+                                    None,
                                 )
                             },
                         );
@@ -769,6 +770,33 @@ impl ScalarMutationResolver<'_> {
             .expect("validated forGroup mutation payload must contain the owner")
             .clone();
         let loop_versions = self.loop_versions_for(&owner.owner_statement_id);
+        if let Some(request) = state.local_loop_inspection.as_mut() {
+            if let Some(address) = request.ordered_const_address(&owner.owner_statement_id) {
+                let proven = loop_versions
+                    .iter()
+                    .map(|&i| &self.program.versions[i])
+                    .any(|version| {
+                        version.version_id == address.statement_id
+                            && version.statement_id == address.statement_id
+                            && version.binding_id == address.selector.binding_id
+                            && request.exact_ordered_owner_chain(
+                                &version.control,
+                                &owner.owner_statement_id,
+                            )
+                            && match &version.kind {
+                                ValidatedBindingVersionKind::Declare {
+                                    initializer: Some(root),
+                                } => address.matches(
+                                    version.source_order,
+                                    &version.declared_type,
+                                    root,
+                                ),
+                                _ => false,
+                            }
+                    });
+                request.set_ordered_const_proof(proven);
+            }
+        }
         let loop_bindings: HashMap<String, usize> = if dependency_graph.is_some()
             && loop_versions.iter().any(|&index| {
                 self.program.versions[index]
@@ -951,6 +979,14 @@ impl ScalarMutationResolver<'_> {
                     environment,
                     state,
                 )?;
+                if let Some(request) = state.local_loop_inspection.as_mut() {
+                    request.ordered_exit(
+                        &owner.owner_statement_id,
+                        &context,
+                        environment.read_current_binder(&plan.iteration_binding_id),
+                        |id| environment.read_current_local(id),
+                    );
+                }
             }
             execute_statement(self, environment, context, state)
         });
@@ -1021,6 +1057,7 @@ impl ScalarMutationResolver<'_> {
             }));
             return Ok(());
         }
+        let mut local_probe = None;
         let evaluation = match (&version.initial_state, &version.kind) {
             (InitialState::Poisoned, _)
             | (_, ValidatedBindingVersionKind::Declare { initializer: None }) => {
@@ -1036,19 +1073,29 @@ impl ScalarMutationResolver<'_> {
                 ValidatedBindingVersionKind::Declare {
                     initializer: Some(expression),
                 },
-            ) => self.evaluate_for_group(
-                expression,
-                &version.declared_type,
-                &version.binding_id,
-                version.source_order,
-                environment,
-                state,
-            ),
+            ) => {
+                local_probe = state.local_loop_inspection.as_ref().and_then(|request| {
+                    request.ordered_probe(&version.version_id, expression, state)
+                });
+                let witness = local_probe.as_mut().and_then(|probe| probe.frame_mut());
+                let evaluation = self.evaluate_frame_expression(
+                    expression,
+                    version.source_order,
+                    environment,
+                    state,
+                    None,
+                    witness,
+                );
+                result_for_declared_type(evaluation, &version.declared_type, &version.binding_id)
+            }
         };
         let version_id = version.version_id.clone();
         let statement_id = version.statement_id.clone();
         let binding_id = version.binding_id.clone();
         environment.declare_local(&binding_id, evaluation.clone())?;
+        if let (Some(request), Some(probe)) = (state.local_loop_inspection.as_mut(), local_probe) {
+            request.set_ordered_probe(probe);
+        }
         self.record_history(json!({
             "versionId": version_id,
             "statementId": statement_id,
@@ -1090,8 +1137,14 @@ impl ScalarMutationResolver<'_> {
         environment: &ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
     ) -> ScalarEvaluation {
-        let evaluation =
-            self.evaluate_frame_expression(expression, source_order, environment, state, None);
+        let evaluation = self.evaluate_frame_expression(
+            expression,
+            source_order,
+            environment,
+            state,
+            None,
+            None,
+        );
         result_for_declared_type(evaluation, declared_type, binding_id)
     }
 
@@ -1102,6 +1155,7 @@ impl ScalarMutationResolver<'_> {
         environment: &ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
         locals: Option<&HashMap<String, ScalarEvaluation>>,
+        mut witness: Option<&mut super::super::inspection::InspectionFrame>,
     ) -> ScalarEvaluation {
         let resolver = ForGroupExecutionBindingResolver {
             resolver: self,
@@ -1120,7 +1174,13 @@ impl ScalarMutationResolver<'_> {
                     source_order,
                     locals,
                 };
-                execution.resume(&lookup)
+                if let Some(frame) = witness.as_deref_mut() {
+                    execution.resume_with_observer(&lookup, &mut |node, result| {
+                        frame.observe(node, result)
+                    })
+                } else {
+                    execution.resume(&lookup)
+                }
             },
         )
     }
