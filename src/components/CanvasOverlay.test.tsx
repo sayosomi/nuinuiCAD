@@ -715,7 +715,7 @@ describe("#2326 selected stroke in production CSS", () => {
         return page.locator(".drawing-overlay > g").evaluateAll(groups => groups.map(group =>
           Array.from(group.querySelectorAll(":scope > line"), line => {
             const css = getComputedStyle(line);
-            return [css.strokeWidth, css.pointerEvents, css.opacity, css.stroke, css.strokeLinecap, css.strokeLinejoin];
+            return [css.strokeWidth, css.pointerEvents, css.opacity, css.stroke, css.strokeLinecap, css.strokeLinejoin, css.filter];
           })
         ));
       };
@@ -727,7 +727,7 @@ describe("#2326 selected stroke in production CSS", () => {
         expect.soft(group[0]?.[3]).toBe("color(srgb 0.4 0.6 0.8 / 0.3)");
         expect.soft(group[1]?.[0]).toBe("10px");
         expect.soft(group[1]?.[3]).toBe("rgba(0, 0, 0, 0)");
-        expect.soft(group[0]?.slice(4)).toEqual(["butt", "miter"]);
+        expect.soft(group[0]?.slice(4)).toEqual(["butt", "miter", "none"]);
       }
       expect.soft(await page.evaluate(() => [88, 91, 94].map(y =>
         document.elementFromPoint(120, y)?.tagName.toLowerCase()
@@ -736,12 +736,13 @@ describe("#2326 selected stroke in production CSS", () => {
       expect.soft(bright[2]?.[0]?.[3]).toBe("color(srgb 0.8 0.6 0.4 / 0.3)");
       // Assert literal computed CSS for both visible states, without
       // changing the existing interaction widths in the underlying modes.
-      const pickStroke = ["8px", "stroke", "1", "rgb(51, 102, 153)", "round", "round"];
+      const pickGlow = "drop-shadow(color(srgb 0.2 0.4 0.6 / 0.62) 0px 0px 3px)";
+      const pickStroke = ["8px", "stroke", "1", "rgb(51, 102, 153)", "round", "round", pickGlow];
       const candidateColor = "color(srgb 0.2 0.4 0.6 / 0.34)";
-      const candidateStroke = ["13px", "stroke", "1", candidateColor, "butt", "miter"];
-      const pickedCandidateStroke = ["13px", "stroke", "1", "rgb(51, 102, 153)", "round", "round"];
+      const candidateStroke = ["13px", "stroke", "1", candidateColor, "butt", "miter", "none"];
+      const pickedCandidateStroke = ["13px", "stroke", "1", "rgb(51, 102, 153)", "round", "round", pickGlow];
       const normalWithPick = ["13px", "13px", "16px", "24px", "16px", "13px"].map(width =>
-        [width, "none", "0.72", "color(srgb 0.4 0.6 0.8 / 0.3)", "butt", "miter"]
+        [width, "none", "0.72", "color(srgb 0.4 0.6 0.8 / 0.3)", "butt", "miter", "none"]
       );
       const readMarkers = () => page.locator(".overlay-draft-line-pick-marker").evaluateAll(groups => groups.map(group => {
         const circle = group.querySelector("circle")!;
@@ -762,8 +763,15 @@ describe("#2326 selected stroke in production CSS", () => {
         pointer: ["none", "none", "none"], color,
         outline: "rgb(251, 251, 250)", check: "rgb(251, 251, 250)", widths: ["2px", "2px"], hidden: "true"
       }));
+      const targetsAt = () => page.evaluate(() => [85, 88, 90, 92].map(y => {
+        const target = document.elementFromPoint(130, y);
+        return [target?.tagName.toLowerCase(), !!target?.closest(".overlay-draft-line-pick-marker")];
+      }));
+      const thinTargets = [["line", false], ["line", false], ["div", false], ["div", false]];
+      const wideTargets = [["line", false], ["line", false], ["line", false], ["div", false]];
       expect(await measure(renderCase(false, true, false))).toEqual(ids.map(() => [pickStroke]));
       expect(await readMarkers()).toEqual(expectedMarkers());
+      expect(await targetsAt()).toEqual(thinTargets);
       expect(await measure(renderCase(true, true, false)))
         .toEqual(normalWithPick.map(normal => [normal, pickStroke]));
       for (const mode of ["line", "numeric"] as const) {
@@ -775,15 +783,13 @@ describe("#2326 selected stroke in production CSS", () => {
         expect(await measure(renderCase(false, true, mode)), mode)
           .toEqual(ids.map(() => [pickedCandidateStroke]));
         expect(await readMarkers()).toEqual(expectedMarkers());
-        expect(await page.evaluate(() => [85, 92].map(y => {
-          const target = document.elementFromPoint(130, y);
-          return [target?.tagName.toLowerCase(), !!target?.closest(".overlay-draft-line-pick-marker")];
-        }))).toEqual([["line", false], ["div", false]]);
+        expect(await targetsAt()).toEqual(wideTargets);
         expect(await measure(renderCase(true, true, mode)), mode)
           .toEqual(normalWithPick.map(normal => [normal, pickedCandidateStroke]));
         expect(await measure(renderCase(false, false, mode, true)), mode)
           .toEqual(ids.map(() => [pickStroke]));
         expect(await readMarkers()).toEqual(expectedMarkers());
+        expect(await targetsAt()).toEqual(thinTargets);
         expect(await measure(renderCase(false, true, mode, true)), mode)
           .toEqual(ids.map(() => [pickStroke]));
         expect(await readMarkers()).toEqual(expectedMarkers());
