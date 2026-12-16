@@ -426,6 +426,8 @@ export type VscodeToExtensionMessage =
     }
   | {
       type: "canvasHistoryRequest";
+      requestId: number;
+      incarnationId: string;
       direction: "undo" | "redo";
       expectedDocumentVersion: number;
     }
@@ -522,9 +524,11 @@ export type ExtensionToVscodeMessage =
         evaluationRevision: number; evaluationRequestRevision: number } }
   | {
       type: "canvasHistoryResult";
+      requestId: number;
+      incarnationId: string;
       direction: "undo" | "redo";
-      status: "completed" | "resynced" | "failed";
-      documentVersion: number;
+      status: "handed-off" | "refused" | "failed";
+      expectedDocumentVersion: number;
     }
   | { type: "canvasThemeChanged"; generation: number }
   | { type: "canvasRibbonPositions"; positions: VscodeCanvasRibbonPositions }
