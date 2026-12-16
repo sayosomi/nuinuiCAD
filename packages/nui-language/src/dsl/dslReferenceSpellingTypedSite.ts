@@ -2049,9 +2049,78 @@ const directModuleNumericConstOperandAt = (
   return { reference: parsed.reference, declaration, range };
 };
 
+/** Exact ordinary nominal field in a closed Module's numeric const. Keep
+ * the immutable Record declaration and the field slot; spell the receiver only. */
+const directModuleRecordFieldOperandAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  caret: number, initializer: DslSpan, expression: ModuleScalarExpressionSemantic, ownerIndex: number
+) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const map = compiled.statementMap;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const useScope = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
+  const ast = expression.ast;
+  if (!namespace || !map || !analysis || !useScope || expression.type?.kind !== "number" ||
+      ast.kind !== "referenceAccess" || ast.receiver.kind !== "reference" || ast.postfix.length !== 1 ||
+      !sameSpan(ast.span, initializer) || expression.references.length !== 1 || expression.geometryProperties.length !== 1) return null;
+  const member = ast.postfix[0];
+  const receiver = ast.receiver;
+  if (member?.kind !== "member" || member.optional || receiver.localArgumentDotSpan ||
+      !sameSpan(receiver.span, receiver.nameSpan) || member.markerRange.start !== receiver.nameSpan.end ||
+      member.nameRange.start !== member.markerRange.end || member.nameRange.end !== initializer.end) return null;
+  const checked = expression.references[0]!;
+  const projected = expression.geometryProperties[0]!;
+  const target = checked.target;
+  const projection = projected.target;
+  if (checked.resolution !== "resolved" || checked.name !== `${receiver.name}.${member.name}` ||
+      !sameSpan(checked.nameSpan, initializer) || !sameSpan(checked.span, initializer) ||
+      target?.kind !== "recordField" || target.record.kind !== "recordValue" || target.type?.kind !== "number" ||
+      target.valueType.kind !== "number" || target.fieldName !== member.name ||
+      projected.resolution !== "resolved" || !projected.authoredOrdinaryMember || projected.geometryName !== receiver.name ||
+      projected.property !== member.name || !sameSpan(projected.elementNameSpan, receiver.nameSpan) ||
+      !sameSpan(projected.propertySpan, member.nameRange) || !sameSpan(projected.span, initializer) ||
+      projection?.kind !== "recordField" || projection.record.kind !== "recordValue" ||
+      projection.record.statementId !== target.record.statementId || projection.record.statementIndex !== target.record.statementIndex ||
+      projection.record.typeIdentity !== target.record.typeIdentity || projection.fieldName !== target.fieldName ||
+      projection.field.recordStatementId !== target.field.recordStatementId || projection.field.fieldIndex !== target.field.fieldIndex) return null;
+  const value = target.record;
+  const records = namespace.recordSemanticAnalysis;
+  const nominal = records?.definitionsByStatementId.get(value.typeIdentity);
+  const field = nominal?.fields[target.field.fieldIndex];
+  const record = records?.valuesByStatementIndex.get(value.statementIndex);
+  if (!record?.constructor || record.typeIdentity !== value.typeIdentity ||
+      record.constructor.targetTypeIdentity !== value.typeIdentity || record.statementId !== value.statementId ||
+      records?.valuesByStatementId.get(value.statementId) !== record ||
+      nominal?.statementId !== target.field.recordStatementId || field?.name !== member.name || field.type.kind !== "number" ||
+      field.identity.recordStatementId !== target.field.recordStatementId || field.identity.fieldIndex !== target.field.fieldIndex ||
+      moduleOwnerIndexOf(compiled.statements, value.statementIndex) !== ownerIndex ||
+      (value.identity && (value.identity.documentId !== analysis.documentId || value.identity.localIdentity !== value.statementId)) ||
+      map.statementIdByStatementIndex?.get(value.statementIndex) !== value.statementId ||
+      map.statementIndexByStatementId?.get(value.statementId) !== value.statementIndex) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, receiver.nameSpan);
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== receiver.name ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const parsed = parseDslSourceReference(receiver.name);
+  if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.property !== null ||
+      parsed.reference.occurrenceIndex !== null || parsed.reference.pathText !== receiver.name) return null;
+  const prove = (path: DslReferencePath) => {
+    if (path.absolute) return null;
+    const next = resolveSourceLexicalPathSegments(namespace, useIndex, path);
+    const candidate = next.segments.at(-1);
+    return next.lookup.kind === "resolved" && candidate?.kind === "recordValue" &&
+      candidate.scopeId === useScope && candidate.statementId === value.statementId && candidate.statementIndex === value.statementIndex
+      ? candidate : null;
+  };
+  const declaration = prove(parsed.reference.path);
+  if (!declaration || declaration.statement.kind !== "typedDeclaration" || declaration.statement.bindingKind !== "const") return null;
+  return { reference: parsed.reference, range, declaration, candidateProof: (path: DslReferencePath) => prove(path) === declaration };
+};
+
 /** M1's simple initializer uses the same authored body even if the closed
- * Module has never been instantiated. Only a directly checked numeric const
- * may use a different relative spelling here. */
+ * Module has never been instantiated. Use the exact local scalar or
+ * ordinary Record field that produced this numeric const. */
 export const localModuleConstInitializerSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
@@ -2080,7 +2149,8 @@ export const localModuleConstInitializerSpellingSiteAt = (
   const site = entry?.scalarExpressions.length === 1 ? entry.scalarExpressions[0] : undefined;
   const initializer = use.payloadSpans.initializer;
   if (!site || site.parameterKey !== null || !sameSpan(site.span, initializer)) return null;
-  const selected = directModuleNumericConstOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex);
+  const selected = directModuleNumericConstOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex) ??
+    directModuleRecordFieldOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex);
   return selected ? { ...selected, closedScopeId, terminalNamespace: undefined } : null;
 };
 
