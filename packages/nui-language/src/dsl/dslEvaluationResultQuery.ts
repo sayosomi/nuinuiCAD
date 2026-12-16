@@ -2136,6 +2136,7 @@ export const queryDslLocalRangeInspectionSite = (
   let headerIndex = onHeader ? site.start : statement.enclosing?.statementIndex;
   if (headerIndex === undefined) return null;
   let lexical: Extract<DslLocalRangeInspectionSite["selected"], { bindingId: string }>["lexical"];
+  let lexicalParent: { id: string; statementIndex: number; scopeId: string } | undefined;
   const wrapper = statements[headerIndex];
   if (!onHeader && wrapper && (wrapper.kind === "group" || wrapper.kind === "element" &&
       (wrapper.type === "group" || wrapper.type === "conditionalGroup"))) {
@@ -2147,6 +2148,16 @@ export const queryDslLocalRangeInspectionSite = (
       ? { kind: "if", ownerId: wrapperId, scopeId: `if:${wrapperId}:${branch}`, branch }
       : { kind: "group", ownerId: wrapperId, scopeId: `group:${wrapperId}` };
     headerIndex = wrapper.enclosing.statementIndex;
+    const outerWrapper = statements[headerIndex];
+    if (lexical.kind === "if" && outerWrapper?.enclosing &&
+        (outerWrapper.kind === "group" || outerWrapper.kind === "element" && outerWrapper.type === "group")) {
+      const groupId = statementMap.statementIdByStatementIndex?.get(headerIndex);
+      const groupElement = compiled.sourceElementsByStatementIndex.get(headerIndex);
+      if (!groupId || groupElement?.type !== "group" || !groupElement.name ||
+          groupElement.id !== groupId || wrapperElement.parentGroupId !== groupId) return null;
+      lexicalParent = { id: groupId, statementIndex: headerIndex, scopeId: `group:${groupId}` };
+      headerIndex = outerWrapper.enclosing.statementIndex;
+    }
   }
   const header = statements[headerIndex];
   if (header?.kind !== "element" || header.type !== "forGroup" || header.category !== "for" ||
@@ -2189,6 +2200,14 @@ export const queryDslLocalRangeInspectionSite = (
   } else if (loop.parentGroupId != null) return null;
   const catalog = bindingAnalysis.catalog;
   const scopeId = `for:${ownerStatementId}`;
+  if (lexicalParent) {
+    const { id, scopeId: groupScopeId, statementIndex } = lexicalParent;
+    const groupScope = catalog.scopeIndex.scopes.get(groupScopeId);
+    if (groupScope?.kind !== "group" || groupScope.parentId !== scopeId ||
+        groupScope.openingStatementIndex !== statementIndex ||
+        statementMap.elementIdByStatementIndex.get(statementIndex) !== id ||
+        compiled.sourceElementsByStatementIndex.get(statementIndex)?.parentGroupId !== ownerElementId) return null;
+  }
   const scope = catalog.scopeIndex.scopes.get(scopeId);
   const slot = catalog.scopeIndex.forGroupIterationSlots.get(scopeId);
   const iterationBindingId = `binding:iteration:${ownerStatementId}`;
@@ -2249,7 +2268,7 @@ export const queryDslLocalRangeInspectionSite = (
   const root = version?.initializer;
   if (declaration?.kind !== "typed" || declaration.mutability !== "const" ||
       declaration.effectiveScopeId !== (lexical?.scopeId ?? scopeId) || declaration.statementIndex !== site.start ||
-      (lexical && catalog.scopeIndex.scopes.get(lexical.scopeId)?.parentId !== scopeId) ||
+      (lexical && catalog.scopeIndex.scopes.get(lexical.scopeId)?.parentId !== (lexicalParent?.scopeId ?? scopeId)) ||
       declaration.declaredType?.kind !== statement.valueType?.kind || !declaration.nameSpan ||
       !sameSpan(declaration.nameSpan, statement.nameSpan) || version?.bindingId !== bindingId || version.kind !== "declare" ||
       version.scopeId !== (lexical?.scopeId ?? scopeId) ||

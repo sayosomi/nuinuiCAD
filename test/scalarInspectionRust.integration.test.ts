@@ -4591,15 +4591,17 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
       token: "selected:", occurrences: [[["0.0", [12, 0]], ["0.1", [13, 0]]], [["1.0", [12, 1]], ["1.1", [13, 1]]]] },
   ] as const;
 
-  it.each(localMatrix)("$lane preserves actual ordinary values/ancestry without claiming picker admission",
-    async ({ lines, token, occurrences }) => {
+  it.each(localMatrix)("$lane preserves actual ordinary values and ancestry across Source admission",
+    async ({ lane, lines, token, occurrences }) => {
       const fixture = fixtureFromSource(lines.join("\n"), true);
       const options = optionsFor(fixture);
       const doc = fixture.compiled!.doc;
       expect(fixture.compiled!.diagnostics).toEqual([]);
       expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
       const line = lines.findIndex(text => text.includes(token));
-      expect(queryDslLocalRangeInspectionSite(doc, { line, character: lines[line]!.indexOf(token) + 1 })).toBeNull();
+      const target = queryDslLocalRangeInspectionSite(doc, { line, character: lines[line]!.indexOf(token) + 1 });
+      if (lane === "C3 Group/if wrapper") expect(target?.selected.kind).toBe("const-name");
+      else expect(target).toBeNull();
       const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
       if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
       const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
@@ -4649,6 +4651,126 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
         }
       } finally { await rust.dispose(); }
     });
+
+  it.each([false, true])("C3b compares the Group/if compiled carrier with the admitted direct-if carrier (ordered=%s)", async ordered => {
+    const carry = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      for (const wrapped of [false, true]) {
+        const lines = ["nui 1", ...carry, "for i in range(min: 0, max: 1, step: 1) {",
+          ...(wrapped ? ["  group W {"] : []),
+          "    if (i > 0) {", "      const selected: number = i + 12",
+          "      point P = coordinate(x: selected, y: 0)", "    }",
+          ...(wrapped ? ["  }"] : []), "}"];
+        const f = fixtureFromSource(lines.join("\n"), true);
+        const doc = f.compiled!.doc;
+        const opts = optionsFor(f);
+        const line = lines.findIndex(text => text.includes("const selected"));
+        const statementId = doc.statementMap.statementIdByStatementIndex?.get(line);
+        const version = statementId ? doc.bindingVersions?.versionsById.get(statementId) : undefined;
+        const loop = f.elements.find(el => el.type === "forGroup" && el.variableName === "i");
+        const branch = f.elements.find(el => el.type === "conditionalGroup");
+        const group = f.elements.find(el => el.type === "group" && el.name === "W");
+        if (!loop || !branch || !version?.initializer || wrapped && !group) throw new Error("missing exact compiled carriers");
+        expect(branch.parentGroupId).toBe(wrapped ? group?.id : loop.id);
+        if (wrapped) expect(group?.parentGroupId).toBe(loop.id);
+        expect(version.control.ownerChain).toMatchObject([
+          { kind: "forGroup", ownerStatementId: loop.id, scopeId: `for:${loop.id}` },
+          { kind: "conditionalBranch", ownerStatementId: branch.id, branch: "then", scopeId: `if:${branch.id}:then` },
+        ]);
+        expect(version.scopeId).toBe(`if:${branch.id}:then`);
+        expect(Boolean(opts.bindingVersions?.requiresExecutionOrdering)).toBe(ordered);
+        const caret = { line, character: lines[line]!.indexOf("selected") + 1 };
+        const target = queryDslLocalRangeInspectionSite(doc, caret);
+        expect(target?.selected.kind).toBe("const-name");
+        const options = target ? { ...opts, localLoopInspectionSelector: localLoopInspectionSelectorFor(target) } : opts;
+        const tsNormal = evaluateElementsReferencePayload(f.elements, opts);
+        const rustNormal = await rust.evaluateInput(buildRustEvaluationInput(f.elements, opts));
+        for (const [payload, baseline] of [
+          [evaluateElementsReferencePayload(f.elements, options), tsNormal],
+          [await rust.evaluateInput(buildRustEvaluationInput(f.elements, options)), rustNormal],
+        ] as const) {
+          const { localLoopInspectionResult: inspection, ...ordinary } = payload;
+          expect(ordinary).toEqual(baseline);
+          expect(inspection).toBeDefined();
+          const actual = evaluationPayloadToResult(payload);
+          expect(payload.errors).toEqual([]);
+          const traces = [0, 1].map(iterationIndex => actual.conditionEvaluationTraces?.get(forGroupGeneratedElementId({
+            forGroupId: loop.id, templateElementId: branch.id, iterationIndex,
+          }))?.finalEvaluation);
+          expect(traces.map(value => value?.status === "ok" && value.value)).toEqual([
+            { kind: "boolean", value: false }, { kind: "boolean", value: true },
+          ]);
+          expect(actual.localLoopInspectionResult).toMatchObject({
+            status: "complete", failed: false, unreached: true,
+            rows: [{ ordinal: 1, route: ordered ? "ordered" : "generic", terminal: ordered ? "committed" : "retired",
+              value: { kind: "number", value: 13 } }],
+          });
+        }
+      }
+    } finally { await rust.dispose(); }
+  });
+
+  it.each([false, true])("C3c records actual nested condition traces before Source admission (ordered=%s)", async ordered => {
+    const carry = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const fixture = fixtureFromSource([
+      "nui 1", ...carry, "const entries: number[] = [2, 3]",
+      "for i in range(min: 0, max: 1, step: 1) {", "  for k in entries {",
+      "    if (k > 2 && k < 4) {", "      point P = coordinate(x: k, y: i)", "    }", "  }", "}"
+    ].join("\n"), true);
+    const opts = optionsFor(fixture);
+    const outer = fixture.elements.find(el => el.type === "forGroup" && el.variableName === "i");
+    const inner = fixture.elements.find(el => el.type === "forGroup" && el.variableName === "k");
+    const condition = fixture.elements.find(el => el.type === "conditionalGroup");
+    if (!outer || !inner || !condition) throw new Error("missing authored condition ancestry");
+    expect(inner.parentGroupId).toBe(outer.id);
+    expect(condition.parentGroupId).toBe(inner.id);
+    expect(opts.conditionalGroupConditionsByElementId?.get(condition.id)).toBeDefined();
+    expect(Boolean(opts.bindingVersions?.requiresExecutionOrdering)).toBe(ordered);
+    expect(canUseRustEvaluationForElements(fixture.elements, opts)).toBe(true);
+    expect(queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: carry.length + 4, character: 15 })).toBeNull();
+
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, opts),
+        await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, opts))]) {
+        const result = evaluationPayloadToResult(payload);
+        expect(payload.errors).toEqual([]);
+        expect(result.localLoopInspectionResult).toBeUndefined();
+        const traces = result.conditionEvaluationTraces;
+        expect(traces?.size).toBe(4);
+        const observations = [0, 1].flatMap(outerOrdinal => {
+          const actualInner = forGroupGeneratedElementId({
+            forGroupId: outer.id, templateElementId: inner.id, iterationIndex: outerOrdinal,
+          });
+          return [0, 1].map(innerOrdinal => {
+            const occurrence = forGroupGeneratedElementId({
+              forGroupId: actualInner, templateElementId: condition.id, iterationIndex: innerOrdinal,
+            });
+            const trace = traces?.get(occurrence);
+            return [outerOrdinal, innerOrdinal, trace?.finalEvaluation,
+              trace?.nodes.filter(node => node.kind === "reference" && node.evaluation.status === "ok").length];
+          });
+        });
+        const bool = (value: boolean) => ({
+          status: "ok", type: { kind: "boolean" }, value: { kind: "boolean", value },
+        });
+        expect(observations).toEqual([
+          [0, 0, bool(false), 1], [0, 1, bool(true), 2], [1, 0, bool(false), 1], [1, 1, bool(true), 2],
+        ]);
+      }
+    } finally { await rust.dispose(); }
+  });
 
   it.each([true, false])("D3 distinguishes a saved dependency binder consumer from a binder-independent control (%s)", async readsBinder => {
     const dependency = [...moduleRows.slice(0, -1).map((line, index) => index === 1 ? "export " + line

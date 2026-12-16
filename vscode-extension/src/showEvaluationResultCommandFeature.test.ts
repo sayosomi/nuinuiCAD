@@ -2596,6 +2596,9 @@ it.each([
   ["nested collection", ["nui 1", "const entries: number[] = [2, 3]", "for i in range(min: 0, max: 1, step: 1) {",
     "  for k in entries {", "    const selected: number = i * 10 + k + 12",
     "    point P = coordinate(x: selected, y: 0)", "  }", "}"]],
+  ["multiple Group wrappers", ["nui 1", "for i in range(min: 0, max: 1, step: 1) {",
+    "  group Outer {", "    group Inner {", "      if (i > 0) {",
+    "        const selected: number = i + 12", "        point P = coordinate(x: selected, y: 0)", "      }", "    }", "  }", "}"]],
   ["local Module owner", ["nui 1", "module Mark() {", "  for i in range(min: 0, max: 1, step: 1) {",
     "    const selected: number = i + 12", "    point P = coordinate(x: selected, y: 0)", "  }", "}",
     "instance One = Mark()"]],
@@ -2609,6 +2612,34 @@ it.each([
   pickers[0]!.select(0);
   pickers[0]!.accept();
   expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it.each(["name", "expression"] as const)("#2468 C3b shows the reached Group/if %s on the registered command", async target => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const declaration = "      const selected: number = i + 12";
+    const { fixture, run, request, pickers } = setup([
+      "nui 1", "for i in range(min: 0, max: 1, step: 1) {", "  group W {",
+      "    if (i > 0) {", declaration, "      point P = coordinate(x: selected, y: 0)", "    }", "  }", "}",
+    ].join("\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    fixture.editor.selection.active = { line: 4, character: declaration.indexOf(target === "name" ? "selected" : "+") };
+    await run();
+    const picker = pickers[0]!;
+    expect(picker.items).toMatchObject([
+      { label: "13", description: "= i + 12", detail: "Iteration 2 (1)" },
+      { label: "Some iterations did not reach this expression.", alwaysShow: true },
+    ]);
+    picker.select(1);
+    picker.accept();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledOnce();
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("13");
+  } finally { await rust.dispose(); }
 });
 
 it("#2468 evaluates a native registered picker request exactly once through real Rust stdio", async () => {
