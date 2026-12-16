@@ -5364,3 +5364,71 @@ it("#2401 drags a proved point with ordinary point display off without losing it
     elementId: "explicit-drag", commitMode: "commit"
   }));
 });
+
+it.each(["confirmed", "OFF then ON", "Zero chosen", "source edited"] as const)(
+  "#2401 confirms only the exact movable point and commits one Source Undo (%s)", scenario => {
+  const zeroDefinition = "point Zero = between(start: A, end: A, ratio: 0.5)";
+  const source = ["nui 1", "point A = coordinate(", "  x: 0,", "  y: 0,", ")", zeroDefinition,
+    "point B = coordinate(x: 50, y: 50)"].join("\n");
+  useCadDocumentStore.getState().commitText(source, "test");
+  useCadUiStore.setState({ selectedElementId: null, selectedElementIds: [], selectionSubject: { kind: "elements" } });
+  const doc = useCadDocumentStore.getState();
+  const a = doc.elements.find(element => element.name === "A")!.id;
+  const zero = doc.elements.find(element => element.name === "Zero")!.id;
+  const move = vi.fn<CanvasHostAdapter["movePointElementByDelta"]>(action => dispatchCommand("movePointElementByDelta", action));
+  const { container, viewport, rerenderHostAdapter } = renderWithHostAdapter({
+    elements: doc.elements, canonicalElements: doc.elements, compiledDocument: doc.doc,
+    compiledDocumentRevision: doc.compiledDocumentRevision, selectedElementId: null, selectedElementIds: [],
+    showCanvasDraggableTargets: true, draggableSourceProof: element => element.id === a,
+    canvasGridSettings: { enabled: false, snapEnabled: false, spacingMm: 10, majorEvery: 5 },
+    getCurrentCanonicalDocument: () => {
+      const current = useCadDocumentStore.getState();
+      return { elements: current.elements, sourceText: current.sourceText, docText: current.docText,
+        sourceRevision: current.sourceRevision, compiledDocumentRevision: current.compiledDocumentRevision };
+    },
+    previewCanvasSelection: (before, id, mode) => previewCanvasSelection(before, id, mode, doc.elements),
+    getCanvasSelectionSnapshot: () => canvasSelectionSnapshot(),
+    finalizeCanvasSelectionSession: before => finalizeCanvasSelectionSession(before),
+    selectElement: (elementId, selectionMode) => dispatchCommand("selectElement", { elementId, selectionMode }),
+    movePointElementByDelta: move
+  });
+  expect(container.querySelector(`[data-draggable-point="${a}"]`)).toBeInTheDocument();
+  expect(container.querySelector(`[data-draggable-point="${zero}"]`)).toBeNull();
+  const origin = screenFor({ x: 0, y: 0 });
+  fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: origin.x, clientY: origin.y, pointerId: 101 });
+  fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: origin.x, clientY: origin.y, pointerId: 101 });
+  const popup = screen.getByRole("listbox", { name: "重なった要素の選択候補" });
+  const aOption = within(popup).getAllByRole("option").find(option => option.id === `canvas-overlap-candidate-${a}`)!;
+  const zeroOption = within(popup).getAllByRole("option").find(option => option.id === `canvas-overlap-candidate-${zero}`)!;
+  expect(aOption).toHaveTextContent("ドラッグ可");
+  expect(zeroOption).toHaveTextContent("ドラッグ不可");
+  fireEvent.click(scenario === "Zero chosen" ? zeroOption : aOption);
+  expect(useCadUiStore.getState().selectedElementId).toBe(scenario === "Zero chosen" ? zero : a);
+  expect(useCadDocumentStore.getState().sourceText).toBe(source);
+  expect(move).not.toHaveBeenCalled();
+  if (scenario === "OFF then ON") {
+    rerenderHostAdapter({ showCanvasDraggableTargets: false });
+    rerenderHostAdapter({ showCanvasDraggableTargets: true });
+    expect(container.querySelector('[data-drag-target-highlighted="true"]')).toBeNull();
+  } else if (scenario === "Zero chosen") {
+    rerenderHostAdapter({ selectedElementId: zero, selectedElementIds: [zero] });
+    expect(container.querySelector(`[data-draggable-point="${a}"]`)).toBeNull();
+    expect(container.querySelector(".overlay-fixed-point.overlay-selected-point")).toBeInTheDocument();
+  } else if (scenario === "source edited") {
+    act(() => { useCadDocumentStore.getState().commitText(source + "\n// changed", "editor"); });
+  }
+
+  dragPoint(viewport, { fromX: origin.x, fromY: origin.y, toX: origin.x + 12, toY: origin.y + 8, pointerId: 102 });
+  const commitTargets = move.mock.calls.flatMap(([action]) => action.commitMode === "commit" ? [action.elementId] : []);
+  if (scenario !== "confirmed") {
+    expect(commitTargets).not.toContain(a);
+    expect(useCadDocumentStore.getState().sourceText).toBe(scenario === "source edited" ? source + "\n// changed" : source);
+    return;
+  }
+  expect(commitTargets).toEqual([a]);
+  const zoom = DEFAULT_CANVAS_VIEWPORT.zoom;
+  const expected = source.replace("  x: 0,\n  y: 0,", `  x: ${12 / zoom},\n  y: ${-8 / zoom},`);
+  expect(useCadDocumentStore.getState().sourceText).toBe(expected);
+  useCadDocumentStore.getState().undo();
+  expect(useCadDocumentStore.getState().sourceText).toBe(source);
+});

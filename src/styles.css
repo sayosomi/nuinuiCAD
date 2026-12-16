@@ -2002,14 +2002,21 @@ textarea {
 .drawing-overlay .overlay-draggable-target-ring {
   fill: none;
   stroke: var(--canvas-accent);
-  stroke-width: 1.5;
-  stroke-dasharray: 3 2;
+  stroke-width: 2.25;
   pointer-events: none;
+}
+
+.drawing-overlay .overlay-draggable-target-ring[data-drag-target-highlighted="true"] {
+  stroke-width: 3;
 }
 
 .drawing-overlay .overlay-draggable-point {
   cursor: grab;
   pointer-events: all;
+}
+
+.drawing-overlay .overlay-draggable-point.overlay-fixed-point {
+  cursor: default;
 }
 
 .canvas-viewport.is-coordinate-point-creation .drawing-overlay .overlay-draggable-point {
