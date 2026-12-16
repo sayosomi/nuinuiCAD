@@ -4566,30 +4566,32 @@ describe("#2468 C1/C2 nonprimitive admission boundaries", () => {
 describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
   const moduleRows = ["nui 1", "module Mark() {", "  for i in range(min: 0, max: 1, step: 1) {",
     "    const selected: number = i + 12", "    point P = coordinate(x: selected, y: 0)", "  }", "}"];
+  const taggedModuleRows = moduleRows.map(line => line.replace("Mark()", "Mark(tag: number)")
+    .replace("y: 0", "y: tag"));
   const localMatrix = [
     { lane: "C3 nested collection", lines: ["nui 1", "const entries: number[] = [2, 3]",
       "for i in range(min: 0, max: 1, step: 1) {", "  for k in entries {",
       "    const selected: number = i * 10 + k + 12", "    point P = coordinate(x: selected, y: 0)", "  }", "}"],
-      token: "selected:", values: [14, 15, 24, 25], paths: [[0, 0], [0, 1], [1, 0], [1, 1]], owners: 2 },
+      token: "selected:", occurrences: [[["0.0", [14, 0]], ["0.1", [15, 0]]], [["1.0", [24, 0]], ["1.1", [25, 0]]]] },
     { lane: "C3 Group/if wrapper", lines: ["nui 1", "for i in range(min: 0, max: 1, step: 1) {",
       "  group W {", "    if (i > 0) {", "      const selected: number = i + 12",
       "      point P = coordinate(x: selected, y: 0)", "    }", "  }", "}"],
-      token: "selected:", values: [13], paths: [[0], [1]], owners: 1 },
+      token: "selected:", occurrences: [[["0", null], ["1", [13, 0]]]] },
     { lane: "C3 nested collection condition", lines: ["nui 1", "const entries: number[] = [2, 3]",
       "for i in range(min: 0, max: 1, step: 1) {", "  for k in entries {", "    if (k > 2 && k < 4) {",
       "      point P = coordinate(x: k, y: i)", "    }", "  }", "}"],
-      token: "&&", values: [3, 3], paths: [[0, 0], [0, 1], [1, 0], [1, 1]], owners: 2 },
+      token: "&&", occurrences: [[["0.0", null], ["0.1", [3, 0]]], [["1.0", null], ["1.1", [3, 1]]]] },
     { lane: "D1 local Module", lines: [...moduleRows, "instance One = Mark()"],
-      token: "selected:", values: [12, 13], paths: [[0], [1]], owners: 1 },
-    { lane: "D2 distinct actual instances", lines: [...moduleRows, "instance One = Mark()", "instance Two = Mark()"],
-      token: "selected:", values: [12, 12, 13, 13], paths: [[0], [0], [1], [1]], owners: 2 },
+      token: "selected:", occurrences: [[["0", [12, 0]], ["1", [13, 0]]]] },
+    { lane: "D2 distinct actual instances", lines: [...taggedModuleRows, "instance One = Mark(tag: 20)", "instance Two = Mark(tag: 70)"],
+      token: "selected:", occurrences: [[["0", [12, 20]], ["1", [13, 20]]], [["0", [12, 70]], ["1", [13, 70]]]] },
     { lane: "D4 generated instance remap", lines: [...moduleRows, "for j in range(min: 0, max: 1, step: 1) {",
       "  instance Is = Mark()", "}"],
-      token: "selected:", values: [12, 12, 13, 13], paths: [[0, 0], [0, 1], [1, 0], [1, 1]], owners: 2 },
+      token: "selected:", occurrences: [[["0.0", [12, 0]], ["0.1", [13, 0]]], [["1.0", [12, 0]], ["1.1", [13, 0]]]] },
   ] as const;
 
   it.each(localMatrix)("$lane preserves actual ordinary values/ancestry without claiming picker admission",
-    async ({ lines, token, values, paths, owners }) => {
+    async ({ lines, token, occurrences }) => {
       const fixture = fixtureFromSource(lines.join("\n"), true);
       const options = optionsFor(fixture);
       const doc = fixture.compiled!.doc;
@@ -4607,14 +4609,23 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
           expect(payload.errors).toEqual([]);
           expect(evaluated.localLoopInspectionResult).toBeUndefined();
           const rows = evaluated.forGroupGeneratedRows?.filter(row => row.elementName.endsWith(" P")) ?? [];
-          expect(rows.map(row => row.occurrencePath.map(step => step.iterationIndex)).sort()).toEqual(paths);
-          expect(new Set(rows.map(row => row.forGroupId)).size).toBe(owners);
           expect(new Set(rows.map(row => row.generatedElementId)).size).toBe(rows.length);
-          const obtained = rows.flatMap(row => {
-            const geometry = evaluated.computedGeometry.get(row.generatedElementId);
-            return geometry?.kind === "point" ? [geometry.x] : [];
-          }).sort((a, b) => a - b);
-          expect(obtained).toEqual(values);
+          const byOwner = new Map<string, [string, [number, number] | null][]>();
+          for (const row of rows) {
+            const last = row.occurrencePath.at(-1);
+            expect(last?.iterationIndex).toBe(row.iterationIndex);
+            if (row.occurrencePath.length === 1) expect(last?.templateForGroupId).toBe(row.forGroupId);
+            const geometry = evaluated.computedGeometry.get(rows.find(other => other.forGroupId === row.forGroupId && other.iterationIndex !== row.iterationIndex)!.generatedElementId);
+            if (geometry && geometry.kind !== "point") throw new Error("expected point geometry or a skipped occurrence");
+            const list = byOwner.get(row.forGroupId) ?? [];
+            list.push([row.occurrencePath.map(step => step.iterationIndex).join("."),
+              geometry ? [geometry.x, geometry.y] : null]);
+            byOwner.set(row.forGroupId, list);
+          }
+          // Normalize for comparison only: no cross-instance display order is asserted.
+          const normalize = (groups: Iterable<readonly (readonly [string, readonly [number, number] | null])[]>) =>
+            Array.from(groups, group => JSON.stringify([...group].sort(([a], [b]) => a.localeCompare(b)))).sort();
+          expect(normalize(byOwner.values())).toEqual(normalize(occurrences));
         }
       } finally { await rust.dispose(); }
     });
