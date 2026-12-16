@@ -2671,6 +2671,87 @@ export const localModuleDirectRecipeHeaderSpellingSiteAt = (
     terminalNamespace: undefined, candidateProof: (path: DslReferencePath) => resolve(path) === selected.declaration };
 };
 
+/** A direct point anchor must agree in the authored recipe and Module body. */
+export const localModuleRecipePointSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const use = compiled.statements[useIndex];
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (use?.kind !== "transformation" ||
+      (use.construction !== "extend" && use.construction !== "move" && use.construction !== "mirrorMove") ||
+      use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision ||
+      !namespace || !analysis || !compiled.document || compiled.moduleRuntimeContext) return null;
+  const ownerIndex = moduleOwnerIndexOf(compiled.statements, useIndex);
+  if (ownerIndex === null) return null;
+  const ids = map.statementIdByStatementIndex;
+  const ownerId = ids?.get(ownerIndex);
+  const owner = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
+  const id = ids?.get(useIndex);
+  if (!ownerId || owner?.statementIndex !== ownerIndex || owner.statementId !== ownerId ||
+      map.statementIndexByStatementId?.get(ownerId) !== ownerIndex ||
+      !id || map.statementIndexByStatementId?.get(id) !== useIndex) return null;
+  const entry = moduleBodyEntryAt(owner.bodyStatements, useIndex, id, use.kind, analysis.documentId);
+  const recipe = compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(useIndex);
+  if (!entry || recipe?.id !== id || recipe.sourceStatementId !== id || recipe.sourceStatementIndex !== useIndex ||
+      recipe.construction !== use.construction || recipe.operation.kind !== use.construction ||
+      !recipe.enabled || recipe.stageName !== transformationPrefixName(useIndex) || recipe.recipeOwnerPath.length ||
+      recipe.runtimeSourceOrder !== undefined || recipe.runtimeInstancePath !== undefined ||
+      recipe.targets.length !== use.targets.length || recipe.targets.some((target, ordinal) =>
+        target.source !== use.targets[ordinal]?.source || target.occurrenceIndex !== undefined || target.stagePath.length)) return null;
+  const op = recipe.operation;
+  const slots = op.kind === "extend" ? [{ attr: "to", key: "point", anchor: op.point }]
+    : op.kind === "move" ? [
+      { attr: "from", key: "startPoint", anchor: op.startPoint }, { attr: "to", key: "endPoint", anchor: op.endPoint }]
+    : op.kind === "mirrorMove"
+      ? [{ attr: "axis1", key: "axisPoint1", anchor: op.axisPoint1 }, { attr: "axis2", key: "axisPoint2", anchor: op.axisPoint2 }]
+      : [];
+  const scope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
+  if (!referenceSpellingGroupPath(compiled, namespace, scope, owner.bodyScopeId, false)?.length) return null;
+  const resolve = (path: DslReferencePath) => {
+    if (path.absolute) return null;
+    const result = resolveSourceLexicalPath(namespace, useIndex, path);
+    return result.kind === "resolved" ? result.declaration : null;
+  };
+  const hits = [];
+  for (const { attr, key, anchor } of slots) {
+    if (anchor.mode !== "reference") continue;
+    const span = attributeValueSpan(use, attr);
+    if (!span) continue;
+    const physical = exactPhysicalSpan(compiled.spans, use, span);
+    const range = physical?.segments[0];
+    if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+        classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") continue;
+    const matches = entry.geometryReferences.filter(slot => !slot.runtimeOnly && slot.parameterKey === key && sameSpan(slot.span, span));
+    const semantic = matches.length === 1 ? matches[0]?.reference : undefined;
+    const target = semantic?.target;
+    if (semantic?.resolution !== "resolved" || semantic.role !== "pointReference" ||
+        semantic.expectedGeometryKind !== "point" || semantic.coordinate !== null || !semantic.nameSpan ||
+        !sameSpan(semantic.nameSpan, span) || !sameSpan(semantic.span, span) ||
+        source.normalizedSource.slice(range.from, range.to) !== semantic.source ||
+        target?.kind !== "sourceGeometry" || target.geometryKind !== "point" || target.category !== "point" ||
+        target.pointKey !== undefined || target.stagePath?.length !== 1 || target.stagePath[0] !== "final" ||
+        target.statementId !== anchor.pointId || target.statementIndex >= useIndex) return null;
+    const read = parseDslSourceReference(semantic.source);
+    if (read.kind !== "valid" || read.reference.pathText !== semantic.source || read.reference.property !== null ||
+        read.reference.occurrenceIndex !== null) return null;
+    const declaration = resolve(read.reference.path);
+    if (declaration?.kind !== "geometry" || declaration.scopeId !== scope ||
+        declaration.statement.kind !== "element" || declaration.statement.type !== "freePoint" || declaration.statement.extractPart ||
+        declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex ||
+        ids?.get(target.statementIndex) !== target.statementId ||
+        map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex ||
+        !moduleBodyEntryAt(owner.bodyStatements, target.statementIndex, target.statementId,
+          declaration.statement.kind, analysis.documentId)) return null;
+    hits.push({ reference: read.reference, range, declaration });
+  }
+  if (hits.length !== 1) return null;
+  const selected = hits[0]!;
+  return { ...selected, closedScopeId: owner.bodyScopeId, terminalNamespace: undefined,
+    candidateProof: (path: DslReferencePath) => resolve(path) === selected.declaration };
+};
+
 /** The selected closed Module numeric slot is source-owned even when the
  * definition has no materialized instance. */
 export const moduleRecipeNumericSpellingSiteAt = (
