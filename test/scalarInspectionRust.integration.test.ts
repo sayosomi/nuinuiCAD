@@ -4980,7 +4980,14 @@ describe("#2153 S1 compiled geometry collections across both current evaluators"
       const {statementIndex} = compiledEntry(name);
       const line = source.split("\n")[statementIndex]!;
       const token = name === "sumIndex" ? "paths" : "pathDistance";
-      expect.soft(queryDslEvaluationResult(doc, {line: statementIndex, character: line.indexOf(token) + 1}), `${name} currently unsupported token`).toBeNull();
+      const target = queryDslEvaluationResult(doc, { line: statementIndex, character: line.indexOf(token) + 1 });
+      if (name === "sumIndex") expect.soft(target).toBeNull();
+      else {
+        expect.soft(target?.selector?.targetPath).toEqual([]);
+        expect.soft(queryDslEvaluationResult(doc, {
+          line: statementIndex, character: line.indexOf("paths[0]") + "paths[".length,
+        })).toBeNull(); // Main keeps the first operand folded.
+      }
     }
 
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
@@ -5130,6 +5137,32 @@ it.each(["forward", "late"] as const)("#2153 S1 H-q03 nested canonical argument 
         bindingId, versionId: statementId, statementId, status: "executed",
         evaluation: { status: "ok", type: { kind: "number" }, value: { kind: "number", value: 45 } }
       }]);
+    }
+    const line = lines.indexOf(resultLine);
+    const at = (character: number) => queryDslEvaluationResult(doc, { line, character });
+    const selected = at(resultLine.indexOf("lineAngle"));
+    if (!selected?.selector) throw new Error("missing H-q03 selected canonical builtin");
+    expect(at(resultLine.indexOf("Paths"))).toBeNull();
+    expect(at(resultLine.indexOf("#start") + 1)).toBeNull();
+    expect(at(resultLine.indexOf("selectors"))?.selector?.targetPath)
+      .toEqual([{ role: "geometryArgumentIndex", index: 0 }]);
+    const literal = at(resultLine.indexOf("[0]") + 1);
+    expect(literal?.selector?.targetPath).toEqual([{ role: "geometryArgumentIndex", index: 0 }, { role: "index" }]);
+    const selectedOptions = { ...options, inspectionSelector: selected.selector };
+    const selectedInput = buildRustEvaluationInput(fixture.elements, selectedOptions);
+    const native = await rust.evaluateInput(selectedInput);
+    const reference = evaluateElementsReferencePayload(fixture.elements, selectedOptions);
+    expect(native.inspectionResult).toEqual(reference.inspectionResult);
+    for (const receipt of [native, reference]) {
+      const owner = readDslEvaluationResult(selected, evaluationPayloadToResult(receipt));
+      expect(owner?.kind).toBe("number");
+      expect(receipt.inspectionResult).toMatchObject({ status: "ok", nodes: [
+        { path: [], value: { kind: "number", value: 45 } },
+        { path: [{ role: "geometryArgumentIndex", index: 0 }], value: { kind: "number", value: 1 } },
+        { path: [{ role: "geometryArgumentIndex", index: 0 }, { role: "index" }], value: { kind: "number", value: 0 } },
+      ] });
+      expect(readDslScalarInspectionRows(doc, selected, receipt.inspectionResult, owner)?.map(row => row.expression))
+        .toEqual([resultLine.slice(resultLine.indexOf("lineAngle")), "selectors[0]", "0"]);
     }
   } finally { rust.dispose(); }
   // Forward source order alone does not establish a runtime demand or retry.
@@ -5326,6 +5359,100 @@ describe("#2153 S2a geometry collection cardinality", () => {
           expect(owner).toEqual({ kind: "number", value });
           expect(readDslScalarInspectionRows(doc, onReceiver, inspectionResult, owner)).toEqual([
             { expression, value: { kind: "number", value } },
+          ]);
+        }
+      }
+    } finally { await rust.dispose(); }
+  });
+});
+
+describe("#2153 S2b canonical geometry builtin index", () => {
+  it.each([false, true])("observes only retained scalar indices in canonical argument slots (group=%s)", async group => {
+    const sources = [
+      "point P0 = coordinate(x: 0, y: 0)",
+      "point P1 = coordinate(x: 50, y: 0)",
+      "line A = segment(start: P0, end: P1)",
+      "const points: point[] = [P0, P1]",
+      "const paths: path[] = [A]",
+      "const pick: number = 1",
+      "const across: number = distance(points[0],points[pick])",
+      "const along: number = pathDistance(point2: points[1],path: paths[0],point1: points[0])",
+    ];
+    const lines = ["nui 1", ...(group ? ["group Details {", ...sources.map(text => `  ${text}`), "}"] : sources)];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    const doc = fixture.compiled!.doc;
+    expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const tsBase = evaluateElementsReferencePayload(fixture.elements, options);
+      const rustBase = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+      for (const [name, fragments, slots] of [
+        ["across", ["points[0]", "points[pick]"], [0, 1]],
+        ["along", ["points[0]", "points[1]"], [1, 2]],
+      ] as const) {
+        const line = lines.findIndex(text => text.includes(`const ${name}:`));
+        const source = lines[line]!;
+        const expression = source.slice(source.indexOf(" = ") + 3);
+        const select = (character: number) => queryDslEvaluationResult(doc, { line, character });
+        const root = select(source.indexOf(expression));
+        if (!root?.selector) throw new Error(`missing geometry builtin selection for ${name}`);
+        expect(root.selector.targetPath).toEqual([]);
+        for (const [i, fragment] of fragments.entries()) {
+          const start = source.indexOf(fragment);
+          const bracket = fragment.indexOf("[");
+          const index = select(start + bracket + 1);
+          expect(index?.selector?.targetPath).toEqual([{ role: "geometryArgumentIndex", index: slots[i] }]);
+          expect(select(start)).toBeNull();
+          expect(select(start + bracket)).toBeNull();
+        }
+        if (name === "along") expect(select(source.indexOf("paths[0]") + "paths[".length)).toBeNull();
+        if (!group && name === "across") {
+          const index = select(source.indexOf("points[0]") + "points[".length);
+          if (!index?.selector) throw new Error("missing exact builtin index selector");
+          const chosenIndex = { ...options, inspectionSelector: index.selector };
+          const input = buildRustEvaluationInput(fixture.elements, chosenIndex);
+          const native = await rust.evaluateInput(input);
+          const ts = evaluateElementsReferencePayload(fixture.elements, chosenIndex);
+          expect(native.inspectionResult).toEqual(ts.inspectionResult);
+          expect(native.inspectionResult).toMatchObject({ status: "ok", nodes: [
+            { path: [], value: { kind: "number", value: 0 } },
+          ] });
+          expect(native.inspectionResult?.selector.targetPath).toEqual([{ role: "geometryArgumentIndex", index: 0 }]);
+          for (const path of [
+            [{ role: "argument", index: 0 }], [{ role: "geometryArgumentIndex", index: 1 }],
+            [{ role: "geometryArgumentIndex", index: 0, extra: true }], [{ role: "geometryArgumentIndex" }],
+          ]) {
+            const wrong = { ...index.selector, targetPath: path } as unknown as ScalarInspectionSelector;
+            const invalidRust = await rust.evaluateInput({ ...input, inspectionSelector: wrong });
+            const invalidTs = evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: wrong });
+            for (const denied of [invalidRust, invalidTs]) expect(denied.inspectionResult?.status).not.toBe("ok");
+          }
+        }
+        const chosen = { ...options, inspectionSelector: root.selector };
+        const typed = buildRustEvaluationInput(fixture.elements, chosen);
+        expect(typed.inspectionSelector).toEqual(root.selector);
+        for (const [receipt, baseline] of [
+          [evaluateElementsReferencePayload(fixture.elements, chosen), tsBase],
+          [await rust.evaluateInput(typed), rustBase],
+        ] as const) {
+          const { inspectionResult, ...unchanged } = receipt;
+          expect(unchanged).toEqual(baseline);
+          expect(inspectionResult).toMatchObject({ status: "ok", nodes: [
+            { path: [], value: { kind: "number", value: 50 } },
+            { path: [{ role: "geometryArgumentIndex", index: slots[0] }], value: { kind: "number", value: 0 } },
+            { path: [{ role: "geometryArgumentIndex", index: slots[1] }], value: { kind: "number", value: 1 } },
+          ] });
+          const owner = readDslEvaluationResult(root, evaluationPayloadToResult(receipt));
+          expect(owner).toEqual({ kind: "number", value: 50 });
+          expect(readDslScalarInspectionRows(doc, root, inspectionResult, owner)).toMatchObject([
+            { expression, value: { kind: "number", value: 50 } },
+            { expression: "0", value: { kind: "number", value: 0 } },
+            { expression: name === "across" ? "pick" : "1", value: { kind: "number", value: 1 } },
           ]);
         }
       }

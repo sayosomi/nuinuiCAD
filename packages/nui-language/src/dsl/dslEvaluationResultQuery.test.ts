@@ -723,7 +723,7 @@ it("#2149 selects a geometry callee and property token, not their geometry recei
   expect(at(line.lastIndexOf("B#"))).toBeNull();
 });
 
-it("#2149 does not admit generated or collection geometry arguments", () => {
+it("#2153 keeps geometry-only tokens opaque when admitting the existing call and its retained index", () => {
   const lines = [
     "nui 1",
     "point Base = coordinate(x: 0, y: 0)",
@@ -735,7 +735,14 @@ it("#2149 does not admit generated or collection geometry arguments", () => {
   expect(owner).not.toBeNull();
   const version = doc.bindingVersions!.versionsById.get(owner!.owner.versionId);
   expect(version?.kind === "declare" && version.initializer?.type?.kind).toBe("number");
-  expect(queryDslEvaluationResult(doc, { line: 3, character: lines[3]!.indexOf("distance") })).toBeNull();
+  const at = (text: string, offset = 0) => queryDslEvaluationResult(doc, {
+    line: 3, character: lines[3]!.indexOf(text) + offset,
+  });
+  expect(at("distance")?.selector?.targetPath).toEqual([]);
+  expect(at("Points")).toBeNull();
+  expect(at("[0]")).toBeNull();
+  expect(at("[0]", 1)?.selector?.targetPath).toEqual([{ role: "geometryArgumentIndex", index: 0 }]);
+  expect(at("Base")).toBeNull();
 });
 
 it("#2148 finds the selected authored typed coordinate subtree without using normalized spelling", () => {

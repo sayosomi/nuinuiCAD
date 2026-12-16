@@ -54,6 +54,7 @@ enum Role {
     Else,
     Index,
     Argument { index: usize },
+    GeometryArgumentIndex { index: usize },
     Arm { index: usize },
 }
 
@@ -71,12 +72,12 @@ impl Role {
             ("then", 1) => Some(Self::Then),
             ("else", 1) => Some(Self::Else),
             ("index", 1) => Some(Self::Index),
-            (kind @ ("argument" | "arm"), 2) => {
+            (kind @ ("argument" | "arm" | "geometryArgumentIndex"), 2) => {
                 let index = usize::try_from(fields.get("index")?.as_u64()?).ok()?;
-                (index < MAX_NODES).then_some(if kind == "arm" {
-                    Self::Arm { index }
-                } else {
-                    Self::Argument { index }
+                (index < MAX_NODES).then_some(match kind {
+                    "arm" => Self::Arm { index },
+                    "geometryArgumentIndex" => Self::GeometryArgumentIndex { index },
+                    _ => Self::Argument { index },
                 })
             }
             _ => None,
@@ -572,10 +573,14 @@ fn role_bound(role: Role) -> Option<usize> {
         Role::Else => "else",
         Role::Index => "index",
         Role::Argument { .. } => "argument",
+        Role::GeometryArgumentIndex { .. } => "geometryArgumentIndex",
         Role::Arm { .. } => "arm",
     };
     let role_field = ("role", string_bound(name)?);
-    if matches!(role, Role::Argument { .. } | Role::Arm { .. }) {
+    if matches!(
+        role,
+        Role::Argument { .. } | Role::Arm { .. } | Role::GeometryArgumentIndex { .. }
+    ) {
         object_bound(&[role_field, ("index", NUMBER_BOUND)])
     } else {
         object_bound(&[role_field])
@@ -686,7 +691,7 @@ impl InspectionSelector {
         // Resolve the exact source path before allowing an absent trace edge to
         // mean unreachable. No condition expression is evaluated here.
         fn child_for(node: &Node, role: Role) -> Option<&Node> {
-            shape(node, false, true, true)?
+            shape(node, false, true, true, false)?
                 .2
                 .into_iter()
                 .find(|(step, _)| *step == role)
@@ -887,13 +892,47 @@ fn ordinary_point_key(point_key: Option<&str>) -> bool {
 
 // Geometry operands remain opaque; successful evaluation of the call is the
 // only source of the result. The compiler's argument order remains unchanged.
-fn ordinary_geometry_call(name: BuiltinFunctionName, args: &[TypedBuiltinArgument]) -> bool {
+fn ordinary_geometry_call(
+    name: BuiltinFunctionName,
+    args: &[TypedBuiltinArgument],
+    allow_indexed: bool,
+) -> bool {
     name.is_geometry()
         && name.argument_signatures().iter().any(|signature| {
             signature.len() == args.len()
                 && signature.iter().zip(args).all(|(parameter, argument)| {
                     match (parameter, argument) {
                         (BuiltinArgumentType::Scalar, TypedBuiltinArgument::Scalar { .. }) => true,
+                        (
+                            parameter,
+                            TypedBuiltinArgument::GeometryCollectionArgument {
+                                endpoint_key,
+                                expected_geometry_type,
+                                collection_value_id,
+                                collection_length,
+                                target_source_order,
+                                stage_path,
+                                index,
+                            },
+                        ) if allow_indexed => {
+                            let slot_matches = match parameter {
+                                BuiltinArgumentType::Geometry(expected) => {
+                                    endpoint_key.is_none() && expected_geometry_type == expected
+                                }
+                                BuiltinArgumentType::GeometryEndpoint => {
+                                    endpoint_key.is_some()
+                                        && *expected_geometry_type == GeometryInterfaceType::Path
+                                }
+                                _ => false,
+                            };
+                            slot_matches
+                                && !collection_value_id.is_empty()
+                                && ordinary_order(*target_source_order)
+                                && valid_collection_length(*collection_length)
+                                && stage_path.is_none()
+                                && super::expression_evaluator::static_expression_type(index)
+                                    == Some(ScalarType::Number)
+                        }
                         (
                             BuiltinArgumentType::Geometry(expected),
                             TypedBuiltinArgument::GeometryReference {
@@ -1127,6 +1166,7 @@ fn shape(
     ordinary_numeric: bool,
     allow_collection: bool,
     allow_optional: bool,
+    allow_indexed_geometry: bool,
 ) -> Option<NodeShape<'_>> {
     use TypedScalarExpression::*;
     let (span, ty, children): (_, _, Vec<_>) = match node {
@@ -1297,14 +1337,22 @@ fn shape(
                 .any(|arg| !matches!(arg, TypedBuiltinArgument::Scalar { .. }))
                 && (!ordinary_numeric
                     || *ty != ScalarType::Number
-                    || !ordinary_geometry_call(*name, args))
+                    || !ordinary_geometry_call(*name, args, allow_indexed_geometry))
             {
                 return None;
             }
             let mut children = Vec::new();
             for (index, argument) in args.iter().enumerate() {
-                if let TypedBuiltinArgument::Scalar { expression } = argument {
-                    children.push((Role::Argument { index }, expression.as_ref()));
+                match argument {
+                    TypedBuiltinArgument::Scalar { expression } => {
+                        children.push((Role::Argument { index }, expression.as_ref()))
+                    }
+                    TypedBuiltinArgument::GeometryCollectionArgument {
+                        index: expression, ..
+                    } if allow_indexed_geometry => {
+                        children.push((Role::GeometryArgumentIndex { index }, expression.as_ref()))
+                    }
+                    _ => {}
                 }
             }
             (span, ty, children)
@@ -1532,6 +1580,7 @@ impl InspectionFrame {
         let allow_collection =
             matches!(lane, InspectionLane::Ordered | InspectionLane::OrderedLocal);
         let allow_optional = matches!(lane, InspectionLane::OrderedLocal);
+        let allow_indexed_geometry = allow_optional && budget.is_none();
         let ordinary_numeric =
             super::expression_evaluator::static_expression_type(root) == Some(ScalarType::Number);
         let byte_limit = budget.map_or(MAX_BYTES, |limit| limit.bytes);
@@ -1561,8 +1610,13 @@ impl InspectionFrame {
                 limit_exceeded();
                 return None;
             }
-            let (span, ty, children) =
-                shape(node, ordinary_numeric, allow_collection, allow_optional)?;
+            let (span, ty, children) = shape(
+                node,
+                ordinary_numeric,
+                allow_collection,
+                allow_optional,
+                allow_indexed_geometry,
+            )?;
             let prohibited_transform_node = matches!(lane, InspectionLane::Transformation)
                 && match node {
                     Node::GeometryProperty { .. } | Node::CollectionIndex { .. } => true,

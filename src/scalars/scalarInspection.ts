@@ -25,7 +25,7 @@ const sameRole = (a: ScalarInspectionRole, b: ScalarInspectionRole) =>
   a.role === b.role && (!("index" in a) || "index" in b && a.index === b.index);
 
 const roleValid = (value: unknown): value is ScalarInspectionRole => {
-  if (keys(value, ["role", "index"])) return (value.role === "argument" || value.role === "arm") && natural(value.index) && value.index < MAX_NODES;
+  if (keys(value, ["role", "index"])) return (value.role === "argument" || value.role === "arm" || value.role === "geometryArgumentIndex") && natural(value.index) && value.index < MAX_NODES;
   return keys(value, ["role"]) &&
     (value.role === "operand" || value.role === "left" || value.role === "right" || value.role === "expression" ||
       value.role === "condition" || value.role === "then" || value.role === "else" || value.role === "index");
@@ -162,7 +162,7 @@ const runtimeDrawableProof = (elements: ReadonlyMap<string, CadElement> | undefi
 };
 
 const childrenFor = (
-  node: TypedScalarExpression, proveDrawable: DrawableProof | undefined, allowCollection: boolean, allowOptional: boolean
+  node: TypedScalarExpression, proveDrawable: DrawableProof | undefined, allowCollection: boolean, allowOptional: boolean, allowIndexedGeometry: boolean
 ): Child[] | null => {
   if (node.type?.kind !== "number" && node.type?.kind !== "boolean" && node.type?.kind !== "string") return null;
   switch (node.kind) {
@@ -183,12 +183,15 @@ const childrenFor = (
     case "call": {
       if (!node.target || node.args.length >= MAX_NODES) return null;
       if (node.args.some(argument => argument.kind !== "scalar") &&
-          (!proveDrawable || !canInspectOrdinaryGeometryCall(node) ||
+          (!proveDrawable || !canInspectOrdinaryGeometryCall(node, allowIndexedGeometry) ||
             node.args.some(argument => argument.kind !== "scalar" && argument.target &&
-              argument.target.kind !== "geometryValue" && !proveDrawable(argument.target.statementId)))) return null;
+              argument.target.kind !== "geometryValue" && argument.target.kind !== "geometryCollectionIndex" &&
+              !proveDrawable(argument.target.statementId)))) return null;
       const children: Child[] = [];
       for (const [index, argument] of node.args.entries()) {
         if (argument.kind === "scalar") children.push({ role: { role: "argument", index }, node: argument.expression });
+        else if (allowIndexedGeometry && argument.target?.kind === "geometryCollectionIndex" && argument.target.index)
+          children.push({ role: { role: "geometryArgumentIndex", index }, node: argument.target.index });
       }
       return children;
     }
@@ -313,7 +316,7 @@ export const createScalarInspectionCapture = (
         }
         if (selector.ownerKind === "drawableNumeric" && !isStaticDrawableNumericInspectionNode(node) ||
             selector.mode === "transformation" && !isStaticTransformationNumericInspectionNode(node)) return undefined;
-        const children = childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional);
+        const children = childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits);
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;
         const witness = node.kind === "valueMatch" ? node.scrutinee :

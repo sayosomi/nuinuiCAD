@@ -35,7 +35,7 @@ type Primitive = "number" | "boolean" | "string";
 type EvaluationValue = Extract<ScalarValue, { kind: Primitive }>;
 export type ScalarInspectionRole =
   | { role: "operand" | "left" | "right" | "expression" | "condition" | "then" | "else" | "index" }
-  | { role: "argument" | "arm"; index: number };
+  | { role: "argument" | "arm" | "geometryArgumentIndex"; index: number };
 
 type ScalarInspectionAddress = {
   rootSpan: DslSpan;
@@ -163,7 +163,7 @@ const ordinaryGeometryTarget = (target: ScalarExpressionResolvedGeometryTarget):
 
 /** Geometry arguments stay opaque. Admit only the compiler-resolved ordinary
  * carrier in the corresponding slot of the canonical geometry signature. */
-export const canInspectOrdinaryGeometryCall = (node: TypedScalarCallExpressionNode): boolean => {
+export const canInspectOrdinaryGeometryCall = (node: TypedScalarCallExpressionNode, allowOrderedCollection = false): boolean => {
   if (node.type?.kind !== "number" || !node.target || node.name !== node.target.name) return false;
   const definition = getBuiltinFunctionDefinition(node.target.name);
   return definition?.signatures.some(signature =>
@@ -172,8 +172,14 @@ export const canInspectOrdinaryGeometryCall = (node: TypedScalarCallExpressionNo
     signature.parameters.every(({ type }, index) => {
       const argument = node.args[index]!;
       if (isScalarBuiltinParameterType(type)) return argument.kind === "scalar";
-      if (argument.kind === "scalar" || !argument.target || !ordinaryGeometryTarget(argument.target)) return false;
+      if (argument.kind === "scalar" || !argument.target) return false;
       const target = argument.target;
+      if (target.kind === "geometryCollectionIndex") {
+        if (!allowOrderedCollection || !target.collectionValueId || target.statementId !== target.collectionValueId ||
+            !ordinaryOrder(target.targetSourceOrder) || target.statementIndex !== target.targetSourceOrder ||
+            !validCollectionLength(target.collectionLength) || target.index?.type?.kind !== "number" ||
+            target.stagePath !== undefined || target.pointKey !== undefined) return false;
+      } else if (!ordinaryGeometryTarget(target)) return false;
       if (typeof type === "string") {
         return argument.kind === "geometryReference" && argument.expectedGeometryType === type &&
           (target.geometryType === type || type === "path" && target.geometryType === "line") &&
@@ -252,7 +258,9 @@ const sourceDrawableProof = (compiled: CompiledDslDocument): DrawableProof => {
   };
 };
 
-type CollectionInspectionProof = (node: TypedScalarExpression) => boolean;
+type CollectionInspectionProof = ((node: TypedScalarExpression) => boolean) & {
+  indexedCall: (node: TypedScalarCallExpressionNode) => boolean;
+};
 const validCollectionLength = (length: number | null | undefined) =>
   length == null || Number.isSafeInteger(length) && length >= 0;
 
@@ -284,7 +292,14 @@ const sourceCollectionInspectionProof = (
   if (!semantic || !namespace) return undefined;
   const indexRefs = new Map<number, (typeof semantic.references)[number] | null>();
   const lengths = new Map<number, (typeof semantic.geometryProperties)[number] | null>();
-  if (semantic.references.length + semantic.geometryProperties.length > maxInspectionNodes) return undefined;
+  const builtinIndices = new Map<string, (typeof semantic.geometryBuiltinArguments)[number] | null>();
+  if (semantic.references.length + semantic.geometryProperties.length + semantic.geometryBuiltinArguments.length > maxInspectionNodes) return undefined;
+  for (const argument of semantic.geometryBuiltinArguments) {
+    const target = argument.reference.target;
+    if (target?.kind !== "collectionIndex") continue;
+    const key = `${argument.builtinName}:${argument.argumentIndex}:${target.index.ast.span.start}`;
+    builtinIndices.set(key, builtinIndices.has(key) ? null : argument);
+  }
   for (const ref of semantic.references) {
     if (ref.target?.kind !== "collectionValue") continue;
     indexRefs.set(ref.nameSpan.start, indexRefs.has(ref.nameSpan.start) ? null : ref);
@@ -346,7 +361,7 @@ const sourceCollectionInspectionProof = (
     }
     return ordinaryCollectionScope(index);
   };
-  return node => {
+  const proof = (node: TypedScalarExpression) => {
     if (isPrimitiveInspectionCollectionIndex(node)) {
       const ref = indexRefs.get(node.nameSpan.start);
       const target = ref?.target;
@@ -365,6 +380,47 @@ const sourceCollectionInspectionProof = (
       sameSpan(property.propertySpan, node.propertySpan) && property.geometryName === node.elementName &&
       sameAuthoredOwner(target, node.elementName, { kind: "length" });
   };
+
+  const indexedCall = (node: TypedScalarCallExpressionNode): boolean => {
+    if (!canInspectOrdinaryGeometryCall(node, true)) return false;
+    let retained = false;
+    for (const [slot, argument] of node.args.entries()) {
+      if (argument.kind === "scalar" || argument.target?.kind !== "geometryCollectionIndex") continue;
+      const target = argument.target;
+      if (!target.index) return false;
+      retained = true;
+      const captured = builtinIndices.get(`${node.name}:${slot}:${target.index.span.start}`);
+      const reference = captured?.reference;
+      const authored = reference?.target;
+      if (!captured || !reference || authored?.kind !== "collectionIndex" ||
+          (reference.resolution !== "resolved" && reference.resolution !== "deferred") ||
+          captured.expectedGeometryType !== target.geometryType ||
+          captured.endpointKey !== (argument.kind === "geometryEndpoint" ? argument.endpointKey : undefined) ||
+          !sameSpan(reference.span, authored.referenceSpan) ||
+          (captured.endpointKey
+            ? captured.span.start !== reference.span.start || reference.span.end >= captured.span.end
+            : !sameSpan(captured.span, reference.span)) ||
+          !sameSpan(target.index.span, authored.index.ast.span) ||
+          target.index.span.start < captured.span.start || target.index.span.end > captured.span.end ||
+          captured.span.start < node.nameSpan.end || captured.span.end > node.span.end ||
+          authored.collectionValueId !== target.collectionValueId ||
+          authored.collectionLength !== target.collectionLength ||
+          authored.stagePath !== undefined || authored.pointKey !== target.pointKey) return false;
+      const owner = namespace.geometryArraySemanticAnalysis?.valuesByStatementId.get(target.collectionValueId);
+      // The Source carrier's order is a statement index, not the execution
+      // clock (e.g. authored statement 4 can lower to event position 2.5).
+      // The typed target is from the exact current binding-version initializer;
+      // its checked execution order is preserved, never reconstructed by Source.
+      if (!owner || owner.statementIndex !== authored.targetSourceOrder ||
+          !compiled.moduleGeometryRuntime?.geometryCollectionNodesByValueId?.has(target.collectionValueId) ||
+          owner.type.elementType !== authored.elementInterfaceType ||
+          !sameAuthoredOwner({ statementId: owner.statementId, statementIndex: owner.statementIndex,
+            valueType: { kind: "array", elementType: { kind: authored.elementInterfaceType } } },
+          owner.name, { kind: "length" })) return false;
+    }
+    return retained;
+  };
+  return Object.assign(proof, { indexedCall });
 };
 
 const optionalInnerKind = (type: { kind: string; valueType?: { kind: string } } | null | undefined) =>
@@ -607,13 +663,17 @@ const inspectionChildren = (
     ];
     case "call": {
       if (!node.target || node.args.length >= maxInspectionNodes) return null;
+      const indexed = node.args.some(arg => arg.kind !== "scalar" && arg.target?.kind === "geometryCollectionIndex");
       if (node.args.some(arg => arg.kind !== "scalar") &&
-          (!proveDrawable || !canInspectOrdinaryGeometryCall(node) ||
+          (!proveDrawable || !(indexed ? proveCollection?.indexedCall(node) : canInspectOrdinaryGeometryCall(node)) ||
             node.args.some(arg => arg.kind !== "scalar" && arg.target &&
-              arg.target.kind !== "geometryValue" && !proveDrawable(arg.target.statementId)))) return null;
+              arg.target.kind !== "geometryValue" && arg.target.kind !== "geometryCollectionIndex" &&
+              !proveDrawable(arg.target.statementId)))) return null;
       const children: ChildNode[] = [];
       for (const [index, arg] of node.args.entries()) {
         if (arg.kind === "scalar") children.push({ role: { role: "argument", index }, node: arg.expression });
+        else if (indexed && arg.target?.kind === "geometryCollectionIndex" && arg.target.index)
+          children.push({ role: { role: "geometryArgumentIndex", index }, node: arg.target.index });
       }
       return children;
     }
@@ -2932,7 +2992,9 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
 };
 
 const sameInspectionRole = (left: ScalarInspectionRole, right: ScalarInspectionRole): boolean =>
-  left.role === right.role && (!("index" in left) || "index" in right && left.index === right.index);
+  left.role === right.role && Object.keys(left).length === ("index" in left ? 2 : 1) &&
+  Object.keys(right).length === ("index" in right ? 2 : 1) &&
+  ("index" in left ? "index" in right && left.index === right.index : !("index" in right));
 
 type ScalarInspectionLengthPresentation =
   | { kind: "array" }
