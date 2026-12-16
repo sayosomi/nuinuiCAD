@@ -22,7 +22,7 @@ import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfEleme
 import { unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type { ModuleGeometryConstructionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryValueExpressionSemantic, ModuleGeometryValueSemantic } from "./moduleSemanticTypes";
 import { resolveModuleExportEntryTarget } from "./moduleLexicalResolution";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, resolveSourcePublicLayer, resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver, sourcePublicLayerSelectionIdentity } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicLayer, resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver, sourcePublicLayerSelectionIdentity } from "./sourceLexicalNamespaceIndex";
 
 type ListMembers = { readonly authored: readonly string[]; readonly projected: readonly unknown[] };
 
@@ -414,10 +414,27 @@ export const sourcePlacementFor = (compiled: CompiledDslDocument, use: DslStatem
   return placement ? { placement, ownerIndex } : null;
 };
 
+/** Use only the selected saved Layer owner in the exact current graph. */
+const savedLayerSpellingOwner = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, documentId: DocumentId | undefined
+) => {
+  const runtime = compiled.moduleRuntimeContext;
+  const root = runtime?.documentFor(runtime.rootDocumentId);
+  const owner = runtime?.documentFor(documentId);
+  const id = compiled.statementMap?.statementIdByStatementIndex?.get(useIndex);
+  if (!runtime?.valid || !documentId || documentId === runtime.rootDocumentId ||
+      compiled.moduleSemanticAnalysis?.documentId !== runtime.rootDocumentId ||
+      root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
+      root.source.normalizedSource !== source.normalizedSource || !id || root.statementIdByStatementIndex.get(useIndex) !== id ||
+      owner?.source.kind !== "dependency-saved" || owner.sourceIdentity.kind !== "dependency-saved" ||
+      owner.sourceIdentity.savedSourceFingerprint !== owner.source.savedSourceFingerprint) return undefined;
+  return owner;
+};
+
 /** For an already compiled public selector, a different lexical spelling
  * must reach the same caller-side instance. The export slot, its namespace
  * and its defining-document backing stay unchanged. */
-const localPublicOutputLayerSpellingSiteAt = (
+const publicOutputLayerSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number,
   layer: OutputLayerReference, from: number
 ) => {
@@ -426,8 +443,8 @@ const localPublicOutputLayerSpellingSiteAt = (
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const ids = compiled.statementMap?.statementIdByStatementIndex;
   const indexes = compiled.statementMap?.statementIndexByStatementId;
-  if (!publicLayer || publicLayer.documentId !== undefined || compiled.moduleRuntimeContext ||
-      !namespace || !ids || !indexes || !analysis) return null;
+  const runtime = compiled.moduleRuntimeContext;
+  if (!publicLayer || !namespace || !ids || !indexes || !analysis) return null;
   const reference = parseDslAuthoredGeometryOperandReference(layer.reference);
   const member = reference?.postfix?.length === 1 ? reference.postfix[0] : undefined;
   if (!reference || member?.kind !== "member" || member.optional || member.name !== publicLayer.slotName ||
@@ -436,26 +453,30 @@ const localPublicOutputLayerSpellingSiteAt = (
   if (source.normalizedSource.slice(range.from, range.to) !== reference.pathText ||
       classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
 
-  const receiver = resolveSourcePublicModuleMemberReceiver(namespace, useIndex, reference.path, analysis);
-  const declaration = receiver?.receiver.lookup.kind === "resolved" ? receiver.receiver.lookup.declaration : undefined;
-  if (!receiver || !declaration || declaration.kind !== "moduleInstance") return null;
-  const { instance, definition } = receiver;
-  if (instance.callerModuleDefinitionStatementId !== null ||
+  const selected = resolveSourcePublicLayer(namespace, useIndex, reference.path, member.name, analysis, runtime);
+  const declaration = selected?.receiver.segments.at(-1);
+  if (!selected || declaration?.kind !== "moduleInstance") return null;
+  const owner = savedLayerSpellingOwner(source, compiled, useIndex, selected.documentId);
+  if (runtime ? !owner : publicLayer.documentId !== undefined) return null;
+  const definitionIds = owner?.statementIdByStatementIndex ?? ids;
+  const definitionStatements = owner?.statements ?? compiled.statements;
+  const { instance, definition, slot } = selected;
+  if (instance.callerModuleDefinitionStatementId !== null || selected.documentId !== publicLayer.documentId ||
       publicLayer.receiverStatementId !== instance.statementId || publicLayer.moduleStatementId !== definition.statementId ||
-      publicLayer.instancePath.length !== 1 || publicLayer.instancePath[0] !== instance.statementId ||
+      publicLayer.instancePath.length !== selected.instancePath.length ||
+      !publicLayer.instancePath.every((value, index) => value === selected.instancePath[index]) ||
       declaration.statementIndex !== instance.statementIndex || indexes.get(instance.statementId) !== instance.statementIndex ||
-      indexes.get(definition.statementId) !== definition.statementIndex ||
-      (definition.documentId !== undefined && definition.documentId !== analysis.documentId)) return null;
-  const slots = (definition.sourceExportEntries ?? []).filter(slot =>
-    slot.blockStatementId === publicLayer.slotBlockStatementId && slot.entryIndex === publicLayer.slotEntryIndex);
-  const slot = slots.length === 1 ? slots[0] : undefined;
-  if (!slot?.layerKeywordSpan || !slot.publicLayerKeywordSpan || slot.name !== publicLayer.slotName ||
+      definitionIds.get(definition.statementIndex) !== definition.statementId ||
+      (runtime ? definition.identity?.documentId !== owner?.documentId
+        : definition.documentId !== undefined && definition.documentId !== analysis.documentId) ||
+      !slot.layerKeywordSpan || !slot.publicLayerKeywordSpan || slot.name !== publicLayer.slotName ||
       slot.targetStatementId !== publicLayer.layerStatementId ||
-      indexes.get(slot.blockStatementId) !== slot.blockStatementIndex ||
-      compiled.statements[slot.blockStatementIndex]?.enclosing?.statementIndex !== definition.statementIndex) return null;
+      slot.blockStatementId !== publicLayer.slotBlockStatementId || slot.entryIndex !== publicLayer.slotEntryIndex ||
+      definitionIds.get(slot.blockStatementIndex) !== slot.blockStatementId ||
+      definitionStatements[slot.blockStatementIndex]?.enclosing?.statementIndex !== definition.statementIndex) return null;
   const target = resolveModuleExportEntryTarget({
-    sourceNamespace: namespace,
-    stableStatementIdByIndex: ids,
+    sourceNamespace: owner?.sourceLexicalNamespace ?? namespace,
+    stableStatementIdByIndex: definitionIds,
     parameterOverlays: [{ bodyScopeId: definition.bodyScopeId, value: definition,
       parameters: definition.parameters.map(parameter => ({ index: parameter.parameterIndex, name: parameter.name, value: parameter })) }]
   }, slot.blockStatementIndex, definition.bodyScopeId, slot.targetSegments.map(segment => segment.name), true);
@@ -463,12 +484,14 @@ const localPublicOutputLayerSpellingSiteAt = (
       !target.declarations.every((segment, index) => segment.statementId === slot.declarationStatementIds[index])) return null;
   const backing = target.declarations.at(-1);
   if (backing?.kind !== "layer" || backing.statementId !== slot.targetStatementId ||
-      backing.statementIndex !== slot.targetStatementIndex || indexes.get(backing.statementId) !== backing.statementIndex ||
+      backing.statementIndex !== slot.targetStatementIndex || definitionIds.get(backing.statementIndex) !== backing.statementId ||
+      selected.declaration.statementId !== backing.statementId ||
       backing.name !== layer.name || backing.scopeId !== layer.scopeId ||
-      layer.identity !== sourcePublicLayerSelectionIdentity(publicLayer.instancePath, undefined, backing.statementId)) return null;
+      layer.identity !== sourcePublicLayerSelectionIdentity(publicLayer.instancePath, selected.documentId, backing.statementId)) return null;
   const candidateProof = (path: DslReferencePath): boolean => {
-    const candidate = resolveSourcePublicModuleMemberReceiver(namespace, useIndex, path, analysis);
-    return candidate?.instance === instance && candidate.definition === definition;
+    const candidate = resolveSourcePublicLayer(namespace, useIndex, path, member.name, analysis, runtime);
+    return candidate?.instance === instance && candidate.definition === definition && candidate.slot === slot &&
+      candidate.declaration === selected.declaration && candidate.documentId === selected.documentId;
   };
   return { reference, range, declaration, terminalNamespace: undefined, candidateProof };
 };
@@ -486,10 +509,11 @@ export const publicLayerVisibilityReceiverSpellingSiteAt = (
   const analysis = compiled.moduleSemanticAnalysis;
   if (use?.kind !== "layerDeclaration" || use.configuration?.kind !== "public" || !use.nameSpan ||
       use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision ||
-      !doc || !namespace || !analysis || compiled.moduleRuntimeContext ||
+      !doc || !namespace || !analysis ||
       !doc.sourceLayerVisibilityValues?.has(useIndex)) return null;
   const id = map.statementIdByStatementIndex?.get(useIndex);
   if (!id || map.statementIndexByStatementId?.get(id) !== useIndex) return null;
+  const runtime = compiled.moduleRuntimeContext;
   const rows = doc.sourcePublicLayerVisibilityConfigurations;
   if (!rows) return null;
   let low = 0, high = rows.length;
@@ -499,14 +523,18 @@ export const publicLayerVisibilityReceiverSpellingSiteAt = (
     else high = mid;
   }
   const row = rows[low];
-  if (row?.statementIndex !== useIndex || row.reference !== use.configuration.reference || row.definitionDocumentId !== undefined ||
+  if (row?.statementIndex !== useIndex || row.reference !== use.configuration.reference ||
       (low > 0 && rows[low - 1]!.statementIndex >= useIndex) ||
       (low + 1 < rows.length && rows[low + 1]!.statementIndex <= useIndex) || row.instancePath.length !== 1) return null;
-  const selected = resolveDslPublicLayerVisibilityTarget(namespace, useIndex, row.reference, analysis);
-  if (!selected || selected.proof.instance.statementId !== row.instancePath[0] ||
+  const selected = resolveDslPublicLayerVisibilityTarget(namespace, useIndex, row.reference, analysis, runtime);
+  if (!selected || selected.proof.documentId !== row.definitionDocumentId ||
+      selected.proof.instancePath.length !== row.instancePath.length ||
+      selected.proof.instancePath[0] !== row.instancePath[0] ||
       selected.proof.declaration.statementId !== row.layerStatementId ||
       selected.proof.instance.callerModuleDefinitionStatementId !== null) return null;
   const { authored, member, proof } = selected;
+  const owner = savedLayerSpellingOwner(source, compiled, useIndex, proof.documentId);
+  if (runtime ? !owner : row.definitionDocumentId !== undefined) return null;
   const parsed = parseDslSourceReference(authored.pathText);
   if (parsed.kind !== "valid" || parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null ||
       parsed.reference.pathText !== authored.pathText) return null;
@@ -526,9 +554,9 @@ export const publicLayerVisibilityReceiverSpellingSiteAt = (
   if (!declaration || declaration.kind !== "moduleInstance" || declaration.statementId !== proof.instance.statementId ||
       map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex) return null;
   const candidateProof = (path: DslReferencePath) => {
-    const next = resolveSourcePublicLayer(namespace, useIndex, path, member.name, analysis);
+    const next = resolveSourcePublicLayer(namespace, useIndex, path, member.name, analysis, runtime);
     return next?.instance === proof.instance && next.definition === proof.definition &&
-      next.slot === proof.slot && next.declaration === proof.declaration;
+      next.slot === proof.slot && next.declaration === proof.declaration && next.documentId === proof.documentId;
   };
   return { reference: parsed.reference, range, declaration, terminalNamespace: undefined, candidateProof };
 };
@@ -684,7 +712,7 @@ export const outputOrPlacementReferenceSpellingSiteAt = (
   if (!selected || selected.layer.scopeId === "builtin" ||
       selected.span.from < use.documentRange.from || selected.span.to > use.documentRange.to ||
       source.normalizedSource.slice(selected.span.from, selected.span.to) !== selected.layer.reference) return null;
-  if (selected.layer.publicLayer) return localPublicOutputLayerSpellingSiteAt(
+  if (selected.layer.publicLayer) return publicOutputLayerSpellingSiteAt(
     source, compiled, useIndex, caret, selected.layer, selected.span.from);
   const layer = prove(selected.layer.reference, selected.span, selected.layer.identity, "layer");
   return layer?.declaration.name === selected.layer.name && layer.declaration.scopeId === selected.layer.scopeId ? layer : null;
