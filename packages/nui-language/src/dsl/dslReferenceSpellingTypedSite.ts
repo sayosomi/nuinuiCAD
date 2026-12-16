@@ -1,4 +1,4 @@
-import { proveGraphRootArgumentCallee, proveModuleInstance, proveModuleScalarExportIdentity } from "./dslModuleScalarSourceProof";
+import { proveGraphArgumentCallee, proveModuleInstance, proveModuleScalarExportIdentity } from "./dslModuleScalarSourceProof";
 import type { GeometryInputTarget } from "../types/geometry";
 import type { ScalarProgramCollection } from "../scalars/scalarProgram";
 import type { DslArraySemanticValue } from "./geometryArraySemantics";
@@ -8,7 +8,7 @@ import { recordComputedReceiverKeyFor, recordDefaultKeyFor, recordFieldCollectio
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { ScalarExpressionAst, ScalarReferenceNode } from "../scalars/expressionAst";
-import { moduleCollectionValueIdFor } from "../scalars/moduleScalarRuntime";
+import { moduleCollectionValueIdFor, moduleRecordScalarBindingIdForPath } from "../scalars/moduleScalarRuntime";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { getBuiltinFunctionDefinition } from "../scalars/builtinFunctions";
 import { resolveCurrentBindingReference, type BindingReferenceSite } from "../scalars/bindingResolution";
@@ -1737,7 +1737,7 @@ export const localModuleSameNameArgumentSpellingEdits = (
   const instance = id ? analysis.instancesByStatementId.get(id) : undefined;
   const callee = instance?.callee;
   const runtime = compiled.moduleRuntimeContext;
-  const graphCallee = runtime ? proveGraphRootArgumentCallee(source, compiled, useIndex, instance) : null;
+  const graphCallee = runtime ? proveGraphArgumentCallee(source, compiled, useIndex, instance) : null;
   const definition = graphCallee?.definition ?? (callee ? analysis.definitionsByStatementId.get(callee.definitionStatementId) : undefined);
   if (!id || map.statementIndexByStatementId?.get(id) !== useIndex ||
       instance?.statementId !== id || instance.statementIndex !== useIndex ||
@@ -1754,7 +1754,7 @@ export const localModuleSameNameArgumentSpellingEdits = (
       namespace.scopeIndex.scopes.get(caller.bodyScopeId)?.openingStatementIndex !== caller.statementIndex)) return null;
   const callerGroups = referenceSpellingGroupPath(compiled, namespace, useScope,
     caller?.bodyScopeId ?? namespace.scopeIndex.rootScopeId, false);
-  if (!callerGroups || (caller && !callerGroups.length)) return null;
+  if ((!callerGroups && !graphCallee) || (caller && !callerGroups?.length)) return null;
   const checked = instance.parameterBindings.filter(binding => binding.argumentIndex === index);
   const binding = checked.length === 1 ? checked[0] : undefined;
   const formal = binding ? definition.parameters[binding.parameterIndex] : undefined;
@@ -2023,8 +2023,8 @@ export const localGeneratedPropertySpellingSiteAt = (
 };
 
 /** M1: a nested Module's parameter default is evaluated at its declaration
- * site, not in its body or at the caller. Admit only the same named Group's
- * direct primitive const; an own parameter can override the bare spelling. */
+ * site, not in its body or at the caller. A named Group's primitive const
+ * can be selected directly or inside bounded arithmetic; own parameters shadow bare names. */
 export const localModuleParameterDefaultSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
@@ -2066,24 +2066,27 @@ export const localModuleParameterDefaultSpellingSiteAt = (
         checked.definitionStatementId !== id || checked.parameterIndex !== index ||
         checked.name !== parameter.name || checked.defaultValue !== parameter.defaultValue ||
         (kind !== "number" && kind !== "boolean" && kind !== "string") || checked.valueType?.kind !== kind ||
-        expression?.type?.kind !== kind || expression.ast.kind !== "reference" ||
-        !sameSpan(expression.ast.nameSpan, authored) || !sameSpan(expression.ast.span, authored) ||
-        expression.ast.name !== parameter.defaultValue || expression.references.length !== 1) return [];
-    const occurrence = expression.references[0]!;
-    const target = occurrence.target;
-    if (occurrence.resolution !== "resolved" || !sameSpan(occurrence.nameSpan, authored) ||
+        expression?.type?.kind !== kind || !sameSpan(expression.ast.span, authored)) return [];
+    const direct = expression.ast.kind === "reference";
+    if (!direct && (kind !== "number" ||
+        (expression.ast.kind !== "binary" && expression.ast.kind !== "unary" && expression.ast.kind !== "group"))) return [];
+    if (expression.ast.kind === "reference" && (!sameSpan(expression.ast.nameSpan, authored) ||
+        expression.ast.name !== parameter.defaultValue || expression.references.length !== 1)) return [];
+    const read = authoredScalarReadAt(source, compiled, use, caret, expression, true);
+    if (!read || read.binder) return [];
+    const occurrences = expression.references.filter(occurrence =>
+      occurrence.name === read.node.name && sameSpan(occurrence.nameSpan, read.node.nameSpan));
+    const occurrence = occurrences.length === 1 ? occurrences[0] : undefined;
+    const target = occurrence?.target;
+    if (occurrence?.resolution !== "resolved" ||
         target?.kind !== "moduleLocal" || target.carryBindingId ||
         (target.identity && (target.identity.documentId !== analysis.documentId || target.identity.localIdentity !== target.statementId)) ||
         moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== ownerIndex ||
         indexes.get(target.statementId) !== target.statementIndex) return [];
-    const physical = exactPhysicalSpan(compiled.spans, use, authored);
-    const span = physical?.segments[0];
-    if (!span || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
-        source.normalizedSource.slice(span.from, span.to) !== expression.ast.name) return [];
-    const parsed = parseDslSourceReference(expression.ast.name);
+    const parsed = parseDslSourceReference(read.node.name);
     return parsed.kind === "valid" && !parsed.reference.path.absolute && parsed.reference.property === null &&
-      parsed.reference.occurrenceIndex === null && parsed.reference.pathText === expression.ast.name
-      ? [{ span, reference: parsed.reference, target, kind }] : [];
+      parsed.reference.occurrenceIndex === null && parsed.reference.pathText === read.node.name
+      ? [{ span: read.span, reference: parsed.reference, target, kind }] : [];
   });
   const selected = selectDslCaretTarget(picks, caret, source.normalizedSource.length);
   if (!selected) return null;
@@ -3789,6 +3792,100 @@ const rootPublicNumberSpellingAt = (
   } };
 };
 
+/** A direct field kept on a constructor-backed public Record borrows the
+ * authored export slot and its already-lowered scalar binding. Never plan
+ * Record lowering or inspect other instances in this explicit query. */
+const rootPublicRecordFieldSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  statementId: string, caret: number
+) => {
+  if (use.kind !== "typedDeclaration" || use.bindingKind !== "const" || !use.payloadSpans.initializer || !compiled.document) return null;
+  const semantic = compiled.moduleSemanticAnalysis;
+  const namespace = compiled.sourceLexicalNamespace;
+  const map = compiled.statementMap;
+  const runtime = compiled.moduleRuntimeContext;
+  const root = runtime?.documentFor(runtime.rootDocumentId);
+  if (!semantic || !namespace || !map || (runtime && (!runtime.valid || root?.source.kind !== "root-current" ||
+      root.source.normalizedSource !== source.normalizedSource || root.source.sourceRevision !== source.sourceRevision ||
+      root.statementIdByStatementIndex.get(useIndex) !== statementId || semantic.documentId !== root.documentId))) return null;
+  const site = semantic.rootScalarExpressionsByStatementId.get(statementId);
+  const ast = site?.expression.ast;
+  const version = compiled.bindingVersions?.versionsById.get(statementId);
+  const node = version?.kind === "declare" ? version.initializer : undefined;
+  const reference = site?.expression.references.length === 1 ? site.expression.references[0] : undefined;
+  const target = reference?.target;
+  if (node?.kind !== "reference" || !node.type || !site || !sameSpan(site.span, use.payloadSpans.initializer) ||
+      ast?.kind !== "referenceAccess" || ast.receiver.kind !== "reference" || ast.postfix.length !== 2 ||
+      !sameSpan(ast.span, site.span) || !sameSpan(node.nameSpan, ast.span) ||
+      reference?.resolution !== "resolved" || !sameSpan(reference.nameSpan, ast.span) ||
+      target?.kind !== "recordField" || target.record.kind !== "deferredModuleRecordExport" ||
+      target.type?.kind !== node.type.kind || target.property !== undefined || target.collectionIndex !== undefined ||
+      (target.fieldPath && target.fieldPath.length !== 1)) return null;
+  const record = target.record;
+  const [member, field] = ast.postfix;
+  if (member?.kind !== "member" || member.optional || member.name !== record.exportName ||
+      !sameSpan(member.nameRange, record.memberSpan) || field?.kind !== "member" || field.optional || field.name !== target.fieldName) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, ast.receiver.nameSpan);
+  const whole = exactPhysicalSpan(compiled.spans, use, ast.span);
+  const range = physical?.segments[0];
+  const full = whole?.segments[0];
+  if (!range || !full || physical?.sourceRevision !== source.sourceRevision || whole?.sourceRevision !== source.sourceRevision ||
+      physical.segments.length !== 1 || whole.segments.length !== 1 || range.from !== full.from ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none" ||
+      source.normalizedSource.slice(range.from, range.to) !== ast.receiver.name ||
+      source.normalizedSource.slice(range.to, full.to) !== `.${member.name}.${field.name}`) return null;
+  const parsed = parseDslSourceReference(ast.receiver.name);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== ast.receiver.name ||
+      parsed.reference.path.segments.at(-1) !== record.instanceName ||
+      parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return null;
+  const instance = semantic.instancesByStatementId.get(record.instanceStatementId);
+  const selected = proveModuleInstance(compiled, instance);
+  if (!instance || !selected || instance.statementIndex !== record.instanceStatementIndex ||
+      (runtime && (record.instanceIdentity?.documentId !== runtime.rootDocumentId ||
+        record.instanceIdentity?.localIdentity !== instance.statementId))) return null;
+  const ownerId = instance.callee?.definitionIdentity?.documentId;
+  const owner = ownerId ? runtime?.documentFor(ownerId) : undefined;
+  if (runtime && (!owner || record.exportedIdentity?.documentId !== owner.documentId ||
+      record.exportedIdentity?.localIdentity !== record.exportedStatementId ||
+      (owner.documentId !== runtime.rootDocumentId && (owner.source.kind !== "dependency-saved" ||
+        owner.sourceIdentity.kind !== "dependency-saved" ||
+        owner.source.savedSourceFingerprint !== owner.sourceIdentity.savedSourceFingerprint)))) return null;
+  const ownerIds = owner?.statementIdByStatementIndex ?? map.statementIdByStatementIndex;
+  const statements = owner?.statements ?? compiled.statements;
+  const exported = selected.definition.exports.find(slot => slot.kind === "record" &&
+    slot.name === record.exportName && slot.exportedStatementId === record.exportedStatementId);
+  if (exported?.kind !== "record" || exported.exportedStatementIndex !== record.exportedStatementIndex ||
+      exported.typeIdentity !== record.typeIdentity || exported.backingTarget.kind !== "recordValue" ||
+      exported.backingTarget.statementId !== record.exportedStatementId) return null;
+  const slot = exported.sourceSlot;
+  const block = slot && statements[slot.blockStatementIndex];
+  const backing = (owner?.sourceLexicalNamespace ?? namespace).recordSemanticAnalysis
+    ?.valuesByStatementIndex.get(record.exportedStatementIndex);
+  const memberIdentity = exported.definition.fields[target.field.fieldIndex]?.identity;
+  if (!slot || block?.kind !== "moduleExportBlock" ||
+      selected.definition.sourceExportEntries?.[slot.entryIndex] !== slot ||
+      ownerIds?.get(slot.blockStatementIndex) !== slot.blockStatementId ||
+      block.enclosing?.statementIndex !== selected.definition.statementIndex ||
+      block.entries[slot.entryIndex]?.name !== record.exportName || slot.targetStatementId !== record.exportedStatementId ||
+      slot.targetStatementIndex !== record.exportedStatementIndex ||
+      ownerIds?.get(record.exportedStatementIndex) !== record.exportedStatementId ||
+      backing?.statementId !== record.exportedStatementId || backing.typeIdentity !== record.typeIdentity || !backing.constructor ||
+      memberIdentity?.recordStatementId !== target.field.recordStatementId ||
+      memberIdentity.fieldIndex !== target.field.fieldIndex ||
+      moduleRecordScalarBindingIdForPath(selected.path, backing.statementId, [target.field]) !== node.bindingId) return null;
+  const resolve = (path: DslReferencePath) => {
+    const found = resolveSourcePublicModuleMemberReceiver(namespace, useIndex, path, semantic, runtime);
+    return found?.instance === instance && found.definition === selected.definition &&
+      (!runtime || found.documentId === owner?.documentId) ? found.receiver.segments.at(-1) : undefined;
+  };
+  const declaration = resolve(parsed.reference.path);
+  if (declaration?.statementId !== instance.statementId) return null;
+  return { reference: parsed.reference, range, declaration, bindingProof: (spelling: string) => {
+    const alternate = parseDslSourceReference(spelling);
+    return alternate.kind === "valid" && resolve(alternate.reference.path) === declaration;
+  } };
+};
+
 /** A direct public Module drawable may supply numeric effective Style values.
  * Prove the selected member against its existing runtime export and change
  * only the caller-side receiver, never the public member or Style suffix. */
@@ -3952,6 +4049,7 @@ export const typedReferenceSpellingSiteAt = (
   const retained = rootFoldedNameOfSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     rootNumericConstructionInputSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     rootPublicNumberSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
+    rootPublicRecordFieldSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootPublicCollectionSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootPublicNumericStyleSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootRangeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??

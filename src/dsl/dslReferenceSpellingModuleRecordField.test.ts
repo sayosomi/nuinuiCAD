@@ -107,3 +107,30 @@ it.each([false, true])("spells the exact direct Record alias in a closed Module 
     }
   }
 });
+
+it.each([["Cut", "expand", "::Cut"], ["::Cut", "shorten", "Cut"]] as const)(
+  "keeps the public nominal Record and field slot while spelling the caller receiver: %s", (form, direction, replacement) => {
+    const fixture = (receiver: string) => [
+      "nui 1", "record Packet(tag: number)", "module Shape() {",
+      "  const Data: Packet = Packet(tag: 7)", "  export { Data }", "}", "instance Cut = Shape()",
+      `const observed: number = ${receiver}.Data.tag // keep`
+    ].join("\n");
+    const input = fixture(form);
+    const from = input.lastIndexOf(form);
+    const { compiled, query } = compile(input);
+    for (const candidate of [compiled, compile(fixture(replacement)).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      const site = candidate.moduleSemanticAnalysis?.rootScalarExpressionsByStatementId.get("m-record:7");
+      expect(site?.expression.references).toMatchObject([{ target: {
+        kind: "recordField",
+        record: { kind: "deferredModuleRecordExport", instanceStatementId: "m-record:6",
+          exportedStatementId: "m-record:3", exportName: "Data" },
+        field: { recordStatementId: "m-record:1", fieldIndex: 0 }, fieldName: "tag"
+      } }]);
+    }
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + form.length, expectedText: form, newText: replacement });
+    expect(input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to)).toBe(fixture(replacement));
+    expect(query(from + form.length + 2)).toEqual({});
+  }
+);

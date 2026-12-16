@@ -151,3 +151,28 @@ it.each([["Band::Width", "expand", "::Band::Width"], ["::Band::Width", "shorten"
     }
   }
 );
+
+it.each([["Width", "expand", "::Width"], ["::Width", "shorten", "Width"]] as const)(
+  "keeps the checked instance argument inside a conditional body: %s", (form, direction, replacement) => {
+    const fixture = (path: string) => [
+      "nui 1", "const Width: number = 7", "module Shape(p: number) {",
+      "  point P = coordinate(x: p, y: 0)", "  export { P }", "}",
+      "if (true) {", `  instance Cut = Shape(p: ${path}) // keep`, "}"
+    ].join("\n");
+    const input = fixture(form);
+    const from = input.lastIndexOf(form);
+    const { compiled, query } = compile(input);
+    for (const candidate of [compiled, compile(fixture(replacement)).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      const instance = candidate.moduleSemanticAnalysis?.instancesByStatementId.get("m2-num:7");
+      expect(instance).toMatchObject({ callee: { definitionStatementId: "m2-num:2" }, parameterBindings: [
+        { argumentIndex: 0, parameterIndex: 0, argumentLabel: "p", value: {
+          expression: { references: [{ target: { kind: "documentBinding", statementId: "m2-num:1" } }] }
+        } }
+      ] });
+    }
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + form.length, expectedText: form, newText: replacement });
+    expect(input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to)).toBe(fixture(replacement));
+  }
+);

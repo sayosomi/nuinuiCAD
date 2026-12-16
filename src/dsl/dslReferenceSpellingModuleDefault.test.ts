@@ -91,3 +91,29 @@ it.each([
     }
   }
 });
+
+it.each([["x", "expand", "Band::x"], ["Band::x", "shorten", "x"]] as const)(
+  "retains the declaration-site binding within a numeric parameter default: %s", (form, direction, next) => {
+    const input = text(`value: number = (${form} + 1) * 2, spare: number = 7`);
+    const from = input.indexOf(`(${form} +`) + 1;
+    const { compiled, query } = compile(input);
+    const edit = query(from)[direction];
+    expect(edit).toEqual({ from, to: from + form.length, expectedText: form, newText: next });
+    const edited = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(edited).toBe(text(`value: number = (${next} + 1) * 2, spare: number = 7`));
+    for (const candidate of [compiled, compile(edited).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      expect(selectedDefault(candidate, "value")?.target).toMatchObject({
+        kind: "moduleLocal", statementId: "m1-default:4"
+      });
+    }
+  }
+);
+
+it("does not lose an own-parameter shadow inside default arithmetic", () => {
+  const input = text("x: number = 2, value: number = Band::x + 1");
+  const { compiled, query } = compile(input);
+  expect(compiled.diagnostics).toEqual([]);
+  expect(selectedDefault(compiled, "value")?.target).toMatchObject({ kind: "moduleLocal", statementId: "m1-default:4" });
+  expect(query(input.lastIndexOf("Band::x") + 1)).toEqual({});
+});

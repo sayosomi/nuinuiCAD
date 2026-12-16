@@ -3,6 +3,7 @@ import { moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from ".
 import type { ModuleInstanceSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
 import type { CompiledDslDocument } from "./dslDocument";
 import { proveImportedModuleCallee } from "./dslReferenceSpellingImportedCallee";
+import { referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import type { DslSpan } from "./dslTypes";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
@@ -48,20 +49,21 @@ export const proveModuleInstance = (compiled: CompiledDslDocument, instance: Mod
 };
 
 /** The explicit source edit borrows the existing current graph, never a
- * live dependency read. Only ordinary root callers have this authority. */
-export const proveGraphRootArgumentCallee = (
+ * live dependency read. Imported callers also borrow the verified Example route. */
+export const proveGraphArgumentCallee = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, instance: ModuleInstanceSemantic | undefined
 ) => {
   const runtime = compiled.moduleRuntimeContext;
   const namespace = compiled.sourceLexicalNamespace;
   const root = runtime?.documentFor(runtime.rootDocumentId);
   const callee = instance?.callee;
-  if (!runtime?.valid || !namespace || namespace.scopeIndex.scopeOfStatement.get(useIndex) !== namespace.scopeIndex.rootScopeId ||
-      root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
+  if (!runtime?.valid || !namespace || root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
       root.source.normalizedSource !== source.normalizedSource || !instance || !callee ||
       instance.statementIndex !== useIndex || instance.callerModuleDefinitionStatementId !== null ||
       root.statementIdByStatementIndex.get(useIndex) !== instance.statementId) return null;
   if (instance.authoredCalleeImport) return proveImportedModuleCallee(source, compiled, useIndex);
+  if (referenceSpellingGroupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex),
+    namespace.scopeIndex.rootScopeId, false) === null) return null;
   const proof = proveModuleInstance(compiled, instance);
   return proof && callee.definitionIdentity?.documentId === root.documentId &&
     root.statementIdByStatementIndex.get(proof.definition.statementIndex) === proof.definition.statementId ? proof : null;

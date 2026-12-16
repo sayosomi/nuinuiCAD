@@ -13,18 +13,25 @@ export const moduleExportReferenceSpellingEdits = (
 ) => {
   const use = compiled.statements[useIndex];
   const map = compiled.statementMap;
+  const runtime = compiled.moduleRuntimeContext;
+  const root = runtime?.documentFor(runtime.rootDocumentId);
   const namespace = compiled.sourceLexicalNamespace;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const ids = map?.statementIdByStatementIndex;
   const indexes = map?.statementIndexByStatementId;
   if (use?.kind !== "moduleExportBlock" || use.sourceRevision !== source.sourceRevision ||
-      !use.enclosing || !compiled.document || compiled.moduleRuntimeContext ||
+      !use.enclosing || !compiled.document ||
       map?.sourceRevision !== source.sourceRevision || !namespace || !ids || !indexes || !analysis) return {};
   const owner = use.enclosing.statementIndex;
   if (compiled.statements[owner]?.kind !== "moduleDefinition") return {};
   const ownerId = ids.get(owner);
   const id = ids.get(useIndex);
   const definition = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
+  if (runtime && (!runtime.valid || root?.source.kind !== "root-current" ||
+      root.source.sourceRevision !== source.sourceRevision || root.source.normalizedSource !== source.normalizedSource ||
+      root.documentId !== analysis.documentId || root.statementIdByStatementIndex.get(owner) !== ownerId ||
+      root.statementIdByStatementIndex.get(useIndex) !== id || definition?.identity?.documentId !== root.documentId ||
+      definition.identity.localIdentity !== ownerId)) return {};
   if (!id || !ownerId || indexes.get(id) !== useIndex || indexes.get(ownerId) !== owner ||
       definition?.statementId !== ownerId || definition.statementIndex !== owner ||
       (definition.documentId && definition.documentId !== analysis.documentId) ||
@@ -65,7 +72,8 @@ export const moduleExportReferenceSpellingEdits = (
       target.declarations[0]?.statementId !== slot.targetStatementId ||
       target.declarations[0]?.statementId !== slot.declarationStatementIds[0] ||
       target.declarations[0]?.statementIndex !== slot.targetStatementIndex ||
-      indexes.get(slot.targetStatementId) !== slot.targetStatementIndex) return {};
+      indexes.get(slot.targetStatementId) !== slot.targetStatementIndex ||
+      (root && root.statementIdByStatementIndex.get(slot.targetStatementIndex) !== slot.targetStatementId)) return {};
 
   const publicName = rangeFor(authored.nameSpan);
   if (!publicName || textAt(publicName) !== slot.name) return {};

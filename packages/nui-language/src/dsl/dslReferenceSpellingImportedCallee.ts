@@ -2,6 +2,7 @@ import { classifyDslCaretHit } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { parseDslSourceReference } from "./dslReferenceTokens";
+import { referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 
@@ -23,7 +24,7 @@ export const proveImportedModuleCallee = (
   const rootScope = namespace.scopeIndex.rootScopeId;
   const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
   if (!useScope) return null;
-  if (useScope !== rootScope) {
+  if (referenceSpellingGroupPath(compiled, namespace, useScope, rootScope, false) === null) {
     const scope = namespace.scopeIndex.scopes.get(useScope);
     const opening = use.enclosing?.statementIndex;
     const openingId = opening === undefined ? undefined : ids.get(opening);

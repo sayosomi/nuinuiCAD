@@ -3,7 +3,7 @@ import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
-import { proveGraphRootArgumentCallee } from "./dslModuleScalarSourceProof";
+import { proveGraphArgumentCallee } from "./dslModuleScalarSourceProof";
 import { collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import { isModuleShorthandArgument } from "./dslModuleParser";
@@ -59,7 +59,8 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
       map?.sourceRevision !== source.sourceRevision) return null;
   const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
   const rootSupplied = useScope === namespace.scopeIndex.rootScopeId;
-  if (!useScope || (!rootSupplied && namespace.scopeIndex.scopes.get(useScope)?.kind !== "group")) return null;
+  const scopeKind = useScope ? namespace.scopeIndex.scopes.get(useScope)?.kind : undefined;
+  if (!useScope || (!runtime && !rootSupplied && scopeKind !== "group" && scopeKind !== "then" && scopeKind !== "else")) return null;
   const selected = selectDslCaretTarget(use.arguments.flatMap((arg, argumentIndex) => {
     if (!arg.label || isModuleShorthandArgument(arg)) return [];
     const physical = exactPhysicalSpan(compiled.spans, use, arg.valueSpan);
@@ -74,7 +75,7 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
   const id = ids.get(useIndex);
   const instance = id ? analysis.instancesByStatementId.get(id) : undefined;
   const callee = instance?.callee;
-  const graphCallee = runtime && rootSupplied ? proveGraphRootArgumentCallee(source, compiled, useIndex, instance) : null;
+  const graphCallee = runtime ? proveGraphArgumentCallee(source, compiled, useIndex, instance) : null;
   const definition = graphCallee?.definition ?? (callee ? analysis.definitionsByStatementId.get(callee.definitionStatementId) : undefined);
   if (!id || indexes.get(id) !== useIndex || instance?.statementId !== id ||
       instance.statementIndex !== useIndex || instance.calleeResolution !== "resolved" ||

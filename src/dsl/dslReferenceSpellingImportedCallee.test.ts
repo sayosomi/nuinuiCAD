@@ -503,3 +503,137 @@ it("retains the current root definition when the graph contains a saved dependen
   expect(first.query(at + 1).expand?.newText).toBe("::Anchor");
   expect(second.query(at + 3).shorten?.newText).toBe("Anchor");
 });
+
+it.each([
+  { form: "Width", direction: "expand", replacement: "::Width", local: false },
+  { form: "::Width", direction: "shorten", replacement: "Width", local: false },
+  { form: "Width", direction: "expand", replacement: "::Outer::Inner::Width", local: true },
+  { form: "::Outer::Inner::Width", direction: "shorten", replacement: "Width", local: true }
+] as const)("retains the saved callee and argument authority through named Groups: $local/$direction", async ({ form, direction, replacement, local }) => {
+  const library = [
+    "nui 1", "export module Piece(p: number) {", "  point Mark = coordinate(x: p, y: 0)", "  export { Mark }", "}"
+  ].join("\n");
+  const fixture = (operand: string) => [
+    "nui 1", 'import "./lib.nui" as lib', "const Width: number = 7", "group Outer {", "  group Inner {",
+    ...(local ? ["    const Width: number = 7"] : []),
+    `    instance Cut = lib::Piece(p: ${operand}) // keep`, "  }", "}"
+  ].join("\n");
+  const text = fixture(form);
+  const at = text.lastIndexOf(form);
+  const cache = new SavedDocumentArtifactCache();
+  const first = await compile(text, cache, false, undefined, library);
+  const ids = first.compiled.statementMap!.statementIdByStatementIndex!;
+  const other = await compile(fixture(replacement), cache, false, ids, library);
+  const snapshot = (candidate: typeof first) => {
+    expect(candidate.compiled.diagnostics).toEqual([]);
+    const instance = candidate.compiled.moduleSemanticAnalysis?.instancesByStatementId.get(ids.get(local ? 6 : 5)!);
+    expect(instance?.callee?.definitionIdentity?.documentId).toBe(libId);
+    const slot = instance?.parameterBindings[0];
+    expect(slot).toMatchObject({ argumentLabel: "p", parameterIndex: 0, argumentIndex: 0,
+      value: { kind: "scalar", expression: { references: [{ target: { kind: "documentBinding", statementId: ids.get(local ? 5 : 2) } }] } }
+    });
+    return instance?.callee?.definitionIdentity;
+  };
+  expect(snapshot(other)).toEqual(snapshot(first));
+  const edit = first.query(at + 1)[direction];
+  expect(edit).toEqual({ from: at, to: at + form.length, expectedText: form, newText: replacement });
+  expect(text.slice(0, edit!.from) + edit!.newText + text.slice(edit!.to)).toBe(fixture(replacement));
+  if (local) {
+    const root = await compile(fixture("::Width"), cache, false, ids, library);
+    expect(root.compiled.diagnostics).toEqual([]);
+    expect(root.query(fixture("::Width").lastIndexOf("::Width") + 1)).toEqual({});
+  }
+});
+
+it.each([["Width", "expand", "::Width"], ["::Width", "shorten", "Width"]] as const)(
+  "spells the caller argument without changing the saved callee in a verified Example: %s", async (form, direction, replacement) => {
+    const library = [
+      "nui 1", "export module Piece(p: number) {", "  point P = coordinate(x: p, y: 0)", "  export { P }", "}"
+    ].join("\n");
+    const fixture = (name: string) => [
+      "nui 1", 'import "./lib.nui" as lib', "const Width: number = 7", "example {",
+      `  instance Cut = lib::Piece(p: ${name}) // keep`, "}"
+    ].join("\n");
+    const input = fixture(form);
+    const from = input.lastIndexOf(form);
+    const cache = new SavedDocumentArtifactCache();
+    const first = await compile(input, cache, false, undefined, library);
+    const ids = first.compiled.statementMap!.statementIdByStatementIndex!;
+    const second = await compile(fixture(replacement), cache, false, ids, library);
+    for (const candidate of [first, second]) {
+      expect(candidate.compiled.diagnostics).toEqual([]);
+      const owner = candidate.compiled.moduleSemanticAnalysis?.instancesByStatementId.get(ids.get(4)!);
+      expect(owner?.callee?.definitionIdentity?.documentId).toBe(libId);
+      expect(owner?.parameterBindings[0]).toMatchObject({
+        argumentLabel: "p", parameterIndex: 0, argumentIndex: 0,
+        value: { kind: "scalar", expression: { references: [{ target: { kind: "documentBinding", statementId: ids.get(2) } }] } }
+      });
+    }
+    const edit = first.query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + form.length, expectedText: form, newText: replacement });
+    expect(input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to)).toBe(fixture(replacement));
+  }
+);
+
+it("edits only the exact local export entry when the root also imports a saved Module", async () => {
+  const fixture = (entry: string) => [
+    "nui 1", 'import "./lib.nui" as lib', "module Local() {",
+    "  point P = coordinate(x: 7, y: 2)", "  const Other: number = 9",
+    `  export { ${entry}, Other } // keep`, "}", "instance Main = Local()", "instance Foreign = lib::Piece()"
+  ].join("\n");
+  const source = fixture("P: P");
+  const from = source.indexOf("P: P");
+  const cache = new SavedDocumentArtifactCache();
+  const first = await compile(source, cache);
+  const ids = first.compiled.statementMap!.statementIdByStatementIndex!;
+  const second = await compile(fixture("P"), cache, false, ids);
+  for (const candidate of [first, second]) {
+    expect(candidate.compiled.diagnostics).toEqual([]);
+    const local = candidate.compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(ids.get(2)!);
+    expect(local?.identity?.documentId).toBe(rootId);
+    expect(local?.sourceExportEntries).toMatchObject([
+      { entryIndex: 0, blockStatementId: ids.get(5), name: "P", targetStatementId: ids.get(3) },
+      { entryIndex: 1, blockStatementId: ids.get(5), name: "Other", targetStatementId: ids.get(4) }
+    ]);
+  }
+  const edit = first.query(from + 3).shorten;
+  expect(edit).toEqual({ from, to: from + 4, expectedText: "P: P", newText: "P" });
+  expect(source.slice(0, edit!.from) + edit!.newText + source.slice(edit!.to)).toBe(fixture("P"));
+  expect(queryDslReferenceSpellingEdits(first.source, { ...first.compiled, moduleRuntimeContext: second.runtime }, from + 3))
+    .toEqual({});
+});
+
+it("retains saved nominal type and public slot when spelling a Record-field receiver", async () => {
+  const library = [
+    "nui 1", "export record Packet(tag: number)", "export module Piece() {",
+    "  const Data: Packet = Packet(tag: 7)", "  export { Data }", "}"
+  ].join("\n");
+  const fixture = (receiver: string) => [
+    "nui 1", 'import "./lib.nui" as lib', "instance Cut = lib::Piece()",
+    `const observed: number = ${receiver}.Data.tag // keep`
+  ].join("\n");
+  const cache = new SavedDocumentArtifactCache();
+  const original = fixture("Cut");
+  const first = await compile(original, cache, false, undefined, library);
+  const ids = first.compiled.statementMap!.statementIdByStatementIndex!;
+  const changed = fixture("::Cut");
+  const second = await compile(changed, cache, false, ids, library);
+  const snapshot = (candidate: typeof first) => {
+    expect(candidate.compiled.diagnostics).toEqual([]);
+    const site = candidate.compiled.moduleSemanticAnalysis?.rootScalarExpressionsByStatementId.get(ids.get(3)!);
+    const field = site?.expression.references[0]?.target;
+    expect(field).toMatchObject({ kind: "recordField", fieldName: "tag", field: { fieldIndex: 0 },
+      record: { kind: "deferredModuleRecordExport", instanceStatementId: ids.get(2), exportName: "Data",
+        exportedIdentity: { documentId: libId } }
+    });
+    return field?.kind === "recordField" && field.record.kind === "deferredModuleRecordExport"
+      ? { record: field.record.exportedIdentity, type: field.record.typeIdentity, field: field.field } : null;
+  };
+  expect(snapshot(first)).not.toBeNull();
+  expect(snapshot(second)).toEqual(snapshot(first));
+  const from = original.lastIndexOf("Cut");
+  expect(first.query(from + 1)).toEqual({ expand: { from, to: from + 3, expectedText: "Cut", newText: "::Cut" } });
+  expect(second.query(from + 3)).toEqual({ shorten: { from, to: from + 5, expectedText: "::Cut", newText: "Cut" } });
+  expect(queryDslReferenceSpellingEdits(first.source, { ...first.compiled, moduleRuntimeContext: second.runtime }, from + 1))
+    .toEqual({});
+});
