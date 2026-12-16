@@ -520,7 +520,8 @@ describe("Canvas layer panel", () => {
     const list = view.container.querySelector<HTMLElement>(".canvas-layer-list")!;
     const handle = screen.getByRole("button", { name: "Move Layers panel" });
 
-    expect(screen.getByText("Layers")).toBeInTheDocument();
+    expect(screen.queryByText("Layers")).toBeNull();
+    expect(screen.getByRole("group", { name: "Canvas layer visibility" })).toBeInTheDocument();
     expect(handle).toHaveClass("command-ribbon-handle", "canvas-layer-move-handle");
     expect(handle.querySelector(".command-ribbon-grip")).toHaveTextContent("⋮⋮");
     expect(handle).toHaveAttribute("title", "Drag to move Layers panel");
@@ -603,7 +604,7 @@ it("#2310 resets just a grouped public override and waits for the Source echo to
     layers={rows} sourceEdits sourceEditsDisabled={disabled} hiddenLayerIds={new Set(rows.filter(row => row.sourceVisible === false).map(row => row.id))}
     onToggle={onToggle} onGroupToggle={onGroupToggle} onResetToModuleDefault={onResetToModuleDefault} /></div>;
   const mounted = render(view([root, caller]));
-  const details = screen.getByText("Controlled Layers").closest("details")!;
+  const details = screen.getByLabelText("Controlled Layers").closest("details")!;
   details.open = true;
   expect(screen.queryByRole("checkbox", { name: "Show layer A.Guide" })).toBeNull();
   const action = { name: "Use Module default for A.Guide" };
@@ -653,7 +654,8 @@ it("#2310 explains a known computed Layer value without admitting a write", () =
   const checkbox = screen.getByRole<HTMLInputElement>("checkbox", { name: "Show layer Guide" });
   expect(checkbox.checked).toBe(true);
   expect(checkbox.disabled).toBe(true);
-  expect(screen.getByText("This Source value cannot be changed from Canvas.")).toBeTruthy();
+  expect(screen.queryByText("This Source value cannot be changed from Canvas.")).toBeNull();
+  expect(checkbox).toHaveAttribute("aria-description", "This Source value cannot be changed from Canvas.");
   fireEvent.click(checkbox);
   expect(onToggle).not.toHaveBeenCalled();
 });
@@ -675,7 +677,9 @@ it.each([false, true])("#2310 opens the known-impact explanation without togglin
     const trigger = screen.getByRole("button", { name: ja ? "Show の影響" : "Impact of Show" });
     const explanation = ja ? "Show の変更は、Layer表示以外にも影響する可能性があります。"
       : "Changing Show may also affect geometry and output.";
-    expect(screen.getByText(ja ? "他の用途への影響は未確認" : "Other Source effects unknown")).toBeTruthy();
+    const unknownImpact = ja ? "他の用途への影響は未確認" : "Other Source effects unknown";
+    expect(screen.queryByText(unknownImpact)).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "Show layer group Other" })).toHaveAttribute("aria-description", unknownImpact);
     expect(screen.queryByText(explanation)).toBeNull();
     expect(screen.getAllByText("ⓘ")).toHaveLength(1);
     fireEvent.pointerEnter(trigger);
@@ -1074,6 +1078,7 @@ it("#2403 keeps name disclosure, reset and whole-panel collapse separate from So
       const page = await browser.newPage({ viewport: { width: ja ? 245 : 520, height: 420 } });
       try {
         await page.setContent(`<!doctype html><html lang="${ja ? "ja" : "en"}"><style>${stylesheet}
+          :root { --vscode-font-size: 14px; }
           body { margin: 0; } .canvas-viewport { position: relative; width: 100vw; height: 100vh; }
           #echo { position: fixed; right: 1px; bottom: 1px; }
         </style><div id="root" data-ops=""></div></html>`);
@@ -1102,6 +1107,27 @@ it("#2403 keeps name disclosure, reset and whole-panel collapse separate from So
         await page.keyboard.press("Enter");
         expect(await details.getAttribute("aria-expanded")).toBe("true");
         expect(await individual.isVisible()).toBe(true);
+        const nestedRow = panel.locator("label").filter({ hasText: "Back::Inner / Seam" });
+        const reasonText = ja ? "この文書からはこのLayerを変更できません。" : "This Layer cannot be changed from this document.";
+        const gateText = ja ? "実効: 非表示" : "Effective: hidden";
+        expect(await panel.getByText(reasonText, { exact: false }).count()).toBe(0);
+        expect(await panel.getByText(gateText, { exact: false }).count()).toBe(0);
+        expect(await panel.locator(".canvas-layer-name").evaluateAll(names =>
+          [...new Set(names.map(name => window.getComputedStyle(name).fontSize))]
+        )).toEqual(["14px"]);
+        expect(await disclosure.evaluate(el => window.getComputedStyle(el).fontSize)).toBe("14px");
+        await nestedRow.focus();
+        const info = page.getByRole("tooltip");
+        await info.waitFor({ state: "visible" });
+        expect(await info.textContent()).toContain(reasonText);
+        expect(await info.textContent()).toContain(gateText);
+        expect(await info.evaluate(el => el.parentElement === document.body)).toBe(true);
+        await nestedRow.press("Escape");
+        expect(await info.count()).toBe(0);
+        await nestedRow.hover();
+        await info.waitFor({ state: "visible" });
+        expect(await info.textContent()).toContain(reasonText);
+
         expect(await list.evaluate(el => el.scrollHeight > el.clientHeight && el.scrollWidth === el.clientWidth)).toBe(true);
         // Real wheel input scrolls the named details, not the surrounding viewport.
         await list.hover();
@@ -1116,6 +1142,7 @@ it("#2403 keeps name disclosure, reset and whole-panel collapse separate from So
         await disclosure.focus();
         await page.keyboard.press("Space");
         expect(await disclosure.getAttribute("aria-expanded")).toBe("false");
+        expect(await disclosure.evaluate(el => window.getComputedStyle(el).fontSize)).toBe("14px");
         expect(await individual.isVisible()).toBe(false);
         await disclosure.press("Enter");
         expect(await individual.isVisible()).toBe(true);
