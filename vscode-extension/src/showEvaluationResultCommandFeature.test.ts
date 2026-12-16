@@ -2814,18 +2814,20 @@ it("#2468 evaluates a native registered picker request exactly once through real
   } finally { await rust.dispose(); }
 });
 
-it("#2468 presents genuine mixed Rust failure as a noncopy warning without hiding the successful occurrences", async () => {
+it.each([false, true])("#2468 presents genuine mixed Rust failure without hiding the successes (Module=%s)", async module => {
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
   try {
-    const declaration = "  const v: number = 12 / (i - 1)";
+    const declaration = `${module ? "    " : "  "}const v: number = 12 / (i - 1)`;
     const { fixture, run, request, pickers } = setup([
-      "nui 1", "for i in range(min: 0, max: 2, step: 1) {", declaration,
-      "  point P = coordinate(x: v, y: 0)", "}"
+      "nui 1", ...(module ? ["module Mark() {"] : []),
+      `${module ? "  " : ""}for i in range(min: 0, max: 2, step: 1) {`, declaration,
+      `${module ? "    " : "  "}point P = coordinate(x: v, y: 0)`,
+      ...(module ? ["  }", "}", "instance One = Mark()"] : ["}"])
     ].join("\n"), "en", true, true, true);
     request.mockImplementation(input => rust.evaluateInput(input));
-    fixture.editor.selection.active = { line: 2, character: declaration.indexOf("/") };
+    fixture.editor.selection.active = { line: module ? 3 : 2, character: declaration.indexOf("/") };
     await run();
     const picker = pickers[0]!;
     expect(picker.items).toMatchObject([
