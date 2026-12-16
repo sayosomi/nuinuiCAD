@@ -2010,6 +2010,44 @@ export const localModuleBodyPointOffsetSpellingSiteAt = (
   return { reference: parsed.reference, range, declaration, closedScopeId: owner.bodyScopeId, terminalNamespace: undefined };
 };
 
+const directModuleNumericConstOperandAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  caret: number, initializer: DslSpan, expression: ModuleScalarExpressionSemantic, ownerIndex: number
+) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const map = compiled.statementMap;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const useScope = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
+  if (!namespace || !map || !analysis || !useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group" ||
+      expression.type?.kind !== "number" || expression.ast.kind !== "reference" ||
+      !sameSpan(expression.ast.nameSpan, initializer) || !sameSpan(expression.ast.span, initializer) ||
+      expression.references.length !== 1) return null;
+  const checked = expression.references[0]!;
+  const target = checked.target;
+  if (checked.resolution !== "resolved" ||
+      !sameSpan(checked.nameSpan, initializer) || target?.kind !== "moduleLocal" || target.carryBindingId ||
+      (target.identity && (target.identity.documentId !== analysis.documentId || target.identity.localIdentity !== target.statementId)) ||
+      moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== ownerIndex ||
+      map.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
+      map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, initializer);
+  const range = physical?.segments[0];
+  const name = expression.ast.name;
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== name ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const parsed = parseDslSourceReference(name);
+  if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.property !== null ||
+      parsed.reference.occurrenceIndex !== null || parsed.reference.pathText !== name) return null;
+  const proof = resolveSourceLexicalPathSegments(namespace, useIndex, parsed.reference.path);
+  const declaration = proof.segments.at(-1);
+  if (proof.lookup.kind !== "resolved" || declaration?.kind !== "typedDeclaration" ||
+      declaration.statement.kind !== "typedDeclaration" || declaration.statement.bindingKind !== "const" ||
+      declaration.statement.valueType?.kind !== "number" || declaration.scopeId !== useScope ||
+      declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex) return null;
+  return { reference: parsed.reference, declaration, range };
+};
+
 /** M1's simple initializer uses the same authored body even if the closed
  * Module has never been instantiated. Only a directly checked numeric const
  * may use a different relative spelling here. */
@@ -2040,40 +2078,14 @@ export const localModuleConstInitializerSpellingSiteAt = (
   const entry = moduleBodyEntryAt(owner.bodyStatements, useIndex, id, use.kind, analysis.documentId);
   const site = entry?.scalarExpressions.length === 1 ? entry.scalarExpressions[0] : undefined;
   const initializer = use.payloadSpans.initializer;
-  const expression = site?.expression;
-  if (!site || site.parameterKey !== null || !sameSpan(site.span, initializer) ||
-      expression?.type?.kind !== "number" || expression.ast.kind !== "reference" ||
-      !sameSpan(expression.ast.nameSpan, initializer) || !sameSpan(expression.ast.span, initializer) ||
-      expression.references.length !== 1) return null;
-  const checked = expression.references[0]!;
-  const target = checked.target;
-  if (checked.resolution !== "resolved" ||
-      !sameSpan(checked.nameSpan, initializer) || target?.kind !== "moduleLocal" || target.carryBindingId ||
-      (target.identity && (target.identity.documentId !== analysis.documentId || target.identity.localIdentity !== target.statementId)) ||
-      moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== ownerIndex ||
-      map.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
-      map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex) return null;
-  const physical = exactPhysicalSpan(compiled.spans, use, initializer);
-  const range = physical?.segments[0];
-  const name = expression.ast.name;
-  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
-      source.normalizedSource.slice(range.from, range.to) !== name ||
-      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
-  const parsed = parseDslSourceReference(name);
-  if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.property !== null ||
-      parsed.reference.occurrenceIndex !== null || parsed.reference.pathText !== name) return null;
-  const proof = resolveSourceLexicalPathSegments(namespace, useIndex, parsed.reference.path);
-  const declaration = proof.segments.at(-1);
-  if (proof.lookup.kind !== "resolved" || declaration?.kind !== "typedDeclaration" ||
-      declaration.statement.kind !== "typedDeclaration" || declaration.statement.bindingKind !== "const" ||
-      declaration.statement.valueType?.kind !== "number" || declaration.scopeId !== useScope ||
-      declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex) return null;
-  return { reference: parsed.reference, declaration, range, closedScopeId, terminalNamespace: undefined };
+  if (!site || site.parameterKey !== null || !sameSpan(site.span, initializer)) return null;
+  const selected = directModuleNumericConstOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex);
+  return selected ? { ...selected, closedScopeId, terminalNamespace: undefined } : null;
 };
 
-/** R2's selected, closed Module geometry receiver is source-owned even
- * when the definition has no materialized instance. */
-export const moduleRecipePropertySpellingSiteAt = (
+/** The selected closed Module numeric slot is source-owned even when the
+ * definition has no materialized instance. */
+export const moduleRecipeNumericSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
   const use = compiled.statements[useIndex];
@@ -2112,6 +2124,10 @@ export const moduleRecipePropertySpellingSiteAt = (
     const matches = entry.scalarExpressions.filter(site => site.parameterKey === slot.parameterPath && sameSpan(site.span, range));
     const site = matches.length === 1 ? matches[0] : undefined;
     if (site?.expression.type?.kind !== "number") continue;
+    if (recipe.operation.kind === "move" && slot.parameterPath === "angleDeg") {
+      const numeric = directModuleNumericConstOperandAt(source, compiled, use, useIndex, caret, range, site.expression, ownerIndex);
+      if (numeric) picks.push({ ...numeric, span: numeric.range });
+    }
     for (const property of site.expression.geometryProperties) {
       const span = property.elementNameSpan;
       const target = property.target;
