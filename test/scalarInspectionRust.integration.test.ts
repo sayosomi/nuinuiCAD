@@ -5725,10 +5725,14 @@ it.each([[false, false], [false, true], [true, false], [true, true]] as const)(
     const body = [
       "const nested: Pair = Pair(size: Size(value: 40 + 2))",
       "const nestedAlias: Pair = nested",
+      "const inner: Size = Size(value: 42)",
+      "const heldInner: Size = inner",
+      "const nestedForward: Pair = Pair(size: heldInner)",
       "const base: Config = Config()",
       "const alias: Config = base",
       "const aliasAgain: Config = alias",
       "const override: Config = Config(amount: 15)",
+      "const zero: Config = Config(amount: 0)", "const zeroAlias: Config = zero",
       "const conditional: Config = if (true) { Config(amount: 7) } else { Config(amount: 17) }",
       "const alternate: Config = if (false) { Config(amount: 7) } else { Config(amount: 17) }",
       "const choiceOf: choice(left, right) = @right",
@@ -5740,11 +5744,13 @@ it.each([[false, false], [false, true], [true, false], [true, true]] as const)(
       "const nestedRead: number = nested.size.value",
       "const aliasRead: number = nestedAlias.size.value",
       "const aliasPlus: number = nestedAlias.size.value + 1",
+      "const innerAliasRead: number = nestedForward.size.value",
       "const defaultRead: number = aliasAgain.amount",
       "const computedRead: number = aliasAgain.doubled",
       "const flagRead: boolean = aliasAgain.flag",
       "const stringRead: string = aliasAgain.label",
       "const overrideRead: number = override.doubled",
+      "const zeroRead: number = zeroAlias.amount",
       "const ifRead: number = conditional.amount",
       "const ifOtherRead: number = alternate.amount",
       "const matchRead: number = matched.amount",
@@ -5778,11 +5784,13 @@ it.each([[false, false], [false, true], [true, false], [true, true]] as const)(
       ["nestedRead", "nested.size.value", "nested", [field("Pair", 0), field("Size", 0)], 42],
       ["aliasRead", "nestedAlias.size.value", "nested", [field("Pair", 0), field("Size", 0)], 42],
       ["aliasPlus", "nestedAlias.size.value", "nested", [field("Pair", 0), field("Size", 0)], 42, 43],
+      ["innerAliasRead", "nestedForward.size.value", "nestedForward", [field("Pair", 0), field("Size", 0)], 42],
       ["defaultRead", "aliasAgain.amount", "base", [field("Config", 0)], 12],
       ["computedRead", "aliasAgain.doubled", "base", [field("Config", 3)], 24],
       ["flagRead", "aliasAgain.flag", "base", [field("Config", 1)], false],
       ["stringRead", "aliasAgain.label", "base", [field("Config", 2)], ""],
       ["overrideRead", "override.doubled", "override", [field("Config", 3)], 30],
+      ["zeroRead", "zeroAlias.amount", "zero", [field("Config", 0)], 0],
       ["ifRead", "conditional.amount", "conditional", [field("Config", 0)], 7],
       ["ifOtherRead", "alternate.amount", "alternate", [field("Config", 0)], 17],
       ["matchRead", "matched.amount", "matched", [field("Config", 0)], 18],
@@ -5872,6 +5880,25 @@ it.each([[false, false], [false, true], [true, false], [true, true]] as const)(
             const withoutVersion = new Map(state.computedScalarBindingVersions);
             withoutVersion.delete(fieldVersion.id);
             expect(readDslEvaluationResult(queried, { ...state, computedScalarBindingVersions: withoutVersion })).toBeNull();
+            if (!group && !carry && name === "defaultRead") {
+              // other.amount has the same value but a different nominal field/producer.
+              const equalOther = recordScalarBindingIdForPath(id("other"), [field("Other", 0)]);
+              const otherVersion = publisher.versionIdsByBindingId.get(equalOther)?.[0];
+              const otherHistory = otherVersion && state.computedScalarBindingVersions?.get(otherVersion);
+              expect(otherHistory).toMatchObject({ bindingId: equalOther, status: "executed" });
+              if (!otherHistory) throw new Error("missing same-value history control");
+              const wrongVersion = new Map(state.computedScalarBindingVersions).set(fieldVersion.id, otherHistory);
+              expect(readDslEvaluationResult(queried, { ...state, computedScalarBindingVersions: wrongVersion })).toBeNull();
+              const wrongPublication = new Map(state.computedScalarBindings).set(backingId, {
+                status: "ok", type: { kind: "number" }, value: { kind: "number", value: 99 }
+              });
+              expect(readDslEvaluationResult(queried, { ...state, computedScalarBindings: wrongPublication })).toBeNull();
+              expect(inspectionResult?.status).toBe("ok");
+              if (inspectionResult?.status !== "ok") throw new Error("missing capture");
+              expect(readDslScalarInspectionRows(doc, queried, {
+                ...inspectionResult, selector: { ...selector, bindingId: equalOther }
+              }, current!)).toBeNull();
+            }
           }
         }
       }

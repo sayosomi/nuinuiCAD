@@ -2524,7 +2524,9 @@ it("#2168 shows the reached record read through the registered command and real 
     "const nested: Pair = Pair(size: Size(value: 40 + 2))", "const forwarded: Pair = nested",
     "const source: Config = Config()", "const alias: Config = source",
     "const dimensional: number = forwarded.size.value",
-    "const doubled: number = alias.doubled", "const empty: string = alias.label"];
+    "const doubled: number = alias.doubled", "const empty: string = alias.label",
+    "const zero: Config = Config(amount: 0)", "const zeroAlias: Config = zero",
+    "const zeroRead: number = zeroAlias.amount"];
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio binary");
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
@@ -2533,7 +2535,7 @@ it("#2168 shows the reached record read through the registered command and real 
     request.mockImplementation(input => rust.evaluateInput(input));
     for (const [line, token, expression, value] of [
       [10, "value", "forwarded.size.value", "42"], [11, "doubled", "alias.doubled", "24"],
-      [12, "label", "alias.label", ""]
+      [12, "label", "alias.label", ""], [15, "amount", "zeroAlias.amount", "0"]
     ] as const) {
       fixture.editor.selection.active = { line, character: lines[line]!.lastIndexOf(token) };
       await run();
@@ -2543,17 +2545,17 @@ it("#2168 shows the reached record read through the registered command and real 
       picker.accept();
       expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
     }
-    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenCalledTimes(4);
     fixture.editor.selection.active = { line: 10, character: lines[10]!.indexOf(".size.") + 2 };
     await run();
-    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenCalledTimes(4);
     fixture.editor.selection.active = { line: 10, character: lines[10]!.lastIndexOf("value") };
     await run();
     const stale = pickers.at(-1)!;
     stale.select(0);
     fixture.doc.version += 1;
     stale.accept();
-    expect(mocks.clipboard).toHaveBeenCalledTimes(3);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(4);
   } finally {
     await rust.dispose();
   }

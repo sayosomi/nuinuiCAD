@@ -2272,6 +2272,47 @@ it("#2154 selects only a proven authored required scalar field token", () => {
   } } }, caret)).toBeNull();
 });
 
+it("#2168 uses one work cap for nested alias token, AST and exact evidence checks", () => {
+  const lines = ["nui 1", "record Size(value: number)", "record Pair(size: Size)",
+    "const nested: Pair = Pair(size: Size(value: 42))", "const alias: Pair = nested",
+    "const observed: number = alias.size.value + 1"];
+  const result = compileFreshCanonicalText(lines.join("\n"));
+  if (result.status === "fatal") throw new Error("missing compiler-backed test fixture");
+  const doc = result.doc;
+  const caret = { line: 5, character: lines[5]!.indexOf("value") + 2 };
+  const expected = queryDslEvaluationResult(doc, caret);
+  expect(expected?.expression).toBe("alias.size.value");
+  expect(expected?.selector?.targetPath).toEqual([{ role: "left" }]);
+  const analysis = doc.bindingAnalysis!;
+  const graph = analysis.graph;
+  const bindingId = expected!.owner.bindingId;
+  const edges = graph.edgesByFromBindingId.get(bindingId)!;
+  expect(edges).toHaveLength(1);
+  const selected = (replaced: typeof edges) => queryDslEvaluationResult({
+    ...doc, bindingAnalysis: { ...analysis, graph: { ...graph,
+      edgesByFromBindingId: new Map(graph.edgesByFromBindingId).set(bindingId, replaced)
+    } }
+  }, caret);
+  expect(selected([edges[0]!, edges[0]!])).toBeNull();
+  expect(selected([{ ...edges[0]!, toBindingId: bindingId }])).toBeNull();
+  const versions = doc.bindingVersions!;
+  const backingVersionId = versions.versionIdsByBindingId.get(edges[0]!.toBindingId)![0]!;
+  const backingVersion = versions.versionsById.get(backingVersionId)!;
+  const wrongBacking = new Map(versions.versionsById).set(backingVersionId, {
+    ...backingVersion, bindingId
+  });
+  expect(queryDslEvaluationResult({ ...doc, bindingVersions: {
+    ...versions, versionsById: wrongBacking
+  } }, caret)).toBeNull();
+
+  // Unselected lazy entries do not provide proof, but reading them still
+  // consumes the same budget as the nested proof and authored token walk.
+  const lazy = { ...edges[0]!, reference: { ...edges[0]!.reference, lazy: true } };
+  const padded = (count: number) => [...edges, ...Array<typeof lazy>(count).fill(lazy)];
+  expect(selected(padded(19_965))?.selector).toEqual(expected!.selector);
+  expect(selected(padded(19_989))).toBeNull();
+});
+
 describe("#2468 directly authored local range selection proof", () => {
   it.each([false, true])("selects only the exact binder and required const (ordered document=%s)", ordered => {
     const prefix = ordered ? [
