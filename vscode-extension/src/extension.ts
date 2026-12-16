@@ -818,6 +818,7 @@ export const activate = (
   type CanvasRefusalOperation = "copy" | "source-definition";
   const canvasMissingDefinitionOfferedVersion = new WeakMap<DocumentSession, number>();
   type CanvasRefusalRequest = { reason: CanvasRefusalReason; operation: CanvasRefusalOperation; gate: number; documentVersion: number; incarnationId: string; missingProof?: { isCurrent(): boolean; confirmMissing(): Promise<boolean> }; definitionProof?: () => boolean; phase?: "reading" | "final"; focus?: ReturnType<typeof generatedDefinitionFocusFor> };
+  const activeSnapshotSourceHandoffs = new WeakMap<DocumentSession, { overlapInterrupted: boolean }>();
   const canvasOverlapWatchBySession = new WeakMap<DocumentSession, Extract<VscodeToExtensionMessage, { type: "canvasOverlapFocusWatch" }>>();
   const canvasRefusalEditableSessions = new WeakSet<DocumentSession>();
   const canvasRefusalRequests = new WeakMap<DocumentSession, Map<number, CanvasRefusalRequest>>();
@@ -4238,7 +4239,7 @@ export const activate = (
     isCurrentIncarnation: () => boolean,
     extraAuthority: () => boolean,
     onComplete: (result: CanvasSourceHandoffResult) => void,
-    onDispatch?: () => void
+    options: { onDispatch?: () => void; snapshotWritableProof?: boolean } = {}
   ): Promise<void> => {
     if (canvasSourceHandoffSession) return onComplete("busy");
     session.pendingCanvasFocus = null;
@@ -4338,7 +4339,7 @@ export const activate = (
       return !retired;
     };
 
-    onDispatch?.();
+    options.onDispatch?.();
     canvasSourceHandoffSession = session;
     updateCoordinatePointCreationContext();
     const observers: vscode.Disposable[] = [];
@@ -4350,10 +4351,10 @@ export const activate = (
       observers.push(vscode.window.onDidChangeWindowState(observe));
       observers.push(session.panel.onDidChangeViewState(observe));
       if (canvasAtOrigin() && observe()) {
-        if (sourceFileSystemIsReadOnly()) result = "read-only";
+        if (sourceFileSystemIsReadOnly()) result = options.snapshotWritableProof ? "read-only" : "failed";
         else {
           const editor = await vscode.window.showTextDocument(doc, { viewColumn: column, preserveFocus: false, preview });
-          if (sourceFileSystemIsReadOnly()) result = "read-only";
+          if (options.snapshotWritableProof && sourceFileSystemIsReadOnly()) result = "read-only";
           else if (observe() && transferStarted && !session.panel.active && session.panel.visible &&
               exactEditor(editor) && vscode.window.activeTextEditor === editor) result = "handed-off";
         }
@@ -4413,10 +4414,10 @@ export const activate = (
             result === "no-source-tab" ? "canvas.history.noSourceTab" : "canvas.history.unavailable",
           result !== "busy");
       }
-    }, () => {
+    }, { onDispatch: () => {
       dispatched = true;
       session.inFlightCanvasHistory = message;
-    });
+    } });
   };
 
   const disposeCanvasSession = (session: DocumentSession, panelClosed = false): void => {
@@ -4778,8 +4779,11 @@ export const activate = (
         if (message.menuToken < priorToken || (message.menuToken === priorToken && message.active)) return;
         latestOverlapFocusToken = { incarnationId: message.incarnationId, menuToken: message.menuToken };
         overlapFocusWatch = message.active ? message : null;
-        if (message.active) canvasOverlapWatchBySession.set(session, message);
-        else canvasOverlapWatchBySession.delete(session);
+        if (message.active) {
+          canvasOverlapWatchBySession.set(session, message);
+          const snapshotHandoff = activeSnapshotSourceHandoffs.get(session);
+          if (snapshotHandoff) snapshotHandoff.overlapInterrupted = true;
+        } else canvasOverlapWatchBySession.delete(session);
         notifyOverlapFocusLost();
         updateCanvasReferenceCopyContext();
         return;
@@ -6310,7 +6314,6 @@ export const activate = (
     }
   });
 
-  const activeSnapshotSourceHandoffs = new WeakSet<DocumentSession>();
   const executeCanvasCommand = (commandId: VscodeCanvasCommandId): void => {
     const session = canvasSessionForCommand();
     if (!session) {
@@ -6338,12 +6341,19 @@ export const activate = (
       }
       const sourcePosition = sourceAuthoringPositionFeature.explicitEditorPositionFor(session.document);
       if (!sourcePosition) {
+        const overlapIsActive = () => canvasRefusalGateFor(session, "overlap") !== undefined;
+        if (overlapIsActive()) {
+          void vscode.window.showInformationMessage(canvasPresentationTextFor("canvas.refusalOverlap", extensionDisplayLanguage()));
+          return;
+        }
+        const handoff = { overlapInterrupted: false };
         const expectedVersion = session.document.version;
         const isCurrent = () => sessions.get(session.documentUri, "canvas") === session &&
           surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId);
         const isSameSelection = () => {
           const live = ordinaryDefinitionObservation(session);
-          return live?.documentVersion === expectedVersion && live.isCurrent && !live.isStale && !live.previewActive &&
+          return !handoff.overlapInterrupted && !overlapIsActive() &&
+            live?.documentVersion === expectedVersion && live.isCurrent && !live.isStale && !live.previewActive &&
             live.compiledDocumentRevision === observation.compiledDocumentRevision &&
             live.evaluationRequestRevision === observation.evaluationRequestRevision &&
             live.nativeSelection?.generation === selected.generation &&
@@ -6352,7 +6362,7 @@ export const activate = (
             live.selectedElementIds.length === observation.selectedElementIds.length &&
             live.selectedElementIds.every((id, index) => id === observation.selectedElementIds[index]);
         };
-        activeSnapshotSourceHandoffs.add(session);
+        activeSnapshotSourceHandoffs.set(session, handoff);
         const presentHandoff = (result: CanvasSourceHandoffResult) => {
           if (!isCurrent()) return;
           const notice = result === "handed-off" ? "canvas.snapshotHandoffReady"
@@ -6360,7 +6370,8 @@ export const activate = (
               : result === "no-source-tab" ? "canvas.snapshotHandoffNoSource" : "canvas.snapshotHandoffUnavailable";
           void vscode.window.showInformationMessage(canvasPresentationTextFor(notice, extensionDisplayLanguage()));
         };
-        void handoffToExistingCanvasSource(session, expectedVersion, isCurrent, isSameSelection, presentHandoff)
+        void handoffToExistingCanvasSource(session, expectedVersion, isCurrent, isSameSelection, presentHandoff,
+          { snapshotWritableProof: true })
           .catch(() => presentHandoff("failed"))
           .finally(() => activeSnapshotSourceHandoffs.delete(session));
         return;

@@ -3119,7 +3119,7 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  const missingCaretCases = ["hidden", "visible", "missing", "same-name", "read-only", "rejected", "interposed", "duplicate", "ja"] as const;
+  const missingCaretCases = ["hidden", "visible", "missing", "same-name", "read-only", "becomes-read-only", "rejected", "interposed", "duplicate", "ja", "ja-rejected", "stale-caret", "disposed", "provisional", "provisional-in-flight"] as const;
   type RegisteredCanvasCase = {
     name: string;
     imported: boolean;
@@ -3198,6 +3198,10 @@ describe("VS Code production document lifecycle", () => {
       "for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",
       "  line Over = segment(start: (55, -20), end: (55, -10))", "}"
     ] : [];
+    const snapshotOverlapLines = snapshotMissingCaret?.startsWith("provisional") ? [
+      "line OverA = segment(start: (0, -50), end: (10, -50))",
+      "line OverB = segment(start: (0, -50), end: (10, -50))"
+    ] : [];
     const source = generated ? [
       "nui 1", ...(imported || identityOnly || rootOnly ? ['import "./library.nui" as lib'] : []),
       ...(imported ? ['import "./facade.nui" as facade', "instance Private = lib::M(y: 40)", "instance Other = facade::M(y: 70)"] : []),
@@ -3210,6 +3214,7 @@ describe("VS Code production document lifecycle", () => {
         "line RailA = segment(start: (0, -20), end: (10, -20))",
         "line RailB = segment(start: (0, -30), end: (10, -30))",
         "point PointA = coordinate(x: -15, y: -20)",
+        ...snapshotOverlapLines,
         ...(imported ? ['text Readout = label(text: "Readout", anchor: (40, -20), size: 8)'] : [])
       ] : []), ""
     ].join("\n") : imported ? [
@@ -3515,7 +3520,7 @@ describe("VS Code production document lifecycle", () => {
         const response = toView.findLast((m): m is Response => {
           if (m.type !== "rustEvaluationResponse") return false;
           const lines = (m.payload as EvaluationPayload).computedGeometry.filter(g => g.kind === "line");
-          return lines.length === expected.length + (overlapProbe || multiCopyProbe ? 2 : 0) +
+          return lines.length === expected.length + (overlapProbe || multiCopyProbe ? 2 : 0) + snapshotOverlapLines.length +
             (imported ? (generated ? 6 : 3) : localModule ? (generated ? 3 : 1) : 0) &&
             expected.every((_, index) => lines.some(g => (generated
               ? g.start.x === 10 * (index + 1) && g.end.x === g.start.x && g.start.y === 0 && g.end.y === 10
@@ -4064,7 +4069,32 @@ describe("VS Code production document lifecycle", () => {
             }));
           await click(5, -20);
           await expectWholeSelection(1, false);
-          const selected = useCadUiStore.getState().selectedElementIds;
+          if (snapshotMissingCaret === "stale-caret") {
+            for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
+            await act(async () => {
+              document.setSourceText(source + "// revised\n");
+              document.version += 1;
+              emitDocumentChange(document);
+              await Promise.all([...pending]);
+            });
+            await vi.waitFor(() => expect(latestObservation()).toMatchObject({ documentVersion: 2, isCurrent: true }));
+            await click(5, -20);
+            await vi.waitFor(() => expect(latestObservation()).toMatchObject({
+              documentVersion: 2, isCurrent: true, nativeSelection: { count: 1, containsGenerated: false }
+            }));
+          }
+          const openSnapshotOverlap = async () => {
+            const p = pointer(5, -50);
+            await act(async () => {
+              fireEvent.pointerDown(viewport, { clientX: p.x, clientY: p.y, pointerId: 2161, button: 0, buttons: 1 });
+              fireEvent.pointerUp(viewport, { clientX: p.x, clientY: p.y, pointerId: 2161, button: 0, buttons: 0 });
+              await Promise.all([...pending]);
+            });
+            expect(viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")).not.toBeNull();
+            expect(latestContextValueFor("nuinuiCAD.canvasCanExplainOverlap")).toBe(true);
+          };
+          if (snapshotMissingCaret === "provisional") await openSnapshotOverlap();
+          const selected = [...useCadUiStore.getState().selectedElementIds];
           expect(selected).toHaveLength(1);
           if (snapshotMissingCaret) {
             const snapshotPanel = panel;
@@ -4084,11 +4114,14 @@ describe("VS Code production document lifecycle", () => {
             const views = hasExactTab ? [sourceTab, otherTab] : [otherTab];
             const sourceGroup = { viewColumn: 2, tabs: views, activeTab: snapshotMissingCaret === "visible" ? sourceTab : otherTab };
             mocks.tabGroupsForDefinition = [canvasGroup, sourceGroup];
+            const initialLayout = [canvasGroup, sourceGroup].map(group => ({ group, tabs: [...group.tabs], column: group.viewColumn }));
+            const sourceBefore = document.getText();
+            const versionBefore = document.version;
             mocks.historyActiveGroupOverride = canvasGroup;
             mocks.activeTextEditor = otherEditor;
             mocks.visibleTextEditors = snapshotMissingCaret === "visible" ? [editor] : [otherEditor];
             mocks.historyFilesystemWritable = snapshotMissingCaret !== "read-only";
-            if (snapshotMissingCaret === "ja") mocks.displayLanguage = "ja";
+            if (snapshotMissingCaret === "ja" || snapshotMissingCaret === "ja-rejected") mocks.displayLanguage = "ja";
             const wasDirty = document.isDirty;
             other.isDirty = true;
             for (const listener of mocks.selectionChangeListeners) listener({ textEditor: otherEditor, kind: 1 });
@@ -4099,8 +4132,12 @@ describe("VS Code production document lifecycle", () => {
             const beforeEdits = mocks.applyEdit.mock.calls.length + editor.edit.mock.calls.length;
             const startHost = toHost.length;
             const startView = toView.length;
+            let finishDisposedShow!: (editor: TestEditor) => void;
+            let resumeShow!: () => void;
             mocks.showTextDocument.mockImplementation(async () => {
-              if (snapshotMissingCaret === "rejected") throw new Error("synthetic editor activation refusal");
+              if (snapshotMissingCaret === "disposed") return new Promise<TestEditor>(resolve => { finishDisposedShow = resolve; });
+              if (snapshotMissingCaret === "provisional-in-flight") await new Promise<void>(resolve => { resumeShow = resolve; });
+              if (snapshotMissingCaret === "rejected" || snapshotMissingCaret === "ja-rejected") throw new Error("synthetic editor activation refusal");
               if (snapshotMissingCaret === "duplicate") snapshot();
               mocks.activeTextEditor = editor;
               mocks.visibleTextEditors = [editor];
@@ -4119,17 +4156,38 @@ describe("VS Code production document lifecycle", () => {
                 mocks.activeTextEditor = editor;
                 emitActiveEditorChange(editor);
               }
+              if (snapshotMissingCaret === "becomes-read-only") mocks.historyFilesystemWritable = false;
               return editor;
             });
             try {
               await invokeSnapshot();
+              if (snapshotMissingCaret === "disposed") {
+                expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toHaveLength(1);
+                const closed = enforceNativePanelLifetime(snapshotPanel);
+                await act(async () => { snapshotPanel.dispose(); finishDisposedShow(editor); await Promise.all([...pending]); });
+                expect(closed.access).not.toHaveBeenCalled();
+              }
+              if (snapshotMissingCaret === "provisional-in-flight") {
+                expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toHaveLength(1);
+                await openSnapshotOverlap();
+                await act(async () => {
+                  fireEvent.keyDown(viewport, { key: "Escape" });
+                  await Promise.all([...pending]);
+                });
+                expect(viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")).toBeNull();
+                expect(useCadUiStore.getState().selectedElementIds).toEqual(selected);
+                await act(async () => { resumeShow(); await Promise.all([...pending]); });
+              }
               const invocations = toView.slice(startView).filter(message =>
                 message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot");
-              const willShow = hasExactTab && snapshotMissingCaret !== "read-only";
-              const notice = !hasExactTab
+              const willShow = hasExactTab && snapshotMissingCaret !== "read-only" && snapshotMissingCaret !== "provisional";
+              const notice = snapshotMissingCaret === "provisional" ? "nuinuiCAD: Confirm the overlapping selection candidate first."
+                : snapshotMissingCaret === "ja-rejected"
+                  ? "対象のSourceエディターに切り替わったことを確認できませんでした。対象のSourceを手動で選択し、挿入位置を指定してください。"
+                : !hasExactTab
                 ? "The target Source has no open tab in another editor group. Open it manually and set the insertion position."
-                : snapshotMissingCaret === "read-only" ? "nuinuiCAD: The Source is read-only."
-                : snapshotMissingCaret === "rejected" || snapshotMissingCaret === "interposed"
+                : snapshotMissingCaret === "read-only" || snapshotMissingCaret === "becomes-read-only" ? "nuinuiCAD: The Source is read-only."
+                : snapshotMissingCaret === "rejected" || snapshotMissingCaret === "interposed" || snapshotMissingCaret === "provisional-in-flight"
                   ? "Could not confirm the switch to the target Source editor. Select the target Source manually and set the insertion position."
                   : snapshotMissingCaret === "ja"
                     ? "対象のSourceエディターに切り替えました。挿入位置を指定し、Canvasで再度「スナップショットとして複製」を実行してください。"
@@ -4137,31 +4195,49 @@ describe("VS Code production document lifecycle", () => {
               expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toEqual(willShow ? [
                 [document, { viewColumn: 2, preserveFocus: false, preview: false }],
               ] : []);
-              expect(mocks.showInformationMessage.mock.calls.slice(beforeInfo)).toEqual([[notice]]);
+              expect(mocks.showInformationMessage.mock.calls.slice(beforeInfo)).toEqual(snapshotMissingCaret === "disposed" ? [] : [[notice]]);
               expect(mocks.showErrorMessage.mock.calls.slice(beforeErrors)).toEqual([]);
               expect(invocations).toEqual([]);
               expect(toHost.slice(startHost).filter(message => message.type === "canvasCommit")).toEqual([]);
               expect(mocks.applyEdit.mock.calls.length + editor.edit.mock.calls.length).toBe(beforeEdits);
               expect(otherEditor.edit).not.toHaveBeenCalled();
               expect(editor.selection.active).toEqual(initialCaret);
-              expect(document.getText()).toBe(source);
+              expect(document.getText()).toBe(sourceBefore);
               expect(other.getText()).toBe(otherSource);
-              expect(document.version).toBe(1);
+              expect(document.version).toBe(versionBefore);
               expect(other.version).toBe(1);
               expect(document.isDirty).toBe(wasDirty);
               expect(other.isDirty).toBe(true);
-              expect(sourceGroup.tabs).toEqual(views);
-              expect(useCadUiStore.getState().selectedElementIds).toEqual(selected);
+              expect(mocks.tabGroupsForDefinition).toHaveLength(initialLayout.length);
+              initialLayout.forEach(({ group, tabs, column }, index) => {
+                expect(mocks.tabGroupsForDefinition[index]).toBe(group);
+                expect(group.viewColumn).toBe(column);
+                expect(group.tabs).toHaveLength(tabs.length);
+                tabs.forEach((tab, at) => expect(group.tabs[at]).toBe(tab));
+              });
+              if (snapshotMissingCaret !== "disposed") expect(useCadUiStore.getState().selectedElementIds).toEqual(selected);
+              if (snapshotMissingCaret === "provisional") {
+                expect(viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")).not.toBeNull();
+              }
               if (snapshotMissingCaret === "hidden") {
+                const returnToCanvas = () => {
+                  snapshotPanel.active = true;
+                  mocks.activeTabInput = canvasTab.input;
+                  mocks.historyActiveGroupOverride = canvasGroup;
+                  emitPanelViewState(snapshotPanel);
+                };
+                returnToCanvas();
+                await invokeSnapshot();
+                expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toHaveLength(2);
+                expect(toView.slice(startView).filter(message =>
+                  message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot")).toHaveLength(0);
+                expect(toHost.slice(startHost).filter(message => message.type === "canvasCommit")).toHaveLength(0);
                 // Only a new explicit editor event plus a new Canvas invocation
                 // may proceed to the ordinary exact Source insertion.
                 editor.selection.active.line = startCursor;
                 editor.selection.active.character = 0;
                 for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
-                panel.active = true;
-                mocks.activeTabInput = canvasTab.input;
-                mocks.historyActiveGroupOverride = canvasGroup;
-                emitPanelViewState(panel);
+                returnToCanvas();
                 holdSnapshotCommit = true;
                 await invokeSnapshot();
                 expect(toView.slice(startView).filter(message =>
@@ -4174,7 +4250,7 @@ describe("VS Code production document lifecycle", () => {
                   textInsertion: { originalSourceText: source, offset, insertedText },
                   sourceText: source.slice(0, offset) + insertedText + source.slice(offset),
                 })]);
-                expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toHaveLength(1);
+                expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toHaveLength(2);
                 editor.edit.mockImplementationOnce(async callback => {
                   callback(editor.editBuilder);
                   const [position, text] = editor.editBuilder.insert.mock.calls.at(-1) ?? [];
@@ -13589,6 +13665,25 @@ describe("VS Code production document lifecycle", () => {
     await running;
     expect(panel.reveal).not.toHaveBeenCalled();
     expect(mocks.executeCommand.mock.calls.some(([, key]) => key === "nuinuiCAD.canvasHistoryHandoff")).toBe(false);
+  });
+
+  it("#2307 preserves the native history handoff result when the filesystem changes after activation", async () => {
+    const document = documentFor("/tmp/history-after-activation.nui", "file:///tmp/history-after-activation.nui");
+    const editor = editorFor(document);
+    setup(false, editor);
+    const panel = openPanelFor(editor);
+    const { request, focusSource } = await prepareExactHistoryTab(panel, document, editor);
+    mocks.showTextDocument.mockImplementation(async () => {
+      focusSource();
+      mocks.historyFilesystemWritable = false;
+      return editor;
+    });
+    await request();
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "canvasHistoryResult", status: "handed-off",
+    }));
+    expect(mocks.showInformationMessage).toHaveBeenCalledExactlyOnceWith("Switched to the target Source editor. Use Undo again.");
+    expect(editor.edit).not.toHaveBeenCalled();
   });
 
   it.each(["replace", "dispose"] as const)("#2307 refuses another native show until settlement after %s", async retirement => {
