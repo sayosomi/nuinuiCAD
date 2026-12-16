@@ -103,7 +103,7 @@ export const queryDslReferenceSpellingEdits = (
   const ordinaryScope = special || groupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex)) !== null;
   const controlled = ordinaryScope ? null
     : use?.kind === "typedDeclaration" ? localControlledConstSpellingSiteAt(source, compiled, use, useIndex, caret)
-    : use?.kind === "place" ? typedReferenceSpellingSiteAt(source, compiled, useIndex, caret)
+    : use?.kind === "place" || use?.kind === "next" ? typedReferenceSpellingSiteAt(source, compiled, useIndex, caret)
     : null;
   if (!ordinaryScope && !controlled) return {};
   const typed = special ? null : controlled ?? typedReferenceSpellingSiteAt(source, compiled, useIndex, caret) ??

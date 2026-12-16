@@ -2430,6 +2430,95 @@ const rootRangeHeaderSpellingSiteAt = (
   return null;
 };
 
+const rootSingleRangeCarryProof = (
+  compiled: CompiledDslDocument, use: DslStatement, useIndex: number, statementId: string
+) => {
+  if (use.kind !== "element" || use.type !== "forGroup" || !use.opensBlock || use.forSource !== undefined ||
+      use.forCarries?.length !== 1 || !compiled.document || compiled.moduleRuntimeContext ||
+      !compiled.bindingAnalysis || !compiled.bindingVersions) return null;
+  const namespace = compiled.sourceLexicalNamespace;
+  const map = compiled.statementMap;
+  const scopes = namespace?.scopeIndex;
+  const scopeId = scopes?.scopeOfStatement.get(useIndex);
+  const loopScopeId = `for:${statementId}`;
+  const loop = scopes?.scopes.get(loopScopeId);
+  const carry = use.forCarries[0]!;
+  const plan = compiled.bindingVersions.immutableForGroups?.get(statementId);
+  const slot = plan?.carries.length === 1 ? plan.carries[0] : undefined;
+  const entry = plan?.executionOwner;
+  const key = map?.elementIdByStatementIndex.get(useIndex);
+  if (!map || !namespace || !scopes || !scopeId || scopes.scopes.get(scopeId)?.kind !== "group" ||
+      loop?.kind !== "forGroup" || loop.parentId !== scopeId || loop.openingStatementIndex !== useIndex ||
+      carry.valueType?.kind !== "number" || plan?.ownerStatementId !== statementId || !slot ||
+      slot.declaredType.kind !== "number" || plan.geometryCarries?.length || plan.collectionCarries?.length ||
+      plan.geometryCollectionCarries?.length || entry?.scopeId !== loopScopeId ||
+      entry.iterationBindingId !== `binding:iteration:${statementId}` || entry.entrySourceOrder === undefined ||
+      entry.exitSourceOrder <= entry.entrySourceOrder || !key || map.byElementId.get(key)?.statementIndex !== useIndex ||
+      compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== key) return null;
+  const declarations = namespace.declarationsByScopeAndName.get(scopeId)?.get(carry.name);
+  const declaration = declarations?.length === 1 ? declarations[0] : undefined;
+  const catalog = compiled.bindingAnalysis.catalog;
+  const binding = catalog.bindingsById.get(slot.bindingId);
+  const next = slot.nextBindingId ? catalog.bindingsById.get(slot.nextBindingId) : undefined;
+  if (declaration?.kind !== "carry" || declaration.statementIndex !== useIndex ||
+      bindingIdForStableStatementId(declaration.statementId) !== slot.bindingId ||
+      binding?.statementIndex !== useIndex || binding.name !== carry.name ||
+      binding.effectiveScopeId !== loopScopeId || binding.declaredType?.kind !== "number" ||
+      !binding.nameSpan || !sameSpan(binding.nameSpan, carry.nameSpan) || !next ||
+      next.statementIndex <= useIndex || slot.nextSourceOrder <= entry.entrySourceOrder ||
+      slot.nextSourceOrder >= entry.exitSourceOrder) return null;
+  return { scopeId, loopScopeId, carry, next, slot, entrySourceOrder: entry.entrySourceOrder };
+};
+
+/** Check only a direct outer const, preserving the compiler's separate
+ * immutable carry initializer/next plans and exact use scope. */
+const rootRangeCarryOperandSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  statementId: string, caret: number
+) => {
+  let receiverScope: string;
+  let siteScope: string;
+  let span: DslSpan;
+  let sourceOrder: number;
+  let raw: string;
+  let node: TypedScalarExpression;
+  if (use.kind === "next") {
+    const headerIndex = use.enclosing?.statementIndex;
+    const map = compiled.statementMap;
+    const header = headerIndex === undefined ? undefined : compiled.statements[headerIndex];
+    const headerId = headerIndex === undefined ? undefined : map?.statementIdByStatementIndex?.get(headerIndex);
+    if (!header || headerIndex === undefined || !headerId ||
+        map?.statementIndexByStatementId?.get(headerId) !== headerIndex) return null;
+    const proof = rootSingleRangeCarryProof(compiled, header, headerIndex, headerId);
+    if (!proof || proof.next.statementIndex !== useIndex || proof.carry.name !== use.name ||
+        compiled.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(useIndex) !== proof.loopScopeId) return null;
+    receiverScope = proof.scopeId;
+    siteScope = proof.loopScopeId;
+    span = use.expressionSpan;
+    sourceOrder = proof.slot.nextSourceOrder;
+    raw = use.expression;
+    node = proof.slot.nextExpression;
+  } else {
+    const proof = rootSingleRangeCarryProof(compiled, use, useIndex, statementId);
+    if (!proof) return null;
+    receiverScope = proof.scopeId;
+    siteScope = proof.scopeId;
+    span = proof.carry.initializerSpan;
+    sourceOrder = proof.entrySourceOrder;
+    raw = proof.carry.initializer;
+    node = proof.slot.initializer;
+  }
+  if (node.kind !== "reference" || node.type?.kind !== "number" || node.name !== raw ||
+      !sameSpan(node.span, span) || !sameSpan(node.nameSpan, span)) return null;
+  const selected = scalarSite(source, compiled, useIndex, caret, node);
+  if (!selected) return null;
+  const result = resolvedScalarOccurrenceSpellingAt(source, compiled, use, useIndex, caret, {
+    selected, nameSpan: span, sourceOrder,
+    resolutionSite: { scopeId: siteScope, statementIndex: useIndex }, ownerSite: { kind: "ownerless" }
+  });
+  return result?.declaration.scopeId === receiverScope ? result : null;
+};
+
 const rootOutputNumericSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
   statementId: string, caret: number
@@ -2640,6 +2729,7 @@ export const typedReferenceSpellingSiteAt = (
   const retained = rootFoldedNameOfSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     rootNumericConstructionInputSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     rootRangeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
+    rootRangeCarryOperandSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootOutputNumericSpellingSiteAt(source, compiled, use, useIndex, statementId, caret);
   if (retained || use.kind === "place") return retained;
   const versionFor = (bindingId: string) => {
