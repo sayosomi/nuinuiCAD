@@ -3122,8 +3122,9 @@ export const activate = (
   };
 
   const hoverFeature = registerNuiHoverFeature({
-    rustProcessOwner,
-    sessionFor: languageAnalysisSessionFor,
+    prepareSourceViews: () => openDocumentAnalysis.enableSourceHover(),
+    sourceViewFor: (document, rawSource) => openDocumentAnalysis.peekSourceHover(document, rawSource),
+    graphViewFor: (document, rawSource) => activeVscodeMultiDocumentHost()?.peekSourceHoverGraph(document, rawSource),
     displayLanguageFor: extensionDisplayLanguage
   });
 

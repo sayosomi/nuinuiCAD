@@ -19,7 +19,7 @@ import {
   type DslRenameRejection,
   type DslRenameSnapshot
 } from "@nuinuicad/nui-language";
-import { currentCompiledSemanticSnapshotFor } from "@nuinuicad/nui-language/workspace";
+import { createDslHoverQueryView, currentCompiledSemanticSnapshotFor, type DslHoverQueryView } from "@nuinuicad/nui-language/workspace";
 import {
   dslSemanticIdentityKey,
   type DslSemanticIdentity
@@ -281,7 +281,17 @@ type RootStatementIdentity = {
   statementIds: ReadonlyMap<number, string>;
 };
 
+type SettledSourceHoverProof = {
+  view: DslHoverQueryView;
+  graph: MultiDocumentImportGraph<unknown>;
+  compiled: CompiledDslDocument;
+  session: NuiLanguageAnalysisSession;
+  dependencyUris: ReadonlyMap<string, DocumentId | null>;
+  pending: Set<SavedFileObservation>;
+};
+
 type RootState = {
+  sourceHoverProof?: SettledSourceHoverProof;
   historyDocumentVersion?: number;
   canvasShapeHistory?: CanvasShapeHistory;
   canvasEvaluationOnly?: boolean;
@@ -337,6 +347,8 @@ type SavedFileObservationOutcome =
   | { kind: "unavailable" };
 
 type SavedFileObservation = {
+  documentId: DocumentId;
+  previousDocumentId: DocumentId;
   token: number;
   uriToken: number;
   uriKey: string;
@@ -668,7 +680,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private readonly savedObservationTokenByUri = new Map<string, number>();
   private readonly latestSavedObservationByDocumentId = new Map<DocumentId, SavedFileObservation>();
   private readonly latestSavedObservationByUri = new Map<string, SavedFileObservation>();
-  private readonly pendingSavedFileObservations = new WeakSet<SavedFileObservation>();
+  private readonly pendingSavedFileObservations = new Set<SavedFileObservation>();
   private readonly savedGraphChecks = new WeakMap<MultiDocumentImportGraph<unknown>, Promise<boolean>>();
   private readonly diagnosticsListeners = new Set<(documentUri: string) => void>();
   private readonly savedDiagnosticObservationListeners = new Set<(event: {
@@ -922,6 +934,73 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       owner: "multi-document" as const, session, sourceRevision, rootGeneration, graphRevision,
       documentId, snapshot: diagnostics, compiled, isCurrent
     } : null;
+  }
+
+  /** Borrow only the proof installed with the exact settled graph. No graph
+   * lookup, dependency check, or source preparation belongs on this path. */
+  peekSourceHoverGraph(document: vscode.TextDocument, raw: string): DslHoverQueryView | undefined {
+    const id = this.diagnosticRootIdByDocument.get(document);
+    const state = id && this.rootByDocumentId.get(id);
+    const proof = state?.sourceHoverProof;
+    if (this.disposed || !state || !proof || proof.pending.size || state.document !== document ||
+        state.documentVersion !== document.version || state.sourceText !== raw ||
+        state.diagnosticsStatus !== "current" || state.buildRequest || state.pending ||
+        state.graph !== proof.graph || state.compiled !== proof.compiled ||
+        this.openDocumentAnalysis.peekWithCapturedSource(document, raw) !== proof.session) return undefined;
+    return proof.view;
+  }
+
+  private prepareSettledSourceHover(
+    state: RootState, graph: MultiDocumentImportGraph<unknown>, compiled: CompiledDslDocument | null
+  ): SettledSourceHoverProof | undefined {
+    const raw = state.sourceText;
+    const root = graph.rootSource;
+    if (raw === null || !compiled || root.kind !== "root-current" || root.documentId !== state.documentId ||
+        compiled.moduleRuntimeContext?.graph !== graph ||
+        !this.openDocumentAnalysis.peekSourceHover(state.document, raw)?.hasImports) return undefined;
+    const session = this.openDocumentAnalysis.peekWithCapturedSource(state.document, raw);
+    if (!session || session.getSourceRevision() !== root.sourceRevision ||
+        normalizedSourceFor(raw) !== root.normalizedSource) return undefined;
+    const view = createDslHoverQueryView(root, compiled, {
+      sourceRevision: root.sourceRevision, sourceText: root.normalizedSource, compiled
+    });
+    if (!view) return undefined;
+
+    const dependencyUris = new Map<string, DocumentId | null>();
+    for (const edge of graph.edges) {
+      const uri = this.savedDependencyUriFor(edge.importerDocumentId, edge.importPath)?.toString();
+      if (!uri) continue;
+      const target = edge.status === "resolved" ? edge.targetDocumentId ?? null : null;
+      dependencyUris.set(uri, !dependencyUris.has(uri) || dependencyUris.get(uri) === target ? target : null);
+    }
+    const proof = { view, graph, compiled, session, dependencyUris, pending: new Set<SavedFileObservation>() };
+    for (const observation of this.pendingSavedFileObservations) {
+      if (this.latestSavedObservationByUri.get(observation.uriKey) === observation &&
+          this.sourceHoverUsesObservation(proof, observation)) proof.pending.add(observation);
+    }
+    return proof;
+  }
+
+  private sourceHoverUsesObservation(proof: SettledSourceHoverProof, observation: SavedFileObservation): boolean {
+    return proof.graph.dependencyFingerprints.has(observation.documentId) ||
+      proof.graph.dependencyFingerprints.has(observation.previousDocumentId) ||
+      proof.dependencyUris.has(observation.uriKey);
+  }
+
+  private settleSourceHoverObservation(
+    observation: SavedFileObservation, verifiedOutcome: SavedFileObservationOutcome | undefined
+  ): void {
+    const { documentId, previousDocumentId, uriKey } = observation;
+    for (const state of this.rootByDocumentId.values()) {
+      const proof = state.sourceHoverProof;
+      if (!proof?.pending.delete(observation)) continue;
+      const fingerprint = proof.graph.dependencyFingerprints.get(documentId);
+      if (verifiedOutcome?.kind !== "snapshot" || previousDocumentId !== documentId ||
+          fingerprint !== verifiedOutcome.snapshot.savedSourceFingerprint ||
+          (proof.dependencyUris.has(uriKey) && proof.dependencyUris.get(uriKey) !== documentId)) {
+        state.sourceHoverProof = undefined;
+      }
+    }
   }
 
   private readonly openScalarInspectionFile = open;
@@ -2482,6 +2561,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       documentUri,
       dependencyReads: new Map()
     };
+    state.sourceHoverProof = undefined;
     state.diagnosticsStatus = "building";
     state.diagnostics = null;
     // Install the request before invoking subscribers that can ask for this root again.
@@ -2570,6 +2650,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     state.requestRevision += 1;
     state.rootGeneration += 1;
     this.invalidateSemanticIndex(state);
+    state.sourceHoverProof = undefined;
     state.graph = null;
     state.compiled = null;
     state.canvasShapeHistory = undefined;
@@ -2803,6 +2884,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         runtime: canvasRuntime, compiled, document, documentVersion,
         observationsAreCurrent: this.captureStaleReferenceObservations(graph)
       });
+    }
+    // Hover proof is optional derived data. A refusal must not obstruct the
+    // graph, diagnostics, or Canvas publication.
+    try {
+      state.sourceHoverProof = this.prepareSettledSourceHover(state, graph, compiled);
+    } catch {
+      state.sourceHoverProof = undefined;
     }
     // A published graph is already settled, including its Canvas edit and diagnostic authority.
     state.graphRevision = graphRevision;
@@ -3573,6 +3661,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           () => ({ kind: "unavailable" } as const)
         );
     const observation = {
+      documentId,
+      previousDocumentId,
       token,
       uriToken,
       uriKey,
@@ -3581,9 +3671,18 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     this.latestSavedObservationByDocumentId.set(documentId, observation);
     this.latestSavedObservationByUri.set(uriKey, observation);
     this.pendingSavedFileObservations.add(observation);
+    for (const state of this.rootByDocumentId.values()) {
+      const proof = state.sourceHoverProof;
+      if (!proof || !this.sourceHoverUsesObservation(proof, observation)) continue;
+      for (const prior of proof.pending) {
+        if (prior.uriKey === uriKey) proof.pending.delete(prior);
+      }
+      proof.pending.add(observation);
+    }
     const diagnosticEvent = { documentId, previousDocumentId, uriKey };
     this.emitSavedDiagnosticObservation(diagnosticEvent);
     let affectedRootIds: DocumentId[];
+    let verifiedOutcome: SavedFileObservationOutcome | undefined;
     try {
       const result = await outcome;
       if (this.latestSavedObservationByDocumentId.get(documentId) !== observation ||
@@ -3611,6 +3710,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           current.graph === candidate.graph &&
           current.buildRequest === candidate.buildRequest;
       }).map(candidate => candidate.documentId);
+      verifiedOutcome = result;
       if (affectedRootIds.length === 0) return;
 
       this.coordinator.invalidateSavedDependency(documentId, affectedRootIds);
@@ -3619,6 +3719,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       // Pending protects superseded graph authority, not downstream rebuilds.
       // Every affected old root has been retired before any new one can publish.
       this.pendingSavedFileObservations.delete(observation);
+      this.settleSourceHoverObservation(observation, verifiedOutcome);
       this.emitSavedDiagnosticObservation(diagnosticEvent);
     }
     for (const rootId of affectedRootIds) {
@@ -3758,6 +3859,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     for (const rootId of rootIds) {
       const state = this.rootByDocumentId.get(rootId);
       if (!state) continue;
+      state.sourceHoverProof = undefined;
       state.graph = null;
       this.invalidateSemanticIndex(state);
       state.compiled = null;

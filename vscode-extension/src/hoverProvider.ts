@@ -9,6 +9,7 @@ import {
   type GeometryHoverPresentation,
   type GeometryHoverReference
 } from "../../src/geometry/geometryHoverPresentation";
+import type { OpenSourceHoverView } from "./openDocumentAnalysisRegistry";
 import type { NuiRuntimeEvaluationService } from "./runtimeEvaluationService";
 import { activeVscodeMultiDocumentHost } from "./multiDocumentHost";
 import {
@@ -16,6 +17,20 @@ import {
   normalizedSourceFor,
   vscodeRangeForNormalized
 } from "./sourceOffsetAdapter";
+
+type SourceHoverView = NonNullable<ReturnType<NuiLanguageSession["prepareSourceHoverQueryView"]>>;
+
+export type NuiPreparedHoverEnvironment = {
+  sourceViewFor(document: vscode.TextDocument, rawSource: string): OpenSourceHoverView | undefined;
+  graphViewFor?(document: vscode.TextDocument, rawSource: string): SourceHoverView | undefined;
+  presentationFor?(
+    document: vscode.TextDocument, rawSource: string, view: SourceHoverView, elementId: string
+  ): GeometryHoverPresentation | undefined;
+  referenceHrefFor?(
+    document: vscode.TextDocument, view: SourceHoverView, reference: GeometryHoverReference
+  ): string | null;
+  displayLanguageFor?: () => string;
+};
 
 export const nuiHoverSelector: vscode.DocumentSelector = {
   language: "nui",
@@ -311,5 +326,56 @@ export const createNuiHoverProvider = (
       markdown,
       vscodeRangeForNormalized(document, latestRawSource, latest.target.range)
     );
+  }
+});
+
+/** Registered Host path: query only the projection already published for
+ * this exact open Source. Never create analysis or arrange an evaluation. */
+export const createPreparedNuiHoverProvider = (environment: NuiPreparedHoverEnvironment): vscode.HoverProvider => ({
+  provideHover(document, position, token) {
+    if (document.uri.scheme !== "file" || !document.fileName.endsWith(".nui") || token.isCancellationRequested) return undefined;
+    const rawSource = document.getText();
+    const local = environment.sourceViewFor(document, rawSource);
+    if (!local) return undefined;
+    const normalizedOffset = local.normalizedOffset(document.offsetAt(position));
+    const rangeFor = ({ from, to }: { from: number; to: number }) =>
+      new vscode.Range(document.positionAt(local.rawOffset(from)), document.positionAt(local.rawOffset(to)));
+    const hover = (result: { range: { from: number; to: number }; markdown: string }) =>
+      new vscode.Hover(new vscode.MarkdownString(result.markdown), rangeFor(result.range));
+
+    const role = local.themeRole(normalizedOffset);
+    if (role) return hover({
+      range: role.range,
+      markdown: `Theme role: \`${role.role}\`\n\nFollows the current Canvas theme. Choosing a color in the color picker converts this role to a fixed #RRGGBB color.`
+    });
+    const builtin = local.referenceNameBuiltin(normalizedOffset);
+    if (builtin) return hover({ range: builtin.range, markdown: `\`\`\`nui\n${builtin.signature}\n\`\`\`` });
+    const place = local.placeMirror(normalizedOffset);
+    if (place) return hover(place);
+
+    const graph = local.hasImports ? environment.graphViewFor?.(document, rawSource) : undefined;
+    const exact = local.hasImports ? graph : local;
+    const argument = exact?.localArgument(normalizedOffset);
+    if (argument) return hover(argument);
+    const numericInput = exact?.numericInput(normalizedOffset);
+    if (numericInput) return hover(numericInput);
+    const docs = exact?.moduleExportDocumentation(normalizedOffset);
+    const docsMarkdown = docs && selectModuleDocumentationMarkdown(docs.documentation, environment.displayLanguageFor?.() ?? vscode.env?.language ?? "en");
+    if (docs && docsMarkdown) return hover({ range: docs.range, markdown: docsMarkdown });
+
+    const view = graph ?? local;
+    const computedField = view.computedRecord(normalizedOffset);
+    if (computedField) return hover(computedField);
+    const transformation = view.transformation(normalizedOffset);
+    if (transformation) return hover(transformation);
+    const target = view.geometry(normalizedOffset);
+    const element = target && view.geometryElement(target.elementId);
+    if (!target || !element) return undefined;
+    const presentation = environment.presentationFor?.(document, rawSource, view, target.elementId) ??
+      geometryHoverUnavailablePresentation(element);
+    const markdown = new vscode.MarkdownString(geometryHoverMarkdown(presentation,
+      reference => environment.referenceHrefFor?.(document, view, reference) ?? null));
+    markdown.isTrusted = { enabledCommands: [nuiHoverRevealSourceReferenceCommand] };
+    return new vscode.Hover(markdown, rangeFor(target.range));
   }
 });

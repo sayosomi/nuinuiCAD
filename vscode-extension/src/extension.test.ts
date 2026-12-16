@@ -8516,6 +8516,87 @@ describe("VS Code production document lifecycle", () => {
     ])));
   });
 
+  it("#1917 source-only geometry Hover never starts an evaluation or rebuilds Source proof", async () => {
+    const source = "nui 1\npoint O = coordinate(x: 0, y: 0)\npoint P = coordinate(x: 3, y: 4)\nline OP = segment(start: O, end: P)\n// no target";
+    const document = documentFor("/tmp/nui1917-base-hover.nui", "file:///tmp/nui1917-base-hover.nui", source);
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    const native = document as unknown as vscode.TextDocument;
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    const evaluate = vi.fn(rust.evaluateInput);
+    mocks.evaluateRust = evaluate;
+    const parser = await import("../../packages/nui-language/src/dsl/dslParser");
+    const occurrence = await import("../../packages/nui-language/src/dsl/dslSemanticOccurrenceIndex");
+    const parse = vi.spyOn(parser, "parseDslSnapshot");
+    const index = vi.spyOn(occurrence, "createDslSemanticOccurrenceIndex");
+    let hover: vscode.HoverProvider | undefined;
+    let hoverEvaluations = 0;
+    let compiles = 0;
+    let context: ReturnType<typeof setup> | undefined;
+    setDslCompilerEntryObserverForTest(() => { compiles += 1; });
+    mocks.sourceActivityTest = {
+      createDecoration: disposable,
+      onVisibleEditors: disposable,
+      observeRuntime: (service, callsite) => {
+        if (!callsite.includes("registerNuiHoverFeature")) return;
+        const original = service.evaluateCurrent.bind(service);
+        vi.spyOn(service, "evaluateCurrent").mockImplementation(request => {
+          hoverEvaluations += 1;
+          return original(request);
+        });
+      }
+    };
+    mocks.registerHoverProvider = (_selector, provider) => { hover = provider; return disposable(); };
+    try {
+      context = setup(false, editor, [document]);
+      if (!hover) throw new Error("Expected registered production Hover");
+      const compiled = createLanguageAnalysisSession(source).runtimeEvaluationSnapshot()!.compiled;
+      const prepared = prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({
+        compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+      }));
+      expect(prepared.rustEligible).toBe(true);
+      // Positive control: the actual registered Host still accepts a real
+      // Canvas evaluation request and the transport really reaches Rust.
+      const panel = openPanelFor(editor);
+      await messageHandlerFor(panel)({ type: "webviewReady" });
+      const beforeControl = evaluate.mock.calls.length;
+      await rawMessageHandlerFor(panel)({ type: "rustEvaluationRequest", id: 1917, input: prepared.input });
+      expect(evaluate.mock.calls.length - beforeControl).toBe(1);
+      expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "rustEvaluationResponse", id: 1917, payload: expect.anything()
+      }));
+      panel.dispose();
+      mocks.activeTabInput = new mocks.TabInputText(document.uri);
+      const capture = () => ({
+        sessions: observationInstrumentation.languageSessions.length, parse: parse.mock.calls.length,
+        occurrenceIndex: index.mock.calls.length, compile: compiles, hoverEvaluation: hoverEvaluations,
+        rust: evaluate.mock.calls.length
+      });
+      const before = capture();
+      const token = { isCancellationRequested: false } as vscode.CancellationToken;
+      const position = document.positionAt(source.indexOf("line OP") + "line ".length) as vscode.Position;
+      const first = await hover.provideHover(native, position, token);
+      await hover.provideHover(native, position, token);
+      await hover.provideHover(native, document.positionAt(source.indexOf("// no target") + 3) as vscode.Position, token);
+      const after = capture();
+      const added = Object.fromEntries(Object.keys(after).map(key => {
+        const field = key as keyof typeof after;
+        return [field, after[field] - before[field]];
+      }));
+      console.info("#1917 registered Source-only Hover work", JSON.stringify(added));
+      expect(added).toEqual({ sessions: 0, parse: 0, occurrenceIndex: 0, compile: 0, hoverEvaluation: 0, rust: 0 });
+      expect(first).toBeDefined();
+      expect(JSON.stringify(first)).toContain("OP");
+      expect(JSON.stringify(first)).not.toMatch(/5(?:\.0+)? mm/);
+    } finally {
+      setDslCompilerEntryObserverForTest();
+      parse.mockRestore();
+      index.mockRestore();
+      try { for (const sub of context?.subscriptions ?? []) sub.dispose(); } finally { rust.dispose(); }
+    }
+  });
+
   it.each([0, 200])("#1915 does no Source target reads outside Module commands (%i extra statements)", async padding => {
     const source = [
       "nui 1", "module Stamp() {", "  point Anchor = coordinate(x: 0, y: 0)", "}",

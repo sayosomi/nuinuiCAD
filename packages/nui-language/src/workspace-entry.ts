@@ -27,3 +27,4 @@ export {
 } from "./document/multiDocumentLanguageQueries";
 export * from "./document/multiDocumentLintDiagnostics";
 export * from "./workspace/currentCompiledSemanticSnapshot";
+export { createDslHoverQueryView, type DslHoverQueryView } from "./dsl/dslHoverQueryView";
