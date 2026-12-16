@@ -1,3 +1,4 @@
+import { moduleExportReferenceSpellingEdits } from "./dslReferenceSpellingModuleExport";
 import { localGeneratedPropertySpellingSiteAt, moduleRecipePropertySpellingSiteAt, rootModuleNumericArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
 import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
@@ -67,6 +68,7 @@ export const queryDslReferenceSpellingEdits = (
   if (compiled.majorVersion !== 1 || !map || !namespace) return {};
   const useIndex = extractOperandLookupIndex(compiled.statements, statementIndexAt(compiled, caret));
   const use = compiled.statements[useIndex];
+  if (use?.kind === "moduleExportBlock") return moduleExportReferenceSpellingEdits(source, compiled, useIndex, caret);
   if (use?.kind === "moduleInstance") {
     const argument = rootModuleNumericArgumentSpellingEdits(source, compiled, useIndex, caret);
     if (argument) return argument;
