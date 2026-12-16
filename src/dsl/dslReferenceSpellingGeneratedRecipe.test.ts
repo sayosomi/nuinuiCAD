@@ -129,3 +129,36 @@ it.each([false, true])("retains the source-owned reverse target inside a closed 
     }
   }
 });
+
+it.each([
+  ["move", "", "from:(0,0),to:(10,0)"],
+  ["mirrorMove", "", "axis1:(0,0),axis2:(0,10)"],
+  ["extend", "#end", "to:(14,0)"]
+] as const)("retains Module recipe %s and its endpoint or role", (operation, endpoint, args) => {
+  const text = (path: string) => [
+    "nui 1", "module Piece() {", "  group Band {",
+    "    line Edge = segment(start:(0,0),end:(7,0))",
+    `    ${operation} ${path}${endpoint}(${args}) // keep`, "  }", "}"
+  ].join("\n");
+  for (const [path, direction, replacement] of [
+    ["Edge", "expand", "Band::Edge"], ["Band::Edge", "shorten", "Edge"]
+  ] as const) {
+    const input = text(path);
+    const { compiled, query } = compile(input);
+    const from = input.lastIndexOf(path);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+    const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(changed).toBe(text(replacement));
+    const after = compile(changed).compiled;
+    for (const candidate of [compiled, after]) {
+      expect(candidate.diagnostics).toEqual([]);
+      expect(candidate.sourceTransformationSpelling?.recipesByStatementIndex.get(4)).toMatchObject({
+        construction: operation, sourceStatementId: "generated-recipe:4", stageName: "$prefix:4",
+        targets: [{ ownerId: "generated-recipe:3", stagePath: [], ...(endpoint ? { endpointKey: "end" } : {}) }]
+      });
+    }
+    expect(after.sourceTransformationSpelling?.recipesByStatementIndex.get(4)?.operation)
+      .toEqual(compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(4)?.operation);
+  }
+});

@@ -27,7 +27,7 @@ import { layoutScaleAttrKey, placeAtAttrKey, placeNumericAttrKeys, printOverlapA
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, orderedProductFor, pointOffsetSpellingSiteAt, referenceSpellingGroupPath, rootGeometrySpellingEndpoint, sourcePlacementFor } from "./dslReferenceSpellingSite";
 import { resolveLocalReferenceNameDeclaration } from "./dslReferenceNameSemantics";
-import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
+import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget, parseDslSourceReference, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { GeometryValueProgramNode } from "./moduleGeometryValueProgram";
 import { documentRecordTypeIdentity, readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
@@ -2592,14 +2592,15 @@ export const localModuleCollectionForSourceSpellingSiteAt = (
 
 /** Use the definition-owned recipe and body entry, even with no instance.
  * The closed Module boundary never acquires an absolute root spelling. */
-export const localModuleReverseHeaderSpellingSiteAt = (
+export const localModuleDirectRecipeHeaderSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
   const use = compiled.statements[useIndex];
   const map = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  if (use?.kind !== "transformation" || use.construction !== "reverse" || use.stageName !== null || use.targets.length !== 1 ||
+  if (use?.kind !== "transformation" || use.stageName !== null || use.targets.length !== 1 ||
+      (use.construction !== "reverse" && use.construction !== "move" && use.construction !== "mirrorMove" && use.construction !== "extend") ||
       use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision || !namespace || !analysis ||
       !compiled.document || compiled.moduleRuntimeContext) return null;
   const ownerIndex = moduleOwnerIndexOf(compiled.statements, useIndex);
@@ -2615,30 +2616,35 @@ export const localModuleReverseHeaderSpellingSiteAt = (
       map.statementIndexByStatementId?.get(statementId) !== useIndex ||
       !moduleBodyEntryAt(owner.bodyStatements, useIndex, statementId, use.kind, analysis.documentId) ||
       recipe?.id !== statementId || recipe.sourceStatementId !== statementId || recipe.sourceStatementIndex !== useIndex ||
-      recipe.operation.kind !== "reverse" || recipe.construction !== "reverse" || recipe.recipeOwnerPath.length ||
+      recipe.operation.kind !== use.construction || recipe.construction !== use.construction || recipe.recipeOwnerPath.length ||
       recipe.runtimeSourceOrder !== undefined || recipe.runtimeInstancePath !== undefined ||
       recipe.stageName !== transformationPrefixName(useIndex) ||
-      !recipe.enabled || !target || target.occurrenceIndex !== undefined || target.endpointKey !== undefined ||
+      !recipe.enabled || !target || target.occurrenceIndex !== undefined ||
       target.stagePath.length) return null;
   const scope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
   const groups = referenceSpellingGroupPath(compiled, namespace, scope, owner.bodyScopeId, false);
   if (!groups?.length) return null;
   const authored = use.targets[0]!;
   if (target.source !== authored.source) return null;
-  const read = parseDslSourceReference(authored.source);
-  if (read.kind !== "valid" || read.reference.path.absolute || read.reference.pathText !== authored.source ||
-      read.reference.occurrenceIndex !== null || read.reference.property !== null) return null;
+  const ordinary = parseDslSourceReference(authored.source);
+  const endpoint = use.construction === "extend" ? "end" : null;
+  const reference = endpoint ? parseDslAuthoredTransformationTarget(authored.source)
+    : ordinary.kind === "valid" ? ordinary.reference : null;
+  if (!reference || reference.path.absolute || reference.pathRange.start !== 0 ||
+      reference.occurrenceIndex !== null || reference.property !== endpoint || target.endpointKey !== (endpoint ?? undefined) ||
+      authored.source.slice(reference.pathRange.end) !== (endpoint ? `#${endpoint}` : "")) return null;
   const physical = exactPhysicalSpan(compiled.spans, use, authored.span);
-  const range = physical?.segments[0];
-  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
-      source.normalizedSource.slice(range.from, range.to) !== authored.source ||
-      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const whole = physical?.segments[0];
+  if (!whole || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(whole.from, whole.to) !== authored.source) return null;
+  const range = { from: whole.from, to: whole.from + reference.pathRange.end };
+  if (classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
   const resolve = (path: DslReferencePath) => {
     if (path.absolute) return null;
     const found = resolveSourceLexicalPath(namespace, useIndex, path);
     return found.kind === "resolved" ? found.declaration : null;
   };
-  const declaration = resolve(read.reference.path);
+  const declaration = resolve(reference.path);
   if (declaration?.kind !== "geometry" || declaration.scopeId !== scope ||
       declaration.statement.kind !== "element" || declaration.statement.category !== "line" ||
       declaration.statement.construction !== "segment" || declaration.statement.extractPart ||
@@ -2647,7 +2653,7 @@ export const localModuleReverseHeaderSpellingSiteAt = (
       map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex ||
       !moduleBodyEntryAt(owner.bodyStatements, declaration.statementIndex, declaration.statementId,
         declaration.statement.kind, analysis.documentId)) return null;
-  return { reference: read.reference, range, declaration, closedScopeId: owner.bodyScopeId,
+  return { reference, range, declaration, closedScopeId: owner.bodyScopeId,
     terminalNamespace: undefined, candidateProof: (path: DslReferencePath) => resolve(path) === declaration };
 };
 
