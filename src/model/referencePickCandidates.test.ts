@@ -574,7 +574,7 @@ describe("referencePickCandidates", () => {
       expect(expression).toBe(`Curve#${key}`);
       const selectedSource = compileSource(source.replace("dx: Line#length", `dx: ${expression}`), true);
       expect(selectedSource.diagnostics).toEqual([]);
-      if (!selectedSource.document) throw new Error("Expected a valid Source document");
+      if (!isLastGoodDslDocument(selectedSource)) throw new Error("Expected a valid Source document");
       const selectedEvaluation = evaluateElements(selectedSource.document.elements, buildEvaluationOptions({
         compiledDocument: selectedSource, evaluationLimitIndex: selectedSource.document.evaluationLimitIndex
       }));
