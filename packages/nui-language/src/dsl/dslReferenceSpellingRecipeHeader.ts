@@ -96,8 +96,8 @@ export const rootGeneratedRecipeHeaderSpellingSiteAt = (
   const map = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   if (use.kind !== "transformation" ||
-      (use.construction !== "reverse" && use.construction !== "move" && use.construction !== "mirrorMove" && use.construction !== "extend") ||
-      use.targets.length !== 1 ||
+      (use.construction !== "reverse" && use.construction !== "move" && use.construction !== "mirrorMove" && use.construction !== "extend" && use.construction !== "edge") ||
+      use.targets.length !== (use.construction === "edge" ? 2 : 1) ||
       use.stageName !== null || use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision ||
       !namespace || !compiled.document || compiled.moduleRuntimeContext) return null;
   const scopes = namespace.scopeIndex;
@@ -110,54 +110,59 @@ export const rootGeneratedRecipeHeaderSpellingSiteAt = (
   const loopElement = compiled.sourceElementsByStatementIndex.get(loop.openingStatementIndex);
   if (header?.kind !== "element" || header.type !== "forGroup" || header.forSource !== undefined ||
       header.forCarries?.length || loopElement?.type !== "forGroup") return null;
-  const authored = use.targets[0]!;
-  const read = parseDslSourceReference(authored.source);
-  const parsed = use.construction === "extend" ? parseDslAuthoredTransformationTarget(authored.source)
-    : read.kind === "valid" ? read.reference : null;
-  const endpoint = use.construction === "extend" ? "end" : null;
-  if (!parsed || parsed.path.absolute || parsed.property !== endpoint || parsed.pathRange.start !== 0 ||
-      (use.construction !== "reverse" && parsed.occurrenceIndex === null)) return null;
-  const selector = parsed.occurrenceIndex;
-  if (selector !== null) {
-    if (!/^\d+$/u.test(selector) || authored.source.slice(parsed.pathRange.end) !== `[${selector}]${endpoint ? `#${endpoint}` : ""}` ||
-        !Number.isSafeInteger(Number(selector)) || typeof loopElement.min !== "number" ||
-        typeof loopElement.max !== "number" || typeof loopElement.step !== "number" || loopElement.step <= 0 ||
-        loopElement.min + Number(selector) * loopElement.step > loopElement.max) return null;
-    for (const key of ["min", "max", "step"] as const) {
-      const value = header.attrs.find(attribute => attribute.key === key)?.value;
-      if (!value || !/^-?\d+$/u.test(value) || Number(value) !== loopElement[key]) return null;
-    }
-  } else if (parsed.pathText !== authored.source) return null;
   const id = map.statementIdByStatementIndex?.get(useIndex);
   const recipe = compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(useIndex);
-  const target = recipe?.targets.length === 1 ? recipe.targets[0] : undefined;
   if (!id || map.statementIndexByStatementId?.get(id) !== useIndex || recipe?.id !== id ||
       recipe.sourceStatementId !== id || recipe.sourceStatementIndex !== useIndex || recipe.construction !== use.construction ||
       recipe.operation.kind !== use.construction || !recipe.enabled || recipe.recipeOwnerPath.length ||
       recipe.stageName !== transformationPrefixName(useIndex) || recipe.runtimeSourceOrder !== undefined ||
-      recipe.runtimeInstancePath !== undefined || !target || target.source !== authored.source ||
-      target.stagePath.length || target.endpointKey !== (endpoint ?? undefined) || target.occurrenceIndex !== (selector ?? undefined)) return null;
-  const physical = exactPhysicalSpan(compiled.spans, use, authored.span);
-  const whole = physical?.segments[0];
-  if (!whole || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
-      source.normalizedSource.slice(whole.from, whole.to) !== authored.source) return null;
-  const range = { from: whole.from, to: whole.from + parsed.pathRange.end };
-  const selected = selectDslCaretTarget([{ span: range }], caret, source.normalizedSource.length);
-  if (!selected) return null;
+      recipe.runtimeInstancePath !== undefined || recipe.targets.length !== use.targets.length ||
+      new Set(recipe.targets.map(target => target.ownerId)).size !== recipe.targets.length) return null;
   const resolve = (path: DslReferencePath) => {
     if (path.absolute) return null;
     const found = resolveSourceLexicalPathSegments(namespace, useIndex, path);
     return found.lookup.kind === "resolved" ? found.lookup.declaration : null;
   };
-  const declaration = resolve(parsed.path);
-  if (declaration?.kind !== "geometry" || declaration.scopeId !== useScope ||
-      declaration.statement.kind !== "element" || declaration.statement.category !== "line" ||
-      declaration.statement.construction !== "segment" || declaration.statement.extractPart ||
-      declaration.statementIndex >= useIndex || map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex ||
-      map.elementIdByStatementIndex.get(declaration.statementIndex) !== target.ownerId ||
-      compiled.sourceElementsByStatementIndex.get(declaration.statementIndex)?.id !== target.ownerId) return null;
-  return { reference: parsed, range, declaration, closedScopeId: loop.id, terminalNamespace: undefined,
-    candidateProof: (path: DslReferencePath) => resolve(path) === declaration };
+  const sites = [];
+  for (const [ordinal, authored] of use.targets.entries()) {
+    const endpoint = use.construction === "extend" ? "end" : use.construction === "edge" ? (ordinal === 0 ? "end" : "start") : null;
+    const read = parseDslSourceReference(authored.source);
+    const parsed = endpoint ? parseDslAuthoredTransformationTarget(authored.source)
+      : read.kind === "valid" ? read.reference : null;
+    if (!parsed || parsed.path.absolute || parsed.property !== endpoint || parsed.pathRange.start !== 0 ||
+        (use.construction !== "reverse" && parsed.occurrenceIndex === null)) return null;
+    const selector = parsed.occurrenceIndex;
+    if (selector !== null) {
+      if (!/^\d+$/u.test(selector) || authored.source.slice(parsed.pathRange.end) !== `[${selector}]${endpoint ? `#${endpoint}` : ""}` ||
+          !Number.isSafeInteger(Number(selector)) || typeof loopElement.min !== "number" ||
+          typeof loopElement.max !== "number" || typeof loopElement.step !== "number" || loopElement.step <= 0 ||
+          loopElement.min + Number(selector) * loopElement.step > loopElement.max) return null;
+      for (const key of ["min", "max", "step"] as const) {
+        const value = header.attrs.find(attribute => attribute.key === key)?.value;
+        if (!value || !/^-?\d+$/u.test(value) || Number(value) !== loopElement[key]) return null;
+      }
+    } else if (parsed.pathText !== authored.source) return null;
+    const target = recipe.targets[ordinal]!;
+    if (target.source !== authored.source || target.stagePath.length ||
+        target.endpointKey !== (endpoint ?? undefined) || target.occurrenceIndex !== (selector ?? undefined)) return null;
+    const declaration = resolve(parsed.path);
+    if (declaration?.kind !== "geometry" || declaration.scopeId !== useScope ||
+        declaration.statement.kind !== "element" || declaration.statement.category !== "line" ||
+        declaration.statement.construction !== "segment" || declaration.statement.extractPart ||
+        declaration.statementIndex >= useIndex || map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex ||
+        map.elementIdByStatementIndex.get(declaration.statementIndex) !== target.ownerId ||
+        compiled.sourceElementsByStatementIndex.get(declaration.statementIndex)?.id !== target.ownerId) return null;
+    const physical = exactPhysicalSpan(compiled.spans, use, authored.span);
+    const whole = physical?.segments[0];
+    if (!whole || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+        source.normalizedSource.slice(whole.from, whole.to) !== authored.source) return null;
+    sites.push({ span: { from: whole.from, to: whole.from + parsed.pathRange.end }, reference: parsed, declaration });
+  }
+  const selected = selectDslCaretTarget(sites, caret, source.normalizedSource.length);
+  if (!selected) return null;
+  return { reference: selected.reference, range: selected.span, declaration: selected.declaration,
+    closedScopeId: loop.id, terminalNamespace: undefined,
+    candidateProof: (path: DslReferencePath) => resolve(path) === selected.declaration };
 };
 
 /** Point-reference arguments use the actual recipe anchor, not a point
