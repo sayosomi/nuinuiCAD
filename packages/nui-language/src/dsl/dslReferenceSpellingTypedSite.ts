@@ -2604,8 +2604,10 @@ export const localModuleDirectRecipeHeaderSpellingSiteAt = (
         use.construction !== "extend" && use.construction !== "edge") ||
       use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision || !namespace || !analysis ||
       !compiled.document || compiled.moduleRuntimeContext) return null;
-  const targetCount = use.construction === "edge" ? 2 : 1;
-  if (use.targets.length !== targetCount) return null;
+  const targetCount = use.targets.length;
+  const allowsPair = use.construction === "move" || use.construction === "mirrorMove";
+  if (allowsPair ? targetCount !== 1 && targetCount !== 2
+    : targetCount !== (use.construction === "edge" ? 2 : 1)) return null;
   const ownerIndex = moduleOwnerIndexOf(compiled.statements, useIndex);
   if (ownerIndex === null) return null;
   const ids = map.statementIdByStatementIndex;
@@ -2641,8 +2643,7 @@ export const localModuleDirectRecipeHeaderSpellingSiteAt = (
     const reference = hasEndpoint ? parseDslAuthoredTransformationTarget(authored.source)
       : ordinary.kind === "valid" ? ordinary.reference : null;
     const endpoint = reference?.property ?? null;
-    if ((use.construction === "extend" && endpoint !== "end") ||
-        (use.construction === "edge" && endpoint !== "start" && endpoint !== "end")) return null;
+    if (hasEndpoint && endpoint !== "start" && endpoint !== "end") return null;
     if (!reference || reference.path.absolute || reference.pathRange.start !== 0 ||
         reference.occurrenceIndex !== null || (!hasEndpoint && endpoint !== null) || target.endpointKey !== (endpoint ?? undefined) ||
         authored.source.slice(reference.pathRange.end) !== (endpoint ? `#${endpoint}` : "")) return null;
