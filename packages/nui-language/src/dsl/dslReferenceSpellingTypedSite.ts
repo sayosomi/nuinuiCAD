@@ -20,12 +20,13 @@ import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, pointOffsetSpellingSiteAt, rootGeometrySpellingEndpoint } from "./dslReferenceSpellingSite";
-import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { GeometryValueProgramNode } from "./moduleGeometryValueProgram";
 import { documentRecordTypeIdentity, readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
+import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import type { ModuleBodyStatementSemantic, ModuleGeometryConstructionSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
 import { resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
@@ -1842,6 +1843,92 @@ export const localGeneratedPropertySpellingSiteAt = (
       rootLoopFor(declaration.scopeId)?.id !== loop.id) return null;
   return { reference: parsed.reference, range: selected.span, declaration,
     closedScopeId: loop.id, terminalNamespace: undefined };
+};
+
+/** M1: a nested Module's parameter default is evaluated at its declaration
+ * site, not in its body or at the caller. Admit only the same named Group's
+ * direct numeric const; an own parameter can override the bare spelling. */
+export const localModuleParameterDefaultSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const use = compiled.statements[useIndex];
+  const map = compiled.statementMap;
+  const ids = map?.statementIdByStatementIndex;
+  const indexes = map?.statementIndexByStatementId;
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (use?.kind !== "moduleDefinition" || use.sourceRevision !== source.sourceRevision ||
+      !compiled.document || compiled.moduleRuntimeContext || !analysis || !namespace || !ids || !indexes ||
+      map?.sourceRevision !== source.sourceRevision) return null;
+  const id = ids.get(useIndex);
+  const definition = id ? analysis.definitionsByStatementId.get(id) : undefined;
+  const ownerIndex = moduleOwnerIndexOf(compiled.statements, useIndex);
+  if (ownerIndex === null || moduleOwnerIndexOf(compiled.statements, ownerIndex) !== null ||
+      !id || indexes.get(id) !== useIndex || definition?.statementId !== id ||
+      definition.statementIndex !== useIndex || definition.parameters.length !== use.parameters.length) return null;
+  const ownerId = ids.get(ownerIndex);
+  const owner = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
+  const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
+  if (!ownerId || indexes.get(ownerId) !== ownerIndex || owner?.statementId !== ownerId ||
+      owner.statementIndex !== ownerIndex || !useScope || definition.declarationScopeId !== useScope ||
+      namespace.scopeIndex.scopes.get(useScope)?.kind !== "group") return null;
+  const closure = namespace.scopeIndex.scopes.get(owner.bodyScopeId);
+  if (closure?.kind !== "module" || closure.openingStatementIndex !== ownerIndex) return null;
+  for (let scopeId = useScope; scopeId !== owner.bodyScopeId;) {
+    const scope = namespace.scopeIndex.scopes.get(scopeId);
+    if (scope?.kind !== "group" || !scope.parentId) return null;
+    scopeId = scope.parentId;
+  }
+
+  const picks = use.parameters.flatMap((parameter, index) => {
+    const authored = parameter.defaultSpan;
+    const checked = definition.parameters[index];
+    const expression = checked?.defaultExpression;
+    if (!authored || !checked?.defaultSpan || !sameSpan(checked.defaultSpan, authored) ||
+        checked.definitionStatementId !== id || checked.parameterIndex !== index ||
+        checked.name !== parameter.name || checked.defaultValue !== parameter.defaultValue ||
+        parameter.valueType?.kind !== "number" || checked.valueType?.kind !== "number" ||
+        expression?.type?.kind !== "number" || expression.ast.kind !== "reference" ||
+        !sameSpan(expression.ast.nameSpan, authored) || !sameSpan(expression.ast.span, authored) ||
+        expression.ast.name !== parameter.defaultValue || expression.references.length !== 1) return [];
+    const occurrence = expression.references[0]!;
+    const target = occurrence.target;
+    if (occurrence.resolution !== "resolved" || !sameSpan(occurrence.nameSpan, authored) ||
+        target?.kind !== "moduleLocal" || target.carryBindingId ||
+        (target.identity && (target.identity.documentId !== analysis.documentId || target.identity.localIdentity !== target.statementId)) ||
+        moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== ownerIndex ||
+        indexes.get(target.statementId) !== target.statementIndex) return [];
+    const physical = exactPhysicalSpan(compiled.spans, use, authored);
+    const span = physical?.segments[0];
+    if (!span || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+        source.normalizedSource.slice(span.from, span.to) !== expression.ast.name) return [];
+    const parsed = parseDslSourceReference(expression.ast.name);
+    return parsed.kind === "valid" && !parsed.reference.path.absolute && parsed.reference.property === null &&
+      parsed.reference.occurrenceIndex === null && parsed.reference.pathText === expression.ast.name
+      ? [{ span, reference: parsed.reference, target }] : [];
+  });
+  const selected = selectDslCaretTarget(picks, caret, source.normalizedSource.length);
+  if (!selected) return null;
+  const input = { sourceNamespace: namespace, stableStatementIdByIndex: ids, parameterOverlays: [{
+    bodyScopeId: owner.bodyScopeId, value: owner,
+    parameters: owner.parameters.map(parameter => ({ index: parameter.parameterIndex, name: parameter.name, value: parameter }))
+  }] };
+  const resolve = (path: DslReferencePath) => {
+    if (path.absolute || (path.segments.length === 1 && definition.parameters.some(parameter => parameter.name === path.segments[0]))) return null;
+    const lookup = resolveModuleLexicalPath(input, useIndex, path);
+    return lookup.kind === "resolved" ? lookup.declaration : null;
+  };
+  const declaration = resolve(selected.reference.path);
+  if (declaration?.kind !== "typedDeclaration" || declaration.statement.kind !== "typedDeclaration" ||
+      declaration.statement.bindingKind !== "const" || declaration.statement.valueType?.kind !== "number" ||
+      declaration.scopeId !== useScope || declaration.statementId !== selected.target.statementId ||
+      declaration.statementIndex !== selected.target.statementIndex) return null;
+  const candidateProof = (path: DslReferencePath) => {
+    const candidate = resolve(path);
+    return candidate?.statementId === declaration.statementId && candidate.statementIndex === declaration.statementIndex;
+  };
+  return { reference: selected.reference, range: selected.span, declaration,
+    closedScopeId: owner.bodyScopeId, terminalNamespace: undefined, candidateProof };
 };
 
 const moduleBodyEntryAt = (
