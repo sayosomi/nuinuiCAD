@@ -1389,7 +1389,7 @@ textarea {
   padding: 5px 7px 7px 0;
   box-shadow: 0 2px 8px rgb(24 30 22 / 14%);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--vscode-font-size, 13px);
 }
 
 /* Only panels with expandable groups need a width independent of contents.
@@ -1404,7 +1404,7 @@ textarea {
   grid-row: 1;
   min-width: 0;
   padding: 0 3px;
-  font-size: 11px;
+  font: inherit;
   font-weight: 700;
 }
 
@@ -1459,9 +1459,15 @@ textarea {
   border-inline-start: 1px solid #bfc5bb;
 }
 
-.canvas-layer-gate {
-  display: block;
-  padding-inline-start: 19px;
+.canvas-layer-panel-disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.canvas-layer-controlled-disclosure {
+  min-height: 22px;
+  cursor: pointer;
 }
 
 .canvas-layer-row {
@@ -1522,8 +1528,13 @@ textarea {
   border-radius: 4px;
   background: var(--vscode-editorHoverWidget-background, Canvas);
   color: var(--vscode-editorHoverWidget-foreground, CanvasText);
-  font-size: 12px;
+  font-size: var(--vscode-font-size, 13px);
+  line-height: 1.4;
   overflow-wrap: anywhere;
+}
+
+.canvas-layer-name-popover-description {
+  margin-top: 2px;
 }
 
 .canvas-layer-context-menu {
