@@ -74,12 +74,12 @@ export const canvasPresentationTranslationCatalog = {
     ja: "nuinuiCAD: アクティブな Canvas がありません。Canvas を開いてから再試行してください。"
   },
   "canvas.history.undoSource": {
-    en: "nuinuiCAD: Use Undo in the Source editor.",
-    ja: "nuinuiCAD: Source エディターで元に戻す操作を行ってください。"
+    en: "Switched to the target Source editor. Use Undo again.",
+    ja: "対象のSourceエディターに切り替えました。再度元に戻す操作を行ってください。"
   },
   "canvas.history.redoSource": {
-    en: "nuinuiCAD: Use Redo in the Source editor.",
-    ja: "nuinuiCAD: Source エディターでやり直す操作を行ってください。"
+    en: "Switched to the target Source editor. Use Redo again.",
+    ja: "対象のSourceエディターに切り替えました。再度やり直す操作を行ってください。"
   },
   "canvas.history.readOnly": {
     en: "nuinuiCAD: The Source is read-only.",
@@ -90,8 +90,8 @@ export const canvasPresentationTranslationCatalog = {
     ja: "nuinuiCAD: 別のエディターグループに既存の Source タブがありません。"
   },
   "canvas.history.unavailable": {
-    en: "nuinuiCAD: Could not safely transfer focus to Source.",
-    ja: "nuinuiCAD: Source に安全にフォーカスを移せませんでした。"
+    en: "Could not confirm the switch to the target Source editor. Select the target Source manually.",
+    ja: "対象のSourceエディターに切り替わったことを確認できませんでした。対象のSourceを手動で選択してください。"
   },
   "canvas.grid.configure.title": {
     en: "Configure Canvas Grid",

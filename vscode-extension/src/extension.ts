@@ -1445,7 +1445,7 @@ export const activate = (
     );
   };
 
-  const clearCanvasHistoryHandoff = (session: DocumentSession): void => {
+  const releaseSettledCanvasHistoryHandoff = (session: DocumentSession): void => {
     if (canvasHistoryHandoffSession !== session) return;
     canvasHistoryHandoffSession = null;
     updateCoordinatePointCreationContext();
@@ -4336,7 +4336,10 @@ export const activate = (
     const exactEditor = (editor: vscode.TextEditor | undefined) =>
       editor?.document === doc && editor.viewColumn === column;
     const observe = () => {
-      if (retired) return false;
+      if (retired || !isCurrentIncarnation()) {
+        retired = true;
+        return false;
+      }
       const activeEditor = vscode.window.activeTextEditor;
       const activeGroup = tabs.activeTabGroup;
       // VS Code publishes the editor, panel and tab transitions separately.
@@ -4376,9 +4379,12 @@ export const activate = (
       // A failed native show is not retried and has no compensating focus action.
     } finally {
       for (const observer of observers) observer.dispose();
-      if (session.inFlightCanvasHistory === message) {
-        session.inFlightCanvasHistory = null;
-        clearCanvasHistoryHandoff(session);
+      const shouldReply = session.inFlightCanvasHistory === message;
+      if (shouldReply) session.inFlightCanvasHistory = null;
+      // A renderer can retire its reply without cancelling the native show.
+      // Only this attempt's settlement can release the shared dispatch guard.
+      releaseSettledCanvasHistoryHandoff(session);
+      if (shouldReply) {
         if (handedOff) {
           reply("handed-off", direction === "undo" ? "canvas.history.undoSource" : "canvas.history.redoSource");
         } else {
@@ -4405,7 +4411,6 @@ export const activate = (
     session.hoverProjection = undefined;
     canvasHoverSourceByPanel.delete(session.panel);
     session.referenceCopy?.retire();
-    clearCanvasHistoryHandoff(session);
 
     // Observation removal is URI-scoped; do not remove a newly registered
     // replacement if a synchronous teardown callback already opened one.
@@ -4897,7 +4902,6 @@ export const activate = (
             !surfaceFeedbackDiagnostics.confirmIncarnation(session.surfaceFeedbackSession, message)) return;
         if (session.inFlightCanvasHistory && session.inFlightCanvasHistory.incarnationId !== message.incarnationId) {
           session.inFlightCanvasHistory = null;
-          clearCanvasHistoryHandoff(session);
         }
         session.referencePickGraphReuse?.invalidateDelivery();
         clearCanvasReferenceCopy(session);
