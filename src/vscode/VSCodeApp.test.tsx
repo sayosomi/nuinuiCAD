@@ -4186,7 +4186,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     ]);
   });
 
-  it("keeps the creation selection contract through host Undo and Redo", async () => {
+  it.each([false, true])("#2307 restores free-point creation selection only with provable native history (gap=%s)", async gap => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
@@ -4228,7 +4228,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "commitText", sourceText: source, documentVersion: 9, reason: "undo" }
+        data: { type: "commitText", sourceText: source, documentVersion: gap ? 10 : 9, reason: "undo" }
       }));
       publishAllCurrentElementsAsPresented();
     });
@@ -4238,12 +4238,12 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "commitText", sourceText: createdSource, documentVersion: 10, reason: "redo" }
+        data: { type: "commitText", sourceText: createdSource, documentVersion: gap ? 11 : 10, reason: "redo" }
       }));
       publishAllCurrentElementsAsPresented();
     });
     expect(useCadDocumentStore.getState().sourceText).toBe(createdSource);
-    expect(useCadUiStore.getState().selectedElementId).toBe(createdPoint.id);
+    expect(useCadUiStore.getState().selectedElementId).toBe(gap ? null : createdPoint.id);
   });
 
   it("#2307 ignores stale, cross-direction and duplicate handoff results without advancing Source", async () => {

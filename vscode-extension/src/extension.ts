@@ -4176,7 +4176,7 @@ export const activate = (
       targetTabActivated ||= group.activeTab === tab;
       sourceEditorActivated ||= exactEditor(activeEditor);
       canvasDeactivated ||= !session.panel.active;
-      if (!vscode.window.state.focused || !authorityIsCurrent() || !layoutIsCurrent() || !targetTabIsValid ||
+      if (!vscode.window.state.focused || !session.panel.visible || !authorityIsCurrent() || !layoutIsCurrent() || !targetTabIsValid ||
           canvasGroup.activeTab !== canvasTab ||
           (activeGroup !== canvasGroup && !expectedDestination) ||
           (transferStarted && !expectedDestination) ||
@@ -4716,6 +4716,10 @@ export const activate = (
       if (isVscodeSurfaceFeedbackIncarnationAcknowledgement(message)) {
         if (sessions.get(session.documentUri, "canvas") !== session || !openDocumentAnalysis.isOpen(session.document) || !panel.visible ||
             !surfaceFeedbackDiagnostics.confirmIncarnation(session.surfaceFeedbackSession, message)) return;
+        if (session.inFlightCanvasHistory && session.inFlightCanvasHistory.incarnationId !== message.incarnationId) {
+          session.inFlightCanvasHistory = null;
+          clearCanvasHistoryHandoff(session);
+        }
         session.referencePickGraphReuse?.invalidateDelivery();
         clearCanvasReferenceCopy(session);
         session.referenceCopy?.reset();

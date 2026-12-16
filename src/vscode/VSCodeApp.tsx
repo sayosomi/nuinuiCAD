@@ -2093,7 +2093,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   useEffect(() => {
     refreshCanvasTheme(canvasThemeGenerationRef.current);
     const observeHostSourceMessage = (
-      message: Extract<ExtensionToVscodeMessage, { type: "replaceTextDocument" | "commitText" }>
+      message: Extract<ExtensionToVscodeMessage, { type: "replaceTextDocument" | "commitText" }>,
+      provenHistory = false
     ): void => {
       const nextGeneration = hostDocumentGenerationRef.current + 1;
       const pendingSelectionRestore = pendingCanvasSelectionRestoreRef.current;
@@ -2117,14 +2118,14 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         message.documentVersion > pending.expectedDocumentVersion &&
         normalizedSourceFor(message.sourceText) === pending.expectedSourceText &&
         (pending.acceptedDocumentVersion === null || pending.acceptedDocumentVersion === message.documentVersion);
-      const isPendingCreationUndo = message.type === "commitText" &&
+      const isPendingCreationUndo = provenHistory && message.type === "commitText" &&
         message.reason === "undo" &&
         pending !== null &&
         pending.status !== "undone" &&
         nextGeneration === pending.lastDocumentGeneration + 1 &&
         message.documentVersion > pending.lastDocumentVersion &&
         normalizedSourceFor(message.sourceText) === pending.previousSourceText;
-      const isPendingCreationRedo = message.type === "commitText" &&
+      const isPendingCreationRedo = provenHistory && message.type === "commitText" &&
         message.reason === "redo" &&
         pending?.status === "undone" &&
         nextGeneration === pending.lastDocumentGeneration + 1 &&
@@ -3527,9 +3528,22 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         latestHostDocumentVersionRef.current = message.documentVersion;
         setLatestHostDocumentVersion(message.documentVersion);
         const previousAuthority = lastAuthoritativeHostSourceSnapshotRef.current;
+        const stateBeforeHistory = useCadDocumentStore.getState();
+        const previousVersion = previousAuthority?.documentVersion;
+        const history = message.reason === "undo" ? stateBeforeHistory.past : stateBeforeHistory.future;
+        const adjacentCheckpoint = message.reason === "undo" ? history.at(-1) : history[0];
+        const incomingSource = normalizedSourceFor(message.sourceText);
+        const currentSource = normalizedSourceFor(stateBeforeHistory.sourceText);
+        const attributableHistory = (message.reason === "undo" || message.reason === "redo") &&
+            previousVersion !== undefined && message.documentVersion === previousVersion + 1 &&
+            previousAuthority?.hostDocumentUri === hostDocumentUri &&
+            previousAuthority?.normalizedSource === currentSource && incomingSource !== currentSource &&
+            adjacentCheckpoint?.text === message.sourceText &&
+            [...stateBeforeHistory.past, ...stateBeforeHistory.future]
+              .filter(checkpoint => normalizedSourceFor(checkpoint.text) === incomingSource).length === 1;
         lastAuthoritativeHostSourceSnapshotRef.current = null;
         setAuthoritativeHostSourceSnapshot(null);
-        observeHostSourceMessage(message);
+        observeHostSourceMessage(message, attributableHistory);
         pendingCanvasFocusRequestRef.current = null;
         latestCanvasNavigationRequestRef.current = null;
         deferredCanvasNavigationRequestRef.current = null;
@@ -3538,18 +3552,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         multiDocumentRuntimePresentationRef.current = null;
         setMultiDocumentGraphPublication(null);
         if (message.reason === "undo" || message.reason === "redo") {
-          const stateBeforeHistory = useCadDocumentStore.getState();
-          const previousVersion = previousAuthority?.documentVersion;
-          const history = message.reason === "undo" ? stateBeforeHistory.past : stateBeforeHistory.future;
-          const adjacentCheckpoint = message.reason === "undo" ? history.at(-1) : history[0];
-          const incomingSource = normalizedSourceFor(message.sourceText);
-          const currentSource = normalizedSourceFor(stateBeforeHistory.sourceText);
-          const attributableHistory = previousVersion !== undefined && message.documentVersion === previousVersion + 1 &&
-            previousAuthority?.hostDocumentUri === hostDocumentUri &&
-            previousAuthority?.normalizedSource === currentSource && incomingSource !== currentSource &&
-            adjacentCheckpoint?.text === message.sourceText &&
-            [...stateBeforeHistory.past, ...stateBeforeHistory.future]
-              .filter(checkpoint => normalizedSourceFor(checkpoint.text) === incomingSource).length === 1;
           const adjacentSelection = attributableHistory && adjacentCheckpoint
             ? {
                 selectedElementId: adjacentCheckpoint.selection.selectedElementId,
@@ -3584,6 +3586,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           } else {
             resetCanvasHistoryChronology();
             pendingCanvasSourceCommitRef.current = null;
+            pendingCanvasFreePointSelectionRef.current = null;
             lastCanvasSourceHistoryCommitRef.current = null;
           }
         } else {

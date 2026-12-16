@@ -1424,6 +1424,40 @@ const openPanelFor = (editor = mocks.activeTextEditor!): TestPanel => {
   return mocks.panels.at(-1)!;
 };
 
+const prepareExactHistoryTab = async (panel: TestPanel, document: TestDocument, editor: TestEditor) => {
+  mocks.multiDocumentHost = {
+    diagnosticsStateFor: vi.fn(() => ({
+      status: "current", owner: "local", rootGeneration: 1, documentVersion: document.version
+    })),
+    onDiagnosticsChanged: vi.fn()
+  };
+  mocks.windowFocused = true;
+  const handler = messageHandlerFor(panel);
+  const incarnationId = await confirmRawCanvasIncarnation(panel, handler);
+  await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version, incarnationId });
+  editor.viewColumn = 2;
+  const canvasTab = { input: mocks.activeTabInput };
+  const sourceTab = { input: new mocks.TabInputText(document.uri), isPreview: false };
+  const canvasGroup = { viewColumn: 1, tabs: [canvasTab], activeTab: canvasTab };
+  const sourceGroup = { viewColumn: 2, tabs: [sourceTab], activeTab: sourceTab };
+  mocks.tabGroupsForDefinition = [canvasGroup, sourceGroup];
+  mocks.historyActiveGroupOverride = canvasGroup;
+  const focusSource = () => {
+    mocks.historyActiveGroupOverride = sourceGroup;
+    mocks.activeTabInput = sourceTab.input;
+    mocks.activeTextEditor = editor;
+    panel.active = false;
+    emitPanelViewState(panel);
+    emitTabsChange();
+  };
+  const request = (direction: "undo" | "redo" = "undo", overrides = {}) => handler({
+    type: "canvasHistoryRequest", direction, requestId: 1, expectedDocumentVersion: document.version,
+    incarnationId, ...overrides
+  });
+  return { handler, incarnationId, request, focusSource, sourceGroup };
+};
+
+
 const openOutputPreviewPanelFor = (editor = mocks.activeTextEditor!): TestPanel => {
   mocks.activeTextEditor = editor;
   mocks.visibleTextEditors = [editor];
@@ -1598,6 +1632,10 @@ afterEach(() => {
   mocks.displayLanguage = "en";
   mocks.activeTabInput = null;
   mocks.activeTabColumn = 1;
+  mocks.historyActiveGroupOverride = undefined;
+  mocks.historyFilesystemWritable = true;
+  mocks.windowFocused = true;
+  mocks.windowStateListeners.clear();
   mocks.tabGroupsForDefinition = [];
   mocks.visibleTextEditors.length = 0;
   mocks.textDocuments.length = 0;
@@ -12662,7 +12700,9 @@ describe("VS Code production document lifecycle", () => {
     const initial = "nui 1\npoint A = coordinate(x: 0, y: 0)";
     const moved = "nui 1\npoint A = coordinate(x: 12, y: 0)";
     const other = "nui 1\npoint B = coordinate(x: 31, y: 5)";
-    const a = documentFor("/tmp/safe/A.nui", "file:///tmp/safe/A.nui", moved);
+    const otherInitial = "nui 1\npoint B = coordinate(x: 25, y: 5)";
+    const startA = scenario === "manual redo" ? initial : moved;
+    const a = documentFor("/tmp/safe/A.nui", "file:///tmp/safe/A.nui", startA);
     const b = documentFor("/other/A.nui", "file:///other/A.nui", other);
     const editorA = editorFor(a), editorB = editorFor(b);
     editorA.viewColumn = editorB.viewColumn = 2;
@@ -12675,13 +12715,14 @@ describe("VS Code production document lifecycle", () => {
     }
     mocks.textDocuments = scenario === "reopened" ? [documentFor(a.fileName, a.uri.toString(), moved), b] : [a, b];
     let graphGeneration = 7;
-    if (scenario === "graph stale" || scenario === "graph changes") mocks.multiDocumentHost = {
+    mocks.multiDocumentHost = {
       diagnosticsStateFor: vi.fn(() => scenario === "graph stale"
         ? { status: "invalidated", documentVersion: 1, rootGeneration: graphGeneration }
         : { status: "current", owner: "local", documentVersion: 1, rootGeneration: graphGeneration }),
       onDiagnosticsChanged: vi.fn()
     };
-    a.isDirty = b.isDirty = true;
+    a.isDirty = startA !== initial;
+    b.isDirty = true;
     const canvasInput = mocks.activeTabInput;
     const canvasTab = { input: canvasInput, isPreview: false };
     const tabA = { input: new mocks.TabInputText(a.uri), isPreview: true };
@@ -12706,6 +12747,25 @@ describe("VS Code production document lifecycle", () => {
     const request = { type: "canvasHistoryRequest", requestId: 1, direction,
       expectedDocumentVersion: scenario === "stale version" ? 0 : 1,
       incarnationId: scenario === "stale incarnation" ? "retired-webview" : incarnationId };
+    // Only this VS Code boundary double can mutate the independent native histories.
+    const native = new Map([
+      [a, { versions: [initial, moved], cursor: scenario === "manual redo" ? 0 : 1 }],
+      [b, { versions: [otherInitial, other], cursor: 1 }]
+    ]);
+    const humanHistory = (editor: TestEditor, direction: "undo" | "redo") => {
+      if (editor !== mocks.activeTextEditor) throw new Error("The standard shortcut requires focus on the target editor");
+      const doc = editor.document;
+      const stack = native.get(doc)!;
+      const cursor = stack.cursor + (direction === "undo" ? -1 : 1);
+      const next = stack.versions[cursor];
+      if (next === undefined) return false;
+      stack.cursor = cursor;
+      doc.setSourceText(next);
+      doc.version += 1;
+      doc.isDirty = cursor !== 0;
+      emitDocumentChange(doc, direction === "undo" ? 1 : 2);
+      return true;
+    };
     const sourceFocus = () => {
       sourceGroup.activeTab = tabA;
       mocks.historyActiveGroupOverride = sourceGroup;
@@ -12768,24 +12828,45 @@ describe("VS Code production document lifecycle", () => {
       }
       expect(mocks.executeCommand.mock.calls.map(([command]) => command)).not.toContain("undo");
       expect(mocks.executeCommand.mock.calls.map(([command]) => command)).not.toContain("redo");
-      expect(a.getText()).toBe(moved);
+      expect(a.getText()).toBe(startA);
       expect(b.getText()).toBe(other);
       expect(a.version).toBe(1);
       expect(b.version).toBe(1);
-      expect(a.isDirty && b.isDirty).toBe(true);
+      expect(a.isDirty).toBe(startA !== initial);
+      expect(b.isDirty).toBe(true);
       expect(editorA.edit).not.toHaveBeenCalled();
       expect(editorB.edit).not.toHaveBeenCalled();
       expect(panel.reveal).not.toHaveBeenCalled();
-      if (["normal edit", "manual undo", "manual redo"].includes(scenario)) {
+      if (scenario === "normal edit") {
         a.setSourceText(initial);
         a.version = 2;
-        const reason = scenario === "manual undo" ? 1 : scenario === "manual redo" ? 2 : undefined;
-        emitDocumentChange(a, reason);
+        emitDocumentChange(a);
         expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-          type: "commitText", sourceText: initial, documentVersion: 2,
-          reason: reason === 1 ? "undo" : reason === 2 ? "redo" : "edit"
+          type: "commitText", sourceText: initial, documentVersion: 2, reason: "edit"
         }));
+      }
+      if (scenario === "manual undo" || scenario === "manual redo") {
+        expect(humanHistory(editorA, direction)).toBe(true);
+        const nativeDestination = direction === "undo" ? initial : moved;
+        expect(a.getText()).toBe(nativeDestination);
+        expect(a.isDirty).toBe(direction === "redo");
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+          type: "commitText", sourceText: nativeDestination, documentVersion: 2, reason: direction
+        }));
+        expect(humanHistory(editorA, direction)).toBe(false);
+        expect(a.version).toBe(2);
         expect(b.getText()).toBe(other);
+        expect(b.isDirty).toBe(true);
+        expect(native.get(b)?.cursor).toBe(1);
+        mocks.activeTextEditor = editorB;
+        expect(humanHistory(editorB, "undo")).toBe(true);
+        expect(b.getText()).toBe(otherInitial);
+        expect(b.isDirty).toBe(false);
+        expect(humanHistory(editorB, "redo")).toBe(true);
+        expect(b.getText()).toBe(other);
+        expect(b.isDirty).toBe(true);
+        expect(a.getText()).toBe(nativeDestination);
+        expect(a.version).toBe(2);
         expect(panel.reveal).not.toHaveBeenCalled();
       }
     } finally {
@@ -12807,109 +12888,59 @@ describe("VS Code production document lifecycle", () => {
     expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasCommand" }));
   });
 
-  it.each(["undo", "redo"] as const)("routes a second Canvas %s through the handoff session while native history is in flight", async (direction) => {
+  it.each(["undo", "redo"] as const)("#2307 never routes a Source-side %s while the native show is pending", async direction => {
     const document = documentFor("/tmp/history.nui", "file:///tmp/history.nui");
     const editor = editorFor(document);
     setup(false, editor);
     const panel = openPanelFor(editor);
-    let resolveNativeHistory!: () => void;
-    const nativeHistory = new Promise<void>((resolve) => {
-      resolveNativeHistory = resolve;
+    const { request, focusSource } = await prepareExactHistoryTab(panel, document, editor);
+    let finishShow!: (value: TestEditor) => void;
+    mocks.showTextDocument.mockImplementation(() => {
+      focusSource();
+      return new Promise<TestEditor>(resolve => { finishShow = resolve; });
     });
-    const historyCommand = direction === "undo" ? "nuinuiCAD.canvasUndo" : "nuinuiCAD.canvasRedo";
-    mocks.showTextDocument.mockImplementation(async () => {
-      panel.active = false;
-      return editor;
-    });
-    panel.reveal.mockImplementation(() => {
-      panel.active = true;
-    });
-    mocks.executeCommand.mockImplementation((command: string) => {
-      if (command === "setContext") return Promise.resolve();
-      if (command === direction) return nativeHistory;
-      return Promise.resolve();
-    });
-
-    const firstRequest = messageHandlerFor(panel)({
-      type: "canvasHistoryRequest",
-      direction,
-      expectedDocumentVersion: 1
-    });
-    await vi.waitFor(() => expect(mocks.executeCommand).toHaveBeenCalledWith(direction));
-
-    const setContextTrueCall = mocks.executeCommand.mock.calls.find(([command, key, enabled]) =>
-      command === "setContext" && key === "nuinuiCAD.canvasHistoryHandoff" && enabled === true
-    );
-    expect(setContextTrueCall).toBeDefined();
-    const setContextTrueCallIndex = mocks.executeCommand.mock.calls.indexOf(setContextTrueCall!);
-    expect(mocks.executeCommand.mock.invocationCallOrder[setContextTrueCallIndex]).toBeLessThan(mocks.showTextDocument.mock.invocationCallOrder[0]!);
-
-    commandHandlerFor(historyCommand)?.();
-
-    expect(mocks.showErrorMessage).not.toHaveBeenCalled();
-    expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "canvasCommand", commandId: direction });
-
-    mocks.showErrorMessage.mockClear();
-    panel.webview.postMessage.mockClear();
+    const running = request(direction);
+    expect(mocks.showTextDocument).toHaveBeenCalledTimes(1);
+    const command = direction === "undo" ? "nuinuiCAD.canvasUndo" : "nuinuiCAD.canvasRedo";
+    commandHandlerFor(command)?.();
     commandHandlerFor("nuinuiCAD.fitDrawing")?.();
-    expect(mocks.showErrorMessage).toHaveBeenCalledWith(
-      "nuinuiCAD: No active Canvas is available. Open Canvas and try again."
-    );
     expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasCommand" }));
+    expect(mocks.executeCommand.mock.calls.map(([id]) => id)).not.toContain(direction);
 
-    resolveNativeHistory();
-    await firstRequest;
-
-    expect(panel.reveal).toHaveBeenCalledWith(2, false);
-    expect(mocks.executeCommand).not.toHaveBeenCalledWith("setContext", "nuinuiCAD.canvasHistoryHandoff", false);
-
-    (panel as TestPanel & { viewStateHandler: () => void }).viewStateHandler();
-    await vi.waitFor(() => expect(mocks.executeCommand).toHaveBeenCalledWith(
-      "setContext",
-      "nuinuiCAD.canvasHistoryHandoff",
-      false
-    ));
+    finishShow(editor);
+    await running;
+    expect(panel.reveal).not.toHaveBeenCalled();
+    expect(mocks.executeCommand.mock.calls.some(([, key]) => key === "nuinuiCAD.canvasHistoryHandoff")).toBe(false);
   });
 
-  it("clears the Canvas history handoff context when its session is disposed", async () => {
-    const document = documentFor("/tmp/history.nui", "file:///tmp/history.nui");
+  it("#2307 retires a replaced incarnation while an old native show is still pending", async () => {
+    const document = documentFor("/tmp/reloaded-history.nui", "file:///tmp/reloaded-history.nui");
     const editor = editorFor(document);
     setup(false, editor);
     const panel = openPanelFor(editor);
-    let resolveNativeHistory!: () => void;
-    const nativeHistory = new Promise<void>((resolve) => {
-      resolveNativeHistory = resolve;
-    });
-    mocks.showTextDocument.mockImplementation(async () => {
-      panel.active = false;
-      return editor;
-    });
-    mocks.executeCommand.mockImplementation((command: string) => {
-      if (command === "setContext") return Promise.resolve();
-      if (command === "undo") return nativeHistory;
-      return Promise.resolve();
-    });
+    const { request, handler, incarnationId, focusSource } = await prepareExactHistoryTab(panel, document, editor);
+    let finishOldShow!: (value: TestEditor) => void;
+    mocks.showTextDocument.mockImplementationOnce(() => new Promise<TestEditor>(resolve => { finishOldShow = resolve; }));
+    const oldShow = request();
+    expect(mocks.showTextDocument).toHaveBeenCalledTimes(1);
 
-    const firstRequest = messageHandlerFor(panel)({
-      type: "canvasHistoryRequest",
-      direction: "undo",
-      expectedDocumentVersion: 1
-    });
-    await vi.waitFor(() => expect(mocks.executeCommand).toHaveBeenCalledWith(
-      "setContext",
-      "nuinuiCAD.canvasHistoryHandoff",
-      true
-    ));
+    panel.incarnationId = "new-history-webview";
+    const replacement = await confirmRawCanvasIncarnation(panel, handler);
+    expect(replacement).not.toBe(incarnationId);
+    await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1, incarnationId: replacement });
+    mocks.showTextDocument.mockImplementation(() => { focusSource(); return Promise.resolve(editor); });
+    await request("redo", { incarnationId: replacement });
+    expect(mocks.showTextDocument).toHaveBeenCalledTimes(2);
+    finishOldShow(editor);
+    await oldShow;
 
-    (panel.dispose as unknown as () => void)();
-    await vi.waitFor(() => expect(mocks.executeCommand).toHaveBeenCalledWith(
-      "setContext",
-      "nuinuiCAD.canvasHistoryHandoff",
-      false
-    ));
-
-    resolveNativeHistory();
-    await firstRequest;
+    const replies = panel.webview.postMessage.mock.calls.map(([message]) => message)
+      .filter(message => message?.type === "canvasHistoryResult");
+    expect(replies).toEqual([{
+      type: "canvasHistoryResult", direction: "redo", requestId: 1, expectedDocumentVersion: 1,
+      incarnationId: replacement, status: "handed-off"
+    }]);
+    expect(panel.reveal).not.toHaveBeenCalled();
   });
 
   it.each(["nuinuiCAD.canvasUndo", "nuinuiCAD.canvasRedo"])("rejects %s when no Canvas is active and no history handoff exists", (command) => {
@@ -16244,31 +16275,17 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     });
   });
 
-  it("classifies Canvas history in flight as retryable", async () => {
+  it("#2307 classifies the actual Source handoff in flight as retryable", async () => {
     const { document, editor, panel, host, endpoint } = await prepareExtractCanvasHost();
-    let resolveNativeHistory!: () => void;
-    const nativeHistory = new Promise<void>((resolve) => {
-      resolveNativeHistory = resolve;
-    });
-    mocks.showTextDocument.mockResolvedValue(editor);
-    mocks.executeCommand.mockImplementation((command: string) =>
-      command === "undo" ? nativeHistory : Promise.resolve()
-    );
-    const historyRequest = messageHandlerFor(panel)({
-      type: "canvasHistoryRequest",
-      direction: "undo",
-      expectedDocumentVersion: document.version
-    });
-    await vi.waitFor(() => expect(mocks.executeCommand).toHaveBeenCalledWith(
-      "setContext",
-      "nuinuiCAD.canvasHistoryHandoff",
-      true
-    ));
-
+    const { request } = await prepareExactHistoryTab(panel, document, editor);
+    let finish!: (value: TestEditor) => void;
+    mocks.showTextDocument.mockImplementation(() => new Promise<TestEditor>(resolve => { finish = resolve; }));
+    const running = request();
+    expect(mocks.showTextDocument).toHaveBeenCalledTimes(1);
     expect(host.navigateCanvasToSourceOffset(endpoint, 0)).toEqual({ accepted: false, retryable: true });
-
-    resolveNativeHistory();
-    await historyRequest;
+    finish(editor);
+    await running;
+    expect(panel.reveal).not.toHaveBeenCalled();
   });
 
   it.each(["session", "panel", "open document"] as const)(
@@ -17680,55 +17697,28 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "focusCanvas" }));
   });
 
-  it("blocks navigation during Canvas history and its handoff context", async () => {
-    const source = [
-      "nui 1",
-      "point A = coordinate(x: 0, y: 0)"
-    ].join("\n");
+  it("#2307 blocks navigation and Source Definition until the handoff ends", async () => {
+    const source = "nui 1\npoint A = coordinate(x: 0, y: 0)";
     const document = documentFor("/tmp/navigation-history.nui", "file:///tmp/navigation-history.nui", source);
     const editor = editorFor(document);
-    editor.selection.active = { line: 1, character: source.split("\n")[1]!.indexOf("A") };
-    setup(false, editor, [document]);
+    editor.selection.active = { line: 1, character: 6 };
+    setup(false, editor);
     const panel = openPanelFor(editor);
-    let resolveNativeHistory!: () => void;
-    const nativeHistory = new Promise<void>((resolve) => {
-      resolveNativeHistory = resolve;
-    });
-    mocks.showTextDocument.mockImplementation(async () => {
-      panel.active = false;
-      return editor;
-    });
-    mocks.executeCommand.mockImplementation((command: string) => {
-      if (command === "setContext") return Promise.resolve();
-      if (command === "undo") return nativeHistory;
-      return Promise.resolve();
-    });
+    const { request } = await prepareExactHistoryTab(panel, document, editor);
+    let finish!: (value: TestEditor) => void;
+    mocks.showTextDocument.mockImplementation(() => new Promise<TestEditor>(resolve => { finish = resolve; }));
+    const running = request();
+    expect(mocks.showTextDocument).toHaveBeenCalledTimes(1);
 
-    const historyRequest = messageHandlerFor(panel)({
-      type: "canvasHistoryRequest",
-      direction: "undo",
-      expectedDocumentVersion: 1
-    });
-    await vi.waitFor(() => expect(mocks.executeCommand).toHaveBeenCalledWith(
-      "setContext",
-      "nuinuiCAD.canvasHistoryHandoff",
-      true
-    ));
-
-    panel.active = true;
     panel.webview.postMessage.mockClear();
     commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
     commandHandlerFor("nuinuiCAD.revealInCanvas")?.();
+    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasSourceDefinitionRequest" }));
+    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasNavigationRequest" }));
 
-    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({
-      type: "canvasSourceDefinitionRequest"
-    }));
-    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({
-      type: "canvasNavigationRequest"
-    }));
-
-    resolveNativeHistory();
-    await historyRequest;
+    finish(editor);
+    await running;
+    expect(panel.reveal).not.toHaveBeenCalled();
   });
 
   it("establishes the Rename caret only after a current native Canvas handoff", async () => {
