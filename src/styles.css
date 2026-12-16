@@ -2812,7 +2812,7 @@ textarea {
   z-index: 8;
 }
 
-.canvas-viewport > .canvas-overlap-candidate-menu--ordinary {
+.canvas-viewport > :is(.canvas-overlap-candidate-menu--ordinary, .conversion-point-candidate-menu) {
   z-index: 9;
 }
 

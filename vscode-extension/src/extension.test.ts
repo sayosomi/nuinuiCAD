@@ -2891,9 +2891,13 @@ describe("VS Code production document lifecycle", () => {
         fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: base.x, clientY: base.y, pointerId: 1914 });
       });
       if (overlap) {
-        const rows = Array.from(mounted.container.querySelectorAll(".measurement-candidate-menu [role='menuitem']"));
-        expect(rows.map(row => row.textContent)).toEqual(expect.arrayContaining(["Base", expect.stringMatching(/^Use\./)]));
-        const row = rows.find(row => derived ? /^Use\./.test(row.textContent ?? "") : row.textContent === "Base") as HTMLButtonElement;
+        const picker = mounted.container.querySelector(".conversion-point-candidate-menu[role='listbox']");
+        expect(picker).toBeInTheDocument();
+        const rows = Array.from(picker!.querySelectorAll<HTMLButtonElement>("[role='option']"));
+        const label = (row: HTMLButtonElement) => row.querySelector("strong")?.textContent?.trim() ?? "";
+        expect(rows.map(label)).toEqual(expect.arrayContaining(["Base", expect.stringMatching(/^Use\./)]));
+        const row = rows.find(candidate => derived ? /^Use\./.test(label(candidate)) : label(candidate) === "Base")!;
+        expect(row).toBeInTheDocument();
         await act(async () => {
           if (followRealFocus) {
             // jsdom does not run the native mouse-down default focus action.

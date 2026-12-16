@@ -45,6 +45,24 @@ type CanvasOverlapCandidateMenuProps = {
   onOptionPreview?: (index: number, input: "pointer" | "focus", active: boolean) => void;
 };
 
+export const CanvasPointCandidatePreview = ({
+  candidateId, screen
+}: {
+  candidateId: string;
+  screen: { x: number; y: number };
+}) => (
+  <circle
+    data-reference-pick-menu-preview={candidateId}
+    cx={screen.x}
+    cy={screen.y}
+    r={9}
+    fill="none"
+    stroke="var(--canvas-pick-candidate)"
+    strokeWidth={3}
+    opacity={0.95}
+  />
+);
+
 export const CanvasOverlapCandidateMenu = ({
   anchor,
   candidates,
