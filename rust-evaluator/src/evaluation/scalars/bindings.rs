@@ -601,15 +601,7 @@ impl<'a> ScalarBindingResolver<'a> {
                     if !request.has_exact_local_frame(&iteration.owner_binding_ids) {
                         return None;
                     }
-                    let owner = statement.iteration_owner_binding_id.as_ref()?;
-                    let probe = request.generic_probe(
-                        &statement.binding_id,
-                        owner,
-                        statement.source_order,
-                        &statement.declared_type,
-                        statement.initializer.as_ref().ok()?,
-                        state,
-                    )?;
+                    let probe = request.generic_probe(statement, state)?;
                     match probe {
                         LocalProbe::Frame(frame) => Some(frame),
                         LocalProbe::Budget => {
@@ -1634,6 +1626,10 @@ impl ScalarDocumentBindingResolver for ScalarBindingResolver<'_> {
             .as_ref()
             .is_some_and(|frame| frame.owner_binding_ids.contains(owner_binding_id))
             || statement.iteration_owner_binding_id.as_deref() != Some(owner_binding_id)
+            || !statement
+                .inspection_scope_id
+                .as_deref()
+                .is_some_and(|id| address.matches_lexical_scope(id, owner_binding_id))
             || !statement.initializer.as_ref().is_ok_and(|root| {
                 address.matches(statement.source_order, &statement.declared_type, root)
             })

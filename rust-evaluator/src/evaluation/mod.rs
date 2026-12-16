@@ -203,12 +203,13 @@ use scalars::inspection::{
 use scalars::{
     validate_binding_versions_payload, validate_condition_expressions_payload,
     validate_control_boolean_bindings_payload, validate_property_bindings_payload,
-    validate_scalar_program_payload, validate_text_property_bindings_payload,
-    validate_text_templates_payload, validate_typed_expression_payload, DependencyBindingSchedule,
-    ForGroupExecutionRunOutcome, ForGroupExecutionStatement, GeometryValueReleaseContext,
-    ScalarBindingResolver, ScalarDocumentBindingResolver, ScalarEvaluation, ScalarMutationResolver,
-    TypedScalarExpression, ValidatedBindingVersions, ValidatedConditionExpression,
-    ValidatedPropertyBinding, ValidatedScalarProgram, ValidatedTextTemplate,
+    validate_scalar_program_for_inspection, validate_scalar_program_payload,
+    validate_text_property_bindings_payload, validate_text_templates_payload,
+    validate_typed_expression_payload, DependencyBindingSchedule, ForGroupExecutionRunOutcome,
+    ForGroupExecutionStatement, GeometryValueReleaseContext, ScalarBindingResolver,
+    ScalarDocumentBindingResolver, ScalarEvaluation, ScalarMutationResolver, TypedScalarExpression,
+    ValidatedBindingVersions, ValidatedConditionExpression, ValidatedPropertyBinding,
+    ValidatedScalarProgram, ValidatedTextTemplate,
 };
 use split_line_evaluator::evaluate_split_line;
 use text_evaluator::{evaluate_text, TextTemplateContext};
@@ -1412,7 +1413,16 @@ pub fn evaluate_document(
     let scalar_program = input
         .scalar_program
         .as_ref()
-        .map(validate_scalar_program_payload)
+        .map(|program| {
+            match input
+                .inspection_selector
+                .as_ref()
+                .and_then(local_loop_inspection::requested_const_binding)
+            {
+                Some(binding) => validate_scalar_program_for_inspection(program, Some(binding)),
+                None => validate_scalar_program_payload(program),
+            }
+        })
         .transpose()
         .map_err(|error| EvaluationCommandError {
             code: error.code.as_str().to_owned(),
@@ -3383,7 +3393,16 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
     let scalar_program = input
         .scalar_program
         .as_ref()
-        .map(validate_scalar_program_payload)
+        .map(|program| {
+            match input
+                .inspection_selector
+                .as_ref()
+                .and_then(local_loop_inspection::requested_const_binding)
+            {
+                Some(binding) => validate_scalar_program_for_inspection(program, Some(binding)),
+                None => validate_scalar_program_payload(program),
+            }
+        })
         .transpose()
         .expect("evaluation test input scalar_program must be valid");
     let binding_versions = input

@@ -2539,3 +2539,31 @@ it("#2468 evaluates a native registered picker request exactly once through real
     expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("12");
   } finally { await rust.dispose(); }
 });
+
+it("#2468 presents genuine mixed Rust failure as a noncopy warning without hiding the successful occurrences", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const declaration = "  const v: number = 12 / (i - 1)";
+    const { fixture, run, request, pickers } = setup([
+      "nui 1", "for i in range(min: 0, max: 2, step: 1) {", declaration,
+      "  point P = coordinate(x: v, y: 0)", "}"
+    ].join("\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    fixture.editor.selection.active = { line: 2, character: declaration.indexOf("/") };
+    await run();
+    const picker = pickers[0]!;
+    expect(picker.items).toMatchObject([
+      { label: "-12", detail: "Iteration 1 (0)" }, { label: "12", detail: "Iteration 3 (2)" },
+      { label: "Evaluation failed in some iterations.", alwaysShow: true }
+    ]);
+    picker.select(2);
+    picker.accept();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledOnce();
+    picker.select(1);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("12");
+  } finally { await rust.dispose(); }
+});

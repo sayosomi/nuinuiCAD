@@ -335,6 +335,7 @@ fn declare(
     initializer: TypedScalarExpression,
 ) -> ValidatedScalarProgramStatement {
     ValidatedScalarProgramStatement {
+        inspection_scope_id: None,
         binding_id: binding_id.to_owned(),
         iteration_owner_binding_id: None,
         source_order,

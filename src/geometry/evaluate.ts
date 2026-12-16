@@ -697,6 +697,8 @@ export const evaluateElements = (
   let nestedLoop: ReturnType<typeof createNestedNumericLoopInspection>;
   let nestedParentInvocations = 0;
   const conditionRequest = localLoopRequest?.selected.kind === "condition" ? localLoopRequest.selected : undefined;
+  const reachIndex: Parameters<typeof createLocalLoopExpressionProbe>[3] | undefined =
+    localLoopRequest?.selected.kind === "const-expression" ? {} : undefined;
   let conditionBudget: (() => { nodes: number; bytes: number } | undefined) | undefined;
   let conditionReceipt: { ordinal: number; result: ReturnType<typeof readDslLocalLoopCondition> | "budget"; nodes: number } | undefined;
   let localLoopInspectionResult: LocalLoopInspectionResult | undefined;
@@ -3322,7 +3324,7 @@ export const evaluateElements = (
                 ...(localConst?.kind === "const-expression" ? {
                   captureForFrame: () => {
                     const budget = localLoopCapture.budgetForNext();
-                    expressionProbe = budget ? createLocalLoopExpressionProbe(localConst, "ordered", budget) : undefined;
+                    expressionProbe = reachIndex ? createLocalLoopExpressionProbe(localConst, "ordered", budget, reachIndex) : undefined;
                     return expressionProbe?.capture;
                   }
                 } : {}),
@@ -3500,8 +3502,8 @@ export const evaluateElements = (
         let peekSelectedBinding: ((bindingId: BindingId) => ScalarEvaluation | undefined) | undefined;
         const expressionBudget = localLoopCapture && provenConst && localConst?.kind === "const-expression"
           ? localLoopCapture.budgetForNext() : undefined;
-        const expressionProbe = expressionBudget && localConst
-          ? createLocalLoopExpressionProbe(localConst, "generic", expressionBudget) : undefined;
+        const expressionProbe = reachIndex && localLoopCapture && provenConst && localConst?.kind === "const-expression"
+          ? createLocalLoopExpressionProbe(localConst, "generic", expressionBudget, reachIndex) : undefined;
         if (localLoopCapture && provenConst) {
           localRangeFrameObservers?.set(childAncestorIterationVariables, {
             ...(expressionProbe ? { capture: expressionProbe.capture } : {}),

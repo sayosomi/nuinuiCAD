@@ -1389,6 +1389,8 @@ pub(crate) struct InspectionFrame {
     byte_limit: usize,
     exhausted: bool,
     loop_occurrence: bool,
+    reach_only: bool,
+    loop_target_observed: Option<bool>,
 }
 
 pub(crate) struct OccurrenceBudget {
@@ -1702,13 +1704,39 @@ impl InspectionFrame {
             byte_limit,
             exhausted: false,
             loop_occurrence: budget.is_some(),
+            reach_only: false,
+            loop_target_observed: None,
+        })
+    }
+
+    pub(crate) fn loop_target_identity(&self) -> (usize, usize) {
+        (self.root, self.target)
+    }
+
+    pub(crate) fn for_loop_reach_only(root: &Node, known: (usize, usize)) -> Option<Self> {
+        (identity(root) == known.0).then(|| Self {
+            root: known.0,
+            target: known.1,
+            nodes: HashMap::new(),
+            control_witnesses: HashMap::new(),
+            enclosing_optional: Vec::new(),
+            retained: 0,
+            rejected: false,
+            byte_limit: 0,
+            exhausted: false,
+            loop_occurrence: true,
+            reach_only: true,
+            loop_target_observed: None,
         })
     }
 
     pub(crate) fn observe(&mut self, node: &Node, evaluation: &ScalarEvaluation) {
         #[cfg(test)]
         record_test_count(1);
-        if self.rejected {
+        if self.loop_occurrence && identity(node) == self.target {
+            self.loop_target_observed = Some(matches!(evaluation, ScalarEvaluation::Ok { .. }));
+        }
+        if self.reach_only || self.rejected {
             return;
         }
         if let Some(witness) = self.control_witnesses.get_mut(&identity(node)) {
@@ -1777,8 +1805,12 @@ impl InspectionFrame {
     }
 
     pub(crate) fn occurrence_value(&self, published: &ScalarEvaluation) -> OccurrenceValue {
-        if self.exhausted {
-            return OccurrenceValue::Budget;
+        if self.reach_only || self.exhausted {
+            return match self.loop_target_observed {
+                Some(true) => OccurrenceValue::Budget,
+                Some(false) => OccurrenceValue::Failed,
+                None => OccurrenceValue::Unreached,
+            };
         }
         let ScalarEvaluation::Ok { r#type, value } = published else {
             return OccurrenceValue::Unproven;

@@ -50,7 +50,7 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
     if ((selected.kind !== "const-name" && selected.kind !== "const-expression") ||
         !shape(selected, ["kind", "bindingId", "statementId", "sourceOrder", "valueType", "rootSpan", "targetSpan", "targetPath",
           ...(Object.hasOwn(selected, "lexical") ? ["lexical"] : [])]) ||
-        !id(selected.bindingId) || !id(selected.statementId) ||
+        !id(selected.bindingId) || !id(selected.statementId) || selected.bindingId !== `binding:${selected.statementId}` ||
         !valueKinds.some(kind => kind === selected.valueType) || !Array.isArray(selected.targetPath) ||
         selected.targetPath.length > maxNodes) return undefined;
     if (Object.hasOwn(selected, "lexical")) {
@@ -78,14 +78,15 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
  * pairs and a bounded, strictly increasing prefix. The caller still checks
  * request echo and current editor/compiled state before displaying anything. */
 export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspectionResult | undefined => {
-  if (!record(value) || !shape(value, ["selector", "status", "unreached", "failed", "rows"]) ||
+  if (!record(value) || !shape(value, ["selector", "status", "unreached", "failed", "nodeCount", "rows"]) ||
       (value.status !== "complete" && value.status !== "truncated") ||
       typeof value.unreached !== "boolean" || typeof value.failed !== "boolean" ||
-      !Array.isArray(value.rows) || value.rows.length > maxRows) return undefined;
+      !natural(value.nodeCount) || value.nodeCount > maxNodes || !Array.isArray(value.rows) || value.rows.length > maxRows) return undefined;
   const selector = parseLocalLoopInspectionSelector(value.selector);
   if (!selector || !selector.collection && selector.selected.kind === "binder" && (value.unreached || value.failed)) return undefined;
-  let total = bytes({ selector, status: value.status, unreached: value.unreached, failed: value.failed, rows: [] });
+  let total = bytes({ selector, status: value.status, unreached: value.unreached, failed: value.failed, nodeCount: value.nodeCount, rows: [] });
   if (total > maxBytes) return undefined;
+  let rowNodes = 0;
   let previousOrdinal = -1;
   let previousPath: LocalLoopInspectionResult["rows"][number]["path"];
   const depth = localLoopAncestorIds(selector).length + 1;
@@ -97,9 +98,11 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
       (kind !== "string" || (candidate.value as string).length <= remaining);
   for (const row of value.rows) {
     if (!record(row) || !shape(row, [
-      "route", "terminal", "ordinal", "binder", "value", ...(selector.collection ? ["member"] : []), ...(selector.ancestor ? ["path"] : [])
+      "route", "terminal", "ordinal", "binder", "value", "nodes", ...(selector.collection ? ["member"] : []), ...(selector.ancestor ? ["path"] : [])
     ]) ||
-        !natural(row.ordinal) || row.ordinal <= previousOrdinal ||
+        !natural(row.ordinal) || row.ordinal <= previousOrdinal || !natural(row.nodes) ||
+        row.nodes < 2 + (selector.collection ? 1 : 0) + (selector.ancestor ? depth : 0) ||
+        (rowNodes += row.nodes) > value.nodeCount ||
         (row.ordinal !== previousOrdinal + 1 && !value.unreached && !value.failed) ||
         typeof row.binder !== "number" || !Number.isFinite(row.binder) ||
         (route !== undefined && row.route !== route) ||

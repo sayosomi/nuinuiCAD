@@ -101,7 +101,10 @@ pub(crate) use mutation::{
     ScalarMutationResolver,
 };
 pub(crate) use mutation_payload::{validate_binding_versions_payload, ValidatedBindingVersions};
-pub(crate) use program_payload::{validate_scalar_program_payload, ValidatedScalarProgram};
+pub(crate) use program_payload::{
+    validate_scalar_program_for_inspection, validate_scalar_program_payload,
+    ValidatedScalarProgram, ValidatedScalarProgramStatement,
+};
 pub(crate) use property_binding_payload::{
     declared_type as declared_scalar_expression_type, validate_property_bindings_payload,
     ValidatedPropertyBinding,

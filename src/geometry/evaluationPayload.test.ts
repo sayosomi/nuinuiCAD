@@ -286,10 +286,10 @@ describe("#2468 local-range inspection transport", () => {
     requiresExecutionOrdering: false, selected: { kind: "binder" as const }
   };
   const row = (ordinal: number) => ({
-    route: "generic" as const, terminal: "retired" as const, ordinal, binder: ordinal + 5,
+    route: "generic" as const, terminal: "retired" as const, ordinal, binder: ordinal + 5, nodes: 2,
     value: { kind: "number" as const, value: ordinal + 5 }
   });
-  const inspection = { selector, status: "complete" as const, unreached: false, failed: false, rows: [row(0), row(1)] };
+  const inspection = { selector, status: "complete" as const, unreached: false, failed: false, nodeCount: 4, rows: [row(0), row(1)] };
   const ordinary = () => evaluationResultToPayload(evaluateElements([]));
 
   it("round-trips observed rows without adding an inspection field to ordinary evaluations", () => {
@@ -306,6 +306,9 @@ describe("#2468 local-range inspection transport", () => {
     { ...inspection, selector: { ...selector, selected: { kind: "binder", bindingId: "elsewhere" } } },
     { ...inspection, failed: true },
     { ...inspection, rows: [row(0), row(0)] },
+    { ...inspection, rows: [{ ...row(0), nodes: 1 }] },
+    { ...inspection, nodeCount: 20001 },
+    { ...inspection, nodeCount: 3 },
     { ...inspection, rows: [row(1)] },
     { ...inspection, rows: [{ ...row(0), terminal: "committed" }] },
     { ...inspection, rows: [{ ...row(0), route: "ordered", terminal: "committed" }] },

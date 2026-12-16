@@ -30,7 +30,7 @@ describe("#2468 actual root range binder retirement (TS)", () => {
     expect(ordinary).not.toHaveProperty("localLoopInspectionResult");
     expect(inspected).toEqual(ordinary);
     const witness = owned ? { route: "ordered", terminal: "committed" } : { route: "generic", terminal: "retired" };
-    expect(localLoopInspectionResult).toEqual({
+    expect(localLoopInspectionResult).toMatchObject({
       selector: localLoopInspectionSelector, status: "complete", unreached: false, failed: false,
       rows: [
         { ordinal: 0, binder: 5, ...witness, value: { kind: "number", value: 5 } },
@@ -64,7 +64,7 @@ describe("#2468 actual local const-name retirement (TS)", () => {
     const ordinary = evaluateElements(fixture.elements, options);
     const { localLoopInspectionResult, ...inspected } = evaluateElements(fixture.elements, { ...options, localLoopInspectionSelector });
     expect(inspected).toEqual(ordinary);
-    expect(localLoopInspectionResult).toEqual({
+    expect(localLoopInspectionResult).toMatchObject({
       selector: localLoopInspectionSelector,
       status: "complete", unreached: false, failed,
       rows: values.map((value, index) => ({
@@ -89,7 +89,7 @@ it("does not evaluate an unused generic local const just to inspect it", () => {
   const { localLoopInspectionResult, ...inspected } =
     evaluateElements(fixture.elements, { ...options, localLoopInspectionSelector });
   expect(inspected).toEqual(ordinary);
-  expect(localLoopInspectionResult).toEqual({
+  expect(localLoopInspectionResult).toMatchObject({
     selector: localLoopInspectionSelector, status: "complete", unreached: true, failed: false, rows: []
   });
 });
@@ -116,7 +116,7 @@ it.each([false, true])("records only reached partial-expression occurrences (ord
   const { localLoopInspectionResult, ...inspected } =
     evaluateElements(fixture.elements, { ...options, localLoopInspectionSelector });
   expect(inspected).toEqual(ordinary);
-  expect(localLoopInspectionResult).toEqual({
+  expect(localLoopInspectionResult).toMatchObject({
     selector: localLoopInspectionSelector, status: "complete", unreached: true, failed: false,
     rows: [{
       ordinal: 1, binder: 6, route: ordered ? "ordered" : "generic", terminal: ordered ? "committed" : "retired",

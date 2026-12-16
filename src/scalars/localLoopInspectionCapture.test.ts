@@ -51,7 +51,7 @@ describe("#2468 request-local root loop collection", () => {
 
   it("shares the available node and byte budget across results and preserves the first omitted boundary", () => {
     const active = createLocalLoopInspectionCapture(selector, { route: "generic", iterationCount: 3 })!;
-    active.retire(0, 1, retired, success(1, 19_998));
+    active.retire(0, 1, retired, success(1, 19_996));
     expect(active.budgetForNext()?.nodes).toBe(2);
     active.retire(1, 2, retired, success(2, 3));
     expect(active.budgetForNext()).toBeUndefined();
@@ -95,9 +95,26 @@ it("charges completed failed or unreached probes against the aggregate node budg
   }, { route: "generic", iterationCount: 3 })!;
   const witness = { route: "generic", terminal: "retired" } as const;
   capture.retire(0, 5, witness, { kind: "failed", nodes: 12000 });
-  expect(capture.budgetForNext()?.nodes).toBe(8000);
+  expect(capture.budgetForNext()?.nodes).toBe(7999);
   capture.retire(1, 6, witness, { kind: "unreached", nodes: 8000 });
   expect(capture.budgetForNext()).toBeUndefined();
   capture.retire(2, 7, witness, { kind: "budget" });
   expect(capture.finish("complete")).toMatchObject({ failed: true, unreached: true, status: "truncated", rows: [] });
+});
+
+it("debits every retained ancestry identity before materializing the row", () => {
+  const lineage = Array.from({ length: 23 }, (_, index) => `loop-${index}`);
+  const selected: LocalLoopInspectionSelector = {
+    ...selector, selected: { kind: "binder" }, ancestor: { ownerId: lineage.at(-1)!, lineage }
+  };
+  const capture = createLocalLoopInspectionCapture(selected, { route: "generic", iterationCount: 1000 })!;
+  const ancestry = lineage.map(() => ({ ordinal: 0, binder: 0 }));
+  for (let ordinal = 0; ordinal < 1000; ordinal++) {
+    capture.retire(ordinal, ordinal, retired, success(ordinal), undefined, { prefix: ancestry, innerOrdinal: ordinal });
+  }
+  const result = capture.finish("complete")!;
+  expect(result.status).toBe("truncated");
+  expect(result.rows).toHaveLength(769);
+  expect(result.nodeCount).toBe(19_994);
+  expect(result.rows.every(row => row.nodes === 26)).toBe(true);
 });

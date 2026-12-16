@@ -237,6 +237,8 @@ export const createScalarInspectionCapture = (
     bytes: number;
     onNode: () => void;
     onExhausted: () => void;
+    onTarget?: (root: TypedScalarExpression, target: TypedScalarExpression) => void;
+    onTargetEvaluation?: (evaluation: ScalarEvaluation) => void;
   }
 ): ScalarInspectionCapture => {
   let remainingNodes = Math.min(MAX_NODES, limits?.nodes ?? MAX_NODES);
@@ -342,6 +344,7 @@ export const createScalarInspectionCapture = (
         target = child.node;
       }
       if (!sameSpan(target.span, selector.targetSpan)) return undefined;
+      limits?.onTarget?.(root, target);
       const values = new Map<TypedScalarExpression, Value>();
       let retained = 0;
       let invalid = false;
@@ -353,6 +356,7 @@ export const createScalarInspectionCapture = (
       return {
         targetWasReached: published => provenRoot(published) ? values.has(target) : undefined,
         observe: (node, evaluation) => {
+          if (node === target) limits?.onTargetEvaluation?.(evaluation);
           if (invalid) return;
           if (controlWitnesses.has(node)) {
             if (controlWitnesses.get(node) !== null || evaluation.status !== "ok" || !node.type ||

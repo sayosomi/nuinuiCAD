@@ -11,6 +11,20 @@ const MAX_BYTES: usize = 1_048_576;
 const MAX_ROWS: usize = 1_000;
 const MAX_NODES: usize = 20_000;
 
+pub(super) fn requested_const_binding(request: &Value) -> Option<&str> {
+    if request["mode"] != "localRange" {
+        return None;
+    }
+    let selected = request.pointer("/selector/selected")?;
+    if !matches!(
+        selected["kind"].as_str()?,
+        "const-name" | "const-expression"
+    ) {
+        return None;
+    }
+    selected["bindingId"].as_str()
+}
+
 fn bounded_json_bytes(value: &Value, max: usize) -> Option<usize> {
     struct Counter {
         bytes: usize,
@@ -155,6 +169,14 @@ impl LocalConstAddress {
         })
     }
 
+    pub(crate) fn matches_lexical_scope(&self, actual: &str, owner_binding: &str) -> bool {
+        if let Some(lexical) = &self.lexical {
+            lexical.scope == actual
+        } else {
+            actual.strip_prefix("for:") == owner_binding.strip_prefix("binding:iteration:")
+        }
+    }
+
     pub(crate) fn matches(
         &self,
         order: usize,
@@ -190,6 +212,7 @@ impl LocalConstAddress {
                             Observed::Value(value)
                         }
                         OccurrenceValue::Unreached => Observed::Unreached,
+                        OccurrenceValue::Failed => Observed::Failed,
                         OccurrenceValue::Budget => Observed::Budget,
                         _ => Observed::Unproven,
                     }
@@ -325,6 +348,7 @@ pub(crate) struct LocalLoopInspection {
     ordered_const_proven: bool,
     ordered_probe: Option<LocalProbe>,
     remaining_nodes: usize,
+    reach_identity: std::cell::Cell<Option<(usize, usize)>>,
     failed: bool,
     unreached: bool,
     invocation: Option<(Route, usize)>,
@@ -438,7 +462,7 @@ impl LocalLoopInspection {
             None
         };
         let bytes = serde_json::to_vec(&json!({
-            "selector": selector, "status": "truncated", "unreached": false, "failed": false, "rows": []
+            "selector": selector, "status": "truncated", "unreached": false, "failed": false, "nodeCount": MAX_NODES, "rows": []
         })).ok()?.len();
         (bytes <= MAX_BYTES).then(|| Self {
             selector: selector.clone(),
@@ -452,6 +476,7 @@ impl LocalLoopInspection {
             ordered_const_proven: false,
             ordered_probe: None,
             remaining_nodes: MAX_NODES,
+            reach_identity: std::cell::Cell::new(None),
             failed: false,
             unreached: false,
             invocation: None,
@@ -763,20 +788,20 @@ impl LocalLoopInspection {
 
     pub(crate) fn generic_probe(
         &self,
-        binding: &str,
-        owner_binding: &str,
-        order: usize,
-        declared: &ScalarType,
-        root: &TypedScalarExpression,
+        statement: &super::scalars::ValidatedScalarProgramStatement,
         state: &super::EvaluationState,
     ) -> Option<LocalProbe> {
         let address = self.address.as_ref().filter(|address| address.expression)?;
+        let owner_binding = statement.iteration_owner_binding_id.as_deref()?;
+        let root = statement.initializer.as_ref().ok()?;
         if !self
             .invocation
             .is_some_and(|(route, _)| route == Route::Generic)
             || self.selector["iterationBindingId"].as_str() != Some(owner_binding)
-            || address.selector.binding_id != binding
-            || !address.matches(order, declared, root)
+            || address.selector.binding_id != statement.binding_id
+            || !address
+                .matches_lexical_scope(statement.inspection_scope_id.as_deref()?, owner_binding)
+            || !address.matches(statement.source_order, &statement.declared_type, root)
         {
             return None;
         }
@@ -814,18 +839,26 @@ impl LocalLoopInspection {
         state: &super::EvaluationState,
     ) -> LocalProbe {
         let bytes = MAX_BYTES.saturating_sub(self.bytes);
-        if self.remaining_nodes == 0 || bytes == 0 || self.rows.len() == MAX_ROWS || self.truncated
-        {
-            return LocalProbe::Budget;
+        let nodes = self.remaining_nodes.saturating_sub(self.identity_nodes());
+        let reach_only = || match self.reach_identity.get() {
+            Some(known) => InspectionFrame::for_loop_reach_only(root, known)
+                .map_or(LocalProbe::Unproven, LocalProbe::Frame),
+            None => LocalProbe::Budget,
+        };
+        if nodes == 0 || bytes == 0 || self.rows.len() == MAX_ROWS || self.truncated {
+            return reach_only();
         }
         let budget = OccurrenceBudget {
-            nodes: self.remaining_nodes,
+            nodes,
             bytes,
             exhausted: std::cell::Cell::new(false),
         };
         match InspectionFrame::for_loop_occurrence(&address.selector, root, state, &budget) {
-            Some(frame) => LocalProbe::Frame(frame),
-            None if budget.exhausted.get() => LocalProbe::Budget,
+            Some(frame) => {
+                self.reach_identity.set(Some(frame.loop_target_identity()));
+                LocalProbe::Frame(frame)
+            }
+            None if budget.exhausted.get() => reach_only(),
             None => LocalProbe::Unproven,
         }
     }
@@ -960,6 +993,14 @@ impl LocalLoopInspection {
         );
     }
 
+    fn identity_nodes(&self) -> usize {
+        1 + usize::from(self.collection.is_some())
+            + self
+                .ancestor
+                .as_ref()
+                .map_or(0, |ancestor| ancestor.ids.len() + 1)
+    }
+
     fn invalidate(&mut self) {
         self.valid = false;
     }
@@ -999,17 +1040,17 @@ impl LocalLoopInspection {
             false
         };
         self.seen += 1;
-        let outcome = match outcome {
+        let (outcome, observed_nodes) = match outcome {
             Observed::Probe(outcome, nodes) if nodes <= self.remaining_nodes => {
                 self.remaining_nodes -= nodes;
-                *outcome
+                (*outcome, nodes)
             }
             Observed::Probe(_, _) => return self.invalidate(),
             Observed::FailedAtBudget(outcome) => {
                 self.remaining_nodes = 0;
-                *outcome
+                (*outcome, 0)
             }
-            value => value,
+            value => (value, 0),
         };
         let value = match outcome {
             Observed::Value(value) => value,
@@ -1029,7 +1070,9 @@ impl LocalLoopInspection {
                 return self.invalidate()
             }
         };
-        if self.truncated || self.rows.len() == MAX_ROWS {
+        let additional_nodes = self.identity_nodes() + usize::from(observed_nodes == 0);
+        if self.truncated || self.rows.len() == MAX_ROWS || additional_nodes > self.remaining_nodes
+        {
             self.truncated = true;
             return;
         }
@@ -1038,7 +1081,7 @@ impl LocalLoopInspection {
             Route::Ordered => ("ordered", "committed"),
         };
         let mut row = json!({
-            "ordinal": flat_ordinal, "binder": binder, "route": route, "terminal": terminal,
+            "ordinal": flat_ordinal, "binder": binder, "nodes": observed_nodes + additional_nodes, "route": route, "terminal": terminal,
             "value": null
         });
         row["value"] = value;
@@ -1069,6 +1112,7 @@ impl LocalLoopInspection {
             return;
         };
         self.bytes += row_bytes + separator;
+        self.remaining_nodes -= additional_nodes;
         self.rows.push(row);
     }
 
@@ -1126,7 +1170,7 @@ impl LocalLoopInspection {
     pub(super) fn result(self) -> Option<Value> {
         (self.valid && self.finished).then(|| json!({
             "selector": self.selector, "status": if self.truncated { "truncated" } else { "complete" },
-            "unreached": self.unreached, "failed": self.failed, "rows": self.rows
+            "unreached": self.unreached, "failed": self.failed, "nodeCount": MAX_NODES-self.remaining_nodes, "rows": self.rows
         }))
     }
 }
