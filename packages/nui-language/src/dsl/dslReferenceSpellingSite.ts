@@ -1,4 +1,4 @@
-import type { PrintOutput, SvgOutput } from "../model/cadDocumentTypes";
+import type { OutputLayerReference, PrintOutput, SvgOutput } from "../model/cadDocumentTypes";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { CadElement, LineEndpointReference, PointAnchor } from "../types/geometry";
@@ -12,14 +12,15 @@ import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
-import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import type { GeometryValueProgramNode, GeometryValueProgramTarget } from "./moduleGeometryValueProgram";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement, type ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
 import { unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type { ModuleGeometryConstructionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryValueExpressionSemantic, ModuleGeometryValueSemantic } from "./moduleSemanticTypes";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments } from "./sourceLexicalNamespaceIndex";
+import { resolveModuleExportEntryTarget } from "./moduleLexicalResolution";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, sourcePublicLayerSelectionIdentity } from "./sourceLexicalNamespaceIndex";
 
 type ListMembers = { readonly authored: readonly string[]; readonly projected: readonly unknown[] };
 
@@ -395,6 +396,65 @@ const orderedProductFor = <T extends { id: string }>(
   return product;
 };
 
+/** For an already compiled public selector, a different lexical spelling
+ * must reach the same caller-side instance. The export slot, its namespace
+ * and its defining-document backing stay unchanged. */
+const localPublicOutputLayerSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number,
+  layer: OutputLayerReference, from: number
+) => {
+  const publicLayer = layer.publicLayer;
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const ids = compiled.statementMap?.statementIdByStatementIndex;
+  const indexes = compiled.statementMap?.statementIndexByStatementId;
+  if (!publicLayer || publicLayer.documentId !== undefined || compiled.moduleRuntimeContext ||
+      !namespace || !ids || !indexes || !analysis) return null;
+  const reference = parseDslAuthoredGeometryOperandReference(layer.reference);
+  const member = reference?.postfix?.length === 1 ? reference.postfix[0] : undefined;
+  if (!reference || member?.kind !== "member" || member.optional || member.name !== publicLayer.slotName ||
+      reference.pathRange.start !== 0 || reference.path.segments.length < 2) return null;
+  const range = { from, to: from + reference.pathRange.end };
+  if (source.normalizedSource.slice(range.from, range.to) !== reference.pathText ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+
+  const receiver = resolveSourcePublicModuleMemberReceiver(namespace, useIndex, reference.path, analysis);
+  const declaration = receiver?.receiver.lookup.kind === "resolved" ? receiver.receiver.lookup.declaration : undefined;
+  if (!receiver || !declaration || declaration.kind !== "moduleInstance") return null;
+  const { instance, definition } = receiver;
+  if (instance.callerModuleDefinitionStatementId !== null ||
+      publicLayer.receiverStatementId !== instance.statementId || publicLayer.moduleStatementId !== definition.statementId ||
+      publicLayer.instancePath.length !== 1 || publicLayer.instancePath[0] !== instance.statementId ||
+      declaration.statementIndex !== instance.statementIndex || indexes.get(instance.statementId) !== instance.statementIndex ||
+      indexes.get(definition.statementId) !== definition.statementIndex ||
+      (definition.documentId !== undefined && definition.documentId !== analysis.documentId)) return null;
+  const slots = (definition.sourceExportEntries ?? []).filter(slot =>
+    slot.blockStatementId === publicLayer.slotBlockStatementId && slot.entryIndex === publicLayer.slotEntryIndex);
+  const slot = slots.length === 1 ? slots[0] : undefined;
+  if (!slot?.layerKeywordSpan || !slot.publicLayerKeywordSpan || slot.name !== publicLayer.slotName ||
+      slot.targetStatementId !== publicLayer.layerStatementId ||
+      indexes.get(slot.blockStatementId) !== slot.blockStatementIndex ||
+      compiled.statements[slot.blockStatementIndex]?.enclosing?.statementIndex !== definition.statementIndex) return null;
+  const target = resolveModuleExportEntryTarget({
+    sourceNamespace: namespace,
+    stableStatementIdByIndex: ids,
+    parameterOverlays: [{ bodyScopeId: definition.bodyScopeId, value: definition,
+      parameters: definition.parameters.map(parameter => ({ index: parameter.parameterIndex, name: parameter.name, value: parameter })) }]
+  }, slot.blockStatementIndex, definition.bodyScopeId, slot.targetSegments.map(segment => segment.name), true);
+  if (target.kind !== "resolved" || target.declarations.length !== slot.declarationStatementIds.length ||
+      !target.declarations.every((segment, index) => segment.statementId === slot.declarationStatementIds[index])) return null;
+  const backing = target.declarations.at(-1);
+  if (backing?.kind !== "layer" || backing.statementId !== slot.targetStatementId ||
+      backing.statementIndex !== slot.targetStatementIndex || indexes.get(backing.statementId) !== backing.statementIndex ||
+      backing.name !== layer.name || backing.scopeId !== layer.scopeId ||
+      layer.identity !== sourcePublicLayerSelectionIdentity(publicLayer.instancePath, undefined, backing.statementId)) return null;
+  const candidateProof = (path: DslReferencePath): boolean => {
+    const candidate = resolveSourcePublicModuleMemberReceiver(namespace, useIndex, path, analysis);
+    return candidate?.instance === instance && candidate.definition === definition;
+  };
+  return { reference, range, declaration, terminalNamespace: undefined, candidateProof };
+};
+
 export const outputOrPlacementReferenceSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
@@ -477,9 +537,11 @@ export const outputOrPlacementReferenceSpellingSiteAt = (
         !orderedProductFor(doc.layouts, reverse, index, output.layoutId)) return null;
     return prove(layout.raw, layout.range, output.layoutId, "layout");
   }
-  if (!selected || selected.layer.publicLayer || selected.layer.scopeId === "builtin" ||
+  if (!selected || selected.layer.scopeId === "builtin" ||
       selected.span.from < use.documentRange.from || selected.span.to > use.documentRange.to ||
       source.normalizedSource.slice(selected.span.from, selected.span.to) !== selected.layer.reference) return null;
+  if (selected.layer.publicLayer) return localPublicOutputLayerSpellingSiteAt(
+    source, compiled, useIndex, caret, selected.layer, selected.span.from);
   const layer = prove(selected.layer.reference, selected.span, selected.layer.identity, "layer");
   return layer?.declaration.name === selected.layer.name && layer.declaration.scopeId === selected.layer.scopeId ? layer : null;
 };

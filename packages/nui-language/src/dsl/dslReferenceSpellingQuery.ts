@@ -100,6 +100,9 @@ export const queryDslReferenceSpellingEdits = (
     if (!newText || newText === reference.pathText ||
         (special?.terminalNamespace === "layer" && !candidate.absolute && candidate.segments.length === 1 &&
           candidate.segments[0] === "default")) return undefined;
+    if (special && "candidateProof" in special && typeof special.candidateProof === "function") {
+      return special.candidateProof(candidate) ? { ...range, expectedText: reference.pathText, newText } : undefined;
+    }
     if (special) {
       const proof = resolveSourceLexicalPathSegments(namespace, lookupIndex, candidate, { terminalNamespace: special.terminalNamespace });
       const target = proof.segments.at(-1);

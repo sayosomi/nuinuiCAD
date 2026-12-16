@@ -1021,9 +1021,9 @@ export const resolveSourceOutputLayerPath = (
     : lookup.kind === "notKind" ? { ...resolution, layerFailure: "notLayer" } : resolution;
 };
 
-/** Resolve an authored Style color member to its exact public slot and
- * original declaration, never to the caller's same-spelling binding. */
-export const resolveSourceStylePaletteReceiver = (
+/** Resolve the authored receiver and its callee in the same Module scope.
+ * The caller still has to prove the selected public slot and backing. */
+export const resolveSourcePublicModuleMemberReceiver = (
   index: SourceLexicalNamespaceIndex,
   statementIndex: number,
   receiverPath: DslReferencePath,
@@ -1054,6 +1054,8 @@ export const resolveSourceStylePaletteReceiver = (
   if (runtime && (!owner || !documentId)) return null;
   return { receiver, instance, definition, owner, documentId };
 };
+
+export const resolveSourceStylePaletteReceiver = resolveSourcePublicModuleMemberReceiver;
 
 export const resolveSourcePublicStyleColorConst = (
   index: SourceLexicalNamespaceIndex,
