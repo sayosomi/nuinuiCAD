@@ -118,7 +118,7 @@ import { immutableCarryCollectionValueId } from "./immutableCarryIdentity";
 import { scanScalarSourceLiteral } from "./literalScanner";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { optionalMatchBinderId } from "./optionalMatchBinder";
-import { geometryPropertiesIn } from "./typedDependencyGraph";
+import { eagerDirectPathDistanceRecipeDependencies, geometryPropertiesIn } from "./typedDependencyGraph";
 import { parseDslSourceReference } from "../dsl/dslReferenceTokens";
 import { resolveSourceLexicalPath, sourceStyleIdentity } from "../dsl/sourceLexicalNamespaceIndex";
 import { stylePaintIdentity } from "../dsl/dslModuleStyleParameterResolution";
@@ -288,7 +288,7 @@ const scalarTypeOf = (type: ModuleDefinitionSemantic["parameters"][number]["type
     : null;
 
 const pathKey = (path: readonly string[]) => encodeIdentityTuple(["instance", ...path]);
-const moduleCollectionValueIdFor = (path: readonly string[], valueId: string) =>
+export const moduleCollectionValueIdFor = (path: readonly string[], valueId: string) =>
   `module-collection:${encodeIdentityTuple([...path, valueId])}`;
 
 const mappedRecordMemberValueIdFor = (collectionValueId: string, index: number): string =>
@@ -7230,11 +7230,12 @@ export const compileModuleScalarRuntime = ({
         if (!site.parameterKey) continue;
         const { references, geometryProperties, geometryBuiltinArguments } = site.expression;
         const geometryOnly = references.length === 0;
-        // A numeric recipe coordinate can depend solely on a resolved
-        // geometry property. The existing recipe dependency planner admits
-        // those properties, but does not yet schedule geometry builtin
-        // operands. Keep a partial builtin binding out of this path.
-        if (geometryOnly && (
+        const ast = site.expression.ast;
+        const directLocalMeasurement = geometryOnly && geometryProperties.length === 0 &&
+          ast.kind === "call" && ast.name === "pathDistance" && geometryBuiltinArguments.length === 3 &&
+          geometryBuiltinArguments.every(({ builtinName, reference }) => builtinName === "pathDistance" &&
+            reference.resolution === "resolved" && reference.target?.kind === "sourceGeometry" && reference.target.stagePath?.length);
+        if (geometryOnly && !directLocalMeasurement && (
           geometryProperties.length === 0 || geometryBuiltinArguments.length > 0 ||
           geometryProperties.some(property => property.resolution !== "resolved" || !property.target)
         )) continue;
@@ -7251,12 +7252,25 @@ export const compileModuleScalarRuntime = ({
             return resolved;
           },
           (target) => collectionLengthForTargetContext(target, context),
-          (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
+          (occurrence) => {
+            const resolved = resolvedGeometryBuiltinForContext(occurrence, context);
+            if (!directLocalMeasurement || !resolved) return resolved;
+            const sourceTarget = occurrence.reference.target;
+            const origin = moduleMaterialization.originByRuntimeElementId.get(resolved.statementId);
+            if (sourceTarget?.kind !== "sourceGeometry" || (resolved.kind !== undefined && resolved.kind !== "drawable") ||
+                origin?.kind !== "moduleBody" || origin.sourceStatementId !== sourceTarget.statementId ||
+                origin.moduleDefinitionStatementId !== context.definition.statementId ||
+                origin.instancePath.length !== context.path.length ||
+                origin.instancePath.some((part, index) => part !== context.path[index])) return undefined;
+            return resolved;
+          },
           (valueId) => collectionValueIdFor(valueId, context),
           (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
           (target) => recordParameterCollectionForTargetContext(target, context)
         );
-        if (geometryOnly) {
+        if (directLocalMeasurement) {
+          if (!eagerDirectPathDistanceRecipeDependencies(lowered.expression)) continue;
+        } else if (geometryOnly) {
           // The existing recipe planner schedules eager authored # properties
           // with concrete runtime owners. Do not introduce a typed sidecar
           // when that same canonical walker cannot prove its dependencies.

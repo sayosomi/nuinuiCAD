@@ -1,5 +1,7 @@
+import type { OutputLayerReference, PrintOutput, SvgOutput } from "../model/cadDocumentTypes";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
+import type { ScopeId } from "../scalars/lexicalScopeIndex";
 import type { CadElement, LineEndpointReference, PointAnchor } from "../types/geometry";
 import { isDerivedPointKeyForGeometryCategory, isLineEndpointPointKey, isLineLikeElement, isPointElement } from "../model/pointAnchors";
 import { getParameterValue, getPointAnchor } from "../parameters/parameterAccess";
@@ -7,17 +9,42 @@ import { dslValueTypeForParameterDefinition, getParameterDefinitions } from "../
 import { constructionFor } from "./dslConstructions";
 import { parseBezierKnots } from "./dslBezierKnots";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
+import { modifierPublicColorReference, parseModifierConstLiteral } from "./dslModifierAuthoring";
+import { resolveDslPublicLayerVisibilityTarget } from "./dslLayerVisibility";
+import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
-import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import type { GeometryValueProgramNode, GeometryValueProgramTarget } from "./moduleGeometryValueProgram";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement, type ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
 import { unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type { ModuleGeometryConstructionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryValueExpressionSemantic, ModuleGeometryValueSemantic } from "./moduleSemanticTypes";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { resolveModuleExportEntryTarget } from "./moduleLexicalResolution";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicLayer, resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver, sourcePublicLayerSelectionIdentity, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+
+/** Only ordinary root, named Group, and named-part namespaces are spellable here. */
+export const referenceSpellingGroupPath = (
+  compiled: CompiledDslDocument,
+  namespace: SourceLexicalNamespaceIndex,
+  scopeId: ScopeId | undefined,
+  boundary = namespace.scopeIndex.rootScopeId,
+  includeNamedExtract = true
+): string[] | null => {
+  const groups: string[] = [];
+  const index = namespace.scopeIndex;
+  while (scopeId !== boundary) {
+    const scope = scopeId === undefined ? undefined : index.scopes.get(scopeId);
+    if ((scope?.kind !== "group" && (!includeNamedExtract || scope?.kind !== "extract")) || scope.openingStatementIndex === null || scope.parentId === null) return null;
+    const opener = compiled.statements[scope.openingStatementIndex];
+    if ((opener?.kind !== "group" && opener?.kind !== "extract") || !opener.name) return null;
+    groups.push(opener.name);
+    scopeId = scope.parentId;
+  }
+  return groups.reverse();
+};
 
 type ListMembers = { readonly authored: readonly string[]; readonly projected: readonly unknown[] };
 
@@ -371,6 +398,405 @@ export const pointOffsetSpellingSiteAt = (
     if (operand) hits.push(operand);
   }
   return hits.length === 1 ? hits[0]! : null;
+};
+
+/** Output and placement arrays are appended in source order by the compiler.
+ * Borrow stable statement IDs, not the authored ordinal of a filtered product. */
+export const orderedProductFor = <T extends { id: string }>(
+  products: readonly T[], reverse: ReadonlyMap<string, number>, statementIndex: number, id: string
+): T | null => {
+  let low = 0, high = products.length;
+  while (low < high) {
+    const mid = low + Math.floor((high - low) / 2);
+    const index = reverse.get(products[mid]!.id);
+    if (index === undefined) return null;
+    if (index < statementIndex) low = mid + 1;
+    else high = mid;
+  }
+  const product = products[low];
+  if (product?.id !== id ||
+      (low > 0 && !((reverse.get(products[low - 1]!.id) ?? Infinity) < statementIndex)) ||
+      (low + 1 < products.length && !((reverse.get(products[low + 1]!.id) ?? -Infinity) > statementIndex))) return null;
+  return product;
+};
+
+/** Exact authored placement, not the ordinal among successfully compiled placements. */
+export const sourcePlacementFor = (compiled: CompiledDslDocument, use: DslStatement, useIndex: number, id: string) => {
+  if (use.kind !== "place" || !compiled.document) return null;
+  const map = compiled.statementMap;
+  const reverse = map?.statementIndexByStatementId;
+  if (!map || !reverse || reverse.get(id) !== useIndex) return null;
+  const ownerIndex = use.enclosing?.statementIndex;
+  const layoutId = ownerIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(ownerIndex);
+  if (ownerIndex === undefined || !layoutId || reverse.get(layoutId) !== ownerIndex ||
+      compiled.statements[ownerIndex]?.kind !== "layout" ||
+      map.byKey.get(`layout:${layoutId}`)?.statementIndex !== ownerIndex) return null;
+  const layout = orderedProductFor(compiled.document.layouts, reverse, ownerIndex, layoutId);
+  const placement = layout && orderedProductFor(layout.placements, reverse, useIndex, id);
+  return placement ? { placement, ownerIndex } : null;
+};
+
+/** Use only the selected saved Layer owner in the exact current graph. */
+const savedLayerSpellingOwner = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, documentId: DocumentId | undefined
+) => {
+  const runtime = compiled.moduleRuntimeContext;
+  const root = runtime?.documentFor(runtime.rootDocumentId);
+  const owner = runtime?.documentFor(documentId);
+  const id = compiled.statementMap?.statementIdByStatementIndex?.get(useIndex);
+  if (!runtime?.valid || !documentId || documentId === runtime.rootDocumentId ||
+      compiled.moduleSemanticAnalysis?.documentId !== runtime.rootDocumentId ||
+      root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
+      root.source.normalizedSource !== source.normalizedSource || !id || root.statementIdByStatementIndex.get(useIndex) !== id ||
+      owner?.source.kind !== "dependency-saved" || owner.sourceIdentity.kind !== "dependency-saved" ||
+      owner.sourceIdentity.savedSourceFingerprint !== owner.source.savedSourceFingerprint) return undefined;
+  return owner;
+};
+
+/** For an already compiled public selector, a different lexical spelling
+ * must reach the same caller-side instance. The export slot, its namespace
+ * and its defining-document backing stay unchanged. */
+const publicOutputLayerSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number,
+  layer: OutputLayerReference, from: number
+) => {
+  const publicLayer = layer.publicLayer;
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const ids = compiled.statementMap?.statementIdByStatementIndex;
+  const indexes = compiled.statementMap?.statementIndexByStatementId;
+  const runtime = compiled.moduleRuntimeContext;
+  if (!publicLayer || !namespace || !ids || !indexes || !analysis) return null;
+  const reference = parseDslAuthoredGeometryOperandReference(layer.reference);
+  const member = reference?.postfix?.length === 1 ? reference.postfix[0] : undefined;
+  if (!reference || member?.kind !== "member" || member.optional || member.name !== publicLayer.slotName ||
+      reference.pathRange.start !== 0 || reference.path.segments.length < 2) return null;
+  const range = { from, to: from + reference.pathRange.end };
+  if (source.normalizedSource.slice(range.from, range.to) !== reference.pathText ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+
+  const selected = resolveSourcePublicLayer(namespace, useIndex, reference.path, member.name, analysis, runtime);
+  const declaration = selected?.receiver.segments.at(-1);
+  if (!selected || declaration?.kind !== "moduleInstance") return null;
+  const owner = savedLayerSpellingOwner(source, compiled, useIndex, selected.documentId);
+  if (runtime ? !owner : publicLayer.documentId !== undefined) return null;
+  const definitionIds = owner?.statementIdByStatementIndex ?? ids;
+  const definitionStatements = owner?.statements ?? compiled.statements;
+  const { instance, definition, slot } = selected;
+  if (instance.callerModuleDefinitionStatementId !== null || selected.documentId !== publicLayer.documentId ||
+      publicLayer.receiverStatementId !== instance.statementId || publicLayer.moduleStatementId !== definition.statementId ||
+      publicLayer.instancePath.length !== selected.instancePath.length ||
+      !publicLayer.instancePath.every((value, index) => value === selected.instancePath[index]) ||
+      declaration.statementIndex !== instance.statementIndex || indexes.get(instance.statementId) !== instance.statementIndex ||
+      definitionIds.get(definition.statementIndex) !== definition.statementId ||
+      (runtime ? definition.identity?.documentId !== owner?.documentId
+        : definition.documentId !== undefined && definition.documentId !== analysis.documentId) ||
+      !slot.layerKeywordSpan || !slot.publicLayerKeywordSpan || slot.name !== publicLayer.slotName ||
+      slot.targetStatementId !== publicLayer.layerStatementId ||
+      slot.blockStatementId !== publicLayer.slotBlockStatementId || slot.entryIndex !== publicLayer.slotEntryIndex ||
+      definitionIds.get(slot.blockStatementIndex) !== slot.blockStatementId ||
+      definitionStatements[slot.blockStatementIndex]?.enclosing?.statementIndex !== definition.statementIndex) return null;
+  const target = resolveModuleExportEntryTarget({
+    sourceNamespace: owner?.sourceLexicalNamespace ?? namespace,
+    stableStatementIdByIndex: definitionIds,
+    parameterOverlays: [{ bodyScopeId: definition.bodyScopeId, value: definition,
+      parameters: definition.parameters.map(parameter => ({ index: parameter.parameterIndex, name: parameter.name, value: parameter })) }]
+  }, slot.blockStatementIndex, definition.bodyScopeId, slot.targetSegments.map(segment => segment.name), true);
+  if (target.kind !== "resolved" || target.declarations.length !== slot.declarationStatementIds.length ||
+      !target.declarations.every((segment, index) => segment.statementId === slot.declarationStatementIds[index])) return null;
+  const backing = target.declarations.at(-1);
+  if (backing?.kind !== "layer" || backing.statementId !== slot.targetStatementId ||
+      backing.statementIndex !== slot.targetStatementIndex || definitionIds.get(backing.statementIndex) !== backing.statementId ||
+      selected.declaration.statementId !== backing.statementId ||
+      backing.name !== layer.name || backing.scopeId !== layer.scopeId ||
+      layer.identity !== sourcePublicLayerSelectionIdentity(publicLayer.instancePath, selected.documentId, backing.statementId)) return null;
+  const candidateProof = (path: DslReferencePath): boolean => {
+    const candidate = resolveSourcePublicLayer(namespace, useIndex, path, member.name, analysis, runtime);
+    return candidate?.instance === instance && candidate.definition === definition && candidate.slot === slot &&
+      candidate.declaration === selected.declaration && candidate.documentId === selected.documentId;
+  };
+  return { reference, range, declaration, terminalNamespace: undefined, candidateProof };
+};
+
+/** The existing public visibility compiler emits successful settings in
+ * authored statement order. Borrow that selected row and canonical export
+ * resolver; never traverse unrelated Layers or runtime occurrences. */
+export const publicLayerVisibilityReceiverSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const use = compiled.statements[useIndex];
+  const doc = compiled.document;
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis;
+  if (use?.kind !== "layerDeclaration" || use.configuration?.kind !== "public" || !use.nameSpan ||
+      use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision ||
+      !doc || !namespace || !analysis ||
+      !doc.sourceLayerVisibilityValues?.has(useIndex)) return null;
+  const id = map.statementIdByStatementIndex?.get(useIndex);
+  if (!id || map.statementIndexByStatementId?.get(id) !== useIndex) return null;
+  const runtime = compiled.moduleRuntimeContext;
+  const rows = doc.sourcePublicLayerVisibilityConfigurations;
+  if (!rows) return null;
+  let low = 0, high = rows.length;
+  while (low < high) {
+    const mid = low + Math.floor((high - low) / 2);
+    if (rows[mid]!.statementIndex < useIndex) low = mid + 1;
+    else high = mid;
+  }
+  const row = rows[low];
+  if (row?.statementIndex !== useIndex || row.reference !== use.configuration.reference ||
+      (low > 0 && rows[low - 1]!.statementIndex >= useIndex) ||
+      (low + 1 < rows.length && rows[low + 1]!.statementIndex <= useIndex) || row.instancePath.length !== 1) return null;
+  const selected = resolveDslPublicLayerVisibilityTarget(namespace, useIndex, row.reference, analysis, runtime);
+  if (!selected || selected.proof.documentId !== row.definitionDocumentId ||
+      selected.proof.instancePath.length !== row.instancePath.length ||
+      selected.proof.instancePath[0] !== row.instancePath[0] ||
+      selected.proof.declaration.statementId !== row.layerStatementId ||
+      selected.proof.instance.callerModuleDefinitionStatementId !== null) return null;
+  const { authored, member, proof } = selected;
+  const owner = savedLayerSpellingOwner(source, compiled, useIndex, proof.documentId);
+  if (runtime ? !owner : row.definitionDocumentId !== undefined) return null;
+  const parsed = parseDslSourceReference(authored.pathText);
+  if (parsed.kind !== "valid" || parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null ||
+      parsed.reference.pathText !== authored.pathText) return null;
+  const offset = use.nameSpan.start;
+  const physical = exactPhysicalSpan(compiled.spans, use, {
+    start: offset + authored.pathRange.start, end: offset + authored.pathRange.end
+  });
+  const name = exactPhysicalSpan(compiled.spans, use, use.nameSpan);
+  const range = physical?.segments[0];
+  const whole = name?.segments[0];
+  if (!range || !whole || physical?.sourceRevision !== source.sourceRevision || name?.sourceRevision !== source.sourceRevision ||
+      physical.segments.length !== 1 || name.segments.length !== 1 || range.from !== whole.from ||
+      source.normalizedSource.slice(whole.from, whole.to) !== row.reference ||
+      source.normalizedSource.slice(range.from, range.to) !== authored.pathText ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const declaration = proof.receiver.segments.at(-1);
+  if (!declaration || declaration.kind !== "moduleInstance" || declaration.statementId !== proof.instance.statementId ||
+      map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex) return null;
+  const candidateProof = (path: DslReferencePath) => {
+    const next = resolveSourcePublicLayer(namespace, useIndex, path, member.name, analysis, runtime);
+    return next?.instance === proof.instance && next.definition === proof.definition &&
+      next.slot === proof.slot && next.declaration === proof.declaration && next.documentId === proof.documentId;
+  };
+  return { reference: parsed.reference, range, declaration, terminalNamespace: undefined, candidateProof };
+};
+
+/** Match the root Style compiler's active color property and exact export.
+ * A receiver edit must keep the instance as well as the public color slot. */
+export const publicStyleColorSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const use = compiled.statements[useIndex];
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis;
+  const map = compiled.statementMap;
+  const runtime = compiled.moduleRuntimeContext;
+  const ownerIndex = use?.enclosing?.statementIndex;
+  if (use?.kind !== "modifierProperty" || ownerIndex === undefined || !compiled.document ||
+      !namespace || !analysis || map?.sourceRevision !== source.sourceRevision ||
+      (runtime && (!runtime.valid || analysis.documentId !== runtime.rootDocumentId))) return null;
+  const owner = compiled.statements[ownerIndex];
+  const ownerId = map.statementIdByStatementIndex?.get(ownerIndex);
+  const scopeId = namespace.scopeIndex.scopeOfStatement.get(ownerIndex);
+  const scope = scopeId ? namespace.scopeIndex.scopes.get(scopeId) : undefined;
+  if (owner?.kind !== "modifierDefinition" || !ownerId || map.statementIndexByStatementId?.get(ownerId) !== ownerIndex ||
+      (scope?.kind !== "root" && scope?.kind !== "group") ||
+      !namespace.declarationsByScopeAndName.get(scope.id)?.get(owner.name)?.some(entry =>
+        entry.kind === "style" && entry.statementId === ownerId && entry.statementIndex === ownerIndex)) return null;
+  const root = runtime?.documentFor(runtime.rootDocumentId);
+  if (runtime && (root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
+      root.source.normalizedSource !== source.normalizedSource || root.statementIdByStatementIndex.get(ownerIndex) !== ownerId)) return null;
+  const property = use.property;
+  if (owner.properties.find(entry => entry.key === property.key) !== property) return null;
+  const authored = modifierPublicColorReference(property.key, property.value);
+  if (!authored) return null;
+  const { receiver, member } = authored;
+  const parsed = parseDslSourceReference(receiver.pathText);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== receiver.pathText) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, {
+    start: property.valueSpan.start + receiver.pathRange.start, end: property.valueSpan.start + receiver.pathRange.end
+  });
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== receiver.pathText ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const resolve = (path: DslReferencePath) => {
+    const palette = resolveSourceStylePaletteReceiver(namespace, ownerIndex, path, analysis, runtime);
+    return palette && resolveSourcePublicStyleColorConst(namespace, palette, member.name);
+  };
+  const proof = resolve(receiver.path);
+  const declaration = proof?.receiver.segments.at(-1);
+  if (!proof || proof.instance.callerModuleDefinitionStatementId !== null ||
+      declaration?.kind !== "moduleInstance" || declaration.statementId !== proof.instance.statementId ||
+      map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex ||
+      proof.backing.statement.kind !== "typedDeclaration" ||
+      parseModifierConstLiteral(property.key, proof.backing.statement.initializer).kind !== "fixed") return null;
+  if (runtime) {
+    const identity = proof.instance.callee?.definitionIdentity;
+    const owner = proof.owner;
+    if (!identity || !owner || proof.documentId !== identity.documentId ||
+        owner.documentId !== identity.documentId || proof.definition.identity?.localIdentity !== identity.localIdentity ||
+        root?.statementIdByStatementIndex.get(declaration.statementIndex) !== declaration.statementId ||
+        owner.statementIdByStatementIndex.get(proof.slot.blockStatementIndex) !== proof.slot.blockStatementId ||
+        owner.statementIdByStatementIndex.get(proof.slot.targetStatementIndex) !== proof.backing.statementId ||
+        (owner === root ? owner.source.kind !== "root-current" : owner.source.kind !== "dependency-saved" ||
+          owner.sourceIdentity.kind !== "dependency-saved" ||
+          owner.source.savedSourceFingerprint !== owner.sourceIdentity.savedSourceFingerprint)) return null;
+  }
+  const candidateProof = (path: DslReferencePath) => {
+    if (path.absolute && source.normalizedSource[range.from - 1] === ":") return false;
+    const next = resolve(path);
+    return next?.instance === proof.instance && next.definition === proof.definition &&
+      next.slot === proof.slot && next.backing === proof.backing && next.owner === proof.owner;
+  };
+  return { reference: parsed.reference, range, declaration, candidateProof, terminalNamespace: undefined };
+};
+
+export const outputOrPlacementReferenceSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const use = compiled.statements[useIndex];
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const doc = compiled.document;
+  if ((use?.kind !== "print" && use?.kind !== "svg" && use?.kind !== "place") || !doc || !namespace || !map ||
+      map.sourceRevision !== source.sourceRevision || use.sourceRevision !== source.sourceRevision ||
+      caret < use.documentRange.from || caret > use.documentRange.to) return null;
+  const id = map.statementIdByStatementIndex?.get(useIndex);
+  const reverse = map.statementIndexByStatementId;
+  if (!id || !reverse || reverse.get(id) !== useIndex) return null;
+  const occurrenceAt = (raw: string, logical: DslSpan) => {
+    const physical = exactPhysicalSpan(compiled.spans, use, logical);
+    const range = physical?.segments[0];
+    return physical?.sourceRevision === source.sourceRevision && physical.segments.length === 1 && range &&
+      source.normalizedSource.slice(range.from, range.to) === raw &&
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) !== "none" ? { raw, range } : null;
+  };
+  const attrAt = (key: "layout" | "origin") => {
+    const matching = use.attrs.filter(attr => attr.key === key);
+    const attr = matching.length === 1 ? matching[0] : undefined;
+    return attr ? occurrenceAt(attr.value, { start: attr.valueStart, end: attr.valueEnd }) : null;
+  };
+  const prove = (
+    raw: string, range: { from: number; to: number }, expectedId: string,
+    kind: "layout" | "group" | "geometry" | "layer"
+  ) => {
+    const parsed = parseDslSourceReference(raw);
+    if (parsed.kind !== "valid" || parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null ||
+        parsed.reference.pathText !== raw) return null;
+    const terminalNamespace: "layer" | undefined = kind === "layer" ? "layer" : undefined;
+    const result = resolveSourceLexicalPathSegments(namespace, useIndex, parsed.reference.path, { terminalNamespace });
+    const declaration = result.segments.at(-1);
+    if (result.lookup.kind !== "resolved" || declaration?.kind !== kind || declaration.statementId !== expectedId) return null;
+    return { reference: parsed.reference, range, declaration, terminalNamespace };
+  };
+
+  if (use.kind === "place") {
+    const selected = sourcePlacementFor(compiled, use, useIndex, id);
+    const placement = selected?.placement;
+    if (!placement) return null;
+    const groupIndex = map.byElementId.get(placement.groupId)?.statementIndex;
+    const groupId = groupIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(groupIndex);
+    if (groupIndex === undefined || !groupId || reverse.get(groupId) !== groupIndex ||
+        compiled.sourceElementsByStatementIndex.get(groupIndex)?.id !== placement.groupId) return null;
+    const targetSpan = use.payloadSpans.group;
+    const group = targetSpan ? occurrenceAt(use.group, targetSpan) : null;
+    const origin = attrAt("origin");
+    if (group && origin) return null;
+    if (group) return prove(group.raw, group.range, groupId, "group");
+    if (!origin) return null;
+    if (placement.origin.kind === "localOrigin") return prove(origin.raw, origin.range, groupId, "group");
+    const pointIndex = map.byElementId.get(placement.origin.pointId)?.statementIndex;
+    const pointId = pointIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(pointIndex);
+    const point = pointIndex === undefined ? undefined : compiled.sourceElementsByStatementIndex.get(pointIndex);
+    if (!pointId || reverse.get(pointId) !== pointIndex || !point || !isPointElement(point) ||
+        point.id !== placement.origin.pointId) return null;
+    return prove(origin.raw, origin.range, pointId, "geometry");
+  }
+
+  if (map.byKey.get(`${use.kind}:${id}`)?.statementIndex !== useIndex) return null;
+  const outputs: readonly (PrintOutput | SvgOutput)[] = use.kind === "print" ? doc.printOutputs : doc.svgOutputs;
+  const output = orderedProductFor(outputs, reverse, useIndex, id);
+  if (!output) return null;
+  const selected = selectDslCaretTarget(output.layers.map(layer => ({
+    layer, span: { from: layer.sourceSpan.start, to: layer.sourceSpan.end }
+  })), caret, source.normalizedSource.length);
+  const layout = attrAt("layout");
+  if (layout && selected) return null;
+  if (layout) {
+    const index = reverse.get(output.layoutId);
+    if (index === undefined || map.byKey.get(`layout:${output.layoutId}`)?.statementIndex !== index ||
+        !orderedProductFor(doc.layouts, reverse, index, output.layoutId)) return null;
+    return prove(layout.raw, layout.range, output.layoutId, "layout");
+  }
+  if (!selected || selected.layer.scopeId === "builtin" ||
+      selected.span.from < use.documentRange.from || selected.span.to > use.documentRange.to ||
+      source.normalizedSource.slice(selected.span.from, selected.span.to) !== selected.layer.reference) return null;
+  if (selected.layer.publicLayer) return publicOutputLayerSpellingSiteAt(
+    source, compiled, useIndex, caret, selected.layer, selected.span.from);
+  const layer = prove(selected.layer.reference, selected.span, selected.layer.identity, "layer");
+  return layer?.declaration.name === selected.layer.name && layer.declaration.scopeId === selected.layer.scopeId ? layer : null;
+};
+
+/** The authored list is in the selected statement. Expanded runtimes are
+ * not member ordinals, and are deliberately never read by this query. */
+export const mirrorCopySpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const statement = compiled.statements[useIndex];
+  const namespace = compiled.sourceLexicalNamespace;
+  const map = compiled.statementMap;
+  if (!compiled.document || !namespace || !map || statement?.kind !== "element" ||
+      statement.type !== "symmetricCopyLine" || statement.construction !== "mirrorCopy" ||
+      statement.sourceRevision !== source.sourceRevision || map.sourceRevision !== source.sourceRevision ||
+      caret < statement.documentRange.from || caret > statement.documentRange.to) return null;
+  const id = map.statementIdByStatementIndex?.get(useIndex);
+  if (!id || map.statementIndexByStatementId?.get(id) !== useIndex) return null;
+  const index = namespace.scopeIndex;
+  const boundaryFor = (start: string | undefined) => {
+    for (let scopeId = start; scopeId;) {
+      const scope = index.scopes.get(scopeId);
+      if (!scope) return null;
+      if (scope.kind === "root" || scope.kind === "module") return scope;
+      if (scope.kind !== "group" && scope.kind !== "extract") return null;
+      scopeId = scope.parentId ?? undefined;
+    }
+    return null;
+  };
+  const boundary = boundaryFor(index.scopeOfStatement.get(useIndex));
+  if (!boundary) return null;
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  const valueSpan = statement.payloadSpans.baseLines;
+  if (!logical || !valueSpan) return null;
+  const members = inlineMembers(logical.logicalText, valueSpan, false);
+  if (!members) return null;
+  const picks = members.flatMap(span => {
+    const physical = exactPhysicalSpan(compiled.spans, statement, span);
+    const range = physical?.segments[0];
+    if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+        classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return [];
+    const raw = logical.logicalText.slice(span.start, span.end);
+    return source.normalizedSource.slice(range.from, range.to) === raw ? [{ raw, span: range }] : [];
+  });
+  const selected = selectDslCaretTarget(picks, caret, source.normalizedSource.length);
+  if (!selected) return null;
+  const parsed = parseDslSourceReference(selected.raw);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== selected.raw || parsed.reference.property !== null ||
+      parsed.reference.occurrenceIndex !== null ||
+      (boundary.kind === "module" && parsed.reference.path.absolute)) return null;
+  const resolved = resolveSourceLexicalPathSegments(namespace, useIndex, parsed.reference.path);
+  const declaration = resolved.segments.at(-1);
+  if (resolved.lookup.kind !== "resolved" || !declaration || boundaryFor(declaration.scopeId)?.id !== boundary.id) return null;
+  if (declaration.kind === "group") {
+    const group = mirrorCopyGroupDeclarationAt(namespace, useIndex, selected.raw);
+    if (group?.statementId !== declaration.statementId) return null;
+  } else if (declaration.kind !== "geometry" || declaration.statement.kind !== "element" ||
+      declaration.statement.type === "symmetricCopyLine" ||
+      !isModuleGeometryInterfaceAssignable(moduleGeometryInterfaceTypeOfElement(declaration.statement), "path")) return null;
+  return { reference: parsed.reference, range: selected.span, declaration, terminalNamespace: undefined,
+    closedScopeId: boundary.kind === "module" ? boundary.id : undefined };
 };
 
 export const ordinaryReferenceSpellingSiteAt = (

@@ -1,6 +1,6 @@
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, queryDslCompletion, queryDslDefinition, queryDslFormatting, queryDslReferences, planDslRenameEditsResult } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, queryDslCompletion, queryDslDefinition, queryDslFormatting, queryDslReferences, queryDslReferenceSpellingEdits, planDslRenameEditsResult } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, buildMultiDocumentSemanticOccurrenceIndex,
   createMultiDocumentModuleRenameDocumentProof, documentIdFromHost, planMultiDocumentRename,
@@ -36,7 +36,8 @@ const assertFixedStyle = (compiled: ReturnType<typeof compileDslDocument>, fillH
 
 const compileSavedPalette = async (
   saved: string, fingerprint: string,
-  buildSource?: (defaultSource: string) => string
+  buildSource?: (defaultSource: string) => string,
+  rootStatementIdByStatementIndex?: ReadonlyMap<number, string>
 ) => {
   const defaultSource = ["nui 1", 'import "./palette.nui" as paletteLib',
     ...face("paletteLib::ThreadPalette", "Palette.DMC14", "Palette.DMC300")].join("\n");
@@ -53,7 +54,7 @@ const compileSavedPalette = async (
   };
   const graph = await buildMultiDocumentImportGraph({
     root: { kind: "root-current", documentId, normalizedSource: source, sourceRevision: 1 },
-    stagedAuthoredEndpoint: true, loader,
+    stagedAuthoredEndpoint: true, loader, rootStatementIdByStatementIndex,
     savedDependencyStatementIdsForDocument: () => new Map([
       [1, "palette-module"], [2, "palette-light"], [3, "palette-dark"], [4, "palette-export"]
     ]),
@@ -395,4 +396,35 @@ it("#2416 resolves exact public background identities in a saved palette", async
   const formatted = [...edits].sort((a,b)=>b.range.from-a.range.from).reduce((current,edit)=>
     current.slice(0,edit.range.from)+edit.newText+current.slice(edit.range.to),text);
   expect(formatted).toContain("background: Palette.DMC14,");
+});
+
+const savedRootPaletteSource = (receiver: string) => [
+  "nui 1", 'import "./palette.nui" as library',
+  "group Colors {", "  instance Palette = library::ThreadPalette()", "  style Hair {",
+  `    fill: ${receiver}.DMC14,`, "  }",
+  "  line Closed[Hair] = polyline(points: [(0,0),(20,0),(20,20)], closed: true)", "}"
+].join("\n");
+
+it.each([
+  ["Palette", "expand", "::Colors::Palette"], ["::Colors::Palette", "shorten", "Palette"]
+] as const)("preserves a saved palette's authored public slot when rewriting %s", async (receiver, direction, replacement) => {
+  const source = savedRootPaletteSource(receiver);
+  const caller = await compileSavedPalette(palette, "palette-v1", () => source);
+  expect(caller.diagnostics).toEqual([]);
+  const from = source.lastIndexOf(receiver);
+  const edit = queryDslReferenceSpellingEdits({ normalizedSource: source, sourceRevision: 1 }, caller, from + 2)[direction];
+  expect(edit).toEqual({ from, to: from + receiver.length, expectedText: receiver, newText: replacement });
+  expect(queryDslReferenceSpellingEdits({ normalizedSource: source, sourceRevision: 2 }, caller, from + 2)).toEqual({});
+  const changed = source.slice(0, edit!.from) + edit!.newText + source.slice(edit!.to);
+  expect(changed).toBe(savedRootPaletteSource(replacement));
+  const runtime = caller.moduleRuntimeContext;
+  const rootIds = runtime?.documentFor(runtime.rootDocumentId)?.statementIdByStatementIndex;
+  expect(rootIds).toBeDefined();
+  const after = await compileSavedPalette(palette, "palette-v1", () => changed, rootIds);
+  expect(after.diagnostics).toEqual([]);
+  expect(after.document?.modifiers).toEqual(caller.document?.modifiers);
+  expect(after.document?.modifiers?.[0]).toMatchObject({
+    fill: { kind: "fixed", hex: "#d0fbb2" },
+    scalarSources: { fill: { identity: expect.stringContaining("palette.nui"), name: "DMC14" } }
+  });
 });

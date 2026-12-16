@@ -183,7 +183,8 @@ use line_geometry_input::{
 use line_intersections::is_self_intersecting_closed_path;
 use line_tangent_offset_point_evaluator::evaluate_line_tangent_offset_point;
 use numeric_binding_runtime::{
-    apply_numeric_bindings, apply_numeric_bindings_for_drawable_inspection,
+    apply_numeric_bindings, apply_numeric_bindings_at_recipe_position,
+    apply_numeric_bindings_for_drawable_inspection,
     apply_numeric_bindings_for_transformation_inspection, apply_numeric_bindings_in_frame,
     validate_scoped_numeric_bindings_payload, ValidatedNumericBinding,
 };
@@ -2878,7 +2879,22 @@ fn execute_transformation_invocation(
     });
     let mut observed = None;
     let scalar_materialized = if let Some(entries) = numeric_entries_by_element_id.get(recipe_id) {
-        let Some(resolver) = scalar_binding_resolver else {
+        let materialized_module = recipe
+            .get("runtimeInstancePath")
+            .and_then(Value::as_array)
+            .is_some_and(|path| !path.is_empty());
+        let measurements_only = materialized_module
+            && !entries.is_empty()
+            && entries
+                .iter()
+                .all(ValidatedNumericBinding::is_binding_free_direct_path_distance);
+        let empty_resolver = geometry_value_runtime::EmptyBindingResolver;
+        // This binding-free expression needs geometry stages, not a
+        // canonical scalar-program resolver.
+        let resolver = scalar_binding_resolver.or_else(|| {
+            measurements_only.then_some(&empty_resolver as &dyn ScalarDocumentBindingResolver)
+        });
+        let Some(resolver) = resolver else {
             state.errors.push(geometry_error(
                 &raw_synthetic,
                 "transformation numeric bindings require the compiled scalar binding resolver"
@@ -2902,6 +2918,23 @@ fn execute_transformation_invocation(
                 state,
                 &request.selector,
                 &mut observed,
+            )
+        } else if materialized_module
+            && entries
+                .iter()
+                .any(ValidatedNumericBinding::is_binding_free_direct_path_distance)
+        {
+            let recipe_position = recipe
+                .get("runtimeSourceOrder")
+                .or_else(|| recipe.get("sourceStatementIndex"))
+                .and_then(Value::as_f64);
+            apply_numeric_bindings_at_recipe_position(
+                &raw_synthetic,
+                entries,
+                resolver,
+                source_order,
+                recipe_position,
+                state,
             )
         } else {
             apply_numeric_bindings(&raw_synthetic, Some(entries), resolver, source_order, state)
