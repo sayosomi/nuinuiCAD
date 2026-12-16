@@ -2147,6 +2147,56 @@ export const moduleRecipePropertySpellingSiteAt = (
 
 /** Source and compiler must independently agree on the current authored
  * token and its actual declaration version before any alternate is tried. */
+/** C: a direct numeric const in one root statement-if branch may change
+ * the spelling of an immutable root const, not its branch or binding version. */
+export const localConditionalConstSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
+) => {
+  if (use.kind !== "typedDeclaration" || use.bindingKind !== "const" || use.valueType?.kind !== "number" ||
+      !use.enclosing || !use.payloadSpans.initializer || !compiled.document || compiled.moduleRuntimeContext ||
+      use.sourceRevision !== source.sourceRevision) return null;
+  const namespace = compiled.sourceLexicalNamespace;
+  const map = compiled.statementMap;
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const catalog = compiled.bindingAnalysis?.catalog;
+  const graph = compiled.bindingVersions;
+  if (!namespace || !map || !semantic || !catalog || !graph || map.sourceRevision !== source.sourceRevision) return null;
+  const index = namespace.scopeIndex;
+  const scopeId = index.scopeOfStatement.get(useIndex);
+  const scope = scopeId ? index.scopes.get(scopeId) : undefined;
+  const openingIndex = use.enclosing.statementIndex;
+  if (!scope || scope.kind !== use.enclosing.branch || scope.parentId !== index.rootScopeId ||
+      scope.openingStatementIndex !== openingIndex || useIndex < scope.entryStatementIndex ||
+      useIndex >= scope.exitStatementIndex) return null;
+  const opening = compiled.statements[openingIndex];
+  const openingId = map.statementIdByStatementIndex?.get(openingIndex);
+  if (opening?.kind !== "element" || opening.type !== "conditionalGroup" || !openingId ||
+      map.statementIndexByStatementId?.get(openingId) !== openingIndex ||
+      scope.id !== `if:${openingId}:${use.enclosing.branch}`) return null;
+  const id = map.statementIdByStatementIndex?.get(useIndex);
+  if (!id || map.statementIndexByStatementId?.get(id) !== useIndex) return null;
+  const ownerId = bindingIdForStableStatementId(id);
+  const owner = catalog.bindingsById.get(ownerId);
+  const version = graph.versionsById.get(id);
+  const authored = semantic.rootScalarExpressionsByStatementId.get(id);
+  const initializer = use.payloadSpans.initializer;
+  if (owner?.kind !== "typed" || owner.mutability !== "const" || owner.resolutionMode !== "sourceLookup" ||
+      owner.statementIndex !== useIndex || owner.effectiveScopeId !== scope.id ||
+      version?.kind !== "declare" || version.scopeId !== scope.id || version.bindingId !== ownerId ||
+      version.initialState.kind !== "uncomputed" || graph.versionIdsByBindingId.get(ownerId)?.length !== 1 ||
+      version.initializer?.kind !== "reference" || version.initializer.type?.kind !== "number" ||
+      !sameSpan(version.initializer.span, initializer) || !sameSpan(version.initializer.nameSpan, initializer) ||
+      authored?.expression.type?.kind !== "number" || !sameSpan(authored.span, initializer)) return null;
+  const selected = scalarSite(source, compiled, useIndex, caret, version.initializer);
+  if (!selected) return null;
+  const result = resolvedScalarOccurrenceSpellingAt(source, compiled, use, useIndex, caret, {
+    selected, nameSpan: initializer, sourceExpression: authored.expression,
+    resolutionSite: { scopeId: scope.id, statementIndex: useIndex },
+    ownerSite: { kind: "initializer", bindingId: ownerId }, sourceOrder: version.sourceOrder
+  });
+  return result?.declaration.scopeId === index.rootScopeId ? result : null;
+};
+
 /** An authored #input# receiver is distinct from the synthetic scalar
  * reference produced by lowering. Reuse the exact compiled input binding
  * and selected source argument, never spell the internal synthetic name. */
