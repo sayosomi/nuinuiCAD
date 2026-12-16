@@ -5745,8 +5745,10 @@ describe("#2150 S0 ordinary drawable boolean carrier census", () => {
     { name: "direct false", body: [...offset("off"), offset("false", "false", "Literal")[1]!], value: "off", closed: false },
     { name: "typed true", body: [...offset("AB#length > 0"), offset("true", "false", "Literal")[1]!],
       value: "AB#length > 0", closed: true },
-    { name: "selected property poison", body: offset("bad"), value: "bad", closed: undefined, failing: "closed" },
-    { name: "other property poison", body: offset("off", "bad"), value: "off", closed: undefined, failing: "suppressTrimWarnings" }
+    { name: "selected property poison", body: [...offset("bad"), offset("false", "false", "Literal")[1]!],
+      value: "bad", closed: undefined, failing: "closed" },
+    { name: "other property poison", body: [...offset("off", "bad"), offset("off", "false", "Literal")[1]!],
+      value: "off", closed: undefined, failing: "suppressTrimWarnings" }
   ] as const;
   // Each route contains nine gates and four ordinary properties. The two
   // non-label string cases below complete the specified 28-cell census.
@@ -5771,20 +5773,33 @@ describe("#2150 S0 ordinary drawable boolean carrier census", () => {
     const statement = doc.statements[statementIndex]!;
     expect(doc.statementMap?.elementIdByStatementIndex.get(statementIndex)).toBe(p.id);
     const key = cell.kind === "gate" ? "enabled" : "closed";
-    const attr = statement.attrs.find(value => value.key === key)!;
+    const checkSourceAttr = (ownerIndex: number, key: string, expected: string) => {
+      const owner = doc.statements[ownerIndex]!;
+      const attr = owner.attrs.find(value => value.key === key)!;
+      const logical = doc.spans.sourceMap.statements.find(item => item.range.startLine === owner.line)!;
+      expect(attr.value).toBe(expected);
+      for (const [span, wanted] of [
+        [{ start: attr.keyStart, end: attr.keyStart + key.length }, key],
+        [{ start: attr.valueStart, end: attr.valueEnd }, expected]
+      ] as const) {
+        const physical = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, span);
+        expect(physical?.segments).toHaveLength(1);
+        const physicalSpan = physical!.segments[0]!;
+        expect(source.slice(physicalSpan.from, physicalSpan.to)).toBe(wanted);
+      }
+      expect(attr.physicalSpan?.sourceRevision).toBe(doc.spans.sourceMap.sourceRevision);
+      return attr;
+    };
+    checkSourceAttr(statementIndex, key, cell.value);
     const row = statement.line - 1;
-    expect(attr.value).toBe(cell.value);
-    const logical = doc.spans.sourceMap.statements.find(item => item.range.startLine === row + 1)!;
-    for (const [span, wanted] of [
-      [{ start: attr.keyStart, end: attr.keyStart + key.length }, key],
-      [{ start: attr.valueStart, end: attr.valueEnd }, cell.value]
-    ] as const) {
-      const physical = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, span);
-      expect(physical?.segments).toHaveLength(1);
-      const physicalSpan = physical!.segments[0]!;
-      expect(source.slice(physicalSpan.from, physicalSpan.to)).toBe(wanted);
+    if (cell.name === "literal true") {
+      const controlIndex = doc.statements.findIndex(statement => statement.name === "Control");
+      checkSourceAttr(controlIndex, "enabled", "false");
+      const ownerId = doc.statementMap!.elementIdByStatementIndex.get(controlIndex);
+      expect(fixture.elements.find(element => element.id === ownerId)).toMatchObject({ enabled: false });
+      expect(doc.propertyBindings?.get(`${controlIndex}:enabled`)).toBeUndefined();
+      expect(p).toMatchObject({ enabled: true });
     }
-    expect(attr.physicalSpan?.sourceRevision).toBe(doc.spans.sourceMap.sourceRevision);
     const keyColumn = sourceLines[row]!.indexOf(key + ":");
     const caret = { line: row, character: keyColumn + key.length };
     expect(queryDslEvaluationResult(doc, caret)).toBeNull();
@@ -5800,8 +5815,12 @@ describe("#2150 S0 ordinary drawable boolean carrier census", () => {
     const catalog = doc.bindingAnalysis!.catalog.bindings;
     const checkCarrier = (entries: typeof options.propertyBindingEntries, keyForCarrier: string, value: string) => {
       const rows = entries?.filter(entry => entry.elementId === p.id && entry.parameterKey === keyForCarrier) ?? [];
+      const authored = checkSourceAttr(statementIndex, keyForCarrier, value);
+      const compilerCarrier = doc.propertyBindings?.get(`${statementIndex}:${keyForCarrier}`);
+      const valueSpan = { start: authored.valueStart, end: authored.valueEnd };
       if (value === "true" || value === "false") {
         expect(rows).toHaveLength(0);
+        expect(compilerCarrier).toBeUndefined();
         return;
       }
       expect(rows).toHaveLength(1);
@@ -5809,15 +5828,23 @@ describe("#2150 S0 ordinary drawable boolean carrier census", () => {
       if (/^(on|off|bad)$/.test(value)) {
         const binding = catalog.find(item => item.name === value);
         expect(binding).toBeDefined();
+        expect(compilerCarrier).toMatchObject({
+          kind: "binding", name: value, bindingId: binding!.id,
+          type: { kind: "boolean" }, span: valueSpan, nameSpan: valueSpan
+        });
         expect(rows[0]).toMatchObject({ bindingId: binding!.id });
         expect(rows[0]?.expression).toBeUndefined();
       } else {
+        expect(compilerCarrier).toMatchObject({
+          kind: "expression", expression: rows[0]?.expression, span: valueSpan, type: { kind: "boolean" }
+        });
         expect(rows[0]?.expression).toMatchObject({
           kind: "binary",
-          span: { start: attr.valueStart, end: attr.valueEnd },
+          span: valueSpan,
           type: { kind: "boolean" },
           ...(value === "AB#length > 0"
-            ? { operator: ">", left: { kind: "geometryProperty", elementId: fixture.elements.find(e => e.name === "AB")!.id, property: "length" } }
+            ? { operator: ">", left: { kind: "geometryProperty", elementId: fixture.elements.find(e => e.name === "AB")!.id, property: "length" },
+              right: { kind: "numberLiteral", value: 0, type: { kind: "number" } } }
             : { operator: "==", left: { kind: "reference", bindingId: catalog.find(item => item.name === "on")!.id },
               right: { kind: "booleanLiteral", value: value === "on == true" } })
         });
@@ -5870,7 +5897,15 @@ describe("#2150 S0 ordinary drawable boolean carrier census", () => {
           }
         } else if (cell.closed === undefined) {
           expect(geometry, engine).toBeUndefined();
-          expect(errors.length, engine).toBeGreaterThan(0);
+          expect(errors, engine).toEqual([expect.objectContaining({
+            elementId: p.id, missingDependencyId: p.id,
+            message: expect.stringContaining(`"${cell.failing}" に紐づく変数の評価に失敗`)
+          })]);
+          const literal = fixture.elements.find(element => element.name === "Literal")!.id;
+          expect(evaluation.errors.some(error => error.elementId === literal), engine).toBe(false);
+          expect(evaluation.computedGeometry.get(literal), engine).toMatchObject({
+            kind: "offsetLine", elementId: literal, closed: false, start: { x: 0, y: -5 }, end: { x: 10, y: -5 }
+          });
         } else {
           expect(errors, engine).toEqual([]);
           const expected = { kind: "offsetLine", closed: cell.closed,
@@ -5899,13 +5934,25 @@ describe("#2150 S0 ordinary drawable boolean carrier census", () => {
     expect(compiled.diagnostics).toEqual([]);
     const image = fixture.elements.find(element => element.name === "P")!;
     const literal = fixture.elements.find(element => element.name === "Literal")!;
-    const attr = doc.statements.find(statement => statement.name === "P")!.attrs.find(entry => entry.key === "source")!;
+    const statementIndex = doc.statements.findIndex(statement => statement.name === "P");
+    expect(doc.statementMap?.elementIdByStatementIndex.get(statementIndex)).toBe(image.id);
+    const statement = doc.statements[statementIndex]!;
+    const attr = statement.attrs.find(entry => entry.key === "source")!;
     expect(attr).toMatchObject({ value: "samplePath" });
     expect(attr.physicalSpan?.sourceRevision).toBe(doc.spans.sourceMap.sourceRevision);
     expect(source.slice(attr.physicalSpan!.segments[0]!.from, attr.physicalSpan!.segments[0]!.to)).toBe("samplePath");
+    const logical = doc.spans.sourceMap.statements.find(item => item.range.startLine === statement.line)!;
+    const keySpan = physicalSpanForLogicalRange(doc.spans.sourceMap, logical,
+      { start: attr.keyStart, end: attr.keyStart + "source".length })!.segments[0]!;
+    expect(source.slice(keySpan.from, keySpan.to)).toBe("source");
     expect(image).toMatchObject({ type: "image", sourcePath: "samplePath" });
     const options = optionsFor(fixture), wire = buildRustEvaluationInput(fixture.elements, options);
     const binding = doc.bindingAnalysis!.catalog.bindings.find(item => item.name === "samplePath")!;
+    const valueSpan = { start: attr.valueStart, end: attr.valueEnd };
+    expect(doc.propertyBindings?.get(`${statementIndex}:sourcePath`)).toMatchObject({
+      kind: "binding", name: "samplePath", bindingId: binding.id, type: { kind: "string" },
+      span: valueSpan, nameSpan: valueSpan
+    });
     for (const entries of [options.propertyBindingEntries, wire.propertyBindings]) {
       expect(entries?.filter(entry => entry.elementId === image.id)).toEqual([expect.objectContaining({
         parameterKey: "sourcePath", bindingId: binding.id, expectedType: { kind: "string" }
