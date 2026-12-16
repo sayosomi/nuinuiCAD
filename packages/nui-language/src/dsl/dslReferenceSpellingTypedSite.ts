@@ -24,7 +24,7 @@ import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { layoutScaleAttrKey, placeAtAttrKey, placeNumericAttrKeys, printOverlapAttrKey, svgMarginAttrKey } from "./dslPrintLayoutAttributes";
 import { coordinateComponent } from "./dslParameterSpanScanner";
-import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, orderedProductFor, pointOffsetSpellingSiteAt, rootGeometrySpellingEndpoint, sourcePlacementFor } from "./dslReferenceSpellingSite";
+import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, orderedProductFor, pointOffsetSpellingSiteAt, referenceSpellingGroupPath, rootGeometrySpellingEndpoint, sourcePlacementFor } from "./dslReferenceSpellingSite";
 import { resolveLocalReferenceNameDeclaration } from "./dslReferenceNameSemantics";
 import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
@@ -1697,7 +1697,7 @@ const resolvedScalarExpressionSpellingAt = (
 };
 
 /** Approved shorthand A for an exact same-name scalar, point or line
- * supplied in a local root call. Never lose a checked earlier argument slot. */
+ * supplied in a local root or named Group call. Never lose a checked earlier argument slot. */
 export const rootModuleSameNameArgumentSpellingEdits = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
@@ -1707,8 +1707,10 @@ export const rootModuleSameNameArgumentSpellingEdits = (
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   if (use?.kind !== "moduleInstance" || use.sourceRevision !== source.sourceRevision ||
       !compiled.document || compiled.moduleRuntimeContext || !namespace || !map || !analysis ||
-      map.sourceRevision !== source.sourceRevision ||
-      namespace.scopeIndex.scopeOfStatement.get(useIndex) !== namespace.scopeIndex.rootScopeId) return null;
+      map.sourceRevision !== source.sourceRevision) return null;
+  const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
+  const groups = referenceSpellingGroupPath(compiled, namespace, useScope, namespace.scopeIndex.rootScopeId, false);
+  if (!useScope || !groups) return null;
   const id = map.statementIdByStatementIndex?.get(useIndex);
   const instance = id ? analysis.instancesByStatementId.get(id) : undefined;
   const callee = instance?.callee;
@@ -1746,8 +1748,21 @@ export const rootModuleSameNameArgumentSpellingEdits = (
       (!scalar && kind !== "point" && kind !== "line") || binding?.parameterValueType?.kind !== formalType?.kind ||
       binding.state !== "supplied" || binding.usesDefault || binding.argumentLabel !== argument.label ||
       !binding.argumentSpan || !sameSpan(binding.argumentSpan, argument.valueSpan) ||
-      (argument.label !== null && argument.label !== name) ||
-      (argument.value !== name && argument.value !== `::${name}`)) return null;
+      (argument.label !== null && argument.label !== name)) return null;
+  const absolutePath = { absolute: true, segments: [...groups, name] };
+  let qualified: string;
+  try {
+    qualified = formatDslReferencePath(absolutePath);
+  } catch {
+    return null;
+  }
+  const authored = parseDslSourceReference(argument.value);
+  if (authored.kind !== "valid" || authored.reference.pathText !== argument.value ||
+      authored.reference.property !== null || authored.reference.occurrenceIndex !== null) return null;
+  const authoredPath = authored.reference.path;
+  const suffix = absolutePath.segments.slice(-authoredPath.segments.length);
+  if ((authoredPath.absolute && argument.value !== qualified) || suffix.length !== authoredPath.segments.length ||
+      !authoredPath.segments.every((segment, index) => segment === suffix[index])) return null;
   let actual: { statementId: string; statementIndex: number };
   if (scalar) {
     if (expression?.type?.kind !== kind || expression.ast.kind !== "reference" ||
@@ -1771,10 +1786,10 @@ export const rootModuleSameNameArgumentSpellingEdits = (
   }
   if (map.statementIdByStatementIndex?.get(actual.statementIndex) !== actual.statementId ||
       map.statementIndexByStatementId?.get(actual.statementId) !== actual.statementIndex) return null;
-  const matches = (absolute: boolean) => {
-    const candidate = resolveSourceLexicalPath(namespace, useIndex, { absolute, segments: [name] });
+  const matches = (path: DslReferencePath) => {
+    const candidate = resolveSourceLexicalPath(namespace, useIndex, path);
     const declaration = candidate.kind === "resolved" ? candidate.declaration : undefined;
-    if (declaration?.scopeId !== namespace.scopeIndex.rootScopeId || declaration.statementId !== actual.statementId ||
+    if (declaration?.scopeId !== useScope || declaration.statementId !== actual.statementId ||
         declaration.statementIndex !== actual.statementIndex) return false;
     const sourceElement = compiled.sourceElementsByStatementIndex.get(actual.statementIndex);
     return scalar
@@ -1784,10 +1799,10 @@ export const rootModuleSameNameArgumentSpellingEdits = (
         declaration.statement.category === kind && !declaration.statement.extractPart &&
         !!sourceElement && sourceElement.id === map.elementIdByStatementIndex.get(actual.statementIndex);
   };
-  if (!matches(false) || !matches(true)) return null;
+  if (!matches({ absolute: false, segments: [name] }) || !matches(absolutePath) || !matches(authoredPath)) return null;
   const pathEdit = (newText: string) => ({ ...span, expectedText: argument.value, newText });
   if (isModuleShorthandArgument(argument)) {
-    return argument.value === name ? { expand: pathEdit(`${name}: ::${name}`) } : null;
+    return argument.value === name ? { expand: pathEdit(`${name}: ${qualified}`) } : null;
   }
 
   // Only the selected call is inspected. A later unsupported argument or
@@ -1813,7 +1828,7 @@ export const rootModuleSameNameArgumentSpellingEdits = (
   const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
   const separated = /\s/u.test(logical?.logicalText[argument.valueSpan.start - 1] ?? "");
   return {
-    ...(argument.value === name && (argument.label === null || separated) ? { expand: pathEdit(`::${name}`) } : {}),
+    ...(argument.value !== qualified && (argument.label === null || separated) ? { expand: pathEdit(qualified) } : {}),
     ...(collapse ? { shorten: collapse } : argument.value !== name ? { shorten: pathEdit(name) } : {})
   };
 };

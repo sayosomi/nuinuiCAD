@@ -1,6 +1,7 @@
 import type { OutputLayerReference, PrintOutput, SvgOutput } from "../model/cadDocumentTypes";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
+import type { ScopeId } from "../scalars/lexicalScopeIndex";
 import type { CadElement, LineEndpointReference, PointAnchor } from "../types/geometry";
 import { isDerivedPointKeyForGeometryCategory, isLineEndpointPointKey, isLineLikeElement, isPointElement } from "../model/pointAnchors";
 import { getParameterValue, getPointAnchor } from "../parameters/parameterAccess";
@@ -22,7 +23,28 @@ import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfEleme
 import { unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type { ModuleGeometryConstructionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryValueExpressionSemantic, ModuleGeometryValueSemantic } from "./moduleSemanticTypes";
 import { resolveModuleExportEntryTarget } from "./moduleLexicalResolution";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicLayer, resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver, sourcePublicLayerSelectionIdentity } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicLayer, resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver, sourcePublicLayerSelectionIdentity, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+
+/** Only ordinary root, named Group, and named-part namespaces are spellable here. */
+export const referenceSpellingGroupPath = (
+  compiled: CompiledDslDocument,
+  namespace: SourceLexicalNamespaceIndex,
+  scopeId: ScopeId | undefined,
+  boundary = namespace.scopeIndex.rootScopeId,
+  includeNamedExtract = true
+): string[] | null => {
+  const groups: string[] = [];
+  const index = namespace.scopeIndex;
+  while (scopeId !== boundary) {
+    const scope = scopeId === undefined ? undefined : index.scopes.get(scopeId);
+    if ((scope?.kind !== "group" && (!includeNamedExtract || scope?.kind !== "extract")) || scope.openingStatementIndex === null || scope.parentId === null) return null;
+    const opener = compiled.statements[scope.openingStatementIndex];
+    if ((opener?.kind !== "group" && opener?.kind !== "extract") || !opener.name) return null;
+    groups.push(opener.name);
+    scopeId = scope.parentId;
+  }
+  return groups.reverse();
+};
 
 type ListMembers = { readonly authored: readonly string[]; readonly projected: readonly unknown[] };
 

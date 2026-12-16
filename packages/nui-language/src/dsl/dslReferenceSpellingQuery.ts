@@ -6,13 +6,12 @@ import { localModuleSuppliedArgumentSpellingSiteAt } from "./dslReferenceSpellin
 import { localModuleCalleeSpellingSiteAt } from "./dslReferenceSpellingModuleCallee";
 import { moduleExportReferenceSpellingEdits } from "./dslReferenceSpellingModuleExport";
 import { localModuleCollectionForSourceSpellingSiteAt, localControlledConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, moduleRecipeNumericSpellingSiteAt, rootModuleSameNameArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
-import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt, publicLayerVisibilityReceiverSpellingSiteAt, publicStyleColorSpellingSiteAt } from "./dslReferenceSpellingSite";
+import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt, publicLayerVisibilityReceiverSpellingSiteAt, publicStyleColorSpellingSiteAt, referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
 import { formatDslReferencePath, type DslReferencePath } from "./dslReferenceTokens";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
-import type { ScopeId } from "../scalars/lexicalScopeIndex";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments } from "./sourceLexicalNamespaceIndex";
 
 export type DslReferenceSpellingDirection = "shorten" | "expand";
 export type DslReferenceSpellingEdit = { from: number; to: number; expectedText: string; newText: string };
@@ -28,26 +27,6 @@ const statementIndexAt = (compiled: CompiledDslDocument, offset: number) => {
     else high = mid;
   }
   return low - 1;
-};
-
-/** Only ordinary root, named Group, and named-part namespaces are spellable here. */
-const groupPath = (
-  compiled: CompiledDslDocument,
-  namespace: SourceLexicalNamespaceIndex,
-  scopeId: ScopeId | undefined,
-  boundary = namespace.scopeIndex.rootScopeId
-): string[] | null => {
-  const groups: string[] = [];
-  const index = namespace.scopeIndex;
-  while (scopeId !== boundary) {
-    const scope = scopeId === undefined ? undefined : index.scopes.get(scopeId);
-    if ((scope?.kind !== "group" && scope?.kind !== "extract") || scope.openingStatementIndex === null || scope.parentId === null) return null;
-    const opener = compiled.statements[scope.openingStatementIndex];
-    if ((opener?.kind !== "group" && opener?.kind !== "extract") || !opener.name) return null;
-    groups.push(opener.name);
-    scopeId = scope.parentId;
-  }
-  return groups.reverse();
 };
 
 const spell = (path: DslReferencePath): string | null => {
@@ -103,7 +82,7 @@ export const queryDslReferenceSpellingEdits = (
         : use?.kind === "modifierProperty" ? publicStyleColorSpellingSiteAt(source, compiled, useIndex, caret) : null;
   const closedScopeId = special && "closedScopeId" in special && typeof special.closedScopeId === "string"
     ? special.closedScopeId : undefined;
-  const ordinaryScope = special || groupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex)) !== null;
+  const ordinaryScope = special || referenceSpellingGroupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex)) !== null;
   const controlled = ordinaryScope ? null
     : use?.kind === "typedDeclaration" ? localControlledConstSpellingSiteAt(source, compiled, use, useIndex, caret)
     : use?.kind === "place" || use?.kind === "next" ? typedReferenceSpellingSiteAt(source, compiled, useIndex, caret)
@@ -118,7 +97,7 @@ export const queryDslReferenceSpellingEdits = (
   const { reference, range, declaration } = site;
   const generatedMember = geometry?.generatedMember;
   const pathOwner = generatedMember && geometry ? geometry.receiver : declaration;
-  const groups = groupPath(compiled, namespace, pathOwner.scopeId, closedScopeId);
+  const groups = referenceSpellingGroupPath(compiled, namespace, pathOwner.scopeId, closedScopeId);
   if (!groups) return {};
   const segments = [...groups, pathOwner.name];
   const provenEdit = (candidate: DslReferencePath): DslReferenceSpellingEdit | undefined => {

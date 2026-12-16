@@ -79,3 +79,51 @@ it.each(["number?", "number = 30"] as const)("preserves an explicitly supplied s
   const empty = fixture("");
   expect(compile(empty).query(empty.indexOf("Marker()", empty.indexOf("instance Sample")) + "Marker(".length)).toEqual({});
 });
+
+const groupCall = (argument: string, dependent = false) => [
+  "nui 1", "const base: number = 90",
+  `module Marker(base: number${dependent ? ", extra: number" : ""}) {`,
+  `  const Read: number = ${dependent ? "base + extra" : "base"}`, "  export { Read }", "}",
+  "group Band {", "  const base: number = 7",
+  `  instance Sample = Marker(${argument}${dependent ? ", extra: .base * 2" : ""}) // keep`,
+  "  point Mark = coordinate(x: Sample.Read, y: 0)", "}"
+].join("\n");
+
+const compileGroupCall = (normalizedSource: string) => {
+  const source = { normalizedSource, sourceRevision: 1 };
+  const parsed = parseDslSnapshot(source, true);
+  const compiled = compileDslDocument(normalizedSource, {
+    preparsed: parsed, assignedStatementIds: new Map(parsed.statements.map((_, i) => [i, `group-short:${i}`]))
+  });
+  return { compiled, query: (caret: number) => queryDslReferenceSpellingEdits(source, compiled, caret) };
+};
+
+it.each([
+  ["base", "expand", "base: ::Band::base"], ["base: ::Band::base", "shorten", "base"],
+  ["base: Band::base", "shorten", "base"]
+] as const)("keeps the Group-local binding in same-name shorthand %s", (argument, direction, replacement) => {
+  const input = groupCall(argument);
+  const from = input.indexOf(argument, input.indexOf("instance Sample"));
+  const { compiled, query } = compileGroupCall(input);
+  const edit = query(from + argument.lastIndexOf("base") + 2)[direction];
+  expect(edit).toEqual({ from, to: from + argument.length, expectedText: argument, newText: replacement });
+  const rewritten = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+  expect(rewritten).toBe(groupCall(replacement));
+  for (const candidate of [compiled, compileGroupCall(rewritten).compiled]) {
+    expect(candidate.diagnostics).toEqual([]);
+    expect(candidate.moduleSemanticAnalysis?.instancesByStatementId.get("group-short:8")?.parameterBindings[0])
+      .toMatchObject({ parameterName: "base", parameterIndex: 0, value: { kind: "scalar", expression: {
+        references: [{ target: { kind: "documentBinding", statementId: "group-short:7" } }]
+      } } });
+  }
+});
+
+it("keeps the explicit label of a Group argument consumed by a later .base", () => {
+  const input = groupCall("base: ::Band::base", true);
+  const { compiled, query } = compileGroupCall(input);
+  expect(compiled.diagnostics).toEqual([]);
+  const from = input.indexOf("::Band::base");
+  expect(query(from + "::Band::".length + 1)).toEqual({
+    shorten: { from, to: from + "::Band::base".length, expectedText: "::Band::base", newText: "base" }
+  });
+});
