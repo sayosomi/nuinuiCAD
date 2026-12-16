@@ -1,3 +1,4 @@
+import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -100,6 +101,20 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
         declaration.statementIndex !== target.statementIndex || record?.statementId !== target.statementId ||
         record.statementIndex !== target.statementIndex || record.typeIdentity !== identity || !record.constructor ||
         records?.valuesByStatementId.get(target.statementId) !== record ||
+        (target.identity && (target.identity.documentId !== analysis.documentId ||
+          target.identity.localIdentity !== target.statementId))) return null;
+  } else if (value?.kind === "scalar") {
+    const expression = value.expression;
+    const read = expression.references.length === 1 ? expression.references[0] : undefined;
+    const target = read?.target;
+    if (kind !== "number" || declaration.name === formal.name || expression.type?.kind !== "number" ||
+        expression.ast.kind !== "reference" || expression.ast.localArgumentDotSpan ||
+        expression.ast.name !== arg.value || !same(expression.ast.span) || !same(expression.ast.nameSpan) ||
+        read?.resolution !== "resolved" || read.name !== arg.value || !same(read.nameSpan) ||
+        target?.kind !== "documentBinding" || target.bindingId !== bindingIdForStableStatementId(target.statementId) ||
+        declaration.kind !== "typedDeclaration" || declaration.statement.kind !== "typedDeclaration" ||
+        declaration.statement.bindingKind !== "const" || declaration.statement.valueType?.kind !== "number" ||
+        declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex ||
         (target.identity && (target.identity.documentId !== analysis.documentId ||
           target.identity.localIdentity !== target.statementId))) return null;
   } else return null;
