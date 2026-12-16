@@ -2336,6 +2336,65 @@ export const localModuleConstInitializerSpellingSiteAt = (
   return selected ? { ...selected, closedScopeId, terminalNamespace: undefined } : null;
 };
 
+/** Closed Module collection headers keep the definition-owned collection
+ * that materialization will resolve, even before there is any instance. */
+export const localModuleCollectionForSourceSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const use = compiled.statements[useIndex];
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const arrays = namespace?.geometryArraySemanticAnalysis;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (use?.kind !== "element" || use.type !== "forGroup" || !use.opensBlock || !use.forSource || !use.forSourceSpan ||
+      use.forCarries?.length || !compiled.document || compiled.moduleRuntimeContext || !analysis || !namespace || !arrays ||
+      use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision) return null;
+  const ownerIndex = moduleOwnerIndexOf(compiled.statements, useIndex);
+  if (ownerIndex === null) return null;
+  const ownerId = map.statementIdByStatementIndex?.get(ownerIndex);
+  const owner = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
+  const id = map.statementIdByStatementIndex?.get(useIndex);
+  const scopeId = namespace.scopeIndex.scopeOfStatement.get(useIndex);
+  if (!ownerId || owner?.statementId !== ownerId || owner.statementIndex !== ownerIndex ||
+      map.statementIndexByStatementId?.get(ownerId) !== ownerIndex || !id ||
+      map.statementIndexByStatementId?.get(id) !== useIndex ||
+      !moduleBodyEntryAt(owner.bodyStatements, useIndex, id, use.kind, analysis.documentId) ||
+      !scopeId || namespace.scopeIndex.scopes.get(scopeId)?.kind !== "group") return null;
+  const boundary = namespace.scopeIndex.scopes.get(owner.bodyScopeId);
+  if (boundary?.kind !== "module" || boundary.openingStatementIndex !== ownerIndex) return null;
+  for (let scope = scopeId; scope !== owner.bodyScopeId;) {
+    const current = namespace.scopeIndex.scopes.get(scope);
+    if (current?.kind !== "group" || !current.parentId) return null;
+    scope = current.parentId;
+  }
+  const parsed = parseDslSourceReference(use.forSource);
+  if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.pathText !== use.forSource ||
+      parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, use.forSourceSpan);
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== use.forSource ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const resolve = (path: DslReferencePath) => {
+    if (path.absolute) return null;
+    const found = resolveSourceLexicalPath(namespace, useIndex, path);
+    return found.kind === "resolved" ? found.declaration : null;
+  };
+  const declaration = resolve(parsed.reference.path);
+  if (declaration?.kind !== "typedDeclaration" || declaration.scopeId !== scopeId ||
+      declaration.statementIndex >= useIndex || declaration.statement.kind !== "typedDeclaration" ||
+      declaration.statement.bindingKind !== "const" || declaration.statement.valueType?.kind !== "array" ||
+      declaration.statement.valueType.elementType.kind !== "number" ||
+      map.statementIdByStatementIndex?.get(declaration.statementIndex) !== declaration.statementId ||
+      map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex) return null;
+  const collection = collectionValueSemanticForStatement(arrays, declaration.statementIndex);
+  if (collection?.ownerModuleDefinitionStatementIndex !== ownerIndex || collection.statementId !== declaration.statementId ||
+      collection.statementIndex !== declaration.statementIndex || collection.value?.kind !== "literal" ||
+      collection.declaredValueType?.kind !== "array" || collection.declaredValueType.elementType.kind !== "number") return null;
+  return { reference: parsed.reference, range, declaration, closedScopeId: owner.bodyScopeId,
+    terminalNamespace: undefined, candidateProof: (path: DslReferencePath) => resolve(path) === declaration };
+};
+
 /** The selected closed Module numeric slot is source-owned even when the
  * definition has no materialized instance. */
 export const moduleRecipeNumericSpellingSiteAt = (

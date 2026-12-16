@@ -45,3 +45,38 @@ it("does not shorten to a different collection with the same name", () => {
   expect(compiled.sourceElementsByStatementIndex.get(4)).toMatchObject({ iterationSourceValueId: "collection-for:1" });
   expect(query(input.lastIndexOf("::values") + 2)).toEqual({});
 });
+
+const moduleFixture = (path: string, materialized: boolean) => [
+  "nui 1", "module Cut() {", "  group Band {", "    const values: number[] = [1, 7]",
+  `    for item in ${path} { // keep`, "      const value: number = item",
+  "      point Mark = coordinate(x: value, y: 0)", "    }", "  }", "}",
+  ...(materialized ? ["instance Sample = Cut()"] : [])
+].join("\n");
+
+it.each([
+  ["values", "expand", "Band::values", false], ["Band::values", "shorten", "values", false],
+  ["values", "expand", "Band::values", true], ["Band::values", "shorten", "values", true]
+] as const)("keeps the same Module collection for %s (%s, %s, materialized %s)", (path, direction, replacement, materialized) => {
+  const input = moduleFixture(path, materialized);
+  const { compiled, query } = compile(input);
+  const from = input.lastIndexOf(path);
+  const edit = query(from + 2)[direction];
+  expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+  expect(query(input.indexOf("for item") + 5)).toEqual({});
+  const rewritten = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+  expect(rewritten).toBe(moduleFixture(replacement, materialized));
+  const after = compile(rewritten).compiled;
+  for (const candidate of [compiled, after]) {
+    expect(candidate.diagnostics).toEqual([]);
+    expect(candidate.moduleSemanticAnalysis?.definitionsByStatementId.get("collection-for:1")?.bodyStatements)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ statementId: "collection-for:4", statementKind: "element" })]));
+    const loops = candidate.document?.elements.filter(e => e.type === "forGroup");
+    if (materialized) expect(loops).toEqual([expect.objectContaining({
+      iterationSourceValueId: expect.stringContaining("collection-for:3"),
+      iterationElementValueType: { kind: "number" }, variableName: "item"
+    })]);
+    else expect(loops).toEqual([]);
+  }
+  const sourceId = (doc: typeof compiled) => doc.document?.elements.find(e => e.type === "forGroup")?.iterationSourceValueId;
+  expect(sourceId(after)).toEqual(sourceId(compiled));
+});
