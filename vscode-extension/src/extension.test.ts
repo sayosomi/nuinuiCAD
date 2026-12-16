@@ -3,6 +3,7 @@ import issue1743MiniLib from "../../test/fixtures/issue-1710/mini_lib.nui?raw";
 import { dslLintCallsForTest, resetDslLintCallsForTest } from "../../packages/nui-language/test-support/mockDslLintExecution";
 import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurrenceIndex";
 import { setDslCompilerEntryObserverForTest } from "../../packages/nui-language/test-support/mockDslCompilerEntry";
+import { setSourceHoverWorkObserverForTest } from "../../packages/nui-language/test-support/observeSourceHoverWork";
 import { referencePickReferenceKey } from "../../src/vscode/referencePickProtocol";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { referencePickIdentityForSelectedElement } from "../../src/model/referencePickCandidates";
@@ -8526,10 +8527,8 @@ describe("VS Code production document lifecycle", () => {
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     const evaluate = vi.fn(rust.evaluateInput);
     mocks.evaluateRust = evaluate;
-    const parser = await import("../../packages/nui-language/src/dsl/dslParser");
-    const occurrence = await import("../../packages/nui-language/src/dsl/dslSemanticOccurrenceIndex");
-    const parse = vi.spyOn(parser, "parseDslSnapshot");
-    const index = vi.spyOn(occurrence, "createDslSemanticOccurrenceIndex");
+    const sourceWork = { parse: 0, occurrenceIndex: 0 };
+    setSourceHoverWorkObserverForTest(operation => { sourceWork[operation] += 1; });
     let hover: vscode.HoverProvider | undefined;
     let hoverEvaluations = 0;
     let compiles = 0;
@@ -8569,11 +8568,13 @@ describe("VS Code production document lifecycle", () => {
       panel.dispose();
       mocks.activeTabInput = new mocks.TabInputText(document.uri);
       const capture = () => ({
-        sessions: observationInstrumentation.languageSessions.length, parse: parse.mock.calls.length,
-        occurrenceIndex: index.mock.calls.length, compile: compiles, hoverEvaluation: hoverEvaluations,
+        sessions: observationInstrumentation.languageSessions.length, ...sourceWork,
+        compile: compiles, hoverEvaluation: hoverEvaluations,
         rust: evaluate.mock.calls.length
       });
       const before = capture();
+      expect(before.parse).toBeGreaterThan(0);
+      expect(before.occurrenceIndex).toBeGreaterThan(0);
       const token = { isCancellationRequested: false } as vscode.CancellationToken;
       const position = document.positionAt(source.indexOf("line OP") + "line ".length) as vscode.Position;
       const first = await hover.provideHover(native, position, token);
@@ -8591,9 +8592,205 @@ describe("VS Code production document lifecycle", () => {
       expect(JSON.stringify(first)).not.toMatch(/5(?:\.0+)? mm/);
     } finally {
       setDslCompilerEntryObserverForTest();
-      parse.mockRestore();
-      index.mockRestore();
+      setSourceHoverWorkObserverForTest();
       try { for (const sub of context?.subscriptions ?? []) sub.dispose(); } finally { rust.dispose(); }
+    }
+  });
+
+  it.each(["local", "identity", "imported"] as const)("#1917 renders accepted Canvas completion through registered Hover (%s)", async mode => {
+    const imported = mode === "imported";
+    const hasImport = mode !== "local";
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-1917-actual-")));
+    const rootPath = join(directory, "root.nui");
+    const libraryPath = join(directory, "library.nui");
+    const lib = (x: number, y: number) => [
+      "nui 1", "export module Marker() {",
+      `  point Tip = coordinate(x: ${x}, y: ${y})`, "  export { Tip: Tip }", "}"
+    ].join("\n");
+    const root = (x: number, y: number) => [
+      "nui 1",
+      ...(hasImport ? ['import "./library.nui" as lib'] : []),
+      imported ? "instance I = lib::Marker()" : `point P = coordinate(x: ${x}, y: ${y})`,
+      "point O = coordinate(x: 0, y: 0)",
+      `line OP = segment(start: O, end: ${imported ? "I.Tip" : "P"})`,
+      ...(!imported ? ["line Seam = offset(sources: [OP], distance: 1, side: @right, closed: false, suppressTrimWarnings: false)"] : [])
+    ].join("\n");
+    const original = root(3, 4);
+    const document = documentFor(rootPath, `file://${rootPath}`, original);
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    const restoreCanvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+      get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+      set: () => true
+    }) as CanvasRenderingContext2D);
+    const resizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true, writable: true, value: class { observe() {} disconnect() {} }
+    });
+    const previousApi = vscodeWebviewApi();
+    const rustRequests = vi.fn(rust.evaluateInput);
+    const inbound: VscodeToExtensionMessage[] = [];
+    const errors: unknown[] = [];
+    const jobs = new Set<Promise<unknown>>();
+    let registered: vscode.HoverProvider | undefined;
+    let mounted: ReturnType<typeof render> | undefined;
+    let panel: TestPanel | undefined;
+    let context: ReturnType<typeof setup> | undefined;
+    try {
+      await writeFile(rootPath, original);
+      if (hasImport) await writeFile(libraryPath, lib(3, 4));
+      mocks.evaluateRust = rustRequests;
+      mocks.registerHoverProvider = (_selector, provider) => { registered = provider; return disposable(); };
+      context = setup(false, editor, [document], undefined, () => host.start(),
+        (activationContext, focus) => activate(activationContext, focus, registry));
+      const canvas = panel = openPanelFor(editor);
+      const deliver = rawMessageHandlerFor(canvas);
+      canvas.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        const data = JSON.parse(JSON.stringify(message));
+        queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message", { data }))));
+        return Promise.resolve(true);
+      });
+      const api: VscodeWebviewApi = {
+        postMessage: message => {
+          inbound.push(message);
+          const task = Promise.resolve().then(() => deliver(JSON.parse(JSON.stringify(message))))
+            .catch(error => { errors.push(error); });
+          jobs.add(task);
+          void task.then(() => jobs.delete(task));
+        }
+      };
+      setVscodeWebviewApi(api);
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+        "../../src/vscode/VSCodeApp.tsx?issue1917-real-canvas"
+      );
+      const hover = (name = "OP", visibleDocument = document) => {
+        if (!registered) throw new Error("Missing registered Hover");
+        const text = visibleDocument.getText();
+        return registered.provideHover(visibleDocument as unknown as vscode.TextDocument,
+          visibleDocument.positionAt(text.indexOf("line " + name) + "line ".length) as vscode.Position,
+          { isCancellationRequested: false } as vscode.CancellationToken);
+      };
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(document as unknown as vscode.TextDocument).status).toBe("current"));
+      expect(JSON.stringify(await hover())).toContain("Geometry unavailable");
+      mounted = render(createElement(VSCodeApp, { api }));
+      const current = () => inbound.filter(message => message.type === "canvasHoverPublication" && message.status === "current");
+      await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/5(?:\.0+)? mm/));
+      expect(rustRequests.mock.calls.length).toBeGreaterThan(0);
+      expect(current()).toHaveLength(1);
+      const first = current()[0];
+      if (!first || first.type !== "canvasHoverPublication" || first.status !== "current") throw new Error("Missing initial completion");
+      expect(first.evaluation.kind).toBe(imported ? "graph" : "local");
+      if (mode === "identity") expect(first.evaluation).toMatchObject({
+        kind: "local", association: { hostDocumentUri: document.uri.toString(), graphRevision: expect.any(Number) }
+      });
+
+      const requestCount = rustRequests.mock.calls.length;
+      await act(async () => {
+        useCadUiStore.getState().setSelectedElementId(useCadDocumentStore.getState().elements[0]?.id ?? null);
+      });
+      expect(current()).toHaveLength(1);
+      expect(rustRequests.mock.calls.length).toBe(requestCount);
+
+      await act(async () => { canvas.visible = false; emitPanelViewState(canvas); });
+      expect(JSON.stringify(await hover()) ?? "").not.toMatch(/5(?:\.0+)? mm/);
+      await act(async () => { canvas.visible = true; emitPanelViewState(canvas); });
+      await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/5(?:\.0+)? mm/));
+      expect(current()).toHaveLength(1);
+      expect(rustRequests.mock.calls.length).toBe(requestCount);
+      expect(inbound).toContainEqual(expect.objectContaining({ type: "canvasHoverPublication", status: "requalified" }));
+
+      if (imported) {
+        const notifications: unknown[] = [];
+        const observe = host.onSavedDiagnosticObservationChanged(() => notifications.push(hover()));
+        try {
+          const version = document.version;
+          const witness = () => mocks.savedFileWatchers.at(-1)?.change?.(vscode.Uri.file(libraryPath));
+          expect(mocks.savedFileWatchers.at(-1)?.change).toBeDefined();
+          const requestsBeforeNoOp = rustRequests.mock.calls.length;
+          const unrelatedPath = join(directory, "unrelated.nui");
+          await writeFile(unrelatedPath, "nui 1\n// unrelated saved watcher event");
+          mocks.savedFileWatchers.at(-1)?.change?.(vscode.Uri.file(unrelatedPath));
+          expect(JSON.stringify(await hover())).toMatch(/5(?:\.0+)? mm/);
+          // Two observations before the first settled read exercises pending
+          // replacement and reentry against the same installed graph.
+          witness();
+          witness();
+          expect(JSON.stringify(await hover()) ?? "").not.toMatch(/5(?:\.0+)? mm/);
+          await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/5(?:\.0+)? mm/));
+          expect(rustRequests.mock.calls.length).toBe(requestsBeforeNoOp);
+          expect(current()).toHaveLength(1);
+          await writeFile(libraryPath, lib(6, 8));
+          witness();
+          expect(JSON.stringify(await hover()) ?? "").not.toMatch(/5(?:\.0+)? mm/);
+          expect(document.version).toBe(version);
+          await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/10(?:\.0+)? mm/));
+          expect(notifications.length).toBeGreaterThanOrEqual(4);
+        } finally {
+          observe.dispose();
+        }
+      } else {
+        await act(async () => {
+          useCadDocumentStore.getState().previewDocumentChange({ elements: [...useCadDocumentStore.getState().elements] });
+        });
+        await vi.waitFor(async () => expect(JSON.stringify(await hover())).toContain("Geometry unavailable"));
+        await deliver(first);
+        expect(JSON.stringify(await hover())).toContain("Geometry unavailable");
+        await act(async () => { useCadDocumentStore.getState().clearPreviewDocumentChange(); });
+        await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/5(?:\.0+)? mm/));
+        document.setSourceText(root(6, 8));
+        document.version += 1;
+        await act(async () => { emitDocumentChange(document); });
+        await deliver({ ...first, sequence: first.sequence + 99 });
+        expect(JSON.stringify(await hover())).not.toMatch(/5(?:\.0+)? mm/);
+        await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/10(?:\.0+)? mm/));
+        const md = (await hover("Seam"))?.contents as unknown as { value?: string } | undefined;
+        const encoded = /command:nuinuiCAD\.hover\.revealSourceReference\?([^)]*)/.exec(md?.value ?? "")?.[1];
+        expect(encoded, md?.value).toBeTruthy();
+        const [link] = JSON.parse(decodeURIComponent(encoded!));
+        const reveal = commandHandlerFor("nuinuiCAD.hover.revealSourceReference")!;
+        mocks.showTextDocument.mockResolvedValue(editor);
+        const shows = mocks.showTextDocument.mock.calls.length;
+        await reveal(link);
+        expect(mocks.showTextDocument.mock.calls.length).toBe(shows + 1);
+        expect(editor.selection.start).toEqual(document.positionAt(document.getText().indexOf("line OP") + 5));
+        const reopened = documentFor(rootPath, document.uri.toString(), document.getText());
+        reopened.version = document.version;
+        reopened.languageId = "nui";
+        await act(async () => {
+          mocks.activeTextEditor = null;
+          mocks.visibleTextEditors = [];
+          mocks.activeTabInput = null;
+          mocks.textDocuments = [];
+          emitDocumentClose(document);
+          mocks.textDocuments = [reopened];
+          emitDocumentOpen(reopened);
+        });
+        expect(await hover("OP", reopened)).toBeDefined();
+        await reveal(link);
+        expect(mocks.showTextDocument.mock.calls.length).toBe(shows + 1);
+
+      }
+      expect(errors).toEqual([]);
+    } finally {
+      mounted?.unmount();
+      await Promise.allSettled([...jobs]);
+      panel?.dispose();
+      for (const disposable of context?.subscriptions ?? []) disposable.dispose();
+      host.dispose();
+      registry.dispose();
+      restoreCanvas.mockRestore();
+      if (resizeObserver) Object.defineProperty(globalThis, "ResizeObserver", resizeObserver);
+      else Reflect.deleteProperty(globalThis, "ResizeObserver");
+      setVscodeWebviewApi(previousApi ?? { postMessage: () => undefined });
+      rust.dispose();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -21649,8 +21846,8 @@ it.each([
       emitTabsChange();
       emitTabGroupsChange();
       expect(hover).toBeDefined();
-      // Drive real ambient geometry work via its Hover owner. Coordinate
-      // conversion no longer evaluates in the background (#1914).
+      // Source Hover is passive (#1917). Actual ambient geometry work still
+      // goes through the registered Canvas evaluation transport.
       const ambientName = document.positionAt(expectedSource.indexOf("Ambient"));
       expect(await hover!.provideHover(nativeDoc, ambientName as vscode.Position,
         { isCancellationRequested: false } as vscode.CancellationToken)).toBeDefined();
@@ -21666,11 +21863,27 @@ it.each([
       // context refresh and a real Canvas open must not activate this feature.
       const panel = openPanelFor(editor);
       expect(panel).toBeDefined();
+      const baseline = trace.filter(call => call.operation === "Rust request").length;
+      const ambient = sessions.map(session => session as ReturnType<typeof createLanguageAnalysisSession>)
+        .find(session => session.getSource() === expectedSource)?.runtimeEvaluationSnapshot();
+      if (!ambient) throw new Error("Expected the existing current Source session for the ambient Canvas request");
+      const compiled = ambient.compiled;
+      const prepared = prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({
+        compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+      }));
+      const receive = async (message: unknown) => {
+        for (const [handler] of panel.webview.onDidReceiveMessage.mock.calls) await handler(message);
+      };
+      await confirmRawCanvasIncarnation(panel, receive);
+      await receive({ type: "rustEvaluationRequest", id: 1950, input: prepared.input });
+      expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "rustEvaluationResponse", id: 1950, payload: expect.anything()
+      }));
       panel.dispose();
       mocks.activeTabInput = new mocks.TabInputText(document.uri);
       emitActiveEditorChange(editor);
       emitTabsChange();
-      expect(trace.some(call => call.operation === "Rust request")).toBe(true);
+      expect(trace.filter(call => call.operation === "Rust request")).toHaveLength(baseline + 1);
       expect(trace.some(call => call.operation === "compile/update")).toBe(true);
       expect(trace.some(call => call.operation === "graph")).toBe(true);
       expect(trace.filter(call => call.fromFeature)).toEqual([]);

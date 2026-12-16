@@ -629,9 +629,22 @@ The host owns:
 It does not own parallel parser, compiler, lexical, rename, or completion
 semantics.
 
-Runtime-valued Hover additionally calls the shared Rust runtime evaluation
-service after resolving an exact current semantic target. Other ordinary
-language providers do not start runtime evaluation.
+Native geometry Hover is a passive reader. The local Source registry and the
+settled graph publisher prepare query views once per current compilation,
+including physical ranges and semantic owners. Hover does not sync Source,
+resolve saved imports, rebuild an index, or evaluate. A relevant saved-file
+observation temporarily suspends settled graph Hover; a confirmed same-byte
+observation restores the same view and completed values without rebuilding.
+
+The active Canvas publishes only structured rows and Source owner proofs from a
+completed current evaluation. The Extension Host checks the exact panel,
+incarnation, Source generation and (for imported runtime) the Host's settled
+graph and completed Rust request. Local owners match by authored statement
+location, element type and materialized path, not compiler-local IDs. A
+revocation removes values during a preview, source change or evaluation
+restart. Without accepted current values Hover can show only separately
+proven Source information. Navigation links are built in the Host and retain
+the exact open-document and compilation proof alongside the native text check.
 
 ### Source authoring commands
 
@@ -726,7 +739,8 @@ Primary:
 - `vscode-extension/src/rustEvaluationProcessOwner.ts`
 
 The Extension Host owns one lazy Rust process owner shared by Canvas, Output
-Preview, native runtime Hover, and export encoding.
+Preview, and export encoding. Native Hover consumes completed Canvas
+presentations without acquiring the process.
 
 Panels do not own the Rust process lifecycle.
 

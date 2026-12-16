@@ -198,7 +198,7 @@ import { queryDslSignatureHelp } from "@nuinuicad/nui-language";
 import { diagnosticTextFor } from "./diagnosticLocalization";
 import * as languageAnalysisSession from "./languageAnalysisSession";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
-import { createNuiHoverProvider, createPreparedNuiHoverProvider } from "./hoverProvider";
+import { createPreparedNuiHoverProvider } from "./hoverProvider";
 import { createOpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { CanvasImageResources } from "./canvasImageResources";
 import { canvasImageSourceUrl } from "../../src/vscode/canvasImageResources";
@@ -5843,15 +5843,23 @@ describe("VS Code multi-document host lifecycle", () => {
     const imported = after.replace("nui 1", 'nui 1\nimport "./library.nui" as lib');
     const root = documentFor("/workspace/local-input-hover/main.nui", after);
     const importedRoot = documentFor("/workspace/local-input-hover/main.nui", imported);
-    const session = createLanguageAnalysisSession(before, { stagedRootScalarReferenceRoles: true });
-    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    registry.enableSourceHover();
+    const original = documentFor("/workspace/local-input-hover/main.nui", before);
+    mocks.textDocuments = [original, root, importedRoot];
+    registry.getOrSync(original);
+    registry.getOrSync(root);
+    registry.getOrSync(importedRoot);
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
     const diagnostics = vi.spyOn(host, "diagnosticsStateFor").mockReturnValue({
       status: "building", documentVersion: root.version, rootGeneration: 2
     });
     host.start();
     try {
-      const evaluateCurrent = vi.fn();
-      const provider = createNuiHoverProvider(() => session, { evaluateCurrent });
+      const graph = vi.fn(() => undefined);
+      const presentationFor = vi.fn(() => undefined);
+      const provider = createPreparedNuiHoverProvider({ sourceViewFor: registry.peekSourceHover,
+        graphViewFor: graph, presentationFor });
       const cancellation = { isCancellationRequested: false } as vscode.CancellationToken;
       const positionFor = (document: TestDocument) => document.positionAt(document.getText().lastIndexOf("input#x") + "input#".length);
       const position = positionFor(root);
@@ -5861,17 +5869,21 @@ describe("VS Code multi-document host lifecycle", () => {
       });
       expect(diagnostics).not.toHaveBeenCalled();
       expect(await provider.provideHover(asTextDocument(importedRoot), positionFor(importedRoot), cancellation)).toBeUndefined();
-      expect(diagnostics).toHaveBeenCalledTimes(1);
+      expect(diagnostics).not.toHaveBeenCalled();
+      expect(graph).toHaveBeenCalledExactlyOnceWith(importedRoot, imported);
       for (const wrong of ["A.input.x", "A#input.x", "A#input#unknown"]) {
         const text = after.replace("A#input#x", wrong);
         const document = documentFor("/workspace/local-input-hover/main.nui", text);
+        mocks.textDocuments.push(document);
+        registry.getOrSync(document);
         const caret = document.positionAt(text.lastIndexOf(wrong) + Math.max(wrong.lastIndexOf("#"), wrong.lastIndexOf(".")) + 1);
         expect(await provider.provideHover(asTextDocument(document), caret, cancellation), wrong).toBeUndefined();
       }
-      expect(evaluateCurrent).not.toHaveBeenCalled();
+      expect(presentationFor).not.toHaveBeenCalled();
     } finally {
       diagnostics.mockRestore();
       host.dispose();
+      registry.dispose();
     }
   });
 

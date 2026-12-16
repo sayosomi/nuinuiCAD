@@ -66,12 +66,8 @@ import {
   queryDslCanvasSourceDefinitionQualified,
   queryDslDefinition,
   mayHaveDslLocalArgumentAt,
-  queryDslLocalArgumentHoverTarget,
   queryDslLocalArgumentUse,
-  queryDslModuleExportDocumentationHoverTarget,
-  queryDslNumericConstructionInputHoverTarget,
   queryDslReferences,
-  type DslGeometryHoverQueryInput,
   type NormalizedSourceRange
 } from "@nuinuicad/nui-language";
 import { vscodeMultiDocumentGraphSnapshot, type VscodeMultiDocumentGraphPublication } from "../../src/vscode/multiDocumentGraphTransport";
@@ -938,11 +934,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   /** Borrow only the proof installed with the exact settled graph. No graph
    * lookup, dependency check, or source preparation belongs on this path. */
-  peekSourceHoverGraph(document: vscode.TextDocument, raw: string): DslHoverQueryView | undefined {
+  peekSourceHoverGraph(
+    document: vscode.TextDocument, raw: string, options?: { receiveCompletionWhilePending: true }
+  ): DslHoverQueryView | undefined {
     const id = this.diagnosticRootIdByDocument.get(document);
     const state = id && this.rootByDocumentId.get(id);
     const proof = state?.sourceHoverProof;
-    if (this.disposed || !state || !proof || proof.pending.size || state.document !== document ||
+    if (this.disposed || !state || !proof || (!options?.receiveCompletionWhilePending && proof.pending.size) || state.document !== document ||
         state.documentVersion !== document.version || state.sourceText !== raw ||
         state.diagnosticsStatus !== "current" || state.buildRequest || state.pending ||
         state.graph !== proof.graph || state.compiled !== proof.compiled ||
@@ -1479,42 +1477,6 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       return { kind: "unavailable" } as const;
     }
     return { kind: "current", compiled, normalizedSource, sourceRevision } as const;
-  }
-
-  /** Static Hover may read a settled graph but does not activate a root or
-   * build a search index. Revalidate saved bytes before publishing a match. */
-  numericConstructionInputHoverFor(document: vscode.TextDocument, normalizedPosition: number) {
-    return this.staticSourceHoverFor(document, normalizedPosition, queryDslNumericConstructionInputHoverTarget);
-  }
-
-  localArgumentHoverFor(document: vscode.TextDocument, normalizedPosition: number) {
-    return this.staticSourceHoverFor(document, normalizedPosition, queryDslLocalArgumentHoverTarget);
-  }
-
-  moduleExportDocumentationHoverFor(document: vscode.TextDocument, normalizedPosition: number) {
-    return this.staticSourceHoverFor(document, normalizedPosition, queryDslModuleExportDocumentationHoverTarget);
-  }
-
-  private async staticSourceHoverFor<T>(
-    document: vscode.TextDocument,
-    normalizedPosition: number,
-    query: (input: DslGeometryHoverQueryInput) => T | null
-  ): Promise<VscodeMultiDocumentHandled<T | null>> {
-    const state = this.diagnosticsStateFor(document);
-    if (state.status !== "current") return { handled: true, value: null };
-    if (state.owner === "local") return { handled: false };
-
-    const { snapshot } = state;
-    const { compiled, graph } = snapshot;
-    const { normalizedSource, sourceRevision } = graph.rootSource;
-    if (!compiled) return { handled: true, value: null };
-    const value = query({
-      source: { normalizedSource, sourceRevision },
-      position: normalizedPosition,
-      semantic: { compiled, sourceRevision }
-    });
-    if (!value || !(await this.isSavedGraphSnapshotCurrent(document, snapshot))) return { handled: true, value: null };
-    return { handled: true, value };
   }
 
   async provideDefinition(
@@ -3685,9 +3647,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     let verifiedOutcome: SavedFileObservationOutcome | undefined;
     try {
       const result = await outcome;
-      if (this.latestSavedObservationByDocumentId.get(documentId) !== observation ||
-        this.latestSavedObservationByUri.get(uriKey) !== observation ||
-        (result.kind === "snapshot" && canonicalVscodeDocumentId(uri) !== result.snapshot.documentId)) return;
+      if (this.latestSavedObservationByUri.get(uriKey) !== observation) return;
+      if (result.kind === "snapshot") {
+        if (canonicalVscodeDocumentId(uri) !== result.snapshot.documentId) return;
+        // An observation can be superseded by a different URI for the same
+        // canonical file. This URI still independently proves a same-byte
+        // observation, and the other pending URI remains a separate gate.
+        verifiedOutcome = result;
+      }
+      if (this.latestSavedObservationByDocumentId.get(documentId) !== observation) return;
       if (result.kind === "snapshot") this.knownDocumentIdByUri.set(uriKey, result.snapshot.documentId);
       else if (result.kind === "deleted") this.knownDocumentIdByUri.set(uriKey, previousDocumentId);
 
@@ -3710,7 +3678,6 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           current.graph === candidate.graph &&
           current.buildRequest === candidate.buildRequest;
       }).map(candidate => candidate.documentId);
-      verifiedOutcome = result;
       if (affectedRootIds.length === 0) return;
 
       this.coordinator.invalidateSavedDependency(documentId, affectedRootIds);

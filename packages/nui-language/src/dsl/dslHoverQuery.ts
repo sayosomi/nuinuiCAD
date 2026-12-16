@@ -51,7 +51,10 @@ export type DslPlaceMirrorHoverTarget = {
 };
 
 type PreparedPointerQuery = {
+  normalizedSource: SourceSnapshot;
+  moduleDocumentationFor(occurrence: DslSemanticOccurrence): ModuleDocumentation | null;
   occurrenceIndexAt(position: number): DslSemanticOccurrenceIndex;
+  geometryOccurrenceAt(position: number): DslSemanticOccurrence | null;
   uniqueGeometryFor(elementId: ElementId): CadElement | undefined;
   transformationStatementFor(occurrence: DslSemanticOccurrence): Extract<DslStatement, { kind: "transformation" }> | undefined;
   transformationRecipeFor(id: string): NonNullable<CompiledDslDocument["transformationRecipes"]>[number] | undefined;
@@ -120,7 +123,7 @@ export const queryDslPlaceMirrorHoverTarget = ({
   position,
   projectionAt
 }: DslGeometryHoverQueryInput): DslPlaceMirrorHoverTarget | null => {
-  if (!Number.isInteger(position) || position < 0 || position > source.normalizedSource.length || source.normalizedSource.includes("\r")) return null;
+  if (!Number.isInteger(position) || position < 0 || position > source.normalizedSource.length || (!projectionAt && source.normalizedSource.includes("\r"))) return null;
   const result = projectionAt ? projectionAt(position) : statementProjectionAt(source, position);
   if (!result.ok || !result.value || result.value.statement.kind !== "place") return null;
   const projection = result.value;
@@ -146,10 +149,12 @@ const semanticSourceText = (semantic: DslHoverSemanticSnapshot) =>
 
 const semanticIsExact = (
   source: SourceSnapshot,
-  semantic: DslHoverSemanticSnapshot | undefined
+  semantic: DslHoverSemanticSnapshot | undefined,
+  prepared?: PreparedPointerQuery
 ): semantic is DslHoverSemanticSnapshot & { compiled: CompiledDslDocument } => {
   if (!semantic?.compiled || semantic.sourceRevision !== source.sourceRevision) return false;
-  if (source.normalizedSource.includes("\r") || semanticSourceText(semantic) !== source.normalizedSource) return false;
+  if ((prepared?.normalizedSource !== source && source.normalizedSource.includes("\r")) ||
+      semanticSourceText(semantic) !== source.normalizedSource) return false;
   if (semantic.compiled.spans.sourceMap.source !== source.normalizedSource) return false;
   if (semantic.compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return false;
   return semantic.compiled.statementMap?.sourceRevision === source.sourceRevision;
@@ -164,13 +169,21 @@ export type DslModuleExportDocumentationHoverTarget = {
 export const queryDslModuleExportDocumentationHoverTarget = ({
   source, position, semantic, prepared
 }: DslGeometryHoverQueryInput): DslModuleExportDocumentationHoverTarget | null => {
-  if (!semanticIsExact(source, semantic)) return null;
+  if (!semanticIsExact(source, semantic, prepared)) return null;
   const { compiled } = semantic;
-  const analysis = compiled.moduleSemanticAnalysis;
-  if (!analysis) return null;
   const occurrence = dslSemanticOccurrenceAt(prepared?.occurrenceIndexAt(position) ?? createDslSemanticOccurrenceIndex(compiled), position, source.normalizedSource.length);
-  if (!occurrence || occurrence.identity.kind !== "module" || occurrence.identity.target.kind !== "moduleExportSlot" ||
-      position < occurrence.from || position >= occurrence.to) return null;
+  if (!occurrence || position < occurrence.from || position >= occurrence.to) return null;
+  const documentation = prepared
+    ? prepared.moduleDocumentationFor(occurrence)
+    : moduleDocumentationForHoverOccurrence(source, compiled, occurrence);
+  return documentation ? { range: { from: occurrence.from, to: occurrence.to }, documentation } : null;
+};
+
+export const moduleDocumentationForHoverOccurrence = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, occurrence: DslSemanticOccurrence
+): ModuleDocumentation | null => {
+  const analysis = compiled.moduleSemanticAnalysis;
+  if (!analysis || occurrence.identity.kind !== "module" || occurrence.identity.target.kind !== "moduleExportSlot") return null;
   const target = occurrence.identity.target;
   const context = compiled.moduleRuntimeContext;
   if (target.documentId !== undefined && (!context?.valid || !context.graph.valid ||
@@ -190,15 +203,14 @@ export const queryDslModuleExportDocumentationHoverTarget = ({
         definitionStatementIndex: definition.statementIndex, parameterIndexes: [], exports: [],
         statementIdByStatementIndex: new Map([[exported.sourceSlot.blockStatementIndex, target.statementId]])
       });
-  const documentation = documentationForModuleExportMetadata(metadata, exported);
-  return documentation ? { range: { from: occurrence.from, to: occurrence.to }, documentation } : null;
+  return documentationForModuleExportMetadata(metadata, exported);
 };
 
 /** Computed record fields have static source hover, without materializing evaluation. */
 export const queryDslComputedRecordHoverTarget = ({
   source, position, semantic, prepared
 }: DslGeometryHoverQueryInput): DslPlaceMirrorHoverTarget | null => {
-  if (!semanticIsExact(source, semantic)) return null;
+  if (!semanticIsExact(source, semantic, prepared)) return null;
   const typed = semantic.compiled;
   const occurrence = dslSemanticOccurrenceAt(prepared?.occurrenceIndexAt(position) ?? createDslSemanticOccurrenceIndex(typed), position);
   if (occurrence?.identity.kind !== "recordField") return null;
@@ -213,9 +225,9 @@ export const queryDslComputedRecordHoverTarget = ({
 
 /** Show the authored argument, without requesting runtime geometry. */
 export const queryDslNumericConstructionInputHoverTarget = ({
-  source, position, semantic
+  source, position, semantic, prepared
 }: DslGeometryHoverQueryInput): DslPlaceMirrorHoverTarget | null => {
-  if (!semanticIsExact(source, semantic)) return null;
+  if (!semanticIsExact(source, semantic, prepared)) return null;
   const input = numericConstructionInputReferenceAt(
     semantic.compiled.numericConstructionInputReferences, source.normalizedSource, position
   );
@@ -250,7 +262,7 @@ export const queryDslTransformationHoverTarget = ({
   semantic,
   prepared
 }: DslTransformationHoverQueryInput): DslTransformationHoverTarget | null => {
-  if (!Number.isInteger(position) || position < 0 || position > source.normalizedSource.length || !semanticIsExact(source, semantic)) return null;
+  if (!Number.isInteger(position) || position < 0 || position > source.normalizedSource.length || !semanticIsExact(source, semantic, prepared)) return null;
   const compiled = semantic.compiled;
   const occurrenceIndex = prepared?.occurrenceIndexAt(position) ??
     createDslSemanticOccurrenceIndex(compiled, semantic.bindingAnalysis ?? compiled.bindingAnalysis);
@@ -332,13 +344,13 @@ export const queryDslGeometryHoverTarget = ({
     !Number.isInteger(position) ||
     position < 0 ||
     position > source.normalizedSource.length ||
-    !semanticIsExact(source, semantic)
+    !semanticIsExact(source, semantic, prepared)
   ) return null;
 
   const compiled = semantic.compiled;
-  const occurrenceIndex = prepared?.occurrenceIndexAt(position) ??
-    createDslSemanticOccurrenceIndex(compiled, semantic.bindingAnalysis ?? compiled.bindingAnalysis);
-  const occurrence = dslSemanticReferenceOccurrenceAt(compiled, occurrenceIndex, position);
+  const occurrence = prepared ? prepared.geometryOccurrenceAt(position) : dslSemanticReferenceOccurrenceAt(
+    compiled, createDslSemanticOccurrenceIndex(compiled, semantic.bindingAnalysis ?? compiled.bindingAnalysis), position
+  );
   if (!occurrence || occurrence.identity.kind !== "element") return null;
   if (
     occurrence.from < 0 ||
