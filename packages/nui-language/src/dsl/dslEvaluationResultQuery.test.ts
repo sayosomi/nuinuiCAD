@@ -2265,7 +2265,7 @@ describe("#2468 directly authored local range selection proof", () => {
     expect(at(line + 2, 0)).toBeNull();
   });
 
-  it("does not confuse an enclosing Group or a collection header with the initial root range", () => {
+  it("admits a compiled primitive collection but not an unrelated enclosing Group", () => {
     const collection = compiled([
       "nui 1", "const values: number[] = [5, 7]",
       "for i in values {", "  point P = coordinate(x: i, y: 0)", "}"
@@ -2274,7 +2274,11 @@ describe("#2468 directly authored local range selection proof", () => {
       "nui 1", "group Panel {", "  for i in range(min: 0, max: 1, step: 1) {",
       "    point P = coordinate(x: i, y: 0)", "  }", "}"
     ].join("\n"), true);
-    expect(queryDslLocalRangeInspectionSite(collection, { line: 2, character: 4 })).toBeNull();
+    expect(queryDslLocalRangeInspectionSite(collection, { line: 2, character: 4 })).toMatchObject({
+      collection: { valueId: collection.sourceElementsByStatementIndex.get(2)?.type === "forGroup"
+        ? collection.statementMap?.statementIdByStatementIndex?.get(1) : undefined, valueType: "number" },
+      expression: "i", selected: { kind: "binder" }
+    });
     expect(queryDslLocalRangeInspectionSite(nested, { line: 2, character: 6 })).toBeNull();
   });
 });

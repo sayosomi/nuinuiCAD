@@ -5,10 +5,34 @@ use super::scalars::{
     ForGroupIterationContext, ScalarEvaluation, ScalarType, ScalarValue, TypedScalarExpression,
 };
 use serde_json::{json, Value};
+use std::io::{self, Write};
 
 const MAX_BYTES: usize = 1_048_576;
 const MAX_ROWS: usize = 1_000;
 const MAX_NODES: usize = 20_000;
+
+fn bounded_json_bytes(value: &Value, max: usize) -> Option<usize> {
+    struct Counter {
+        bytes: usize,
+        max: usize,
+    }
+    impl Write for Counter {
+        fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+            self.bytes = self
+                .bytes
+                .checked_add(chunk.len())
+                .filter(|&written| written <= self.max)
+                .ok_or_else(|| io::Error::other("inspection exceeds byte budget"))?;
+            Ok(chunk.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter { bytes: 0, max };
+    serde_json::to_writer(&mut counter, value).ok()?;
+    Some(counter.bytes)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Route {
@@ -115,38 +139,44 @@ impl LocalConstAddress {
     }
 
     pub(crate) fn observe(&self, value: Option<&ScalarEvaluation>, budget: usize) -> Observed {
-        let Some(value) = value else {
-            return Observed::Unreached;
-        };
-        match value {
-            ScalarEvaluation::Error { .. } => Observed::Failed,
-            ScalarEvaluation::Ok { r#type, value } if r#type == &self.expected => {
-                match (r#type, value) {
-                    (ScalarType::Number, ScalarValue::Number(n)) if n.is_finite() => {
-                        Observed::Value(json!({"kind":"number", "value": n}))
-                    }
-                    (ScalarType::Boolean, ScalarValue::Boolean(flag)) => {
-                        Observed::Value(json!({"kind":"boolean", "value": flag}))
-                    }
-                    (ScalarType::String, ScalarValue::String(text)) => {
-                        let Some(_size) = text.bytes().try_fold(2usize, |size, byte| {
-                            let next = size
-                                + match byte {
-                                    b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 2,
-                                    0..=31 => 6,
-                                    _ => 1,
-                                };
-                            (next <= budget).then_some(next)
-                        }) else {
-                            return Observed::Budget;
+        observed_primitive(&self.expected, value, budget)
+    }
+}
+
+fn observed_primitive(
+    expected: &ScalarType,
+    value: Option<&ScalarEvaluation>,
+    budget: usize,
+) -> Observed {
+    let Some(value) = value else {
+        return Observed::Unreached;
+    };
+    match value {
+        ScalarEvaluation::Error { .. } => Observed::Failed,
+        ScalarEvaluation::Ok { r#type, value } if r#type == expected => match (r#type, value) {
+            (ScalarType::Number, ScalarValue::Number(n)) if n.is_finite() => {
+                Observed::Value(json!({"kind":"number", "value": n}))
+            }
+            (ScalarType::Boolean, ScalarValue::Boolean(flag)) => {
+                Observed::Value(json!({"kind":"boolean", "value": flag}))
+            }
+            (ScalarType::String, ScalarValue::String(text)) => {
+                let Some(_size) = text.bytes().try_fold(2usize, |size, byte| {
+                    let next = size
+                        + match byte {
+                            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 2,
+                            0..=31 => 6,
+                            _ => 1,
                         };
-                        Observed::Value(json!({"kind":"string", "value":text}))
-                    }
-                    _ => Observed::Unproven,
-                }
+                    (next <= budget).then_some(next)
+                }) else {
+                    return Observed::Budget;
+                };
+                Observed::Value(json!({"kind":"string", "value":text}))
             }
             _ => Observed::Unproven,
-        }
+        },
+        _ => Observed::Unproven,
     }
 }
 
@@ -187,6 +217,7 @@ pub(crate) struct LocalLoopInspection {
     selector: Value,
     owner: String,
     ordered_document: bool,
+    collection: Option<(String, ScalarType)>,
     address: Option<LocalConstAddress>,
     ordered_const_proven: bool,
     ordered_probe: Option<LocalProbe>,
@@ -213,7 +244,7 @@ impl LocalLoopInspection {
         let owner = fields.get("ownerStatementId")?.as_str()?;
         if owner.is_empty()
             || owner.len() > MAX_BYTES
-            || fields.len() != 6
+            || fields.len() != 6 + usize::from(fields.contains_key("collection"))
             || fields.get("ownerElementId")?.as_str()? != owner
             || fields.get("scopeId")?.as_str()? != format!("for:{owner}")
             || fields.get("iterationBindingId")?.as_str()? != format!("binding:iteration:{owner}")
@@ -221,6 +252,22 @@ impl LocalLoopInspection {
         {
             return None;
         }
+        let collection = if let Some(value) = fields.get("collection") {
+            let value = value.as_object()?;
+            let id = value.get("valueId")?.as_str()?;
+            if value.len() != 2 || id.is_empty() || id.len() > MAX_BYTES {
+                return None;
+            }
+            let ty = match value.get("valueType")?.as_str()? {
+                "number" => ScalarType::Number,
+                "boolean" => ScalarType::Boolean,
+                "string" => ScalarType::String,
+                _ => return None,
+            };
+            Some((id.into(), ty))
+        } else {
+            None
+        };
         let selection = fields.get("selected")?;
         let address = match selection.get("kind")?.as_str()? {
             "binder" if selection.as_object()?.len() == 1 => None,
@@ -236,6 +283,7 @@ impl LocalLoopInspection {
             selector: selector.clone(),
             owner: owner.to_owned(),
             ordered_document,
+            collection,
             address,
             ordered_const_proven: false,
             ordered_probe: None,
@@ -269,13 +317,7 @@ impl LocalLoopInspection {
             || template
                 .get("parentGroupId")
                 .is_some_and(|value| !value.is_null())
-            || template
-                .get("iterationSource")
-                .is_some_and(|value| !value.is_null())
-            || template
-                .get("iterationSourceValueId")
-                .is_some_and(|value| !value.is_null())
-            || scalar_overrides
+            || !self.source_matches(template, count, scalar_overrides)
             || route == Route::Ordered && !self.ordered_document
             || self.invocation.is_some()
         {
@@ -284,6 +326,65 @@ impl LocalLoopInspection {
         }
         self.invocation = Some((route, count));
         self.valid
+    }
+
+    fn source_matches(&self, element: &Value, count: usize, scalar_overrides: bool) -> bool {
+        if let Some((value_id, kind)) = &self.collection {
+            let kind = match kind {
+                ScalarType::Number => "number",
+                ScalarType::Boolean => "boolean",
+                ScalarType::String => "string",
+                _ => return false,
+            };
+            element
+                .get("iterationSource")
+                .and_then(Value::as_str)
+                .is_some()
+                && element["iterationSourceValueId"].as_str() == Some(value_id)
+                && element
+                    .pointer("/iterationElementType/kind")
+                    .and_then(Value::as_str)
+                    == Some(kind)
+                && element
+                    .pointer("/iterationElementValueType/kind")
+                    .and_then(Value::as_str)
+                    == Some(kind)
+                && (scalar_overrides || count == 0)
+        } else {
+            !scalar_overrides
+                && [
+                    "iterationSource",
+                    "iterationSourceValueId",
+                    "iterationSourceOrder",
+                    "iterationElementType",
+                    "iterationElementValueType",
+                ]
+                .iter()
+                .all(|key| element.get(key).is_none())
+        }
+    }
+
+    fn member_for(
+        &self,
+        actual: Option<&ScalarEvaluation>,
+    ) -> Result<(Option<Value>, usize), Observed> {
+        let remaining = MAX_BYTES.saturating_sub(self.bytes);
+        let Some((_, ty)) = &self.collection else {
+            return Ok((None, remaining));
+        };
+        let member_budget = if self.address.is_none() {
+            remaining / 2
+        } else {
+            remaining
+        };
+        match observed_primitive(ty, actual, member_budget) {
+            Observed::Value(value) => {
+                let size = bounded_json_bytes(&value, member_budget).ok_or(Observed::Budget)?;
+                Ok((Some(value), remaining - size))
+            }
+            Observed::Unreached => Err(Observed::Unproven),
+            other => Err(other),
+        }
     }
 
     pub(crate) fn generic_probe(
@@ -372,21 +473,30 @@ impl LocalLoopInspection {
         &mut self,
         ordinal: usize,
         binder: f64,
+        actual_member: Option<&ScalarEvaluation>,
         read: impl FnOnce(&LocalConstAddress, usize) -> Observed,
     ) {
-        let outcome = if let Some(address) = &self.address {
-            read(address, MAX_BYTES.saturating_sub(self.bytes))
-        } else {
-            Observed::Value(json!({"kind":"number", "value":binder}))
+        let (member, remaining) = match self.member_for(actual_member) {
+            Ok(value) => value,
+            Err(failure) => return self.retire(ordinal, binder, Route::Generic, failure, None),
         };
-        self.retire(ordinal, binder, Route::Generic, outcome);
+        let outcome = if let Some(address) = &self.address {
+            read(address, remaining)
+        } else {
+            Observed::Value(
+                member
+                    .clone()
+                    .unwrap_or_else(|| json!({"kind":"number", "value":binder})),
+            )
+        };
+        self.retire(ordinal, binder, Route::Generic, outcome, member);
     }
 
     pub(crate) fn ordered_exit<'a, Statement>(
         &mut self,
         owner: &str,
         context: &ForGroupIterationContext<'_, Statement>,
-        actual_number: Option<f64>,
+        actual: Option<super::scalars::LoopRead<&ScalarEvaluation>>,
         read_local: impl FnOnce(&str) -> Option<&'a ScalarEvaluation>,
     ) {
         if owner != self.owner
@@ -399,11 +509,33 @@ impl LocalLoopInspection {
         let binder = context.iteration_value;
         if self.selector["scopeId"].as_str() != Some(context.loop_scope_id)
             || self.selector["iterationBindingId"].as_str() != Some(context.iteration_binding_id)
-            || actual_number != Some(binder)
         {
-            self.valid = false;
-            return;
+            return self.invalidate();
         }
+        let actual_member = match actual {
+            Some(super::scalars::LoopRead::Iteration(number))
+                if self.collection.is_none() && number == binder =>
+            {
+                None
+            }
+            Some(super::scalars::LoopRead::TypedIteration(value)) if self.collection.is_some() => {
+                Some(value)
+            }
+            _ => return self.invalidate(),
+        };
+        let (member, remaining) = match self.member_for(actual_member) {
+            Ok(value) => value,
+            Err(failure) => {
+                let _ = self.ordered_probe.take();
+                return self.retire(
+                    context.iteration_index,
+                    binder,
+                    Route::Ordered,
+                    failure,
+                    None,
+                );
+            }
+        };
         let outcome = if let Some(address) = &self.address {
             if !self.ordered_const_proven {
                 return self.invalidate();
@@ -414,19 +546,36 @@ impl LocalLoopInspection {
                 let (frame, failure) = probe.as_ref().map_or((None, None), LocalProbe::parts);
                 address.observe_partial(published, frame, failure)
             } else {
-                address.observe(published, MAX_BYTES.saturating_sub(self.bytes))
+                address.observe(published, remaining)
             }
         } else {
-            Observed::Value(json!({"kind":"number", "value":binder}))
+            Observed::Value(
+                member
+                    .clone()
+                    .unwrap_or_else(|| json!({"kind":"number", "value":binder})),
+            )
         };
-        self.retire(context.iteration_index, binder, Route::Ordered, outcome);
+        self.retire(
+            context.iteration_index,
+            binder,
+            Route::Ordered,
+            outcome,
+            member,
+        );
     }
 
     fn invalidate(&mut self) {
         self.valid = false;
     }
 
-    fn retire(&mut self, ordinal: usize, binder: f64, route: Route, outcome: Observed) {
+    fn retire(
+        &mut self,
+        ordinal: usize,
+        binder: f64,
+        route: Route,
+        outcome: Observed,
+        member: Option<Value>,
+    ) {
         if !self.valid
             || self.finished
             || !binder.is_finite()
@@ -476,23 +625,26 @@ impl LocalLoopInspection {
             Route::Generic => ("generic", "retired"),
             Route::Ordered => ("ordered", "committed"),
         };
-        let row = json!({
+        let mut row = json!({
             "ordinal": ordinal, "binder": binder, "route": route, "terminal": terminal,
-            "value": value
+            "value": null
         });
-        let Some(bytes) = serde_json::to_vec(&row)
-            .ok()
-            .map(|row| self.bytes + row.len() + usize::from(!self.rows.is_empty()))
+        row["value"] = value;
+        if let Some(member) = member {
+            if binder != ordinal as f64 {
+                return self.invalidate();
+            }
+            row["member"] = member;
+        }
+        let separator = usize::from(!self.rows.is_empty());
+        let Some(row_bytes) =
+            bounded_json_bytes(&row, MAX_BYTES.saturating_sub(self.bytes + separator))
         else {
-            self.valid = false;
+            self.truncated = true;
             return;
         };
-        if bytes > MAX_BYTES {
-            self.truncated = true;
-        } else {
-            self.bytes = bytes;
-            self.rows.push(row);
-        }
+        self.bytes += row_bytes + separator;
+        self.rows.push(row);
     }
 
     pub(super) fn finish(&mut self, completed: bool) {

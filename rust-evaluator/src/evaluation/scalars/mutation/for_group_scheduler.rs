@@ -985,14 +985,10 @@ impl ScalarMutationResolver<'_> {
                     state,
                 )?;
                 if let Some(request) = state.local_loop_inspection.as_mut() {
-                    let actual_number = match environment.read(&plan.iteration_binding_id) {
-                        Some(LoopRead::Iteration(number)) => Some(number),
-                        _ => None,
-                    };
                     request.ordered_exit(
                         &owner.owner_statement_id,
                         &context,
-                        actual_number,
+                        environment.read_current_binder(&plan.iteration_binding_id),
                         |id| environment.read_current_local(id),
                     );
                 }

@@ -12,6 +12,7 @@ export const localLoopInspectionSelectorFor = (site: DslLocalRangeInspectionSite
   scopeId: site.scopeId,
   iterationBindingId: site.iterationBindingId,
   requiresExecutionOrdering: site.requiresExecutionOrdering,
+  ...(site.collection ? { collection: site.collection } : {}),
   selected: site.selected
 });
 type Route = "generic" | "ordered";
@@ -25,6 +26,7 @@ type Outcome = Skip | Success;
 export type LocalLoopInspectionRow = Terminal & {
   ordinal: number;
   binder: number;
+  member?: PrimitiveValue;
   value: PrimitiveValue;
 };
 
@@ -67,13 +69,13 @@ export const createLocalLoopInspectionCapture = (
   let truncated = false;
   let unreached = false;
   let failed = false;
-  const expected = selector.selected.kind === "binder" ? "number" : selector.selected.valueType;
+  const expected = selector.selected.kind === "binder" ? selector.collection?.valueType ?? "number" : selector.selected.valueType;
 
   return {
     /** The observer must not allocate a frame larger than this request budget. */
     budgetForNext: () => valid && !completed && !truncated && rows.length < rowLimit && remainingBytes > 0 && remainingNodes > 0
       ? { nodes: remainingNodes, bytes: remainingBytes } : undefined,
-    retire(ordinal: number, binder: number, witness: Terminal, outcome: Outcome) {
+    retire(ordinal: number, binder: number, witness: Terminal, outcome: Outcome, member?: PrimitiveValue) {
       if (!valid || completed || !natural(ordinal) || ordinal !== attempted || ordinal >= prepared.iterationCount ||
           !Number.isFinite(binder) || witness.route !== prepared.route ||
           (witness.route === "ordered" ? witness.terminal !== "committed" : witness.terminal !== "retired")) {
@@ -92,16 +94,19 @@ export const createLocalLoopInspectionCapture = (
       if (outcome.kind === "budget") { truncated = true; return; }
       if (outcome.kind !== "success" || !validValue(outcome.value, expected) ||
           !natural(outcome.nodes) || outcome.nodes === 0 ||
-          (selector.selected.kind === "binder" && outcome.value.value !== binder)) {
+          (selector.collection ? (!member || !validValue(member, selector.collection.valueType) || binder !== ordinal)
+            : member !== undefined) ||
+          (selector.selected.kind === "binder" && (member ? outcome.value.value !== member.value : outcome.value.value !== binder))) {
         valid = false;
         return;
       }
       if (truncated || rows.length === rowLimit || outcome.nodes > remainingNodes ||
-          (outcome.value.kind === "string" && outcome.value.value.length > remainingBytes)) {
+          (outcome.value.kind === "string" && outcome.value.value.length > remainingBytes) ||
+          (member?.kind === "string" && member.value.length > remainingBytes)) {
         truncated = true;
         return;
       }
-      const row: LocalLoopInspectionRow = { ...witness, ordinal, binder, value: outcome.value };
+      const row: LocalLoopInspectionRow = { ...witness, ordinal, binder, ...(member ? { member } : {}), value: outcome.value };
       const bytes = bytesOf(row) + (rows.length ? 1 : 0);
       if (bytes > remainingBytes) {
         truncated = true;

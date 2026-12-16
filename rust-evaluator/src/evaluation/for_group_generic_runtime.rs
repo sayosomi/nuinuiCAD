@@ -219,6 +219,9 @@ impl<'a> GenericForGroupRuntime<'a> {
                     request.generic_retire(
                         iteration_index,
                         variable_value,
+                        iteration_value_overrides
+                            .get(iteration_index)
+                            .and_then(Option::as_ref),
                         |address, byte_budget| {
                             iteration_resolver.as_ref().map_or(
                                 local_loop_inspection::Observed::Unreached,

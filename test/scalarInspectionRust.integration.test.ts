@@ -4435,3 +4435,58 @@ it.each([false, true])("#2468 proves reached partial-expression Rust observation
     await rust.dispose();
   }
 });
+
+const primitiveLoopFixtureCases = [
+  { kind: "number", values: [42, 7, 42], consumer: "point P = coordinate(x: selected, y: 0)" },
+  { kind: "boolean", values: [false, true, false], consumer: "point P = coordinate(x: if (selected) { 7 } else { 3 }, y: 0)" },
+  { kind: "string", values: ["", "縫う", ""], consumer: "text T = label(text: selected, anchor: (0, 0))" },
+  { kind: "string", values: [], consumer: "text T = label(text: selected, anchor: (0, 0))" }
+] as const;
+
+it.each(primitiveLoopFixtureCases.flatMap(fixture => [false, true].map(ordered => ({ ...fixture, ordered }))))(
+  "#2468 preserves the $kind collection member rather than its ordinal (ordered=$ordered)",
+  async ({ kind, values, consumer, ordered }) => {
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+    try {
+      const unrelated = ordered ? [
+        "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+        "  next total = total + 1", "}"
+      ] : [];
+      for (const useConst of [false, true]) {
+        const fixture = fixtureFromSource([
+          "nui 1", ...unrelated, `const entries: ${kind}[] = ${JSON.stringify(values)}`, "for item in entries {",
+          ...(useConst ? [`  const selected: ${kind} = item`] : []),
+          `  ${useConst ? consumer : consumer.replace("selected", "item")}`, "}"
+        ].join("\n"), true);
+        const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+          line: (useConst ? 3 : 2) + unrelated.length, character: useConst ? 8 : 4
+        });
+        if (!target?.collection) throw new Error("missing compiler-proven primitive collection");
+        expect(target.collection.valueType).toBe(kind);
+        const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+        const options = optionsFor(fixture);
+        const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+        expect(baseline.errors).toEqual([]);
+        const input = buildRustEvaluationInput(fixture.elements, { ...options, localLoopInspectionSelector });
+        const rustResult = await rust.evaluateInput(input);
+        const tsResult = evaluateElementsReferencePayload(fixture.elements, { ...options, localLoopInspectionSelector });
+        const { localLoopInspectionResult, ...ordinary } = rustResult;
+        expect(ordinary).toEqual(baseline);
+        expect(localLoopInspectionResult).toEqual(tsResult.localLoopInspectionResult);
+        const owned = ordered && useConst;
+        expect(localLoopInspectionResult).toEqual({
+          selector: localLoopInspectionSelector, status: "complete", failed: false, unreached: false,
+          rows: values.map((value, ordinal) => ({
+            ordinal, binder: ordinal, route: owned ? "ordered" : "generic", terminal: owned ? "committed" : "retired",
+            member: { kind, value }, value: { kind, value }
+          }))
+        });
+        expect(evaluationPayloadToResult(rustResult).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+      }
+    } finally {
+      await rust.dispose();
+    }
+  }
+);

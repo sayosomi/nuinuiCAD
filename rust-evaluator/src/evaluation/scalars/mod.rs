@@ -91,7 +91,7 @@ pub(crate) use expression_payload::validate_typed_expression_payload;
 pub(crate) use expression_shape_payload::decode_geometry_target_payload;
 pub(crate) use for_group_execution_core::{
     ForGroupExecutionEnvironment, ForGroupExecutionError, ForGroupExecutionRunOutcome,
-    ForGroupIterationContext,
+    ForGroupIterationContext, LoopRead,
 };
 pub(crate) use geometry_builtin_runtime::{
     resolve_geometry_builtin_target, GeometryBuiltinRuntimeError, GeometryBuiltinRuntimeTarget,

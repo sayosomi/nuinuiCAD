@@ -1919,6 +1919,7 @@ export type DslLocalRangeInspectionSite = {
   scopeId: string;
   iterationBindingId: string;
   requiresExecutionOrdering: boolean;
+  collection?: { valueId: string; valueType: Primitive };
   sourceRevision: number;
   token: { from: number; to: number };
   expression: string;
@@ -1931,8 +1932,8 @@ export type DslLocalRangeInspectionSite = {
   });
 };
 
-/** First bounded carrier: a root numeric range and its direct required
- * scalar const. Do not resolve by name or infer a route from document order. */
+/** A root numeric range or compiler-resolved primitive collection, plus its
+ * direct required scalar consts. Execution route is proved by the evaluator. */
 export const queryDslLocalRangeInspectionSite = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
 ): DslLocalRangeInspectionSite | null => {
@@ -1947,14 +1948,20 @@ export const queryDslLocalRangeInspectionSite = (
   if (headerIndex === undefined) return null;
   const header = statements[headerIndex];
   if (header?.kind !== "element" || header.type !== "forGroup" || header.category !== "for" ||
-      header.enclosing || !header.opensBlock || header.forSource !== undefined || header.forCarries?.length) return null;
+      header.enclosing || !header.opensBlock || header.forCarries?.length) return null;
   const ownerStatementId = statementMap.statementIdByStatementIndex?.get(headerIndex);
   const ownerElementId = statementMap.elementIdByStatementIndex.get(headerIndex);
   const loop = compiled.sourceElementsByStatementIndex.get(headerIndex);
   if (!ownerStatementId || !ownerElementId || loop?.type !== "forGroup" || loop.id !== ownerElementId ||
-      loop.parentGroupId != null || loop.iterationSource !== undefined ||
+      loop.parentGroupId != null ||
       statementMap.statementIndexByStatementId?.get(ownerStatementId) !== headerIndex ||
       statementMap.byElementId.get(ownerElementId)?.statementIndex !== headerIndex) return null;
+  const collectionType = loop.iterationElementType?.kind;
+  const collection = header.forSource !== undefined && loop.iterationSource === header.forSource &&
+    loop.iterationSourceValueId && primitive(collectionType) && loop.iterationElementValueType?.kind === collectionType &&
+    compiled.scalarProgram?.collectionValues?.some(entry => entry.valueId === loop.iterationSourceValueId)
+    ? { valueId: loop.iterationSourceValueId, valueType: collectionType } : undefined;
+  if (header.forSource !== undefined ? !collection : loop.iterationSource !== undefined) return null;
   const catalog = bindingAnalysis.catalog;
   const scopeId = `for:${ownerStatementId}`;
   const scope = catalog.scopeIndex.scopes.get(scopeId);
@@ -1964,12 +1971,13 @@ export const queryDslLocalRangeInspectionSite = (
   if (scope?.kind !== "forGroup" || scope.parentId !== catalog.scopeIndex.rootScopeId ||
       scope.openingStatementIndex !== headerIndex || scope.exitStatementIndex === undefined ||
       site.start >= scope.exitStatementIndex || slot?.statementIndex !== headerIndex || !slot.nameSpan ||
-      binder?.kind !== "iteration" || binder.effectiveScopeId !== scopeId || binder.declaredType?.kind !== "number" ||
+      binder?.kind !== "iteration" || binder.effectiveScopeId !== scopeId || binder.declaredType?.kind !== (collection?.valueType ?? "number") ||
       binder.name !== slot.name || !binder.nameSpan || !sameSpan(binder.nameSpan, slot.nameSpan)) return null;
 
   const identity = {
     ownerStatementId, ownerElementId, scopeId, iterationBindingId,
     requiresExecutionOrdering: bindingVersions.requiresExecutionOrdering === true,
+    ...(collection ? { collection } : {}),
     sourceRevision: site.map.sourceRevision
   };
   const projectToken = (span: DslSpan) => {

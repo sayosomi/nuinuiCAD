@@ -16,10 +16,13 @@ const natural = (value: unknown): value is number => typeof value === "number" &
 
 export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspectionSelector | undefined => {
   if (!record(value) || !shape(value, [
-    "ownerElementId", "ownerStatementId", "scopeId", "iterationBindingId", "requiresExecutionOrdering", "selected"
+    "ownerElementId", "ownerStatementId", "scopeId", "iterationBindingId", "requiresExecutionOrdering", "selected",
+    ...(Object.hasOwn(value, "collection") ? ["collection"] : [])
   ]) || !id(value.ownerStatementId) || value.ownerElementId !== value.ownerStatementId ||
       value.scopeId !== `for:${value.ownerStatementId}` || value.iterationBindingId !== `binding:iteration:${value.ownerStatementId}` ||
       typeof value.requiresExecutionOrdering !== "boolean" || !record(value.selected)) return undefined;
+  if (Object.hasOwn(value, "collection") && (!record(value.collection) || !shape(value.collection, ["valueId", "valueType"]) ||
+      !id(value.collection.valueId) || !valueKinds.some(kind => kind === (value.collection as Record<string, unknown>).valueType))) return undefined;
   const selected = value.selected;
   if (selected.kind === "binder") {
     if (!shape(selected, ["kind"])) return undefined;
@@ -50,25 +53,30 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
       typeof value.unreached !== "boolean" || typeof value.failed !== "boolean" ||
       !Array.isArray(value.rows) || value.rows.length > maxRows) return undefined;
   const selector = parseLocalLoopInspectionSelector(value.selector);
-  if (!selector || selector.selected.kind === "binder" && (value.unreached || value.failed)) return undefined;
+  if (!selector || !selector.collection && selector.selected.kind === "binder" && (value.unreached || value.failed)) return undefined;
   let total = bytes({ selector, status: value.status, unreached: value.unreached, failed: value.failed, rows: [] });
   if (total > maxBytes) return undefined;
   let previousOrdinal = -1;
   let route: unknown;
-  const expected = selector.selected.kind === "binder" ? "number" : selector.selected.valueType;
+  const expected = selector.selected.kind === "binder" ? selector.collection?.valueType ?? "number" : selector.selected.valueType;
+  const validValue = (candidate: unknown, kind: typeof valueKinds[number], remaining: number): candidate is Record<string, unknown> =>
+    record(candidate) && shape(candidate, ["kind", "value"]) && candidate.kind === kind && typeof candidate.value === kind &&
+      (kind !== "number" || Number.isFinite(candidate.value)) &&
+      (kind !== "string" || (candidate.value as string).length <= remaining);
   for (const row of value.rows) {
-    if (!record(row) || !shape(row, ["route", "terminal", "ordinal", "binder", "value"]) ||
+    if (!record(row) || !shape(row, [
+      "route", "terminal", "ordinal", "binder", "value", ...(selector.collection ? ["member"] : [])
+    ]) ||
         !natural(row.ordinal) || row.ordinal <= previousOrdinal ||
         (row.ordinal !== previousOrdinal + 1 && !value.unreached && !value.failed) ||
         typeof row.binder !== "number" || !Number.isFinite(row.binder) ||
         (route !== undefined && row.route !== route) ||
         !(row.route === "generic" ? row.terminal === "retired" :
           row.route === "ordered" && row.terminal === "committed" && selector.requiresExecutionOrdering) ||
-        !record(row.value) || !shape(row.value, ["kind", "value"]) || row.value.kind !== expected ||
-        typeof row.value.value !== expected ||
-        (expected === "number" && !Number.isFinite(row.value.value)) ||
-        (expected === "string" && (row.value.value as string).length > maxBytes - total) ||
-        (selector.selected.kind === "binder" && row.value.value !== row.binder)) return undefined;
+        !validValue(row.value, expected, maxBytes - total) ||
+        (selector.collection && (!validValue(row.member, selector.collection.valueType, maxBytes - total) || row.binder !== row.ordinal)) ||
+        (selector.selected.kind === "binder" &&
+          row.value.value !== (record(row.member) ? row.member.value : row.binder))) return undefined;
     total += (previousOrdinal < 0 ? 0 : 1) + bytes(row);
     if (total > maxBytes) return undefined;
     route = row.route;
@@ -85,6 +93,7 @@ export const sameLocalLoopInspectionSelector = (
       left.ownerStatementId !== right.ownerStatementId || left.scopeId !== right.scopeId ||
       left.iterationBindingId !== right.iterationBindingId ||
       left.requiresExecutionOrdering !== right.requiresExecutionOrdering ||
+      left.collection?.valueId !== right.collection?.valueId || left.collection?.valueType !== right.collection?.valueType ||
       left.selected.kind !== right.selected.kind) return false;
   const a = left.selected;
   const b = right.selected;

@@ -3134,29 +3134,42 @@ export const evaluateElements = (
         localLoopRequest.ownerStatementId === sourceForGroup.id && sourceForGroup.parentGroupId == null &&
         localLoopRequest.scopeId === `for:${sourceForGroup.id}` && localLoopRequest.iterationBindingId === iterationBindingId &&
         localLoopRequest.requiresExecutionOrdering === linearMutationEnabled &&
-        iterationValueOverrides === undefined && forGroupElement.iterationSource === undefined;
+        (localLoopRequest.collection
+          ? iterationValueOverrides !== undefined && forGroupElement.iterationSource !== undefined &&
+            forGroupElement.iterationSourceValueId === localLoopRequest.collection.valueId &&
+            forGroupElement.iterationElementType?.kind === localLoopRequest.collection.valueType
+          : iterationValueOverrides === undefined && forGroupElement.iterationSource === undefined);
       const beginLocalLoopCapture = (route: "generic" | "ordered") => {
         if (!observeLocalRange) return undefined;
         localLoopInspectionResult = undefined;
         if (++localLoopInvocations !== 1) return undefined;
         return createLocalLoopInspectionCapture(localLoopRequest, { route, iterationCount: iterationValues.length });
       };
+      type Member = NonNullable<LocalLoopInspectionResult["rows"][number]["member"]>;
+      const memberFor = (prepared: ScalarEvaluation | undefined): Member | "failed" | undefined => {
+        const type = localLoopRequest?.collection?.valueType;
+        if (!type) return undefined;
+        if (!prepared || prepared.status !== "ok" || prepared.type.kind !== type || prepared.value.kind !== type ||
+            (prepared.value.kind === "number" && !Number.isFinite(prepared.value.value))) return "failed";
+        return prepared.value;
+      };
       const retireConstName = (capture: NonNullable<ReturnType<typeof beginLocalLoopCapture>>,
         ordinal: number, binder: number, witness: Parameters<typeof capture.retire>[2],
-        observed: ScalarEvaluation | undefined) => {
+        observed: ScalarEvaluation | undefined, member?: Member) => {
         if (!observed) capture.retire(ordinal, binder, witness, { kind: "unreached" });
         else if (observed.status !== "ok") capture.retire(ordinal, binder, witness, { kind: "failed" });
         else if (localSelection?.kind !== "const-name" || observed.type.kind !== localSelection.valueType ||
             (observed.value.kind !== "number" && observed.value.kind !== "boolean" && observed.value.kind !== "string")) {
           capture.finish("aborted");
-        } else capture.retire(ordinal, binder, witness, { kind: "success", value: observed.value, nodes: 1 });
+        } else capture.retire(ordinal, binder, witness, { kind: "success", value: observed.value, nodes: 1 }, member);
       };
       const retireConstExpression = (capture: NonNullable<ReturnType<typeof beginLocalLoopCapture>>,
         ordinal: number, binder: number, witness: Parameters<typeof capture.retire>[2],
-        observed: ScalarEvaluation | undefined, probe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined) => {
+        observed: ScalarEvaluation | undefined, probe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined,
+        member?: Member) => {
         if (probe) {
           const result = probe.finish(observed);
-          if (result) capture.retire(ordinal, binder, witness, result);
+          if (result) capture.retire(ordinal, binder, witness, result, member);
           else capture.finish("aborted");
         } else if (!observed) capture.retire(ordinal, binder, witness, { kind: "unreached" });
         else capture.retire(ordinal, binder, witness, observed.status === "ok" ? { kind: "budget" } : { kind: "failed" });
@@ -3262,23 +3275,31 @@ export const evaluateElements = (
             } : {}),
             onInspectionCommitted: (frame, context) => {
               const binder = frame.read(iterationBindingId);
+              const prepared = iterationValueOverrides?.[context.iterationIndex];
               if (frame.loopScopeId !== mutationOwner.scopeId || frame.iterationBindingId !== iterationBindingId ||
                   observedExit !== context.iterationIndex || frame.iterationIndex !== context.iterationIndex ||
-                  typeof binder !== "number" || binder !== context.iterationValue) {
+                  binder !== (localLoopRequest?.collection ? prepared : context.iterationValue)) {
                 localLoopCapture.finish("aborted");
                 return;
               }
               const witness = { route: "ordered", terminal: "committed" } as const;
+              const member = memberFor(prepared);
+              const position = context.iterationValue;
+              if (member === "failed") {
+                localLoopCapture.retire(context.iterationIndex, position, witness, { kind: "failed" });
+                expressionProbe = undefined;
+                return;
+              }
               if (!provenConst || !localConst) {
-                localLoopCapture.retire(context.iterationIndex, binder, witness,
-                  { kind: "success", value: { kind: "number", value: binder }, nodes: 1 });
+                localLoopCapture.retire(context.iterationIndex, position, witness,
+                  { kind: "success", value: member ?? { kind: "number", value: position }, nodes: 1 }, member);
                 return;
               }
               const observed = observedDeclaration?.iteration === context.iterationIndex ? observedDeclaration.value : undefined;
               if (frame.read(localConst.bindingId) !== observed) localLoopCapture.finish("aborted");
               else if (localConst.kind === "const-expression") {
-                retireConstExpression(localLoopCapture, context.iterationIndex, binder, witness, observed, expressionProbe);
-              } else retireConstName(localLoopCapture, context.iterationIndex, binder, witness, observed);
+                retireConstExpression(localLoopCapture, context.iterationIndex, position, witness, observed, expressionProbe, member);
+              } else retireConstName(localLoopCapture, context.iterationIndex, position, witness, observed, member);
               expressionProbe = undefined;
             }
           } : {}),
@@ -3443,14 +3464,17 @@ export const evaluateElements = (
         });
         if (localLoopCapture) {
           const witness = { route: "generic", terminal: "retired" } as const;
-          if (localConst) {
-            localRangeFrameObservers?.delete(childAncestorIterationVariables);
+          const member = memberFor(iterationVariable.scalarValueOverride);
+          if (localConst) localRangeFrameObservers?.delete(childAncestorIterationVariables);
+          if (member === "failed") {
+            localLoopCapture.retire(iterationIndex, iterationVariable.value, witness, { kind: "failed" });
+          } else if (localConst) {
             const observed = peekSelectedBinding?.(localConst.bindingId);
             if (localConst.kind === "const-expression") {
-              retireConstExpression(localLoopCapture, iterationIndex, iterationVariable.value, witness, observed, expressionProbe);
-            } else retireConstName(localLoopCapture, iterationIndex, iterationVariable.value, witness, observed);
+              retireConstExpression(localLoopCapture, iterationIndex, iterationVariable.value, witness, observed, expressionProbe, member);
+            } else retireConstName(localLoopCapture, iterationIndex, iterationVariable.value, witness, observed, member);
           } else localLoopCapture.retire(iterationIndex, iterationVariable.value, witness,
-            { kind: "success", value: { kind: "number", value: iterationVariable.value }, nodes: 1 });
+            { kind: "success", value: member ?? { kind: "number", value: iterationVariable.value }, nodes: 1 }, member);
         }
       }
       if (localLoopCapture && localLoopInvocations === 1) localLoopInspectionResult = localLoopCapture.finish("complete");
