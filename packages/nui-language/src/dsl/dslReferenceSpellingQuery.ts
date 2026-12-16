@@ -1,3 +1,4 @@
+import { constructionPointSpellingSiteAt } from "./dslReferenceSpellingConstructionPoint";
 import { rootSimpleRecipeHeaderSpellingSiteAt } from "./dslReferenceSpellingRecipeHeader";
 import { importedPublicPointSpellingEdits } from "./dslReferenceSpellingImportedPoint";
 import { importedModuleCalleeSpellingEdits } from "./dslReferenceSpellingImportedCallee";
@@ -83,8 +84,10 @@ export const queryDslReferenceSpellingEdits = (
   if (publicPoint) return publicPoint;
   const special = use?.kind === "element" && use.type === "symmetricCopyLine"
     ? mirrorCopySpellingSiteAt(source, compiled, useIndex, caret)
-    : use?.kind === "element" && use.construction === "offset" && use.enclosing
-      ? localModuleBodyPointOffsetSpellingSiteAt(source, compiled, use, useIndex, caret)
+    : use?.kind === "element" && use.construction === "offset"
+      ? (use.attrs.some(attr => attr.key === "from" && attr.value.endsWith("#input#from"))
+          ? constructionPointSpellingSiteAt(source, compiled, useIndex, caret)
+          : null) ?? (use.enclosing ? localModuleBodyPointOffsetSpellingSiteAt(source, compiled, use, useIndex, caret) : null)
     : use?.kind === "transformation" ? rootSimpleRecipeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
       moduleRecipeNumericSpellingSiteAt(source, compiled, useIndex, caret)
       : use?.kind === "typedDeclaration" && use.enclosing ? localGeneratedPropertySpellingSiteAt(source, compiled, useIndex, caret) ??
