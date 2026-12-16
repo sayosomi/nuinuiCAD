@@ -315,22 +315,35 @@ const sourceCollectionInspectionProof = (
   const sameAuthoredOwner = (target: {
     statementId: string; statementIndex: number; valueType: { kind: string; elementType: { kind: string } };
     identity?: unknown;
-  }, name: string, kind?: Primitive): boolean => {
+  }, name: string, selection: { kind: "length" } | { kind: "primitive-index"; element: Primitive }): boolean => {
     const { statementId: id, statementIndex: index } = target;
     const arrays = namespace.geometryArraySemanticAnalysis;
-    const collection = arrays?.genericValuesByStatementId.get(id);
     const statement = compiled.statements[index];
     const element = target.valueType.elementType.kind;
-    // Standalone lexical authority is document-local; never substitute a
-    // qualified identity or accept a second, inconsistent canonical carrier.
-    if (target.valueType.kind !== "array" || !primitive(element) || (kind !== undefined && element !== kind) || target.identity !== undefined ||
-        !collection || arrays?.genericValuesByStatementIndex.get(index) !== collection ||
-        collection.statementId !== id || collection.statementIndex !== index || collection.name !== name ||
-        collection.ownerModuleDefinitionStatementIndex !== null || collection.declaredValueType.kind !== "array" ||
-        collection.declaredValueType.elementType.kind !== element || collection.valueType.elementType.kind !== element ||
+    // Standalone lexical authority is document-local. Both inventory keys must
+    // name the same authored declaration and must not supply a competing owner.
+    if (!arrays || target.valueType.kind !== "array" || target.identity !== undefined ||
         statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" || statement.name !== name ||
         statement.valueType?.kind !== "array" || statement.valueType.elementType.kind !== element ||
         compiled.statementMap?.statementIdByStatementIndex?.get(index) !== id) return false;
+    const byGenericId = arrays.genericValuesByStatementId.get(id);
+    const byGenericIndex = arrays.genericValuesByStatementIndex.get(index);
+    const byGeometryId = arrays.valuesByStatementId.get(id);
+    const byGeometryIndex = arrays.valuesByStatementIndex.get(index);
+    if (primitive(element)) {
+      if (selection.kind === "primitive-index" && selection.element !== element ||
+          !byGenericId || byGenericIndex !== byGenericId ||
+          byGenericId.statementId !== id || byGenericId.statementIndex !== index || byGenericId.name !== name ||
+          byGenericId.ownerModuleDefinitionStatementIndex !== null || byGenericId.declaredValueType.kind !== "array" ||
+          byGenericId.declaredValueType.elementType.kind !== element ||
+          byGenericId.valueType.elementType.kind !== element) return false;
+    } else {
+      if (selection.kind !== "length" || (element !== "point" && element !== "line" && element !== "path") ||
+          byGenericId || byGenericIndex || !byGeometryId || byGeometryIndex !== byGeometryId ||
+          byGeometryId.statementId !== id || byGeometryId.statementIndex !== index || byGeometryId.name !== name ||
+          byGeometryId.ownerModuleDefinitionStatementIndex !== null || byGeometryId.declaredValueType.kind !== "array" ||
+          byGeometryId.declaredValueType.elementType.kind !== element || byGeometryId.type.elementType !== element) return false;
+    }
     return ordinaryCollectionScope(index);
   };
   return node => {
@@ -340,8 +353,8 @@ const sourceCollectionInspectionProof = (
       return ref?.resolution === "resolved" && target?.kind === "collectionValue" &&
         ref.collectionValueId === node.collectionValueId && target.statementId === node.collectionValueId &&
         ref.collectionElementType?.kind === node.type?.kind && sameSpan(ref.nameSpan, node.nameSpan) &&
-        ref.name === node.name && sameAuthoredOwner(target, node.name,
-          primitive(node.type?.kind) ? node.type.kind : undefined);
+        ref.name === node.name && primitive(node.type?.kind) &&
+        sameAuthoredOwner(target, node.name, { kind: "primitive-index", element: node.type.kind });
     }
     if (node.kind !== "geometryProperty" || !isInspectionCollectionLength(node)) return false;
     const property = lengths.get(node.span.start);
@@ -350,7 +363,7 @@ const sourceCollectionInspectionProof = (
       target.valueId === node.collectionValueId && target.statementId === node.collectionValueId &&
       sameSpan(property.span, node.span) && sameSpan(property.elementNameSpan, node.elementNameSpan) &&
       sameSpan(property.propertySpan, node.propertySpan) && property.geometryName === node.elementName &&
-      sameAuthoredOwner(target, node.elementName);
+      sameAuthoredOwner(target, node.elementName, { kind: "length" });
   };
 };
 

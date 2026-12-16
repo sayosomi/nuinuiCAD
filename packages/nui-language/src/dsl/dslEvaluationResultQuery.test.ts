@@ -2282,3 +2282,59 @@ describe("#2468 directly authored local range selection proof", () => {
     expect(queryDslLocalRangeInspectionSite(nested, { line: 2, character: 6 })).toBeNull();
   });
 });
+
+describe("#2153 S2a authored geometry cardinality proof", () => {
+  it("pairs receiver and property while rejecting inconsistent inventory, paths, and authored scope", () => {
+    const lines = ["nui 1", "line Edge = segment(start: (0, 0), end: (3, 0))",
+      "const paths: path[] = [Edge]", "const items: number[] = [1]",
+      "const result: number = paths.length  // paths.length"];
+    const original = compiled(lines.join("\r\n"), true);
+    const namespace = original.sourceLexicalNamespace!;
+    const arrays = namespace.geometryArraySemanticAnalysis!;
+    const [geometry] = arrays.values;
+    const [primitive] = arrays.genericValues;
+    if (!geometry || !primitive) throw new Error("missing compiled inventories");
+    const receiver = lines[4]!.indexOf("paths");
+    const property = lines[4]!.indexOf("length");
+    const query = (character: number, doc = original) => queryDslEvaluationResult(doc, { line: 4, character });
+    const first = query(receiver)!;
+    const last = query(property)!;
+    expect(first).toMatchObject({ expression: "paths.length", selector: { mode: "ordered", targetPath: [] } });
+    expect(last.selector).toEqual(first.selector);
+    expect(query(lines[4]!.lastIndexOf("length"))).toBeNull();
+    const reject = (doc: typeof original) => {
+      expect(query(receiver, doc)).toBeNull();
+      expect(query(property, doc)).toBeNull();
+    };
+    const withArrays = (partial: Partial<typeof arrays>) => ({
+      ...original, sourceLexicalNamespace: { ...namespace, geometryArraySemanticAnalysis: { ...arrays, ...partial } },
+    });
+    reject(withArrays({ valuesByStatementIndex: new Map([[geometry.statementIndex, { ...geometry }]]) }));
+    reject(withArrays({ valuesByStatementId: new Map() }));
+    for (const alternative of [
+      { ...geometry, statementId: "wrong" },
+      { ...geometry, statementIndex: geometry.statementIndex - 1 },
+      { ...geometry, type: { ...geometry.type, elementType: "line" as const } },
+      { ...geometry, ownerModuleDefinitionStatementIndex: 1 },
+    ]) {
+      reject(withArrays({ valuesByStatementId: new Map([[geometry.statementId, alternative]]),
+        valuesByStatementIndex: new Map([[geometry.statementIndex, alternative]]) }));
+    }
+    reject(withArrays({ genericValuesByStatementIndex: new Map([[geometry.statementIndex, primitive]]) }));
+    reject(withArrays({ genericValuesByStatementId: new Map([[geometry.statementId, primitive]]) }));
+    const scopeOfStatement = new Map(namespace.scopeIndex.scopeOfStatement);
+    scopeOfStatement.delete(geometry.statementIndex);
+    reject({ ...original, sourceLexicalNamespace: { ...namespace, scopeIndex: { ...namespace.scopeIndex, scopeOfStatement } } });
+    const semantic = (original.moduleSemanticAnalysis ?? original.sourceSemanticAnalysis)!;
+    const expressions = new Map(semantic.rootScalarExpressionsByStatementId);
+    const owner = first.owner.statementId;
+    const originalOwner = expressions.get(owner)!;
+    const expression = originalOwner.expression;
+    expressions.set(owner, { ...originalOwner, expression: { ...expression,
+      geometryProperties: expression.geometryProperties.map(entry => ({
+        ...entry, propertySpan: { start: entry.propertySpan.start + 1, end: entry.propertySpan.end },
+      })) } });
+    reject({ ...original, moduleSemanticAnalysis: undefined,
+      sourceSemanticAnalysis: { ...semantic, rootScalarExpressionsByStatementId: expressions } });
+  });
+});

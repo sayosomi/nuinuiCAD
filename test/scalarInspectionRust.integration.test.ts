@@ -5267,3 +5267,68 @@ it.each(["root", "group"] as const)("#2153 S1b canonical mapped builtin keeps eq
     }
   } finally { await rust.dispose(); }
 }, 60_000);
+
+describe("#2153 S2a geometry collection cardinality", () => {
+  it.each([false, true])("reads exact runtime cardinality from both Source tokens (group=%s)", async group => {
+    const setup = [
+      "point P = coordinate(x: 3, y: 4)",
+      "line A = segment(start: (0, 0), end: (50, 0))",
+      "line B = segment(start: (50, 0), end: (50, 30))",
+      "const paths: path[] = [A, B]",
+      "const lines: line[] = [A, B]",
+      "const points: point[] = [P, P]",
+      "const emptyPaths: path[] = []",
+      "const emptyLines: line[] = []",
+      "const emptyPoints: point[] = []",
+      "const alias: path[] = paths",
+      "const flag: boolean = false",
+      "const conditional: path[] = if (flag) { paths } else { emptyPaths }",
+    ];
+    const expected = { paths: 2, lines: 2, points: 2, emptyPaths: 0, emptyLines: 0, emptyPoints: 0, alias: 2, conditional: 0 };
+    const sources = [...setup, ...Object.keys(expected).map((name, i) => `const count${i}: number = ${name}.length`)];
+    const lines = ["nui 1", ...(group ? ["group Details {", ...sources.map(text => `  ${text}`), "}"] : sources)];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    const doc = fixture.compiled!.doc;
+    expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const baseOptions = buildRustEvaluationInput(fixture.elements, options);
+      const ordinaryTs = evaluateElementsReferencePayload(fixture.elements, options);
+      const ordinaryRust = await rust.evaluateInput(baseOptions);
+      expect(ordinaryTs.errors).toEqual([]);
+      expect(ordinaryRust.errors).toEqual([]);
+      for (const [name, value] of Object.entries(expected)) {
+        const expression = `${name}.length`;
+        const line = lines.findIndex(text => text.endsWith(`= ${expression}`));
+        const receiver = lines[line]!.lastIndexOf(expression);
+        const onReceiver = queryDslEvaluationResult(doc, { line, character: receiver });
+        const onLength = queryDslEvaluationResult(doc, { line, character: receiver + name.length + 1 });
+        if (!onReceiver?.selector || !onLength?.selector) throw new Error(`missing cardinality selection for ${name}`);
+        expect(onLength.selector).toEqual(onReceiver.selector);
+        expect(onLength.expression).toBe(expression);
+        expect(onReceiver.expression).toBe(expression);
+        expect(onReceiver.selector).toMatchObject({ mode: "ordered", targetPath: [] });
+        const selectedOptions = { ...options, inspectionSelector: onReceiver.selector };
+        const selectedInput = buildRustEvaluationInput(fixture.elements, selectedOptions);
+        expect(selectedInput.inspectionSelector).toEqual(onReceiver.selector);
+        for (const [actual, baseline] of [
+          [evaluateElementsReferencePayload(fixture.elements, selectedOptions), ordinaryTs],
+          [await rust.evaluateInput(selectedInput), ordinaryRust],
+        ] as const) {
+          const { inspectionResult, ...unchanged } = actual;
+          expect(unchanged).toEqual(baseline);
+          const owner = readDslEvaluationResult(onReceiver, evaluationPayloadToResult(actual));
+          expect(owner).toEqual({ kind: "number", value });
+          expect(readDslScalarInspectionRows(doc, onReceiver, inspectionResult, owner)).toEqual([
+            { expression, value: { kind: "number", value } },
+          ]);
+        }
+      }
+    } finally { await rust.dispose(); }
+  });
+});
