@@ -42,6 +42,8 @@ describe("Webview context command aliases", () => {
       ["nuinuiCAD.webview.hideCanvasDirectionArrows", "nuinuiCAD.toggleCanvasDirectionArrows"],
       ["nuinuiCAD.webview.showCanvasFills", "nuinuiCAD.toggleCanvasFills"],
       ["nuinuiCAD.webview.hideCanvasFills", "nuinuiCAD.toggleCanvasFills"],
+      ["nuinuiCAD.webview.showCanvasDraggableTargets", "nuinuiCAD.toggleCanvasDraggableTargets"],
+      ["nuinuiCAD.webview.hideCanvasDraggableTargets", "nuinuiCAD.toggleCanvasDraggableTargets"],
       ["nuinuiCAD.webview.showCanvasPoints", "nuinuiCAD.toggleCanvasPoints"],
       ["nuinuiCAD.webview.hideCanvasPoints", "nuinuiCAD.toggleCanvasPoints"],
       ["nuinuiCAD.webview.showCanvasGrid", "nuinuiCAD.toggleCanvasGrid"],

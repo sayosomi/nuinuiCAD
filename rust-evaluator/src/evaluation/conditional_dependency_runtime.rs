@@ -2630,6 +2630,7 @@ mod tests {
 
     fn empty_evaluation_state() -> EvaluationState {
         EvaluationState {
+            local_loop_inspection: None,
             effective_style: Default::default(),
             elements: Vec::new(),
             elements_by_id: HashMap::new(),

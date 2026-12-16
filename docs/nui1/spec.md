@@ -450,7 +450,7 @@ and `endTangentAngleDeg` are not public geometry-property paths.
 | point | x, y |
 | line/path | length, startAngleDeg, endAngleDeg, start#x, start#y, end#x, end#y |
 | arc | line/path properties plus radius, sweepAngleDeg, startRadiusAngleDeg, endRadiusAngleDeg, centerPoint#x, centerPoint#y |
-| Bezier | line/path properties plus startHandleAngleDeg, startHandleLength, endHandleAngleDeg, endHandleLength, and, for each statically proven authored intermediate point n, intermediatePoints[n]#x, intermediatePoints[n]#y, intermediatePoints[n]#incomingHandleAngleDeg, intermediatePoints[n]#incomingHandleLength, intermediatePoints[n]#outgoingHandleAngleDeg, intermediatePoints[n]#outgoingHandleLength |
+| Bezier | line/path properties plus startHandleLength, endHandleLength, and, for each statically proven authored intermediate point n, intermediatePoints[n]#x, intermediatePoints[n]#y, intermediatePoints[n]#incomingHandleAngleDeg, intermediatePoints[n]#incomingHandleLength, intermediatePoints[n]#outgoingHandleAngleDeg, intermediatePoints[n]#outgoingHandleLength |
 | polyline | line/path properties |
 | joined path | line/path properties |
 | image | originPoint#x, originPoint#y, widthMm, heightMm, scale, angleDeg, naturalWidthPx, naturalHeightPx, sourceDpi, targetPixelsPerMm |
@@ -469,8 +469,12 @@ path, and endAngleDeg is the normalized direction from the end endpoint into
 the path. For an arc, startRadiusAngleDeg and endRadiusAngleDeg are the
 normalized directions from the center to the corresponding endpoints;
 sweepAngleDeg remains signed and preserves meaningful full turns such as 360
-and -360. Bezier handle angles and lengths describe the resulting
-endpoint-to-control geometry. Intermediate-point indexes are 1-based in the
+and -360. Bezier endpoint handle lengths measure the resulting controls.
+For endpoint directions, use `startAngleDeg` and `endAngleDeg`. The removed
+`startHandleAngleDeg` and `endHandleAngleDeg` are not aliases. The old end
+handle angle pointed toward the endpoint and normally differs by 180 degrees
+from the direction into the path. Bezier construction arguments are unchanged.
+Intermediate-point indexes are 1-based in the
 current path traversal order, and the values are read from the current
 evaluated cubic segments: the incoming handle uses the prior segment's
 `control2` and the outgoing handle uses the next segment's `control1`, both
@@ -1270,15 +1274,31 @@ A public selector must resolve through the existing public Layer namespace:
 private and unknown Layers, indexed and nested selectors, duplicate settings,
 and non-Boolean values are not accepted.
 
+At document root, `layer all Seam(visible: false)` sets one Canvas visibility
+gate for Layers whose declaration name is exactly `Seam`. It matches the
+case-sensitive declaration name, not a public alias or a qualified reference.
+It is not a Layer declaration, does not assign membership, and does not expose
+private Layers. A saved dependency's root settings do not transfer to the
+caller. The named setting takes precedence over individual Layer settings and
+public overrides; removing it restores those settings. It does not bypass
+other Canvas safety or availability checks. The setting accepts only a Boolean
+literal and one bare Layer name other than `default`. An unused name is valid;
+a second setting for the same name in one document is not. The name `all`
+itself remains an ordinary Layer name in `layer all` and
+`layer all(visible: false)`.
+
 Canvas visibility does not change Layer membership, geometry evaluation, or
 which items formal Output Preview, SVG, and PDF include. The Canvas edits
 the authoritative Source when toggled; it does not persist a separate list of
-hidden Layer names. An editable shared Boolean and its direct aliases appear
-as one control; editing it can also change other Source expressions that use
-it. Computed caller controls cannot be inverted. A Module argument is edited
-at the call site, while an internal Module default is overridden only at an
-exposed caller Layer. Returning a Layer to the Module default deletes that
-override without editing the definition or a sibling instance.
+hidden Layer names. The Layers panel groups by exact declaration name; the
+name toggle never edits an individual declaration, shared Boolean, or Module
+argument. Individual rows remain in each name's details. Editing an individual
+row that uses an editable shared Boolean or its alias can also change other
+Source expressions that use the same binding. Computed caller controls cannot
+be inverted. A Module argument is edited at the call site, while an internal
+Module default is overridden only at an exposed caller Layer. Returning a Layer
+to the Module default deletes that override without editing the definition or a
+sibling instance.
 
 An optional `in LAYER` clause assigns a drawable declaration to exactly one
 resolved layer. It follows the optional `[Style]` selector and precedes `=`:
@@ -1672,28 +1692,38 @@ A `style` defines reusable drawing properties. The supported properties are
 independent: `visible` is a boolean; `width` is a finite non-negative decimal
 pixel literal with the required `px` suffix; `lineType` is `solid`, `dashed`, or `dotted`; `color` is a theme role
 (`foreground`, `muted`, `accent`, `info`, `warning`, or `error`) or `#RRGGBB`;
-`fill` is one of those same theme roles, `#RRGGBB`, or `none`; and
-`fillOpacity` is a finite number in the inclusive range `0..1`. `none` is valid
-only for `fill` and explicitly clears an inherited or effective fill; omission
-contributes no value. The former compound `stroke:` property is invalid. A
-Style may contain only these six properties. Duplicate properties are errors.
+`fill` and `background` each accept the same theme roles, `#RRGGBB`, or
+`none`; `fillOpacity` is a finite number in the inclusive range `0..1`.
+`none` explicitly clears the corresponding inherited paint. Omission contributes
+no value. The former compound `stroke:` property is invalid. A Style may
+contain only these seven properties. Duplicate properties are errors.
+
+`background` affects text labels only. A resolved paint draws one opaque,
+borderless rectangle for the full logical text block immediately before that
+label's glyphs in Canvas, label Preview, Output Preview, SVG, and print/PDF.
+It follows the label transform, uses one quarter of the font size as padding,
+and gives lines the conservative width used for natural SVG glyphs. A block
+of entirely empty lines is not painted. The default is no background.
+This paint is independent of stroke and closed-path fill, has no separate
+identity, and does not change selection, references, or geometry.
+
 Legacy `profile` declarations and `for @Profile` Style blocks are rejected by
 the parser.
 
-A Style may also use a bare name for `color`, `fill`, `width`, or
-`fillOpacity`. Resolve the name in the existing Source lexical scope of the
-Style, regardless of declaration order. For color and fill, a const target
+A Style may also use a bare name for `color`, `fill`, `background`, `width`,
+or `fillOpacity`. Resolve the name in the existing Source lexical scope of
+the Style, regardless of declaration order. For color, fill and background, a const target
 must be a `string` const initialized directly to a fixed `"#RRGGBB"` literal.
 For width and opacity, the target must be a `number` const initialized
 directly to a finite numeric literal. Width uses pixels and must be
 non-negative. Opacity must be within `0..1`; values are never clamped.
 Write `width: sharedWidth` without a `px` suffix on the const reference.
-An inline width still requires `px`. Direct theme roles and `fill: none`
-retain their meaning even if a const has the same name. Computed
-const initializers and aliases are not accepted. The Module parameter
-exception below applies only to color and fill.
+An inline width still requires `px`. Direct theme roles and `none` retain
+their paint meaning even if a const has the same name. Computed const
+initializers and aliases are not accepted. The Module parameter exception
+below applies only to color, fill and background.
 
-For `color` and `fill` only, a Style may also use an authored
+For `color`, `fill`, and `background` only, a Style may also use an authored
 `Instance.PublicConst` reference. Resolve the instance in the Style's
 ordinary lexical scope (including ordinary Group qualification), then
 resolve exactly one public export slot of that instance's Module, including
@@ -1704,8 +1734,8 @@ types, optional/indexed/nested member access, and computed or invalid color
 values are errors rather than fallback to a default color. Width and
 opacity do not accept public const references.
 
-Inside a Module body, a bare `color` or `fill` value can also resolve to
-a non-optional `string` parameter of that Module. The nearest lexical
+Inside a Module body, a bare `color`, `fill`, or `background` value can also
+resolve to a non-optional `string` parameter of that Module. The nearest lexical
 binding owns the name; a closer declaration does not fall through to an
 outer parameter. Each concrete call must prove a fixed six-digit hex
 literal, a direct fixed-color const, or a valid public palette const via

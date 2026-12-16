@@ -156,6 +156,15 @@ export const viewModeCommandDefinitions = {
       setShowCanvasFills(!showCanvasFills);
     }
   },
+  toggleCanvasDraggableTargets: {
+    id: "toggleCanvasDraggableTargets",
+    label: "Toggle Draggable Targets",
+    flushPolicy: "editor-owned",
+    run: () => {
+      const { showCanvasDraggableTargets, setShowCanvasDraggableTargets } = useCadUiStore.getState();
+      setShowCanvasDraggableTargets(!showCanvasDraggableTargets);
+    }
+  },
   focusCanvas: {
     id: "focusCanvas",
     label: "キャンバスへフォーカス",

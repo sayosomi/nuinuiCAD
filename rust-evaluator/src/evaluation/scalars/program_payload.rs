@@ -141,7 +141,8 @@ pub(crate) enum ValidatedScalarProgramCollectionMember {
 #[derive(Debug)]
 pub(crate) struct ValidatedScalarProgramStatement {
     pub(crate) binding_id: BindingId,
-    pub(crate) scope_id: String,
+    pub(crate) inspection_scope_id: Option<String>,
+    pub(crate) iteration_owner_binding_id: Option<BindingId>,
     pub(crate) source_order: usize,
     pub(crate) declared_type: ScalarType,
     /// An initializer error becomes a typed poison only after the statement's
@@ -953,11 +954,19 @@ fn decode_declaration(
 fn decode_statement(
     json: &Value,
     binding_ids: &mut HashSet<String>,
+    inspect_binding: Option<&str>,
 ) -> Result<ValidatedScalarProgramStatement, ScalarPayloadIssue> {
     let object = as_object(json, "scalar program statement")?;
     reject_unexpected_fields(
         object,
-        &["kind", "bindingId", "scopeId", "sourceOrder", "declaration"],
+        &[
+            "kind",
+            "bindingId",
+            "scopeId",
+            "sourceOrder",
+            "declaration",
+            "iterationOwnerBindingId",
+        ],
         "scalar program statement",
     )?;
     if non_empty_string(
@@ -980,10 +989,19 @@ fn decode_statement(
             "scalar program bindingId must be unique",
         ));
     }
+    // The authored lexical scope remains part of the closed wire contract,
+    // but is not the identity of an ordinary iteration execution frame.
     let scope_id = non_empty_string(
         require_field(object, "scopeId", "scalar program statement")?,
         "scalar program statement scopeId",
     )?;
+    let iteration_owner_binding_id = object
+        .get("iterationOwnerBindingId")
+        .map(|value| {
+            non_empty_string(value, "scalar program statement iterationOwnerBindingId")
+                .map(str::to_owned)
+        })
+        .transpose()?;
     let source_order = require_field(object, "sourceOrder", "scalar program statement")?
         .as_u64()
         .ok_or_else(|| {
@@ -999,7 +1017,8 @@ fn decode_statement(
     )?)?;
     Ok(ValidatedScalarProgramStatement {
         binding_id: binding_id.to_owned(),
-        scope_id: scope_id.to_owned(),
+        inspection_scope_id: (inspect_binding == Some(binding_id)).then(|| scope_id.to_owned()),
+        iteration_owner_binding_id,
         source_order,
         declared_type,
         initializer,
@@ -1008,6 +1027,13 @@ fn decode_statement(
 
 pub(crate) fn validate_scalar_program_payload(
     json: &Value,
+) -> Result<ValidatedScalarProgram, ScalarPayloadIssue> {
+    validate_scalar_program_for_inspection(json, None)
+}
+
+pub(crate) fn validate_scalar_program_for_inspection(
+    json: &Value,
+    inspect_binding: Option<&str>,
 ) -> Result<ValidatedScalarProgram, ScalarPayloadIssue> {
     let object = as_object(json, "scalar program")?;
     reject_unexpected_fields(
@@ -1026,7 +1052,11 @@ pub(crate) fn validate_scalar_program_payload(
     let mut binding_ids = HashSet::new();
     let mut decoded = Vec::with_capacity(statements.len());
     for statement in statements {
-        decoded.push(decode_statement(statement, &mut binding_ids)?);
+        decoded.push(decode_statement(
+            statement,
+            &mut binding_ids,
+            inspect_binding,
+        )?);
     }
     let collection_values = object
         .get("collectionValues")

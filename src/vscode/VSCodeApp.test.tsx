@@ -5424,7 +5424,12 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(commits[0]).toMatchObject({
       type: "canvasCommit",
       expectedDocumentVersion: 41,
-      mutationKind: "model-patch",
+      mutationKind: "text-insertion",
+      textInsertion: {
+        originalSourceText: source,
+        offset: source.length,
+        insertedText: "\ngroup {\n  line = segment(start: (2, 4), end: (12, 4))\n}"
+      },
       sourceText: useCadDocumentStore.getState().sourceText
     });
     expect(useCadDocumentStore.getState().sourceText).toContain(
@@ -5533,15 +5538,31 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(operationFailures()[1]).toMatchObject({ message: reason });
   });
 
-  it("snapshots selected imported Canvas runtime geometry with its graph commit authority", async () => {
+  it.each(["LF at EOF", "CRLF at root boundary", "CRLF mid-declaration"] as const)(
+    "#1716 inserts imported Canvas runtime geometry at the exact raw caret with its graph commit authority (%s)", async (mode) => {
     const fixture = await buildIssue1651ImportedModuleCanvasEditFixture(true);
     const api = { postMessage: vi.fn() };
+    const crlf = mode.startsWith("CRLF");
+    const rawSource = crlf ? fixture.source.replace(/\n/g, "\r\n") : fixture.source;
+    const rawRows = fixture.source.split("\n");
+    const line = crlf ? rawRows.findIndex(row => row.startsWith("point A =")) : rawRows.length - 1;
+    const middle = mode === "CRLF mid-declaration";
+    const character = crlf ? (middle ? "point ".length : 0) : rawRows.at(-1)!.length;
+    expect(line).toBeGreaterThanOrEqual(0);
+    const offset = crlf ? rawSource.indexOf("point A =") + character : rawSource.length;
+    const newline = crlf ? "\r\n" : "\n";
+    const declaration = [
+      "group {", "  point = coordinate(x: 50, y: 0)", "  point = coordinate(x: 0, y: 0)", "}"
+    ].join(newline);
+    const insertedText = (rawSource.slice(0, offset).endsWith(newline) ? "" : newline) +
+      declaration + (crlf ? newline : "");
+
     const view = render(<VSCodeAppForTest api={api} />);
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: {
           type: "replaceTextDocument",
-          sourceText: fixture.source,
+          sourceText: rawSource,
           documentVersion: issue1651DocumentVersion,
           hostDocumentUri: issue1651RootDocumentUri
         }
@@ -5595,7 +5616,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: issue1651RootDocumentUri,
           snapshotSelection,
-          sourcePosition: { documentVersion: issue1651DocumentVersion, line: fixture.source.split("\n").length - 1, character: fixture.source.split("\n").at(-1)!.length } }
+          sourcePosition: { documentVersion: issue1651DocumentVersion, line, character } }
       }));
     });
 
@@ -5607,15 +5628,17 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(commits[0]).toMatchObject({
       type: "canvasCommit",
       expectedDocumentVersion: issue1651DocumentVersion,
+      mutationKind: "text-insertion",
+      textInsertion: { originalSourceText: rawSource, offset, insertedText },
       graphAuthority: {
         rootDocumentId: fixture.publication.graph.rootDocumentId,
         graphRevision: fixture.publication.graph.revision
       }
     });
     const committedSource = useCadDocumentStore.getState().sourceText;
-    expect(committedSource.endsWith(
-      "group {\n  point = coordinate(x: 50, y: 0)\n  point = coordinate(x: 0, y: 0)\n}"
-    )).toBe(true);
+    expect(committedSource).toBe(rawSource.slice(0, offset) + insertedText + rawSource.slice(offset));
+    if (middle) expect(useCadDocumentStore.getState().currentCompiled.diagnostics.some(
+      diagnostic => diagnostic.severity === "error")).toBe(true);
     expect(useCadDocumentStore.getState().past).toHaveLength(historyBefore.length + 1);
     expect(evaluationRevisionCapture.revisions[0]).toBe(runtime.graphRevision);
     expect(useCadUiStore.getState().selectedElementIds).toEqual([imported.id, rootPoint.id]);
@@ -6424,9 +6447,10 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
   it.each([
     ["root point", "source-first"], ["root point", "predecessor before ACK and Source"],
     ["root point", "predecessor after ACK before Source"], ["point", "ack-first"], ["point", "source-first"],
-    ["handle", "ack-first"], ["handle", "source-first"], ["point", "native benchmark"],
+    ["handle", "ack-first"], ["handle", "source-first"], ["point", "source-first quiet"],
+    ["offset", "ack-first quiet"], ["handle", "ack-first quiet"], ["point", "native benchmark"],
     ["offset", "native benchmark"], ["handle", "native benchmark"],
-    ["point", "changed dependency at commit"], ["point", "superseding dependency"],
+    ["point", "changed dependency at commit"], ["point", "changed dependency during quiet"], ["point", "superseding dependency"],
     ["point", "superseding Source"], ["handle", "reopen"]
   ] as const)("preserves each rendered %s frame until %s", async (kind, order) => {
     dragReleaseIntegration.useRealCanvas = true;
@@ -6434,6 +6458,8 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     // Advance the native source quiet window explicitly; do not sleep.
     const flushSourceQuietWindow = async () => { await act(async () => vi.advanceTimersByTimeAsync(200)); };
     const rootOnly = kind === "root point";
+    const exactReleaseDuringQuiet = order === "source-first quiet" || order === "ack-first quiet";
+    const changedDependencyDuringQuiet = order === "changed dependency during quiet";
     localEvaluationStateControl.enabled = rootOnly;
     const baseFixture = await buildIssue1651ImportedModuleCanvasEditFixture(true);
     const uri = issue1651RootDocumentUri;
@@ -6533,7 +6559,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
       expect(rootIdentities?.size).toBeGreaterThan(0);
     } else {
       await send(initial);
-      await flushSourceQuietWindow();
+      if (!exactReleaseDuringQuiet && !changedDependencyDuringQuiet) await flushSourceQuietWindow();
       await complete(initial);
     }
     const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
@@ -6648,7 +6674,8 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     // The actual Host publishes this advisory before its Source callback.
     stages.push(building(nextVersion));
     stages.push(...(predecessorAfterAck ? [sourceMessage] :
-      order === "ack-first" ? [ack, sourceMessage] : [sourceMessage, ack]));
+      order === "source-first quiet" ? [sourceMessage] :
+      order === "ack-first" || order === "ack-first quiet" ? [ack, sourceMessage] : [sourceMessage, ack]));
     for (const message of stages) {
       clear();
       await send(message);
@@ -6674,12 +6701,24 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
       return;
     }
 
-    const changedBeforeEvaluation = order === "changed dependency at commit";
+    const changedBeforeEvaluation = order === "changed dependency at commit" || changedDependencyDuringQuiet;
     const formal = await publicationFor(updated, nextVersion, 42, changedBeforeEvaluation);
     clear();
     await send(formal);
     if (nativeCapture) await send({ type: "canvasUpdateProgress", generation: 2, documentVersion: nextVersion });
-    await flushSourceQuietWindow();
+    const releaseRequests = () => api.postMessage.mock.calls.map(([message]) => message).filter(message =>
+      message.type === "rustEvaluationRequest" && message.canvasGraphIdentity?.graphRevision === 42);
+    if (exactReleaseDuringQuiet) {
+      expect(releaseRequests(), "#2231 the exact imported release must send once before the Source quiet deadline").toHaveLength(1);
+      if (order === "source-first quiet") {
+        await send(ack);
+        await send(formal); // Neither an ACK nor a repeated graph can enqueue again.
+        expect(releaseRequests()).toHaveLength(1);
+      }
+    } else {
+      if (changedDependencyDuringQuiet) expect(releaseRequests()).toHaveLength(0);
+      await flushSourceQuietWindow();
+    }
     const oldRequest = rustRequest(42); // Keep the commit's evaluation in flight.
     await redrawFrame();
     if (!changedBeforeEvaluation) assertFrames(startX + 22, surroundingX, "projected");

@@ -1,0 +1,25 @@
+nui 1
+
+style LightText {
+  color: #FFFFFF,
+}
+style Backdrop {
+  background: #333333,
+}
+style Clear {
+  background: none,
+}
+
+group Pattern {
+  point Origin = coordinate(x: 0, y: 0)
+  line Behind[Backdrop] = segment(start: (2, 12), end: (54, 12))
+  text Caption[LightText, Backdrop] = label(text: "AB\n日本", anchor: (8, 14), size: 4)
+  text Compare[LightText, Backdrop, Clear] = label(text: "AB\n日本", anchor: (26, 14), size: 4)
+  text Turned[LightText, Backdrop] = label(text: "前身頃\n縫い代 10 mm", anchor: (45, 14), size: 3, angleDeg: 35)
+  text Blank[Backdrop] = label(text: "\n", anchor: (55, 14), size: 3)
+}
+layout Page {
+  place Pattern(origin: Pattern::Origin, at: (30, 40), scale: 1, angle: 0, mirror: false)
+}
+svg Vector(layout: Page, layers: [default], margin: 1)
+print Paper(layout: Page, layers: [default], paper: a4, orientation: portrait, overlap: 0)

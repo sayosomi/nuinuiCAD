@@ -10,8 +10,11 @@ import type { CadElement, GeometryValueOccurrence } from "../model/cadDocumentTy
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { resolveSourceLexicalDeclaration, sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
 import { parseDslCallStatement } from "./dslCallParser";
-import { resolveTransformationStageSelection } from "./transformationRecipes";
-import { isPointElement } from "../model/pointAnchors";
+import { resolveTransformationStageSelection, transformationPrefixName } from "./transformationRecipes";
+import { attributeValueSpan, transformationNumericInputs } from "../scalars/numericBindingCompiler";
+import { coordinateComponent } from "./dslParameterSpanScanner";
+import { isNumericExpression } from "../geometry/numericExpressions";
+import { isLineLikeElement, isPointElement } from "../model/pointAnchors";
 import { argNameForParameter, isGeometryDeclarationCategory } from "./dslConstructions";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
@@ -78,7 +81,7 @@ export type DrawableNumericLiteralInspectionSelector = Omit<DrawableNumericInspe
 };
 
 export type ScalarInspectionSelector = DeclarationScalarInspectionSelector | DrawableNumericInspectionSelector |
-  DrawableNumericLiteralInspectionSelector;
+  DrawableNumericLiteralInspectionSelector | TransformationNumericInspectionSelector;
 
 export type ScalarInspectionNode = {
   path: readonly ScalarInspectionRole[];
@@ -624,12 +627,125 @@ const caretSpan = ({ start, end }: DslSpan) => ({ from: start, to: end });
 const authoredReferenceRoles = (compiled: CompiledDslDocument) =>
   (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
 
+type RecordFieldReadProof = {
+  binding: BindingProof;
+  receiver: string;
+  property: string;
+  receiverSpan: DslSpan;
+  propertySpan: DslSpan;
+};
+type RecordFieldReadProofFor = (node: Extract<TypedScalarExpression, { kind: "reference" }>) => RecordFieldReadProof | undefined;
+
+/** Local authored direct required-field reads use the compiler's actual occurrence edge
+ * and the existing synthetic field producer; neither is inferred from a dotted name. */
+const sourceRecordFieldReadProof = (
+  compiled: CompiledDslDocument, owner: BindingProof, initializer: DslSpan, logicalText: string
+): RecordFieldReadProofFor | undefined => {
+  if (compiled.moduleRuntimeContext || !compiled.bindingVersions?.requiresExecutionOrdering) return undefined;
+  const namespace = compiled.sourceLexicalNamespace;
+  const records = namespace?.recordSemanticAnalysis;
+  const analysis = compiled.bindingAnalysis;
+  const map = compiled.statementMap;
+  const versions = compiled.bindingVersions;
+  const site = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)
+    ?.rootScalarExpressionsByStatementId.get(owner.statementId);
+  const properties = site?.expression.geometryProperties;
+  const edges = analysis?.graph.edgesByFromBindingId.get(owner.bindingId);
+  if (!namespace || !records || !analysis || !map || !site || site.parameterKey !== null ||
+      !sameSpan(site.span, initializer) || !properties?.length || properties.length > maxInspectionNodes ||
+      !edges || edges.length > maxInspectionNodes) return undefined;
+  const spanKey = (span: DslSpan) => `${span.start}:${span.end}`;
+  const sites = new Map<string, (typeof properties)[number] | null>();
+  for (const property of properties) {
+    const key = spanKey(property.span);
+    sites.set(key, sites.has(key) ? null : property);
+  }
+  const edgeCount = new Map<string, number>();
+  for (const edge of edges) {
+    if (!edge.reference.span || edge.reference.lazy || edge.reference.resolution.kind !== "resolved" ||
+        edge.reference.fromBindingId !== owner.bindingId || edge.reference.resolution.binding.id !== edge.toBindingId) continue;
+    const key = JSON.stringify([spanKey(edge.reference.span), edge.toBindingId]);
+    edgeCount.set(key, (edgeCount.get(key) ?? 0) + 1);
+  }
+  const memo = new WeakMap<Extract<TypedScalarExpression, { kind: "reference" }>, RecordFieldReadProof | null>();
+  const prove: RecordFieldReadProofFor = node => {
+    const property = sites.get(spanKey(node.span));
+    const target = property?.target;
+    if (!property || property.resolution !== "resolved" || target?.kind !== "recordField" ||
+        target.record.kind !== "recordValue" || target.collectionIndex !== undefined || target.collectionFieldPath ||
+        target.property || (target.fieldPath?.length ?? 0) > 1 || !sameSpan(node.span, node.nameSpan) ||
+        !sameSpan(node.span, property.span) || node.type?.kind !== target.type?.kind ||
+        !primitive(target.valueType.kind) || target.valueType.kind !== target.type?.kind ||
+        property.property !== target.fieldName || node.name !== `${property.geometryName}.${property.property}` ||
+        property.elementNameSpan.start !== node.span.start || property.propertySpan.end !== node.span.end ||
+        logicalText.slice(property.elementNameSpan.start, property.elementNameSpan.end) !== property.geometryName ||
+        logicalText.slice(property.propertySpan.start, property.propertySpan.end) !== property.property ||
+        logicalText.slice(property.elementNameSpan.end, property.propertySpan.start).trim() !== ".") return undefined;
+    const type = target.valueType.kind;
+    const { statementId, statementIndex, typeIdentity } = target.record;
+    const record = records.valuesByStatementId.get(statementId);
+    const definition = records.definitionsByStatementId.get(typeIdentity);
+    const sameField = (field: typeof target.field) => field.recordStatementId === typeIdentity &&
+      target.field.recordStatementId === typeIdentity && field.fieldIndex === target.field.fieldIndex;
+    if (!record || records.valuesByStatementIndex.get(statementIndex) !== record || record.statementId !== statementId ||
+        record.statementIndex !== statementIndex || record.typeIdentity !== typeIdentity || !definition ||
+        map.statementIdByStatementIndex?.get(statementIndex) !== statementId ||
+        map.statementIndexByStatementId?.get(statementId) !== statementIndex ||
+        map.statementIdByStatementIndex?.get(definition.statementIndex) !== typeIdentity ||
+        map.statementIndexByStatementId?.get(typeIdentity) !== definition.statementIndex ||
+        compiled.statements[definition.statementIndex]?.kind !== "recordDefinition" ||
+        record.inlineCollectionMember || record.reference || record.typeReference.resolution !== "resolved" ||
+        record.typeReference.typeIdentity !== typeIdentity || !record.constructor ||
+        record.constructor.targetTypeIdentity !== typeIdentity ||
+        (target.fieldPath?.[0] && !sameField(target.fieldPath[0])) ||
+        definition.fields.length > maxInspectionNodes || record.constructor.fields.length > maxInspectionNodes) return undefined;
+    const fields = definition.fields.filter(field => sameField(field.identity));
+    const argumentsForField = record.constructor.fields.filter(field => sameField(field.field));
+    const declared = fields[0];
+    const explicit = argumentsForField[0];
+    const statement = compiled.statements[statementIndex];
+    if (fields.length !== 1 || declared?.name !== target.fieldName || declared.type.kind !== type ||
+        argumentsForField.length !== 1 || !explicit || explicit.defaultOrigin ||
+        explicit.fieldName !== target.fieldName || explicit.expectedType.kind !== type ||
+        statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" ||
+        !statement.payloadSpans.initializer || explicit.valueSpan.start < statement.payloadSpans.initializer.start ||
+        explicit.valueSpan.end > statement.payloadSpans.initializer.end) return undefined;
+    const bindingId = recordScalarBindingIdFor(statementId, target.field);
+    const versionId = recordScalarDeclarationVersionIdFor(statementId, target.field);
+    const binding = analysis.catalog.bindingsById.get(bindingId);
+    if (node.bindingId !== bindingId || edgeCount.get(JSON.stringify([spanKey(node.span), bindingId])) !== 1 ||
+        binding?.kind !== "typed" || binding.id !== bindingId || binding.mutability !== "const" ||
+        binding.resolutionMode !== "preResolvedOnly" || binding.nameSpan !== null ||
+        binding.statementIndex !== statementIndex || binding.declaredType?.kind !== type ||
+        binding.declarationVersionId !== versionId ||
+        binding.effectiveScopeId !== namespace.scopeIndex.scopeOfStatement.get(statementIndex)) return undefined;
+    for (let scopeId: string | null = binding.effectiveScopeId; scopeId !== null;) {
+      const scope = analysis.catalog.scopeIndex.scopes.get(scopeId);
+      if (!scope || (scope.kind !== "root" && scope.kind !== "group")) return undefined;
+      scopeId = scope.parentId;
+    }
+    const ids = versions.versionIdsByBindingId.get(bindingId);
+    const version = ids?.length === 1 && ids[0] === versionId ? versions.versionsById.get(versionId) : undefined;
+    if (version?.id !== versionId || version.bindingId !== bindingId || version.kind !== "declare" ||
+        version.control.kind !== "linear" || version.control.ownerChain.length !== 0 ||
+        version.initialState.kind === "poisoned" || version.declaredType.kind !== type ||
+        version.initializer?.type?.kind !== type || !sameSpan(version.initializer.span, explicit.valueSpan)) return undefined;
+    return { binding: { bindingId, versionId, statementId: versionId, type }, receiver: property.geometryName,
+      property: property.property, receiverSpan: property.elementNameSpan, propertySpan: property.propertySpan };
+  };
+  return node => {
+    if (!memo.has(node)) memo.set(node, prove(node) ?? null);
+    return memo.get(node) ?? undefined;
+  };
+};
+
 const selectionForInitializer = (
   compiled: CompiledDslDocument, logicalText: string, initializer: DslSpan, root: TypedScalarExpression,
   selection: number | { caret: number; labelSpan: DslSpan },
   proveDrawable?: DrawableProof, staticDrawableOnly = false, admitsNode?: (node: TypedScalarExpression) => boolean,
   moduleReferenceAt?: (node: Extract<TypedScalarExpression, { kind: "reference" }>) => ModuleScalarReference | null | undefined,
-  proveCollection?: CollectionInspectionProof, proveOptional?: OptionalInspectionProof
+  proveCollection?: CollectionInspectionProof, proveOptional?: OptionalInspectionProof, recordFieldAt?: RecordFieldReadProofFor,
+  nodeBudget = maxInspectionNodes
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
   const length = logicalText.length;
   const local = typeof selection === "number" ? selection : selection.caret;
@@ -695,14 +811,14 @@ const selectionForInitializer = (
   while (stack.length) {
     const visit = stack.pop()!;
     const { node } = visit;
-    if (visited.size >= maxInspectionNodes || visited.has(node) ||
+    if (visited.size >= nodeBudget || visited.has(node) ||
         node.span.start < root.span.start || node.span.start >= node.span.end || node.span.end > root.span.end) return null;
     visited.add(node);
     if (staticDrawableOnly && !isStaticDrawableNumericInspectionNode(node) || admitsNode && !admitsNode(node)) return null;
     const array = node.kind === "collectionIndex" && proveCollection ? collectionTokens(node) : null;
     if (node.kind === "collectionIndex" && !array) return null;
     const children = inspectionChildren(node, proveDrawable, proveCollection, proveOptional);
-    if (!children || visited.size + stack.length + children.length > maxInspectionNodes) return null;
+    if (!children || visited.size + stack.length + children.length > nodeBudget) return null;
     for (const child of children) {
       if (child.node.span.start < node.span.start || child.node.span.end > node.span.end) return null;
       stack.push({ ...child, parent: visit });
@@ -711,6 +827,13 @@ const selectionForInitializer = (
       let span: DslSpan | undefined;
       if (node.kind === "numberLiteral" || node.kind === "booleanLiteral" || node.kind === "stringLiteral") {
         if (token.kind === "literal" && sameSpan(token.literal.span, node.span)) span = node.span;
+      } else if (node.kind === "reference" && recordFieldAt?.(node)) {
+        const field = recordFieldAt(node)!;
+        if ((token.kind === "geometryProperty" && token.elementName === field.receiver &&
+            token.property === field.property && sameSpan(token.span, node.span) &&
+            sameSpan(token.elementNameSpan, field.receiverSpan) && sameSpan(token.propertySpan, field.propertySpan)) ||
+            (token.kind === "rolePostfixProperty" && token.role === "member" && !token.optional &&
+              token.property === field.property && sameSpan(token.propertySpan, field.propertySpan))) span = field.propertySpan;
       } else if (node.kind === "reference" || node.kind === "call") {
         const nameToken = token.kind === "reference" && sameSpan(token.nameSpan, node.nameSpan) ||
           node.kind === "call" && token.kind === "literal" && token.literal.kind === "choice" &&
@@ -1787,6 +1910,194 @@ const queryRecordConstructorField = (compiled: CompiledDslDocument, site: NonNul
       : { ...address, mode: "ordinary" } };
 };
 
+
+/** Only the authored selection proof. The actual inspection producer must
+ * establish the iteration frame, evaluation/commit and terminal witness. */
+export type DslLocalRangeInspectionSite = {
+  ownerStatementId: string;
+  ownerElementId: string;
+  scopeId: string;
+  iterationBindingId: string;
+  requiresExecutionOrdering: boolean;
+  collection?: { valueId: string; valueType: Primitive };
+  ancestor?: { ownerId: string; lineage?: readonly string[] };
+  sourceRevision: number;
+  token: { from: number; to: number };
+  expression: string;
+  selected: { kind: "binder" } | (ScalarInspectionAddress & {
+    kind: "condition"; elementId: string; valueType: Primitive;
+  }) | (ScalarInspectionAddress & {
+    kind: "const-name" | "const-expression";
+    bindingId: string;
+    statementId: string;
+    sourceOrder: number;
+    valueType: Primitive;
+    lexical?: { kind: "group"; ownerId: string; scopeId: string } |
+      { kind: "if"; ownerId: string; scopeId: string; branch: "then" | "else" };
+  });
+};
+
+/** A root numeric range or compiler-resolved primitive collection, plus its
+ * direct required scalar consts. Execution route is proved by the evaluator. */
+export const queryDslLocalRangeInspectionSite = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslLocalRangeInspectionSite | null => {
+  const { statements, statementMap, bindingAnalysis, bindingVersions, spans } = compiled;
+  const site = locateCaret(compiled, caret);
+  if (!site || compiled.moduleRuntimeContext || !statementMap || !bindingAnalysis || !bindingVersions ||
+      site.end - site.start !== 1 || statementMap.sourceRevision !== site.map.sourceRevision) return null;
+  const statement = statements[site.start];
+  if (!statement) return null;
+  const onHeader = statement.kind === "element" && statement.type === "forGroup";
+  let headerIndex = onHeader ? site.start : statement.enclosing?.statementIndex;
+  if (headerIndex === undefined) return null;
+  let lexical: Extract<DslLocalRangeInspectionSite["selected"], { bindingId: string }>["lexical"];
+  const wrapper = statements[headerIndex];
+  if (!onHeader && wrapper && (wrapper.kind === "group" || wrapper.kind === "element" &&
+      (wrapper.type === "group" || wrapper.type === "conditionalGroup"))) {
+    const wrapperId = statementMap.statementIdByStatementIndex?.get(headerIndex);
+    const wrapperElement = compiled.sourceElementsByStatementIndex.get(headerIndex);
+    if (!wrapperId || wrapperElement?.id !== wrapperId || !wrapper.enclosing || !statement.enclosing) return null;
+    const branch = statement.enclosing.branch;
+    lexical = wrapperElement.type === "conditionalGroup"
+      ? { kind: "if", ownerId: wrapperId, scopeId: `if:${wrapperId}:${branch}`, branch }
+      : { kind: "group", ownerId: wrapperId, scopeId: `group:${wrapperId}` };
+    headerIndex = wrapper.enclosing.statementIndex;
+  }
+  const header = statements[headerIndex];
+  if (header?.kind !== "element" || header.type !== "forGroup" || header.category !== "for" ||
+      !header.opensBlock || header.forCarries?.length) return null;
+  const ownerStatementId = statementMap.statementIdByStatementIndex?.get(headerIndex);
+  const ownerElementId = statementMap.elementIdByStatementIndex.get(headerIndex);
+  const loop = compiled.sourceElementsByStatementIndex.get(headerIndex);
+  if (!ownerStatementId || !ownerElementId || loop?.type !== "forGroup" || loop.id !== ownerElementId ||
+      statementMap.statementIndexByStatementId?.get(ownerStatementId) !== headerIndex ||
+      statementMap.byElementId.get(ownerElementId)?.statementIndex !== headerIndex) return null;
+  const collectionType = loop.iterationElementType?.kind;
+  const collection = header.forSource !== undefined && loop.iterationSource === header.forSource &&
+    loop.iterationSourceValueId && primitive(collectionType) && loop.iterationElementValueType?.kind === collectionType &&
+    compiled.scalarProgram?.collectionValues?.some(entry => entry.valueId === loop.iterationSourceValueId)
+    ? { valueId: loop.iterationSourceValueId, valueType: collectionType } : undefined;
+  if (header.forSource !== undefined ? !collection : loop.iterationSource !== undefined) return null;
+  let ancestor: DslLocalRangeInspectionSite["ancestor"];
+  if (header.enclosing) {
+    if (collection) return null;
+    const ancestors: string[] = [];
+    let current = header;
+    let currentElement = loop;
+    while (current.enclosing) {
+      const parentIndex = current.enclosing.statementIndex;
+      const parent = statements[parentIndex];
+      const parentElement = compiled.sourceElementsByStatementIndex.get(parentIndex);
+      const parentId = statementMap.statementIdByStatementIndex?.get(parentIndex);
+      if (!parentId || ancestors.length >= maxInspectionNodes || parent?.kind !== "element" ||
+          parent.type !== "forGroup" || parent.category !== "for" ||
+          parent.forSource !== undefined || parent.forCarries?.length ||
+          parentElement?.type !== "forGroup" || parentElement.id !== parentId ||
+          currentElement.parentGroupId !== parentId || statementMap.elementIdByStatementIndex.get(parentIndex) !== parentId ||
+          ancestors.includes(parentId)) return null;
+      ancestors.push(parentId);
+      current = parent;
+      currentElement = parentElement;
+    }
+    if (currentElement.parentGroupId != null) return null;
+    ancestor = { ownerId: ancestors[0]!, ...(ancestors.length > 1 ? { lineage: [...ancestors].reverse() } : {}) };
+  } else if (loop.parentGroupId != null) return null;
+  const catalog = bindingAnalysis.catalog;
+  const scopeId = `for:${ownerStatementId}`;
+  const scope = catalog.scopeIndex.scopes.get(scopeId);
+  const slot = catalog.scopeIndex.forGroupIterationSlots.get(scopeId);
+  const iterationBindingId = `binding:iteration:${ownerStatementId}`;
+  const binder = catalog.bindingsById.get(iterationBindingId);
+  if (scope?.kind !== "forGroup" || scope.parentId !== (ancestor ? `for:${ancestor.ownerId}` : catalog.scopeIndex.rootScopeId) ||
+      scope.openingStatementIndex !== headerIndex || scope.exitStatementIndex === undefined ||
+      site.start >= scope.exitStatementIndex || slot?.statementIndex !== headerIndex || !slot.nameSpan ||
+      binder?.kind !== "iteration" || binder.effectiveScopeId !== scopeId || binder.declaredType?.kind !== (collection?.valueType ?? "number") ||
+      binder.name !== slot.name || !binder.nameSpan || !sameSpan(binder.nameSpan, slot.nameSpan)) return null;
+
+  const identity = {
+    ownerStatementId, ownerElementId, scopeId, iterationBindingId,
+    requiresExecutionOrdering: bindingVersions.requiresExecutionOrdering === true,
+    ...(collection ? { collection } : {}),
+    ...(ancestor ? { ancestor } : {}),
+    sourceRevision: site.map.sourceRevision
+  };
+  const projectToken = (span: DslSpan) => {
+    const physical = physicalSpanForLogicalRange(site.map, site.logical, span);
+    const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+    return token && classifyDslCaretHit(token, site.offset, site.map.source.length) !== "none" ? token : undefined;
+  };
+  if (onHeader) {
+    if (site.logical.logicalText.slice(slot.nameSpan.start, slot.nameSpan.end) !== slot.name) return null;
+    const token = projectToken(slot.nameSpan);
+    return token ? { ...identity, token, expression: slot.name, selected: { kind: "binder" } } : null;
+  }
+
+  if (statement.kind === "element" && statement.type === "conditionalGroup" && !lexical && !ancestor && !collection) {
+    const condition = statement.payloadSpans.condition;
+    const elementId = statementMap.elementIdByStatementIndex.get(site.start);
+    const conditionElement = compiled.sourceElementsByStatementIndex.get(site.start);
+    const root = compiled.conditionalGroupConditions?.get(propertyBindingOccurrenceKey(site.start, "condition"));
+    if (!condition || !elementId || conditionElement?.id !== elementId || conditionElement.parentGroupId !== ownerElementId ||
+        !root || root.type?.kind !== "boolean") return null;
+    const selection = selectionForInitializer(compiled, site.logical.logicalText, condition, root, site.local);
+    const valueType = selection?.node.type?.kind;
+    const token = selection && projectToken(selection.tokenSpan);
+    if (!token || !selection || !primitive(valueType)) return null;
+    return { ...identity, token,
+      expression: site.logical.logicalText.slice(selection.node.span.start, selection.node.span.end),
+      selected: { kind: "condition", elementId, valueType, rootSpan: root.span,
+        targetSpan: selection.node.span, targetPath: selection.path }
+    };
+  }
+
+  if (statement.kind !== "typedDeclaration" || statement.bindingKind !== "const" || !statement.nameSpan ||
+      !statement.payloadSpans.initializer || spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== site.logical) return null;
+  const statementId = statementMap.statementIdByStatementIndex?.get(site.start);
+  if (!statementId || statementMap.statementIndexByStatementId?.get(statementId) !== site.start) return null;
+  const bindingId = bindingIdForStableStatementId(statementId);
+  const declaration = catalog.bindingsById.get(bindingId);
+  const version = bindingVersions.versionsById.get(statementId);
+  const chain = version?.control.ownerChain;
+  const branchOwner = lexical?.kind === "if" ? chain?.at(-1) : undefined;
+  const owner = chain?.at(lexical?.kind === "if" ? -2 : -1);
+  const ancestors = ancestor?.lineage ?? (ancestor ? [ancestor.ownerId] : []);
+  const root = version?.initializer;
+  if (declaration?.kind !== "typed" || declaration.mutability !== "const" ||
+      declaration.effectiveScopeId !== (lexical?.scopeId ?? scopeId) || declaration.statementIndex !== site.start ||
+      (lexical && catalog.scopeIndex.scopes.get(lexical.scopeId)?.parentId !== scopeId) ||
+      declaration.declaredType?.kind !== statement.valueType?.kind || !declaration.nameSpan ||
+      !sameSpan(declaration.nameSpan, statement.nameSpan) || version?.bindingId !== bindingId || version.kind !== "declare" ||
+      version.scopeId !== (lexical?.scopeId ?? scopeId) ||
+      version.control.ownerChain.length !== ancestors.length + 1 + (lexical?.kind === "if" ? 1 : 0) ||
+      (lexical?.kind === "if" && (branchOwner?.kind !== "conditionalBranch" || branchOwner.ownerStatementId !== lexical.ownerId ||
+        branchOwner.scopeId !== lexical.scopeId || branchOwner.branch !== lexical.branch)) ||
+      ancestors.some((id, index) => {
+        const parentOwner = version.control.ownerChain[index];
+        return parentOwner?.kind !== "forGroup" || parentOwner.ownerStatementId !== id || parentOwner.scopeId !== `for:${id}`;
+      }) || owner?.kind !== "forGroup" ||
+      owner.ownerStatementId !== ownerStatementId || owner.scopeId !== scopeId ||
+      (owner.iterationBindingId !== undefined && owner.iterationBindingId !== iterationBindingId) ||
+      version.initialState.kind === "poisoned" || !root || !primitive(version.declaredType.kind)) return null;
+  const onName = classifyDslCaretHit(caretSpan(statement.nameSpan), site.local, site.logical.logicalText.length) !== "none";
+  const selection = selectionForInitializer(compiled, site.logical.logicalText, statement.payloadSpans.initializer, root,
+    onName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local);
+  const valueType = selection?.node.type?.kind;
+  if (!selection || !primitive(valueType)) return null;
+  const token = projectToken(onName ? statement.nameSpan : selection.tokenSpan);
+  if (!token) return null;
+  return {
+    ...identity,
+    token,
+    expression: site.logical.logicalText.slice(selection.node.span.start, selection.node.span.end),
+    selected: {
+      kind: onName ? "const-name" : "const-expression",
+      bindingId, statementId, sourceOrder: version.sourceOrder, valueType, ...(lexical ? { lexical } : {}),
+      rootSpan: root.span, targetSpan: selection.node.span, targetPath: selection.path
+    }
+  };
+};
+
 export const queryDslEvaluationResult = (
   compiled: CompiledDslDocument,
   caret: { line: number; character: number }
@@ -1880,6 +2191,12 @@ export const queryDslEvaluationResult = (
         moduleReferenceAt(node)?.resolution === "resolved");
     };
     const optional = sourceOptionalInspectionProof(compiled, owner.proof.statementId);
+    const proveRecordField = sourceRecordFieldReadProof(compiled, owner.proof, initializer, logical.logicalText);
+    const recordFieldAt: RecordFieldReadProofFor | undefined = proveRecordField ? node => {
+      const field = proveRecordField(node);
+      if (field) requiresPublicBinding = true;
+      return field;
+    } : undefined;
     const selected = selectionForInitializer(compiled, logical.logicalText, initializer, root, local,
       !runtime && owner.proof.type === "number" ? sourceDrawableProof(compiled) : undefined,
       false, runtime ? admitsGraphNode : undefined, moduleReferenceAt,
@@ -1888,7 +2205,7 @@ export const queryDslEvaluationResult = (
         if (!optional(node)) return false;
         requiresPublicBinding = true;
         return true;
-      } : undefined);
+      } : undefined, recordFieldAt);
     if (!selected) return null;
     if (selected.node.kind === "reference") {
       const site = moduleReferenceAt(selected.node);
@@ -1899,7 +2216,9 @@ export const queryDslEvaluationResult = (
     }
     // Only an explicit qualified export extends the supported graph targets.
     if (runtime && refsBySpan.size !== 0 && !moduleExport) return null;
+    const selectedRecordField = selected.node.kind === "reference" ? recordFieldAt?.(selected.node) : undefined;
     if (root.kind === "reference" && root.bindingId) {
+      if (selectedRecordField && selected.node === root) reference = selectedRecordField.binding;
       const binding = catalog.bindingsById.get(root.bindingId);
       const legacy = binding && plainDeclaration(binding.statementIndex);
       if (legacy && legacy.proof.bindingId === root.bindingId && legacy.proof.type === owner.proof.type) {
@@ -1919,7 +2238,7 @@ export const queryDslEvaluationResult = (
       : { ...address, mode: "ordinary" };
     tokenSpan = selected.tokenSpan;
     authored = { node: selected.node, logical };
-    const expressionSpan = selected.node.kind === "collectionIndex" ||
+    const expressionSpan = selectedRecordField || selected.node.kind === "collectionIndex" ||
       selected.node.kind === "geometryProperty" && isInspectionCollectionLength(selected.node) ||
       selected.node.kind === "binary" && selected.node.operator === "??" && selected.node.left.kind === "optionalMember"
       ? selected.node.span : tokenSpan;
@@ -2072,6 +2391,272 @@ const typedDrawableHits = (compiled: CompiledDslDocument, site: DrawableCaretSit
   return hits;
 };
 
+/** Compiled address for an authored transformation argument, not a declaration result. */
+type InspectedTransformation = "move" | "extend" | "mirrorMove" | "edge";
+
+const transformationInspectionSlotLimits = { move: 6, extend: 2, mirrorMove: 4, edge: 1 } as const;
+const isInspectedTransformation = (value: unknown): value is InspectedTransformation =>
+  typeof value === "string" && Object.hasOwn(transformationInspectionSlotLimits, value);
+
+export const isTransformationInspectionTargetCount = (construction: string, count: number): boolean =>
+  construction === "edge" ? count === 2 : construction === "extend" ? count === 1 :
+    (construction === "move" || construction === "mirrorMove") && count > 0 && count < maxInspectionNodes;
+
+export const isCanonicalTransformationInspectionSlot = (construction: unknown, path: unknown, key: unknown): boolean => {
+  if (construction === "move" && (path === "scale" || path === "angleDeg")) return key === path;
+  if (construction === "edge") return path === "intersectionIndex" && key === path;
+  if (typeof path !== "string" || key !== path.replace(".", ":")) return false;
+  switch (construction) {
+    case "move": return /^(startPoint|endPoint)\.[xy]$/.test(path);
+    case "extend": return /^point\.[xy]$/.test(path);
+    case "mirrorMove": return /^(axisPoint1|axisPoint2)\.[xy]$/.test(path);
+    default: return false;
+  }
+};
+
+export type TransformationNumericInspectionSelector = ScalarInspectionAddress & {
+  mode: "transformation";
+  ownerKind: "transformationNumeric";
+  recipeId: string;
+  sourceStatementId: string;
+  sourceStatementIndex: number;
+  sourceOrder: number;
+  construction: InspectedTransformation;
+  stageName: string;
+  targets: readonly { ownerId: string; stagePath: readonly []; endpointKey?: "start" | "end" }[];
+  parameterPath: string;
+  parameterKey: string;
+};
+
+const authoredTransformationInspection = Symbol("authored transformation inspection");
+
+export type DslTransformationNumericEvaluationResultTarget = {
+  selector: TransformationNumericInspectionSelector;
+  token: { from: number; to: number };
+  expression: string;
+  [authoredTransformationInspection]: { compiled: CompiledDslDocument; node: TypedScalarExpression };
+};
+
+export const isStaticTransformationNumericInspectionNode = (node: TypedScalarExpression): boolean =>
+  node.kind !== "geometryProperty" && node.kind !== "collectionIndex" &&
+  (node.kind !== "call" || node.args.every(argument => argument.kind === "scalar"));
+
+const currentTransformationNumericSlots = (compiled: CompiledDslDocument, index: number) => {
+  const recipes = compiled.transformationRecipes;
+  const bindings = compiled.transformationNumericBindings;
+  const forward = compiled.statementMap?.statementIdByStatementIndex;
+  const reverse = compiled.statementMap?.statementIndexByStatementId;
+  // These artefacts identify the canonical non-materialized producer. Only
+  // there are both streams emitted in source order using complete stable IDs.
+  if (!recipes || !bindings || !forward || !reverse || forward.size !== reverse.size ||
+      !compiled.sourceLexicalNamespace || compiled.moduleSemanticAnalysis || compiled.moduleMaterialization ||
+      compiled.moduleGeometryRuntime || compiled.moduleRuntimeContext ||
+      recipes !== compiled.runtimeTransformationRecipes || recipes !== compiled.document?.transformationRecipes) return null;
+  const statement = compiled.statements[index];
+  const { sourceMap, logicalStatementByRangeFrom } = compiled.spans;
+  const revision = sourceMap.sourceRevision;
+  if (statement?.kind !== "transformation" || !isInspectedTransformation(statement.construction) ||
+      statement.sourceRevision !== revision || !provenOrdinaryScope(compiled, index, revision)) return null;
+  const logical = logicalStatementByRangeFrom.get(statement.documentRange.from);
+  const id = forward.get(index);
+  if (!id || reverse.get(id) !== index || !logical || logical.range.sourceRevision !== revision) return null;
+
+  let invalidRecipeProbe = false;
+  const recipeOrder = (position: number) => {
+    const sourceIndex = recipes[position]?.sourceStatementIndex;
+    if (typeof sourceIndex !== "number" || !Number.isSafeInteger(sourceIndex) || sourceIndex < 0) {
+      invalidRecipeProbe = true;
+      return Number.NEGATIVE_INFINITY;
+    }
+    return sourceIndex;
+  };
+  const recipeStart = lowerBound(recipes.length, position => recipeOrder(position) < index);
+  const recipeEnd = lowerBound(recipes.length, position => recipeOrder(position) <= index);
+  const recipe = recipes[recipeStart];
+  if (invalidRecipeProbe || recipeEnd - recipeStart !== 1 || !recipe || recipe.id !== id || recipe.sourceStatementId !== id ||
+      recipe.sourceStatementIndex !== index || recipe.construction !== statement.construction ||
+      recipe.operation.kind !== statement.construction ||
+      !recipe.enabled || recipe.runtimeInstancePath !== undefined || recipe.recipeOwnerPath.length !== 0 ||
+      recipe.stageName !== transformationPrefixName(index) ||
+      !isTransformationInspectionTargetCount(statement.construction, recipe.targets.length)) return null;
+  const sourceOrder = recipe.runtimeSourceOrder ?? index;
+  if (sourceOrder !== index) return null;
+  const seenTargets = new Set<string>();
+  let targetBytes = 2;
+  const targets: TransformationNumericInspectionSelector["targets"][number][] = [];
+  for (const target of recipe.targets) {
+    const endpoint = statement.construction === "extend" || statement.construction === "edge";
+    const owner = compiled.statementMap?.byElementId.get(target.ownerId);
+    if (seenTargets.has(target.ownerId) || target.stagePath.length !== 0 || target.occurrenceIndex !== undefined ||
+        (endpoint ? target.endpointKey !== "start" && target.endpointKey !== "end" : target.endpointKey !== undefined) ||
+        !owner || owner.sourceRevision !== revision || reverse.get(target.ownerId) !== owner.statementIndex ||
+        forward.get(owner.statementIndex) !== target.ownerId ||
+        compiled.statementMap?.elementIdByStatementIndex.get(owner.statementIndex) !== target.ownerId ||
+        !provenOrdinaryScope(compiled, owner.statementIndex, revision)) return null;
+    const line = compiled.sourceElementsByStatementIndex.get(owner.statementIndex);
+    if (!line || line.id !== target.ownerId || !isLineLikeElement(line) || compiled.statements[owner.statementIndex]?.kind !== "element") return null;
+    // Bound even hostile compiler artefacts before retaining an owner or
+    // copying its address into the result. Six UTF-8 bytes per unit safely
+    // includes JSON escaping; the constant covers the closed target shape.
+    targetBytes += 96 + 6 * target.ownerId.length;
+    if (targetBytes > maxInspectionBytes) return null;
+    seenTargets.add(target.ownerId);
+    targets.push({ ownerId: target.ownerId, stagePath: [], ...(target.endpointKey ? { endpointKey: target.endpointKey } : {}) });
+  }
+
+  let invalidProbe = false;
+  const order = (position: number) => {
+    const key = bindings[position]?.recipeId;
+    const ownerIndex = key && reverse.get(key);
+    if (typeof ownerIndex !== "number" || forward.get(ownerIndex) !== key) {
+      invalidProbe = true;
+      return Number.NEGATIVE_INFINITY;
+    }
+    return ownerIndex;
+  };
+  const bindingStart = lowerBound(bindings.length, position => order(position) < index);
+  const bindingEnd = lowerBound(bindings.length, position => order(position) <= index);
+  if (invalidProbe || bindingEnd - bindingStart < 1 || bindingEnd - bindingStart > transformationInspectionSlotLimits[statement.construction]) return null;
+  const inputs = transformationNumericInputs(recipe.operation);
+  const paths = new Set<string>();
+  const keys = new Set<string>();
+  const slots: { base: Omit<TransformationNumericInspectionSelector, "targetPath" | "targetSpan">;
+    value: DslSpan; root: TypedScalarExpression }[] = [];
+  for (let position = bindingStart; position < bindingEnd; position++) {
+    const slot = bindings[position]!;
+    const input = inputs.find(input => input.parameterPath === slot.parameterPath);
+    const { binding } = slot;
+    const root = binding.typedExpression;
+    if (slot.recipeId !== id || !input || paths.has(input.parameterPath) || keys.has(input.parameterKey) ||
+        binding.parameterKey !== input.parameterKey) return null;
+    paths.add(input.parameterPath);
+    keys.add(input.parameterKey);
+    if (!root || root.type?.kind !== "number" || !isNumericExpression(input.value) ||
+        input.value.expression !== binding.expression) continue;
+    const argumentSpan = attributeValueSpan(statement, input.argumentKey);
+    if (!argumentSpan) continue;
+    const axis = input.parameterPath.endsWith(".x") ? "x" : input.parameterPath.endsWith(".y") ? "y" : undefined;
+    const value = axis ? coordinateComponent(logical.logicalText, argumentSpan, axis) : argumentSpan;
+    if (!value || value.start < 0 || value.start >= value.end || value.end > logical.logicalText.length) continue;
+    if (root.span.start < 0 || root.span.start >= root.span.end || root.span.end > value.end - value.start) continue;
+    slots.push({ root, value, base: {
+      mode: "transformation", ownerKind: "transformationNumeric", recipeId: id, sourceStatementId: id,
+      sourceStatementIndex: index, sourceOrder, construction: statement.construction, stageName: recipe.stageName,
+      targets,
+      parameterPath: input.parameterPath, parameterKey: input.parameterKey, rootSpan: root.span
+    } });
+  }
+  return { logical, slots };
+};
+
+const sameTransformationOwner = (
+  left: Omit<TransformationNumericInspectionSelector, "targetPath" | "targetSpan">,
+  right: Omit<TransformationNumericInspectionSelector, "targetPath" | "targetSpan">
+) => left.mode === right.mode && left.ownerKind === right.ownerKind && left.recipeId === right.recipeId &&
+  left.sourceStatementId === right.sourceStatementId && left.sourceStatementIndex === right.sourceStatementIndex &&
+  left.sourceOrder === right.sourceOrder && left.construction === right.construction && left.stageName === right.stageName &&
+  left.targets.length === right.targets.length &&
+  left.targets.every((target, index) => target.ownerId === right.targets[index]?.ownerId &&
+    target.endpointKey === right.targets[index]?.endpointKey) &&
+  left.parameterPath === right.parameterPath && left.parameterKey === right.parameterKey && sameSpan(left.rootSpan, right.rootSpan);
+
+export const sameTransformationInspectionAddress = (
+  left: TransformationNumericInspectionSelector, right: TransformationNumericInspectionSelector
+) => sameTransformationOwner(left, right) && sameSpan(left.targetSpan, right.targetSpan) &&
+  left.targetPath.length === right.targetPath.length &&
+  left.targetPath.every((step, index) => sameInspectionRole(step, right.targetPath[index]!));
+
+export const isCurrentTransformationNumericInspectionSelector = (
+  compiled: CompiledDslDocument, selector: TransformationNumericInspectionSelector
+): boolean => {
+  const admitted = currentTransformationNumericSlots(compiled, selector.sourceStatementIndex);
+  const slot = admitted?.slots.find(entry => sameTransformationOwner(entry.base, selector));
+  if (!slot || selector.targetPath.length + selector.targets.length >= maxInspectionNodes) return false;
+  let current = slot.root;
+  for (const role of selector.targetPath) {
+    if (!isStaticTransformationNumericInspectionNode(current)) return false;
+    const child = inspectionChildren(current)?.find(entry => sameInspectionRole(role, entry.role));
+    if (!child) return false;
+    current = child.node;
+  }
+  return isStaticTransformationNumericInspectionNode(current) && primitive(current.type?.kind) &&
+    sameSpan(current.span, selector.targetSpan);
+};
+
+export const queryDslTransformationNumericEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslTransformationNumericEvaluationResultTarget | null => {
+  const site = locateCaret(compiled, caret);
+  if (!site || site.end - site.start !== 1 || compiled.statements[site.start]?.kind !== "transformation") return null;
+  const admitted = currentTransformationNumericSlots(compiled, site.start);
+  if (!admitted || admitted.logical !== site.logical) return null;
+  const hits: DslTransformationNumericEvaluationResultTarget[] = [];
+  for (const { base, value, root } of admitted.slots) {
+    const authored = site.logical.logicalText.slice(value.start, value.end);
+    const selected = selectionForInitializer(compiled, authored, { start: 0, end: authored.length }, root,
+      site.local - value.start, undefined, false, isStaticTransformationNumericInspectionNode,
+      undefined, undefined, undefined, undefined, maxInspectionNodes - base.targets.length);
+    if (!selected || !primitive(selected.node.type?.kind) || selected.path.length + base.targets.length >= maxInspectionNodes) continue;
+    const physical = physicalSpanForLogicalRange(site.map, site.logical, {
+      start: value.start + selected.tokenSpan.start, end: value.start + selected.tokenSpan.end
+    });
+    const token = physical?.segments[0];
+    if (!token || physical.sourceRevision !== site.map.sourceRevision || physical.segments.length !== 1 ||
+        site.map.source.slice(token.from, token.to) !== authored.slice(selected.tokenSpan.start, selected.tokenSpan.end)) continue;
+    hits.push({
+      token,
+      expression: authored.slice(selected.node.span.start, selected.node.span.end),
+      selector: { ...base, targetPath: selected.path, targetSpan: selected.node.span },
+      [authoredTransformationInspection]: { compiled, node: selected.node }
+    });
+  }
+  return selectDslEvaluationResultCandidate(hits.map(value => ({ value })), site.offset, site.map.source.length)?.value ?? null;
+};
+
+/** Interpret only the selected, actually reached subtree; never use final geometry as a scalar source. */
+export const readDslTransformationNumericInspection = (
+  compiled: CompiledDslDocument, target: DslTransformationNumericEvaluationResultTarget, result: ScalarInspectionResult | undefined
+): ScalarInspectionPresentationRow | null => {
+  const authored = target[authoredTransformationInspection];
+  const owner = target.selector;
+  if (authored?.compiled !== compiled || result?.status !== "ok" || result.selector.mode !== "transformation" ||
+      !sameTransformationInspectionAddress(owner, result.selector) ||
+      result.ownerRoot.kind !== "number" || !Number.isFinite(result.ownerRoot.value) ||
+      !result.nodes.length || result.nodes.length + owner.targets.length > maxInspectionNodes) return null;
+
+  // Producers serialize reached nodes in pre-order. Match each child against
+  // its already proven parent by a single role step; skipped branches cannot
+  // introduce orphan or duplicate paths.
+  type Active = { node: TypedScalarExpression; role?: ScalarInspectionRole; roles: ScalarInspectionRole[] };
+  const stack: Active[] = [];
+  let selected: EvaluationValue | undefined;
+  for (const [index, row] of result.nodes.entries()) {
+    if (row.path.length > index || row.path.length > stack.length) return null;
+    stack.length = row.path.length;
+    if (row.path.length > 1 &&
+        row.path.slice(0, -1).some((role, step) => !sameInspectionRole(role, stack[step + 1]!.role!))) return null;
+    let node: TypedScalarExpression;
+    const role = row.path.at(-1);
+    if (index === 0) {
+      if (role || !sameSpan(row.span, owner.targetSpan) ||
+          owner.targetPath.length === 0 && (row.value.kind !== "number" || !Object.is(row.value.value, result.ownerRoot.value))) return null;
+      node = authored.node;
+      selected = row.value;
+    } else {
+      const parent = stack.at(-1);
+      if (!parent || !role || parent.roles.some(prior => sameInspectionRole(prior, role))) return null;
+      const child = inspectionChildren(parent.node)?.find(entry => sameInspectionRole(entry.role, role));
+      if (!child || !isStaticTransformationNumericInspectionNode(child.node)) return null;
+      parent.roles.push(role);
+      node = child.node;
+    }
+    if (!sameSpan(row.span, node.span) || row.value.kind !== node.type?.kind ||
+        row.value.kind === "number" && !Number.isFinite(row.value.value)) return null;
+    stack.push({ node, role, roles: [] });
+  }
+  return selected ? { expression: target.expression, value: selected } : null;
+};
+
 export type DslDrawableNumericLiteralResultTarget = {
   selector: DrawableNumericLiteralInspectionSelector;
   token: { from: number; to: number };
@@ -2217,6 +2802,45 @@ type ConditionTraceReaderInput = {
   }[];
 };
 
+/** Reads an already emitted condition trace, never evaluates a branch. */
+export const readDslLocalLoopCondition = (
+  root: TypedScalarExpression,
+  address: Extract<DslLocalRangeInspectionSite["selected"], { kind: "condition" }>,
+  trace: ConditionTraceReaderInput
+): { kind: "success"; value: EvaluationValue } | { kind: "unreached" | "failed" } | undefined => {
+  if (!sameSpan(root.span, address.rootSpan) || root.type?.kind !== "boolean" || !trace.nodes.length ||
+      trace.rootNodeIndex !== trace.nodes.length - 1) return undefined;
+  let selected = root;
+  for (const role of address.targetPath) {
+    const child = inspectionChildren(selected)?.find(entry => sameInspectionRole(entry.role, role));
+    if (!child) return undefined;
+    selected = child.node;
+  }
+  if (!sameSpan(selected.span, address.targetSpan) || selected.type?.kind !== address.valueType) return undefined;
+  if (trace.finalEvaluation.status !== "ok") return { kind: "failed" };
+  let index = trace.rootNodeIndex;
+  let node = trace.nodes[index];
+  if (!node || matchingValue(trace.finalEvaluation, "boolean")?.value !== matchingValue(node.evaluation, "boolean")?.value ||
+      !matchingValue(trace.finalEvaluation, "boolean")) return undefined;
+  let authored = root;
+  const matches = () => node && node.kind === authored.kind && sameSpan(node.span, authored.span) &&
+    node.operator === (authored.kind === "binary" || authored.kind === "unary" ? authored.operator : undefined);
+  if (!matches()) return undefined;
+  for (const role of address.targetPath) {
+    const children = node!.children.filter(edge => edge.role === role.role &&
+      edge.argumentIndex === (role.role === "argument" || role.role === "arm" ? role.index : undefined));
+    if (!children.length) return { kind: "unreached" };
+    const next = children[0]!.nodeIndex;
+    if (children.length !== 1 || !Number.isSafeInteger(next) || next < 0 || next >= index) return undefined;
+    index = next;
+    node = trace.nodes[index];
+    authored = inspectionChildren(authored)!.find(entry => sameInspectionRole(entry.role, role))!.node;
+    if (!matches()) return undefined;
+  }
+  const value = node && matchingValue(node.evaluation, address.valueType);
+  return value ? { kind: "success", value } : undefined;
+};
+
 export const readDslConditionEvaluationResult = (
   target: DslConditionEvaluationResultTarget,
   traces: ReadonlyMap<string, ConditionTraceReaderInput> | undefined
@@ -2269,7 +2893,7 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
       result.conditionInactiveElementIds?.has(id))) return null;
   const canonicalLocal = selector !== undefined && isLocalOptionalInspectionAddress(selector);
   const owner = read(target.owner, selector?.mode === "ordered" && !target.reference &&
-    (!canonicalLocal || target[legacyLocalHistory] === true));
+    target.requiresPublicBinding !== true && (!canonicalLocal || target[legacyLocalHistory] === true));
   if (target.moduleExport) {
     const published = read(target.moduleExport, false);
     const capture = result.inspectionResult;

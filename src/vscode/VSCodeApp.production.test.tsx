@@ -73,7 +73,8 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
     canvasCapture.evaluation = null;
   });
 
-  it("duplicates the selected Canvas geometry as an unnamed current-coordinate Snapshot with Undo and Redo", async () => {
+  it.each(["valid root", "mid-declaration"] as const)(
+    "#1716 duplicates real Rust geometry at the exact Source caret with Undo and Redo (%s)", async variant => {
     const api = productionApi();
     render(<VSCodeApp api={api} />);
     await act(async () => {
@@ -172,21 +173,41 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
       expect(api.postMessage.mock.calls.some(([message]) => message.type === "canvasCommit")).toBe(false);
     }
 
+    const splitting = variant === "mid-declaration";
+    const caret = splitting ? { line: 4, character: 12 } : { line: 5, character: 0 };
+    const offset = splitting ? originalSourceText.indexOf("point A =") + 12 : originalSourceText.indexOf("point B =");
+    const insertedText = (splitting ? "\n" : "") + "group {\n  point = coordinate(x: 25, y: 0)\n}\n";
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: "file:///tmp/snapshot-production.nui",
-          sourcePosition: { documentVersion: 1, line: 4, character: 12 }, snapshotSelection }
+          sourcePosition: { documentVersion: 1, ...caret }, snapshotSelection }
       }));
     });
 
     await waitFor(() => expect(useCadDocumentStore.getState().sourceText).not.toBe(source));
     const committedSource = useCadDocumentStore.getState().sourceText;
-    expect(committedSource).toContain("point A = coordinate(x: 0, y: 0)\ngroup {");
-    expect(committedSource.indexOf("group {")).toBeLessThan(committedSource.indexOf("point B ="));
-    expect(committedSource.replace(/group \{\n[^}]*\}\n/, "")).toBe(originalSourceText);
-    expect(committedSource).toContain("\ngroup {\n  point = coordinate(x: 25, y: 0)\n}\n");
+    expect(committedSource).toBe(originalSourceText.slice(0, offset) + insertedText + originalSourceText.slice(offset));
     expect(useCadDocumentStore.getState().past).toHaveLength(initialHistoryLength + 1);
     expect(useCadUiStore.getState().selectedElementIds).toEqual([derived.id]);
+    const commits = api.postMessage.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message?.type === "canvasCommit");
+    expect(commits).toHaveLength(1);
+    expect(commits[0]).toMatchObject({
+      type: "canvasCommit",
+      expectedDocumentVersion: 1,
+      mutationKind: "text-insertion",
+      textInsertion: { originalSourceText, offset, insertedText },
+      sourceText: committedSource
+    });
+    if (splitting) {
+      expect(useCadDocumentStore.getState().currentCompiled.diagnostics.some(item => item.severity === "error")).toBe(true);
+      act(() => useCadDocumentStore.getState().undo());
+      expect(useCadDocumentStore.getState().sourceText).toBe(originalSourceText);
+      act(() => useCadDocumentStore.getState().redo());
+      expect(useCadDocumentStore.getState().sourceText).toBe(committedSource);
+      return;
+    }
     const committedElements = useCadDocumentStore.getState().doc.document.elements;
     const added = committedElements.filter(({ id }) => !originalIds.has(id));
     expect(added).toHaveLength(2);
@@ -201,17 +222,6 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
       expect(child).not.toHaveProperty(key);
     }
     for (const id of originalIds) expect(committedElements.some((element) => element.id === id)).toBe(true);
-
-    const commits = api.postMessage.mock.calls
-      .map(([message]) => message)
-      .filter((message) => message?.type === "canvasCommit");
-    expect(commits).toHaveLength(1);
-    expect(commits[0]).toMatchObject({
-      type: "canvasCommit",
-      expectedDocumentVersion: 1,
-      mutationKind: "model-patch",
-      sourceText: committedSource
-    });
 
     await waitFor(() => {
       expect(api.postMessage.mock.calls.filter(([message]) => message?.type === "rustEvaluationRequest").length)

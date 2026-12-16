@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { evaluateElementsReference } from "../geometry/evaluationEngine";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { movePointElementByDeltaInElements } from "../model/elementDragTransforms";
 import { compileDslDocument, type DslDocumentData } from "@nuinuicad/nui-language";
 import { parseDsl, parseDslSnapshot } from "@nuinuicad/nui-language";
 import { expectSemanticallyEqualDocuments } from "@nuinuicad/nui-language";
@@ -11,7 +14,7 @@ import {
   elementUpdateSetFullComparisonForTesting,
   type LineSplice
 } from "@nuinuicad/nui-language/document";
-import { commitModelBridge, regenerateCanonicalFromModel, type CanonicalDocumentValue, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { commitModelBridge, compileFreshCanonicalText, regenerateCanonicalFromModel, type CanonicalDocumentValue, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 
 it("#1831 a model layout-scale edit preserves its literal and all authored placement options", () => {
   const source = [
@@ -1011,4 +1014,51 @@ it("#2257 patches only a public Layer print overlap literal while retaining its 
   expect(() => buildTextPatch({
     old, newDocument: { ...document, printOutputs: [{ ...output, layers: output.layers.slice(0, 1) }] }, skipElements: true
   })).toThrow("公開レイヤーを参照する出力を安全に書き換えられません");
+});
+
+it.each(["\n", "\r\n"])("#2458 a root drag retains explicit Layer membership without rewriting unrelated Source (%j)", eol => {
+  const source = [
+    "nui 1", "layer Guide", "layer all Guide(visible: false)", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 20, y: 0)",
+    "group Front {", "  layer Guide", "  point P in Guide = coordinate(x: 10(step: 1), y: 20) // keep P",
+    "  point M in Guide = between(start: A, end: B, ratio: 0.5) // keep M",
+    "  point ExplicitDefault in default = coordinate(x: 2, y: 4)", "}",
+    "group Back {", "  layer Guide", "  point Peer in Guide = coordinate(x: 30, y: 40)", "}",
+    "group Inherited in Guide {", "  point Plain = coordinate(x: 50, y: 60)", "}"
+  ].join(eol) + eol;
+  const current = compileFreshCanonicalText(source);
+  expect(current.status).toBe("valid");
+  const initial = current.doc.document;
+  const evaluation = evaluateElementsReference(initial.elements, buildEvaluationOptions({
+    compiledDocument: current.doc, evaluationLimitIndex: initial.evaluationLimitIndex
+  }));
+  expect(evaluation.errors).toEqual([]);
+  const membership = (doc: DslDocumentData, name: string) => doc.sourceLayerMembershipsByElementId?.get(elementByName(doc, name).id);
+  expect(membership(initial, "P")).toMatchObject({ layerName: "Guide", explicit: true });
+  expect(membership(initial, "Peer")?.layerIdentity).not.toBe(membership(initial, "P")?.layerIdentity);
+  expect(membership(initial, "ExplicitDefault")).toMatchObject({ layerName: "default", explicit: true });
+  expect(membership(initial, "Plain")?.explicit).toBe(false);
+
+  for (const [name, expected] of [
+    ["P", { x: 15, y: 20 }], ["M", { placement: { kind: "ratio", value: 0.75 } }],
+    ["ExplicitDefault", { x: 7, y: 4 }], ["Plain", { x: 55, y: 60 }]
+  ] as const) {
+    const target = elementByName(initial, name);
+    const moved = movePointElementByDeltaInElements(initial.elements, target.id, { dx: 5, dy: 0, baseEvaluation: evaluation });
+    expect(moved).not.toBeNull();
+    if (!moved) throw new Error("fixture drag must be supported");
+    const result = commitModelBridge(current, { ...initial, elements: moved });
+    expect(result.status).toBe("committed");
+    if (result.status !== "committed") throw new Error("fixture drag must commit");
+    const doc = result.value.doc.document;
+    expect(elementByName(doc, name)).toMatchObject({ id: target.id, ...expected });
+    expect(membership(doc, name)).toEqual(membership(initial, name));
+    expect(membership(doc, "Peer")).toEqual(membership(initial, "Peer"));
+    expectLinesUntouched([...result.splices], source.split(eol).flatMap((row, index) =>
+      row.trimStart().startsWith(`point ${name} `) ? [] : [index + 1]
+    ));
+    expect(result.value.sourceText).toContain("// keep P");
+    expect(result.value.sourceText).toContain("// keep M");
+    expect(result.value.sourceText).toContain(name === "P" ? "x: 15(step: 1)" : "x: 10(step: 1)");
+    expect(result.value.sourceText.replaceAll(eol, "")).not.toContain("\n");
+  }
 });

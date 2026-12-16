@@ -130,6 +130,10 @@ or labels are emitted. With positive overlap, guides are placed at the inset
 safe edges and joining labels appear only where a neighboring page exists.
 Print does not accept `margin`.
 
+A text [background](modifiers.md#text-backgrounds) is included in the rendered
+extents for SVG and physical print containment. It does not increase the print
+page count. The background moves, rotates and scales with its label.
+
 An output with no drawable in the selected layers has zero bounds and no print
 pages. It does not select another layer or add geometry.
 

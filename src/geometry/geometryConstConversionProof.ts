@@ -132,6 +132,7 @@ const mapMatches = <K, V>(a: ReadonlyMap<K, V>, b: ReadonlyMap<K, V>, compare: (
 type ProofResult = { status: "proven" } | {
   status: "rejected";
   reason: "stale" | "rust-unavailable" | "runtime-proof-failed";
+  changed?: true;
 };
 
 export const proveGeometryConstConversion = async (
@@ -173,19 +174,45 @@ export const proveGeometryConstConversion = async (
   const immutable = (toConst ? afterValues : beforeValues).get(valueKey)?.value;
   if (!drawable || !immutable || (toConst ? afterElements : beforeElements).has(plan.drawableId) ||
     (toConst ? beforeValues : afterValues).has(valueKey)) return fail;
+  const finiteShape = (value: unknown): boolean =>
+    Array.isArray(value) ? value.every(finiteShape) :
+      value === null || value === undefined || typeof value === "string" || typeof value === "boolean" ||
+      typeof value === "number" && Number.isFinite(value);
   const a = shape(drawable, true), b = shape(immutable, true);
-  if (a === undefined || b === undefined || !equivalent(a, b)) return fail;
+  if (a === undefined || b === undefined) return fail;
+  if (!equivalent(a, b)) return finiteShape(a) && finiteShape(b) ? { ...fail, changed: true } : fail;
   (toConst ? beforeElements : afterElements).delete(plan.drawableId);
   (toConst ? afterValues : beforeValues).delete(valueKey);
-  if (!mapMatches(beforeElements, afterElements, (x, y) => equivalent(shape(x, false), shape(y, false))) ||
-    !mapMatches(beforeValues, afterValues, (x, y) => equivalent(shape(x.value, false), shape(y.value, false)))) return fail;
+  let comparableShapeChanged = false;
+  const compareShape = (x: Shape, y: Shape) => {
+    const left = shape(x, false), right = shape(y, false);
+    const equal = equivalent(left, right);
+    const supported = (value: Shape) => shape(value, true) !== undefined;
+    if (!equal && supported(x) && supported(y) && finiteShape(left) && finiteShape(right)) comparableShapeChanged = true;
+    return equal;
+  };
+  if (!mapMatches(beforeElements, afterElements, compareShape) ||
+    !mapMatches(beforeValues, afterValues, (x, y) => compareShape(x.value, y.value))) {
+    return comparableShapeChanged ? { ...fail, changed: true } : fail;
+  }
   const visible = (result: EvaluationResult) => new Set([...(result.effectiveVisibleElementIds ?? [])].filter(id => id !== plan.drawableId));
   const enabled = (result: EvaluationResult) => new Set([...(result.effectiveEnabledElementIds ?? [])].filter(id => id !== plan.drawableId));
   const scalarSuccesses = (result: EvaluationResult) => new Map(
     [...result.computedScalarBindings ?? []].filter(([, value]) => value.status === "ok")
   );
   if (!equivalent([...visible(before)].sort(), [...visible(after)].sort()) ||
-    !equivalent([...enabled(before)].sort(), [...enabled(after)].sort()) ||
-    !mapMatches(scalarSuccesses(before), scalarSuccesses(after), equivalent)) return fail;
+    !equivalent([...enabled(before)].sort(), [...enabled(after)].sort())) return fail;
+  let comparableScalarChanged = false;
+  if (!mapMatches(scalarSuccesses(before), scalarSuccesses(after), (left, right) => {
+    const equal = equivalent(left, right);
+    if (!equal && left.status === "ok" && right.status === "ok" && left.value.kind === right.value.kind &&
+        equivalent(left.type, right.type)) {
+      const a = left.value, b = right.value;
+      if ((a.kind === "number" && b.kind === "number" && Number.isFinite(a.value) && Number.isFinite(b.value) ||
+          a.kind === "string" && b.kind === "string" || a.kind === "boolean" && b.kind === "boolean") &&
+          !equivalent(a, b)) comparableScalarChanged = true;
+    }
+    return equal;
+  })) return comparableScalarChanged ? { ...fail, changed: true } : fail;
   return { status: "proven" };
 };

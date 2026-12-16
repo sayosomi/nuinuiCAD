@@ -106,6 +106,7 @@ const commandIds = [
   "nuinuiCAD.toggleCanvasGeometryNames",
   "nuinuiCAD.toggleCanvasDirectionArrows",
   "nuinuiCAD.toggleCanvasFills",
+  "nuinuiCAD.toggleCanvasDraggableTargets",
   "nuinuiCAD.toggleCanvasElementNames",
   "nuinuiCAD.toggleCanvasPoints",
   "nuinuiCAD.toggleCanvasGridSnap",
@@ -123,6 +124,8 @@ const webviewContextAliasIds = [
   "nuinuiCAD.webview.hideCanvasDirectionArrows",
   "nuinuiCAD.webview.showCanvasFills",
   "nuinuiCAD.webview.hideCanvasFills",
+  "nuinuiCAD.webview.showCanvasDraggableTargets",
+  "nuinuiCAD.webview.hideCanvasDraggableTargets",
   "nuinuiCAD.webview.showCanvasPoints",
   "nuinuiCAD.webview.hideCanvasPoints",
   "nuinuiCAD.webview.showCanvasGrid",
@@ -574,6 +577,7 @@ describe("VS Code extension manifest command contributions", () => {
       "nuinuiCAD: Toggle Geometry Names",
       "nuinuiCAD: Toggle Canvas Direction Arrows",
       "nuinuiCAD: Toggle Canvas Fills",
+      "nuinuiCAD: Toggle Draggable Targets",
       "nuinuiCAD: Toggle Canvas Element Names (Legacy)",
       "nuinuiCAD: Toggle Canvas Points",
       "nuinuiCAD: Toggle Grid Snap",
@@ -621,6 +625,8 @@ describe("VS Code extension manifest command contributions", () => {
       "Hide Direction Arrows",
       "Show Fills",
       "Hide Fills",
+      "Show Draggable Targets",
+      "Hide Draggable Targets",
       "Show Points",
       "Hide Points",
       "Show Grid",
@@ -638,6 +644,8 @@ describe("VS Code extension manifest command contributions", () => {
       "方向を非表示",
       "塗りを表示",
       "塗りを非表示",
+      "ドラッグ可能箇所を表示",
+      "ドラッグ可能箇所を非表示",
       "点を表示",
       "点を非表示",
       "グリッドを表示",
@@ -901,6 +909,7 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.toggleCanvasGeometryNames", when: canvasPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasDirectionArrows", when: canvasPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasFills", when: canvasPaletteWhen },
+      { command: "nuinuiCAD.toggleCanvasDraggableTargets", when: canvasPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasElementNames", when: "false" },
       { command: "nuinuiCAD.toggleCanvasPoints", when: canvasPaletteWhen },
       { command: "nuinuiCAD.duplicateAsSnapshot", when: activeCanvasTabPaletteWhen },
@@ -956,6 +965,10 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.inlineModuleInstance", when: inlineModuleCanvasContextWhen, group: "1_modification@7" },
       { command: "nuinuiCAD.extractModule", when: extractModuleCanvasContextWhen, group: "1_modification@8" },
       { command: "nuinuiCAD.duplicateAsSnapshot", when: canvasElementWhen, group: "1_modification@9" },
+      { command: "nuinuiCAD.webview.showCanvasDraggableTargets",
+        when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && !nuinuiCAD.showCanvasDraggableTargets", group: "2_view@4" },
+      { command: "nuinuiCAD.webview.hideCanvasDraggableTargets",
+        when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.showCanvasDraggableTargets", group: "2_view@4" },
       { command: "nuinuiCAD.resetOutputPreviewView", when: "webviewId == 'nuinuiCAD.outputPreview' && webviewSection == 'blank'", group: "2_view@1" },
       { command: "nuinuiCAD.fitOutputPreview", when: "webviewId == 'nuinuiCAD.outputPreview' && webviewSection == 'blank'", group: "2_view@2" },
       { command: "nuinuiCAD.clearOutputPreviewFocus", when: "webviewId == 'nuinuiCAD.outputPreview' && (webviewSection == 'blank' || webviewSection == 'place')", group: "4_selection@1" },
@@ -976,7 +989,9 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.webview.showCanvasDirectionArrows", when: `${canvasBlankWhen} && !nuinuiCAD.showCanvasDirectionArrows`, group: "1_display@4" },
       { command: "nuinuiCAD.webview.hideCanvasDirectionArrows", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasDirectionArrows`, group: "1_display@4" },
       { command: "nuinuiCAD.webview.showCanvasFills", when: `${canvasBlankWhen} && !nuinuiCAD.showCanvasFills`, group: "1_display@5" },
-      { command: "nuinuiCAD.webview.hideCanvasFills", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasFills`, group: "1_display@5" }
+      { command: "nuinuiCAD.webview.hideCanvasFills", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasFills`, group: "1_display@5" },
+      { command: "nuinuiCAD.webview.showCanvasDraggableTargets", when: `${canvasBlankWhen} && !nuinuiCAD.showCanvasDraggableTargets`, group: "1_display@6" },
+      { command: "nuinuiCAD.webview.hideCanvasDraggableTargets", when: `${canvasBlankWhen} && nuinuiCAD.showCanvasDraggableTargets`, group: "1_display@6" }
     ]);
     expect(manifest.contributes?.menus?.["nuinuiCAD.webview.canvasGrid"]).toEqual([
       { command: "nuinuiCAD.webview.showCanvasGrid", when: `${canvasBlankWhen} && !nuinuiCAD.canvasGridEnabled`, group: "1_grid@1" },
@@ -1142,7 +1157,8 @@ describe("VS Code extension manifest keybindings", () => {
     expect(keybindings.some(({ key }) => key === "cmd+shift+z")).toBe(false);
     expect(keybindings.some(({ command }) =>
       command === "nuinuiCAD.toggleCanvasPointNames" || command === "nuinuiCAD.toggleCanvasGeometryNames" ||
-      command === "nuinuiCAD.toggleCanvasDirectionArrows" || command === "nuinuiCAD.toggleCanvasFills")).toBe(false);
+      command === "nuinuiCAD.toggleCanvasDirectionArrows" || command === "nuinuiCAD.toggleCanvasFills" ||
+      command === "nuinuiCAD.toggleCanvasDraggableTargets")).toBe(false);
     for (const command of ["nuinuiCAD.stepSourceValueForward.keybinding", "nuinuiCAD.stepSourceValueBackward.keybinding"]) {
       const binding = keybindings.find((candidate) => candidate.command === command);
       expect(binding?.when).not.toContain("sourceValueStepTarget");

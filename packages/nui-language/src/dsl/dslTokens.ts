@@ -102,6 +102,10 @@ export const isAuthoredDslIdentifierChar = (value: string) =>
 export const isAuthoredDslName = (value: string) =>
   isBareDslName(value) && ![...value].some(isDslSymbolicOperatorChar);
 
+/** Root Layer settings take one authored name, never a selector or default. */
+export const isDslNamedLayerVisibilityName = (value: string) =>
+  isAuthoredDslName(value) && value !== "default" && !value.includes(".");
+
 export const formatDslName = (value: string): string => {
   if (!isBareDslName(value)) throw new TypeError("source name must be an unquoted identifier");
   return value;

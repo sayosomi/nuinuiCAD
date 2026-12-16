@@ -68,6 +68,24 @@ const dragEvaluationContext = (
   elementsById: new Map(sourceElements.map((item) => [item.id, item]))
 });
 
+const polarOffsetDragTarget = (element: Extract<CadElement, { type: "polarOffsetPoint" }>, context: DragEvaluationContext) => {
+  const { evaluation, elementsById } = context;
+  const point = evaluation.computedGeometry.get(element.id);
+  const fromAnchor = pointAnchorForElement(element);
+  const fromPointId = fromAnchor ? anchorReferenceElementId(fromAnchor) : null;
+  const fromGeometry = fromPointId ? evaluation.computedGeometry.get(fromPointId) : null;
+  const fromPoint =
+    fromAnchor?.mode === "derived"
+      ? resolveDerivedPoint(
+          fromGeometry ?? undefined,
+          fromAnchor.pointKey,
+          elementsById
+        )
+      : fromGeometry;
+  return isComputedPoint(point) && isComputedPoint(fromPoint) ? { point, fromPoint } : null;
+
+};
+
 const movePolarOffsetPointByDelta = ({
   element,
   context,
@@ -85,20 +103,9 @@ const movePolarOffsetPointByDelta = ({
 }) => {
   if (angleLocked && distanceLocked) return element;
 
-  const { evaluation, elementsById } = context;
-  const point = evaluation.computedGeometry.get(element.id);
-  const fromAnchor = pointAnchorForElement(element);
-  const fromPointId = fromAnchor ? anchorReferenceElementId(fromAnchor) : null;
-  const fromGeometry = fromPointId ? evaluation.computedGeometry.get(fromPointId) : null;
-  const fromPoint =
-    fromAnchor?.mode === "derived"
-      ? resolveDerivedPoint(
-          fromGeometry ?? undefined,
-          fromAnchor.pointKey,
-          elementsById
-        )
-      : fromGeometry;
-  if (!isComputedPoint(point) || !isComputedPoint(fromPoint)) return element;
+  const prerequisite = polarOffsetDragTarget(element, context);
+  if (!prerequisite) return element;
+  const { point, fromPoint } = prerequisite;
 
   const currentVector = {
     x: point.x - fromPoint.x,
@@ -172,7 +179,9 @@ const divisionPointDragTarget = ({
       : endGeometry;
 
   if (!isComputedPoint(point) || !isComputedPoint(start) || !isComputedPoint(end)) return null;
-  return { point, start, end };
+  const baseVector = { x: end.x - start.x, y: end.y - start.y };
+  const baseLength = Math.hypot(baseVector.x, baseVector.y);
+  return baseLength === 0 ? null : { point, start, baseVector, baseLength };
 };
 
 const moveDivisionPointByDelta = ({
@@ -189,12 +198,7 @@ const moveDivisionPointByDelta = ({
   const target = divisionPointDragTarget({ element, context });
   if (!target) return element;
 
-  const baseVector = {
-    x: target.end.x - target.start.x,
-    y: target.end.y - target.start.y
-  };
-  const baseLength = Math.hypot(baseVector.x, baseVector.y);
-  if (baseLength === 0) return element;
+  const { baseVector, baseLength } = target;
 
   const movedVector = {
     x: target.point.x + dx - target.start.x,
@@ -222,6 +226,20 @@ const computedPointForAnchor = (
   return geometry;
 };
 
+const tangentOffsetDragTarget = (element: Extract<CadElement, { type: "lineTangentOffsetPoint" }>, context: DragEvaluationContext) => {
+  const { evaluation } = context;
+  const point = evaluation.computedGeometry.get(element.id);
+  const baseLine = evaluation.computedGeometry.get(element.baseLineId);
+  const basePoint = computedPointForAnchor(element.basePoint, context);
+  if (!isComputedPoint(point) || !isComputedPoint(basePoint) || !isLineLikeGeometry(baseLine)) {
+    return null;
+  }
+
+  const tangent = tangentAtPointOnLineLikeGeometry(baseLine, basePoint);
+  return tangent ? { point, basePoint, tangent } : null;
+
+};
+
 const moveLineTangentOffsetPointByDelta = ({
   element,
   context,
@@ -239,16 +257,9 @@ const moveLineTangentOffsetPointByDelta = ({
 }) => {
   if (angleLocked && distanceLocked) return element;
 
-  const { evaluation } = context;
-  const point = evaluation.computedGeometry.get(element.id);
-  const baseLine = evaluation.computedGeometry.get(element.baseLineId);
-  const basePoint = computedPointForAnchor(element.basePoint, context);
-  if (!isComputedPoint(point) || !isComputedPoint(basePoint) || !isLineLikeGeometry(baseLine)) {
-    return element;
-  }
-
-  const tangent = tangentAtPointOnLineLikeGeometry(baseLine, basePoint);
-  if (!tangent) return element;
+  const prerequisite = tangentOffsetDragTarget(element, context);
+  if (!prerequisite) return element;
+  const { point, basePoint, tangent } = prerequisite;
 
   const currentVector = {
     x: point.x - basePoint.x,
@@ -473,6 +484,52 @@ const bezierHandleTarget = ({
     storedAngleDeg: evaluatedIntermediate.handleAngleDeg,
     signedLength: evaluatedIntermediate.outgoingHandleLength,
     storedAngleOffsetDeg: 0
+  };
+};
+
+export type ElementDragProofTarget =
+  | { kind: "point"; elementId: ElementId }
+  | { kind: "bezier"; elementId: ElementId; role: BezierHandleRole; intermediatePointId?: string };
+
+/**
+ * Use the existing geometry prerequisites on a caller-proven evaluation.
+ * Unlike drag preview, this does not evaluate, build a patch, or guess a
+ * delta. A single resolver shares its lookup across all displayed targets.
+ */
+export const elementDragParameterChoicesFor = (elements: CadElement[], evaluation: EvaluationResult) => {
+  const context = dragEvaluationContext(elements, evaluation);
+  return (target: ElementDragProofTarget): readonly (readonly string[])[] => {
+    const element = context.elementsById.get(target.elementId);
+    if (!element) return [];
+    if (target.kind === "bezier") {
+      if (element.type !== "bezierCurve") return [];
+      const handle = bezierHandleTarget({ element, context, role: target.role, intermediatePointId: target.intermediatePointId });
+      // Canvas offers Shift (length-only) and unlocked (angle + length),
+      // never the model's distance-locked, angle-only path. Length proof is
+      // necessary for either gesture and sufficient for a radial Shift drag.
+      return handle ? [[handle.lengthKey]] : [];
+    }
+    if (!isComputedPoint(evaluation.computedGeometry.get(element.id))) return [];
+    // Point gestures are dispatched unlocked. Free/offset preserve the
+    // unchanged axis, while polar/tangent write their coupled pair.
+    switch (element.type) {
+      case "freePoint":
+        return [["x"], ["y"]];
+      case "offsetPoint":
+        return [["dx"], ["dy"]];
+      case "polarOffsetPoint": {
+        const resolved = polarOffsetDragTarget(element, context);
+        return resolved ? [["distance", "angleDeg"]] : [];
+      }
+      case "divisionPoint":
+        return divisionPointDragTarget({ element, context }) ? [[element.placement.kind]] : [];
+      case "lineTangentOffsetPoint": {
+        const resolved = tangentOffsetDragTarget(element, context);
+        return resolved ? [["distance", "tangentAngleDeg"]] : [];
+      }
+      default:
+        return [];
+    }
   };
 };
 

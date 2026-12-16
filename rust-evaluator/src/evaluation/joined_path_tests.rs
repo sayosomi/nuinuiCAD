@@ -558,6 +558,7 @@ fn joined_path_consumes_its_compiler_selected_drawable_stage_snapshot() {
         "length": 10.0
     });
     let mut state = EvaluationState {
+        local_loop_inspection: None,
         effective_style: Default::default(),
         elements: vec![
             element(json!({ "id": owner, "name": "Owner", "type": "line" })),

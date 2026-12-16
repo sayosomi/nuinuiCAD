@@ -57,6 +57,7 @@ export const bindCanvasPanelUiState = (
   disposeActiveBinding?.();
   useCadUiStore.setState({
     hiddenCanvasLayerIds: new Set(),
+    showCanvasDraggableTargets: false,
     ...(restore(api.getState?.(), initialDisplay?.showCanvasFills ?? DEFAULT_CANVAS_DISPLAY.showCanvasFills) ?? { ...displayFor(initialCadUiState()), ...initialDisplay })
   });
 

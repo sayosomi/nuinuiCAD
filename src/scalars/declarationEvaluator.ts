@@ -642,8 +642,9 @@ export const createLazyScalarProgramEvaluator = (
   context?: {
     statements: ReadonlyMap<BindingId, ScalarProgramStatement>;
     iteration?: {
-      scopes: ReadonlySet<string>;
+      activeIterationBindingIds: ReadonlySet<BindingId>;
       lookupOutsideFrame: (bindingId: BindingId) => ScalarEvaluation;
+      onStableCache?: (peek: (bindingId: BindingId) => ScalarEvaluation | undefined) => void;
     };
   }
 ): LazyScalarProgramEvaluator => {
@@ -652,6 +653,7 @@ export const createLazyScalarProgramEvaluator = (
     new Map(program.statements.map(statement => [statement.bindingId, statement]));
 
   const cache = new Map<BindingId, ScalarEvaluation>();
+  iteration?.onStableCache?.(bindingId => cache.get(bindingId));
   // Defense-in-depth only (see module comment): a compiled program is already
   // proven acyclic before it reaches this module. Guards against this new
   // on-demand resolution ever silently looping forever if that upstream
@@ -684,10 +686,14 @@ export const createLazyScalarProgramEvaluator = (
     const cached = cache.get(bindingId) ?? requestResults.get(bindingId);
     if (cached) return cached;
     const statement = statementByBindingId.get(bindingId);
-    if (iteration && (!statement || !iteration.scopes.has(statement.scopeId))) {
+    const owner = statement?.iterationOwnerBindingId;
+    if (iteration && (!owner || !iteration.activeIterationBindingIds.has(owner))) {
       return iteration.lookupOutsideFrame(bindingId);
     }
-    if (!statement) return { status: "error", type: { kind: "number" }, issueCode: "evaluation-binding-unavailable", bindingId };
+    if (!statement || (owner && !iteration)) {
+      return { status: "error", type: statement?.declaration.declaredType ?? { kind: "number" },
+        issueCode: "evaluation-binding-unavailable", bindingId };
+    }
     if (inProgressBindingIds.has(bindingId)) {
       return { status: "error", type: statement.declaration.declaredType, issueCode: "evaluation-binding-cycle-guard", bindingId };
     }
@@ -751,12 +757,11 @@ export const createLazyScalarProgramEvaluator = (
  */
 export const finalizeScalarProgramEvaluation = (
   program: ScalarProgram,
-  evaluator: LazyScalarProgramEvaluator,
-  excludedScopes?: ReadonlySet<ScalarProgramStatement["scopeId"]>
+  evaluator: LazyScalarProgramEvaluator
 ): ScalarProgramEvaluation => {
   const resultsByBindingId = new Map<BindingId, ScalarEvaluation>();
   for (const statement of program.statements) {
-    if (excludedScopes?.has(statement.scopeId)) continue;
+    if (statement.iterationOwnerBindingId) continue;
     resultsByBindingId.set(statement.bindingId, evaluator.resolve(statement.bindingId));
   }
   return { resultsByBindingId };

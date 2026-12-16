@@ -118,6 +118,7 @@ import { immutableCarryCollectionValueId } from "./immutableCarryIdentity";
 import { scanScalarSourceLiteral } from "./literalScanner";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { optionalMatchBinderId } from "./optionalMatchBinder";
+import { geometryPropertiesIn } from "./typedDependencyGraph";
 import { parseDslSourceReference } from "../dsl/dslReferenceTokens";
 import { resolveSourceLexicalPath, sourceStyleIdentity } from "../dsl/sourceLexicalNamespaceIndex";
 import { stylePaintIdentity } from "../dsl/dslModuleStyleParameterResolution";
@@ -7226,20 +7227,43 @@ export const compileModuleScalarRuntime = ({
       if (!recipe) continue;
       const operationInputs = transformationNumericInputs(recipe.operation);
       for (const site of body.scalarExpressions) {
-        if (!site.parameterKey || site.expression.references.length === 0) continue;
+        if (!site.parameterKey) continue;
+        const { references, geometryProperties, geometryBuiltinArguments } = site.expression;
+        const geometryOnly = references.length === 0;
+        // A numeric recipe coordinate can depend solely on a resolved
+        // geometry property. The existing recipe dependency planner admits
+        // those properties, but does not yet schedule geometry builtin
+        // operands. Keep a partial builtin binding out of this path.
+        if (geometryOnly && (
+          geometryProperties.length === 0 || geometryBuiltinArguments.length > 0 ||
+          geometryProperties.some(property => property.resolution !== "resolved" || !property.target)
+        )) continue;
         const input = operationInputs.find((candidate) => candidate.parameterPath === site.parameterKey);
         if (!input || !isNumericExpression(input.value)) continue;
+        let missingRuntimeGeometry = false;
         const lowered = lowerExpression(
           site.expression,
           (target) => resolvedBindingForContext(target, context),
           bindingsById,
-          (target) => resolvedGeometryPropertyForContext(target, context),
+          (target) => {
+            const resolved = resolvedGeometryPropertyForContext(target, context);
+            missingRuntimeGeometry ||= !resolved;
+            return resolved;
+          },
           (target) => collectionLengthForTargetContext(target, context),
           (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
           (valueId) => collectionValueIdFor(valueId, context),
           (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
           (target) => recordParameterCollectionForTargetContext(target, context)
         );
+        if (geometryOnly) {
+          // The existing recipe planner schedules eager authored # properties
+          // with concrete runtime owners. Do not introduce a typed sidecar
+          // when that same canonical walker cannot prove its dependencies.
+          const dependencies = geometryPropertiesIn(lowered.expression);
+          if (missingRuntimeGeometry || !input.value.expression.includes("#") || dependencies.length === 0 ||
+              dependencies.some(dependency => !dependency.elementId || dependency.lazy)) continue;
+        }
         const binding = numericSourceForModuleValue(
           input.value,
           input.parameterKey,

@@ -311,6 +311,7 @@ export type DslModuleExportEntry = {
 export type DslLayerConfiguration =
   | { kind: "default" }
   | { kind: "public"; reference: string }
+  | { kind: "name" }
   | { kind: "invalid" };
 
 export type DslStatement =
@@ -362,6 +363,7 @@ export type DslStatement =
       lineType: DrawingModifierStrokeStyle | null;
       color: DrawingModifierStrokeColor | null;
       fill: DrawingModifierFill | null;
+      background: DrawingModifierFill | null;
       fillOpacity: number | null;
       properties: readonly DslModifierProperty[];
     })

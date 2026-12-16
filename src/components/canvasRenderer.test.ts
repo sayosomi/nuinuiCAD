@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { effectiveDrawingModifierResolutionById } from "@nuinuicad/nui-language";
 import type {
   CadElement,
   ComputedArcLine,
@@ -1319,4 +1320,54 @@ it("#2445 paints an authored foreground line after an earlier polyline even with
     isNumericReferencePickActive: false, isLinePickActive: false
   });
   expect(snapshots.map(call => call.strokeStyle)).toEqual(["#0000ff", "#ff0000"]);
+});
+
+it("#2416 paints only the visible ordinary label background in authored order and shares its transform", () => {
+  const { ctx } = strokeContext();
+  const events: Array<readonly unknown[]> = [];
+  let paint: string | CanvasGradient | CanvasPattern = "";
+  Object.defineProperty(ctx, "fillStyle", { get: () => paint, set: value => { paint = value; } });
+  Object.assign(ctx, {
+    fillRect: vi.fn((...args:number[]) => events.push(["rect", paint, ...args])),
+    strokeText: vi.fn(),
+    fillText: vi.fn((...args:unknown[]) => events.push(["text", paint, ...args])),
+    translate: vi.fn((x:number,y:number) => events.push(["translate",x,y])),
+    rotate: vi.fn((angle:number) => events.push(["rotate",angle]))
+  });
+  const text = (id: string, content: string, x: number) => ({
+    text: { kind: "text" as const, elementId:id, name:id, text:content,
+      anchor:point(`${id}-anchor`,x,20), fontSize:4, angleDeg:90 },
+    screen: { x, y:20 }, fontSizePx:4
+  });
+  const painted = text("label","AB\n日本",10), empty = text("empty","\n",40), clear = text("clear","C",60);
+  const backdrop = { kind:"fixed" as const, hex:"#333333" };
+  const styles = effectiveDrawingModifierResolutionById([
+    {id:"label",type:"text",activity:"visible",modifierNames:["Backdrop"]},
+    {id:"empty",type:"text",activity:"visible",modifierNames:["Backdrop"]},
+    {id:"clear",type:"text",activity:"visible",modifierNames:["Backdrop", "Clear"]}
+  ], [{name:"Backdrop",background:backdrop},{name:"Clear",background:{kind:"none"}}]);
+  const foreground = line("front", point("a",0,0), point("b",20,0));
+  const priorStroke = ctx.stroke.bind(ctx);
+  ctx.stroke = () => { events.push(["line"]); priorStroke(); };
+  renderCanvasGeometry({
+    ctx, size: { width:100, height:100 }, viewport: { panX:0, panY:0, zoom:1 },
+    lines:[foreground], arcs:[], curves:[], offsetLines:[], points:[],
+    texts:[painted,empty,clear],
+    drawingOrder:{ ids:["label","front","clear","empty"], rankById:new Map() },
+    effectiveDrawingModifierResolutions:styles,
+    visibleElementIds:new Set(["label","front","clear","empty"]), selectedElementIdSet:new Set(["label"]),
+    selectedElementId:"label", showCanvasFills:false, showCanvasPoints:false,
+    isPointPickActive:false, isNumericReferencePickActive:false, isLinePickActive:false,
+    canvasGridSettings:{enabled:false,spacingMm:10,majorEvery:5,snapEnabled:false}
+  });
+  expect(events.filter(event => event[0] === "rect")).toEqual([
+    ["rect", LEGACY_CANVAS_THEME.background, 0, 0, 100, 100],
+    ["rect", "#333333", -1, -1, 10, 10.8]
+  ]);
+  expect(events.slice(1,7)).toEqual([
+    ["translate",10,20], ["rotate",-Math.PI/2], ["rect","#333333",-1,-1,10,10.8],
+    ["text",LEGACY_CANVAS_THEME.foreground,"AB",0,3.2],
+    ["text",LEGACY_CANVAS_THEME.foreground,"日本",0,8],
+    ["line"]
+  ]);
 });

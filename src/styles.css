@@ -1389,12 +1389,13 @@ textarea {
   padding: 5px 7px 7px 0;
   box-shadow: 0 2px 8px rgb(24 30 22 / 14%);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--vscode-font-size, 13px);
 }
 
 /* Only panels with expandable groups need a width independent of contents.
    Keep the ordinary ungrouped footprint and Canvas hit surface unchanged. */
-.canvas-layer-panel:has(.canvas-layer-binding-group) {
+.canvas-layer-panel:has(.canvas-layer-binding-group),
+.canvas-layer-panel-named {
   width: min(160px, calc(100% - 24px));
 }
 
@@ -1403,7 +1404,7 @@ textarea {
   grid-row: 1;
   min-width: 0;
   padding: 0 3px;
-  font-size: 11px;
+  font: inherit;
   font-weight: 700;
 }
 
@@ -1429,6 +1430,44 @@ textarea {
   overflow-x: hidden;
   overscroll-behavior: contain;
   touch-action: pan-y;
+}
+
+.canvas-layer-list[hidden],
+.canvas-layer-details[hidden] {
+  display: none;
+}
+
+.canvas-layer-named-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.canvas-layer-disclosure,
+.canvas-layer-panel-disclosure {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0 3px;
+  min-height: 22px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.canvas-layer-details {
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid #bfc5bb;
+}
+
+.canvas-layer-panel-disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.canvas-layer-controlled-disclosure {
+  min-height: 22px;
+  cursor: pointer;
 }
 
 .canvas-layer-row {
@@ -1489,8 +1528,13 @@ textarea {
   border-radius: 4px;
   background: var(--vscode-editorHoverWidget-background, Canvas);
   color: var(--vscode-editorHoverWidget-foreground, CanvasText);
-  font-size: 12px;
+  font-size: var(--vscode-font-size, 13px);
+  line-height: 1.4;
   overflow-wrap: anywhere;
+}
+
+.canvas-layer-name-popover-description {
+  margin-top: 2px;
 }
 
 .canvas-layer-context-menu {
@@ -1955,6 +1999,14 @@ textarea {
   stroke: transparent;
 }
 
+.drawing-overlay .overlay-draggable-target-ring {
+  fill: none;
+  stroke: var(--canvas-accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
+  pointer-events: none;
+}
+
 .drawing-overlay .overlay-draggable-point {
   cursor: grab;
   pointer-events: all;
@@ -2029,6 +2081,10 @@ textarea {
 .drawing-overlay [data-line-pick-candidate="true"] {
   stroke: color-mix(in srgb, var(--canvas-pick-candidate) 34%, transparent);
   stroke-width: 13;
+}
+
+.drawing-overlay .overlay-pick-selected-line:is([data-numeric-reference-candidate="true"], [data-line-pick-candidate="true"]) {
+  stroke: var(--canvas-pick-candidate);
 }
 
 .drawing-overlay .overlay-draft-line-pick {

@@ -35,6 +35,14 @@ lexical scope. A line, Style, and Layer may all be named `Outline`. In
 selects the Layer, and an ordinary geometry reference selects the line.
 Only declarations in the same namespace shadow or collide with one another.
 
+At document root, `layer all Outline(visible: false)` is a Canvas setting, not
+a declaration. Its case-sensitive bare key matches actual Layer names, not
+public aliases. The Boolean literal overrides individual Layer visibility and
+public overrides without changing membership or formal output. Removing the
+setting restores the individual behavior. A not-yet-used name is valid, but
+`default` and duplicate keys are not. Settings in an imported file do not
+affect its caller. `layer all` still declares a Layer named `all`.
+
 ## Statement spellings
 
 The following table lists the statement words currently recognized by the

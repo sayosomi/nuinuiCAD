@@ -77,6 +77,7 @@ mod line_tangent_offset_point_evaluator;
 #[cfg(test)]
 mod line_tangent_offset_point_tests;
 mod line_transform;
+mod local_loop_inspection;
 #[cfg(test)]
 mod materialized_tests;
 mod math;
@@ -151,7 +152,10 @@ use control_boolean_runtime::{
     resolve_for_group_effective_show_generated,
 };
 use corner_radius_evaluator::evaluate_corner_radius_arc_line;
-use edge_extend_evaluator::{evaluate_edge, evaluate_extend_trim};
+use edge_extend_evaluator::{
+    evaluate_edge, evaluate_edge_with_commit, evaluate_extend_trim,
+    evaluate_extend_trim_with_commit,
+};
 use errors::geometry_error;
 use for_group::{
     for_group_template_descendant_ids, iteration_local_variables, prepare_for_group_iterations,
@@ -163,7 +167,8 @@ use image_evaluator::evaluate_image;
 use intersection_point_evaluator::evaluate_intersection_point;
 use joined_path_evaluator::evaluate_joined_path;
 use line_copy_move_evaluator::{
-    evaluate_copy_line, evaluate_move, evaluate_symmetric_copy_line, evaluate_symmetric_move,
+    evaluate_copy_line, evaluate_move, evaluate_move_with_commit, evaluate_symmetric_copy_line,
+    evaluate_symmetric_move, evaluate_symmetric_move_with_commit,
 };
 use line_division_point_evaluator::evaluate_line_division_point;
 use line_evaluators::{
@@ -179,8 +184,8 @@ use line_intersections::is_self_intersecting_closed_path;
 use line_tangent_offset_point_evaluator::evaluate_line_tangent_offset_point;
 use numeric_binding_runtime::{
     apply_numeric_bindings, apply_numeric_bindings_for_drawable_inspection,
-    apply_numeric_bindings_in_frame, validate_scoped_numeric_bindings_payload,
-    ValidatedNumericBinding,
+    apply_numeric_bindings_for_transformation_inspection, apply_numeric_bindings_in_frame,
+    validate_scoped_numeric_bindings_payload, ValidatedNumericBinding,
 };
 use numeric_expression::{evaluate_numeric_or_push, numeric_value};
 use offset_line_evaluator::evaluate_offset_line;
@@ -192,17 +197,19 @@ use point_evaluators::{
 };
 use property_binding_runtime::{apply_gate_bindings, apply_property_bindings};
 use scalars::inspection::{
-    bounded_published_value, DrawableNumericInspectionSelector, InspectionMode, InspectionSelector,
+    bounded_published_value, drawable_provenance, DrawableNumericInspectionSelector,
+    InspectionFrame, InspectionMode, InspectionSelector, TransformationNumericInspectionSelector,
 };
 use scalars::{
     validate_binding_versions_payload, validate_condition_expressions_payload,
     validate_control_boolean_bindings_payload, validate_property_bindings_payload,
-    validate_scalar_program_payload, validate_text_property_bindings_payload,
-    validate_text_templates_payload, validate_typed_expression_payload, DependencyBindingSchedule,
-    ForGroupExecutionRunOutcome, ForGroupExecutionStatement, GeometryValueReleaseContext,
-    ScalarBindingResolver, ScalarDocumentBindingResolver, ScalarEvaluation, ScalarMutationResolver,
-    TypedScalarExpression, ValidatedBindingVersions, ValidatedConditionExpression,
-    ValidatedPropertyBinding, ValidatedScalarProgram, ValidatedTextTemplate,
+    validate_scalar_program_for_inspection, validate_scalar_program_payload,
+    validate_text_property_bindings_payload, validate_text_templates_payload,
+    validate_typed_expression_payload, DependencyBindingSchedule, ForGroupExecutionRunOutcome,
+    ForGroupExecutionStatement, GeometryValueReleaseContext, ScalarBindingResolver,
+    ScalarDocumentBindingResolver, ScalarEvaluation, ScalarMutationResolver, TypedScalarExpression,
+    ValidatedBindingVersions, ValidatedConditionExpression, ValidatedPropertyBinding,
+    ValidatedScalarProgram, ValidatedTextTemplate,
 };
 use split_line_evaluator::evaluate_split_line;
 use text_evaluator::{evaluate_text, TextTemplateContext};
@@ -518,9 +525,7 @@ fn scoped_string_iteration_binding_ids<'a>(
     binding_versions: Option<&ValidatedBindingVersions>,
     declared_ids: &HashSet<&str>,
 ) -> HashSet<&'a str> {
-    let (Some(program), None, Some(entries)) =
-        (scalar_program, binding_versions, payload.as_array())
-    else {
+    let Some(entries) = payload.as_array() else {
         return HashSet::new();
     };
     if !entries.iter().any(|entry| {
@@ -531,6 +536,11 @@ fn scoped_string_iteration_binding_ids<'a>(
     }) {
         return HashSet::new();
     }
+    let string_collections = match (scalar_program, binding_versions) {
+        (Some(program), None) => program.string_collection_value_ids(),
+        (None, Some(versions)) => versions.string_collection_value_ids(),
+        _ => return HashSet::new(),
+    };
     let mut elements = HashMap::new();
     for element in &input.elements {
         let Some(id) = element.get("id").and_then(Value::as_str) else {
@@ -541,7 +551,6 @@ fn scoped_string_iteration_binding_ids<'a>(
             .and_modify(|entry| *entry = None)
             .or_insert(Some(element));
     }
-    let string_collections = program.string_collection_value_ids();
     let element_for = |id: &str| elements.get(id).and_then(|value| *value);
     let has_owner = |entry: &Value, binding_id: &str| {
         let Some(mut element) = entry
@@ -564,7 +573,13 @@ fn scoped_string_iteration_binding_ids<'a>(
         }
         let mut visited = HashSet::new();
         let mut owns_id = false;
-        while let Some(owner_id) = element.get("parentGroupId").and_then(Value::as_str) {
+        while let Some(parent) = element
+            .get("parentGroupId")
+            .filter(|value| !value.is_null())
+        {
+            let Some(owner_id) = parent.as_str().filter(|id| !id.is_empty()) else {
+                return false;
+            };
             if !visited.insert(owner_id) {
                 return false;
             }
@@ -580,7 +595,13 @@ fn scoped_string_iteration_binding_ids<'a>(
             if element_type(owner) == Some("forGroup")
                 && binding_id == format!("binding:iteration:{owner_id}")
             {
-                owns_id = owner
+                // Real ordered owners have their own binding admission. Only
+                // a generic for-group may contribute a supplemental ID here.
+                owns_id = !binding_versions.is_some_and(|versions| {
+                    versions
+                        .for_group_owners_by_element_id
+                        .contains_key(owner_id)
+                }) && owner
                     .get("iterationSourceValueId")
                     .and_then(Value::as_str)
                     .is_some_and(|collection| string_collections.contains(collection))
@@ -817,6 +838,82 @@ mod scoped_string_iteration_property_tests {
             false_admissions.is_empty(),
             "unexpected decoder admissions: {false_admissions:?}"
         );
+    }
+
+    #[test]
+    fn ordered_string_admission_uses_decoded_collection_producer_types() {
+        let mut input = fixture();
+        let payload = json!([binding("label", "loop", "string")]);
+        input.property_bindings = Some(payload.clone());
+        input.text_property_bindings = Some(payload);
+        let source_orders: Vec<_> = input
+            .elements
+            .iter()
+            .enumerate()
+            .map(|(source_order, element)| {
+                json!({
+                    "elementId": element["id"],
+                    "sourceOrder": source_order
+                })
+            })
+            .collect();
+        let empty = json!({"valueId":"words","kind":"literal","members":[]});
+        let literal = json!({"valueId":"source","kind":"literal","members":[
+            {"kind":"literal","type":{"kind":"string"},"value":{"kind":"string","value":"word"}}
+        ]});
+        let numeric = json!({"valueId":"source","kind":"literal","members":[
+            {"kind":"literal","type":{"kind":"number"},"value":{"kind":"number","value":7}}
+        ]});
+        let alias = json!({"valueId":"words","kind":"alias","targetValueId":"source"});
+        let cycle = json!({"valueId":"source","kind":"alias","targetValueId":"words"});
+        let mapped = json!({"valueId":"words","kind":"map","sourceValueId":"source",
+            "sourceElementType":{"kind":"number"},"resultElementType":{"kind":"string"},
+            "binderId":"local","sourceOrder":0,"body":{"kind":"stringLiteral","type":{"kind":"string"},
+                "value":"mapped","span":{"start":0,"end":1}}});
+        for (label, collections, expected) in [
+            ("empty", vec![empty], true),
+            (
+                "alias with String source",
+                vec![alias.clone(), literal.clone()],
+                true,
+            ),
+            (
+                "alias with Number source",
+                vec![alias.clone(), numeric.clone()],
+                false,
+            ),
+            ("absent source", vec![alias.clone()], false),
+            ("cyclic source", vec![alias, cycle], false),
+            (
+                "typed numeric-to-string producer",
+                vec![mapped.clone(), numeric],
+                true,
+            ),
+            ("map source type disagreement", vec![mapped, literal], false),
+        ] {
+            let versions = scalars::validate_binding_versions_payload(
+                &json!({"versions":[],"elementSourceOrders":source_orders,"collectionValues":collections}),
+                &input.elements,
+            ).expect("collection fixture has a valid decoded ordered envelope");
+            for result in [
+                decode_property_bindings(&input, None, Some(&versions)),
+                decode_text_property_bindings(&input, None, Some(&versions)),
+            ] {
+                if expected {
+                    let entries = result.expect(label).unwrap();
+                    assert_eq!(
+                        entries[0].binding_id.as_deref(),
+                        Some("binding:iteration:loop")
+                    );
+                } else {
+                    let error = result.expect_err(label);
+                    assert!(
+                        error.code.ends_with("invalid-binding-id"),
+                        "{label}: {error:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1316,7 +1413,16 @@ pub fn evaluate_document(
     let scalar_program = input
         .scalar_program
         .as_ref()
-        .map(validate_scalar_program_payload)
+        .map(|program| {
+            match input
+                .inspection_selector
+                .as_ref()
+                .and_then(local_loop_inspection::requested_const_binding)
+            {
+                Some(binding) => validate_scalar_program_for_inspection(program, Some(binding)),
+                None => validate_scalar_program_payload(program),
+            }
+        })
         .transpose()
         .map_err(|error| EvaluationCommandError {
             code: error.code.as_str().to_owned(),
@@ -1937,6 +2043,14 @@ fn evaluate_element_by_type_with_literal_observer(
                     );
                     let (active_branch, trace) =
                         resolve_conditional_group_condition(expression, resolver, state);
+                    if let Some(request) = state.local_loop_inspection.as_mut() {
+                        request.observe_condition(
+                            condition_context.lookup_id,
+                            &element,
+                            expression,
+                            &trace,
+                        );
+                    }
                     state.condition_evaluation_traces.push(serde_json::json!({
                         "elementId": id.clone(),
                         "trace": trace,
@@ -2582,6 +2696,60 @@ fn materialize_transformation_value(value: &Value, state: &EvaluationState) -> V
     value.clone()
 }
 
+struct TransformationInspection {
+    selector: TransformationNumericInspectionSelector,
+    attempts: u8,
+    committed: Option<CommittedTransformationInspection>,
+}
+
+struct CommittedTransformationInspection {
+    frame: InspectionFrame,
+    value: f64,
+    checkpoints: Vec<String>,
+}
+
+impl TransformationInspection {
+    fn result(self, state: &EvaluationState, all_targets_published: bool) -> Option<Value> {
+        let selector = &self.selector;
+        let committed = self.committed.filter(|candidate| {
+            self.attempts == 1
+                && all_targets_published
+                && candidate.checkpoints.iter().all(|key| {
+                    offset_paths::is_line_like_geometry(
+                        state.transformation_stage_geometry.get(key),
+                    )
+                })
+        });
+        committed
+            .as_ref()
+            .and_then(|candidate| {
+                candidate
+                    .frame
+                    .transformation_numeric_result(selector, candidate.value)
+            })
+            .or_else(|| selector.unavailable())
+    }
+}
+
+#[derive(Default)]
+struct TransformationDispatch<'a> {
+    candidate_recipe_indices: Option<&'a HashSet<usize>>,
+    scope: Option<&'a HashMap<ElementId, ElementId>>,
+    inspection: Option<&'a mut TransformationInspection>,
+}
+
+fn record_transformation_checkpoint(
+    state: &mut EvaluationState,
+    key: String,
+    geometry: Value,
+    observed_checkpoints: &mut Option<Vec<String>>,
+) {
+    if let Some(checkpoints) = observed_checkpoints.as_mut() {
+        checkpoints.push(key.clone());
+    }
+    state.transformation_stage_geometry.insert(key, geometry);
+}
+
 fn execute_transformation_invocation(
     recipe: &Value,
     recipe_index: usize,
@@ -2589,7 +2757,15 @@ fn execute_transformation_invocation(
     numeric_entries_by_element_id: &HashMap<ElementId, Vec<ValidatedNumericBinding>>,
     scalar_binding_resolver: Option<&dyn ScalarDocumentBindingResolver>,
     state: &mut EvaluationState,
+    inspection: Option<&mut TransformationInspection>,
 ) {
+    let recipe_id = recipe.get("id").and_then(Value::as_str).unwrap_or_default();
+    let selected = inspection.filter(|request| request.selector.recipe_id == recipe_id);
+    let selected = selected.and_then(|request| {
+        request.attempts = request.attempts.saturating_add(1);
+        request.committed = None;
+        (request.attempts == 1).then_some(request)
+    });
     if targets.is_empty() {
         return;
     }
@@ -2649,12 +2825,58 @@ fn execute_transformation_invocation(
         return;
     };
     let error_count_before = state.errors.len();
-    let recipe_id = recipe.get("id").and_then(Value::as_str).unwrap_or_default();
     let source_order = recipe
         .get("runtimeSourceOrder")
         .or_else(|| recipe.get("sourceStatementIndex"))
         .and_then(Value::as_u64)
         .map(|order| order as usize);
+    let selection = selected.filter(|request| {
+        let selector = &request.selector;
+        let Some(source_targets) = recipe.get("targets").and_then(Value::as_array) else {
+            return false;
+        };
+        let mut authored = drawable_provenance(state);
+        recipe.get("construction").and_then(Value::as_str) == Some(selector.construction.as_str())
+            && recipe.pointer("/operation/kind").and_then(Value::as_str)
+                == Some(selector.construction.as_str())
+            && recipe.get("enabled").and_then(Value::as_bool) == Some(true)
+            && recipe.get("sourceStatementId").and_then(Value::as_str)
+                == Some(selector.source_statement_id.as_str())
+            && recipe.get("sourceStatementIndex").and_then(Value::as_u64)
+                == Some(selector.source_statement_index as u64)
+            && source_order == Some(selector.source_order)
+            && recipe.get("stageName").and_then(Value::as_str) == Some(selector.stage_name.as_str())
+            && recipe
+                .get("recipeOwnerPath")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+            && recipe.get("runtimeInstancePath").is_none()
+            && source_targets.len() == selector.targets.len()
+            && targets.len() == selector.targets.len()
+            && selector
+                .targets
+                .iter()
+                .zip(source_targets)
+                .zip(targets)
+                .all(|((requested, source), target)| {
+                    let owner = requested.owner_id.as_str();
+                    source.get("ownerId").and_then(Value::as_str) == Some(owner)
+                        && source
+                            .get("stagePath")
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty)
+                        && source.get("occurrenceIndex").is_none()
+                        && source.get("endpointKey").and_then(Value::as_str)
+                            == requested.endpoint_key.as_deref()
+                        && target.owner_id == owner
+                        && target.runtime_owner_id == owner
+                        && target.stage_path.is_empty()
+                        && target.endpoint_key == requested.endpoint_key
+                        && authored(owner)
+                        && offset_paths::is_line_like_geometry(state.computed_geometry.get(owner))
+                })
+    });
+    let mut observed = None;
     let scalar_materialized = if let Some(entries) = numeric_entries_by_element_id.get(recipe_id) {
         let Some(resolver) = scalar_binding_resolver else {
             state.errors.push(geometry_error(
@@ -2671,7 +2893,20 @@ fn execute_transformation_invocation(
             }
             return;
         };
-        match apply_numeric_bindings(&raw_synthetic, Some(entries), resolver, source_order, state) {
+        let materialized = if let Some(request) = selection.as_ref() {
+            apply_numeric_bindings_for_transformation_inspection(
+                &raw_synthetic,
+                entries,
+                resolver,
+                source_order,
+                state,
+                &request.selector,
+                &mut observed,
+            )
+        } else {
+            apply_numeric_bindings(&raw_synthetic, Some(entries), resolver, source_order, state)
+        };
+        match materialized {
             Ok(materialized) => materialized,
             Err(errors) => {
                 state.errors.extend(errors);
@@ -2692,21 +2927,28 @@ fn execute_transformation_invocation(
         raw_synthetic
     };
     let synthetic = materialize_transformation_value(&scalar_materialized, state);
-    if recipe
+    let kernel_committed = if recipe
         .get("enabled")
         .and_then(Value::as_bool)
         .unwrap_or(true)
     {
         let local_variables = (HashMap::new(), HashMap::new());
         match recipe.get("construction").and_then(Value::as_str) {
-            Some("edge") => evaluate_edge(&synthetic, &local_variables, state),
-            Some("extend") => evaluate_extend_trim(&synthetic, &local_variables, state),
-            Some("move") => evaluate_move(&synthetic, &local_variables, state),
-            Some("mirrorMove") => evaluate_symmetric_move(&synthetic, &local_variables, state),
-            Some("reverse") => evaluate_path_reverse(&synthetic, state),
-            _ => {}
+            Some("edge") => evaluate_edge_with_commit(&synthetic, &local_variables, state),
+            Some("extend") => evaluate_extend_trim_with_commit(&synthetic, &local_variables, state),
+            Some("move") => evaluate_move_with_commit(&synthetic, &local_variables, state),
+            Some("mirrorMove") => {
+                evaluate_symmetric_move_with_commit(&synthetic, &local_variables, state)
+            }
+            Some("reverse") => {
+                evaluate_path_reverse(&synthetic, state);
+                false
+            }
+            _ => false,
         }
-    }
+    } else {
+        false
+    };
     if state.errors.len() != error_count_before {
         let is_move = recipe.get("construction").and_then(Value::as_str) == Some("move");
         for target in targets {
@@ -2726,6 +2968,8 @@ fn execute_transformation_invocation(
         .get("id")
         .and_then(Value::as_str)
         .map(|id| format!("$recipe-prefix:{id}"));
+    let mut observed_checkpoints = observed.as_ref().map(|_| Vec::new());
+    let mut terminal_targets = 0;
     for target in targets {
         let Some(output) = state
             .computed_geometry
@@ -2759,21 +3003,31 @@ fn execute_transformation_invocation(
                             })
                         })
             }) {
-                state.transformation_stage_geometry.insert(
+                record_transformation_checkpoint(
+                    state,
                     transformation_stage_key(&target.runtime_owner_id, std::slice::from_ref(alias)),
                     output.clone(),
+                    &mut observed_checkpoints,
                 );
             }
             let mut path = target.stage_path.clone();
             path.push(stage_name.to_owned());
-            state.transformation_stage_geometry.insert(
+            record_transformation_checkpoint(
+                state,
                 transformation_stage_key(&target.runtime_owner_id, &path),
                 output.clone(),
+                &mut observed_checkpoints,
             );
+            if observed_checkpoints.is_some() && offset_paths::is_line_like_geometry(Some(&output))
+            {
+                terminal_targets += 1;
+            }
             path.push("final".to_owned());
-            state.transformation_stage_geometry.insert(
+            record_transformation_checkpoint(
+                state,
                 transformation_stage_key(&target.runtime_owner_id, &path),
                 output,
+                &mut observed_checkpoints,
             );
         } else if !target.stage_path.is_empty() {
             let mut path = target.stage_path.clone();
@@ -2782,6 +3036,17 @@ fn execute_transformation_invocation(
                 transformation_stage_key(&target.runtime_owner_id, &path),
                 output,
             );
+        }
+    }
+    if let (Some(request), Some((frame, value)), Some(checkpoints)) =
+        (selection, observed, observed_checkpoints)
+    {
+        if kernel_committed && terminal_targets == request.selector.targets.len() {
+            request.committed = Some(CommittedTransformationInspection {
+                frame,
+                value,
+                checkpoints,
+            });
         }
     }
     for target in targets {
@@ -2812,8 +3077,10 @@ fn execute_transformation_recipes_through(
         scalar_binding_resolver,
         completion,
         state,
-        None,
-        scope,
+        TransformationDispatch {
+            scope,
+            ..TransformationDispatch::default()
+        },
     );
 }
 
@@ -2823,9 +3090,13 @@ fn execute_transformation_recipes_selected(
     scalar_binding_resolver: Option<&dyn ScalarDocumentBindingResolver>,
     completion: &ElementCompletionFacts<'_>,
     state: &mut EvaluationState,
-    candidate_recipe_indices: Option<&HashSet<usize>>,
-    scope: Option<&HashMap<ElementId, ElementId>>,
+    mut dispatch: TransformationDispatch<'_>,
 ) -> bool {
+    let TransformationDispatch {
+        candidate_recipe_indices,
+        scope,
+        ..
+    } = dispatch;
     for (recipe_index, recipe) in recipes.iter().enumerate() {
         if candidate_recipe_indices.is_some_and(|indices| !indices.contains(&recipe_index)) {
             continue;
@@ -3058,6 +3329,7 @@ fn execute_transformation_recipes_selected(
                             numeric_entries_by_element_id,
                             scalar_binding_resolver,
                             state,
+                            dispatch.inspection.as_deref_mut(),
                         );
                     }
                 }
@@ -3070,6 +3342,7 @@ fn execute_transformation_recipes_selected(
                         numeric_entries_by_element_id,
                         scalar_binding_resolver,
                         state,
+                        dispatch.inspection.as_deref_mut(),
                     );
                 }
             } else {
@@ -3080,6 +3353,7 @@ fn execute_transformation_recipes_selected(
                     numeric_entries_by_element_id,
                     scalar_binding_resolver,
                     state,
+                    dispatch.inspection.as_deref_mut(),
                 );
             }
             state
@@ -3119,7 +3393,16 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
     let scalar_program = input
         .scalar_program
         .as_ref()
-        .map(validate_scalar_program_payload)
+        .map(|program| {
+            match input
+                .inspection_selector
+                .as_ref()
+                .and_then(local_loop_inspection::requested_const_binding)
+            {
+                Some(binding) => validate_scalar_program_for_inspection(program, Some(binding)),
+                None => validate_scalar_program_payload(program),
+            }
+        })
         .transpose()
         .expect("evaluation test input scalar_program must be valid");
     let binding_versions = input
@@ -3370,6 +3653,16 @@ fn evaluate_document_input_with_scalar_program(
         .inspection_selector
         .as_ref()
         .and_then(DrawableNumericInspectionSelector::parse);
+    let mut transformation_inspection = input
+        .inspection_selector
+        .as_ref()
+        .filter(|_| input.module_materialization.is_none())
+        .and_then(TransformationNumericInspectionSelector::parse)
+        .map(|selector| TransformationInspection {
+            selector,
+            attempts: 0,
+            committed: None,
+        });
     let mut inspected_coordinate = None;
     let mut inspected_literal_coordinate = None;
     let mut coordinate_attempts = 0u8;
@@ -3459,6 +3752,18 @@ fn evaluate_document_input_with_scalar_program(
     let activities = effective_activity_by_runtime(&source_effective_drawing_modifier_runtime);
     let group_states = group_state_by_element_id(&input.elements, &activities);
     let mut state = EvaluationState {
+        local_loop_inspection: input
+            .inspection_selector
+            .as_ref()
+            .filter(|_| {
+                input.module_materialization.is_none() && input.evaluation_limit_index.is_none()
+            })
+            .and_then(|request| {
+                local_loop_inspection::LocalLoopInspection::parse(
+                    request,
+                    binding_versions.is_some(),
+                )
+            }),
         effective_style: source_effective_drawing_modifier_runtime,
         lazy_geometry_value_programs: input
             .geometry_value_program
@@ -4519,8 +4824,10 @@ fn evaluate_document_input_with_scalar_program(
                         failed: &failed_element_ids,
                     },
                     &mut state,
-                    None,
-                    None,
+                    TransformationDispatch {
+                        inspection: transformation_inspection.as_mut(),
+                        ..TransformationDispatch::default()
+                    },
                 );
                 if completed_body_move {
                     capture_completed_instances(
@@ -5792,8 +6099,11 @@ fn evaluate_document_input_with_scalar_program(
                 failed: &failed_element_ids,
             },
             &mut state,
-            Some(&terminally_unblocked_recipe_indices),
-            None,
+            TransformationDispatch {
+                candidate_recipe_indices: Some(&terminally_unblocked_recipe_indices),
+                inspection: transformation_inspection.as_mut(),
+                ..TransformationDispatch::default()
+            },
         );
     }
     if evaluation_limit_index > 0 {
@@ -5978,7 +6288,7 @@ fn evaluate_document_input_with_scalar_program(
         });
     }
 
-    let inspection_result = if let Some(selector) = drawable_inspection_selector.as_ref() {
+    let mut inspection_result = if let Some(selector) = drawable_inspection_selector.as_ref() {
         if coordinate_attempts == 1 && selector.is_literal() {
             inspected_literal_coordinate
                 .and_then(|value| selector.literal_result(value))
@@ -6285,6 +6595,37 @@ fn evaluate_document_input_with_scalar_program(
         }
     }
 
+    let computed_geometry = if let Some(request) = transformation_inspection {
+        // Receipt the exact existing output stream, rather than treating a
+        // kernel map entry that's absent from publication order as a result.
+        let mut unconfirmed: HashSet<&str> = request
+            .selector
+            .targets
+            .iter()
+            .map(|target| target.owner_id.as_str())
+            .collect();
+        let geometry = state
+            .computed_geometry_order
+            .iter()
+            .filter_map(|id| {
+                let geometry = state.computed_geometry.get(id)?;
+                if offset_paths::is_line_like_geometry(Some(geometry)) {
+                    unconfirmed.remove(id.as_str());
+                }
+                Some(geometry.clone())
+            })
+            .collect();
+        let all_targets_published = unconfirmed.is_empty();
+        inspection_result = request.result(&state, all_targets_published);
+        geometry
+    } else {
+        state
+            .computed_geometry_order
+            .iter()
+            .filter_map(|id| state.computed_geometry.get(id).cloned())
+            .collect()
+    };
+
     let mut transformation_stage_geometry = state
         .transformation_stage_geometry
         .iter()
@@ -6313,11 +6654,7 @@ fn evaluate_document_input_with_scalar_program(
     );
 
     EvaluationPayload {
-        computed_geometry: state
-            .computed_geometry_order
-            .iter()
-            .filter_map(|id| state.computed_geometry.get(id).cloned())
-            .collect(),
+        computed_geometry,
         mirror_copy_previews: state
             .mirror_copy_preview_order
             .iter()
@@ -6366,6 +6703,9 @@ fn evaluate_document_input_with_scalar_program(
         computed_scalar_bindings,
         computed_scalar_binding_versions,
         inspection_result,
+        local_loop_inspection_result: state
+            .local_loop_inspection
+            .and_then(local_loop_inspection::LocalLoopInspection::result),
     }
 }
 

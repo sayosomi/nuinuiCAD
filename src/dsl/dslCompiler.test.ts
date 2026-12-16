@@ -6,6 +6,33 @@ import { serializeElementStatementBlock, serializeElementStatementLogical } from
 import { UNCLOSED_CALL_CODE } from "@nuinuicad/nui-language";
 import { compileCanonicalText, compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 
+describe("#2365 canonical Bézier endpoint angle vocabulary", () => {
+  const bezier = "bezier(start: (0, 0), end: (10, 0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)";
+  it.each([
+    ["ordinary", `curve C = ${bezier}`, "C", "startHandleLength"],
+    ["Group", `group G {\n  curve C = ${bezier}\n}`, "G::C", "endHandleLength"],
+    ["immutable path", `const C: path = ${bezier}`, "C", "length"],
+    ["proven split", `curve C = ${bezier}\npoint Mid = coordinate(x: 5, y: 0)\nline Part = split(source: C, at: Mid)`, "Part", "endHandleLength"]
+  ])("rejects legacy properties on %s while the concrete surface remains valid", (_kind, declarations, reference, positiveKey) => {
+    const prefix = `nui 1\n${declarations}\n`;
+    for (const [code, declaration] of [
+      ["geometry-property-invalid", (key: string) => `const Probe: number = ${reference}#${key}`],
+      ["numeric-binding-unresolved", (key: string) => `point Probe = coordinate(x: ${reference}#${key}, y: 1)`]
+    ] as const) {
+      for (const key of ["startAngleDeg", "endAngleDeg", positiveKey]) {
+        expect(compileFreshCanonicalText(prefix + declaration(key)).diagnostics, key).toEqual([]);
+      }
+      for (const key of ["startHandleAngleDeg", "endHandleAngleDeg"]) {
+        const source = prefix + declaration(key);
+        const diagnostics = compileFreshCanonicalText(source).diagnostics;
+        expect(diagnostics.some(diagnostic => diagnostic.code === code &&
+          diagnostic.physicalSpan?.segments.some(({ from, to }) => source.slice(from, to) ===
+            (_kind === "immutable path" ? reference : key))), key).toBe(true);
+      }
+    }
+  });
+});
+
 describe("DSL compiler", () => {
   it.each([
     "const N: number(step: 0.1) = 5",

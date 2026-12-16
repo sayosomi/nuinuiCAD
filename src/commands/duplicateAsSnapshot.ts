@@ -8,7 +8,6 @@ import {
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { SourceSnapshot } from "@nuinuicad/nui-language";
 import { createCadElementId } from "@nuinuicad/nui-language";
-import { applyLineSplices, type LineSplice } from "@nuinuicad/nui-language/document";
 import { effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
 import { useCadDocumentStore } from "../state/cadDocumentStore";
 import type { DocumentMutationResult } from "../state/cadDocumentStore";
@@ -26,6 +25,7 @@ import {
   serializedPrimitiveLines,
   type GeometryPrimitive
 } from "./bakeGeometry";
+import { sourceOffsetForLineCharacter, sourceTextInsertionAtOffset } from "./sourceCreationInsertion";
 
 type SnapshotPresentation = NonNullable<CommandContext["duplicateSnapshotCanvasPresentation"]>;
 
@@ -39,7 +39,7 @@ export type DuplicateAsSnapshotPlan = {
   exactSourceText: string;
   compiledDocumentRevision: number;
   selectedElementIds: ElementId[];
-  splices: [LineSplice];
+  insertion: { offset: number; insertedText: string };
   createdElementIds: ElementId[];
   generatedElementIds: ElementId[];
 };
@@ -229,74 +229,9 @@ const finiteSnapshotElement = (element: CadElement) => {
 };
 
 const snapshotInsertionError =
-  "Sourceのルート階層で安全な挿入位置を確認できません。ルートの文と文の間にカーソルを移動してください。";
+  "現在のSourceで挿入位置を指定してから、スナップショットとして複製してください。";
 
 type SnapshotSourceCursor = NonNullable<CommandContext["duplicateSnapshotSourceCursor"]>;
-
-const rootSnapshotSplice = (
-  sourceText: string,
-  compiled: LastGoodDslDocument,
-  cursor: SnapshotSourceCursor | undefined,
-  lines: string[]
-): LineSplice | null => {
-  const sourceLines = sourceText.split("\n");
-  const cursorLine = cursor && sourceLines[cursor.line];
-  if (!cursor || cursorLine === undefined || !Number.isInteger(cursor.line) || !Number.isInteger(cursor.character) ||
-      cursor.character < 0 || cursor.character > cursorLine.length) return null;
-
-  const lexicalLines = compiled.spans.sourceMap.lexicalLines;
-  const lexical = lexicalLines[cursor.line];
-  if (!lexical || lexical.text !== cursorLine) return null;
-  const blockComments = lexical.comments.filter(comment => comment.kind === "block");
-  // Root comments may have a valid boundary before their opener or on a
-  // following row, but never within a block comment spanning physical rows.
-  if ((lexical.startsInBlockComment && cursor.character < (blockComments[0]?.end ?? cursorLine.length)) ||
-      (lexical.endsInBlockComment && cursor.character > (blockComments.at(-1)?.start ?? 0))) return null;
-
-  const line = cursor.line + 1;
-  const offset = sourceLines.slice(0, cursor.line).reduce((n, row) => n + row.length + 1, cursor.character);
-  const version = compiled.statementMap.byKey.get("version");
-  if (!version || version.indentDepth !== 0) return null;
-  const roots = compiled.statementMap.statements.filter(info =>
-    info.indentDepth === 0 && info.kind !== "blockEnd" && info.kind !== "blockElse");
-  const containing = roots.filter(info => info.line <= line && line <= Math.max(info.endLine, info.range.endLine));
-  if (containing.length > 1) return null;
-  const owner = containing[0];
-  let insertionLine = Math.max(line, version.endLine + 1);
-  if (owner) {
-    const statement = compiled.statements[owner.statementIndex];
-    if (!statement || statement.sourceRevision !== compiled.statementMap.sourceRevision ||
-        statement.documentRange.sourceRevision !== compiled.statementMap.sourceRevision) return null;
-    const atRootStart = line === owner.line && offset <= statement.documentRange.from;
-    if (!atRootStart) {
-      if (statement.opensBlock) {
-        if (!owner.closeBraceLine) return null;
-        const opener = owner.openBraceLine ?? owner.endLine;
-        if (line > opener && line < owner.closeBraceLine) return null;
-        // These structural rows are parser-owned. In the length-preserving
-        // code view, comments are spaces, so their braces cannot be mistaken
-        // for the opener or closer and columns still match the caret.
-        if (line === opener) {
-          const code = lexical.code.trimEnd();
-          if (!code.endsWith("{") || cursor.character >= code.length) return null;
-        }
-        if (line === owner.closeBraceLine) {
-          const code = lexical.code.trimStart();
-          if (!code.startsWith("}") || cursor.character <= lexical.code.length - code.length) return null;
-        }
-      }
-      insertionLine = Math.max(insertionLine, owner.endLine + 1, owner.range.endLine + 1);
-    }
-  }
-  const eof = sourceText.endsWith("\n") ? sourceLines.length : sourceLines.length + 1;
-  insertionLine = cursor.line === sourceLines.length - 1 && cursor.character === cursorLine.length
-    ? eof
-    : Math.min(insertionLine, eof);
-  const boundary = lexicalLines[insertionLine - 1];
-  if (boundary ? boundary.startsInBlockComment : lexicalLines.at(-1)?.endsInBlockComment) return null;
-
-  return { startLine: insertionLine, endLine: insertionLine - 1, replacementLines: insertionLine === eof ? ["", ...lines] : lines };
-};
 
 const allocatedId = (type: CadElement["type"], usedIds: Set<ElementId>): ElementId => {
   let id = createCadElementId(type);
@@ -438,13 +373,11 @@ export const planDuplicateAsSnapshot = ({
   if (generated.length === 0) return reject(null, "選択要素から描画プリミティブを作成できませんでした。");
   sourceLines.push("}");
 
-  const splice = rootSnapshotSplice(normalizedSource, compiled, sourceCursor, sourceLines);
-  if (!splice) return reject(null, snapshotInsertionError);
-  try {
-    applyLineSplices(sourceText, [splice]);
-  } catch {
-    return reject(null, snapshotInsertionError);
-  }
+  const offset = sourceCursor ? sourceOffsetForLineCharacter(sourceText, sourceCursor.line, sourceCursor.character) : null;
+  const insertion = offset === null ? null : sourceTextInsertionAtOffset({
+    sourceText, offset, declarationText: sourceLines.join("\n")
+  });
+  if (offset === null || !insertion) return reject(null, snapshotInsertionError);
   return {
     status: "planned",
     plan: {
@@ -452,7 +385,7 @@ export const planDuplicateAsSnapshot = ({
       exactSourceText: sourceText,
       compiledDocumentRevision,
       selectedElementIds: [...selectedElementIds],
-      splices: [splice],
+      insertion: { offset, insertedText: insertion.insertedText },
       createdElementIds: [groupId, ...generated.map(({ id }) => id)],
       generatedElementIds: generated.map(({ id }) => id)
     }
@@ -516,14 +449,11 @@ const runDuplicateAsSnapshot = (context?: CommandContext): DocumentMutationResul
   }
 
   if (refuseCanvasSelectionMutation()) return false;
-  const mutation = graphBacked
-    ? useCadDocumentStore.getState().commitAuthoritativeSourceSplices({
-        sourceText: result.plan.exactSourceText,
-        sourceRevision: storeSourceRevision
-      }, result.plan.splices, { createdElementIds: result.plan.createdElementIds })
-    : useCadDocumentStore.getState().commitLineSplices(result.plan.splices, {
-        createdElementIds: result.plan.createdElementIds
-      });
+  const { offset, insertedText } = result.plan.insertion;
+  const mutation = useCadDocumentStore.getState().commitAuthoritativeSourceInsertion({
+    sourceText: result.plan.exactSourceText,
+    sourceRevision: storeSourceRevision
+  }, offset, insertedText, { createdElementIds: result.plan.createdElementIds });
   if (mutation.status !== "applied") return mutation;
   useCadUiStore.getState().setCommandErrorMessage(null);
   return mutation;

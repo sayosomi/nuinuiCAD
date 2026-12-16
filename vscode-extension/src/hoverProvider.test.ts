@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
+const mocks = vi.hoisted(() => ({ documents: [] as vscode.TextDocument[] }));
+
 vi.mock("vscode", () => {
   class Position {
     constructor(public readonly line: number, public readonly character: number) {}
@@ -17,24 +19,24 @@ vi.mock("vscode", () => {
       this.contents = [contents];
     }
   }
-  return { Position, Range, MarkdownString, Hover };
+  return { Position, Range, MarkdownString, Hover, workspace: { get textDocuments() { return mocks.documents; } } };
 // @ts-expect-error Vitest's runtime supports the virtual-module options used here.
 }, { virtual: true });
 
 import * as vscode from "vscode";
 import { sourcePositionTestDocument } from "./sourcePositionTestDocument";
+import { geometryHoverPresentation } from "../../src/geometry/geometryHoverPresentation";
+import { createOpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import type { EvaluationResult } from "../../src/types/geometry";
-import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import {
-  createNuiHoverProvider,
+  createPreparedNuiHoverProvider,
+  type NuiPreparedHoverEnvironment,
   currentNuiHoverReferenceRange,
   nuiHoverReferenceCommandUri,
   nuiHoverRevealSourceReferenceCommand,
   nuiHoverSelector,
-  type NuiHoverRevealSourceReferenceArgs,
-  type NuiHoverRuntimeEvaluationService
+  type NuiHoverRevealSourceReferenceArgs
 } from "./hoverProvider";
-import type { NuiRuntimeEvaluationSnapshot } from "./runtimeEvaluationService";
 
 type TestDocument = vscode.TextDocument & {
   version: number;
@@ -94,43 +96,24 @@ const documentFor = (
   return document;
 };
 
-const runtimeSnapshotFor = (
-  session: ReturnType<typeof createLanguageAnalysisSession>,
-  elementName = "A"
-): NuiRuntimeEvaluationSnapshot => {
-  const semantic = session.runtimeEvaluationSnapshot();
-  if (!semantic) throw new Error("expected current runtime semantic snapshot");
-  const element = semantic.compiled.document.elements.find((candidate) => candidate.name === elementName);
-  if (!element) throw new Error(`expected ${elementName} element`);
-  const evaluation: EvaluationResult = {
-    computedGeometry: new Map([[element.id, {
-      kind: "point",
-      elementId: element.id,
-      name: element.name,
-      x: 1,
-      y: 2
-    }]]),
-    errors: [],
-    warnings: [],
-    evaluatedElementIds: new Set([element.id]),
-    effectiveEnabledElementIds: new Set([element.id]),
-    effectiveVisibleElementIds: new Set([element.id]),
-    conditionInactiveElementIds: new Set()
-  };
-  return {
-    proof: {
-      documentKey: "file:///tmp/pattern.nui",
-      documentVersion: 1,
-      sourceRevision: semantic.sourceRevision,
-      normalizedSource: semantic.sourceText,
-      documentRevision: semantic.documentRevision,
-      compiledDocumentRevision: semantic.compiledDocumentRevision
-    },
-    compiled: semantic.compiled,
-    evaluation,
-    source: "reference",
-    rustEligible: false
-  };
+const providerFor = (document: TestDocument, settings?: { scalarRoles?: true; evaluatedName?: string }) => {
+  mocks.documents = [document];
+  const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: settings?.scalarRoles });
+  registry.enableSourceHover();
+  registry.getOrSync(document);
+  const view = registry.peekSourceHover(document, document.getText());
+  const presentationFor = vi.fn<NonNullable<NuiPreparedHoverEnvironment["presentationFor"]>>((candidate, _raw, artifact, elementId) => {
+    const element = view?.geometryElement(elementId);
+    if (candidate !== document || artifact !== view || !element || element.name !== settings?.evaluatedName) return undefined;
+    const evaluation: EvaluationResult = {
+      computedGeometry: new Map([[element.id, { kind: "point", elementId: element.id, name: element.name, x: 1, y: 2 }]]),
+      errors: [], warnings: [], evaluatedElementIds: new Set([element.id]),
+      effectiveEnabledElementIds: new Set([element.id]), effectiveVisibleElementIds: new Set([element.id])
+    };
+    return geometryHoverPresentation(element, evaluation);
+  });
+  const provider = createPreparedNuiHoverProvider({ sourceViewFor: registry.peekSourceHover, presentationFor });
+  return { provider, presentationFor, sync: () => registry.getOrSync(document) };
 };
 
 const tokenFor = (state = { cancelled: false }): vscode.CancellationToken => ({
@@ -140,14 +123,6 @@ const tokenFor = (state = { cancelled: false }): vscode.CancellationToken => ({
   onCancellationRequested: vi.fn()
 }) as unknown as vscode.CancellationToken;
 
-const deferred = <T,>() => {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((complete) => {
-    resolve = complete;
-  });
-  return { promise, resolve };
-};
-
 describe("VS Code native nui Hover provider", () => {
   it.each([
     "endLength: .startLength",
@@ -156,9 +131,7 @@ describe("VS Code native nui Hover provider", () => {
     const line = "curve C = bezier(start: (0, 0), end: (9, 0), startLength: 3, " + argument + ")";
     const source = ["nui 1", "// 🧵", line].join("\r\n");
     const document = documentFor(source);
-    const session = createLanguageAnalysisSession(source);
-    const evaluateCurrent = vi.fn();
-    const provider = createNuiHoverProvider(() => session, { evaluateCurrent } as NuiHoverRuntimeEvaluationService);
+    const { provider, presentationFor } = providerFor(document);
     const from = line.lastIndexOf(".startLength") + 1;
     const to = from + 11;
     for (const caret of [from, from + 2, to]) {
@@ -169,7 +142,7 @@ describe("VS Code native nui Hover provider", () => {
     for (const caret of [from - 1, to + 1]) {
       expect(await provider.provideHover(document, new vscode.Position(2, caret), tokenFor())).toBeUndefined();
     }
-    expect(evaluateCurrent).not.toHaveBeenCalled();
+    expect(presentationFor).not.toHaveBeenCalled();
   });
 
   it("#2040 does not evaluate Style or Layer names collocated with geometry", async () => {
@@ -181,10 +154,7 @@ describe("VS Code native nui Hover provider", () => {
     ];
     const source = lines.join("\r\n");
     const document = documentFor(source);
-    const session = createLanguageAnalysisSession(source);
-    const snapshot = runtimeSnapshotFor(session);
-    const evaluateCurrent = vi.fn(async () => snapshot);
-    const provider = createNuiHoverProvider(() => session, { evaluateCurrent } as NuiHoverRuntimeEvaluationService);
+    const { provider, presentationFor } = providerFor(document, { evaluatedName: "A" });
     const hoverAt = (line: number, character: number) =>
       provider.provideHover(document, new vscode.Position(line, character), tokenFor());
 
@@ -194,12 +164,12 @@ describe("VS Code native nui Hover provider", () => {
     ]) {
       expect(await hoverAt(line, character)).toBeUndefined();
     }
-    expect(evaluateCurrent).not.toHaveBeenCalled();
+    expect(presentationFor).not.toHaveBeenCalled();
     const character = lines[6].indexOf("from: A") + "from: ".length;
     const hover = await hoverAt(6, character) as vscode.Hover | undefined;
     expect(hover?.range).toMatchObject({ start: { line: 6, character }, end: { line: 6, character: character + 1 } });
     expect(hoverMarkdownFor(hover).value).toContain("A · free point");
-    expect(evaluateCurrent).toHaveBeenCalledTimes(1);
+    expect(presentationFor).toHaveBeenCalledTimes(1);
   });
 
   it("uses the file-scoped nui selector", () => {
@@ -213,13 +183,7 @@ describe("VS Code native nui Hover provider", () => {
       "point B = offset(from: A, dx: 1, dy: 0)"
     ].join("\n");
     const document = documentFor(source);
-    const session = createLanguageAnalysisSession(source);
-    const snapshot = runtimeSnapshotFor(session);
-    const evaluateCurrent = vi.fn(async () => snapshot);
-    const provider = createNuiHoverProvider(
-      () => session,
-      { evaluateCurrent } as NuiHoverRuntimeEvaluationService
-    );
+    const { provider, presentationFor } = providerFor(document, { evaluatedName: "A" });
     const line = source.split("\n")[2]!;
     const referenceStart = line.indexOf("from: A") + "from: ".length;
 
@@ -229,7 +193,7 @@ describe("VS Code native nui Hover provider", () => {
       tokenFor()
     ) as vscode.Hover | undefined;
 
-    expect(evaluateCurrent).toHaveBeenCalledTimes(1);
+    expect(presentationFor).toHaveBeenCalledTimes(1);
     expect(hover?.range).toMatchObject({
       start: { line: 2, character: referenceStart },
       end: { line: 2, character: referenceStart + 1 }
@@ -267,12 +231,7 @@ describe("VS Code native nui Hover provider", () => {
   it("does not start runtime evaluation outside a geometry semantic target", async () => {
     const source = "nui 1\npoint A = coordinate(x: 1, y: 2)";
     const document = documentFor(source);
-    const session = createLanguageAnalysisSession(source);
-    const evaluateCurrent = vi.fn();
-    const provider = createNuiHoverProvider(
-      () => session,
-      { evaluateCurrent } as unknown as NuiHoverRuntimeEvaluationService
-    );
+    const { provider, presentationFor } = providerFor(document);
 
     const hover = await provider.provideHover(
       document,
@@ -281,7 +240,7 @@ describe("VS Code native nui Hover provider", () => {
     );
 
     expect(hover).toBeUndefined();
-    expect(evaluateCurrent).not.toHaveBeenCalled();
+    expect(presentationFor).not.toHaveBeenCalled();
   });
 
   it("shows the authored numeric input, not evaluated geometry, at its exact member range", async () => {
@@ -292,12 +251,7 @@ describe("VS Code native nui Hover provider", () => {
       "const Width: number = B#input#dx"
     ].join("\r\n");
     const document = documentFor(source);
-    const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
-    const evaluateCurrent = vi.fn();
-    const provider = createNuiHoverProvider(
-      () => session,
-      { evaluateCurrent } as unknown as NuiHoverRuntimeEvaluationService
-    );
+    const { provider, presentationFor, sync } = providerFor(document, { scalarRoles: true });
     const start = source.lastIndexOf("dx");
     const hover = await provider.provideHover(
       document,
@@ -306,27 +260,23 @@ describe("VS Code native nui Hover provider", () => {
     ) as vscode.Hover | undefined;
     expect(hover?.range).toMatchObject({ start: document.positionAt(start), end: document.positionAt(start + 2) });
     expect(hoverMarkdownFor(hover).value).toContain("dx: 2 + 3");
-    expect(evaluateCurrent).not.toHaveBeenCalled();
+    expect(presentationFor).not.toHaveBeenCalled();
 
     document.setSource(source.replace("dx: 2 + 3", "dx: 7"));
+    sync();
     const updated = await provider.provideHover(
       document,
       document.positionAt(document.getText().lastIndexOf("dx") + 1),
       tokenFor()
     ) as vscode.Hover | undefined;
     expect(hoverMarkdownFor(updated).value).toContain("dx: 7");
-    expect(evaluateCurrent).not.toHaveBeenCalled();
+    expect(presentationFor).not.toHaveBeenCalled();
   });
 
   it("shows static place mirror documentation without runtime evaluation", async () => {
     const source = "nui 1\nlayout L {\n  place G(at: (0, 0), mirror: both)\n}";
     const document = documentFor(source);
-    const session = createLanguageAnalysisSession(source);
-    const evaluateCurrent = vi.fn();
-    const provider = createNuiHoverProvider(
-      () => session,
-      { evaluateCurrent } as unknown as NuiHoverRuntimeEvaluationService
-    );
+    const { provider, presentationFor } = providerFor(document);
     const offset = source.indexOf("both") + 1;
     const position = document.positionAt(offset);
 
@@ -338,18 +288,13 @@ describe("VS Code native nui Hover provider", () => {
 
     expect(hoverMarkdownFor(hover).value).toContain("ordinary side followed by mirrored side");
     expect(hoverMarkdownFor(hover).value).toContain("labels appear only on the ordinary side");
-    expect(evaluateCurrent).not.toHaveBeenCalled();
+    expect(presentationFor).not.toHaveBeenCalled();
   });
 
   it("returns exact semantic theme-role Hover text without runtime evaluation", async () => {
     const source = ["nui 1", "style Guide {", "  color: accent,", "}"].join("\n");
     const document = documentFor(source);
-    const session = createLanguageAnalysisSession(source);
-    const evaluateCurrent = vi.fn();
-    const provider = createNuiHoverProvider(
-      () => session,
-      { evaluateCurrent } as unknown as NuiHoverRuntimeEvaluationService
-    );
+    const { provider, presentationFor } = providerFor(document);
     const start = source.indexOf("accent");
 
     const hover = await provider.provideHover(
@@ -365,7 +310,7 @@ describe("VS Code native nui Hover provider", () => {
       start: { line: 2, character: "  color: ".length },
       end: { line: 2, character: "  color: accent".length }
     });
-    expect(evaluateCurrent).not.toHaveBeenCalled();
+    expect(presentationFor).not.toHaveBeenCalled();
   });
 
   it("excludes fixed colors, comments, strings, lookalikes, and unrelated identifiers from theme-role Hover", async () => {
@@ -386,12 +331,7 @@ describe("VS Code native nui Hover provider", () => {
       "}"
     ].join("\n");
     const document = documentFor(source);
-    const session = createLanguageAnalysisSession(source);
-    const evaluateCurrent = vi.fn();
-    const provider = createNuiHoverProvider(
-      () => session,
-      { evaluateCurrent } as unknown as NuiHoverRuntimeEvaluationService
-    );
+    const { provider, presentationFor } = providerFor(document);
     const roleStart = source.lastIndexOf("accent");
     const quotedColorStart = source.indexOf('color: "accent"') + 'color: "'.length;
     const positions = [
@@ -424,17 +364,13 @@ describe("VS Code native nui Hover provider", () => {
       tokenFor()
     );
     expect(roleHover).toBeDefined();
-    expect(evaluateCurrent).not.toHaveBeenCalled();
+    expect(presentationFor).not.toHaveBeenCalled();
   });
 
   it("shows Geometry unavailable only for a still-current semantic target", async () => {
     const source = "nui 1\npoint A = coordinate(x: 1, y: 2)";
     const document = documentFor(source);
-    const session = createLanguageAnalysisSession(source);
-    const provider = createNuiHoverProvider(
-      () => session,
-      { evaluateCurrent: vi.fn(async () => undefined) } as NuiHoverRuntimeEvaluationService
-    );
+    const { provider } = providerFor(document);
 
     const hover = await provider.provideHover(
       document,
@@ -447,48 +383,22 @@ describe("VS Code native nui Hover provider", () => {
     expect(markdown?.value).toContain("Geometry unavailable");
   });
 
-  it("returns no Hover when cancelled while a shared evaluation is in flight", async () => {
-    const source = "nui 1\npoint A = coordinate(x: 1, y: 2)";
-    const document = documentFor(source);
-    const session = createLanguageAnalysisSession(source);
-    const pending = deferred<NuiRuntimeEvaluationSnapshot | undefined>();
-    const cancellation = { cancelled: false };
-    const provider = createNuiHoverProvider(
-      () => session,
-      { evaluateCurrent: vi.fn(() => pending.promise) } as NuiHoverRuntimeEvaluationService
-    );
-
-    const result = provider.provideHover(
-      document,
-      new vscode.Position(1, "point ".length),
-      tokenFor(cancellation)
-    );
-    cancellation.cancelled = true;
-    pending.resolve(runtimeSnapshotFor(session));
-
-    expect(await result).toBeUndefined();
+  it("does not read a prepared view for cancelled Hover", async () => {
+    const document = documentFor("nui 1\npoint A = coordinate(x: 1, y: 2)");
+    const { provider, presentationFor } = providerFor(document, { evaluatedName: "A" });
+    expect(await provider.provideHover(document, new vscode.Position(1, 6), tokenFor({ cancelled: true }))).toBeUndefined();
+    expect(presentationFor).not.toHaveBeenCalled();
   });
 
-  it("drops a completion when the TextDocument changes while evaluation is in flight", async () => {
-    const source = "nui 1\npoint A = coordinate(x: 1, y: 2)";
-    const document = documentFor(source);
-    const session = createLanguageAnalysisSession(source);
-    const pending = deferred<NuiRuntimeEvaluationSnapshot | undefined>();
-    const provider = createNuiHoverProvider(
-      () => session,
-      { evaluateCurrent: vi.fn(() => pending.promise) } as NuiHoverRuntimeEvaluationService
-    );
-
-    const result = provider.provideHover(
-      document,
-      new vscode.Position(1, "point ".length),
-      tokenFor()
-    );
-    const snapshot = runtimeSnapshotFor(session);
+  it("refuses a changed document before the normal analysis producer publishes", async () => {
+    const document = documentFor("nui 1\npoint A = coordinate(x: 1, y: 2)");
+    const { provider, presentationFor, sync } = providerFor(document, { evaluatedName: "A" });
+    const position = new vscode.Position(1, 6);
     document.setSource("nui 1\npoint C = coordinate(x: 3, y: 4)");
-    pending.resolve(snapshot);
-
-    expect(await result).toBeUndefined();
+    expect(await provider.provideHover(document, position, tokenFor())).toBeUndefined();
+    expect(presentationFor).not.toHaveBeenCalled();
+    sync();
+    expect(hoverMarkdownFor(await provider.provideHover(document, position, tokenFor())).value).toContain("Geometry unavailable");
   });
 
   it("keeps identifier ranges exact for CRLF and Japanese names", async () => {
@@ -499,12 +409,7 @@ describe("VS Code native nui Hover provider", () => {
     ].join("\n");
     const source = normalized.replace(/\n/g, "\r\n");
     const document = documentFor(source);
-    const session = createLanguageAnalysisSession(source);
-    const snapshot = runtimeSnapshotFor(session, "前身頃");
-    const provider = createNuiHoverProvider(
-      () => session,
-      { evaluateCurrent: vi.fn(async () => snapshot) } as NuiHoverRuntimeEvaluationService
-    );
+    const { provider } = providerFor(document, { evaluatedName: "前身頃" });
     const line = normalized.split("\n")[2]!;
     const start = line.indexOf("前身頃");
 

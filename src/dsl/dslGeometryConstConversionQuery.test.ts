@@ -212,8 +212,14 @@ describe("geometry const conversion compiler proof", () => {
       "move A (from: (0, 0), to: (1, 0))"].join("\n");
     const input = compile(text, 1);
     expect(input.compiled.diagnostics).toEqual([]);
+    const move = text.indexOf("move A");
     expect(verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("A in"), "to-const"))
-      .toEqual({ status: "rejected", reason: "candidate-unavailable" });
+      .toEqual({ status: "rejected", reason: "candidate-unavailable", detail: {
+        kind: "transformation", name: "A", locations: [{
+          operation: "move", statementIndex: 3, statementId: input.compiled.statementMap!.statementIdByStatementIndex!.get(3),
+          sourceRevision: 1, expectedText: "move", range: { from: move, to: move + 4 }
+        }]
+      } });
   });
 
   it("rejects an ambiguous authored use instead of routing it to a different owner (N3)", () => {
@@ -575,4 +581,102 @@ describe("#2387 Style selector authority", () => {
     ])).toEqual([["G", [[null, 0, "proof:1"]]], ["Use", [[null, 0, "proof:1"]]],
       ["E", [[null, 0, "proof:1"], [0, 0, "proof:1"]]]]);
   });
+});
+
+describe("#2388 evidence is classified only for the exact original conversion refusal", () => {
+  const cases = [
+    ["constructor", "R =", "to-const", [
+      "line A = segment(start: (0, 0), end: (100, 0))",
+      "line B = segment(start: (100, 0), end: (100, 10))",
+      "arc R = corner(end1: A#end, end2: B#start, radius: 10)"
+    ], "unsupported-or-stale", {kind:"unsupported-construction", construction:"corner"}, null],
+    ["alias", "A: point", "to-drawable", [
+      "const Origin: point = coordinate(x: 0, y: 0)", "const A: point = Origin"
+    ], "unsupported-or-stale", {kind:"alias"}, null],
+    ["exported geometry", "A =", "to-const", [
+      "module Panel() {", "  point A = coordinate(x: 3, y: 4)", "  export { Shared: A }", "}", "instance I = Panel()"
+    ], "semantic-proof-failed", {kind:"exported-target"}, null],
+    ["private geometry", "A =", "to-const", [
+      "module Panel() {", "  point A = coordinate(x: 3, y: 4)", "}", "instance I = Panel()"
+    ], "semantic-proof-failed", undefined, null],
+    ["layout origin", "A =", "to-const", [
+      "group Pattern {", "  point A = coordinate(x: 3, y: 4)", "}", "layout L {",
+      "  place Pattern(origin: Pattern::A, at: (10, 20))", "}",
+      "print Paper(layout: L, layers: [default], paper: a4, overlap: 0)"
+    ], "candidate-unavailable", {kind:"layout-origin", name:"A"}, "Pattern::A"],
+    ["drawable-only read", "A =", "to-const", [
+      "line A = segment(start: (0, 0), end: (3, 4))", "point B = coordinate(x: A#style#width, y: 0)"
+    ], "candidate-unavailable", {kind:"drawable-dependency", name:"A", consumer:"B"}, "A#"],
+    ["unresolved prerequisite", "A =", "to-const", [
+      "const broken: number = missing", "point A = coordinate(x: broken, y: 4)"
+    ], "semantic-proof-failed", {kind:"unresolved-reference", name:"A", reference:"missing"}, "missing"],
+  ] as const;
+  it.each(cases)("keeps the %s refusal and proves only its own detail", (_label, marker, direction, lines, reason, detail, token) => {
+    const normalizedSource = ["nui 1",...lines].join("\n");
+    const source = { normalizedSource, sourceRevision: 1 };
+    const preparsed = parseDslSnapshot(source, true);
+    const compiled = compileDslDocument(normalizedSource, {
+      preparsed, assignedStatementIds: new Map(preparsed.statements.map((_,i)=>[i,`reason:${i}`])),
+      stagedRootScalarReferenceRoles: true
+    });
+    expect(compiled.document).not.toBeNull();
+    expect(compiled.diagnostics).toEqual([]);
+    const result = verifyGeometryConstConversionSemantics(source,compiled,normalizedSource.indexOf(marker),direction);
+    if (!detail) {
+      expect(result).toEqual({status:"rejected",reason});
+      return;
+    }
+    expect(result).toMatchObject({status:"rejected",reason,detail});
+    if (token) {
+      const from = normalizedSource.indexOf(token);
+      expect(result).toMatchObject({detail:{location:{sourceRevision:1,expectedText:token==="A#" ? "A" : token,
+        range:{from,to:from+(token==="A#" ? 1 : token.length)}}}});
+    }
+    if (_label === "unresolved prerequisite") {
+      const control = normalizedSource.replace("x: broken", "x: 3");
+      const built = compile(control, 1);
+      expect(verifyGeometryConstConversionSemantics(built.source,built.compiled,control.indexOf(marker),direction).status)
+        .toBe("candidate");
+    }
+  });
+});
+
+it("#2388 proves the operation token for a multiline transformation without inventing a continuous span", () => {
+  const text = ["nui 1", "line A = segment(start: (0, 0), end: (3, 4))", "move A (",
+    "  from: (0, 0),", "  to: (1, 0)", ")"].join("\n");
+  const input = compile(text, 1);
+  expect(input.compiled.diagnostics).toEqual([]);
+  const at = text.indexOf("move");
+  expect(verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("A ="), "to-const"))
+    .toMatchObject({ status:"rejected",reason:"candidate-unavailable",
+      detail:{kind:"transformation",name:"A",locations:[{operation:"move",range:{from:at,to:at+4}}]} });
+});
+
+it("#2388 does not substitute a later missing diagnostic for the first graph refusal", () => {
+  const text = ["nui 1","const broken: number = missing","point A = coordinate(x: broken, y: 4)"].join("\n");
+  const {source,compiled}=compile(text,1);
+  const graph=compiled.typedDependencyGraph!;
+  const missing=graph.edges.find(edge=>edge.reason==="missing" && edge.from.kind==="binding");
+  expect(compiled.document).not.toBeNull();
+  expect(missing).toBeDefined();
+  expect(verifyGeometryConstConversionSemantics(source,compiled,text.indexOf("A ="),"to-const"))
+    .toMatchObject({status:"rejected",reason:"semantic-proof-failed",detail:{kind:"unresolved-reference"}});
+  const competing: typeof compiled = {...compiled,typedDependencyGraph:{
+    ...graph,edges:[{...missing!,reason:"invalid"},...graph.edges]
+  }};
+  expect(verifyGeometryConstConversionSemantics(source,competing,text.indexOf("A ="),"to-const"))
+    .toEqual({status:"rejected",reason:"semantic-proof-failed"});
+});
+
+it("#2388 leaves a first unowned diagnostic generic even when a later missing binding is affected", () => {
+  const text = ["nui 1","const broken: number = missing","point A = coordinate(x: broken, y: 4)"].join("\n");
+  const {source,compiled}=compile(text,1);
+  const graph=compiled.typedDependencyGraph!;
+  expect(compiled.bindingIssueDiagnostics).toHaveLength(1);
+  const competing: typeof compiled = {...compiled,
+    typedDependencyGraph:{...graph,edges:graph.edges.map(edge=>({...edge,reason:undefined}))},
+    diagnostics:[{severity:"error",code:"proof-control",message:"unowned test evidence",line:1,column:1},...compiled.diagnostics]
+  };
+  expect(verifyGeometryConstConversionSemantics(source,competing,text.indexOf("A ="),"to-const"))
+    .toEqual({status:"rejected",reason:"semantic-proof-failed"});
 });

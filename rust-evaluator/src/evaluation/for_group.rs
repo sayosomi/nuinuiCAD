@@ -244,11 +244,6 @@ impl<'a> IterationScalarBindingResolver<'a> {
         self
     }
     pub(crate) fn with_local_declarations(mut self, iteration_binding_ids: &[String]) -> Self {
-        let scopes = iteration_binding_ids
-            .iter()
-            .filter_map(|id| id.strip_prefix("binding:iteration:"))
-            .map(|owner| format!("for:{owner}"))
-            .collect();
         let binders = iteration_binding_ids
             .iter()
             .filter_map(|id| {
@@ -267,8 +262,25 @@ impl<'a> IterationScalarBindingResolver<'a> {
                     .map(|value| (id.clone(), value))
             })
             .collect();
-        self.declarations = self.base.iteration_declaration_resolver(scopes, binders);
+        self.declarations = self.base.iteration_declaration_resolver(
+            iteration_binding_ids.iter().cloned().collect(),
+            binders,
+        );
         self
+    }
+
+    pub(crate) fn inspect_retired_local(
+        &self,
+        address: &super::local_loop_inspection::LocalConstAddress,
+        owner_binding_id: &str,
+        byte_budget: usize,
+    ) -> super::local_loop_inspection::Observed {
+        self.declarations.as_deref().map_or(
+            super::local_loop_inspection::Observed::Unproven,
+            |declarations| {
+                declarations.inspect_retired_local(address, owner_binding_id, byte_budget)
+            },
+        )
     }
 
     fn declaration_resolver(&self) -> &dyn ScalarDocumentBindingResolver {
@@ -853,6 +865,7 @@ mod tests {
     fn state_for(element: Value) -> EvaluationState {
         let id = element["id"].as_str().unwrap().to_owned();
         EvaluationState {
+            local_loop_inspection: None,
             effective_style: Default::default(),
             completed_transformation_recipe_indices: std::collections::HashSet::new(),
             completed_transformation_targets: HashMap::new(),

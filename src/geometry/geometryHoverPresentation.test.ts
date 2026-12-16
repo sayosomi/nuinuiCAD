@@ -171,7 +171,7 @@ describe("geometry Hover runtime presentation", () => {
     expect(geometryHoverMarkdown(presentation)).not.toContain("接線");
   });
 
-  it("shows every Bezier anchor with evaluated handle lengths and axis angle", () => {
+  it.each([10, 0])("shows the canonical endpoint angle above the table with %s mm start handle", startLength => {
     const start = { kind: "point" as const, elementId: "start", name: "start", x: 0, y: 0 };
     const middle = { kind: "point" as const, elementId: "middle", name: "middle", x: 30, y: 20 };
     const end = { kind: "point" as const, elementId: "end", name: "end", x: 60, y: 0 };
@@ -188,7 +188,7 @@ describe("geometry Hover runtime presentation", () => {
           startPointId: "start",
           endPointId: "middle",
           start,
-          control1: { x: 10, y: 0 },
+          control1: { x: startLength, y: 0 },
           control2: { x: 20, y: 20 },
           end: middle
         },
@@ -205,7 +205,7 @@ describe("geometry Hover runtime presentation", () => {
       startTangentAngleDeg: 0,
       endTangentAngleDeg: 180,
       startHandleAngleDeg: 0,
-      startHandleLength: 10,
+      startHandleLength: startLength,
       endHandleAngleDeg: 0,
       endHandleLength: 10
     };
@@ -218,15 +218,15 @@ describe("geometry Hover runtime presentation", () => {
       kind: "geometry",
       rows: [
         { kind: "value", label: "長さ", value: "70 mm" },
-        { kind: "value", label: "始点からパス内部への角度", value: "0°" },
+        { kind: "value", label: "始点からパス内部への角度", value: startLength === 0 ? "45°" : "0°" },
         { kind: "value", label: "終点からパス内部への角度", value: "180°" }
       ],
       table: {
         headers: ["Anchor", "Position", "← In", "Handle angle", "Out →"],
         rows: [
-          ["P0", "(0, 0)", "—", "0°", "10 mm"],
+          ["P0", "(0, 0)", "—", "—", `${startLength} mm`],
           ["P1", "(30, 20)", "10 mm", "0°", "10 mm"],
-          ["P2", "(60, 0)", "10 mm", "0°", "—"]
+          ["P2", "(60, 0)", "10 mm", "—", "—"]
         ]
       }
     });

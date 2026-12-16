@@ -124,6 +124,17 @@ import {
 } from "./extractModuleCommandFeature";
 import { registerNuiHoverFeature } from "./hoverFeature";
 import {
+  canvasHoverPositiveInteger,
+  canvasHoverProjectionFor,
+  currentCanvasHoverGraphIdentity
+} from "./canvasHoverProjection";
+import {
+  graphCanvasHoverOwners, localCanvasHoverOwners
+} from "../../src/vscode/canvasHoverPublication";
+import type { VscodeCanvasHoverPublication } from "../../src/vscode/canvasHoverProtocol";
+import type { DslHoverQueryView } from "@nuinuicad/nui-language/workspace";
+import type { GeometryHoverPresentation } from "../../src/geometry/geometryHoverPresentation";
+import {
   localRevealSourceTargetForEditor,
   outputPreviewGraphSnapshotFor,
   outputPreviewRevealSourceTargetForEditor,
@@ -297,6 +308,18 @@ type DocumentSession = VscodeWebviewSessionBase & {
   } | null;
   webviewReady: boolean;
   authoritativeDocumentVersion: number | null;
+  hoverReady?: { generation: number; incarnation: string };
+  hoverSequence?: { incarnation: string; sequence: number };
+  hoverProjection?: {
+    view: DslHoverQueryView;
+    source: CanvasHoverDispatchedSource;
+    incarnation: string;
+    builtAt: number;
+    readable: boolean;
+    presentations: ReadonlyMap<string, GeometryHoverPresentation>;
+    graph?: Extract<VscodeMultiDocumentGraphPublication, { status: "current" }>;
+    rustRequest?: CanvasGraphDiagnosticRequest;
+  };
   compilerFailureDocumentVersion?: number;
   compilerFailureMessage?: string;
   pendingCanvasNavigation: {
@@ -546,6 +569,27 @@ const rustBinaryPath = (context: vscode.ExtensionContext): string =>
 
 const hostDocumentUriByWebviewPanel = new WeakMap<vscode.WebviewPanel, string>();
 
+type CanvasHoverDispatchedSource = {
+  generation: number;
+  document: vscode.TextDocument;
+  version: number;
+  raw: string;
+};
+const canvasHoverSourceByPanel = new WeakMap<vscode.WebviewPanel, {
+  document: vscode.TextDocument;
+  source?: CanvasHoverDispatchedSource;
+}>();
+let nextCanvasHoverSourceGeneration = 1;
+
+const canvasHoverSourceDispatch = (panel: vscode.WebviewPanel, version: number, raw: string) => {
+  const owner = canvasHoverSourceByPanel.get(panel);
+  if (!owner || owner.document.version !== version) return {};
+  if (owner.source?.version !== version || owner.source.raw !== raw) {
+    owner.source = { generation: nextCanvasHoverSourceGeneration++, document: owner.document, version, raw };
+  }
+  return { hoverSourceGeneration: owner.source.generation };
+};
+
 const postDocumentText = (
   panel: vscode.WebviewPanel,
   sourceText: string,
@@ -560,6 +604,7 @@ const postDocumentText = (
     sourceText,
     documentVersion,
     reason,
+    ...canvasHoverSourceDispatch(panel, documentVersion, sourceText),
     ...(hostDocumentUriForMessage ? { hostDocumentUri: hostDocumentUriForMessage } : {}),
     ...(imageResources ? { imageResources } : {})
   } satisfies ExtensionToVscodeMessage);
@@ -575,10 +620,12 @@ const documentChangeReasonFor = (reason: vscode.TextDocumentChangeReason | undef
 const postAuthoritativeDocument = (panel: vscode.WebviewPanel, document: vscode.TextDocument, imageResources?: VscodeCanvasImageResources): void => {
   const hostDocumentUri = String(canonicalVscodeDocumentId(document.uri));
   hostDocumentUriByWebviewPanel.set(panel, hostDocumentUri);
+  const sourceText = document.getText();
   void panel.webview.postMessage({
     type: "replaceTextDocument",
-    sourceText: document.getText(),
+    sourceText,
     documentVersion: document.version,
+    ...canvasHoverSourceDispatch(panel, document.version, sourceText),
     hostDocumentUri,
     ...(imageResources ? { imageResources } : {})
   } satisfies ExtensionToVscodeMessage);
@@ -2890,6 +2937,9 @@ export const activate = (
   };
   const invalidateCanvasNavigationReadiness = (session: DocumentSession): void => {
     session.authoritativeDocumentVersion = null;
+    session.hoverReady = undefined;
+    const hoverSource = canvasHoverSourceByPanel.get(session.panel);
+    if (hoverSource) hoverSource.source = undefined;
     session.pendingCanvasFocus = null;
     session.inFlightCanvasNavigation = null;
   };
@@ -3056,6 +3106,9 @@ export const activate = (
     updateCanvasMissingDefinitionContext();
     updateGeneratedSelectionContext();
 
+    if (session.hoverProjection?.graph && publication !== session.hoverProjection.graph) {
+      session.hoverProjection = undefined;
+    }
     if (publication.status !== "current" || publication !== session.graphDiagnosticRequest?.publication) {
       clearCanvasReferenceCopy(session);
     }
@@ -3121,9 +3174,111 @@ export const activate = (
     surfaceFeedbackDiagnostics.completeCanvasUpdate(session.surfaceFeedbackSession, message);
   };
 
+  const graphHoverViewFor = (document: vscode.TextDocument, raw: string) =>
+    activeVscodeMultiDocumentHost()?.peekSourceHoverGraph(document, raw);
+  const currentCanvasHoverSource = (session: DocumentSession, incarnation: string, generation: number) => {
+    const source = canvasHoverSourceByPanel.get(session.panel)?.source;
+    if (!source || source.generation !== generation || source.document !== session.document ||
+        source.version !== session.document.version || source.version !== session.authoritativeDocumentVersion ||
+        session.hoverReady?.generation !== generation || session.hoverReady?.incarnation !== incarnation ||
+        sessions.get(session.documentUri, "canvas") !== session || !session.panel.visible ||
+        session.compilerFailureDocumentVersion === source.version ||
+        compilerFailuresByDocument.get(session.document)?.documentVersion === source.version ||
+        !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnation)) return undefined;
+    return source;
+  };
+
+  const receiveCanvasHover = (session: DocumentSession, message: VscodeCanvasHoverPublication): void => {
+    if (!canvasHoverPositiveInteger(message.sequence) ||
+        !canvasHoverPositiveInteger(message.sourceGeneration) || typeof message.incarnationId !== "string") return;
+    const source = currentCanvasHoverSource(session, message.incarnationId, message.sourceGeneration);
+    if (!source || message.documentVersion !== source.version ||
+        (session.hoverSequence?.incarnation === message.incarnationId &&
+          message.sequence <= session.hoverSequence.sequence)) return;
+    session.hoverSequence = { incarnation: message.incarnationId, sequence: message.sequence };
+    const stored = session.hoverProjection;
+    if (stored) stored.readable = false;
+    if (message.status === "revoked") return;
+    if (message.status === "requalified") {
+      if (!stored || stored.incarnation !== message.incarnationId || stored.builtAt !== message.builtAt ||
+          stored.source.document !== source.document || stored.source.version !== source.version ||
+          stored.source.raw !== source.raw ||
+          (stored.graph && latestVscodeMultiDocumentGraphPublicationFor(session.documentUri) !== stored.graph) ||
+          (stored.rustRequest && session.graphDiagnosticRequest !== stored.rustRequest)) return;
+      const local = openDocumentAnalysis.peekSourceHover(session.document, source.raw);
+      if (!local || stored.view !== (local.hasImports || stored.rustRequest
+        ? activeVscodeMultiDocumentHost()?.peekSourceHoverGraph(session.document, source.raw, { receiveCompletionWhilePending: true })
+        : local)) return;
+      stored.source = source;
+      stored.readable = true;
+      return;
+    }
+    session.hoverProjection = undefined;
+    if (message.status !== "current" || !message.evaluation || typeof message.evaluation !== "object") return;
+
+    const local = openDocumentAnalysis.peekSourceHover(session.document, source.raw);
+    if (!local) return;
+    const evaluation = message.evaluation;
+    let view: DslHoverQueryView | undefined;
+    let graph: NonNullable<DocumentSession["hoverProjection"]>["graph"];
+    let rustRequest: CanvasGraphDiagnosticRequest | undefined;
+    let owners: ReadonlyMap<string, string>;
+    if (evaluation.kind === "local") {
+      if (evaluation.association !== undefined) {
+        const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
+        if (publication?.status !== "current" || publication.documentVersion !== source.version ||
+            !publication.graph.valid || publication.graph.rootSource.normalizedSource !== local.source.normalizedSource ||
+            (publication.canvasRuntime && !publication.canvasRuntime.identityOnly) ||
+            !publication.hostDocumentUri ||
+            !currentCanvasHoverGraphIdentity(evaluation.association, {
+              hostDocumentUri: publication.hostDocumentUri, graphRevision: publication.graph.revision,
+              sourceRevision: publication.graph.rootSource.sourceRevision
+            })) return;
+        graph = publication;
+      }
+      if (local.hasImports && !graph) return;
+      view = local.hasImports
+        ? activeVscodeMultiDocumentHost()?.peekSourceHoverGraph(session.document, source.raw, { receiveCompletionWhilePending: true })
+        : local;
+      if (!view) return;
+      owners = localCanvasHoverOwners(view.artifact);
+    } else if (evaluation.kind === "graph") {
+      graph = currentCanvasGraphRuntimePublicationFor(session.document) ?? undefined;
+      rustRequest = session.graphDiagnosticRequest;
+      view = activeVscodeMultiDocumentHost()?.peekSourceHoverGraph(session.document, source.raw, { receiveCompletionWhilePending: true });
+      if (!graph?.canvasRuntime || !graph.hostDocumentUri || !view || !rustRequest ||
+          rustRequest.resultFingerprint === null || rustRequest.publication !== graph ||
+          rustRequest.id !== evaluation.rustRequestId ||
+          !currentCanvasHoverGraphIdentity(evaluation.graph, {
+            hostDocumentUri: graph.hostDocumentUri, graphRevision: graph.graph.revision,
+            sourceRevision: graph.graph.rootSource.sourceRevision
+          })) return;
+      owners = graphCanvasHoverOwners(graph.canvasRuntime);
+    } else return;
+    const presentations = canvasHoverProjectionFor(message.targets, owners, view.geometryElement);
+    if (!presentations) return;
+    session.hoverProjection = { view, source, incarnation: message.incarnationId, builtAt: message.sequence,
+      readable: true, presentations, graph, rustRequest };
+    void session.panel.webview.postMessage({
+      type: "canvasHoverReceipt", sourceGeneration: source.generation, documentVersion: source.version,
+      incarnationId: message.incarnationId, builtAt: message.sequence
+    } satisfies ExtensionToVscodeMessage);
+  };
+
   const hoverFeature = registerNuiHoverFeature({
-    rustProcessOwner,
-    sessionFor: languageAnalysisSessionFor,
+    prepareSourceViews: () => openDocumentAnalysis.enableSourceHover(),
+    sourceViewFor: (document, rawSource) => openDocumentAnalysis.peekSourceHover(document, rawSource),
+    graphViewFor: graphHoverViewFor,
+    presentationFor: (document, rawSource, view, elementId) => {
+      const session = sessions.get(document.uri.toString(), "canvas");
+      const projection = session?.hoverProjection;
+      if (!session || session.document !== document || !projection?.readable || projection.view !== view ||
+          projection.source.raw !== rawSource ||
+          currentCanvasHoverSource(session, projection.incarnation, projection.source.generation) !== projection.source ||
+          (projection.graph && latestVscodeMultiDocumentGraphPublicationFor(session.documentUri) !== projection.graph) ||
+          (projection.rustRequest && session.graphDiagnosticRequest !== projection.rustRequest)) return undefined;
+      return projection.presentations.get(elementId);
+    },
     displayLanguageFor: extensionDisplayLanguage
   });
 
@@ -4202,6 +4357,8 @@ export const activate = (
     session.generatedSelection = null;
     session.staleCopyEvaluation = undefined;
     session.graphDiagnosticRequest = undefined;
+    session.hoverProjection = undefined;
+    canvasHoverSourceByPanel.delete(session.panel);
     session.referenceCopy?.retire();
     clearCanvasHistoryHandoff(session);
 
@@ -4328,6 +4485,7 @@ export const activate = (
       pendingCoordinatePointCreationStart: null,
       lastCanvasPointer: null
     };
+    canvasHoverSourceByPanel.set(panel, { document });
     beginCanvasUpdate(session, document.version);
     if (canvasOpenPanelConfig && canvasOpenStartedAt !== null) {
       const phaseRecorder = createCanvasOpenPhaseRecorder(canvasOpenPanelConfig, "extension-host", () => performance.now());
@@ -4440,6 +4598,8 @@ export const activate = (
         if (event.document === session.document && openDocumentAnalysis.isOpen(event.document) &&
             sessions.get(session.documentUri, "canvas") === session) {
           if (event.contentChanges.length === 0) return;
+          session.hoverProjection = undefined;
+          session.hoverReady = undefined;
           for (const observe of dispatchedDragSourceObservers.get(session) ?? []) observe(event.document);
           const nativeTimeline = nativeReleaseHostTimelines.get(session);
           if (nativeTimeline?.observeDocumentChange(event.document.version, normalizedSourceFor(event.document.getText()))) {
@@ -4544,6 +4704,10 @@ export const activate = (
 
     session.disposables.push(panel.webview.onDidReceiveMessage(async (message: VscodeToExtensionMessage) => {
       if (!isCurrentCanvasSession()) return;
+      if (message.type === "canvasHoverPublication") {
+        receiveCanvasHover(session, message);
+        return;
+      }
       if (message.type === "canvasOverlapFocusWatch") {
         if (message.documentVersion !== session.document.version ||
             !Number.isSafeInteger(message.menuToken) || message.menuToken < 1 ||
@@ -4908,6 +5072,11 @@ export const activate = (
           !openDocumentAnalysis.isOpen(session.document)
         ) return;
         session.authoritativeDocumentVersion = message.documentVersion;
+        const hoverSource = canvasHoverSourceByPanel.get(panel)?.source;
+        if (hoverSource && hoverSource.generation === message.hoverSourceGeneration &&
+            hoverSource.version === message.documentVersion && hoverSource.raw === session.document.getText()) {
+          session.hoverReady = { generation: hoverSource.generation, incarnation: message.incarnationId };
+        }
         updateCanvasReferenceCopyContext();
         postCurrentCanvasUpdate(session);
         if (documentReadyReceivedAt !== null) {
@@ -6476,6 +6645,7 @@ export const activate = (
     ["nuinuiCAD.toggleCanvasGeometryNames", "toggleCanvasGeometryNames"],
     ["nuinuiCAD.toggleCanvasDirectionArrows", "toggleCanvasDirectionArrows"],
     ["nuinuiCAD.toggleCanvasFills", "toggleCanvasFills"],
+    ["nuinuiCAD.toggleCanvasDraggableTargets", "toggleCanvasDraggableTargets"],
     ["nuinuiCAD.toggleCanvasElementNames", "toggleCanvasElementNames"],
     ["nuinuiCAD.toggleCanvasPoints", "toggleCanvasPoints"],
     ["nuinuiCAD.duplicateAsSnapshot", "duplicateAsSnapshot"]

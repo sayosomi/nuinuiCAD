@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import {
   canvasRuntimePresentationFor, deserializeSourceEditingDocument, serializeSourceEditingDocument,
   projectVscodeMultiDocumentCanvasRuntime
 } from "./multiDocumentRuntimeTransport";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+  moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
+import { evaluateElementsReference } from "../geometry/evaluationEngine";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { canvasLayerVisibleElementIds, projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { buildIssue1651ImportedModuleCanvasEditFixture } from "./testSupport/issue1651ImportedModuleCanvasEditFixture";
 
 describe("multi-document snapshot ownership transport", () => {
@@ -126,4 +132,74 @@ it("#2257 round-trips the two same-Layer but distinct instance selectors as plai
   expect(a!.publicLayer?.instancePath).not.toEqual(b!.publicLayer?.instancePath);
   expect([a, b].map(layer => source.slice(layer!.sourceSpan.start, layer!.sourceSpan.end)))
     .toEqual(["Front::A.seam", "Front::B.seam"]);
+});
+
+it("#2403 transports only the caller name gate and keeps actual public and private Module identities", async () => {
+  const rootId = documentIdFromHost("file:///patterns/root.nui");
+  const libraryId = documentIdFromHost("file:///patterns/piece.nui");
+  const library = [
+    "nui 1", "layer all LibraryOnly(visible: false)", "layer all Seam(visible: false)",
+    "module Under() {", "  layer Seam(visible: false)",
+    "  line PrivateEdge in Seam = segment(start: (0, 2), end: (20, 2))", "}",
+    "export module Piece() {", "  layer Seam(visible: true)",
+    "  line Edge in Seam = segment(start: (0, 3), end: (20, 3))",
+    "  instance Inner = Under()", "  export { layer Alias: layer Seam }", "}"
+  ].join("\n");
+  const source = [
+    "nui 1", 'import "./piece.nui" as lib', "layer Seam(visible: false)", "layer Alias(visible: true)",
+    "point RootSeam in Seam = coordinate(x: 1, y: 1)", "point RootAlias in Alias = coordinate(x: 2, y: 2)",
+    "instance A = lib::Piece()", "instance B = lib::Piece()", "layer A.Alias(visible: false)",
+    "layer all Seam(visible: true)", "layer all Alias(visible: false)"
+  ].join("\n");
+  const graph = await buildMultiDocumentImportGraph({
+    root: { kind: "root-current", documentId: rootId, normalizedSource: source, sourceRevision: 31 },
+    declarationContributors: [moduleDeclarationContributor],
+    loader: { async loadSavedDependency(importer, path) {
+      return importer === rootId && path === "./piece.nui"
+        ? { status: "loaded", snapshot: { kind: "dependency-saved", documentId: libraryId, normalizedSource: library,
+          savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:2403-piece") } }
+        : { status: "failed", reason: "missing" };
+    } }
+  });
+  expect(graph.valid).toBe(true);
+  const artifact = graph.nodes.get(rootId)!.artifact;
+  const compiled = compileDslDocument(source, {
+    preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 31,
+    moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+  });
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("expected an authoritative source compile");
+  const transport = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: 70 });
+  if (!transport) throw new Error("expected an authoritative Canvas graph transport");
+  const snapshot = canvasRuntimePresentationFor(JSON.parse(JSON.stringify(transport)));
+  expect(snapshot.layerSourceDocuments.find(doc => doc.documentId === rootId)?.namedVisibility).toEqual([
+    { name: "Seam", visibility: true }, { name: "Alias", visibility: false }
+  ]);
+  const dependency = snapshot.layerSourceDocuments.find(doc => doc.documentId === libraryId);
+  expect(dependency).toBeDefined();
+  expect(dependency?.namedVisibility).toBeUndefined();
+  expect(snapshot.sourceEditing?.compiled.document.sourceNamedLayerVisibilitySettings)
+    .toEqual(compiled.document.sourceNamedLayerVisibilitySettings);
+  const evaluation = evaluateElementsReference(snapshot.elements, buildEvaluationOptions({
+    compiledDocument: compiled, evaluationLimitIndex: snapshot.evaluationLimitIndex
+  }));
+  expect(evaluation.errors).toEqual([]);
+  const presentation = projectCanvasLayerPresentation({
+    rootDocumentId: snapshot.rootDocumentId, sourceDocuments: snapshot.layerSourceDocuments,
+    elements: snapshot.elements, moduleMaterialization: snapshot.moduleMaterialization, evaluation, sourceVisibility: true
+  });
+  const runtimeRows = snapshot.elements.filter(element => ["RootSeam", "RootAlias", "Edge", "PrivateEdge"].includes(element.name ?? ""));
+  expect(runtimeRows).toHaveLength(6);
+  expect(canvasLayerVisibleElementIds(new Set(runtimeRows.map(row => row.id)), presentation))
+    .toEqual(new Set(runtimeRows.filter(row => row.name !== "RootAlias").map(row => row.id)));
+  const seam = presentation.namedGroups?.find(group => group.name === "Seam");
+  expect(seam?.rows).toHaveLength(5);
+  expect(new Set(seam?.rows.map(row => row.id)).size).toBe(5);
+  expect(seam?.rows.find(row => row.label === "A.Alias" || row.label === "::A.Alias"))
+    .toMatchObject({ sourceVisible: false, effectiveSourceVisible: true, hasPublicOverride: true });
+  const privateRows = seam?.rows.filter(row => row.sourceTarget === undefined) ?? [];
+  expect(privateRows.map(row => row.label)).toEqual(expect.arrayContaining([
+    expect.stringMatching(/^A::Inner .* Seam$/), expect.stringMatching(/^B::Inner .* Seam$/)
+  ]));
+  expect(presentation.namedGroups?.some(group => group.name === "LibraryOnly")).toBe(false);
 });

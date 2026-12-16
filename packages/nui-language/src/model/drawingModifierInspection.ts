@@ -38,6 +38,7 @@ export type EffectiveDrawingModifierResolution = {
   color: DrawingModifierPropertyResolution<DrawingModifierStrokeColor>;
   fill: DrawingModifierPropertyResolution<DrawingModifierFill | null>;
   fillOpacity: DrawingModifierPropertyResolution<number>;
+  background: DrawingModifierPropertyResolution<DrawingModifierFill>;
 };
 
 /** The authored Style read schema, independent of rendering and paint eligibility. */

@@ -327,6 +327,53 @@ describe("VscodeRustTransport", () => {
     }
   });
 
+  it("#2231 gives a verified release its existing automatic queue slot but no quiet wait", async () => {
+    vi.useFakeTimers();
+    const post = vi.fn();
+    const transport = new VscodeRustTransport(post);
+    const input = () => ({ elements: [] });
+    const sent = () => post.mock.calls.map(([message]) => message.id);
+    const observed = <T,>(promise: Promise<T>) => promise.catch((error: unknown) => error);
+    const respond = (id: number) => transport.handleMessage({ type: "rustEvaluationResponse", id, payload: {} });
+    try {
+      const inFlight = observed(transport.automaticSourceTransport(input()));
+      const stale = observed(transport.automaticSourceTransport(input()));
+      const direct = observed(transport.transport(input()));
+      const release = observed(transport.importedCanvasReleaseTransport(input()));
+      expect(sent()).toEqual([1]);
+      expect(await stale).toEqual(expect.objectContaining({ message: expect.stringContaining("superseded") }));
+      expect(respond(1)).toBe(true);
+      await inFlight;
+      expect(sent()).toEqual([1, 3]); // Direct work keeps its existing priority.
+      expect(respond(3)).toBe(true);
+      await direct;
+      expect(sent()).toEqual([1, 3, 4]); // No Source timer advanced.
+      const next = observed(transport.automaticSourceTransport(input()));
+      const latest = observed(transport.automaticSourceTransport(input()));
+      expect(respond(2)).toBe(false);
+      expect(transport.handleMessage({ type: "rustEvaluationError", id: 4, error: "release rejected" })).toBe(true);
+      expect(await release).toEqual(expect.objectContaining({ message: "release rejected" }));
+      expect(await next).toEqual(expect.objectContaining({ message: expect.stringContaining("superseded") }));
+      expect(sent()).toEqual([1, 3, 4]);
+      await vi.advanceTimersByTimeAsync(199);
+      expect(sent()).toEqual([1, 3, 4]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sent()).toEqual([1, 3, 4, 6]);
+      expect(respond(6)).toBe(true);
+      await latest;
+      const idle = observed(transport.importedCanvasReleaseTransport(input()));
+      expect(sent()).toEqual([1, 3, 4, 6, 7]);
+      const pending = observed(transport.importedCanvasReleaseTransport(input()));
+      transport.dispose();
+      expect(await idle).toEqual(expect.objectContaining({ message: expect.stringContaining("disposed") }));
+      expect(await pending).toEqual(expect.objectContaining({ message: expect.stringContaining("disposed") }));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      transport.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the latest Source request behind prioritized direct work until its quiet deadline", async () => {
     vi.useFakeTimers();
     const sent: Array<{ type: string; id?: number }> = [];

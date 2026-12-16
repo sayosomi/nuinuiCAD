@@ -3,7 +3,7 @@ import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationResultToPayload, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
-import { queryDslEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { queryDslTransformationNumericEvaluationResult, queryDslEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, type SourceSnapshot } from "@nuinuicad/nui-language";
 import {
   createLanguageAnalysisSession,
   currentCompiledSemanticSnapshotFor,
@@ -67,6 +67,26 @@ const deferred = <T>() => {
   });
   return { promise, resolve, reject };
 };
+
+it("#1943 refuses a forged move selector before dispatch and does not retry a failed Rust attempt", async () => {
+  const clause = "move L (from: (0, 0), to: (3, 0), scale: n)";
+  const source = ["nui 1", "const n: number = 2", "line L = segment(start: (0, 0), end: (2, 0))", clause].join("\n");
+  const session = createLanguageAnalysisSession(source);
+  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  const selection = queryDslTransformationNumericEvaluationResult(compiled, { line: 3, character: clause.lastIndexOf("n") });
+  if (!selection) throw new Error("missing actual canonical move carrier");
+  const request = requestFor({ session, source, sourceRevision: session.getSourceRevision() });
+  const transport = vi.fn().mockRejectedValue(new Error("transport failed"));
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner: { get: () => ({ request: transport }) } as never,
+    isDocumentCurrent: () => true
+  });
+  const forged = { ...selection.selector, targets: [{ ownerId: "other-line", stagePath: [] }] } as const;
+  expect(await service.evaluateCurrent({ ...request, inspectionSelector: forged })).toBeUndefined();
+  expect(transport).not.toHaveBeenCalled();
+  expect(await service.evaluateCurrent({ ...request, inspectionSelector: selection.selector, allowRustFallback: true })).toBeUndefined();
+  expect(transport).toHaveBeenCalledTimes(1);
+});
 
 describe("VS Code current runtime evaluation service", () => {
   it("keeps an exact-current runtime request available for recoverable language errors", async () => {

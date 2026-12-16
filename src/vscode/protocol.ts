@@ -21,6 +21,7 @@ import type {
   VscodeCanvasRibbonId,
   VscodeCanvasRibbonPositions
 } from "./vscodeCanvasRibbonConfig";
+import type { VscodeCanvasHoverPublication, VscodeCanvasHoverReceipt } from "./canvasHoverProtocol";
 import type { VscodeCanvasObservationToExtensionMessage } from "./canvasObservationProtocol";
 import type { VscodeCanvasThemeToExtensionMessage } from "./vscodeCanvasThemeProtocol";
 import type { VscodeMultiDocumentGraphPublication } from "./multiDocumentGraphTransport";
@@ -137,6 +138,7 @@ export type VscodeCanvasDisplayState = {
   showCanvasPoints: boolean;
   showCanvasDirectionArrows?: boolean;
   showCanvasFills?: boolean;
+  showCanvasDraggableTargets?: boolean;
   canvasGridEnabled?: boolean;
   canvasGridSnapEnabled?: boolean;
 };
@@ -216,6 +218,7 @@ export const vscodeCanvasContextDataFor = (
       ? {}
       : { "nuinuiCAD.showCanvasDirectionArrows": displayState.showCanvasDirectionArrows }),
     ...(displayState.showCanvasFills === undefined ? {} : { "nuinuiCAD.showCanvasFills": displayState.showCanvasFills }),
+    ...(displayState.showCanvasDraggableTargets === undefined ? {} : { "nuinuiCAD.showCanvasDraggableTargets": displayState.showCanvasDraggableTargets }),
     ...(displayState.canvasGridEnabled === undefined
       ? {}
       : { [VSCODE_CANVAS_GRID_ENABLED_CONTEXT_KEY]: displayState.canvasGridEnabled }),
@@ -346,10 +349,11 @@ export type VscodeToExtensionMessage =
   | { type: "toggleCanvasGrid" }
   | { type: "configureCanvasGrid" }
   | { type: "toggleCanvasGridSnap" }
-  | { type: "webviewAuthoritativeDocumentReady"; documentVersion: number; incarnationId: string; sourceRevision?: number }
+  | { type: "webviewAuthoritativeDocumentReady"; documentVersion: number; incarnationId: string; sourceRevision?: number; hoverSourceGeneration?: number }
   | VscodeSurfaceFeedbackToExtensionMessage
   | VscodeRuntimeDiagnosticsToExtensionMessage
   | VscodeCanvasObservationToExtensionMessage
+  | VscodeCanvasHoverPublication
   | CanvasGeneratedSelectionPublication
   | CanvasGeneratedDefinitionConfirmation
   | VscodeInlineModuleCanvasTargetsPublication
@@ -457,6 +461,7 @@ export type VscodeCanvasCommandId =
   | "toggleCanvasGeometryNames"
   | "toggleCanvasDirectionArrows"
   | "toggleCanvasFills"
+  | "toggleCanvasDraggableTargets"
   /** @deprecated Compatibility alias for Point Names. */
   | "toggleCanvasElementNames"
   | "toggleCanvasPoints"
@@ -487,6 +492,7 @@ export type VscodeBenchmarkConfig = {
 export type VscodeCanvasImageResources = Readonly<Record<string, string>>;
 
 export type ExtensionToVscodeMessage =
+  | VscodeCanvasHoverReceipt
   | VscodeCanvasLayerVisibilityEditResult
   | { type: "nativeReleaseHostEvidence"; runId: string; evidence: NativeReleaseHostEvidence }
   | CanvasReferenceCopyToWebview
@@ -500,8 +506,8 @@ export type ExtensionToVscodeMessage =
       documentVersion: number;
       hostDocumentUri: string;
     }
-  | { type: "replaceTextDocument"; sourceText: string; documentVersion: number; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources }
-  | { type: "commitText"; sourceText: string; documentVersion: number; reason: VscodeDocumentChangeReason; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources }
+  | { type: "replaceTextDocument"; sourceText: string; documentVersion: number; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number }
+  | { type: "commitText"; sourceText: string; documentVersion: number; reason: VscodeDocumentChangeReason; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number }
   | VscodeMultiDocumentGraphPublication
   | VscodeExtensionToReferencePickMessage
   | { type: "canvasSourceDefinitionRequest"; requestId: number; generatedGeneration?: number; selectionGeneration?: number; selectedRuntimeElementId?: string }

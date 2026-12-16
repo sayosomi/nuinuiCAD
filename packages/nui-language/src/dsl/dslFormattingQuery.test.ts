@@ -819,3 +819,19 @@ it("#2310 keeps named, public and default visibility values after formatting", (
     ["Part.Public", "public", [["visible", "On"]], "binding"]
   ]);
 });
+
+it("#2403 preserves contextual name settings and separate Layer declarations when formatting", () => {
+  const source = [
+    "nui 1", "layer all(visible:false)", "layer Seam",
+    "layer  all  Seam ( visible:true ) // keep",
+    "point Mark in Seam = coordinate( x:1, y:2 )"
+  ].join("\n");
+  expect(compileDslDocument(source).diagnostics).toEqual([]);
+  const formatted = formatText(source);
+  expect(formatted).not.toBe(source);
+  expect(formatted).toContain("// keep");
+  const compiled = compileDslDocument(formatted);
+  expect(compiled.diagnostics).toEqual([]);
+  expect(compiled.document?.sourceNamedLayerVisibilitySettings).toMatchObject([{ name: "Seam", visibility: true }]);
+  expect(compiled.sourceLexicalNamespace?.layerDeclarations.map(layer => layer.name)).toEqual(["all", "Seam"]);
+});

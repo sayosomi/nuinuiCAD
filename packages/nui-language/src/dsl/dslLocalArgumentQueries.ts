@@ -18,7 +18,8 @@ import {
   logicalTextForProjection,
   physicalSpanForStatementRange,
   singlePhysicalSegment,
-  statementProjectionAt
+  statementProjectionAt,
+  type StatementProjectionAt
 } from "./dslStatementProjection";
 import type { DslSpan } from "./dslTypes";
 import { dslRequiredValueTypeOf } from "./dslValueTypes";
@@ -47,9 +48,11 @@ const localReferences = (source: string, span: DslSpan, rolePostfix?: true) => {
     .filter(reference => reference.callLocalArgument && !reference.nestedCallLocalArgument) : [];
 };
 
-const enclosingArgument = (source: SourceSnapshot, position: number, compiled?: CompiledDslDocument) => {
+const enclosingArgument = (
+  source: SourceSnapshot, position: number, compiled?: CompiledDslDocument, preparedProjectionAt?: StatementProjectionAt
+) => {
   if (source.normalizedSource.includes("\r") || position < 0 || position > source.normalizedSource.length) return null;
-  const projected = statementProjectionAt(source, position);
+  const projected = preparedProjectionAt ? preparedProjectionAt(position) : statementProjectionAt(source, position);
   if (!projected.ok || !projected.value) return null;
   const projection = projected.value;
   const { statement } = projection;
@@ -81,7 +84,7 @@ const enclosingArgument = (source: SourceSnapshot, position: number, compiled?: 
   const inner = calls.at(-1);
   if (inner) {
     const namespace = compiled?.sourceLexicalNamespace;
-    const statementIndex = compiled?.statements.findIndex(candidate =>
+    const statementIndex = projection.statementIndex ?? compiled?.statements.findIndex(candidate =>
       candidate.documentRange.from === statement.documentRange.from && candidate.documentRange.to === statement.documentRange.to
     ) ?? -1;
     const path = parseDslReferenceToken(inner.callee);
@@ -191,11 +194,13 @@ export const queryDslLocalArgumentCompletion = (
 };
 
 /** Fixed argument labels have navigation, not lexical symbol or rename identity. */
-export const queryDslLocalArgumentUse = (source: SourceSnapshot, position: number, compiled: CompiledDslDocument) => {
+export const queryDslLocalArgumentUse = (
+  source: SourceSnapshot, position: number, compiled: CompiledDslDocument, preparedProjectionAt?: StatementProjectionAt
+) => {
   const map = compiled.spans.sourceMap;
   if (map.sourceRevision !== source.sourceRevision || map.source !== source.normalizedSource) return null;
   if (!mayHaveDslLocalArgumentAt(source.normalizedSource, position)) return null;
-  const context = enclosingArgument(source, position, compiled);
+  const context = enclosingArgument(source, position, compiled, preparedProjectionAt);
   if (!context) return null;
   const { text, active, prior, physical, call } = context;
   // The label text (not its leading dot) owns the target. Project all proven

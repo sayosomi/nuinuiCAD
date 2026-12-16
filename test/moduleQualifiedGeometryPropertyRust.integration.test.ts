@@ -3,6 +3,7 @@ import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-l
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
+import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
@@ -169,3 +170,164 @@ it.each([false, true])("#1967 preserves explicit geometry, scalar, Record and ar
     await rust.dispose();
   }
 }, 30000);
+
+describe("#2469 Module transformation geometry-property slots", () => {
+  let rust: ReturnType<typeof createRustStdioParityClient>;
+  beforeAll(() => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+    rust = createRustStdioParityClient(repoRoot, { prebuiltBinaryPath: binary });
+  }, 30000);
+  afterAll(() => rust?.dispose());
+
+  const moduleRecipeSource = (expression: string, instances = true) => [
+    "nui 1", "module Shape(dx: number) {",
+    "  point P = coordinate(x: dx, y: 0)",
+    "  line L = segment(start: (0, 0), end: (20, 0))",
+    `  move L(from: (0, 0), to: (${expression}, 0))`,
+    "  export { L }", "}",
+    ...(instances ? ["instance A = Shape(dx: 3)", "instance B = Shape(dx: 7)"] : [])
+  ].join("\n");
+
+  it.each([
+    { expression: "P#x", starts: [3, 7], geometry: true, scalar: false },
+    { expression: "P#x + 0", starts: [3, 7], geometry: true, scalar: false },
+    { expression: "dx", starts: [3, 7], geometry: false, scalar: true },
+    { expression: "P#x + dx", starts: [6, 14], geometry: true, scalar: true },
+    { expression: "9", starts: [9, 9], geometry: false, scalar: false }
+  ])("preserves the exact slot, instance and endpoints for $expression", async ({ expression, starts, geometry, scalar }) => {
+    const fixture = fixtureFromSource(moduleRecipeSource(expression), true);
+    if (!fixture.compiled) throw new Error("expected canonical source compilation");
+    const compiled = fixture.compiled.doc;
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const materialization = compiled.moduleMaterialization;
+    if (!materialization) throw new Error("expected exact Module materialization");
+
+    const runtimePaths = materialization.runtimeIdentityByElementId;
+    const instance = (name: string) => {
+      const found = fixture.elements.find(element => element.name === name);
+      if (!found) throw new Error(`expected Module instance ${name}`);
+      const identity = runtimePaths.get(found.id);
+      if (!identity || identity.kind !== "moduleInstance") throw new Error(`expected instance identity for ${name}`);
+      const prefix = identity.path;
+      const inInstance = (path?: readonly string[]) =>
+        path?.length === prefix.length + 1 && prefix.every((part, i) => path[i] === part);
+      const elementFor = (name: string) => {
+        const one = fixture.elements.find(element => element.name === name && inInstance(runtimePaths.get(element.id)?.path));
+        if (!one) throw new Error(`expected exact Module member ${name}`);
+        return one;
+      };
+      const recipe = compiled.runtimeTransformationRecipes?.find(candidate => candidate.construction === "move" &&
+        candidate.runtimeInstancePath?.length === prefix.length &&
+        prefix.every((part, i) => candidate.runtimeInstancePath?.[i] === part));
+      if (!recipe) throw new Error("expected this instance's move recipe");
+      return { point: elementFor("P"), line: elementFor("L"), recipe };
+    };
+    const instances = [instance("A"), instance("B")];
+    expect(instances[0]!.recipe.id).not.toBe(instances[1]!.recipe.id);
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const wire = input.transformationRecipes;
+    if (!wire || !("numericBindings" in wire)) throw new Error("expected canonical recipe wire");
+    for (const { point, recipe } of instances) {
+      const slots = compiled.transformationNumericBindings?.filter(binding => binding.recipeId === recipe.id) ?? [];
+      const payloadSlots = wire.numericBindings.filter(binding => binding.recipeId === recipe.id);
+      expect(slots.map(slot => slot.parameterPath)).toEqual(geometry || scalar ? ["endPoint.x"] : []);
+      expect(payloadSlots.map(slot => slot.parameterPath)).toEqual(geometry || scalar ? ["endPoint.x"] : []);
+      if (geometry || scalar) {
+        expect(slots[0]?.binding.typedExpression?.type).toEqual({ kind: "number" });
+        expect(slots[0]?.binding.references).toHaveLength(scalar ? 1 : 0);
+        expect(payloadSlots[0]?.typedExpression).toEqual(slots[0]?.binding.typedExpression);
+      }
+      const plan = compiled.typedDependencyGraph?.transformationPlans.find(plan => plan.recipeId === recipe.id);
+      expect(plan?.argumentDependencies).toEqual(geometry ? [{ ownerId: point.id, stagePath: ["final"] }] : []);
+    }
+    const payloads = [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(input)];
+    for (const payload of payloads) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      instances.forEach(({ line }, i) => expect(result.computedGeometry.get(line.id)).toMatchObject({
+        kind: "line", start: { x: starts[i], y: 0 }, end: { x: starts[i]! + 20, y: 0 }
+      }));
+    }
+  }, 30000);
+
+  it.each([true, false])("selects the geometry dependency at its Source use, preceding transform=%s", async preceding => {
+    const scale = "  move P(from: (0, 0), to: (0, 0), scale: 2)";
+    const fixture = fixtureFromSource([
+      "nui 1", "module Shape(dx: number) {",
+      "  line P = segment(start: (0, 0), end: (dx, 0))",
+      "  line L = segment(start: (0, 0), end: (20, 0))",
+      ...(preceding ? [scale] : []),
+      "  move L(from: (0, 0), to: (P#length, 0))",
+      ...(!preceding ? [scale] : []),
+      "  export { L }", "}", "instance A = Shape(dx: 3)", "instance B = Shape(dx: 7)"
+    ].join("\n"), true);
+    const options = optionsFor(fixture);
+    const results = [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluate(fixture.elements, options)];
+    for (const payload of results) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const byName = (name: string) => fixture.elements.filter(element => element.name === name)
+        .map(element => result.computedGeometry.get(element.id));
+      const starts = preceding ? [6, 14] : [3, 7];
+      expect(byName("P")).toMatchObject([
+        { kind: "line", start: { x: 0, y: 0 }, end: { x: 6, y: 0 } },
+        { kind: "line", start: { x: 0, y: 0 }, end: { x: 14, y: 0 } }
+      ]);
+      expect(byName("L")).toMatchObject(starts.map(x => ({
+        kind: "line", start: { x, y: 0 }, end: { x: x + 20, y: 0 }
+      })));
+    }
+  }, 30000);
+
+  it("schedules a forward eager property without admitting an unschedulable guarded property slot", async () => {
+    const source = (input: string) => [
+      "nui 1", "module Shape(dx: number) {",
+      "  line L = segment(start: (0, 0), end: (20, 0))",
+      `  move L(from: (0, 0), to: (${input}, 0))`,
+      "  line P = segment(start: (0, 0), end: (dx, 0))",
+      "  export { L }", "}", "instance A = Shape(dx: 3)", "instance B = Shape(dx: 7)"
+    ].join("\n");
+    const eager = fixtureFromSource(source("P#length"), true);
+    expect(eager.compiled?.doc.transformationNumericBindings).toHaveLength(2);
+    for (const plan of eager.compiled!.doc.typedDependencyGraph!.transformationPlans) {
+      expect(plan.argumentDependencies).toHaveLength(1);
+    }
+    const options = optionsFor(eager);
+    for (const payload of [evaluateElementsReferencePayload(eager.elements, options), await rust.evaluate(eager.elements, options)]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(eager.elements.filter(element => element.name === "L")
+        .map(element => result.computedGeometry.get(element.id))).toMatchObject([
+        { kind: "line", start: { x: 3, y: 0 }, end: { x: 23, y: 0 } },
+        { kind: "line", start: { x: 7, y: 0 }, end: { x: 27, y: 0 } }
+      ]);
+    }
+
+    const guarded = fixtureFromSource(source("if (true) { P#length } else { 0 }"), true).compiled!.doc;
+    expect(guarded.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const site = guarded.moduleSemanticAnalysis?.definitions.find(definition => definition.name === "Shape")?.bodyStatements
+      .find(body => body.statementKind === "transformation")?.scalarExpressions.find(site => site.parameterKey === "endPoint.x");
+    expect(site?.expression.references).toEqual([]);
+    expect(site?.expression.geometryProperties).toContainEqual(expect.objectContaining({ resolution: "resolved" }));
+    expect(guarded.transformationNumericBindings ?? []).toEqual([]);
+  }, 30000);
+
+  it("keeps a valid source site in an unused definition without materializing a runtime recipe", () => {
+    const { compiled } = fixtureFromSource(moduleRecipeSource("P#x", false), true);
+    const doc = compiled!.doc;
+    const definition = doc.moduleSemanticAnalysis?.definitions.find(definition => definition.name === "Shape");
+    expect(definition?.bodyStatements.find(body => body.statementKind === "transformation")?.scalarExpressions)
+      .toContainEqual(expect.objectContaining({ parameterKey: "endPoint.x", expression: expect.objectContaining({
+        references: [], geometryProperties: [expect.objectContaining({ resolution: "resolved" })]
+      }) }));
+    expect(doc.runtimeTransformationRecipes ?? []).toEqual([]);
+    expect(doc.transformationNumericBindings ?? []).toEqual([]);
+  });
+
+  it("keeps rejecting an unresolved source geometry property", () => {
+    expect(() => fixtureFromSource(moduleRecipeSource("Missing#x"), true)).toThrow("module-geometry-property-reference");
+  });
+});
