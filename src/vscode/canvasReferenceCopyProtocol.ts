@@ -60,6 +60,10 @@ export type CanvasReferenceCopyIdentity = {
 /** One command leaf for the ordered body-only clipboard write, never a source reference. */
 export const CANVAS_REFERENCE_COPY_ARRAY_KEY = "canvas-reference-copy:body-array";
 
+export type CanvasReferenceCopyBatchPresentation =
+  | { kind: "preview"; incarnationId: string; count: number; text: string }
+  | { kind: "refusal"; incarnationId: string; count: number };
+
 export type CanvasReferenceCopyBatchRefusal = "private-module" | "unsupported" | "unproven";
 export type CanvasReferenceCopyBatchMember = {
   displayName?: string;
@@ -92,6 +96,9 @@ export type CanvasReferenceCopyFromWebview =
 export type CanvasReferenceCopyToWebview =
   | { type: "canvasReferenceCopyCollectBatch"; requestId: number; generation: number; count: number; incarnationId: string }
   | { type: "canvasReferenceCopyProofResult"; generation: number; leaves: readonly CanvasReferenceCopyLeaf[]; unverified?: true; privateModule?: true }
-  | { type: "canvasReferenceCopyOpen"; requestId: number; generation: number; batch?: true }
+  | ({ type: "canvasReferenceCopyOpen"; requestId: number; generation: number } & (
+      { batch?: undefined; batchPresentation?: undefined } |
+      { batch: true; batchPresentation: CanvasReferenceCopyBatchPresentation }
+    ))
   | { type: "canvasReferenceCopyConfirm"; requestId: number; generation: number; leafKey: string }
   | { type: "canvasReferenceCopyFinish"; requestId: number; generation: number; batchIncarnationId?: string };

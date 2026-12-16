@@ -5,7 +5,7 @@ import type { ViewportSize } from "../components/canvasViewport";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
 import { isCanonicalReferencePickReference, referencePickReferenceKey } from "./referencePickProtocol";
-import { CANVAS_REFERENCE_COPY_ARRAY_KEY, type CanvasReferenceCopyFromWebview, type CanvasReferenceCopyIdentity, type CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
+import { CANVAS_REFERENCE_COPY_ARRAY_KEY, type CanvasReferenceCopyBatchPresentation, type CanvasReferenceCopyFromWebview, type CanvasReferenceCopyIdentity, type CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 
 export type CanvasReferenceCopyPreparation = {
   identity: Omit<CanvasReferenceCopyIdentity, "generation">;
@@ -43,8 +43,13 @@ export const sameLiveGeneratedCopyAuthority = (
     leftOccurrencePath.every((step, i) => shallow(step, rightOccurrencePath[i]));
 };
 
-export const canvasReferenceCopyPopupFits = (viewport: ViewportSize, top: number): boolean =>
-  viewport.width > 2 * CANVAS_POPUP_MARGIN_PX && viewport.height - top > 2 * CANVAS_POPUP_MARGIN_PX;
+export const canvasReferenceCopyPopupFits = (viewport: ViewportSize, top: number, batch?: true): boolean => {
+  const width = viewport.width - 2 * CANVAS_POPUP_MARGIN_PX;
+  const height = viewport.height - top - 2 * CANVAS_POPUP_MARGIN_PX;
+  // An array needs room for its padded affordance and a readable row even
+  // when the rest of the candidate requires scrolling.
+  return batch ? width >= 40 && height >= 44 : width > 0 && height > 0;
+};
 
 type Proof = CanvasReferenceCopyPreparation & {
   generation: number;
@@ -55,6 +60,7 @@ type CopyRequest = {
   proof: Proof;
   id: number;
   chosen?: string;
+  batchPresentation?: CanvasReferenceCopyBatchPresentation;
 };
 
 /** The local Host echoes the prepared leaves; it does not establish their
@@ -89,7 +95,7 @@ export const useVSCodeCanvasReferenceCopy = ({
   collectBatch: (generation: number, count: number, incarnationId: string) => CanvasReferenceCopyPreparation | null;
   post?: (message: CanvasReferenceCopyFromWebview) => void;
   isCurrent: (preparation: CanvasReferenceCopyPreparation) => boolean;
-  popupFits: () => boolean;
+  popupFits: (batch?: true) => boolean;
 }) => {
   const generation = useRef(0);
   const proofRef = useRef<Proof | null>(null);
@@ -166,12 +172,14 @@ export const useVSCodeCanvasReferenceCopy = ({
     if (!request || request.chosen) return;
     const proof = proofRef.current;
     if (request.proof !== proof || !isCurrent(proof) || isEditableFocusTarget(document.activeElement)) { cancel(); return; }
-    if (proof.batch ? leafKey !== CANVAS_REFERENCE_COPY_ARRAY_KEY : !proof.leaves.some(leaf => leaf.key === leafKey)) return;
+    if (proof.batch ? leafKey !== CANVAS_REFERENCE_COPY_ARRAY_KEY || !request.batchPresentation :
+        !proof.leaves.some(leaf => leaf.key === leafKey)) return;
+    if (request.batchPresentation?.kind === "preview" && !popupFits(true)) { cancel(); return; }
     request.chosen = leafKey;
     post?.({
       type: "canvasReferenceCopyLeaf", requestId: request.id, generation: proof.generation, leafKey
     });
-  }, [cancel, isCurrent, post]);
+  }, [cancel, isCurrent, popupFits, post]);
 
   const receive = useCallback((message: CanvasReferenceCopyToWebview): void => {
     if (message.type === "canvasReferenceCopyCollectBatch") {
@@ -250,6 +258,7 @@ export const useVSCodeCanvasReferenceCopy = ({
       setAvailable(proof);
     } else if (message.type === "canvasReferenceCopyOpen") {
       const pending = requestRef.current;
+      if (proof.batch && pending?.id === message.requestId && pending.proof === proof && pending.batchPresentation) return;
       if (isEditableFocusTarget(document.activeElement) ||
           (proof.batch ? !pending || pending.id !== message.requestId || pending.proof !== proof || pending.chosen !== undefined : Boolean(pending)) ||
           Boolean(message.batch) !== Boolean(proof.batch) ||
@@ -258,10 +267,25 @@ export const useVSCodeCanvasReferenceCopy = ({
         return;
       }
       const request = pending ?? { proof, id: message.requestId };
-      requestRef.current = request;
-      if (proof.batch) choose(CANVAS_REFERENCE_COPY_ARRAY_KEY);
-      else if (proof.leaves.length === 1) choose(proof.leaves[0]!.key);
-      else setPopup(request);
+      const presentation = message.batchPresentation;
+      if (proof.batch) {
+        if (!presentation || presentation.incarnationId !== proof.identity.incarnationId ||
+            presentation.count !== proof.batch.length || presentation.count < 2 ||
+            (presentation.kind !== "refusal" && (presentation.kind !== "preview" ||
+              typeof presentation.text !== "string" || !/^\[[^\r\n]+\]$/.test(presentation.text) || !popupFits(true)))) {
+          cancel();
+          return;
+        }
+        const batchRequest = { ...request, batchPresentation: presentation };
+        requestRef.current = batchRequest;
+        if (presentation.kind === "refusal") choose(CANVAS_REFERENCE_COPY_ARRAY_KEY);
+        else setPopup(batchRequest);
+      } else {
+        if (presentation !== undefined) { reject(message.requestId); return; }
+        requestRef.current = request;
+        if (proof.leaves.length === 1) choose(proof.leaves[0]!.key);
+        else setPopup(request);
+      }
     } else {
       const request = requestRef.current;
       if (isEditableFocusTarget(document.activeElement) || !request || request.proof !== proof || request.id !== message.requestId ||
@@ -270,9 +294,10 @@ export const useVSCodeCanvasReferenceCopy = ({
         reject(message.requestId);
         return;
       }
+      if (request.batchPresentation?.kind === "preview" && !popupFits(true)) { cancel(); return; }
       post?.({ ...message, type: "canvasReferenceCopyConfirmed" });
     }
-  }, [advanceBatchRequest, choose, collectBatch, incarnationId, isCurrent, popupFits, post, retire, stop]);
+  }, [advanceBatchRequest, cancel, choose, collectBatch, incarnationId, isCurrent, popupFits, post, retire, stop]);
   const hasCurrentPrivateRefusal = useCallback((generation: number): boolean => {
     const proof = proofRef.current;
     return Boolean(proof?.privateModule && proof.generation === generation && isCurrent(proof));
