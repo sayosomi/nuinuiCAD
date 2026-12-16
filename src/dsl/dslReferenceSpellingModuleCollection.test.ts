@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-import { collectionValueSemanticForStatement } from "../../packages/nui-language/src/dsl/geometryArraySemanticAnalysis";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (name: string, index: string, instantiate: boolean) => [
@@ -124,7 +123,7 @@ it.each([false, true])("spells exactly the selected source of a Module collectio
     for (const candidate of [compiled, compile(changed).compiled]) {
       expect(candidate.diagnostics).toEqual([]);
       const arrays = candidate.sourceLexicalNamespace?.geometryArraySemanticAnalysis;
-      expect(arrays && collectionValueSemanticForStatement(arrays, 5)).toMatchObject({
+      expect(arrays?.genericValuesByStatementIndex.get(5)).toMatchObject({
         statementId: "m-list:5", ownerModuleDefinitionStatementIndex: 2,
         value: { kind: "alias", targetValueId: "m-list:4" }
       });
