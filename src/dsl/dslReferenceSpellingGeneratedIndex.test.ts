@@ -66,3 +66,41 @@ it.each(["I", "G::I"])("refuses an index tied to a loop-local binding that lacks
   expect(query(input.lastIndexOf(name))).toEqual({});
   expect(query(input.lastIndexOf("Mark[") + 1)).toEqual({});
 });
+
+it.each([
+  ["Mark", "expand", "Band::Mark"], ["Band::Mark", "shorten", "Mark"]
+] as const)("keeps a literal nested occurrence in its innermost loop: %s", (receiver, direction, replacement) => {
+  const fixture = (name: string) => [
+    "nui 1", "for i in range(min:0,max:1,step:1) {", "  for j in range(min:0,max:1,step:1) {", "    group Band {",
+    "      line Mark = segment(start:(0,0),end:(7 + 10 * i + j, 0))",
+    `      const Read: number = ${name}[0]#length // keep`, "      point Probe = coordinate(x:Read,y:0)",
+    "    }", "  }", "}"
+  ].join("\n");
+  const compile = (normalizedSource: string) => {
+    const source = { normalizedSource, sourceRevision: 1 };
+    const preparsed = parseDslSnapshot(source, true);
+    const compiled = compileDslDocument(normalizedSource, {
+      preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `nested-occ:${index}`]))
+    });
+    return { compiled, query: (caret: number) => queryDslReferenceSpellingEdits(source, compiled, caret) };
+  };
+  const before = fixture(receiver);
+  const from = before.lastIndexOf(receiver);
+  const { compiled, query } = compile(before);
+  const edit = query(from + 1)[direction];
+  expect(edit).toEqual({ from, to: from + receiver.length, expectedText: receiver, newText: replacement });
+  expect(query(before.indexOf("[0]") + 1)).toEqual({});
+  const after = before.slice(0, edit!.from) + edit!.newText + before.slice(edit!.to);
+  expect(after).toBe(fixture(replacement));
+  for (const candidate of [compiled, compile(after).compiled]) {
+    expect(candidate.diagnostics).toEqual([]);
+    const version = candidate.bindingVersions?.versionsById.get("nested-occ:5");
+    expect(version?.kind === "declare" ? version.initializer : undefined).toMatchObject({
+      kind: "geometryProperty", property: "length", forGroupOccurrenceTemplateElementId: "nested-occ:4",
+      forGroupOccurrenceIndex: { kind: "numberLiteral", value: 0 }
+    });
+    const semantic = candidate.moduleSemanticAnalysis ?? candidate.sourceSemanticAnalysis;
+    expect(semantic?.rootScalarExpressionsByStatementId.get("nested-occ:5")?.expression.geometryProperties[0]?.target)
+      .toMatchObject({ kind: "forGroupOccurrenceProperty", statementId: "nested-occ:4", property: "length" });
+  }
+});

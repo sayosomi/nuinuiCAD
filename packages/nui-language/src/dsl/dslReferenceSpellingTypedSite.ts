@@ -1876,7 +1876,11 @@ export const localGeneratedPropertySpellingSiteAt = (
       const scope = scopeIndex.scopes.get(scopeId);
       if (!scope) return null;
       if (scope.kind === "forGroup") {
-        return scope.parentId === scopeIndex.rootScopeId && scope.openingStatementIndex !== null ? scope : null;
+        if (scope.openingStatementIndex === null) return null;
+        if (scope.parentId === scopeIndex.rootScopeId) return scope;
+        const outer = scope.parentId ? scopeIndex.scopes.get(scope.parentId) : undefined;
+        return outer?.kind === "forGroup" && outer.parentId === scopeIndex.rootScopeId &&
+          outer.openingStatementIndex !== null ? scope : null;
       }
       if (scope.kind !== "group") return null;
       scopeId = scope.parentId ?? undefined;
@@ -1930,6 +1934,8 @@ export const localGeneratedPropertySpellingSiteAt = (
     return selected?.node === initializer ? { reference: parsed.reference, range: selected.span, declaration,
       closedScopeId: loop.id, terminalNamespace: undefined } : null;
   }
+
+  if (loop.parentId !== scopeIndex.rootScopeId) return null;
 
   // Select the index token independently, retaining both the template
   // above and the exact root const version captured for this occurrence.
