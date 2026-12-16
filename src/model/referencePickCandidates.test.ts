@@ -534,12 +534,12 @@ describe("referencePickCandidates", () => {
     expect(propertiesFor("Curve", JSON.stringify({
       kind: "point", anchor: { mode: "derived", elementId: "Curve", pointKey: "start" }
     }))).toEqual([
-      "startPoint.x", "startPoint.y", "startAngleDeg", "startHandleAngleDeg", "startHandleLength"
+      "startPoint.x", "startPoint.y", "startAngleDeg", "startHandleLength"
     ]);
     expect(propertiesFor("Curve", JSON.stringify({
       kind: "point", anchor: { mode: "derived", elementId: "Curve", pointKey: "end" }
     }))).toEqual([
-      "endPoint.x", "endPoint.y", "endAngleDeg", "endHandleAngleDeg", "endHandleLength"
+      "endPoint.x", "endPoint.y", "endAngleDeg", "endHandleLength"
     ]);
     expect(propertiesFor("Curve", JSON.stringify({
       kind: "point", anchor: { mode: "derived", elementId: "Curve", pointKey: `intermediate:${compiled.document!.elements.find(e => e.type === "bezierCurve")!.intermediatePoints[0]!.id}` }
@@ -557,6 +557,35 @@ describe("referencePickCandidates", () => {
     expect(authored("Line")).toEqual(expect.arrayContaining(["Line#length", "Line#start#x", "Line#end#y"]));
     expect(authored("Arc")).toContain("Arc#centerPoint#x");
     expect(authored("Curve")).toContain("Curve#intermediatePoints[1]#incomingHandleLength");
+
+    // A's first control is 5mm right of A. The final control is 5mm right
+    // of B (construction endAngle=180), so the direction into the curve
+    // is rightward at both endpoints. Round-trip the actual inserted
+    // strings through Source, not just the candidate's property list.
+    for (const [end, key, value] of [
+      ["start", "startAngleDeg", 0], ["end", "endAngleDeg", 0],
+      ["start", "startHandleLength", 5], ["end", "endHandleLength", 5]
+    ] as const) {
+      const option = optionsFor("Curve").find(item =>
+        item.subgeometry.kind === "point" && item.subgeometry.anchor.pointKey === end &&
+        item.properties.includes(key));
+      if (!option) throw new Error(`Missing ${end} option for ${key}`);
+      const expression = referencePickAuthoredText(option.reference, key, true);
+      expect(expression).toBe(`Curve#${key}`);
+      const selectedSource = compileSource(source.replace("dx: Line#length", `dx: ${expression}`), true);
+      expect(selectedSource.diagnostics).toEqual([]);
+      if (!isLastGoodDslDocument(selectedSource)) throw new Error("Expected a valid Source document");
+      const selectedEvaluation = evaluateElements(selectedSource.document.elements, buildEvaluationOptions({
+        compiledDocument: selectedSource, evaluationLimitIndex: selectedSource.document.evaluationLimitIndex
+      }));
+      expect(selectedEvaluation.errors).toEqual([]);
+      const used = [...selectedEvaluation.computedGeometry.values()].find(item => item.name === "Use");
+      expect(used?.kind).toBe("point");
+      if (used?.kind !== "point") throw new Error("Expected source to consume the picked property");
+      expect(used.x).toBeCloseTo(value);
+    }
+    expect(authored("Curve")).not.toContain("Curve#startHandleAngleDeg");
+    expect(authored("Curve")).not.toContain("Curve#endHandleAngleDeg");
 
     const curveGeometry = [...evaluation.computedGeometry.values()].find((item) => item.name === "Curve");
     if (!curveGeometry || curveGeometry.kind !== "bezierCurve") throw new Error("missing Bezier geometry");

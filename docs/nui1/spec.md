@@ -450,7 +450,7 @@ and `endTangentAngleDeg` are not public geometry-property paths.
 | point | x, y |
 | line/path | length, startAngleDeg, endAngleDeg, start#x, start#y, end#x, end#y |
 | arc | line/path properties plus radius, sweepAngleDeg, startRadiusAngleDeg, endRadiusAngleDeg, centerPoint#x, centerPoint#y |
-| Bezier | line/path properties plus startHandleAngleDeg, startHandleLength, endHandleAngleDeg, endHandleLength, and, for each statically proven authored intermediate point n, intermediatePoints[n]#x, intermediatePoints[n]#y, intermediatePoints[n]#incomingHandleAngleDeg, intermediatePoints[n]#incomingHandleLength, intermediatePoints[n]#outgoingHandleAngleDeg, intermediatePoints[n]#outgoingHandleLength |
+| Bezier | line/path properties plus startHandleLength, endHandleLength, and, for each statically proven authored intermediate point n, intermediatePoints[n]#x, intermediatePoints[n]#y, intermediatePoints[n]#incomingHandleAngleDeg, intermediatePoints[n]#incomingHandleLength, intermediatePoints[n]#outgoingHandleAngleDeg, intermediatePoints[n]#outgoingHandleLength |
 | polyline | line/path properties |
 | joined path | line/path properties |
 | image | originPoint#x, originPoint#y, widthMm, heightMm, scale, angleDeg, naturalWidthPx, naturalHeightPx, sourceDpi, targetPixelsPerMm |
@@ -469,8 +469,12 @@ path, and endAngleDeg is the normalized direction from the end endpoint into
 the path. For an arc, startRadiusAngleDeg and endRadiusAngleDeg are the
 normalized directions from the center to the corresponding endpoints;
 sweepAngleDeg remains signed and preserves meaningful full turns such as 360
-and -360. Bezier handle angles and lengths describe the resulting
-endpoint-to-control geometry. Intermediate-point indexes are 1-based in the
+and -360. Bezier endpoint handle lengths measure the resulting controls.
+For endpoint directions, use `startAngleDeg` and `endAngleDeg`. The removed
+`startHandleAngleDeg` and `endHandleAngleDeg` are not aliases. The old end
+handle angle pointed toward the endpoint and normally differs by 180 degrees
+from the direction into the path. Bezier construction arguments are unchanged.
+Intermediate-point indexes are 1-based in the
 current path traversal order, and the values are read from the current
 evaluated cubic segments: the incoming handle uses the prior segment's
 `control2` and the outgoing handle uses the next segment's `control1`, both

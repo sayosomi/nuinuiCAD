@@ -96,9 +96,7 @@ export const bezierCurveInfoRows = (curve: ComputedBezierCurve): GeometryInfoRow
     { label: "終点", value: endpoints.end ? formatCoordinate(endpoints.end) : "未定義" },
     { label: propertyLabels.startAngleDeg, value: numericReferenceValue(curve, "startAngleDeg") },
     { label: propertyLabels.endAngleDeg, value: numericReferenceValue(curve, "endAngleDeg") },
-    { label: propertyLabels.startHandleAngleDeg, value: numericReferenceValue(curve, "startHandleAngleDeg") },
     { label: propertyLabels.startHandleLength, value: numericReferenceValue(curve, "startHandleLength") },
-    { label: propertyLabels.endHandleAngleDeg, value: numericReferenceValue(curve, "endHandleAngleDeg") },
     { label: propertyLabels.endHandleLength, value: numericReferenceValue(curve, "endHandleLength") },
     { label: "長さ", value: formatMillimeters(curve.length) }
   ];

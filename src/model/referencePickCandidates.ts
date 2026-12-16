@@ -227,7 +227,6 @@ const numericPropertiesForSubgeometry = (
         "startPoint.x",
         "startPoint.y",
         "startAngleDeg",
-        "startHandleAngleDeg",
         "startHandleLength"
       ];
     }
@@ -242,7 +241,6 @@ const numericPropertiesForSubgeometry = (
         "endPoint.x",
         "endPoint.y",
         "endAngleDeg",
-        "endHandleAngleDeg",
         "endHandleLength"
       ];
     }

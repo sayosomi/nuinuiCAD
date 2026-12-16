@@ -33,6 +33,11 @@ describe("numeric geometry property contract", () => {
     expect(numericGeometryPropertyUnitFor("radius")).toBe("mm");
     expect(numericGeometryPropertyUnitFor("startHandleLength")).toBe("mm");
     expect(numericGeometryPropertyUnitFor("endHandleLength")).toBe("mm");
+    for (const retired of ["startHandleAngleDeg", "endHandleAngleDeg"]) {
+      expect(NUMERIC_COMPUTED_GEOMETRY_PROPERTIES).not.toContain(retired);
+      expect(NUMERIC_COMPUTED_GEOMETRY_PROPERTY_UNITS).not.toHaveProperty(retired);
+      expect(numericGeometryPropertyUnitFor(retired)).toBe("bare");
+    }
     expect(numericGeometryPropertyUnitFor("intermediatePoints[4].incomingHandleAngleDeg")).toBe("°");
     expect(numericGeometryPropertyUnitFor("intermediatePoints[4].outgoingHandleAngleDeg")).toBe("°");
     expect(numericGeometryPropertyUnitFor("intermediatePoints[4].incomingHandleLength")).toBe("mm");
@@ -76,9 +81,7 @@ describe("numeric geometry property contract", () => {
       })
     )).toEqual([
       ...commonPath,
-      "startHandleAngleDeg",
       "startHandleLength",
-      "endHandleAngleDeg",
       "endHandleLength",
       "intermediatePoints[1].x",
       "intermediatePoints[1].y",
@@ -226,9 +229,7 @@ describe("numeric geometry property contract", () => {
       "length",
       "startAngleDeg",
       "endAngleDeg",
-      "startHandleAngleDeg",
       "startHandleLength",
-      "endHandleAngleDeg",
       "endHandleLength",
       "intermediatePoints[1].incomingHandleAngleDeg",
       "intermediatePoints[1].incomingHandleLength",

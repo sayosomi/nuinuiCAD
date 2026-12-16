@@ -141,9 +141,7 @@ describe("numericReferenceProperties", () => {
       "length",
       "startAngleDeg",
       "endAngleDeg",
-      "startHandleAngleDeg",
       "startHandleLength",
-      "endHandleAngleDeg",
       "endHandleLength"
     ]);
     expect(numericReferencePropertiesForGeometry(offsetLine)).toEqual([
@@ -162,7 +160,7 @@ describe("numericReferenceProperties", () => {
     const cases: Array<[CadElement, readonly string[]]> = [
       [{ ...baseElement, type: "line", startPoint: { mode: "coordinate", x: 0, y: 0 }, endPoint: { mode: "coordinate", x: 10, y: 0 } }, ["length", "startAngleDeg", "endAngleDeg"]],
       [{ ...baseElement, type: "arcLine", centerPoint: { mode: "coordinate", x: 0, y: 0 }, radius: 10, startAngleDeg: 0, endAngleDeg: 90 }, ["length", "startAngleDeg", "endAngleDeg", "radius", "sweepAngleDeg", "startRadiusAngleDeg", "endRadiusAngleDeg"]],
-      [{ ...baseElement, type: "bezierCurve", startPoint: { mode: "coordinate", x: 0, y: 0 }, startHandleAngleDeg: 0, startHandleLength: 10, intermediatePoints: [], endPoint: { mode: "coordinate", x: 10, y: 0 }, endHandleAngleDeg: 180, endHandleLength: 10 }, ["length", "startAngleDeg", "endAngleDeg", "startHandleAngleDeg", "startHandleLength", "endHandleAngleDeg", "endHandleLength"]],
+      [{ ...baseElement, type: "bezierCurve", startPoint: { mode: "coordinate", x: 0, y: 0 }, startHandleAngleDeg: 0, startHandleLength: 10, intermediatePoints: [], endPoint: { mode: "coordinate", x: 10, y: 0 }, endHandleAngleDeg: 180, endHandleLength: 10 }, ["length", "startAngleDeg", "endAngleDeg", "startHandleLength", "endHandleLength"]],
       [{ ...baseElement, type: "offsetLine", baseLineIds: ["line"], offset: 10, side: "right", closed: false }, ["length", "startAngleDeg", "endAngleDeg"]],
       [{ ...baseElement, type: "copyLine", startPoint: { mode: "coordinate", x: 0, y: 0 }, endPoint: { mode: "coordinate", x: 10, y: 0 }, scale: 1, angleDeg: 0, mirrorX: false, baseLineIds: ["line"] }, ["length", "startAngleDeg", "endAngleDeg"]],
       [{ ...baseElement, type: "symmetricCopyLine", axisPoint1: { mode: "coordinate", x: 0, y: 0 }, axisPoint2: { mode: "coordinate", x: 0, y: 10 }, baseLineIds: ["line"] }, ["length", "startAngleDeg", "endAngleDeg"]],
@@ -196,9 +194,7 @@ describe("numericReferenceProperties", () => {
       "sweepAngleDeg",
       "startRadiusAngleDeg",
       "endRadiusAngleDeg",
-      "startHandleAngleDeg",
       "startHandleLength",
-      "endHandleAngleDeg",
       "endHandleLength"
     ]);
   });

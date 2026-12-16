@@ -21,9 +21,7 @@ export const NUMERIC_COMPUTED_GEOMETRY_PROPERTIES = [
   "endRadiusAngleDeg",
   "centerPoint.x",
   "centerPoint.y",
-  "startHandleAngleDeg",
   "startHandleLength",
-  "endHandleAngleDeg",
   "endHandleLength",
   "x",
   "y",
@@ -62,9 +60,7 @@ export const NUMERIC_COMPUTED_GEOMETRY_PROPERTY_UNITS: Readonly<Record<
   endRadiusAngleDeg: "°",
   "centerPoint.x": "bare",
   "centerPoint.y": "bare",
-  startHandleAngleDeg: "°",
   startHandleLength: "mm",
-  endHandleAngleDeg: "°",
   endHandleLength: "mm",
   x: "bare",
   y: "bare",
@@ -103,9 +99,7 @@ export const NUMERIC_COMPUTED_GEOMETRY_MEASUREMENT_PROPERTIES = [
   "sweepAngleDeg",
   "startRadiusAngleDeg",
   "endRadiusAngleDeg",
-  "startHandleAngleDeg",
   "startHandleLength",
-  "endHandleAngleDeg",
   "endHandleLength"
 ] as const;
 
@@ -181,9 +175,7 @@ const familyProperties: Record<NumericGeometryPropertyFamily, readonly NumericCo
   ],
   bezier: [
     ...commonPathProperties,
-    "startHandleAngleDeg",
     "startHandleLength",
-    "endHandleAngleDeg",
     "endHandleLength"
   ],
   genericPath: commonPathProperties,
