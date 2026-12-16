@@ -2176,7 +2176,7 @@ export const queryDslLocalRangeInspectionSite = (
   if (header.forSource !== undefined ? !collection : loop.iterationSource !== undefined) return null;
   let ancestor: DslLocalRangeInspectionSite["ancestor"];
   if (header.enclosing) {
-    if (collection) return null;
+    if (collection && collection.valueType !== "number") return null;
     const ancestors: string[] = [];
     let current = header;
     let currentElement = loop;
@@ -2195,7 +2195,7 @@ export const queryDslLocalRangeInspectionSite = (
       current = parent;
       currentElement = parentElement;
     }
-    if (currentElement.parentGroupId != null) return null;
+    if (currentElement.parentGroupId != null || (collection && ancestors.length !== 1)) return null;
     ancestor = { ownerId: ancestors[0]!, ...(ancestors.length > 1 ? { lineage: [...ancestors].reverse() } : {}) };
   } else if (loop.parentGroupId != null) return null;
   const catalog = bindingAnalysis.catalog;

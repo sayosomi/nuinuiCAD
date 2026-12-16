@@ -3166,8 +3166,10 @@ export const evaluateElements = (
       const ancestorDepth = localLoopAncestors?.indexOf(sourceForGroup.id) ?? -1;
       const depth = ancestorDepth >= 0 ? ancestorDepth
         : sourceForGroup.id === localLoopRequest?.ownerElementId ? localLoopAncestors?.length ?? -1 : -1;
+      const selectedCollectionLeaf = Boolean(localLoopRequest?.collection && sourceForGroup.id === localLoopRequest.ownerElementId);
       const nestedPath = localLoopAncestors && depth >= 0 && ancestorOccurrencePath.length === depth &&
-        ancestorIterationVariables.length === depth && iterationValueOverrides === undefined && forGroupElement.iterationSource === undefined &&
+        ancestorIterationVariables.length === depth &&
+        (selectedCollectionLeaf || iterationValueOverrides === undefined && forGroupElement.iterationSource === undefined) &&
         (depth === 0 ? sourceForGroup.parentGroupId == null && element.id === sourceForGroup.id
           : sourceForGroup.parentGroupId === localLoopAncestors[depth - 1] && element.id !== sourceForGroup.id) &&
         ancestorOccurrencePath.every((step, i) => step.templateForGroupId === localLoopAncestors[i] &&
@@ -3203,7 +3205,7 @@ export const evaluateElements = (
       };
       type Member = NonNullable<LocalLoopInspectionResult["rows"][number]["member"]>;
       const memberFor = (prepared: ScalarEvaluation | undefined): Member | "failed" | undefined => {
-        const type = localLoopRequest?.collection?.valueType;
+        const type = selectedCollectionLeaf ? localLoopRequest?.collection?.valueType : undefined;
         if (!type) return undefined;
         if (!prepared || prepared.status !== "ok" || prepared.type.kind !== type || prepared.value.kind !== type ||
             (prepared.value.kind === "number" && !Number.isFinite(prepared.value.value))) return "failed";
@@ -3345,7 +3347,7 @@ export const evaluateElements = (
               const prepared = iterationValueOverrides?.[context.iterationIndex];
               if (frame.loopScopeId !== mutationOwner.scopeId || frame.iterationBindingId !== iterationBindingId ||
                   observedExit !== context.iterationIndex || frame.iterationIndex !== context.iterationIndex ||
-                  binder !== (localLoopRequest?.collection ? prepared : context.iterationValue)) {
+                  binder !== (selectedCollectionLeaf ? prepared : context.iterationValue)) {
                 localLoopCapture.finish("aborted");
                 return;
               }

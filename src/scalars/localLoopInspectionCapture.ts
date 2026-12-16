@@ -116,7 +116,7 @@ export const createLocalLoopInspectionCapture = (
       }
       if (outcome.kind !== "success" || !validValue(outcome.value, expected) ||
           !natural(outcome.nodes) || outcome.nodes === 0 ||
-          (selector.collection ? (!member || !validValue(member, selector.collection.valueType) || binder !== ordinal)
+          (selector.collection ? (!member || !validValue(member, selector.collection.valueType) || binder !== (ancestry?.innerOrdinal ?? ordinal))
             : member !== undefined) ||
           Boolean(ancestry) !== Boolean(selector.ancestor) ||
           (ancestry && (ancestry.prefix.length !== ancestorDepth || !natural(ancestry.innerOrdinal) ||
@@ -276,10 +276,10 @@ export const createNestedNumericLoopInspection = (selector: LocalLoopInspectionS
         budgetForNext: () => selected ? capture?.budgetForNext() : undefined,
         retire(ordinal: number, binder: number, witness: Terminal, value: Outcome, member?: PrimitiveValue) {
           if (!valid || stack.at(-1) !== active || ordinal !== active.next ||
-              ordinal >= active.count || witness.route !== active.route || !Number.isFinite(binder) || member)
+              ordinal >= active.count || witness.route !== active.route || !Number.isFinite(binder) || (!selected && member !== undefined))
             return invalidate();
           if (selected) {
-            capture!.retire(seen++, binder, witness, value, undefined, { prefix: path, innerOrdinal: ordinal });
+            capture!.retire(seen++, binder, witness, value, member, { prefix: path, innerOrdinal: ordinal });
           } else {
             if (active.child?.ordinal !== ordinal || active.child.binder !== binder) return invalidate();
             active.child = undefined;

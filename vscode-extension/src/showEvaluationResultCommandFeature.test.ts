@@ -2593,9 +2593,13 @@ it.each([
 });
 
 it.each([
-  ["nested collection", ["nui 1", "const entries: number[] = [2, 3]", "for i in range(min: 0, max: 1, step: 1) {",
-    "  for k in entries {", "    const selected: number = i * 10 + k + 12",
+  ["nested optional collection", ["nui 1", "const entries: number?[] = [2, none, 3]", "for i in range(min: 0, max: 1, step: 1) {",
+    "  for k in entries {", "    const selected: number = i * 10 + (k ?? 0) + 12",
     "    point P = coordinate(x: selected, y: 0)", "  }", "}"]],
+  ["unapproved nested boolean collection", ["nui 1", "const entries: boolean[] = [false, true]",
+    "for i in range(min: 0, max: 1, step: 1) {", "  for k in entries {",
+    "    const selected: number = if (k) { 1 } else { 0 }",
+    "    point P = coordinate(x: selected, y: i)", "  }", "}"]],
   ["multiple Group wrappers", ["nui 1", "for i in range(min: 0, max: 1, step: 1) {",
     "  group Outer {", "    group Inner {", "      if (i > 0) {",
     "        const selected: number = i + 12", "        point P = coordinate(x: selected, y: 0)", "      }", "    }", "  }", "}"]],
@@ -2612,6 +2616,33 @@ it.each([
   pickers[0]!.select(0);
   pickers[0]!.accept();
   expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it("#2468 C3a displays numeric members and distinct nested ordinals on the native command", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const declaration = "    const selected: number = i * 10 + k + 12";
+    const { fixture, run, request, pickers } = setup([
+      "nui 1", "const entries: number[] = [2, 3]", "for i in range(min: 0, max: 1, step: 1) {",
+      "  for k in entries {", declaration, "    point P = coordinate(x: selected, y: 0)", "  }", "}",
+    ].join("\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    fixture.editor.selection.active = { line: 4, character: declaration.indexOf("selected") };
+    await run();
+    const picker = pickers[0]!;
+    expect(picker.items).toMatchObject([
+      { label: "14", detail: "Iteration 1 / 1 (0 / 2)", description: "= i * 10 + k + 12" },
+      { label: "15", detail: "Iteration 1 / 2 (0 / 3)" },
+      { label: "24", detail: "Iteration 2 / 1 (1 / 2)" },
+      { label: "25", detail: "Iteration 2 / 2 (1 / 3)" },
+    ]);
+    expect(request).toHaveBeenCalledOnce();
+    picker.select(2);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("24");
+  } finally { await rust.dispose(); }
 });
 
 it.each(["name", "expression"] as const)("#2468 C3b shows the reached Group/if %s on the registered command", async target => {

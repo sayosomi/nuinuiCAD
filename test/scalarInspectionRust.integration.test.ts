@@ -4600,7 +4600,7 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
       expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
       const line = lines.findIndex(text => text.includes(token));
       const target = queryDslLocalRangeInspectionSite(doc, { line, character: lines[line]!.indexOf(token) + 1 });
-      if (lane === "C3 Group/if wrapper") expect(target?.selected.kind).toBe("const-name");
+      if (lane === "C3 Group/if wrapper" || lane === "C3 nested collection") expect(target?.selected.kind).toBe("const-name");
       else expect(target).toBeNull();
       const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
       if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
@@ -4651,6 +4651,58 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
         }
       } finally { await rust.dispose(); }
     });
+
+  it.each([[false, false], [true, false], [false, true], [true, true]] as const)(
+    "C3a reads each numeric member with its actual nested terminal (ordered=%s, duplicate=%s)", async (ordered, duplicate) => {
+    const carry = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "next total = total + 1", "}"
+    ] : [];
+    const lines = ["nui 1", ...carry, duplicate ? "const entries: number[] = [2, 2]" : "const entries: number[] = [2, 3]",
+      "for i in range(min: 0, max: 1, step: 1) {", "  for k in entries {",
+      "    const selected: number = i * 10 + k + 12", "    point P = coordinate(x: selected, y: 0)", "  }", "}"];
+    const f = fixtureFromSource(lines.join("\n"), true);
+    const opts = optionsFor(f);
+    const line = lines.findIndex(text => text.includes("const selected"));
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const normal = [
+        evaluateElementsReferencePayload(f.elements, opts),
+        await rust.evaluateInput(buildRustEvaluationInput(f.elements, opts)),
+      ];
+      for (const token of ["selected", "+ k"]) {
+        const target = queryDslLocalRangeInspectionSite(f.compiled!.doc, { line, character: lines[line]!.indexOf(token) });
+        if (!target || !target.ancestor || !target.collection) throw new Error("missing admitted nested collection target");
+        const selector = localLoopInspectionSelectorFor(target);
+        const options = { ...opts, localLoopInspectionSelector: selector };
+        const observations = [evaluateElementsReferencePayload(f.elements, options),
+          await rust.evaluateInput(buildRustEvaluationInput(f.elements, options))];
+        for (const [engine, payload] of observations.entries()) {
+          const { localLoopInspectionResult, ...ordinary } = payload;
+          expect(ordinary).toEqual(normal[engine]);
+          expect(localLoopInspectionResult).toMatchObject({
+            selector, status: "complete", failed: false, unreached: false,
+            rows: (token === "selected"
+              ? duplicate ? [14, 14, 24, 24] : [14, 15, 24, 25]
+              : duplicate ? [2, 2, 12, 12] : [2, 3, 12, 13]).map((value, ordinal) => ({
+              ordinal, binder: ordinal % 2, route: ordered ? "ordered" : "generic", terminal: ordered ? "committed" : "retired",
+              path: [{ ordinal: Math.floor(ordinal / 2), binder: Math.floor(ordinal / 2) },
+                { ordinal: ordinal % 2, binder: ordinal % 2 }],
+              member: { kind: "number", value: duplicate ? 2 : 2 + ordinal % 2 }, value: { kind: "number", value },
+            })),
+          });
+          expect(evaluationPayloadToResult(payload).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+          if (!localLoopInspectionResult) throw new Error("missing native selected result");
+          const rejected = { ...localLoopInspectionResult,
+            rows: localLoopInspectionResult.rows.map(row => row.ordinal === 2 ? { ...row, binder: 2 } : row) };
+          expect(evaluationPayloadToResult({ ...payload, localLoopInspectionResult: rejected }).localLoopInspectionResult)
+            .toBeUndefined();
+        }
+      }
+    } finally { await rust.dispose(); }
+  });
 
   it.each([false, true])("C3b compares the Group/if compiled carrier with the admitted direct-if carrier (ordered=%s)", async ordered => {
     const carry = ordered ? [

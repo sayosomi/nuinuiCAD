@@ -28,7 +28,8 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
   if (Object.hasOwn(value, "ancestor")) {
     const ancestor = value.ancestor;
     if (!record(ancestor) || !shape(ancestor, ["ownerId", ...(Object.hasOwn(ancestor, "lineage") ? ["lineage"] : [])]) ||
-        !id(ancestor.ownerId) || ancestor.ownerId === value.ownerStatementId || value.collection !== undefined) return undefined;
+        !id(ancestor.ownerId) || ancestor.ownerId === value.ownerStatementId ||
+        (record(value.collection) && (value.collection.valueType !== "number" || Object.hasOwn(ancestor, "lineage")))) return undefined;
     if (Object.hasOwn(ancestor, "lineage") && (!Array.isArray(ancestor.lineage) || ancestor.lineage.length < 2 ||
         ancestor.lineage.length >= maxNodes || ancestor.lineage.at(-1) !== ancestor.ownerId ||
         !ancestor.lineage.every(entry => id(entry) && entry !== value.ownerStatementId) ||
@@ -109,7 +110,7 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
         !(row.route === "generic" ? row.terminal === "retired" :
           row.route === "ordered" && row.terminal === "committed" && selector.requiresExecutionOrdering) ||
         !validValue(row.value, expected, maxBytes - total) ||
-        (selector.collection && (!validValue(row.member, selector.collection.valueType, maxBytes - total) || row.binder !== row.ordinal)) ||
+        (selector.collection && (!validValue(row.member, selector.collection.valueType, maxBytes - total) || (!selector.ancestor && row.binder !== row.ordinal))) ||
         (selector.selected.kind === "binder" &&
           row.value.value !== (record(row.member) ? row.member.value : row.binder))) return undefined;
     if (selector.ancestor) {
@@ -117,7 +118,8 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
         record(part) && shape(part, ["ordinal", "binder"]) && natural(part.ordinal) &&
         typeof part.binder === "number" && Number.isFinite(part.binder);
       if (!Array.isArray(row.path) || row.path.length !== depth || !row.path.every(step) ||
-          row.path.at(-1)?.binder !== row.binder) return undefined;
+          row.path.at(-1)?.binder !== row.binder ||
+          (selector.collection && row.path.at(-1)?.ordinal !== row.binder)) return undefined;
       const change = previousPath ? row.path.findIndex((part, i) => part.ordinal !== previousPath?.[i]?.ordinal) : 0;
       if (change < 0 || (previousPath && (row.path[change]!.ordinal <= previousPath[change]!.ordinal ||
         row.path.slice(0, change).some((part, i) => part.binder !== previousPath?.[i]?.binder)))) return undefined;

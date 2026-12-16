@@ -433,7 +433,13 @@ impl LocalLoopInspection {
         let ancestor = if let Some(ancestor) = fields.get("ancestor") {
             let fields = ancestor.as_object()?;
             let id = fields.get("ownerId")?.as_str()?;
-            if collection.is_some() || id.is_empty() || id.len() > MAX_BYTES || id == owner {
+            if id.is_empty()
+                || id.len() > MAX_BYTES
+                || id == owner
+                || collection.as_ref().is_some_and(|(_, ty)| {
+                    *ty != ScalarType::Number || fields.contains_key("lineage")
+                })
+            {
                 return None;
             }
             let ids = if let Some(lineage) = fields.get("lineage") {
@@ -527,7 +533,7 @@ impl LocalLoopInspection {
         }
         if !self.valid
             || self.finished
-            || !self.source_matches(template, count, scalar_overrides)
+            || !self.source_matches(template, count, scalar_overrides, parent_depth.is_none())
             || (route == Route::Ordered && !self.ordered_document)
         {
             self.invalidate();
@@ -645,8 +651,14 @@ impl LocalLoopInspection {
         self.invalidate();
     }
 
-    fn source_matches(&self, element: &Value, count: usize, scalar_overrides: bool) -> bool {
-        if let Some((value_id, kind)) = &self.collection {
+    fn source_matches(
+        &self,
+        element: &Value,
+        count: usize,
+        scalar_overrides: bool,
+        selected: bool,
+    ) -> bool {
+        if let Some((value_id, kind)) = self.collection.as_ref().filter(|_| selected) {
             let kind = match kind {
                 ScalarType::Number => "number",
                 ScalarType::Boolean => "boolean",

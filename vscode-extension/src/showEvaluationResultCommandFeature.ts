@@ -373,7 +373,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
           visible.push(publishableResult({
             ...successRowFor(row.value, { expression }),
             ...(distinguish ? { documentationDetail: row.path
-              ? `${text.iteration} ${row.path.map(step => step.ordinal + 1).join(" / ")} (${row.path.map(step => numberText(step.binder)).join(" / ")})`
+              ? `${text.iteration} ${row.path.map(step => step.ordinal + 1).join(" / ")} (${row.path.map((step, index, path) => index === path.length - 1 && row.member
+                ? successRowFor(row.member, { expression }).valueLabel : numberText(step.binder)).join(" / ")})`
               : `${text.iteration} ${row.ordinal + 1} (${row.member
                 ? successRowFor(row.member, { expression }).valueLabel : numberText(row.binder)})` } : {})
           }));
