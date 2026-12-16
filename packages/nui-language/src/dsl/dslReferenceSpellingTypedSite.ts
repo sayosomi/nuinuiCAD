@@ -1935,8 +1935,6 @@ export const localGeneratedPropertySpellingSiteAt = (
       closedScopeId: loop.id, terminalNamespace: undefined } : null;
   }
 
-  if (loop.parentId !== scopeIndex.rootScopeId) return null;
-
   // Select the index token independently, retaining both the template
   // above and the exact root const version captured for this occurrence.
   // Loop-local computed index bindings are not admitted by the Rust route.
@@ -1948,6 +1946,14 @@ export const localGeneratedPropertySpellingSiteAt = (
       indexRead?.resolution !== "resolved" || checked?.kind !== "documentBinding" ||
       checked.bindingId !== index.bindingId || indexRead.name !== index.name ||
       !sameSpan(indexRead.nameSpan, index.nameSpan)) return null;
+  if (loop.parentId !== scopeIndex.rootScopeId) {
+    // The first nested occurrence is already available in the inner loop;
+    // a later ordinal may not be available at the first consumer. Admit
+    // only an independently checked direct immutable zero source here.
+    const indexVersion = compiled.bindingVersions?.versionsById.get(checked.statementId);
+    if (indexVersion?.kind !== "declare" || indexVersion.bindingId !== checked.bindingId ||
+        indexVersion.initializer?.kind !== "numberLiteral" || indexVersion.initializer.value !== 0) return null;
+  }
   const indexPhysical = exactPhysicalSpan(compiled.spans, use, index.nameSpan);
   const indexStart = indexPhysical?.segments.length === 1 ? indexPhysical.segments[0]?.from : undefined;
   const selected = indexStart === undefined ? null : scalarSite(source, compiled, useIndex, indexStart, index);
