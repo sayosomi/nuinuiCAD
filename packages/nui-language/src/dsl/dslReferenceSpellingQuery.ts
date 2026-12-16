@@ -1,5 +1,5 @@
 import { constructionPointSpellingSiteAt } from "./dslReferenceSpellingConstructionPoint";
-import { rootSimpleRecipeHeaderSpellingSiteAt } from "./dslReferenceSpellingRecipeHeader";
+import { rootRecipeNamedPointSpellingSiteAt, rootSimpleRecipeHeaderSpellingSiteAt } from "./dslReferenceSpellingRecipeHeader";
 import { importedPublicPointSpellingEdits } from "./dslReferenceSpellingImportedPoint";
 import { importedModuleCalleeSpellingEdits } from "./dslReferenceSpellingImportedCallee";
 import { localModuleSuppliedArgumentSpellingSiteAt } from "./dslReferenceSpellingModuleSuppliedArgument";
@@ -89,7 +89,7 @@ export const queryDslReferenceSpellingEdits = (
           ? constructionPointSpellingSiteAt(source, compiled, useIndex, caret)
           : null) ?? (use.enclosing ? localModuleBodyPointOffsetSpellingSiteAt(source, compiled, use, useIndex, caret) : null)
     : use?.kind === "transformation" ? rootSimpleRecipeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
-      moduleRecipeNumericSpellingSiteAt(source, compiled, useIndex, caret)
+      rootRecipeNamedPointSpellingSiteAt(source, compiled, use, useIndex, caret) ?? moduleRecipeNumericSpellingSiteAt(source, compiled, useIndex, caret)
       : use?.kind === "typedDeclaration" && use.enclosing ? localGeneratedPropertySpellingSiteAt(source, compiled, useIndex, caret) ??
         localModuleConstInitializerSpellingSiteAt(source, compiled, useIndex, caret)
       : use?.kind === "moduleInstance" ? localModuleCalleeSpellingSiteAt(source, compiled, useIndex, caret) ??
