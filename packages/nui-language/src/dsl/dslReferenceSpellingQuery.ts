@@ -1,5 +1,5 @@
 import { typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
-import { immutableGeometryOperandSpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt } from "./dslReferenceSpellingSite";
+import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
 import { formatDslReferencePath, type DslReferencePath } from "./dslReferenceTokens";
@@ -27,11 +27,12 @@ const statementIndexAt = (compiled: CompiledDslDocument, offset: number) => {
 const groupPath = (
   compiled: CompiledDslDocument,
   namespace: SourceLexicalNamespaceIndex,
-  scopeId: ScopeId | undefined
+  scopeId: ScopeId | undefined,
+  boundary = namespace.scopeIndex.rootScopeId
 ): string[] | null => {
   const groups: string[] = [];
   const index = namespace.scopeIndex;
-  while (scopeId !== index.rootScopeId) {
+  while (scopeId !== boundary) {
     const scope = scopeId === undefined ? undefined : index.scopes.get(scopeId);
     if ((scope?.kind !== "group" && scope?.kind !== "extract") || scope.openingStatementIndex === null || scope.parentId === null) return null;
     const opener = compiled.statements[scope.openingStatementIndex];
@@ -65,27 +66,28 @@ export const queryDslReferenceSpellingEdits = (
   const namespace = compiled.sourceLexicalNamespace;
   if (compiled.majorVersion !== 1 || !map || !namespace) return {};
   const useIndex = extractOperandLookupIndex(compiled.statements, statementIndexAt(compiled, caret));
-  const output = outputOrPlacementReferenceSpellingSiteAt(source, compiled, useIndex, caret);
-  if (!output && groupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex)) === null) return {};
-  const typed = output ? null : typedReferenceSpellingSiteAt(source, compiled, useIndex, caret) ??
+  const mirrorCopy = mirrorCopySpellingSiteAt(source, compiled, useIndex, caret);
+  const special = mirrorCopy ?? outputOrPlacementReferenceSpellingSiteAt(source, compiled, useIndex, caret);
+  if (!special && groupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex)) === null) return {};
+  const typed = special ? null : typedReferenceSpellingSiteAt(source, compiled, useIndex, caret) ??
     immutableGeometryOperandSpellingSiteAt(source, compiled, useIndex, caret);
-  const geometry = typed || output ? null : ordinaryReferenceSpellingSiteAt(source, compiled, useIndex, caret);
-  const site = output ?? typed ?? geometry;
+  const geometry = typed || special ? null : ordinaryReferenceSpellingSiteAt(source, compiled, useIndex, caret);
+  const site = special ?? typed ?? geometry;
   if (!site) return {};
   const lookupIndex = "lookupIndex" in site && typeof site.lookupIndex === "number" ? site.lookupIndex : useIndex;
   const { reference, range, declaration } = site;
   const generatedMember = geometry?.generatedMember;
   const pathOwner = generatedMember && geometry ? geometry.receiver : declaration;
-  const groups = groupPath(compiled, namespace, pathOwner.scopeId);
+  const groups = groupPath(compiled, namespace, pathOwner.scopeId, mirrorCopy?.closedScopeId);
   if (!groups) return {};
   const segments = [...groups, pathOwner.name];
   const provenEdit = (candidate: DslReferencePath): DslReferenceSpellingEdit | undefined => {
     const newText = spell(candidate);
     if (!newText || newText === reference.pathText ||
-        (output?.terminalNamespace === "layer" && !candidate.absolute && candidate.segments.length === 1 &&
+        (special?.terminalNamespace === "layer" && !candidate.absolute && candidate.segments.length === 1 &&
           candidate.segments[0] === "default")) return undefined;
-    if (output) {
-      const proof = resolveSourceLexicalPathSegments(namespace, lookupIndex, candidate, { terminalNamespace: output.terminalNamespace });
+    if (special) {
+      const proof = resolveSourceLexicalPathSegments(namespace, lookupIndex, candidate, { terminalNamespace: special.terminalNamespace });
       const target = proof.segments.at(-1);
       return proof.lookup.kind === "resolved" && target?.kind === declaration.kind && target.statementId === declaration.statementId
         ? { ...range, expectedText: reference.pathText, newText } : undefined;
@@ -101,7 +103,7 @@ export const queryDslReferenceSpellingEdits = (
       : map.elementIdByStatementIndex.get(lookup.declaration.statementIndex) !== geometry?.targetId) return undefined;
     return { ...range, expectedText: reference.pathText, newText };
   };
-  const expand = provenEdit({ absolute: true, segments });
+  const expand = provenEdit({ absolute: mirrorCopy?.closedScopeId === undefined, segments });
   let shorten: DslReferenceSpellingEdit | undefined;
   // A shorter suffix cannot be longer in characters than a suffix that
   // includes it. Try just this declaration's relative path suffixes.

@@ -1,3 +1,4 @@
+import { queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 import { describe, expect, it } from "vitest";
 import {
   compileDslDocument,
@@ -110,6 +111,83 @@ describe("#1741 bare mirrorCopy Group references", () => {
     expect(groups?.map(group => group.segments[0]?.start)).toEqual([
       { x: -2, y: 3 }, { x: -4, y: 6 }, { x: -3, y: 0 }
     ]);
+  });
+
+  it.each([false, true])("#2121 G2 proves the authored mixed list and unchanged expanded order (Module=%s)", inModule => {
+    const group = [
+      "  group Piece {",
+      "    line First = segment(start: (2, 3), end: (7, 11))",
+      "    line Second = segment(start: (4, 6), end: (8, 10))",
+      "  }",
+      "  point AxisA = coordinate(x: 0, y: 0)",
+      "  point AxisB = coordinate(x: 0, y: 100)",
+      "  line Extra = segment(start: (2, 3), end: (7, 11))",
+    ];
+    const relative = "Shell::Piece";
+    const other = inModule ? "Piece" : "::Shell::Piece";
+    const sourceFor = (first: string, neighbor: string) => ["nui 1",
+      ...(inModule ? ["module Panel() {"] : []),
+      "group Shell {", ...group,
+      `  line Copied = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [${first}, ${neighbor}, ${relative}])`,
+      "}", ...(inModule ? ["}", "instance One = Panel()"] : [])
+    ].join("\n");
+    const baseline = sourceFor(relative, "Extra");
+    const variants = [baseline, sourceFor(other, "Extra"),
+      sourceFor(relative, inModule ? "Shell::Extra" : "::Shell::Extra")];
+    const proof = semantic(baseline, true);
+    const firstSlot = baseline.indexOf("baseLines: [") + "baseLines: [".length;
+    const secondSlot = firstSlot + relative.length + 2;
+    for (const [offset, token, direction, expected] of [
+      [firstSlot, relative, inModule ? "shorten" : "expand", variants[1]],
+      [secondSlot, "Extra", "expand", variants[2]]
+    ] as const) {
+      const edit = queryDslReferenceSpellingEdits(snapshot(baseline), proof.compiled, offset + token.length)[direction];
+      expect(edit, `exact authored ${token}`).toMatchObject({
+        from: offset, to: offset + token.length, expectedText: token
+      });
+      const result = baseline.slice(0, edit!.from) + edit!.newText + baseline.slice(edit!.to);
+      expect(result).toBe(expected);
+    }
+    if (inModule) {
+      const unused = baseline.replace("\ninstance One = Panel()", "");
+      const source = snapshot(unused);
+      const edit = queryDslReferenceSpellingEdits(source, compile(unused, true), firstSlot + relative.length).shorten;
+      expect(edit).toEqual({ from: firstSlot, to: firstSlot + relative.length, expectedText: relative, newText: "Piece" });
+    }
+    for (const text of variants) {
+      const compiled = compile(text, true);
+      expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const groupReference = text.indexOf("baseLines: [") + "baseLines: [".length;
+      const definitionName = text.indexOf("group Piece") + "group ".length;
+      const first = text === variants[1] ? other : relative;
+      expect(queryDslDefinition({ source: snapshot(text), position: groupReference + first.length - 1, semantic: semantic(text, true) })?.declarationRange)
+        .toEqual({ from: definitionName, to: definitionName + "Piece".length });
+      const evaluated = evaluateElements(
+        compiled.document!.elements,
+        buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })
+      );
+      expect(evaluated.errors).toEqual([]);
+      const outputs = [...(evaluated.mirrorCopyPreviews?.values() ?? [])];
+      const idOf = (name: string) => compiled.document!.elements.find(element =>
+        element.name === name || element.name.endsWith(" " + name))?.id;
+      expect(outputs).toHaveLength(1);
+      expect(outputs[0]!.groups.map(group => group.sourceElementId)).toEqual(
+        ["First", "Second", "Extra", "First", "Second"].map(idOf));
+      expect(new Set(outputs[0]!.groups.map(group => group.sourceElementId)).size).toBe(3);
+    }
+  });
+
+  it("#2121 G2 refuses to shorten a Group reference into its same-name shadow", () => {
+    const text = ["nui 1", "group Members {", "  line Root = segment(start: (2, 3), end: (8, 3))", "}",
+      "group Local {", "  group Members {", "    line Inner = segment(start: (6, 7), end: (10, 7))", "  }",
+      "  line Copy = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [::Members, Members])", "}"].join("\n");
+    const compiled = compile(text, true);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const selected = text.indexOf("::Members");
+    expect(queryDslReferenceSpellingEdits(snapshot(text), compiled, selected + 4)).toEqual({});
+    const local = text.lastIndexOf("Members]");
+    expect(queryDslReferenceSpellingEdits(snapshot(text), compiled, local + 2).expand)
+      .toMatchObject({ from: local, expectedText: "Members", newText: "::Local::Members" });
   });
 
   it("reports the deprecated spelling on its own source token", () => {

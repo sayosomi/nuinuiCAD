@@ -8,6 +8,7 @@ import { dslValueTypeForParameterDefinition, getParameterDefinitions } from "../
 import { constructionFor } from "./dslConstructions";
 import { parseBezierKnots } from "./dslBezierKnots";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
+import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
@@ -481,6 +482,65 @@ export const outputOrPlacementReferenceSpellingSiteAt = (
       source.normalizedSource.slice(selected.span.from, selected.span.to) !== selected.layer.reference) return null;
   const layer = prove(selected.layer.reference, selected.span, selected.layer.identity, "layer");
   return layer?.declaration.name === selected.layer.name && layer.declaration.scopeId === selected.layer.scopeId ? layer : null;
+};
+
+/** The authored list is in the selected statement. Expanded runtimes are
+ * not member ordinals, and are deliberately never read by this query. */
+export const mirrorCopySpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const statement = compiled.statements[useIndex];
+  const namespace = compiled.sourceLexicalNamespace;
+  const map = compiled.statementMap;
+  if (!compiled.document || !namespace || !map || statement?.kind !== "element" ||
+      statement.type !== "symmetricCopyLine" || statement.construction !== "mirrorCopy" ||
+      statement.sourceRevision !== source.sourceRevision || map.sourceRevision !== source.sourceRevision ||
+      caret < statement.documentRange.from || caret > statement.documentRange.to) return null;
+  const id = map.statementIdByStatementIndex?.get(useIndex);
+  if (!id || map.statementIndexByStatementId?.get(id) !== useIndex) return null;
+  const index = namespace.scopeIndex;
+  const boundaryFor = (start: string | undefined) => {
+    for (let scopeId = start; scopeId;) {
+      const scope = index.scopes.get(scopeId);
+      if (!scope) return null;
+      if (scope.kind === "root" || scope.kind === "module") return scope;
+      if (scope.kind !== "group" && scope.kind !== "extract") return null;
+      scopeId = scope.parentId ?? undefined;
+    }
+    return null;
+  };
+  const boundary = boundaryFor(index.scopeOfStatement.get(useIndex));
+  if (!boundary) return null;
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  const valueSpan = statement.payloadSpans.baseLines;
+  if (!logical || !valueSpan) return null;
+  const members = inlineMembers(logical.logicalText, valueSpan, false);
+  if (!members) return null;
+  const picks = members.flatMap(span => {
+    const physical = exactPhysicalSpan(compiled.spans, statement, span);
+    const range = physical?.segments[0];
+    if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+        classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return [];
+    const raw = logical.logicalText.slice(span.start, span.end);
+    return source.normalizedSource.slice(range.from, range.to) === raw ? [{ raw, span: range }] : [];
+  });
+  const selected = selectDslCaretTarget(picks, caret, source.normalizedSource.length);
+  if (!selected) return null;
+  const parsed = parseDslSourceReference(selected.raw);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== selected.raw || parsed.reference.property !== null ||
+      parsed.reference.occurrenceIndex !== null ||
+      (boundary.kind === "module" && parsed.reference.path.absolute)) return null;
+  const resolved = resolveSourceLexicalPathSegments(namespace, useIndex, parsed.reference.path);
+  const declaration = resolved.segments.at(-1);
+  if (resolved.lookup.kind !== "resolved" || !declaration || boundaryFor(declaration.scopeId)?.id !== boundary.id) return null;
+  if (declaration.kind === "group") {
+    const group = mirrorCopyGroupDeclarationAt(namespace, useIndex, selected.raw);
+    if (group?.statementId !== declaration.statementId) return null;
+  } else if (declaration.kind !== "geometry" || declaration.statement.kind !== "element" ||
+      declaration.statement.type === "symmetricCopyLine" ||
+      !isModuleGeometryInterfaceAssignable(moduleGeometryInterfaceTypeOfElement(declaration.statement), "path")) return null;
+  return { reference: parsed.reference, range: selected.span, declaration, terminalNamespace: undefined,
+    closedScopeId: boundary.kind === "module" ? boundary.id : undefined };
 };
 
 export const ordinaryReferenceSpellingSiteAt = (
