@@ -80,3 +80,32 @@ it.each([false, true])("keeps the authored Module construction input with materi
     }
   }
 });
+
+it.each([false, true])("keeps the exact Module numeric input slot with materialized=%s", materialized => {
+  const fixture = (name: string) => [
+    "nui 1", "module M() {", "  group Band {", "    point A = coordinate(x:7,y:0)",
+    "    point B = offset(from:A,dx:1,dy:0)", `    const Read: number = ${name}#input#dx // keep`,
+    "    point C = coordinate(x:Read,y:0)", "  }", "}", ...(materialized ? ["instance P = M()"] : [])
+  ].join("\n");
+  for (const [name, direction, replacement] of [
+    ["B", "expand", "Band::B"], ["Band::B", "shorten", "B"]
+  ] as const) {
+    const input = fixture(name);
+    const from = input.lastIndexOf(name);
+    const { compiled, query } = compile(input);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: replacement });
+    expect(query(input.lastIndexOf("#dx") + 2)).toEqual({});
+    const after = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(after).toBe(fixture(replacement));
+    for (const candidate of [compiled, compile(after).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      expect(candidate.moduleSemanticAnalysis?.definitionsByStatementId.get("n-input:1")?.bodyStatements
+        .find(row => row.statementIndex === 5)?.scalarExpressions[0]?.expression.geometryProperties[0]).toMatchObject({
+        property: "input.dx",
+        target: { kind: "constructionInputScalarSlot", ownerStatementId: "n-input:4", parameterKey: "dx",
+          statementId: 'module-numeric-input:["n-input:4","dx"]' }
+      });
+    }
+  }
+});

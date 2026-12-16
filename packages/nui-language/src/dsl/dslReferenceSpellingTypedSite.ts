@@ -2178,6 +2178,64 @@ export const localModuleBodyPointOffsetSpellingSiteAt = (
   return { reference: parsed.reference, range, declaration, closedScopeId: owner.bodyScopeId, terminalNamespace: undefined };
 };
 
+/** Borrow the authored Number input property and the exact construction
+ * argument retained by the closed Module compiler, not a runtime binding. */
+const directModuleNumericInputOperandAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  caret: number, initializer: DslSpan, expression: ModuleScalarExpressionSemantic, ownerIndex: number
+) => {
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const useScope = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
+  const ast = expression.ast;
+  if (!map || !namespace || !useScope || expression.type?.kind !== "number" ||
+      ast.kind !== "referenceAccess" || ast.receiver.kind !== "reference" ||
+      !sameSpan(ast.span, initializer) || ast.postfix.length !== 2 ||
+      expression.geometryProperties.length !== 1 || expression.references.length !== 1) return null;
+  const [step, argument] = ast.postfix;
+  if (step?.kind !== "geometry" || step.name !== "input" || step.optional ||
+      argument?.kind !== "geometry" || argument.optional || argument.nameRange.end !== initializer.end ||
+      ast.receiver.nameSpan.end !== step.markerRange.start || step.nameRange.end !== argument.markerRange.start) return null;
+  const site = expression.geometryProperties[0]!;
+  const binding = expression.references[0]!;
+  const slot = site.target;
+  if (site.resolution !== "resolved" || !sameSpan(site.span, initializer) ||
+      !sameSpan(site.elementNameSpan, ast.receiver.nameSpan) || slot?.kind !== "constructionInputScalarSlot" ||
+      binding.resolution !== "resolved" || binding.target?.kind !== "moduleLocal" ||
+      binding.target.statementId !== slot.statementId || binding.target.statementIndex !== slot.statementIndex ||
+      !sameSpan(binding.nameSpan, initializer) ||
+      map.statementIdByStatementIndex?.get(slot.statementIndex) !== slot.ownerStatementId ||
+      map.statementIndexByStatementId?.get(slot.ownerStatementId) !== slot.statementIndex ||
+      moduleOwnerIndexOf(compiled.statements, slot.statementIndex) !== ownerIndex) return null;
+  const producer = compiled.statements[slot.statementIndex];
+  if (producer?.kind !== "element" || producer.extractPart ||
+      namespace.scopeIndex.scopeOfStatement.get(slot.statementIndex) !== useScope) return null;
+  const metadata = constructionInputMetadata(producer, argument.name, compiled.sourceElementsByStatementIndex.get(slot.statementIndex));
+  if (metadata.kind !== "number" || !metadata.authored || metadata.parameterKey !== slot.parameterKey ||
+      !sameSpan(metadata.authored.sourceSpan, slot.authoredSpan)) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, ast.receiver.nameSpan);
+  const whole = exactPhysicalSpan(compiled.spans, use, initializer);
+  const range = physical?.segments[0];
+  const token = whole?.segments[0];
+  if (!range || !token || physical?.sourceRevision !== source.sourceRevision || whole?.sourceRevision !== source.sourceRevision ||
+      physical.segments.length !== 1 || whole.segments.length !== 1 || range.from !== token.from ||
+      source.normalizedSource.slice(range.from, range.to) !== ast.receiver.name ||
+      source.normalizedSource.slice(range.to, token.to) !== `#input#${argument.name}` ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const parsed = parseDslSourceReference(ast.receiver.name);
+  if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.pathText !== ast.receiver.name ||
+      parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return null;
+  const resolve = (path: DslReferencePath) => {
+    if (path.absolute) return null;
+    const next = resolveSourceLexicalPath(namespace, useIndex, path);
+    return next.kind === "resolved" ? next.declaration : null;
+  };
+  const declaration = resolve(parsed.reference.path);
+  if (declaration?.kind !== "geometry" || declaration.scopeId !== useScope ||
+      declaration.statementId !== slot.ownerStatementId || declaration.statementIndex !== slot.statementIndex) return null;
+  return { reference: parsed.reference, range, declaration, candidateProof: (path: DslReferencePath) => resolve(path) === declaration };
+};
+
 const directModuleNumericConstOperandAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
   caret: number, initializer: DslSpan, expression: ModuleScalarExpressionSemantic, ownerIndex: number
@@ -2454,6 +2512,7 @@ export const localModuleConstInitializerSpellingSiteAt = (
   const site = entry?.scalarExpressions.length === 1 ? entry.scalarExpressions[0] : undefined;
   if (!site || site.parameterKey !== null || !sameSpan(site.span, initializer)) return null;
   const selected = directModuleNumericConstOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex) ??
+    directModuleNumericInputOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex) ??
     directModuleRecordFieldOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex) ??
     directModuleCollectionOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex);
   return selected ? { ...selected, closedScopeId, terminalNamespace: undefined } : null;
