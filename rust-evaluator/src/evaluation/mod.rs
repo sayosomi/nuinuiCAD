@@ -3784,19 +3784,48 @@ fn evaluate_document_input_with_scalar_program(
         effective_drawing_modifier_runtime_by_element_id(&input.elements, Some(&drawing_modifiers));
     let activities = effective_activity_by_runtime(&source_effective_drawing_modifier_runtime);
     let group_states = group_state_by_element_id(&input.elements, &activities);
+    let elements_by_id: HashMap<_, _> = input
+        .elements
+        .iter()
+        .enumerate()
+        .filter_map(|(index, element)| element_id(element).map(|id| (id, index)))
+        .collect();
+    let local_loop_inspection = input
+        .inspection_selector
+        .as_ref()
+        .filter(|_| input.evaluation_limit_index.is_none())
+        .and_then(|request| {
+            let inspection = local_loop_inspection::LocalLoopInspection::parse(
+                request,
+                binding_versions.is_some(),
+            )?;
+            let Some((loop_id, instance_id)) = inspection.module_target() else {
+                return input.module_materialization.is_none().then_some(inspection);
+            };
+            let materialization = input.module_materialization.as_ref()?;
+            let [instance] = materialization.instances.as_slice() else {
+                return None;
+            };
+            let owner = binding_versions
+                .as_ref()?
+                .for_group_owners_by_element_id
+                .get(loop_id)?;
+            let element = input.elements.get(*elements_by_id.get(loop_id)?)?;
+            let parent = input.elements.get(*elements_by_id.get(instance_id)?)?;
+            (instance.instance_id == instance_id
+                && instance.instance_path.len() == 1
+                && element_type(parent) == Some("moduleInstance")
+                && element["parentGroupId"].as_str() == Some(instance_id)
+                && owner.module_execution_owner
+                && inspection.matches_module_owner(
+                    &owner.owner_statement_id,
+                    &owner.scope_id,
+                    &owner.iteration_binding_id,
+                ))
+            .then_some(inspection)
+        });
     let mut state = EvaluationState {
-        local_loop_inspection: input
-            .inspection_selector
-            .as_ref()
-            .filter(|_| {
-                input.module_materialization.is_none() && input.evaluation_limit_index.is_none()
-            })
-            .and_then(|request| {
-                local_loop_inspection::LocalLoopInspection::parse(
-                    request,
-                    binding_versions.is_some(),
-                )
-            }),
+        local_loop_inspection,
         effective_style: source_effective_drawing_modifier_runtime,
         lazy_geometry_value_programs: input
             .geometry_value_program
@@ -3812,12 +3841,7 @@ fn evaluate_document_input_with_scalar_program(
             })
             .map(|(source, entry)| (entry.occurrence.clone(), source.clone()))
             .collect(),
-        elements_by_id: input
-            .elements
-            .iter()
-            .enumerate()
-            .filter_map(|(index, element)| element_id(element).map(|id| (id, index)))
-            .collect(),
+        elements_by_id,
         elements: input.elements,
         group_states,
         drawing_modifiers,

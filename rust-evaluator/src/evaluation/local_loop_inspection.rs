@@ -143,7 +143,7 @@ pub(crate) struct LocalConstAddress {
 }
 
 impl LocalConstAddress {
-    fn parse(selection: &Value, ordered: bool) -> Option<Self> {
+    fn parse(selection: &Value, ordered: bool, module: bool) -> Option<Self> {
         let m = selection.as_object()?;
         let statement = m.get("statementId")?.as_str()?;
         let binding = m.get("bindingId")?.as_str()?;
@@ -153,7 +153,10 @@ impl LocalConstAddress {
             || path.len() >= MAX_NODES
             || statement.is_empty()
             || statement.len() > MAX_BYTES
-            || binding.strip_prefix("binding:") != Some(statement)
+            || binding.is_empty()
+            || binding.len() > MAX_BYTES
+            || (!module && binding.strip_prefix("binding:") != Some(statement))
+            || (module && (m.contains_key("lexical") || m.get("valueType")?.as_str()? != "number"))
             || (!expression && (!path.is_empty() || m.get("rootSpan")? != m.get("targetSpan")?))
         {
             return None;
@@ -357,6 +360,7 @@ impl ConditionAddress {
 pub(crate) struct LocalLoopInspection {
     selector: Value,
     owner: String,
+    module_instance: Option<String>,
     ordered_document: bool,
     collection: Option<(String, ScalarType)>,
     ancestor: Option<AncestorState>,
@@ -388,15 +392,44 @@ impl LocalLoopInspection {
         let selector = packet.get("selector")?;
         let fields = selector.as_object()?;
         let owner = fields.get("ownerStatementId")?.as_str()?;
-        if owner.is_empty()
-            || owner.len() > MAX_BYTES
+        let element = fields.get("ownerElementId")?.as_str()?;
+        let scope = fields.get("scopeId")?.as_str()?;
+        let binder = fields.get("iterationBindingId")?.as_str()?;
+        let module_instance = if let Some(instance) = fields.get("moduleInstanceId") {
+            Some(instance.as_str()?)
+        } else {
+            None
+        };
+        if [owner, element, scope, binder]
+            .iter()
+            .any(|id| id.is_empty() || id.len() > MAX_BYTES)
             || fields.len()
                 != 6 + usize::from(fields.contains_key("collection"))
                     + usize::from(fields.contains_key("ancestor"))
-            || fields.get("ownerElementId")?.as_str()? != owner
-            || fields.get("scopeId")?.as_str()? != format!("for:{owner}")
-            || fields.get("iterationBindingId")?.as_str()? != format!("binding:iteration:{owner}")
+                    + usize::from(module_instance.is_some())
             || fields.get("requiresExecutionOrdering")?.as_bool()? != ordered_document
+        {
+            return None;
+        }
+        if let Some(instance) = module_instance {
+            if !ordered_document
+                || instance.is_empty()
+                || instance.len() > MAX_BYTES
+                || owner == element
+                || instance == element
+                || instance == owner
+                || fields.contains_key("collection")
+                || fields.contains_key("ancestor")
+                || !matches!(
+                    fields.get("selected")?.get("kind")?.as_str()?,
+                    "const-name" | "const-expression"
+                )
+            {
+                return None;
+            }
+        } else if element != owner
+            || scope != format!("for:{owner}")
+            || binder != format!("binding:iteration:{owner}")
         {
             return None;
         }
@@ -436,9 +469,11 @@ impl LocalLoopInspection {
         let address = match selection.get("kind")?.as_str()? {
             "binder" if selection.as_object()?.len() == 1 => None,
             "condition" => None,
-            "const-name" | "const-expression" => {
-                Some(LocalConstAddress::parse(selection, ordered_document)?)
-            }
+            "const-name" | "const-expression" => Some(LocalConstAddress::parse(
+                selection,
+                ordered_document,
+                module_instance.is_some(),
+            )?),
             _ => return None,
         };
         if collection.as_ref().is_some_and(|(_, ty)| {
@@ -522,6 +557,7 @@ impl LocalLoopInspection {
         (bytes <= MAX_BYTES).then(|| Self {
             selector: selector.clone(),
             owner: owner.to_owned(),
+            module_instance: module_instance.map(str::to_owned),
             ordered_document,
             collection,
             ancestor,
@@ -545,6 +581,19 @@ impl LocalLoopInspection {
         })
     }
 
+    pub(super) fn module_target(&self) -> Option<(&str, &str)> {
+        Some((
+            self.selector["ownerElementId"].as_str()?,
+            self.module_instance.as_deref()?,
+        ))
+    }
+
+    pub(super) fn matches_module_owner(&self, owner: &str, scope: &str, iteration: &str) -> bool {
+        self.owner == owner
+            && self.selector["scopeId"].as_str() == Some(scope)
+            && self.selector["iterationBindingId"].as_str() == Some(iteration)
+    }
+
     pub(super) fn begin(
         &mut self,
         template: &Value,
@@ -562,7 +611,7 @@ impl LocalLoopInspection {
             .ancestor
             .as_ref()
             .and_then(|a| a.ids.iter().position(|id| id == template_id));
-        if parent_depth.is_none() && template_id != self.owner {
+        if parent_depth.is_none() && self.selector["ownerElementId"].as_str() != Some(template_id) {
             return Observation::None;
         }
         if !self.valid
@@ -652,9 +701,14 @@ impl LocalLoopInspection {
         } else if !ancestors.0.is_empty()
             || !ancestors.1.is_empty()
             || instance_id != Some(template_id)
-            || template
-                .get("parentGroupId")
-                .is_some_and(|value| !value.is_null())
+            || (if let Some(module_instance) = self.module_instance.as_deref() {
+                route != Route::Ordered
+                    || template["parentGroupId"].as_str() != Some(module_instance)
+            } else {
+                template
+                    .get("parentGroupId")
+                    .is_some_and(|value| !value.is_null())
+            })
             || self.invocation.is_some()
         {
             self.invalidate();
@@ -800,6 +854,15 @@ impl LocalLoopInspection {
         let Some(chain) = control.get("ownerChain").and_then(Value::as_array) else {
             return false;
         };
+        if self.module_instance.is_some() {
+            return chain.len() == 1
+                && selected_owner == self.owner
+                && chain[0]["kind"] == "forGroup"
+                && chain[0]["ownerStatementId"] == self.owner
+                && chain[0]["scopeId"] == self.selector["scopeId"]
+                && control["scopeId"] == self.selector["scopeId"]
+                && chain[0]["iterationBindingId"] == self.selector["iterationBindingId"];
+        }
         let ancestors: &[_] = self
             .ancestor
             .as_ref()

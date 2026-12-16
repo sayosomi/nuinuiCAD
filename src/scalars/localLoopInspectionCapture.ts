@@ -7,7 +7,10 @@ const nodeLimit = 20_000;
 const byteLimit = 1_048_576;
 type PrimitiveValue = Extract<ScalarValue, { kind: "number" | "boolean" | "string" }>;
 type MemberType = NonNullable<DslLocalRangeInspectionSite["collection"]>["valueType"];
-export type LocalLoopInspectionSelector = Omit<DslLocalRangeInspectionSite, "token" | "expression" | "sourceRevision">;
+export type LocalLoopInspectionSelector = Omit<DslLocalRangeInspectionSite, "token" | "expression" | "sourceRevision"> & {
+  /** Present only for the already-proved single local Module instance. */
+  moduleInstanceId?: string;
+};
 export const localLoopInspectionSelectorFor = (site: DslLocalRangeInspectionSite): LocalLoopInspectionSelector => ({
   ownerStatementId: site.ownerStatementId,
   ownerElementId: site.ownerElementId,
@@ -84,7 +87,8 @@ export const createLocalLoopInspectionCapture = (
   selector: LocalLoopInspectionSelector,
   prepared: { route: Route; iterationCount?: number }
 ) => {
-  if ((prepared.iterationCount !== undefined && !natural(prepared.iterationCount)) ||
+  if ((selector.moduleInstanceId && prepared.route !== "ordered") ||
+      (prepared.iterationCount !== undefined && !natural(prepared.iterationCount)) ||
       (prepared.iterationCount === undefined && !selector.ancestor) || (prepared.route === "ordered" && !selector.requiresExecutionOrdering) ||
       bytesOf(selector) > byteLimit) return undefined;
   const rows: LocalLoopInspectionRow[] = [];

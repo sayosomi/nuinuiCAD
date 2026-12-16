@@ -365,6 +365,7 @@ pub(crate) struct ValidatedForGroupOwner {
     pub(crate) scope_id: String,
     pub(crate) exit_source_order: usize,
     pub(crate) iteration_binding_id: String,
+    pub(crate) module_execution_owner: bool,
     pub(crate) record_projection: Option<ValidatedRecordIterationProjection>,
 }
 
@@ -2002,6 +2003,7 @@ pub(crate) fn validate_binding_versions_payload(
                         scope_id,
                         exit_source_order,
                         iteration_binding_id,
+                        module_execution_owner,
                         record_projection,
                     },
                 )

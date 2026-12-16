@@ -118,3 +118,27 @@ it("debits every retained ancestry identity before materializing the row", () =>
   expect(result.nodeCount).toBe(19_995);
   expect(result.rows.every(row => row.nodes === 31)).toBe(true);
 });
+
+it("parses only the bounded ordered Module selector shape and echoes the exact instance", async () => {
+  const { parseLocalLoopInspectionSelector, sameLocalLoopInspectionSelector } = await import("./localLoopInspectionPayload");
+  const moduleSelector = {
+    ...selector,
+    moduleInstanceId: "actual-instance",
+    ownerStatementId: "canonical-mutation-owner",
+    ownerElementId: "materialized-loop-element",
+    scopeId: "actual-module-loop-scope",
+    iterationBindingId: "actual-module-binder",
+    requiresExecutionOrdering: true,
+    selected: { ...selector.selected, bindingId: "materialized-binding", statementId: "materialized-declaration" }
+  } as const;
+  const parsed = parseLocalLoopInspectionSelector(moduleSelector);
+  expect(parsed).toEqual(moduleSelector);
+  expect(sameLocalLoopInspectionSelector(parsed, { ...parsed!, moduleInstanceId: "different-instance" })).toBe(false);
+  expect(createLocalLoopInspectionCapture(parsed!, { route: "generic", iterationCount: 1 })).toBeUndefined();
+  expect(parseLocalLoopInspectionSelector({ ...moduleSelector, requiresExecutionOrdering: false })).toBeUndefined();
+  expect(parseLocalLoopInspectionSelector({ ...moduleSelector, moduleInstanceId: moduleSelector.ownerElementId })).toBeUndefined();
+  expect(parseLocalLoopInspectionSelector({ ...moduleSelector, ancestor: { ownerId: "unproved-nesting" } })).toBeUndefined();
+  expect(parseLocalLoopInspectionSelector({ ...moduleSelector, selected: { kind: "binder" } })).toBeUndefined();
+  expect(parseLocalLoopInspectionSelector({ ...moduleSelector, moduleInstanceId: undefined })).toBeUndefined();
+  expect(parseLocalLoopInspectionSelector(selector)).toEqual(selector);
+});

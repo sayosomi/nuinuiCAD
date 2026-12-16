@@ -3143,6 +3143,19 @@ export const evaluateElements = (
       // graph; a same-name value and final document history are not witnesses.
       const localConst = localSelection?.kind === "const-name" || localSelection?.kind === "const-expression"
         ? localSelection : undefined;
+      const moduleInstanceId = localLoopRequest?.moduleInstanceId;
+      const moduleInspectionOwner = moduleInstanceId && localLoopRequest.ownerElementId === sourceForGroup.id &&
+        sourceForGroup.parentGroupId === moduleInstanceId && element.id === sourceForGroup.id &&
+        !ancestorOccurrencePath.length && !ancestorIterationVariables.length &&
+        instanceSnapshots.length === 1 && instanceSnapshots[0]?.instanceId === moduleInstanceId &&
+        instanceSnapshots[0]?.instancePath?.length === 1 &&
+        moduleMutationOwner && mutationOwner === moduleMutationOwner &&
+        moduleMutationOwner.ownerStatementId === localLoopRequest.ownerStatementId &&
+        moduleMutationOwner.scopeId === localLoopRequest.scopeId &&
+        moduleMutationOwner.iterationBindingId === localLoopRequest.iterationBindingId
+        ? moduleMutationOwner : undefined;
+      const inspectionOwnerId = moduleInspectionOwner?.ownerStatementId ?? sourceForGroup.id;
+      const inspectionScope = moduleInspectionOwner?.scopeId ?? `for:${sourceForGroup.id}`;
       const selectedVersion = localConst ? options.bindingVersions?.versionsById.get(localConst.statementId) : undefined;
       const selectedChain = selectedVersion?.control.ownerChain;
       const lexical = localConst?.lexical;
@@ -3150,7 +3163,7 @@ export const evaluateElements = (
       const selectedOwner = selectedChain?.at(lexical?.kind === "if" ? -2 : -1);
       const provenConst = localConst && selectedVersion?.kind === "declare" &&
         selectedVersion.bindingId === localConst.bindingId && selectedVersion.sourceOrder === localConst.sourceOrder &&
-        selectedVersion.scopeId === (lexical?.scopeId ?? `for:${sourceForGroup.id}`) &&
+        selectedVersion.scopeId === (lexical?.scopeId ?? inspectionScope) &&
         selectedChain?.length === (localLoopAncestors?.length ?? 0) + 1 + (lexical?.kind === "if" ? 1 : 0) &&
         (lexical?.kind !== "if" || branchOwner?.kind === "conditionalBranch" && branchOwner.ownerStatementId === lexical.ownerId &&
           branchOwner.scopeId === lexical.scopeId && branchOwner.branch === lexical.branch) &&
@@ -3158,7 +3171,8 @@ export const evaluateElements = (
           const parent = selectedChain[index];
           return parent?.kind !== "forGroup" || parent.ownerStatementId !== id || parent.scopeId !== `for:${id}`;
         }) &&
-        selectedOwner?.kind === "forGroup" && selectedOwner.ownerStatementId === sourceForGroup.id &&
+        selectedOwner?.kind === "forGroup" && selectedOwner.ownerStatementId === inspectionOwnerId &&
+        (!moduleInspectionOwner || selectedOwner.scopeId === inspectionScope && selectedOwner.iterationBindingId === iterationBindingId) &&
         selectedVersion.initialState.kind !== "poisoned" &&
         (localConst.kind === "const-expression" || selectedVersion.declaredType.kind === localConst.valueType) &&
         selectedVersion.initializer?.span.start === localConst.rootSpan.start &&
@@ -3185,10 +3199,11 @@ export const evaluateElements = (
       }
       const observeLocalRange = localLoopRequest && (localSelection?.kind === "binder" || !!conditionRequest || provenConst) &&
         localLoopRequest.ownerElementId === sourceForGroup.id &&
-        localLoopRequest.ownerStatementId === sourceForGroup.id &&
-        (localLoopAncestors ? nestedPath && depth === localLoopAncestors.length
-          : sourceForGroup.id === element.id && sourceForGroup.parentGroupId == null) &&
-        localLoopRequest.scopeId === `for:${sourceForGroup.id}` && localLoopRequest.iterationBindingId === iterationBindingId &&
+        localLoopRequest.ownerStatementId === inspectionOwnerId &&
+        (moduleInstanceId ? !!moduleInspectionOwner && !!provenConst
+          : localLoopAncestors ? nestedPath && depth === localLoopAncestors.length
+            : sourceForGroup.id === element.id && sourceForGroup.parentGroupId == null) &&
+        localLoopRequest.scopeId === inspectionScope && localLoopRequest.iterationBindingId === iterationBindingId &&
         localLoopRequest.requiresExecutionOrdering === linearMutationEnabled &&
         (localLoopRequest.collection
           ? iterationValueOverrides !== undefined && forGroupElement.iterationSource !== undefined &&

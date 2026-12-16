@@ -38,11 +38,20 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
   if (!record(value) || !shape(value, [
     "ownerElementId", "ownerStatementId", "scopeId", "iterationBindingId", "requiresExecutionOrdering", "selected",
     ...(Object.hasOwn(value, "collection") ? ["collection"] : []),
-    ...(Object.hasOwn(value, "ancestor") ? ["ancestor"] : [])
-  ]) || !id(value.ownerStatementId) || value.ownerElementId !== value.ownerStatementId ||
-      value.scopeId !== `for:${value.ownerStatementId}` || value.iterationBindingId !== `binding:iteration:${value.ownerStatementId}` ||
+    ...(Object.hasOwn(value, "ancestor") ? ["ancestor"] : []),
+    ...(Object.hasOwn(value, "moduleInstanceId") ? ["moduleInstanceId"] : [])
+  ]) || !id(value.ownerStatementId) || !id(value.ownerElementId) || !id(value.scopeId) || !id(value.iterationBindingId) ||
       typeof value.requiresExecutionOrdering !== "boolean" || !record(value.selected)) return undefined;
   const selected = value.selected;
+  const moduleOwner = Object.hasOwn(value, "moduleInstanceId");
+  if (moduleOwner) {
+    if (!id(value.moduleInstanceId) || value.moduleInstanceId === value.ownerElementId ||
+        value.moduleInstanceId === value.ownerStatementId || value.ownerElementId === value.ownerStatementId ||
+        !value.requiresExecutionOrdering || Object.hasOwn(value, "collection") || Object.hasOwn(value, "ancestor") ||
+        Object.hasOwn(selected, "lexical") || selected.valueType !== "number" ||
+        (selected.kind !== "const-name" && selected.kind !== "const-expression")) return undefined;
+  } else if (value.ownerElementId !== value.ownerStatementId || value.scopeId !== `for:${value.ownerStatementId}` ||
+      value.iterationBindingId !== `binding:iteration:${value.ownerStatementId}`) return undefined;
   if (Object.hasOwn(value, "collection")) {
     if (!record(value.collection) || !shape(value.collection, ["valueId", "valueType"]) ||
         !id(value.collection.valueId) || !exactMemberType(value.collection.valueType)) return undefined;
@@ -76,7 +85,7 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
     if ((selected.kind !== "const-name" && selected.kind !== "const-expression") ||
         !shape(selected, ["kind", "bindingId", "statementId", "sourceOrder", "valueType", "rootSpan", "targetSpan", "targetPath",
           ...(Object.hasOwn(selected, "lexical") ? ["lexical"] : [])]) ||
-        !id(selected.bindingId) || !id(selected.statementId) || selected.bindingId !== `binding:${selected.statementId}` ||
+        !id(selected.bindingId) || !id(selected.statementId) || (!moduleOwner && selected.bindingId !== `binding:${selected.statementId}`) ||
         !valueKinds.some(kind => kind === selected.valueType) || !Array.isArray(selected.targetPath) ||
         selected.targetPath.length > maxNodes) return undefined;
     if (Object.hasOwn(selected, "lexical")) {
@@ -182,7 +191,7 @@ export const sameLocalLoopInspectionSelector = (
   if (left === right) return true;
   if (!left || !right || left.ownerElementId !== right.ownerElementId ||
       left.ownerStatementId !== right.ownerStatementId || left.scopeId !== right.scopeId ||
-      left.iterationBindingId !== right.iterationBindingId ||
+      left.moduleInstanceId !== right.moduleInstanceId || left.iterationBindingId !== right.iterationBindingId ||
       left.requiresExecutionOrdering !== right.requiresExecutionOrdering ||
       left.collection?.valueId !== right.collection?.valueId || !sameMemberType(left.collection?.valueType, right.collection?.valueType) ||
       left.ancestor?.ownerId !== right.ancestor?.ownerId ||
