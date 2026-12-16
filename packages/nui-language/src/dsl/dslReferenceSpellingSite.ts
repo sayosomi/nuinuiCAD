@@ -542,9 +542,11 @@ export const publicStyleColorSpellingSiteAt = (
   const namespace = compiled.sourceLexicalNamespace;
   const analysis = compiled.moduleSemanticAnalysis;
   const map = compiled.statementMap;
+  const runtime = compiled.moduleRuntimeContext;
   const ownerIndex = use?.enclosing?.statementIndex;
   if (use?.kind !== "modifierProperty" || ownerIndex === undefined || !compiled.document ||
-      !namespace || !analysis || compiled.moduleRuntimeContext || map?.sourceRevision !== source.sourceRevision) return null;
+      !namespace || !analysis || map?.sourceRevision !== source.sourceRevision ||
+      (runtime && (!runtime.valid || analysis.documentId !== runtime.rootDocumentId))) return null;
   const owner = compiled.statements[ownerIndex];
   const ownerId = map.statementIdByStatementIndex?.get(ownerIndex);
   const scopeId = namespace.scopeIndex.scopeOfStatement.get(ownerIndex);
@@ -553,6 +555,9 @@ export const publicStyleColorSpellingSiteAt = (
       (scope?.kind !== "root" && scope?.kind !== "group") ||
       !namespace.declarationsByScopeAndName.get(scope.id)?.get(owner.name)?.some(entry =>
         entry.kind === "style" && entry.statementId === ownerId && entry.statementIndex === ownerIndex)) return null;
+  const root = runtime?.documentFor(runtime.rootDocumentId);
+  if (runtime && (root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
+      root.source.normalizedSource !== source.normalizedSource || root.statementIdByStatementIndex.get(ownerIndex) !== ownerId)) return null;
   const property = use.property;
   if (owner.properties.find(entry => entry.key === property.key) !== property) return null;
   const authored = modifierPublicColorReference(property.key, property.value);
@@ -568,7 +573,7 @@ export const publicStyleColorSpellingSiteAt = (
       source.normalizedSource.slice(range.from, range.to) !== receiver.pathText ||
       classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
   const resolve = (path: DslReferencePath) => {
-    const palette = resolveSourceStylePaletteReceiver(namespace, ownerIndex, path, analysis);
+    const palette = resolveSourceStylePaletteReceiver(namespace, ownerIndex, path, analysis, runtime);
     return palette && resolveSourcePublicStyleColorConst(namespace, palette, member.name);
   };
   const proof = resolve(receiver.path);
@@ -578,11 +583,23 @@ export const publicStyleColorSpellingSiteAt = (
       map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex ||
       proof.backing.statement.kind !== "typedDeclaration" ||
       parseModifierConstLiteral(property.key, proof.backing.statement.initializer).kind !== "fixed") return null;
+  if (runtime) {
+    const identity = proof.instance.callee?.definitionIdentity;
+    const owner = proof.owner;
+    if (!identity || !owner || proof.documentId !== identity.documentId ||
+        owner.documentId !== identity.documentId || proof.definition.identity?.localIdentity !== identity.localIdentity ||
+        root?.statementIdByStatementIndex.get(declaration.statementIndex) !== declaration.statementId ||
+        owner.statementIdByStatementIndex.get(proof.slot.blockStatementIndex) !== proof.slot.blockStatementId ||
+        owner.statementIdByStatementIndex.get(proof.slot.targetStatementIndex) !== proof.backing.statementId ||
+        (owner === root ? owner.source.kind !== "root-current" : owner.source.kind !== "dependency-saved" ||
+          owner.sourceIdentity.kind !== "dependency-saved" ||
+          owner.source.savedSourceFingerprint !== owner.sourceIdentity.savedSourceFingerprint)) return null;
+  }
   const candidateProof = (path: DslReferencePath) => {
     if (path.absolute && source.normalizedSource[range.from - 1] === ":") return false;
     const next = resolve(path);
     return next?.instance === proof.instance && next.definition === proof.definition &&
-      next.slot === proof.slot && next.backing === proof.backing;
+      next.slot === proof.slot && next.backing === proof.backing && next.owner === proof.owner;
   };
   return { reference: parsed.reference, range, declaration, candidateProof, terminalNamespace: undefined };
 };
