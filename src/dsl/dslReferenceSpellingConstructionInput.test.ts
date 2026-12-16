@@ -109,3 +109,32 @@ it.each([false, true])("keeps the exact Module numeric input slot with materiali
     }
   }
 });
+
+it.each([
+  ["B", "expand", "Band::B"], ["Band::B", "shorten", "B"]
+] as const)("keeps a generated owner, its literal occurrence and its input argument: %s", (name, direction, replacement) => {
+  const fixture = (path: string) => [
+    "nui 1", "point A = coordinate(x:7,y:0)", "for i in range(min:0,max:1,step:1) {",
+    "  group Band {", "    point B = offset(from:A,dx:1,dy:i)",
+    `    point C = offset(from:${path}[0]#input#from,dx:2,dy:0) // keep`, "  }", "}"
+  ].join("\n");
+  const input = fixture(name);
+  const from = input.lastIndexOf(name);
+  const { compiled, query } = compile(input);
+  const edit = query(from + 1)[direction];
+  expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: replacement });
+  expect(query(input.indexOf("[0]") + 1)).toEqual({});
+  const after = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+  expect(after).toBe(fixture(replacement));
+  for (const candidate of [compiled, compile(after).compiled]) {
+    expect(candidate.diagnostics).toEqual([]);
+    const semantic = candidate.moduleSemanticAnalysis ?? candidate.sourceSemanticAnalysis;
+    expect(semantic?.rootGeometryReferencesByStatementId.get("n-input:5")?.[0]?.reference.target).toMatchObject({
+      kind: "constructionInput", ownerStatementId: "n-input:4", argument: "from",
+      sourceTarget: { kind: "sourceGeometry", statementId: "n-input:1", stagePath: ["final"] }
+    });
+    expect(candidate.geometryInputTargetsByElementId?.get("n-input:5")?.get("fromPoint")).toMatchObject({
+      kind: "drawable", elementId: "n-input:1", stagePath: ["final"]
+    });
+  }
+});

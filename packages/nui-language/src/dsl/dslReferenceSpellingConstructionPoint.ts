@@ -2,7 +2,7 @@ import { classifyDslCaretHit } from "./dslCaretTarget";
 import { constructionInputMetadata } from "./dslConstructionInputMetadata";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
-import { parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
+import { parseDslAuthoredConstructionInputReference, parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
 import type { DslSpan } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
@@ -49,8 +49,34 @@ export const constructionPointSpellingSiteAt = (
   const range = name?.segments[0];
   if (!token || !range || whole?.sourceRevision !== source.sourceRevision || name?.sourceRevision !== source.sourceRevision ||
       whole.segments.length !== 1 || name.segments.length !== 1 || range.from !== token.from ||
-      text.slice(token.from, token.to) !== reference.source || text.slice(range.to, token.to) !== "#input#from" ||
+      text.slice(token.from, token.to) !== reference.source ||
       classifyDslCaretHit(range, caret, text.length) === "none") return null;
+  const selector = parseDslAuthoredConstructionInputReference(reference.source);
+  if (!selector || selector.property !== "input.from" || selector.pathRange.start !== 0 ||
+      selector.pathRange.end !== range.to - range.from) return null;
+  let loopBoundary: string | undefined;
+  if (selector.occurrenceIndex !== null) {
+    // An indexed construction input does not denote the first instance of a
+    // declaration outside its loop. Only the selected local template is in scope.
+    if (selector.occurrenceIndex !== "0" || text.slice(range.to, token.to) !== "[0]#input#from" ||
+        selector.path.absolute || scope.kind !== "group") return null;
+    const scopes = namespace.scopeIndex;
+    let loop = scope.parentId ? scopes.scopes.get(scope.parentId) : undefined;
+    while (loop?.kind === "group" && loop.parentId) loop = scopes.scopes.get(loop.parentId);
+    if (loop?.kind !== "forGroup" || loop.parentId !== scopes.rootScopeId || loop.openingStatementIndex === null) return null;
+    const header = compiled.statements[loop.openingStatementIndex];
+    const element = compiled.sourceElementsByStatementIndex.get(loop.openingStatementIndex);
+    if (header?.kind !== "element" || header.type !== "forGroup" || header.forSource !== undefined ||
+        header.forCarries?.length || element?.type !== "forGroup" ||
+        typeof element.min !== "number" || typeof element.max !== "number" || typeof element.step !== "number" ||
+        !Number.isFinite(element.min) || !Number.isFinite(element.max) || !Number.isFinite(element.step) ||
+        element.max < element.min || element.step <= 0) return null;
+    for (const key of ["min", "max", "step"] as const) {
+      const authored = header.attrs.find(attribute => attribute.key === key)?.value;
+      if (!authored || !/^-?\d+$/u.test(authored) || Number(authored) !== element[key]) return null;
+    }
+    loopBoundary = loop.id;
+  } else if (text.slice(range.to, token.to) !== "#input#from") return null;
   const read = parseDslSourceReference(text.slice(range.from, range.to));
   if (read.kind !== "valid" || read.reference.property !== null || read.reference.occurrenceIndex !== null ||
       read.reference.pathText !== text.slice(range.from, range.to)) return null;
@@ -87,9 +113,9 @@ export const constructionPointSpellingSiteAt = (
       upstream.geometryKind !== "point" || upstream.pointKey !== undefined ||
       upstream.stagePath?.length !== 1 || upstream.stagePath[0] !== "final") return null;
   const candidateProof = (path: DslReferencePath) => {
-    if (path.absolute && text[range.from - 1] === ":") return false;
+    if (path.absolute && (loopBoundary !== undefined || text[range.from - 1] === ":")) return false;
     const next = resolveSourceLexicalPath(namespace, index, path);
     return next.kind === "resolved" && next.declaration === owner;
   };
-  return { reference: read.reference, range, declaration: owner, terminalNamespace: undefined, candidateProof };
+  return { reference: read.reference, range, declaration: owner, closedScopeId: loopBoundary, terminalNamespace: undefined, candidateProof };
 };
