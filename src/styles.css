@@ -2072,6 +2072,10 @@ textarea {
   stroke-width: 13;
 }
 
+.drawing-overlay .overlay-pick-selected-line:is([data-numeric-reference-candidate="true"], [data-line-pick-candidate="true"]) {
+  stroke: var(--canvas-pick-candidate);
+}
+
 .drawing-overlay .overlay-draft-line-pick {
   stroke: var(--canvas-pick-candidate);
   stroke-linecap: round;
