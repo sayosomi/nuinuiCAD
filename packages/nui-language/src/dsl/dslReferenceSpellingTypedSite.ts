@@ -2774,7 +2774,9 @@ export const moduleRecipeNumericSpellingSiteAt = (
       map.statementIndexByStatementId?.get(ownerId) !== ownerIndex ||
       !statementId || map.statementIndexByStatementId?.get(statementId) !== useIndex ||
       recipe?.sourceStatementId !== statementId || recipe.id !== statementId ||
-      recipe.sourceStatementIndex !== useIndex || !recipe.enabled || recipe.construction !== use.construction) return null;
+      recipe.sourceStatementIndex !== useIndex || !recipe.enabled || recipe.construction !== use.construction ||
+      recipe.operation.kind !== use.construction || recipe.stageName !== transformationPrefixName(useIndex) ||
+      recipe.recipeOwnerPath.length || recipe.runtimeSourceOrder !== undefined || recipe.runtimeInstancePath !== undefined) return null;
   const closedScopeId = `module:${ownerId}`;
   const boundary = namespace.scopeIndex.scopes.get(closedScopeId);
   if (boundary?.kind !== "module" || boundary.openingStatementIndex !== ownerIndex) return null;
@@ -2793,10 +2795,8 @@ export const moduleRecipeNumericSpellingSiteAt = (
     const matches = entry.scalarExpressions.filter(site => site.parameterKey === slot.parameterPath && sameSpan(site.span, range));
     const site = matches.length === 1 ? matches[0] : undefined;
     if (site?.expression.type?.kind !== "number") continue;
-    if (recipe.operation.kind === "move" && slot.parameterPath === "angleDeg") {
-      const numeric = directModuleNumericConstOperandAt(source, compiled, use, useIndex, caret, range, site.expression, ownerIndex);
-      if (numeric) picks.push({ ...numeric, span: numeric.range });
-    }
+    const numeric = directModuleNumericConstOperandAt(source, compiled, use, useIndex, caret, range, site.expression, ownerIndex);
+    if (numeric) picks.push({ ...numeric, span: numeric.range });
     for (const property of site.expression.geometryProperties) {
       const span = property.elementNameSpan;
       const target = property.target;

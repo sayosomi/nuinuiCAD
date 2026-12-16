@@ -47,3 +47,47 @@ it("does not manufacture a root reference for a closed angle slot", () => {
   expect(compiled.diagnostics.some(d => d.severity === "error")).toBe(true);
   expect(query(input.indexOf("::angle") + 2)).toEqual({});
 });
+
+it.each([
+  ["extend Edge#end(to:(VALUE,0))", "point.x"],
+  ["extend Edge#end(to:(0,VALUE))", "point.y"],
+  ["move Edge(from:(VALUE,0),to:(20,0))", "startPoint.x"],
+  ["move Edge(from:(0,VALUE),to:(0,10))", "startPoint.y"],
+  ["move Edge(from:(0,0),to:(VALUE,0))", "endPoint.x"],
+  ["move Edge(from:(0,0),to:(0,VALUE))", "endPoint.y"],
+  ["move Edge(from:(0,0),to:(0,0),scale:VALUE)", "scale"],
+  ["mirrorMove Edge(axis1:(VALUE,0),axis2:(3,10))", "axisPoint1.x"],
+  ["mirrorMove Edge(axis1:(3,VALUE),axis2:(3,10))", "axisPoint1.y"],
+  ["mirrorMove Edge(axis1:(3,0),axis2:(VALUE,10))", "axisPoint2.x"],
+  ["mirrorMove Edge(axis1:(3,0),axis2:(3,VALUE))", "axisPoint2.y"]
+] as const)("edits only the direct Module scalar %s (%s)", (operation, key) => {
+  const fixture = (path: string) => [
+    "nui 1", "const dx: number = 3", "module Piece() {", "  group Band {",
+    "    const dx: number = 3",
+    key === "point.y" ? "    line Edge = segment(start:(0,0),end:(0,12))" : "    line Edge = segment(start:(0,0),end:(12,0))",
+    `    ${operation.replace("VALUE", path)} // keep`, "  }", "}"
+  ].join("\n");
+  for (const [path, direction, replacement] of [
+    ["dx", "expand", "Band::dx"], ["Band::dx", "shorten", "dx"]
+  ] as const) {
+    const input = fixture(path);
+    const { compiled, query } = compile(input);
+    const from = input.lastIndexOf(path);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+    const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(changed).toBe(fixture(replacement));
+    for (const candidate of [compiled, compile(changed).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      const entry = candidate.moduleSemanticAnalysis?.definitionsByStatementId.get("r-mod-n:2")?.bodyStatements
+        .find(statement => statement.statementIndex === 6);
+      expect(entry?.scalarExpressions.find(slot => slot.parameterKey === key)?.expression.references).toMatchObject([
+        { resolution: "resolved", target: { kind: "moduleLocal", statementId: "r-mod-n:4" } }
+      ]);
+      expect(candidate.sourceTransformationSpelling?.recipesByStatementIndex.get(6)).toMatchObject({
+        sourceStatementId: "r-mod-n:6", stageName: "$prefix:6",
+        targets: [{ ownerId: "r-mod-n:5" }]
+      });
+    }
+  }
+});
