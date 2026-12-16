@@ -54,11 +54,11 @@ it("does not admit an absolute root capture in the closed Module", () => {
   expect(query(source.lastIndexOf("::width") + 2)).toEqual({});
 });
 
-it("does not widen the adapter to complex expressions", () => {
-  const source = text("width + 1", false);
+it("does not infer a compiler guard from an unfixed condition", () => {
+  const source = text("if (width > 0) { width } else { 1 }", false);
   const { compiled, query } = compile(source);
   expect(compiled.diagnostics).toEqual([]);
-  expect(query(source.lastIndexOf("width + 1") + 1)).toEqual({});
+  expect(query(source.lastIndexOf("width") + 1)).toEqual({});
 });
 
 it.each([
@@ -91,3 +91,30 @@ it.each([
     expect(input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to)).toBe(fixture(replacement));
   }
 });
+
+it.each(["${value}+P#x+width", "if (true) { ${value}+P#x } else { 30 }", "if (false) { ${value}+P#x } else { 30 }"])(
+  "preserves one closed Module Number operand in %s", expression => {
+    const fixture = (path: string) => [
+      "nui 1", "const width: number = 91", "module Piece() {", "  group Band {",
+      "    const width: number = 7", "    point P = coordinate(x:2,y:0)",
+      `    const Local: number = ${expression.replace("${value}", path)} // keep`,
+      "    point Result = coordinate(x:Local,y:0)", "  }", "}"
+    ].join("\n");
+    for (const [path, direction, replacement] of [
+      ["width", "expand", "Band::width"], ["Band::width", "shorten", "width"]
+    ] as const) {
+      const input = fixture(path);
+      const { compiled, query } = compile(input);
+      const from = input.indexOf(path, input.indexOf("const Local"));
+      const edit = query(from + 1)[direction];
+      expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+      const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+      expect(changed).toBe(fixture(replacement));
+      for (const candidate of [compiled, compile(changed).compiled]) {
+        expect(candidate.diagnostics).toEqual([]);
+        const site = candidate.moduleSemanticAnalysis?.definitionsByStatementId.get("m1:2")?.bodyStatements
+          .find(statement => statement.statementIndex === 6)?.scalarExpressions[0]?.expression;
+        expect(site?.references[0]?.target).toMatchObject({ kind: "moduleLocal", statementId: "m1:4" });
+      }
+    }
+  });

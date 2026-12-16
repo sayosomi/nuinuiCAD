@@ -49,3 +49,34 @@ it("preserves the existing ordinary sourceName route", () => {
   const { query } = compile(input);
   expect(query(input.lastIndexOf("::Band::Width") + 2).shorten?.newText).toBe("Width");
 });
+
+it.each(["nameOf", "sourceName"] as const)("keeps the closed Module %s operand and its reported name", call => {
+  const fixture = (path: string) => [
+    "nui 1", "const Width: number = 91", "module Picture() {", "  group Band {",
+    "    const Width: number = 7", `    const Local: ${call === "nameOf" ? "string" : "string?"} = ${call}(${path}) // keep`,
+    "  }", "}"
+  ].join("\n");
+  for (const [path, direction, replacement] of [
+    ["Width", "expand", "Band::Width"], ["Band::Width", "shorten", "Width"]
+  ] as const) {
+    const input = fixture(path);
+    const { compiled, query } = compile(input);
+    const from = input.lastIndexOf(path);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+    const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(changed).toBe(fixture(replacement));
+    expect(query(input.indexOf(`${call}(`) + 1)).toEqual({});
+    for (const candidate of [compiled, compile(changed).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      const expression = candidate.moduleSemanticAnalysis?.definitionsByStatementId.get("n-name:2")?.bodyStatements
+        .find(stmt => stmt.statementIndex === 5)?.scalarExpressions[0]?.expression;
+      if (call === "nameOf") expect(expression?.staticNames).toMatchObject([
+        { value: "Width", target: { kind: "local", statementId: "n-name:4" } }
+      ]);
+      else expect(expression?.references).toMatchObject([
+        { target: { kind: "moduleLocal", statementId: "n-name:4" } }
+      ]);
+    }
+  }
+});

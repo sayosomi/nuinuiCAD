@@ -309,7 +309,7 @@ type AuthoredRead = {
 
 const authoredScalarReadAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement,
-  caret: number, expression: ModuleScalarExpressionSemantic, boundedRecipeOperand = false
+  caret: number, expression: ModuleScalarExpressionSemantic, boundedNumericOperand = false
 ): AuthoredRead | undefined => {
   const hits: AuthoredRead[] = [];
   const project = (span: DslSpan) => exactPhysicalSpan(compiled.spans, use, span);
@@ -318,7 +318,7 @@ const authoredScalarReadAt = (
   const visit = (node: ScalarExpressionAst, binder: LocalBinder | null): void => {
     const projected = project(node.span);
     if (projected?.sourceRevision !== source.sourceRevision || !projected.segments.some(touches)) return;
-    if (boundedRecipeOperand && node.kind === "valueIf") {
+    if (boundedNumericOperand && node.kind === "valueIf") {
       // A literal guard keeps the activation condition fixed. The selected branch
       // still needs its own authored binding proof, including when inactive.
       if (node.condition.kind !== "booleanLiteral" || !node.elseBranch) return;
@@ -326,10 +326,10 @@ const authoredScalarReadAt = (
       visit(node.elseBranch, binder);
       return;
     }
-    if (boundedRecipeOperand && node.kind !== "reference" && node.kind !== "unary" && node.kind !== "binary" &&
+    if (boundedNumericOperand && node.kind !== "reference" && node.kind !== "unary" && node.kind !== "binary" &&
         node.kind !== "group") return;
-    if (boundedRecipeOperand && node.kind === "binary" && !["+", "-", "*", "/", "%", "^"].some(op => op === node.operator)) return;
-    if (boundedRecipeOperand && node.kind === "unary" && node.operator !== "+" && node.operator !== "-") return;
+    if (boundedNumericOperand && node.kind === "binary" && !["+", "-", "*", "/", "%", "^"].some(op => op === node.operator)) return;
+    if (boundedNumericOperand && node.kind === "unary" && node.operator !== "+" && node.operator !== "-") return;
     switch (node.kind) {
       case "reference": {
         const physical = project(node.nameSpan);
@@ -2319,14 +2319,14 @@ const modulePrimitiveConstReference = (
 const directModulePrimitiveConstOperandAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
   caret: number, initializer: DslSpan, expression: ModuleScalarExpressionSemantic, ownerIndex: number,
-  allowRecipeOperand = false
+  allowBoundedNumericOperand = false
 ) => {
   const kind = expression.type?.kind;
   if ((kind !== "number" && kind !== "boolean" && kind !== "string") ||
-      (allowRecipeOperand && kind !== "number") || !sameSpan(expression.ast.span, initializer)) return null;
+      (allowBoundedNumericOperand && kind !== "number") || !sameSpan(expression.ast.span, initializer)) return null;
   if (expression.ast.kind === "reference") {
     if (!sameSpan(expression.ast.nameSpan, initializer) || expression.references.length !== 1) return null;
-  } else if (!allowRecipeOperand || !expression.authoredReferenceRoles) return null;
+  } else if (!allowBoundedNumericOperand || !expression.authoredReferenceRoles) return null;
   const chosen = authoredScalarReadAt(source, compiled, use, caret, expression, true);
   return chosen && !chosen.binder
     ? modulePrimitiveConstReference(source, compiled, use, useIndex, expression, chosen.node, kind, ownerIndex)
@@ -2684,6 +2684,59 @@ const directModuleCollectionAliasOperandAt = (
     candidateProof: (path: DslReferencePath) => prove(path) === declaration } : null;
 };
 
+/** Static names select the name operand, not a runtime scalar value use.
+ * In a closed Module both retained routes must match the exact local Number. */
+const localModuleStaticNameOperandAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  caret: number, initializer: DslSpan, expression: ModuleScalarExpressionSemantic, ownerIndex: number
+) => {
+  const ast = expression.ast;
+  if (!expression.authoredReferenceRoles || ast.kind !== "call" || !sameSpan(ast.span, initializer) ||
+      ast.args.length !== 1 || (ast.name !== "nameOf" && ast.name !== "sourceName")) return null;
+  const argument = ast.args[0];
+  if (argument?.kind !== "positional" || argument.expression.kind !== "reference") return null;
+  const node = argument.expression;
+  if (node.localArgumentDotSpan || !sameSpan(node.span, node.nameSpan) || !sameSpan(argument.span, node.span)) return null;
+  if (ast.name === "sourceName") {
+    if (expression.type?.kind !== "optional" || expression.type.valueType.kind !== "string" ||
+        expression.references.length !== 1 || expression.staticNames?.length) return null;
+    const selected = modulePrimitiveConstReference(source, compiled, use, useIndex, expression, node, "number", ownerIndex);
+    return selected && classifyDslCaretHit(selected.range, caret, source.normalizedSource.length) !== "none" ? selected : null;
+  }
+
+  const sites = expression.staticNames;
+  const known = sites?.length === 1 ? sites[0] : undefined;
+  const target = known?.target;
+  const namespace = compiled.sourceLexicalNamespace;
+  const map = compiled.statementMap;
+  const scope = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
+  if (expression.type?.kind !== "string" || expression.references.length || !namespace || !map || !scope ||
+      !known || target?.kind !== "local" || !sameSpan(known.callSpan, initializer) || !sameSpan(known.nameSpan, node.nameSpan))
+    return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, node.nameSpan);
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== node.name ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const read = parseDslSourceReference(node.name);
+  if (read.kind !== "valid" || read.reference.path.absolute || read.reference.pathText !== node.name ||
+      read.reference.property !== null || read.reference.occurrenceIndex !== null) return null;
+  const prove = (path: DslReferencePath) => {
+    if (path.absolute) return null;
+    const found = resolveSourceLexicalPath(namespace, useIndex, path);
+    const declaration = found.kind === "resolved" ? found.declaration : null;
+    return declaration?.kind === "typedDeclaration" && declaration.scopeId === scope && declaration.name === known.value &&
+      declaration.statement.kind === "typedDeclaration" && declaration.statement.bindingKind === "const" &&
+      declaration.statement.valueType?.kind === "number" && declaration.statementId === target.statementId &&
+      declaration.statementIndex < useIndex && map.statementIdByStatementIndex?.get(declaration.statementIndex) === target.statementId &&
+      map.statementIndexByStatementId?.get(target.statementId) === declaration.statementIndex &&
+      moduleOwnerIndexOf(compiled.statements, declaration.statementIndex) === ownerIndex ? declaration : null;
+  };
+  const declaration = prove(read.reference.path);
+  return declaration ? { reference: read.reference, range, declaration,
+    candidateProof: (path: DslReferencePath) => prove(path) === declaration } : null;
+};
+
 /** M1's simple initializer uses the same authored body even if the closed
  * Module has never been instantiated. Use the exact local scalar or
  * Record field, literal index, or same-definition geometry value. */
@@ -2694,9 +2747,11 @@ export const localModuleConstInitializerSpellingSiteAt = (
   const map = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  const kind = use?.kind === "typedDeclaration" ? use.valueType?.kind : undefined;
+  const type = use?.kind === "typedDeclaration" ? use.valueType : undefined;
+  const kind = type?.kind;
+  const optionalString = type?.kind === "optional" && type.valueType.kind === "string";
   if (use?.kind !== "typedDeclaration" || use.bindingKind !== "const" ||
-      (kind !== "number" && kind !== "boolean" && kind !== "string" && kind !== "point" && kind !== "line" && kind !== "record" && kind !== "array") ||
+      (kind !== "number" && kind !== "boolean" && kind !== "string" && kind !== "point" && kind !== "line" && kind !== "record" && kind !== "array" && !optionalString) ||
       !use.payloadSpans.initializer || use.sourceRevision !== source.sourceRevision ||
       !compiled.document || compiled.moduleRuntimeContext || !analysis || !namespace || !map ||
       map.sourceRevision !== source.sourceRevision) return null;
@@ -2730,7 +2785,11 @@ export const localModuleConstInitializerSpellingSiteAt = (
   }
   const site = entry?.scalarExpressions.length === 1 ? entry.scalarExpressions[0] : undefined;
   if (!site || site.parameterKey !== null || site.expression.type?.kind !== kind || !sameSpan(site.span, initializer)) return null;
-  const selected = directModulePrimitiveConstOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex) ??
+  if (kind === "string" || optionalString) {
+    const named = localModuleStaticNameOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex);
+    if (named || optionalString) return named ? { ...named, closedScopeId, terminalNamespace: undefined } : null;
+  }
+  const selected = directModulePrimitiveConstOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex, kind === "number") ??
     directModuleNumericInputOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex) ??
     directModuleRecordFieldOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex) ??
     directModuleCollectionOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex);
