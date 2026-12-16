@@ -6309,7 +6309,7 @@ export const activate = (
       void session.panel.webview.postMessage({
         type: "canvasCommand",
         commandId,
-        hostDocumentUri: session.documentUri,
+        hostDocumentUri: session.hostDocumentUri,
         sourcePosition: sourceAuthoringPositionFeature.explicitEditorPositionFor(session.document),
         snapshotSelection: {
           incarnationId,

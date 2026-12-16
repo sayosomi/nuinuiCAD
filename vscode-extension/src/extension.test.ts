@@ -3131,6 +3131,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#2086 no-selection shortcut", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, emptyCopyProbe: true, expected: ["Straight"] },
     { name: "#1761 standalone", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Straight"] },
     { name: "#2161 multiple Canvas selections and held native Snapshot", snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#1716 exact aliased Canvas Snapshot", aliasRoot: true, snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#2161 multiple imported Canvas selections", multiCopyProbe: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#2161 identity-only multi selection (graph before Rust)", multiCopyProbe: true, imported: false, generated: true, identityOnly: true, rustBeforeGraph: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#2161 identity-only multi selection (Rust before graph)", multiCopyProbe: true, imported: false, generated: true, identityOnly: true, rustBeforeGraph: true, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
@@ -4039,6 +4040,7 @@ describe("VS Code production document lifecycle", () => {
           await invokeSnapshot();
           expect(heldSnapshots).toHaveLength(1);
           expect(heldSnapshots[0]).toMatchObject({
+            hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)),
             sourcePosition: { documentVersion: 1, line: startCursor, character: 0 },
             snapshotSelection: { generation: latestObservation()?.nativeSelection?.generation }
           });
@@ -4070,6 +4072,7 @@ describe("VS Code production document lifecycle", () => {
           expect(commits()[0]).toMatchObject({
             mutationKind: "text-insertion",
             expectedDocumentVersion: 1,
+            hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)),
             textInsertion: { originalSourceText: source, offset, insertedText },
             sourceText: source.slice(0, offset) + insertedText + source.slice(offset)
           });
