@@ -1043,6 +1043,16 @@ export const eagerRecipeMeasurementDependencies = (expression: TypedScalarExpres
   return dependencies;
 };
 
+/** Module recipe admission is restricted to a direct eager pathDistance call.
+ * The materializer proves that its resolved drawable operands belong to the
+ * exact instance; the graph consumes the same existing stage-dependency walk. */
+export const eagerDirectPathDistanceRecipeDependencies = (expression: TypedScalarExpression) => {
+  if (expression.kind !== "call" || expression.target?.kind !== "builtin" ||
+      expression.target.name !== "pathDistance" || expression.args.length !== 3) return undefined;
+  const dependencies = eagerRecipeMeasurementDependencies(expression);
+  return dependencies?.length === 3 ? dependencies : undefined;
+};
+
 const collectStructuredGeometryDependencies = (
   value: unknown,
   result: StructuredGeometryDependency[],
@@ -2646,8 +2656,12 @@ export const buildTypedDependencyGraph = ({
         : []);
     // Builtins carry their own resolved targets, including an exact earlier
     // stage for a self-read. No source-spelling check applies to these operands.
-    const measurementDependencies = recipe.runtimeInstancePath ? [] : recipeScalarBindings.flatMap(({ binding }) =>
-      binding.typedExpression ? eagerRecipeMeasurementDependencies(binding.typedExpression) ?? [] : []);
+    const measurementDependencies = recipeScalarBindings.flatMap(({ binding }) => {
+      if (!binding.typedExpression) return [];
+      return recipe.runtimeInstancePath
+        ? (binding.references.length === 0 ? eagerDirectPathDistanceRecipeDependencies(binding.typedExpression) ?? [] : [])
+        : eagerRecipeMeasurementDependencies(binding.typedExpression) ?? [];
+    });
     const argumentDependencies = dedupe([...operationDependencies(recipe.operation), ...typedArgumentDependencies, ...measurementDependencies],
       (dependency) => `${dependency.ownerId}|${dependency.stagePath.join(".")}`);
     const geometryValuePrerequisites = dedupe(pointAnchorsIn(recipe.operation).flatMap(anchor => anchor.mode === "geometryValue" ? [anchor.occurrence] : []), geometryValueOccurrenceKey);
