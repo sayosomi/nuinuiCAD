@@ -378,7 +378,7 @@ export const pointOffsetSpellingSiteAt = (
 
 /** Output and placement arrays are appended in source order by the compiler.
  * Borrow stable statement IDs, not the authored ordinal of a filtered product. */
-const orderedProductFor = <T extends { id: string }>(
+export const orderedProductFor = <T extends { id: string }>(
   products: readonly T[], reverse: ReadonlyMap<string, number>, statementIndex: number, id: string
 ): T | null => {
   let low = 0, high = products.length;

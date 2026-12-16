@@ -21,7 +21,7 @@ import { isModuleShorthandArgument } from "./dslModuleParser";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { coordinateComponent } from "./dslParameterSpanScanner";
-import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, pointOffsetSpellingSiteAt, rootGeometrySpellingEndpoint } from "./dslReferenceSpellingSite";
+import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, orderedProductFor, pointOffsetSpellingSiteAt, rootGeometrySpellingEndpoint } from "./dslReferenceSpellingSite";
 import { resolveLocalReferenceNameDeclaration } from "./dslReferenceNameSemantics";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
@@ -2163,24 +2163,14 @@ export const moduleRecipeNumericSpellingSiteAt = (
 
 /** Source and compiler must independently agree on the current authored
  * token and its actual declaration version before any alternate is tried. */
-/** Match the range maximum to the actual compiled numeric slot at the
- * header's scope and execution position, before its iteration binding. */
-const rootRangeMaximumSpellingSiteAt = (
-  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
+const directNumericHeaderSlotSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  key: string, scopeId: string, sourceOrder: number, caret: number
 ) => {
-  if (use.kind !== "element" || use.type !== "forGroup" || !use.opensBlock || use.forSource !== undefined ||
-      use.forCarries?.length || !compiled.document || compiled.moduleRuntimeContext) return null;
-  const map = compiled.statementMap;
-  const namespace = compiled.sourceLexicalNamespace;
-  const scopeId = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
-  const slot = attributeValueSpan(use, "max");
-  const id = map?.elementIdByStatementIndex.get(useIndex);
-  const info = id ? map?.byElementId.get(id) : undefined;
-  if (!map || !namespace || !scopeId || namespace.scopeIndex.scopes.get(scopeId)?.kind !== "group" ||
-      !slot || !id || info?.sourceRevision !== source.sourceRevision || info.statementIndex !== useIndex ||
-      compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== id) return null;
-  const numeric = compiled.numericBindings?.get(propertyBindingOccurrenceKey(useIndex, "max"));
-  if (numeric?.parameterKey !== "max" || numeric.typedExpression?.kind !== "reference" ||
+  const slot = attributeValueSpan(use, key);
+  if (!slot) return null;
+  const numeric = compiled.numericBindings?.get(propertyBindingOccurrenceKey(useIndex, key));
+  if (numeric?.parameterKey !== key || numeric.typedExpression?.kind !== "reference" ||
       numeric.typedExpression.type?.kind !== "number" || !numeric.typedExpression.bindingId ||
       numeric.typedExpression.nameSpan.start !== 0 || numeric.typedExpression.nameSpan.end !== slot.end - slot.start ||
       numeric.references.length !== 1) return null;
@@ -2191,9 +2181,6 @@ const rootRangeMaximumSpellingSiteAt = (
       proof.site.scopeId !== scopeId || proof.name !== node.name || proof.bindingId !== node.bindingId ||
       proof.physicalNameSpan?.sourceRevision !== source.sourceRevision || proof.physicalNameSpan.segments.length !== 1 ||
       proof.physicalNameSpan.segments[0]?.from !== selected.span.from || proof.physicalNameSpan.segments[0].to !== selected.span.to) return null;
-  const sourceOrder = compiled.scalarExecutionPositionByRuntimeElementId?.get(id) ??
-    (compiled.bindingVersions?.requiresExecutionOrdering ? undefined : info.statementIndex);
-  if (sourceOrder === undefined) return null;
   const result = resolvedScalarOccurrenceSpellingAt(source, compiled, use, useIndex, caret, {
     selected, nameSpan: slot, resolutionSite: { scopeId, statementIndex: useIndex },
     ownerSite: { kind: "ownerless" }, sourceOrder
@@ -2203,6 +2190,43 @@ const rootRangeMaximumSpellingSiteAt = (
   const separated = /\s/u.test(logical?.logicalText[slot.start - 1] ?? "");
   return { ...result, bindingProof: (name: string) =>
     (!name.startsWith("::") || separated) && result.bindingProof(name) };
+};
+
+/** Match the range maximum to the actual compiled numeric slot at the
+ * header's scope and execution position, before its iteration binding. */
+const rootRangeMaximumSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
+) => {
+  if (use.kind !== "element" || use.type !== "forGroup" || !use.opensBlock || use.forSource !== undefined ||
+      use.forCarries?.length || !compiled.document || compiled.moduleRuntimeContext) return null;
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const scopeId = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
+  const id = map?.elementIdByStatementIndex.get(useIndex);
+  const info = id ? map?.byElementId.get(id) : undefined;
+  if (!map || !namespace || !scopeId || namespace.scopeIndex.scopes.get(scopeId)?.kind !== "group" ||
+      !id || info?.sourceRevision !== source.sourceRevision || info.statementIndex !== useIndex ||
+      compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== id) return null;
+  const sourceOrder = compiled.scalarExecutionPositionByRuntimeElementId?.get(id) ??
+    (compiled.bindingVersions?.requiresExecutionOrdering ? undefined : info.statementIndex);
+  return sourceOrder === undefined ? null
+    : directNumericHeaderSlotSpellingAt(source, compiled, use, useIndex, "max", scopeId, sourceOrder, caret);
+};
+
+const rootSvgMarginSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  statementId: string, caret: number
+) => {
+  if (use.kind !== "svg" || compiled.moduleRuntimeContext || !compiled.document) return null;
+  const scope = compiled.sourceLexicalNamespace?.scopeIndex;
+  const reverse = compiled.statementMap?.statementIndexByStatementId;
+  if (!scope || !reverse || scope.scopeOfStatement.get(useIndex) !== scope.rootScopeId ||
+      compiled.statementMap?.byKey.get(`svg:${statementId}`)?.statementIndex !== useIndex) return null;
+  const output = orderedProductFor(compiled.document.svgOutputs, reverse, useIndex, statementId);
+  if (!output) return null;
+  // The output collector owns this statement position; no geometry or
+  // placement runtime ordinal participates in reading a root const here.
+  return directNumericHeaderSlotSpellingAt(source, compiled, use, useIndex, "margin", scope.rootScopeId, useIndex, caret);
 };
 
 /** C: in an exact root branch, Example, or simple range-loop body, a direct
@@ -2378,7 +2402,8 @@ export const typedReferenceSpellingSiteAt = (
   if (!semantic || semantic.documentId !== documentId) return null;
   const retained = rootFoldedNameOfSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     rootNumericConstructionInputSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
-    rootRangeMaximumSpellingSiteAt(source, compiled, use, useIndex, caret);
+    rootRangeMaximumSpellingSiteAt(source, compiled, use, useIndex, caret) ??
+    rootSvgMarginSpellingSiteAt(source, compiled, use, useIndex, statementId, caret);
   if (retained) return retained;
   const versionFor = (bindingId: string) => {
     const ids = graph?.versionIdsByBindingId.get(bindingId);
