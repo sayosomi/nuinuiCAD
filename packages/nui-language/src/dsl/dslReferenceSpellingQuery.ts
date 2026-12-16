@@ -6,7 +6,7 @@ import { localModuleSuppliedArgumentSpellingSiteAt } from "./dslReferenceSpellin
 import { localModuleCalleeSpellingSiteAt } from "./dslReferenceSpellingModuleCallee";
 import { moduleExportReferenceSpellingEdits } from "./dslReferenceSpellingModuleExport";
 import { localControlledConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, moduleRecipeNumericSpellingSiteAt, rootModuleNumericArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
-import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt, publicLayerVisibilityReceiverSpellingSiteAt } from "./dslReferenceSpellingSite";
+import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt, publicLayerVisibilityReceiverSpellingSiteAt, publicStyleColorSpellingSiteAt } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
 import { formatDslReferencePath, type DslReferencePath } from "./dslReferenceTokens";
@@ -97,7 +97,8 @@ export const queryDslReferenceSpellingEdits = (
       : use?.kind === "moduleDefinition" ? localModuleParameterDefaultSpellingSiteAt(source, compiled, useIndex, caret)
       : use?.kind === "print" || use?.kind === "svg" || use?.kind === "place"
         ? outputOrPlacementReferenceSpellingSiteAt(source, compiled, useIndex, caret)
-        : use?.kind === "layerDeclaration" ? publicLayerVisibilityReceiverSpellingSiteAt(source, compiled, useIndex, caret) : null;
+        : use?.kind === "layerDeclaration" ? publicLayerVisibilityReceiverSpellingSiteAt(source, compiled, useIndex, caret)
+        : use?.kind === "modifierProperty" ? publicStyleColorSpellingSiteAt(source, compiled, useIndex, caret) : null;
   const closedScopeId = special && "closedScopeId" in special && typeof special.closedScopeId === "string"
     ? special.closedScopeId : undefined;
   const ordinaryScope = special || groupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex)) !== null;

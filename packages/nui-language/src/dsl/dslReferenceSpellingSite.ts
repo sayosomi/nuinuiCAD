@@ -8,6 +8,7 @@ import { dslValueTypeForParameterDefinition, getParameterDefinitions } from "../
 import { constructionFor } from "./dslConstructions";
 import { parseBezierKnots } from "./dslBezierKnots";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
+import { modifierPublicColorReference, parseModifierConstLiteral } from "./dslModifierAuthoring";
 import { resolveDslPublicLayerVisibilityTarget } from "./dslLayerVisibility";
 import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
@@ -21,7 +22,7 @@ import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfEleme
 import { unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type { ModuleGeometryConstructionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryValueExpressionSemantic, ModuleGeometryValueSemantic } from "./moduleSemanticTypes";
 import { resolveModuleExportEntryTarget } from "./moduleLexicalResolution";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, resolveSourcePublicLayer, resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver, sourcePublicLayerSelectionIdentity } from "./sourceLexicalNamespaceIndex";
 
 type ListMembers = { readonly authored: readonly string[]; readonly projected: readonly unknown[] };
 
@@ -530,6 +531,60 @@ export const publicLayerVisibilityReceiverSpellingSiteAt = (
       next.slot === proof.slot && next.declaration === proof.declaration;
   };
   return { reference: parsed.reference, range, declaration, terminalNamespace: undefined, candidateProof };
+};
+
+/** Match the root Style compiler's active color property and exact export.
+ * A receiver edit must keep the instance as well as the public color slot. */
+export const publicStyleColorSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const use = compiled.statements[useIndex];
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis;
+  const map = compiled.statementMap;
+  const ownerIndex = use?.enclosing?.statementIndex;
+  if (use?.kind !== "modifierProperty" || ownerIndex === undefined || !compiled.document ||
+      !namespace || !analysis || compiled.moduleRuntimeContext || map?.sourceRevision !== source.sourceRevision) return null;
+  const owner = compiled.statements[ownerIndex];
+  const ownerId = map.statementIdByStatementIndex?.get(ownerIndex);
+  const scopeId = namespace.scopeIndex.scopeOfStatement.get(ownerIndex);
+  const scope = scopeId ? namespace.scopeIndex.scopes.get(scopeId) : undefined;
+  if (owner?.kind !== "modifierDefinition" || !ownerId || map.statementIndexByStatementId?.get(ownerId) !== ownerIndex ||
+      (scope?.kind !== "root" && scope?.kind !== "group") ||
+      !namespace.declarationsByScopeAndName.get(scope.id)?.get(owner.name)?.some(entry =>
+        entry.kind === "style" && entry.statementId === ownerId && entry.statementIndex === ownerIndex)) return null;
+  const property = use.property;
+  if (owner.properties.find(entry => entry.key === property.key) !== property) return null;
+  const authored = modifierPublicColorReference(property.key, property.value);
+  if (!authored) return null;
+  const { receiver, member } = authored;
+  const parsed = parseDslSourceReference(receiver.pathText);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== receiver.pathText) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, {
+    start: property.valueSpan.start + receiver.pathRange.start, end: property.valueSpan.start + receiver.pathRange.end
+  });
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== receiver.pathText ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const resolve = (path: DslReferencePath) => {
+    const palette = resolveSourceStylePaletteReceiver(namespace, ownerIndex, path, analysis);
+    return palette && resolveSourcePublicStyleColorConst(namespace, palette, member.name);
+  };
+  const proof = resolve(receiver.path);
+  const declaration = proof?.receiver.segments.at(-1);
+  if (!proof || proof.instance.callerModuleDefinitionStatementId !== null ||
+      declaration?.kind !== "moduleInstance" || declaration.statementId !== proof.instance.statementId ||
+      map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex ||
+      proof.backing.statement.kind !== "typedDeclaration" ||
+      parseModifierConstLiteral(property.key, proof.backing.statement.initializer).kind !== "fixed") return null;
+  const candidateProof = (path: DslReferencePath) => {
+    if (path.absolute && source.normalizedSource[range.from - 1] === ":") return false;
+    const next = resolve(path);
+    return next?.instance === proof.instance && next.definition === proof.definition &&
+      next.slot === proof.slot && next.backing === proof.backing;
+  };
+  return { reference: parsed.reference, range, declaration, candidateProof, terminalNamespace: undefined };
 };
 
 export const outputOrPlacementReferenceSpellingSiteAt = (

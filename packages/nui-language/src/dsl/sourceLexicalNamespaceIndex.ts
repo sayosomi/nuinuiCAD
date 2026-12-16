@@ -1069,8 +1069,13 @@ export const resolveSourcePublicStyleColorConst = (
   const exported = definition.exports.find(entry =>
     entry.name === memberName && entry.sourceSlot?.entryIndex === slot.entryIndex && entry.exportedStatementId === slot.targetStatementId);
   if (exported?.kind !== "scalar" || exported.declaredType.kind !== "string") return null;
-  const backing = (owner?.sourceLexicalNamespace ?? index).allDeclarations.find(declaration =>
-    declaration.statementId === slot.targetStatementId && declaration.statementIndex === slot.targetStatementIndex);
+  const namespace = owner?.sourceLexicalNamespace ?? index;
+  const targetScope = namespace.scopeIndex.scopeOfStatement.get(slot.targetStatementIndex);
+  const targetName = slot.targetSegments.at(-1)?.name;
+  const backing = targetScope && targetName
+    ? namespace.declarationsByScopeAndName.get(targetScope)?.get(targetName)?.find(declaration =>
+      declaration.statementId === slot.targetStatementId && declaration.statementIndex === slot.targetStatementIndex)
+    : undefined;
   if (backing?.statement.kind !== "typedDeclaration" || backing.statement.bindingKind !== "const" ||
       backing.statement.valueType?.kind !== "string") return null;
   return { ...scope, slot, backing };
