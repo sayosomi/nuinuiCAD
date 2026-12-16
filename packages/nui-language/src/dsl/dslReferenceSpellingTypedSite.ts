@@ -15,13 +15,15 @@ import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler
 import { inheritedCallLocalArgument, type TypedScalarCallExpressionNode, type TypedScalarExpression, type TypedScalarReferenceNode, type TypedScalarCollectionIndexNode, type TypedScalarGeometryPropertyReferenceNode } from "../scalars/typedExpressionAst";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { constructionFor } from "./dslConstructions";
+import { constructionInputMetadata } from "./dslConstructionInputMetadata";
+import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "./rootNumericConstructionInputs";
 import { isModuleShorthandArgument } from "./dslModuleParser";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, pointOffsetSpellingSiteAt, rootGeometrySpellingEndpoint } from "./dslReferenceSpellingSite";
 import { resolveLocalReferenceNameDeclaration } from "./dslReferenceNameSemantics";
-import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { GeometryValueProgramNode } from "./moduleGeometryValueProgram";
 import { documentRecordTypeIdentity, readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
@@ -2145,6 +2147,62 @@ export const moduleRecipePropertySpellingSiteAt = (
 
 /** Source and compiler must independently agree on the current authored
  * token and its actual declaration version before any alternate is tried. */
+/** An authored #input# receiver is distinct from the synthetic scalar
+ * reference produced by lowering. Reuse the exact compiled input binding
+ * and selected source argument, never spell the internal synthetic name. */
+const rootNumericConstructionInputSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  statementId: string, caret: number
+) => {
+  if (use.kind !== "typedDeclaration" || use.bindingKind !== "const" || use.valueType?.kind !== "number" ||
+      !use.payloadSpans.initializer || compiled.moduleRuntimeContext || !compiled.stagedRootScalarReferenceRoles) return null;
+  const namespace = compiled.sourceLexicalNamespace;
+  const map = compiled.statementMap;
+  const version = compiled.bindingVersions?.versionsById.get(statementId);
+  const node = version?.kind === "declare" ? version.initializer : null;
+  if (!namespace || !map || !version || version.bindingId !== bindingIdForStableStatementId(statementId) ||
+      node?.kind !== "reference" || node.type?.kind !== "number" || !node.bindingId ||
+      !isRootNumericConstructionInputBinding(node.bindingId) ||
+      !sameSpan(node.nameSpan, use.payloadSpans.initializer) || !sameSpan(node.span, node.nameSpan)) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, node.nameSpan);
+  const whole = physical?.segments[0];
+  if (!whole || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1) return null;
+  const text = source.normalizedSource;
+  const receiver = readDslReferencePathSegments(text, whole.from, whole.to);
+  if (receiver.kind !== "valid") return null;
+  const argument = /^#input#([A-Za-z_][A-Za-z0-9_]*)$/u.exec(text.slice(receiver.end, whole.to))?.[1];
+  const range = { from: whole.from, to: receiver.end };
+  if (!argument || classifyDslCaretHit(range, caret, text.length) === "none") return null;
+  const start = whole.to - argument.length;
+  const producer = compiled.numericConstructionInputReferences?.get(start);
+  if (!producer || producer.argument !== argument || producer.referenceRange.from !== start ||
+      producer.referenceRange.to !== whole.to) return null;
+  const read = parseDslSourceReference(text.slice(range.from, range.to));
+  if (read.kind !== "valid" || read.reference.pathText !== text.slice(range.from, range.to) ||
+      read.reference.property !== null || read.reference.occurrenceIndex !== null) return null;
+  const lookup = resolveSourceLexicalPathSegments(namespace, useIndex, read.reference.path);
+  const declaration = lookup.segments.at(-1);
+  if (lookup.lookup.kind !== "resolved" || declaration?.kind !== "geometry" || declaration.statement.kind !== "element" ||
+      declaration.statement.extractPart || map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex) return null;
+  const metadata = constructionInputMetadata(declaration.statement, argument,
+    compiled.sourceElementsByStatementIndex.get(declaration.statementIndex));
+  if (metadata.kind !== "number" || !metadata.authored || metadata.authored.source !== producer.authoredSource ||
+      node.bindingId !== numericConstructionInputBindingIdFor(declaration.statementId, metadata.parameterKey)) return null;
+  const attrs = declaration.statement.attrs.filter(attribute => attribute.key === argument);
+  if (attrs.length !== 1) return null;
+  const key = attrs[0]!.keyStart;
+  const declarationSpan = exactPhysicalSpan(compiled.spans, declaration.statement, { start: key, end: key + argument.length });
+  if (declarationSpan?.sourceRevision !== source.sourceRevision || declarationSpan.segments.length !== 1 ||
+      declarationSpan.segments[0]?.from !== producer.declarationRange.from ||
+      declarationSpan.segments[0].to !== producer.declarationRange.to) return null;
+  const bindingProof = (candidate: string) => {
+    const path = parseDslSourceReference(candidate);
+    const next = path.kind === "valid" ? resolveSourceLexicalPathSegments(namespace, useIndex, path.reference.path) : null;
+    return next?.lookup.kind === "resolved" && next.lookup.declaration.statementId === declaration.statementId;
+  };
+  return { reference: read.reference, range, declaration, bindingProof };
+};
+
 /** The compiler folded a whole local nameOf initializer to a string but
  * retained its authored operand. Compound/binder contexts require their own
  * proof; this direct initializer has no intervening expression scope. */
@@ -2200,8 +2258,9 @@ export const typedReferenceSpellingSiteAt = (
   const statementId = map.statementIdByStatementIndex?.get(useIndex);
   if (!statementId || map.statementIndexByStatementId?.get(statementId) !== useIndex) return null;
   if (!semantic || semantic.documentId !== documentId) return null;
-  const named = rootFoldedNameOfSpellingSiteAt(source, compiled, use, useIndex, statementId, caret);
-  if (named) return named;
+  const retained = rootFoldedNameOfSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
+    rootNumericConstructionInputSpellingSiteAt(source, compiled, use, useIndex, statementId, caret);
+  if (retained) return retained;
   const versionFor = (bindingId: string) => {
     const ids = graph?.versionIdsByBindingId.get(bindingId);
     if (ids?.length !== 1) return null;

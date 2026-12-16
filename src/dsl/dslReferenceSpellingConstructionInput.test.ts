@@ -1,0 +1,52 @@
+import { expect, it } from "vitest";
+import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
+
+const text = (spelling: string) => [
+  "nui 1", "point A = coordinate(x:0,y:0)", "point Lower = offset(from:A,dx:90,dy:0)",
+  "group Band {", "  point Lower = offset(from:A,dx:7,dy:2)",
+  `  const Read: number = ${spelling}#input#dx // keep`,
+  "  point Probe = coordinate(x:Read,y:0)", "}"
+].join("\n");
+
+const compile = (normalizedSource: string) => {
+  const source = { normalizedSource, sourceRevision: 1 };
+  const preparsed = parseDslSnapshot(source, true);
+  const compiled = compileDslDocument(normalizedSource, {
+    preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `n-input:${i}`]))
+  });
+  return { source, compiled, query: (position: number) => queryDslReferenceSpellingEdits(source, compiled, position) };
+};
+
+it.each([
+  { spelling: "Lower", direction: "expand", replacement: "::Band::Lower" },
+  { spelling: "::Band::Lower", direction: "shorten", replacement: "Lower" }
+] as const)("keeps the exact dx supplier and rewrites only its receiver: $direction", ({ spelling, direction, replacement }) => {
+  const input = text(spelling);
+  const from = input.lastIndexOf(spelling);
+  const { compiled, query } = compile(input);
+  const edit = query(from + 1)[direction];
+  expect(edit).toEqual({ from, to: from + spelling.length, expectedText: spelling, newText: replacement });
+  expect(query(from + spelling.length + "#input#d".length)).toEqual({});
+  const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+  expect(changed).toBe(text(replacement));
+  for (const candidate of [compiled, compile(changed).compiled]) {
+    expect(candidate.diagnostics).toEqual([]);
+    expect(candidate.bindingVersions?.versionsById.get("n-input:5")?.initializer).toMatchObject({
+      kind: "reference", bindingId: 'binding:numeric-construction-input:["n-input:4","dx"]'
+    });
+  }
+});
+
+it("does not trust the lowered binding when the exact authored producer is absent", () => {
+  const input = text("::Band::Lower");
+  const { compiled, source } = compile(input);
+  const at = input.lastIndexOf("::Band::Lower") + 2;
+  expect(queryDslReferenceSpellingEdits(source, { ...compiled, numericConstructionInputReferences: new Map() }, at))
+    .toEqual({});
+});
+
+it("cannot offer a spelling against an omitted/default input", () => {
+  const input = text("::Band::Lower").replace("dx:7,dy:2", "dx:7").replace("#input#dx", "#input#dy");
+  const at = input.lastIndexOf("::Band::Lower") + 2;
+  expect(compile(input).query(at)).toEqual({});
+});
