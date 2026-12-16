@@ -3201,7 +3201,7 @@ export const evaluateElements = (
       const requestedMemberType = localLoopRequest?.collection?.valueType;
       const geometryWitness = typeof requestedMemberType === "object" && requestedMemberType.kind === "geometryMember"
         ? requestedMemberType : undefined;
-      const actualGeometryCollection = geometryWitness && provenConst && localConst?.kind === "const-name" &&
+      const actualGeometryCollection = geometryWitness && provenConst && localConst?.valueType === "number" &&
         !lexical && !moduleInstanceId && !localLoopAncestors && !conditionRequest &&
         forGroupElement.iterationElementValueType?.kind === geometryWitness.geometryKind &&
         forGroupElement.iterationSourceValueId !== undefined &&
@@ -3241,6 +3241,8 @@ export const evaluateElements = (
       const selectedMemberType = observeLocalRange ? localLoopRequest?.collection?.valueType : undefined;
       const choiceMember = typeof selectedMemberType === "object" && selectedMemberType.kind === "choice"
         ? { bindingId: iterationBindingId, type: selectedMemberType } : undefined;
+      const geometrySelection = geometryWitness && actualGeometryCollection
+        ? { bindingId: iterationBindingId, geometryKind: geometryWitness.geometryKind } : undefined;
       const beginLocalLoopCapture = (route: "generic" | "ordered") => {
         if (nestedPath && (ancestorDepth >= 0 || observeLocalRange)) {
           const capture = nestedLoop?.begin(nestedPath, route, iterationValues.length);
@@ -3391,7 +3393,7 @@ export const evaluateElements = (
                 ...(localConst?.kind === "const-expression" ? {
                   captureForFrame: () => {
                     const budget = localLoopCapture.budgetForNext();
-                    expressionProbe = reachIndex ? createLocalLoopExpressionProbe(localConst, "ordered", budget, reachIndex, choiceMember) : undefined;
+                    expressionProbe = reachIndex ? createLocalLoopExpressionProbe(localConst, "ordered", budget, reachIndex, choiceMember, geometrySelection) : undefined;
                     return expressionProbe?.capture;
                   }
                 } : {}),
@@ -3593,7 +3595,7 @@ export const evaluateElements = (
         const expressionBudget = localLoopCapture && provenConst && localConst?.kind === "const-expression"
           ? localLoopCapture.budgetForNext() : undefined;
         const expressionProbe = reachIndex && localLoopCapture && provenConst && localConst?.kind === "const-expression"
-          ? createLocalLoopExpressionProbe(localConst, "generic", expressionBudget, reachIndex, choiceMember) : undefined;
+          ? createLocalLoopExpressionProbe(localConst, "generic", expressionBudget, reachIndex, choiceMember, geometrySelection) : undefined;
         if (localLoopCapture && provenConst) {
           localRangeFrameObservers?.set(childAncestorIterationVariables, {
             ...(expressionProbe ? { capture: expressionProbe.capture } : {}),

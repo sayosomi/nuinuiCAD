@@ -68,7 +68,8 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
     if (typeof value.collection.valueType === "object" && value.collection.valueType.kind === "recordField" &&
         (!value.requiresExecutionOrdering || selected.valueType !== "number")) return undefined;
     if (typeof value.collection.valueType === "object" && value.collection.valueType.kind === "geometryMember" &&
-        (selected.kind !== "const-name" || selected.valueType !== "number")) return undefined;
+        ((selected.kind !== "const-name" && selected.kind !== "const-expression") ||
+          selected.valueType !== "number")) return undefined;
   }
   if (Object.hasOwn(value, "ancestor")) {
     const ancestor = value.ancestor;

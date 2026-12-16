@@ -4563,8 +4563,9 @@ describe("#2468 C1/C2 nonprimitive admission boundaries", () => {
     [ ["const entries: point[] = [(1, 2), (2, 4)]"], "item#x + 10" ],
     [ ["line A = segment(start: (0, 0), end: (1, 0))", "line B = segment(start: (0, 0), end: (2, 0))",
       "const entries: line[] = [A, B]"], "item#length + 10" ],
-  ] as const).flatMap(([declarations, read]) => [false, true].map(ordered => ({ declarations, read, ordered }))))(
-    "#2468 C2 exact prepared geometry declaration ($read, ordered=$ordered)", async ({ declarations, read, ordered }) => {
+  ] as const).flatMap(([declarations, read]) => [false, true].flatMap(ordered => [false, true].map(fragment => ({ declarations, read, ordered, fragment })))))(
+    "#2468 C2 exact prepared geometry declaration ($read, ordered=$ordered, fragment=$fragment)",
+    async ({ declarations, read, ordered, fragment }) => {
       const prefix = ordered ? ["for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
         "  next total = total + 1", "}"] : [];
       const source = loop([...prefix, ...declarations], read);
@@ -4575,10 +4576,13 @@ describe("#2468 C1/C2 nonprimitive admission boundaries", () => {
       const lines = source.split("\n");
       const line = lines.findIndex(text => text.includes("const selected"));
       const site = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
-        line, character: lines[line]!.indexOf("selected") + 1
+        line, character: fragment ? lines[line]!.indexOf("#") + 1 : lines[line]!.indexOf("selected") + 1
       });
       if (!site) throw new Error("missing exact geometry const site");
-      expect(queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line, character: lines[line]!.indexOf("#") + 1 })).toBeNull();
+      expect(site.selected.kind).toBe(fragment ? "const-expression" : "const-name");
+      expect(queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+        line: line - 1, character: lines[line - 1]!.indexOf("item")
+      })).toBeNull();
       const selector = localLoopInspectionSelectorFor(site);
       const type = selector.collection?.valueType;
       if (!type || typeof type !== "object" || type.kind !== "geometryMember") throw new Error("missing actual geometry type");
@@ -4592,7 +4596,7 @@ describe("#2468 C1/C2 nonprimitive admission boundaries", () => {
         expect(ordinary).toEqual(baseline);
         expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, inspectedOptions).localLoopInspectionResult);
         expect(evaluationPayloadToResult({ ...ordinary, localLoopInspectionResult }).localLoopInspectionResult).toMatchObject({
-          status: "complete", rows: [11, 12].map((value, ordinal) => ({
+          status: "complete", rows: (fragment ? [1, 2] : [11, 12]).map((value, ordinal) => ({
             ordinal, binder: ordinal, route: ordered ? "ordered" : "generic",
             terminal: ordered ? "committed" : "retired", value: { kind: "number", value }
           }))

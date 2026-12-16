@@ -267,6 +267,7 @@ export const createScalarInspectionCapture = (
     onTarget?: (root: TypedScalarExpression, target: TypedScalarExpression) => void;
     onTargetEvaluation?: (evaluation: ScalarEvaluation) => void;
     isLoopChoiceComparison?: (node: TypedScalarExpression) => boolean;
+    isLoopGeometryProperty?: (node: TypedScalarExpression) => boolean;
   }
 ): ScalarInspectionCapture => {
   let remainingNodes = Math.min(MAX_NODES, limits?.nodes ?? MAX_NODES);
@@ -340,7 +341,8 @@ export const createScalarInspectionCapture = (
         if (selector.ownerKind === "drawableNumeric" && !isStaticDrawableNumericInspectionNode(node) ||
             selector.mode === "transformation" && !isStaticTransformationNumericInspectionNode(node)) return undefined;
         const choiceComparison = node.kind === "binary" && limits?.isLoopChoiceComparison?.(node);
-        const children = choiceComparison ? [] : childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits,
+        const geometryField = node.kind === "geometryProperty" && limits?.isLoopGeometryProperty?.(node);
+        const children = choiceComparison || geometryField ? [] : childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits,
           selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional));
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;

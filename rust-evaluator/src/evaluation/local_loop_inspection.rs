@@ -141,6 +141,7 @@ pub(crate) struct LocalConstAddress {
     lexical: Option<LexicalOwner>,
     pub(crate) expression: bool,
     geometry_member: Option<GeometryMemberWitness>,
+    geometry_root_proof: std::cell::Cell<Option<(usize, bool)>>,
 }
 
 impl LocalConstAddress {
@@ -189,6 +190,7 @@ impl LocalConstAddress {
             lexical,
             expression,
             geometry_member: None,
+            geometry_root_proof: std::cell::Cell::new(None),
         })
     }
 
@@ -209,10 +211,22 @@ impl LocalConstAddress {
         self.selector.source_order == order
             && (self.expression || &self.expected == declared)
             && self.selector.matches_root(root)
-            && self
-                .geometry_member
-                .as_ref()
-                .map_or(true, |witness| witness.matches_root(root))
+            && self.matches_geometry_root(root)
+    }
+
+    fn matches_geometry_root(&self, root: &TypedScalarExpression) -> bool {
+        let Some(witness) = &self.geometry_member else {
+            return true;
+        };
+        // Generic retirement sees the same compiled initializer in every
+        // occurrence. Never walk the initializer again or substitute a new one.
+        let identity = std::ptr::from_ref(root) as usize;
+        if let Some((proven_root, valid)) = self.geometry_root_proof.get() {
+            return valid && proven_root == identity;
+        }
+        let valid = witness.matches_root(root);
+        self.geometry_root_proof.set(Some((identity, valid)));
+        valid
     }
     pub(crate) fn observe_partial(
         &self,
@@ -420,22 +434,13 @@ impl GeometryMemberWitness {
                     pending.push(right);
                     pending.push(left);
                 }
-                TypedScalarExpression::GeometryProperty {
-                    element_id,
-                    geometry_value_binder_id: Some(binding),
-                    geometry_value_occurrence: None,
-                    geometry_collection_property_argument: None,
-                    for_group_template_element_id: None,
-                    property,
-                    r#type: ScalarType::Number,
-                    ..
-                } if element_id.is_empty()
-                    && binding == &self.binder_id
-                    && if self.geometry_kind == "point" {
-                        matches!(property.as_str(), "x" | "y")
-                    } else {
-                        property == "length"
-                    } =>
+                TypedScalarExpression::GeometryProperty { .. }
+                    if super::scalars::inspection::exact_loop_geometry_property(
+                        node,
+                        &self.binder_id,
+                        self.geometry_kind,
+                    )
+                    .is_some() =>
                 {
                     found = true;
                 }
@@ -711,8 +716,7 @@ impl LocalLoopInspection {
         }
         if let Some(witness) = geometry_member {
             let target = address.as_mut()?;
-            if target.expression
-                || target.expected != ScalarType::Number
+            if target.expected != ScalarType::Number
                 || target.lexical.is_some()
                 || module_instance.is_some()
                 || fields.contains_key("ancestor")
@@ -1263,6 +1267,9 @@ impl LocalLoopInspection {
             nodes,
             bytes,
             exhausted: std::cell::Cell::new(false),
+            geometry_member: self
+                .geometry_witness()
+                .map(|witness| (witness.binder_id.as_str(), witness.geometry_kind)),
             choice_member: self.collection.as_ref().and_then(|(_, ty)| {
                 if let ScalarType::Choice { .. } = ty {
                     Some((self.selector["iterationBindingId"].as_str()?, ty))

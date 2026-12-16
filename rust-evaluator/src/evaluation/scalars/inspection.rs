@@ -1261,6 +1261,41 @@ fn exact_loop_choice_comparison<'a>(
         .then_some((whole, [left.as_ref(), right.as_ref()]))
 }
 
+/// Only a loop request with a proven prepared member may observe these
+/// compiler-authored property leaves. The ordinary inspection lane stays closed.
+pub(crate) fn exact_loop_geometry_property(
+    node: &Node,
+    binder: &str,
+    geometry_kind: &str,
+) -> Option<ScalarSpan> {
+    let Node::GeometryProperty {
+        span,
+        element_id,
+        geometry_value_binder_id: Some(actual),
+        geometry_value_occurrence: None,
+        geometry_collection_property_argument: None,
+        collection_value_id: None,
+        for_group_template_element_id: None,
+        for_group_index: None,
+        stage_path: None,
+        geometry_value_point_key: None,
+        property,
+        r#type: ScalarType::Number,
+        ..
+    } = node
+    else {
+        return None;
+    };
+    (element_id.is_empty()
+        && actual == binder
+        && match geometry_kind {
+            "point" => matches!(property.as_str(), "x" | "y"),
+            "line" => property == "length",
+            _ => false,
+        })
+    .then_some(*span)
+}
+
 fn shape(
     node: &Node,
     ordinary_numeric: bool,
@@ -1558,6 +1593,7 @@ pub(crate) struct OccurrenceBudget<'a> {
     pub(crate) bytes: usize,
     pub(crate) exhausted: Cell<bool>,
     pub(crate) choice_member: Option<(&'a str, &'a ScalarType)>,
+    pub(crate) geometry_member: Option<(&'a str, &'a str)>,
 }
 
 pub(crate) enum OccurrenceValue {
@@ -1734,8 +1770,13 @@ impl InspectionFrame {
                     .and_then(|(binding, expected)| {
                         exact_loop_choice_comparison(node, binding, expected)
                     });
+            let geometry_property = budget.and_then(|budget| budget.geometry_member).and_then(
+                |(binder, geometry_kind)| exact_loop_geometry_property(node, binder, geometry_kind),
+            );
             let (span, ty, children) = if let Some((span, _)) = choice_comparison {
                 (span, Primitive::Boolean, Vec::new())
+            } else if let Some(span) = geometry_property {
+                (Span::from(span), Primitive::Number, Vec::new())
             } else {
                 shape(
                     node,
@@ -1758,6 +1799,7 @@ impl InspectionFrame {
                 || prohibited_transform_node
                 || !parent.contains(span)
                 || !(!ordinary_numeric
+                    || geometry_property.is_some()
                     || allow_collection && collection_length_node(node)
                     || allow_indexed_property && indexed_geometry_property_index(node).is_some()
                     || geometry_provenance(node, &mut prove_drawable))

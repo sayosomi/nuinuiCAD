@@ -929,7 +929,8 @@ const selectionForInitializer = (
   proveCollection?: CollectionInspectionProof, proveOptional?: OptionalInspectionProof,
   recordFieldAt?: RecordFieldTokenProofFor,
   nodeBudget = maxInspectionNodes,
-  isLoopChoiceComparison?: (node: TypedScalarExpression) => boolean
+  isLoopChoiceComparison?: (node: TypedScalarExpression) => boolean,
+  isLoopGeometryProperty?: (node: TypedScalarExpression) => boolean
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
   const length = logicalText.length;
   const local = typeof selection === "number" ? selection : selection.caret;
@@ -1005,7 +1006,8 @@ const selectionForInitializer = (
         nameSpan: node.elementNameSpan, span: { start: node.span.start, end: indexed.brackets.end }, index: indexed.index }) : null;
     if ((node.kind === "collectionIndex" || indexed) && !array) return null;
     if (indexed && array && array.open.span.start !== indexed.brackets.start) return null;
-    const children = isLoopChoiceComparison?.(node) ? [] : inspectionChildren(node, proveDrawable, proveCollection, proveOptional);
+    const children = isLoopChoiceComparison?.(node) || isLoopGeometryProperty?.(node) ? []
+      : inspectionChildren(node, proveDrawable, proveCollection, proveOptional);
     if (!children || visited.size + stack.length + children.length > nodeBudget) return null;
     for (const child of children) {
       if (child.node.span.start < node.span.start || child.node.span.end > node.span.end) return null;
@@ -2336,37 +2338,13 @@ export const queryDslLocalRangeInspectionSite = (
     return operandsMatch(node.left, node.right) || operandsMatch(node.right, node.left);
   } : undefined;
   const geometryField = memberType && typeof memberType === "object" && memberType.kind === "geometryMember" ? memberType : undefined;
-  if (geometryField) {
-    // This lane proves the completed declaration. Fragment observation needs
-    // its own selected-node proof before extending the common AST walker.
-    if (!onName || version.declaredType.kind !== "number") return null;
-    let readsActiveMember = false;
-    const pending = [root];
-    let count = 0;
-    while (pending.length) {
-      const node = pending.pop()!;
-      if (++count + pending.length > maxInspectionNodes || node.type?.kind !== "number") return null;
-      switch (node.kind) {
-        case "numberLiteral": case "reference": break;
-        case "group": pending.push(node.expression); break;
-        case "unary": pending.push(node.operand); break;
-        case "binary": pending.push(node.right, node.left); break;
-        case "geometryProperty":
-          if (node.geometryValueBinderId !== iterationBindingId || node.elementId !== null ||
-              node.geometryValueOccurrence !== undefined || node.geometryCollectionPropertyArgument !== undefined ||
-              node.geometryCarryBindingId !== undefined || node.forGroupOccurrenceTemplateElementId !== undefined ||
-              (geometryField.geometryKind === "point" ? !["x", "y"].includes(node.property) : node.property !== "length")) return null;
-          readsActiveMember = true;
-          break;
-        default: return null;
-      }
-    }
-    const token = projectToken(statement.nameSpan);
-    return token && readsActiveMember ? { ...identity, token,
-      expression: site.logical.logicalText.slice(root.span.start, root.span.end),
-      selected: { kind: "const-name", bindingId, statementId, valueType: "number",
-        sourceOrder: version.sourceOrder, rootSpan: root.span, targetSpan: root.span, targetPath: [] } } : null;
-  }
+  const isLoopGeometryProperty = geometryField ? (node: TypedScalarExpression) => node.kind === "geometryProperty" &&
+    node.geometryValueBinderId === iterationBindingId && node.elementId === null && node.type?.kind === "number" &&
+    node.geometryValueOccurrence === undefined && node.geometryCollectionPropertyArgument === undefined &&
+    node.geometryCarryBindingId === undefined && node.forGroupOccurrenceTemplateElementId === undefined &&
+    (geometryField.geometryKind === "point" ? node.property === "x" || node.property === "y" : node.property === "length")
+    : undefined;
+  let hasGeometryField = false;
   let hasRecordField = false;
   const recipeField = memberType && typeof memberType === "object" && memberType.kind === "recordField" ? memberType : undefined;
   const recordFieldAt: RecordFieldTokenProofFor | undefined = recipeField && recordFieldDefinition ? node => {
@@ -2383,16 +2361,22 @@ export const queryDslLocalRangeInspectionSite = (
   } : undefined;
   const selection = selectionForInitializer(compiled, site.logical.logicalText, statement.payloadSpans.initializer, root,
     onName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local,
-    undefined, false, recipeField ? node => {
-      if (node.kind === "reference" && node.bindingId === recipeField.bindingId) {
+    undefined, false, recipeField || geometryField ? node => {
+      if (recipeField && node.kind === "reference" && node.bindingId === recipeField.bindingId) {
         if (!recordFieldAt?.(node)) return false;
         hasRecordField = true;
       }
+      if (geometryField && node.kind === "geometryProperty") {
+        if (!isLoopGeometryProperty?.(node)) return false;
+        hasGeometryField = true;
+        return true;
+      }
       return node.type?.kind === "number" && (node.kind === "reference" || node.kind === "numberLiteral" ||
         node.kind === "unary" || node.kind === "binary" || node.kind === "group");
-    } : undefined, undefined, undefined, undefined, recordFieldAt, maxInspectionNodes, isLoopChoiceComparison);
+    } : undefined, undefined, undefined, undefined, recordFieldAt, maxInspectionNodes, isLoopChoiceComparison, isLoopGeometryProperty);
   const valueType = selection?.node.type?.kind;
-  if (!selection || !primitive(valueType) || (recipeField && (!hasRecordField || valueType !== "number"))) return null;
+  if (!selection || !primitive(valueType) || (recipeField && (!hasRecordField || valueType !== "number")) ||
+      (geometryField && (!hasGeometryField || valueType !== "number"))) return null;
   const token = projectToken(onName ? statement.nameSpan : selection.tokenSpan);
   if (!token) return null;
   return {

@@ -2897,3 +2897,31 @@ it("#2468 C1 distinguishes equal Record results without displaying Record member
     expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("11");
   } finally { await rust.dispose(); }
 });
+
+it.each([
+  { token: "selected", expression: "item#length + 10", labels: ["11", "12"] },
+  { token: "length", expression: "item#length", labels: ["1", "2"] }
+])("#2468 C2 displays the selected Line member result ($token) without geometry data", async ({ token, expression, labels }) => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const declaration = "  const selected: number = item#length + 10";
+    const { fixture, run, request, pickers } = setup([
+      "nui 1", "line A = segment(start: (0, 0), end: (1, 0))",
+      "line B = segment(start: (0, 0), end: (2, 0))", "const entries: line[] = [A, B]",
+      "for item in entries {", declaration, "  point Result = coordinate(x: selected, y: 0)", "}"
+    ].join("\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    fixture.editor.selection.active = { line: 5, character: declaration.indexOf(token) };
+    await run();
+    const picker = pickers[0]!;
+    expect(picker.items).toMatchObject(labels.map((label, i) =>
+      ({ label, description: `= ${expression}`, detail: `Iteration ${i + 1}` })));
+    expect(request).toHaveBeenCalledOnce();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    picker.select(1);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(labels[1]);
+  } finally { await rust.dispose(); }
+});

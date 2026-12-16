@@ -110,12 +110,15 @@ const numericInspectionRootReads = (
 export const orderedRecordInspectionRootMatches = (root: TypedScalarExpression | undefined, bindingId: string): boolean =>
   numericInspectionRootReads(root, node => node.kind === "reference" && node.bindingId === bindingId);
 
-export const geometryInspectionRootMatches = (root: TypedScalarExpression | undefined, binderId: string,
-  geometryKind: "point" | "line"): boolean => numericInspectionRootReads(root, node =>
+const isLoopGeometryProperty = (node: TypedScalarExpression, binderId: string, geometryKind: "point" | "line"): boolean =>
   node.kind === "geometryProperty" && node.geometryValueBinderId === binderId && node.elementId === null &&
   node.geometryValueOccurrence === undefined && node.geometryCollectionPropertyArgument === undefined &&
   node.geometryCarryBindingId === undefined && node.forGroupOccurrenceTemplateElementId === undefined &&
-  (geometryKind === "point" ? node.property === "x" || node.property === "y" : node.property === "length"), true);
+  (geometryKind === "point" ? node.property === "x" || node.property === "y" : node.property === "length");
+
+export const geometryInspectionRootMatches = (root: TypedScalarExpression | undefined, binderId: string,
+  geometryKind: "point" | "line"): boolean =>
+  numericInspectionRootReads(root, node => isLoopGeometryProperty(node, binderId, geometryKind), true);
 
 /**
  * Collect from a single canonical root range invocation, not from its generated
@@ -147,7 +150,8 @@ export const createLocalLoopInspectionCapture = (
   let failed = false;
   const collectionType = selector.collection?.valueType;
   const geometryMember = typeof collectionType === "object" && collectionType.kind === "geometryMember";
-  if (geometryMember && (selector.selected.kind !== "const-name" || selector.selected.valueType !== "number" || selector.ancestor)) return undefined;
+  if (geometryMember && ((selector.selected.kind !== "const-name" && selector.selected.kind !== "const-expression") ||
+      selector.selected.valueType !== "number" || selector.ancestor)) return undefined;
   if (selector.selected.kind === "binder" && typeof collectionType === "object") return undefined;
   const expected = selector.selected.kind === "binder"
     ? typeof collectionType === "string" ? collectionType : "number"
@@ -238,7 +242,8 @@ type ReachIdentity = { root: TypedScalarExpression; target: TypedScalarExpressio
 export const createLocalLoopExpressionProbe = (
   selected: SelectedExpression, route: Route, budget: { nodes: number; bytes: number } | undefined,
   index: { target?: ReachIdentity },
-  choiceMember?: { bindingId: string; type: Extract<MemberType, { kind: "choice" }> }
+  choiceMember?: { bindingId: string; type: Extract<MemberType, { kind: "choice" }> },
+  geometryMember?: { bindingId: string; geometryKind: "point" | "line" }
 ) => {
   let nodes = 0;
   let exhausted = !budget;
@@ -255,6 +260,8 @@ export const createLocalLoopExpressionProbe = (
     ...budget, onNode: () => { nodes++; }, onExhausted: () => { exhausted = true; },
     onTarget: (root, target) => { index.target = { root, target }; witnessed = true; },
     onTargetEvaluation: mark,
+    ...(geometryMember ? { isLoopGeometryProperty: (node: TypedScalarExpression) =>
+      isLoopGeometryProperty(node, geometryMember.bindingId, geometryMember.geometryKind) } : {}),
     ...(choiceMember ? { isLoopChoiceComparison: (node: TypedScalarExpression) => {
       if (node.kind !== "binary" || node.type?.kind !== "boolean" ||
           (node.operator !== "==" && node.operator !== "!=")) return false;
