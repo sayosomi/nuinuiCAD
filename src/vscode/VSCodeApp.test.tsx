@@ -4311,7 +4311,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
       }
       expect(useCadDocumentStore.getState().sourceText).toBe(moved);
       const requestCount = api.postMessage.mock.calls.filter(([msg]) => msg?.type === "canvasHistoryRequest").length;
-      await send({ type: "commitText", reason: "undo", sourceText: original, documentVersion: ++version,
+      await send({ type: "commitText", reason: "undo", sourceText: original, documentVersion: version + 1,
         hostDocumentUri: timing === "other URI" ? "file:///other/A.nui" : hostDocumentUri });
       if (timing === "after") await send(canvasHistoryReplyFor(api));
       const state = useCadDocumentStore.getState();
