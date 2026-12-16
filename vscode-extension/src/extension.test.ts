@@ -7084,14 +7084,19 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it.each(["original", "non-overlap", "two proven"] as const)("#2037 C05 warm retained copy (%s)", async variant => {
+  it.each(["original", "non-overlap", "two proven", "overflow", "pending layer", "pending Source", "pending dependency", "pending recovery"] as const)("#2037 C05 warm retained copy (%s)", async variant => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-stale-renderer-")));
     const rootPath = join(folder, "stage8.nui");
     const libraryPath = join(folder, "mini_lib.nui");
     const original = "nui 1\n\nimport \"./mini_lib.nui\" as lib\n\npoint Base = coordinate(x: 0, y: 0)\ninstance N = lib::Marker(origin: Base)\nline Visible = segment(start: Base, end: (80, 0))\nline Probe = segment(start: Visible#start, end: (120, 0))\n";
+    const overflow = variant === "overflow";
+    const pendingScenario = variant.startsWith("pending ");
     const source = variant === "non-overlap" ? original.replace("(120, 0)", "(120, 40)") :
-      variant === "two proven" ? original.replace("line Probe", "line Sibling = segment(start: Base, end: (60, 0))\nline Probe") : original;
-    const broken = source.replace("Visible#start", "Missing");
+      variant === "two proven" || pendingScenario
+        ? original.replace("line Probe", "line Sibling = segment(start: Base, end: (60, 0))\nline Probe")
+        : overflow ? original + Array.from({ length: 23 }, (_, i) =>
+          `line Probe${i + 1} = segment(start: Visible#start, end: (120, 0))\n`).join("") : original;
+    const broken = overflow ? source.replaceAll("Visible#start", "Missing") : source.replace("Visible#start", "Missing");
     const library = "nui 1\n\nexport module Marker(origin: point) {\n  point Tip = offset(from: origin, dx: 10, dy: 20)\n  export {\n    Tip: Tip,\n  }\n}\n";
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
     const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
@@ -7237,13 +7242,53 @@ describe("VS Code production document lifecycle", () => {
       mocks.writeReferenceClipboard.mockClear();
 
       await click(100, variant === "non-overlap" ? 100 / 3 : 0);
-      await vi.waitFor(() => expect(replies.findLast(m => m.type === "canvasReferenceCopyProofResult"))
+      if (overflow) await vi.waitFor(() => expect(candidateReplies().at(-1)?.eligibleIds).toEqual([]));
+      else await vi.waitFor(() => expect(replies.findLast(m => m.type === "canvasReferenceCopyProofResult"))
         .toMatchObject({ leaves: [] }));
       expect(cue()).toBeNull();
       expect(optionsMenu()).toBeNull();
       await open();
       expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
 
+      if (pendingScenario) {
+        holdCandidates = true;
+        await click(40, 0);
+        await vi.waitFor(() => expect(heldCandidates?.eligibleIds).toHaveLength(2));
+        const late = heldCandidates!;
+        let expectedSource = broken;
+        if (variant === "pending layer") {
+          await act(async () => useCadUiStore.getState().toggleCanvasLayerVisibility(DEFAULT_SOURCE_LAYER_ID));
+        } else if (variant === "pending Source") {
+          expectedSource = broken + "\n// replaced stale authority";
+          await changeSource(expectedSource);
+        } else if (variant === "pending recovery") {
+          expectedSource = source;
+          await changeSource(source);
+          await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+            type: "canvasFrameDrawn", documentVersion: doc.version
+          })));
+        } else {
+          const publicationOffset = replies.length;
+          await writeFile(libraryPath, library.replace("dy: 20", "dy: 21"));
+          await act(async () => {
+            const watcher = mocks.savedFileWatchers[0]?.change;
+            if (!watcher) throw Error("missing real saved dependency watcher");
+            watcher(testUri(`file://${libraryPath}`, libraryPath, "file"));
+          });
+          await vi.waitFor(() => expect(replies.slice(publicationOffset).some(message =>
+            message.type === "multiDocumentGraphPublication" && (message.status !== "current" ||
+              message.graph.revision > oldPublication.graph.revision))).toBe(true));
+        }
+        holdCandidates = false;
+        await act(async () => { deliver(late); });
+        expect(optionsMenu()).toBeNull();
+        expect(cue()).toBeNull();
+        await open();
+        expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+        expect(doc.getText()).toBe(expectedSource);
+        expect(errors).toEqual([]);
+        return;
+      }
       if (variant === "two proven") {
         const sibling = oldElements.find(element => element.name === "Sibling")!.id;
         holdCandidates = true;
@@ -7251,14 +7296,43 @@ describe("VS Code production document lifecycle", () => {
         await vi.waitFor(() => expect(heldCandidates?.eligibleIds).toEqual([sibling, visible]));
         const request = candidateRequests().at(-1)!;
         expect(request.identities.map(member => member.runtimeElementId)).toEqual([probe, sibling, visible]);
+        const repliesBeforeForgery = candidateReplies().length;
+        await act(async () => {
+          // A replay cannot refresh usable eligibility, and malformed requests
+          // cannot reserve a newer generation or supply another frame's member.
+          await handle(request);
+          await handle({ ...request, generation: request.generation + 100, incarnationId: "wrong-incarnation" });
+          await handle({ ...request, generation: request.generation + 100,
+            identities: request.identities.map((identity, index) => ({
+              ...identity, generation: request.generation + 100,
+              staleGraph: { ...identity.staleGraph!, oldSourceRevision: identity.staleGraph!.oldSourceRevision + index }
+            })) });
+        });
+        expect(candidateReplies()).toHaveLength(repliesBeforeForgery);
         expect(cue()).toBeNull();
         expect(optionsMenu()).toBeNull();
         await open();
         expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
-        // A subsequent blank click retires the eligibility round.
+        const held = heldCandidates!;
+        await act(async () => {
+          deliver({ ...held, generation: held.generation + 1 });
+          deliver({ ...held, incarnationId: "wrong-incarnation" });
+        });
+        expect(optionsMenu()).toBeNull();
+        await act(async () => { fireEvent.keyDown(viewport, { key: "Escape" }); });
+        await act(async () => { deliver(held); });
+        expect(optionsMenu()).toBeNull();
+        expect(cue()).toBeNull();
+
+        heldCandidates = undefined;
+        await click(40, 0);
+        await vi.waitFor(() => expect(heldCandidates).toBeDefined());
+        await act(async () => { deliver({ ...heldCandidates!, eligibleIds: ["unrequested"] }); });
+        expect(optionsMenu()).toBeNull();
+        const canceled = heldCandidates!;
         await click(-60, 50);
         holdCandidates = false;
-        await act(async () => { deliver(heldCandidates!); });
+        await act(async () => { deliver(canceled); });
         expect(optionsMenu()).toBeNull();
         expect(cue()).toBeNull();
 
@@ -7275,9 +7349,10 @@ describe("VS Code production document lifecycle", () => {
 
         await click(40, 0);
         const keyboardMenu = await screen.findByRole("listbox", { name: "Choose geometry to copy" });
+        await vi.waitFor(() => expect(document.activeElement).toBe(keyboardMenu));
         await act(async () => {
-          fireEvent.keyDown(keyboardMenu, { key: "ArrowDown" });
-          fireEvent.keyDown(keyboardMenu, { key: "Enter" });
+          fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+          fireEvent.keyDown(document.activeElement!, { key: "Enter" });
         });
         await assertSelection(visible, "keyboard confirmed Visible");
         expect(optionsMenu()).toBeNull();
@@ -7296,7 +7371,10 @@ describe("VS Code production document lifecycle", () => {
       } else {
         await click(40, 0);
         await assertSelection(visible, "only proven overlapping geometry selects directly");
-        if (variant === "original") {
+        if (overflow) {
+          expect(candidateRequests().slice(-2).map(request => request.identities.length)).toEqual([24, 1]);
+          expect(candidateReplies().slice(-2).map(reply => reply.eligibleIds)).toEqual([[], [visible]]);
+        } else if (variant === "original") {
           expect(candidateRequests().at(-1)?.identities.map(member => member.runtimeElementId)).toEqual([probe, visible]);
           expect(candidateReplies().at(-1)?.eligibleIds).toEqual([visible]);
         } else expect(candidateRequests()).toEqual([]);

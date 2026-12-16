@@ -125,7 +125,7 @@ export const useVSCodeCanvasReferenceCopy = ({
   const requestRef = useRef<CopyRequest | null>(null);
   const staleCandidates = useRef<{
     generation: number; incarnationId: string; ids: readonly string[];
-    complete: (ids: readonly string[]) => void;
+    complete: (ids: readonly string[] | null) => void;
   } | null>(null);
   // Request IDs increase within the current Canvas transport. Retirement
   // clears live state, not the replay fence. A Finish may overtake Collect.
@@ -169,7 +169,6 @@ export const useVSCodeCanvasReferenceCopy = ({
   ) => {
     retire();
     if (!post || !incarnationId || preparations.length === 0 ||
-        preparations.length > MAX_STALE_REFERENCE_COPY_CANDIDATES ||
         !preparations.every(item => item.identity.staleGraph && item.identity.incarnationId === incarnationId)) {
       complete([]);
       return;
@@ -180,13 +179,27 @@ export const useVSCodeCanvasReferenceCopy = ({
       complete([]);
       return;
     }
-    const next = ++generation.current;
-    staleCandidates.current = { generation: next, incarnationId, ids, complete };
-    post({ type: "canvasReferenceCopyStaleCandidates", generation: next, incarnationId, normalizedSource,
-      identities: preparations.map(({ identity }) => ({
-        generation: next, incarnationId: identity.incarnationId, hostDocumentUri: identity.hostDocumentUri,
-        documentVersion: identity.documentVersion, runtimeElementId: identity.runtimeElementId, staleGraph: identity.staleGraph
-      })) });
+    const proven: string[] = [];
+    const nextChunk = (offset: number) => {
+      const chunk = preparations.slice(offset, offset + MAX_STALE_REFERENCE_COPY_CANDIDATES);
+      const next = ++generation.current;
+      staleCandidates.current = {
+        generation: next, incarnationId, ids: ids.slice(offset, offset + chunk.length),
+        complete: eligible => {
+          if (!eligible) { complete([]); return; }
+          proven.push(...eligible);
+          const nextOffset = offset + chunk.length;
+          if (nextOffset === preparations.length) complete(proven);
+          else nextChunk(nextOffset);
+        }
+      };
+      post({ type: "canvasReferenceCopyStaleCandidates", generation: next, incarnationId, normalizedSource,
+        identities: chunk.map(({ identity }) => ({
+          generation: next, incarnationId: identity.incarnationId, hostDocumentUri: identity.hostDocumentUri,
+          documentVersion: identity.documentVersion, runtimeElementId: identity.runtimeElementId, staleGraph: identity.staleGraph
+        })) });
+    };
+    nextChunk(0);
   }, [incarnationId, post, retire]);
   // Unmount or a changed transport always retires. In-place render updates
   // retain only a still-current, equivalent verified graph-generated proof.
@@ -243,7 +256,7 @@ export const useVSCodeCanvasReferenceCopy = ({
       const eligible = new Set(message.eligibleIds);
       const ordered = pending.ids.filter(id => eligible.has(id));
       if (ordered.length !== message.eligibleIds.length || ordered.some((id, index) => id !== message.eligibleIds[index])) {
-        pending.complete([]);
+        pending.complete(null);
         return;
       }
       pending.complete(ordered);
