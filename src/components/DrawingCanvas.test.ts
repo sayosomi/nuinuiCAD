@@ -515,13 +515,15 @@ const dragPoint = (
     fromY,
     toX,
     toY,
-    pointerId = 1
+    pointerId = 1,
+    altKey = false
   }: {
     fromX: number;
     fromY: number;
     toX: number;
     toY: number;
     pointerId?: number;
+    altKey?: boolean;
   }
 ) => {
   fireEvent.pointerDown(viewport, {
@@ -529,7 +531,8 @@ const dragPoint = (
     buttons: 1,
     clientX: fromX,
     clientY: fromY,
-    pointerId
+    pointerId,
+    altKey
   });
   fireEvent.pointerMove(viewport, {
     buttons: 1,
@@ -5365,7 +5368,7 @@ it("#2401 drags a proved point with ordinary point display off without losing it
   }));
 });
 
-it.each(["confirmed", "OFF then ON", "Zero chosen", "source edited"] as const)(
+it.each(["confirmed", "Alt-primary", "OFF then ON", "Zero chosen", "source edited"] as const)(
   "#2401 confirms only the exact movable point and commits one Source Undo (%s)", scenario => {
   const zeroDefinition = "point Zero = between(start: A, end: A, ratio: 0.5)";
   const source = ["nui 1", "point A = coordinate(", "  x: 0,", "  y: 0,", ")", zeroDefinition,
@@ -5418,7 +5421,21 @@ it.each(["confirmed", "OFF then ON", "Zero chosen", "source edited"] as const)(
     act(() => { useCadDocumentStore.getState().commitText(source + "\n// changed", "editor"); });
   }
 
-  dragPoint(viewport, { fromX: origin.x, fromY: origin.y, toX: origin.x + 12, toY: origin.y + 8, pointerId: 102 });
+  const confirmedCursor = () => container.querySelector('[data-confirmed-drag-cursor]');
+  if (scenario === "confirmed") {
+    expect(confirmedCursor()).toHaveAttribute("data-confirmed-drag-cursor", a);
+    expect(confirmedCursor()).toHaveAttribute("cx", String(origin.x));
+    expect(confirmedCursor()).toHaveAttribute("cy", String(origin.y));
+    expect(confirmedCursor()).toHaveClass("overlay-draggable-point");
+    expect(confirmedCursor()).not.toHaveClass("overlay-fixed-point");
+    const fixedMarker = container.querySelector(".overlay-fixed-point")!;
+    expect(fixedMarker.compareDocumentPosition(confirmedCursor()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  } else if (scenario === "OFF then ON" || scenario === "Zero chosen") {
+    expect(confirmedCursor()).toBeNull();
+  }
+  dragPoint(viewport, { fromX: origin.x, fromY: origin.y, toX: origin.x + 12, toY: origin.y + 8, pointerId: 102,
+    altKey: scenario === "Alt-primary" });
+  expect(confirmedCursor()).toBeNull();
   const commitTargets = move.mock.calls.flatMap(([action]) => action.commitMode === "commit" ? [action.elementId] : []);
   if (scenario !== "confirmed") {
     expect(commitTargets).not.toContain(a);
