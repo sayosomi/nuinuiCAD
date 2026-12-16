@@ -2898,10 +2898,16 @@ const rootPublicCollectionSpellingAt = (
   const namespace = compiled.sourceLexicalNamespace;
   const analysis = compiled.moduleSemanticAnalysis;
   const map = compiled.statementMap;
+  const runtime = compiled.moduleRuntimeContext;
   if (use.kind !== "typedDeclaration" || use.bindingKind !== "const" || use.valueType?.kind !== "number" ||
-      !use.payloadSpans.initializer || !compiled.document || compiled.moduleRuntimeContext ||
+      !use.payloadSpans.initializer || !compiled.document ||
       !namespace || !analysis || !map ||
       namespace.scopeIndex.scopeOfStatement.get(useIndex) !== namespace.scopeIndex.rootScopeId) return null;
+  const root = runtime?.documentFor(runtime.rootDocumentId);
+  if (runtime && (!runtime.valid || analysis.documentId !== runtime.rootDocumentId ||
+      root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
+      root.source.normalizedSource !== source.normalizedSource ||
+      root.statementIdByStatementIndex.get(useIndex) !== statementId)) return null;
   const version = compiled.bindingVersions?.versionsById.get(statementId);
   const node = version?.kind === "declare" ? version.initializer : undefined;
   const site = analysis.rootScalarExpressionsByStatementId.get(statementId);
@@ -2942,7 +2948,7 @@ const rootPublicCollectionSpellingAt = (
   const found = parseDslSourceReference(ast.receiver.name);
   if (found.kind !== "valid" || found.reference.pathText !== ast.receiver.name ||
       found.reference.property !== null || found.reference.occurrenceIndex !== null) return null;
-  const resolve = (path: DslReferencePath) => resolveSourcePublicModuleMemberReceiver(namespace, useIndex, path, analysis);
+  const resolve = (path: DslReferencePath) => resolveSourcePublicModuleMemberReceiver(namespace, useIndex, path, analysis, runtime);
   const receiver = resolve(found.reference.path);
   if (!receiver || receiver.instance.statementId !== target.instanceStatementId ||
       receiver.instance.statementIndex !== target.instanceStatementIndex) return null;
@@ -2952,12 +2958,27 @@ const rootPublicCollectionSpellingAt = (
   const exported = receiver.definition.exports.find(item => item.name === member.name &&
     item.exportedStatementId === target.exportedStatementId && item.exportedStatementIndex === target.exportedStatementIndex);
   const slot = exported?.sourceSlot;
-  const block = slot ? compiled.statements[slot.blockStatementIndex] : undefined;
+  const owner = receiver.owner;
+  if (runtime) {
+    const definition = receiver.instance.callee?.definitionIdentity;
+    if (!definition || !owner || owner.documentId === runtime.rootDocumentId || owner.documentId !== definition.documentId ||
+        owner.source.kind !== "dependency-saved" || owner.sourceIdentity.kind !== "dependency-saved" ||
+        owner.source.savedSourceFingerprint !== owner.sourceIdentity.savedSourceFingerprint ||
+        target.instanceIdentity?.documentId !== runtime.rootDocumentId ||
+        target.instanceIdentity.localIdentity !== target.instanceStatementId ||
+        root?.statementIdByStatementIndex.get(target.instanceStatementIndex) !== target.instanceStatementId ||
+        target.exportedIdentity?.documentId !== definition.documentId ||
+        target.exportedIdentity.localIdentity !== target.exportedStatementId ||
+        exported?.exportedIdentity?.documentId !== definition.documentId ||
+        exported.exportedIdentity.localIdentity !== target.exportedStatementId) return null;
+  }
+  const definingIds = owner?.statementIdByStatementIndex ?? map.statementIdByStatementIndex;
+  const block = slot ? (owner?.statements ?? compiled.statements)[slot.blockStatementIndex] : undefined;
   if (exported?.kind !== "collection" || exported.valueType.elementType.kind !== "number" || !slot ||
       receiver.definition.sourceExportEntries?.[slot.entryIndex] !== slot ||
       slot.targetStatementId !== target.exportedStatementId || slot.targetStatementIndex !== target.exportedStatementIndex ||
-      map.statementIdByStatementIndex?.get(slot.targetStatementIndex) !== slot.targetStatementId ||
-      map.statementIdByStatementIndex?.get(slot.blockStatementIndex) !== slot.blockStatementId ||
+      definingIds?.get(slot.targetStatementIndex) !== slot.targetStatementId ||
+      definingIds?.get(slot.blockStatementIndex) !== slot.blockStatementId ||
       block?.kind !== "moduleExportBlock" || block.enclosing?.statementIndex !== receiver.definition.statementIndex ||
       block.entries[slot.entryIndex]?.name !== member.name) return null;
   const declaration = receiver.receiver.segments.at(-1);
@@ -2970,7 +2991,7 @@ const rootPublicCollectionSpellingAt = (
   const bindingProof = (candidate: string) => {
     const parsed = parseDslSourceReference(candidate);
     const next = parsed.kind === "valid" ? resolve(parsed.reference.path) : null;
-    return next?.instance === receiver.instance && next.definition === receiver.definition;
+    return next?.instance === receiver.instance && next.definition === receiver.definition && next.owner === owner;
   };
   return { reference: found.reference, range, declaration, bindingProof };
 };

@@ -31,7 +31,9 @@ const compile = async (
             kind: "dependency-saved", documentId: other ? otherId : libId,
             savedSourceFingerprint: savedSourceFingerprintFromHost(other ? "spell-other-1" : "spell-lib-1"),
             normalizedSource: ["nui 1", "export module Piece() {",
-              `  point P = coordinate(x:${other ? 90 : 7},y:2)`, "  const Width: number = 7", "  export { P, Width }", "}"].join("\n")
+              `  point P = coordinate(x:${other ? 90 : 7},y:2)`, "  const Width: number = 7",
+              other ? "  const colors: number[] = [98]" : "  const colors: number[] = [3, 20, 9]",
+              "  export { P, Width, Colors: colors }", "}"].join("\n")
           }
         };
       }
@@ -226,4 +228,44 @@ it.each([
   const missing = await compile(input, new SavedDocumentArtifactCache(), true, ids);
   expect(missing.runtime.valid).toBe(false);
   expect(queryDslReferenceSpellingEdits(source, { ...compiled, moduleRuntimeContext: missing.runtime }, from + 2)).toEqual({});
+});
+
+it.each([".length", "[1]"] as const)("preserves the saved public collection behind %s", async access => {
+  const cache = new SavedDocumentArtifactCache();
+  const fixture = (receiver: string) => [
+    "nui 1", 'import "./lib.nui" as lib', 'import "./other.nui" as other',
+    "instance Cut = lib::Piece()", "instance Decoy = other::Piece()",
+    `const Read: number = ${receiver}.Colors${access} // keep`, "point Probe = coordinate(x: Read, y: 0)"
+  ].join("\n");
+  for (const [receiver, direction, replacement] of [
+    ["Cut", "expand", "::Cut"], ["::Cut", "shorten", "Cut"]
+  ] as const) {
+    const input = fixture(receiver);
+    const { compiled, query, runtime, source } = await compile(input, cache);
+    const from = input.lastIndexOf(receiver);
+    const edit = query(from + 2)[direction];
+    expect(edit).toEqual({ from, to: from + receiver.length, expectedText: receiver, newText: replacement });
+    const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(changed).toBe(fixture(replacement));
+    const ids = runtime.documentFor(rootId)?.statementIdByStatementIndex;
+    const after = await compile(changed, cache, false, ids);
+    const identity = (checked: typeof compiled) => {
+      expect(checked.diagnostics).toEqual([]);
+      const expression = checked.moduleSemanticAnalysis?.rootScalarExpressionsByStatementId.get(ids!.get(5)!)?.expression;
+      const target = access === ".length" ? expression?.geometryProperties[0]?.target : expression?.references[0]?.target;
+      expect(target).toMatchObject({
+        exportName: "Colors", instanceStatementId: ids?.get(3),
+        exportedIdentity: { documentId: libId }
+      });
+      const binding = checked.bindingVersions?.versionsById.get(ids!.get(5)!);
+      const node = binding?.kind === "declare" ? binding.initializer : undefined;
+      const value = node?.kind === "collectionIndex" || node?.kind === "geometryProperty" ? node.collectionValueId : undefined;
+      expect(value).toBeDefined();
+      return value;
+    };
+    expect(identity(after.compiled)).toBe(identity(compiled));
+    expect(after.runtime.documentFor(libId)?.sourceIdentity).toEqual(runtime.documentFor(libId)?.sourceIdentity);
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, moduleRuntimeContext: after.runtime }, from + 2)).toEqual({});
+    expect((await compile(input, new SavedDocumentArtifactCache(), true)).query(from + 2)).toEqual({});
+  }
 });
