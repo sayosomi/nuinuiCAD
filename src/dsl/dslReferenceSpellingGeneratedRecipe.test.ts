@@ -236,3 +236,42 @@ it.each([
         .toEqual(compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(5)?.operation);
     }
   });
+
+it.each([
+  ["move", "[1]", "", "from:(0,0),to:(10,0)", 0],
+  ["move", "[1]", "", "from:(0,0),to:(10,0)", 1],
+  ["mirrorMove", "[1]", "", "axis1:(0,0),axis2:(0,10)", 0],
+  ["mirrorMove", "[1]", "", "axis1:(0,0),axis2:(0,10)", 1],
+  ["extend", "[1]", "#start", "to:(-4,1)", null],
+  ["move", "", "", "from:(0,0),to:(10,0)", null],
+  ["mirrorMove", "", "", "axis1:(0,0),axis2:(0,10)", null]
+] as const)("keeps the generated %s role (%s%s, args %s, member %s)", (op, selector, suffix, args, ordinal) => {
+  const name = ordinal === 1 ? "Second" : "First";
+  const fixture = (path: string) => [
+    "nui 1", "for i in range(min:0,max:2,step:1) {", "  group Band {",
+    "    line First = segment(start:(0,i),end:(7,i))", "    line Second = segment(start:(2,i),end:(9,i))",
+    `    ${op} ${ordinal === null ? path + selector + suffix :
+      `[${ordinal === 0 ? path : "First"}${selector}, ${ordinal === 1 ? path : "Second"}${selector}]`}(${args}) // keep`,
+    "  }", "}"
+  ].join("\n");
+  for (const [path, direction, replacement] of [
+    [name, "expand", `Band::${name}`], [`Band::${name}`, "shorten", name]
+  ] as const) {
+    const input = fixture(path);
+    const { compiled, query } = compile(input);
+    const from = input.lastIndexOf(path);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+    const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(changed).toBe(fixture(replacement));
+    for (const candidate of [compiled, compile(changed).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      const recipe = candidate.sourceTransformationSpelling?.recipesByStatementIndex.get(5);
+      expect(recipe).toMatchObject({ construction: op, stageName: "$prefix:5" });
+      expect(recipe?.targets.map(({ ownerId, occurrenceIndex, endpointKey }) => [ownerId, occurrenceIndex, endpointKey]))
+        .toEqual(ordinal === null
+          ? [["generated-recipe:3", selector ? "1" : undefined, suffix ? "start" : undefined]]
+          : [["generated-recipe:3", "1", undefined], ["generated-recipe:4", "1", undefined]]);
+    }
+  }
+});

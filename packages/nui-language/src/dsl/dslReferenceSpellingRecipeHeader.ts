@@ -97,9 +97,12 @@ export const rootGeneratedRecipeHeaderSpellingSiteAt = (
   const namespace = compiled.sourceLexicalNamespace;
   if (use.kind !== "transformation" ||
       (use.construction !== "reverse" && use.construction !== "move" && use.construction !== "mirrorMove" && use.construction !== "extend" && use.construction !== "edge") ||
-      use.targets.length !== (use.construction === "edge" ? 2 : 1) ||
       use.stageName !== null || use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision ||
       !namespace || !compiled.document || compiled.moduleRuntimeContext) return null;
+  const targetCount = use.targets.length;
+  const allowsPair = use.construction === "move" || use.construction === "mirrorMove";
+  if (allowsPair ? targetCount !== 1 && targetCount !== 2
+    : targetCount !== (use.construction === "edge" ? 2 : 1)) return null;
   const scopes = namespace.scopeIndex;
   const useScope = scopes.scopeOfStatement.get(useIndex);
   const group = useScope ? scopes.scopes.get(useScope) : undefined;
@@ -125,12 +128,16 @@ export const rootGeneratedRecipeHeaderSpellingSiteAt = (
   };
   const sites = [];
   for (const [ordinal, authored] of use.targets.entries()) {
-    const endpoint = use.construction === "extend" ? "end" : use.construction === "edge" ? (ordinal === 0 ? "end" : "start") : null;
+    const endpointOperation = use.construction === "extend" || use.construction === "edge";
     const read = parseDslSourceReference(authored.source);
-    const parsed = endpoint ? parseDslAuthoredTransformationTarget(authored.source)
+    const parsed = endpointOperation ? parseDslAuthoredTransformationTarget(authored.source)
       : read.kind === "valid" ? read.reference : null;
-    if (!parsed || parsed.path.absolute || parsed.property !== endpoint || parsed.pathRange.start !== 0 ||
-        (use.construction !== "reverse" && parsed.occurrenceIndex === null)) return null;
+    if (!parsed || parsed.path.absolute || parsed.pathRange.start !== 0) return null;
+    const endpoint = parsed.property;
+    if (use.construction === "edge" && endpoint !== (ordinal === 0 ? "end" : "start")) return null;
+    if (use.construction === "extend" && endpoint !== "start" && endpoint !== "end") return null;
+    if (!endpointOperation && endpoint !== null) return null;
+    if ((endpointOperation || targetCount === 2) && parsed.occurrenceIndex === null) return null;
     const selector = parsed.occurrenceIndex;
     if (selector !== null) {
       if (!/^\d+$/u.test(selector) || authored.source.slice(parsed.pathRange.end) !== `[${selector}]${endpoint ? `#${endpoint}` : ""}` ||
