@@ -1,4 +1,4 @@
-import { typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
+import { moduleRecipePropertySpellingSiteAt, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
 import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -66,8 +66,15 @@ export const queryDslReferenceSpellingEdits = (
   const namespace = compiled.sourceLexicalNamespace;
   if (compiled.majorVersion !== 1 || !map || !namespace) return {};
   const useIndex = extractOperandLookupIndex(compiled.statements, statementIndexAt(compiled, caret));
-  const mirrorCopy = mirrorCopySpellingSiteAt(source, compiled, useIndex, caret);
-  const special = mirrorCopy ?? outputOrPlacementReferenceSpellingSiteAt(source, compiled, useIndex, caret);
+  const use = compiled.statements[useIndex];
+  const special = use?.kind === "element" && use.type === "symmetricCopyLine"
+    ? mirrorCopySpellingSiteAt(source, compiled, useIndex, caret)
+    : use?.kind === "transformation" ? moduleRecipePropertySpellingSiteAt(source, compiled, useIndex, caret)
+      : use?.kind === "print" || use?.kind === "svg" || use?.kind === "place"
+        ? outputOrPlacementReferenceSpellingSiteAt(source, compiled, useIndex, caret)
+        : null;
+  const closedScopeId = special && "closedScopeId" in special && typeof special.closedScopeId === "string"
+    ? special.closedScopeId : undefined;
   if (!special && groupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex)) === null) return {};
   const typed = special ? null : typedReferenceSpellingSiteAt(source, compiled, useIndex, caret) ??
     immutableGeometryOperandSpellingSiteAt(source, compiled, useIndex, caret);
@@ -78,7 +85,7 @@ export const queryDslReferenceSpellingEdits = (
   const { reference, range, declaration } = site;
   const generatedMember = geometry?.generatedMember;
   const pathOwner = generatedMember && geometry ? geometry.receiver : declaration;
-  const groups = groupPath(compiled, namespace, pathOwner.scopeId, mirrorCopy?.closedScopeId);
+  const groups = groupPath(compiled, namespace, pathOwner.scopeId, closedScopeId);
   if (!groups) return {};
   const segments = [...groups, pathOwner.name];
   const provenEdit = (candidate: DslReferencePath): DslReferenceSpellingEdit | undefined => {
@@ -103,7 +110,7 @@ export const queryDslReferenceSpellingEdits = (
       : map.elementIdByStatementIndex.get(lookup.declaration.statementIndex) !== geometry?.targetId) return undefined;
     return { ...range, expectedText: reference.pathText, newText };
   };
-  const expand = provenEdit({ absolute: mirrorCopy?.closedScopeId === undefined, segments });
+  const expand = provenEdit({ absolute: closedScopeId === undefined, segments });
   let shorten: DslReferenceSpellingEdit | undefined;
   // A shorter suffix cannot be longer in characters than a suffix that
   // includes it. Try just this declaration's relative path suffixes.

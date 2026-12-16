@@ -24,8 +24,9 @@ import type { DslSpan, DslStatement } from "./dslTypes";
 import type { GeometryValueProgramNode } from "./moduleGeometryValueProgram";
 import { documentRecordTypeIdentity, readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
+import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import type { ModuleGeometryConstructionSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
-import { resolveSourceLexicalPath, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 const sameSpan = (a: DslSpan, b: DslSpan): boolean => a.start === b.start && a.end === b.end;
 
@@ -1678,6 +1679,89 @@ const resolvedScalarExpressionSpellingAt = (
   return result && !shadows(binder, result.reference.pathText) ? {
     ...result, bindingProof: (candidate: string) => !shadows(binder, candidate) && result.bindingProof(candidate)
   } : null;
+};
+
+/** R2's selected, closed Module geometry receiver is source-owned even
+ * when the definition has no materialized instance. */
+export const moduleRecipePropertySpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const use = compiled.statements[useIndex];
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (use?.kind !== "transformation" || use.sourceRevision !== source.sourceRevision ||
+      !compiled.document || compiled.moduleRuntimeContext || !analysis || !namespace || !map ||
+      map.sourceRevision !== source.sourceRevision || caret < use.documentRange.from || caret > use.documentRange.to) return null;
+  const ownerIndex = moduleOwnerIndexOf(compiled.statements, useIndex);
+  if (ownerIndex === null) return null;
+  const ownerId = map.statementIdByStatementIndex?.get(ownerIndex);
+  const owner = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
+  const statementId = map.statementIdByStatementIndex?.get(useIndex);
+  const recipe = compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(useIndex);
+  if (!ownerId || owner?.statementIndex !== ownerIndex || owner.statementId !== ownerId ||
+      map.statementIndexByStatementId?.get(ownerId) !== ownerIndex ||
+      !statementId || map.statementIndexByStatementId?.get(statementId) !== useIndex ||
+      recipe?.sourceStatementId !== statementId || recipe.id !== statementId ||
+      recipe.sourceStatementIndex !== useIndex || !recipe.enabled || recipe.construction !== use.construction) return null;
+  const closedScopeId = `module:${ownerId}`;
+  const boundary = namespace.scopeIndex.scopes.get(closedScopeId);
+  if (boundary?.kind !== "module" || boundary.openingStatementIndex !== ownerIndex) return null;
+  const body = owner.bodyStatements;
+  let low = 0, high = body.length;
+  while (low < high) {
+    const mid = low + Math.floor((high - low) / 2);
+    if (body[mid]!.statementIndex < useIndex) low = mid + 1;
+    else high = mid;
+  }
+  const entry = body[low];
+  if (entry?.statementIndex !== useIndex || entry.statementId !== statementId || entry.statementKind !== "transformation" ||
+      body[low + 1]?.statementIndex === useIndex ||
+      (entry.identity && (entry.identity.documentId !== analysis.documentId || entry.identity.localIdentity !== statementId))) return null;
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
+  if (!logical) return null;
+  const slots = transformationNumericInputs(recipe.operation);
+  const picks = [];
+  for (const slot of slots) {
+    const outer = attributeValueSpan(use, slot.argumentKey);
+    const axis = slot.parameterPath.endsWith(".x") ? "x" : slot.parameterPath.endsWith(".y") ? "y" : undefined;
+    const range = outer && (axis ? coordinateComponent(logical.logicalText, outer, axis) : outer);
+    if (!range || !exactPhysicalSpan(compiled.spans, use, range)?.segments.some(segment =>
+        classifyDslCaretHit(segment, caret, source.normalizedSource.length) !== "none")) continue;
+    const matches = entry.scalarExpressions.filter(site => site.parameterKey === slot.parameterPath && sameSpan(site.span, range));
+    const site = matches.length === 1 ? matches[0] : undefined;
+    if (site?.expression.type?.kind !== "number") continue;
+    for (const property of site.expression.geometryProperties) {
+      const span = property.elementNameSpan;
+      const target = property.target;
+      if (property.resolution !== "resolved" || target?.kind !== "sourceGeometryProperty" ||
+          property.type?.kind !== "number" || target.property !== property.property || !target.stagePath?.length ||
+          !target.stagePath.every(stage => typeof stage === "string" && stage.length > 0) ||
+          span.start < range.start || property.span.end > range.end ||
+          span.end > property.propertySpan.start ||
+          logical.logicalText.slice(span.end, property.propertySpan.end) !== `#${property.property}` ||
+          moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== ownerIndex ||
+          map.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
+          map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex ||
+          (target.identity && (target.identity.documentId !== analysis.documentId || target.identity.localIdentity !== target.statementId))) continue;
+      const exact = exactPhysicalSpan(compiled.spans, use, span);
+      const physical = exact?.segments[0];
+      if (exact?.sourceRevision !== source.sourceRevision || exact.segments.length !== 1 || !physical ||
+          classifyDslCaretHit(physical, caret, source.normalizedSource.length) === "none" ||
+          source.normalizedSource.slice(physical.from, physical.to) !== property.geometryName) continue;
+      const parsed = parseDslSourceReference(property.geometryName);
+      if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.property !== null ||
+          parsed.reference.occurrenceIndex !== null || parsed.reference.pathText !== property.geometryName) continue;
+      const proof = resolveSourceLexicalPathSegments(namespace, useIndex, parsed.reference.path);
+      const declaration = proof.segments.at(-1);
+      if (proof.lookup.kind !== "resolved" || declaration?.kind !== "geometry" ||
+          declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex) continue;
+      picks.push({ span: physical, reference: parsed.reference, declaration });
+    }
+  }
+  const selected = selectDslCaretTarget(picks, caret, source.normalizedSource.length);
+  return selected ? { reference: selected.reference, declaration: selected.declaration,
+    range: selected.span, closedScopeId, terminalNamespace: undefined } : null;
 };
 
 /** Source and compiler must independently agree on the current authored

@@ -64,6 +64,53 @@ describe("#2121 R1 authored transformation numeric spelling", () => {
   });
 });
 
+describe("#2121 R2 closed Module property operands", () => {
+  it.each([false, true])("proves the authored property slot separately from materialization (instances=%s)", instances => {
+    const forPath = (path: string) => [
+      "nui 1", "module Mark(dx: number) {", "  group Shell {",
+      "    point P = coordinate(x: dx, y: 0)",
+      "    line Edge = segment(start: (0, 0), end: (20, 0))",
+      `    move Edge(from: (0, 0), to: (${path}#x, dx))`,
+      "  }", "}", ...(instances ? ["instance A = Mark(dx: 3)", "instance B = Mark(dx: 7)"] : []),
+    ].join("\n");
+    for (const path of ["P", "Shell::P"]) {
+      const text = forPath(path);
+      const { compiled, sourceRevision } = compile(text, true);
+      expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const from = text.indexOf(`${path}#x`);
+      const direction = path === "P" ? "expand" : "shorten";
+      const newText = path === "P" ? "Shell::P" : "P";
+      const edit = queryDslReferenceSpellingEdits({ normalizedSource: text, sourceRevision }, compiled, from + path.length)[direction];
+      expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText });
+      expect(text.slice(0, edit!.from) + edit!.newText + text.slice(edit!.to)).toBe(forPath(newText));
+      if (!isLastGoodDslDocument(compiled)) throw new Error("missing compiled Module");
+      const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+      const owner = analysis?.definitionsByStatementId.get("recipe-language:1");
+      expect(owner?.bodyStatements.every((statement, i, all) => i === 0 || all[i - 1]!.statementIndex < statement.statementIndex)).toBe(true);
+      const slot = owner?.bodyStatements.find(statement => statement.statementId === "recipe-language:5")?.scalarExpressions
+        .find(site => site.parameterKey === "endPoint.x");
+      expect(slot?.expression.geometryProperties).toEqual([expect.objectContaining({
+        geometryName: path, property: "x", resolution: "resolved",
+        target: expect.objectContaining({ kind: "sourceGeometryProperty", statementId: "recipe-language:3", property: "x" })
+      })]);
+      const authored = compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(5);
+      expect(authored?.sourceStatementId).toBe("recipe-language:5");
+      const recipes = compiled.runtimeTransformationRecipes?.filter(recipe => recipe.sourceStatementIndex === 5) ?? [];
+      expect(recipes).toHaveLength(instances ? 2 : 0);
+      if (instances) {
+        expect(new Set(recipes.map(recipe => recipe.targets[0]?.ownerId)).size).toBe(2);
+        const result = evaluateElements(compiled.document.elements,
+          buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+        expect(result.errors).toEqual([]);
+        expect(recipes.map(recipe => result.computedGeometry.get(recipe.targets[0]!.ownerId))).toMatchObject([
+          { kind: "line", start: { x: 3 }, end: { x: 23 } },
+          { kind: "line", start: { x: 7 }, end: { x: 27 } },
+        ]);
+      }
+    }
+  });
+});
+
 describe("#2121 authored transformation source authority", () => {
   const rows = [
     "nui 1", "const dx: number = 3", "point P = coordinate(x: 7, y: 3)",
