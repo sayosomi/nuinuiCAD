@@ -689,7 +689,22 @@ export const evaluateElements = (
     );
   };
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
-  const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById) : undefined;
+  const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById, undefined,
+    inspectionSelector.mode === "ordered" ? (bindingId, consumerOrder) => {
+      const value = geometryCarryValues.get(bindingId);
+      if (!value || value.kind === "unavailable") return false;
+      let matched = false;
+      let visits = 0;
+      for (const plan of options.bindingVersions?.immutableForGroups?.values() ?? []) {
+        for (const carry of plan.geometryCarries ?? []) {
+          if (++visits > 20_000) return false;
+          if (carry.bindingId !== bindingId) continue;
+          if (matched || !plan.executionOwner || plan.executionOwner.exitSourceOrder > consumerOrder) return false;
+          matched = true;
+        }
+      }
+      return matched;
+    } : undefined) : undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;
   const localLoopRequest = options.localLoopInspectionSelector;
   const localLoopAncestors = localLoopRequest?.ancestor ? localLoopAncestorIds(localLoopRequest) : undefined;

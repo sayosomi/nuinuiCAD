@@ -972,7 +972,61 @@ impl<'a> ScalarMutationResolver<'a> {
                                 .and_then(Value::as_array)
                                 .is_some_and(Vec::is_empty)
                     })
-                    .and_then(|selector| InspectionFrame::new(selector, expression, state));
+                    .and_then(|selector| {
+                        InspectionFrame::with_escaped_carry_proof(
+                            selector,
+                            expression,
+                            state,
+                            &|binding_id| {
+                                let Some(
+                                    crate::evaluation::types::GeometryInputTarget::GeometryValue {
+                                        occurrence,
+                                        ..
+                                    },
+                                ) = state.geometry_value_binders.get(binding_id)
+                                else {
+                                    return false;
+                                };
+                                if occurrence.source_statement_id != binding_id
+                                    || !occurrence.instance_path.is_empty()
+                                    || occurrence.mapped_member_index.is_some()
+                                    || occurrence.runtime_generation.is_some()
+                                    || !state.computed_geometry_values.contains_key(occurrence)
+                                {
+                                    return false;
+                                }
+                                let mut matched = false;
+                                let mut visits = 0;
+                                for plan in self.program.immutable_for_groups.values() {
+                                    for carry in &plan.geometry_carries {
+                                        visits += 1;
+                                        if visits > 20_000 {
+                                            return false;
+                                        }
+                                        if carry.binding_id != binding_id {
+                                            continue;
+                                        }
+                                        if matched
+                                            || !self
+                                                .program
+                                                .for_group_owners_by_element_id
+                                                .values()
+                                                .any(|owner| {
+                                                    owner.owner_statement_id
+                                                        == plan.owner_statement_id
+                                                        && owner.exit_source_order
+                                                            <= version.source_order
+                                                })
+                                        {
+                                            return false;
+                                        }
+                                        matched = true;
+                                    }
+                                }
+                                matched
+                            },
+                        )
+                    });
                 if let Some(capture) = capture.as_mut() {
                     self.evaluate_with_inspection(expression, version, state, Some(capture))
                 } else {

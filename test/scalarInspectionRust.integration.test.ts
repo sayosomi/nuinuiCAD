@@ -5958,18 +5958,39 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
             }));
           }
           const character = root.kind === "call" ? lines[line]!.indexOf(" = ") + 3 : lines[line]!.lastIndexOf("#") + 1;
-          expect(queryDslEvaluationResult(compiled, { line, character })).toBeNull();
-          if (expected !== null) {
+          if (templateName !== undefined) {
+            expect(queryDslEvaluationResult(compiled, { line, character })).toBeNull();
+            if (expected !== null) {
+              const selector = { bindingId: owner.bindingId, versionId: owner.versionId, statementId: owner.statementId,
+                mode: "ordered" as const, sourceOrder: version.sourceOrder, rootSpan: root.span,
+                targetSpan: root.span, targetPath: [] };
+              const candidate = { ...options, inspectionSelector: selector };
+              for (const [index, result] of [
+                evaluateElementsReferencePayload(fixture.elements, candidate),
+                await rust.evaluateInput({ ...wire, inspectionSelector: selector })
+              ].entries()) {
+                const { inspectionResult, ...original } = result;
+                expect(inspectionResult).toMatchObject({ selector, status: "unavailable" });
+                expect(original).toEqual(baselines[index]);
+              }
+            }
+          } else {
+            const selected = queryDslEvaluationResult(compiled, { line, character });
+            if (!selected?.selector) throw new Error("missing escaped carry Source proof");
             const selector = { bindingId: owner.bindingId, versionId: owner.versionId, statementId: owner.statementId,
               mode: "ordered" as const, sourceOrder: version.sourceOrder, rootSpan: root.span,
               targetSpan: root.span, targetPath: [] };
+            expect(selected.selector).toEqual(selector);
             const candidate = { ...options, inspectionSelector: selector };
             for (const [index, result] of [
               evaluateElementsReferencePayload(fixture.elements, candidate),
               await rust.evaluateInput({ ...wire, inspectionSelector: selector })
             ].entries()) {
               const { inspectionResult, ...original } = result;
-              expect(inspectionResult).toMatchObject({ selector, status: "unavailable" });
+              if (expected === null) expect(inspectionResult?.status).not.toBe("ok");
+              else expect(inspectionResult).toMatchObject({ selector, status: "ok",
+                ownerRoot: { kind: "number", value: expected },
+                nodes: [{ path: [], span: root.span, value: { kind: "number", value: expected } }] });
               expect(original).toEqual(baselines[index]);
             }
           }
@@ -6056,4 +6077,117 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
     } finally { await rust.dispose(); }
   });
 
+});
+
+it.each([false, true])("#2159 S2 reads the actual escaped geometry carry after its successful commit (group=%s)", async group => {
+  const body = [
+    "line Axis = segment(start: (30, 30), end: (40, 30))",
+    "curve Curve25 = bezier(start: (0, 0), end: (20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
+    "curve Curve40 = bezier(start: (0, 0), end: (20, 5), startAngle: 40, startLength: 12, endAngle: 145, endLength: 8)",
+    "const ticks: number[] = [1]",
+    "for i in ticks carry Edge: path = Curve25 {",
+    "  next Edge = Curve40",
+    "}",
+    "const builtin: number = lineAngle(Edge#start, Axis#start)",
+    "const property: number = Edge#startAngleDeg",
+  ];
+  const lines = ["nui 1", ...(group ? ["group Local {", ...body.map(text => "  " + text), "}"] : body)];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  const options = optionsFor(fixture);
+  expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const provenance = options.bindingVersions?.immutableForGroups;
+    const plans = [...(provenance?.values() ?? [])].filter(plan => plan.geometryCarries?.length);
+    expect(plans).toHaveLength(1);
+    const binding = plans[0]!.geometryCarries![0]!;
+    expect(binding.nextTarget).not.toEqual(binding.initializerTarget);
+    const tsBase = evaluateElementsReferencePayload(fixture.elements, options);
+    const rustBase = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    for (const [expression, token] of [
+      ["lineAngle(Edge#start, Axis#start)", "lineAngle"],
+      ["Edge#startAngleDeg", "startAngleDeg"],
+    ] as const) {
+      const line = lines.findIndex(text => text.endsWith(expression));
+      const leaf = queryDslEvaluationResult(doc, { line, character: lines[line]!.indexOf(token) });
+      if (!leaf?.selector) throw new Error("missing escaped carry expression: " + expression);
+      expect(leaf.selector).toMatchObject({ mode: "ordered", targetPath: [] });
+      const version = doc.bindingVersions!.versionsById.get(leaf.owner.versionId)!;
+      expect(version.sourceOrder).toBeGreaterThanOrEqual(plans[0]!.executionOwner!.exitSourceOrder);
+      if (token === "lineAngle") {
+        const opaque = queryDslEvaluationResult(doc, { line, character: lines[line]!.indexOf("Edge") });
+        expect(opaque).toBeNull();
+      }
+      const selected = { ...options, inspectionSelector: leaf.selector };
+      const typed = buildRustEvaluationInput(fixture.elements, selected);
+      for (const [actual, baseline] of [
+        [evaluateElementsReferencePayload(fixture.elements, selected), tsBase],
+        [await rust.evaluateInput(typed), rustBase],
+      ] as const) {
+        const { inspectionResult, ...unchanged } = actual;
+        expect(unchanged).toEqual(baseline);
+        const owner = readDslEvaluationResult(leaf, evaluationPayloadToResult(actual));
+        expect(owner).toEqual({ kind: "number", value: 40 });
+        expect(readDslScalarInspectionRows(doc, leaf, inspectionResult, owner)).toEqual([
+          { expression, value: { kind: "number", value: 40 } },
+        ]);
+      }
+    }
+  } finally { await rust.dispose(); }
+});
+
+it("#2159 S2 preserves a zero-iteration carry and does not publish a stale seed after a failed next", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const [domain, carryNext, tail, expected] of [
+      ["[]", "Edge", "Edge#length", 0],
+      ["[]", "Edge", "Edge#start#x", 2],
+      ["[]", "Edge", "Edge#startAngleDeg", null],
+      ["[1]", "Broken", "Edge#length", null],
+    ] as const) {
+      const lines = ["nui 1", "const Seed: line = segment(start: (2, 2), end: (2, 2))",
+        "const Broken: line = segment(start: (2, 2), end: (1 / 0, 2))",
+        "const ticks: number[] = " + domain, "for i in ticks carry Edge: line = Seed {",
+        "  next Edge = " + carryNext, "}", "const result: number = " + tail];
+      const fixture = fixtureFromSource(lines.join("\n"), true);
+      const doc = fixture.compiled!.doc;
+      expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      const options = optionsFor(fixture);
+      expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+      const selectedLine = lines.length - 1;
+      const caret = { line: selectedLine, character: lines[selectedLine]!.lastIndexOf("#") + 1 };
+      const selection = queryDslEvaluationResult(doc, caret);
+      if (!selection?.selector) throw new Error("missing authored carry property: " + tail + " for " + domain);
+      if (expected === 0) {
+        const graph = doc.bindingVersions!;
+        const plans = new Map(graph.immutableForGroups);
+        const [key, plan] = [...plans].find(([, entry]) => entry.geometryCarries?.length)!;
+        plans.set(key, { ...plan, executionOwner: { ...plan.executionOwner!, exitSourceOrder:
+          graph.versionsById.get(selection.owner.versionId)!.sourceOrder + 1 } });
+        expect(queryDslEvaluationResult({ ...doc, bindingVersions: { ...graph, immutableForGroups: plans } }, caret)).toBeNull();
+      }
+      const request = { ...options, inspectionSelector: selection.selector };
+      const input = buildRustEvaluationInput(fixture.elements, request);
+      const native = await rust.evaluateInput(input);
+      const reference = evaluateElementsReferencePayload(fixture.elements, request);
+      for (const result of [native, reference]) {
+        const witness = readDslEvaluationResult(selection, evaluationPayloadToResult(result));
+        if (expected === null) {
+          expect(witness).toBeNull();
+          expect(result.inspectionResult?.status).not.toBe("ok");
+        } else {
+          expect(witness).toEqual({ kind: "number", value: expected });
+          const rows = readDslScalarInspectionRows(doc, selection, result.inspectionResult, witness);
+          expect(rows).toEqual([{ expression: tail, value: { kind: "number", value: expected } }]);
+        }
+      }
+    }
+  } finally { await rust.dispose(); }
 });

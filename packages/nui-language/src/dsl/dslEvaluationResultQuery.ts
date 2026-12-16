@@ -163,7 +163,8 @@ const ordinaryGeometryTarget = (target: ScalarExpressionResolvedGeometryTarget):
 
 /** Geometry arguments stay opaque. Admit only the compiler-resolved ordinary
  * carrier in the corresponding slot of the canonical geometry signature. */
-export const canInspectOrdinaryGeometryCall = (node: TypedScalarCallExpressionNode, allowOrderedCollection = false): boolean => {
+export const canInspectOrdinaryGeometryCall = (node: TypedScalarCallExpressionNode, allowOrderedCollection = false,
+  allowEscapedCarry = false): boolean => {
   if (node.type?.kind !== "number" || !node.target || node.name !== node.target.name) return false;
   const definition = getBuiltinFunctionDefinition(node.target.name);
   return definition?.signatures.some(signature =>
@@ -179,6 +180,9 @@ export const canInspectOrdinaryGeometryCall = (node: TypedScalarCallExpressionNo
             !ordinaryOrder(target.targetSourceOrder) || target.statementIndex !== target.targetSourceOrder ||
             !validCollectionLength(target.collectionLength) || target.index?.type?.kind !== "number" ||
             target.stagePath !== undefined || target.pointKey !== undefined) return false;
+      } else if (target.kind === "geometryCarry") {
+        if (!allowEscapedCarry || !target.bindingId || target.statementId !== target.bindingId ||
+            !ordinaryOrder(target.statementIndex) || target.stagePath !== undefined) return false;
       } else if (!ordinaryGeometryTarget(target)) return false;
       if (typeof type === "string") {
         return argument.kind === "geometryReference" && argument.expectedGeometryType === type &&
@@ -260,6 +264,8 @@ const sourceDrawableProof = (compiled: CompiledDslDocument): DrawableProof => {
 
 type CollectionInspectionProof = ((node: TypedScalarExpression) => boolean) & {
   indexedCall: (node: TypedScalarCallExpressionNode) => boolean;
+  escapedCarryCall: (node: TypedScalarCallExpressionNode) => boolean;
+  escapedCarryProperty: (node: TypedScalarGeometryPropertyReferenceNode) => boolean;
   indexedProperty: (node: TypedScalarGeometryPropertyReferenceNode) =>
     { index: TypedScalarExpression; brackets: DslSpan } | undefined;
 };
@@ -296,6 +302,7 @@ const sourceCollectionInspectionProof = (
   const indexRefs = new Map<number, (typeof semantic.references)[number] | null>();
   const lengths = new Map<number, (typeof semantic.geometryProperties)[number] | null>();
   const indexedProperties = new Map<number, (typeof semantic.geometryProperties)[number] | null>();
+  const carryProperties = new Map<number, (typeof semantic.geometryProperties)[number] | null>();
   const builtinIndices = new Map<string, (typeof semantic.geometryBuiltinArguments)[number] | null>();
   const builtinSlots = new Map<string, (typeof semantic.geometryBuiltinArguments)[number][]>();
   let canonicalOwner: boolean | undefined;
@@ -330,7 +337,8 @@ const sourceCollectionInspectionProof = (
   }
   for (const property of semantic.geometryProperties) {
     const matches = property.target?.kind === "geometryCollectionIndexProperty" ? indexedProperties
-      : property.target?.kind === "collectionValueLength" ? lengths : undefined;
+      : property.target?.kind === "collectionValueLength" ? lengths
+      : property.target?.kind === "geometryCarry" ? carryProperties : undefined;
     if (matches) matches.set(property.span.start, matches.has(property.span.start) ? null : property);
   }
   let remainingScopes = maxInspectionNodes;
@@ -523,7 +531,65 @@ const sourceCollectionInspectionProof = (
           valueType: { kind: "array", elementType: { kind } } }, owner.name, { kind: "length" })) return undefined;
     return { index: target.index, brackets: authored.occurrenceRange };
   };
-  return Object.assign(proof, { indexedCall, indexedProperty });
+  const provedEscapedCarry = (target: { bindingId: string; statementIndex: number; geometryKind: string }): boolean => {
+    if (!ordered || !hasCanonicalIndexedOwner()) return false;
+    const graph = compiled.bindingVersions;
+    const plans = graph?.immutableForGroups;
+    const consumer = graph?.versionsById.get(consumerStatementId);
+    const loopId = compiled.statementMap?.statementIdByStatementIndex?.get(target.statementIndex);
+    const plan = loopId ? plans?.get(loopId) : undefined;
+    const loop = compiled.statements[target.statementIndex];
+    if (!plans || plans.size > maxInspectionNodes || loop?.kind !== "element" || loop.type !== "forGroup" || loop.category !== "for" ||
+        !plan?.executionOwner || plan.ownerStatementId !== loopId || !plan.geometryCarries?.length ||
+        !consumer || consumer.control.kind !== "linear" || consumer.control.ownerChain.length ||
+        !ordinaryCollectionScope(target.statementIndex) || !ordinaryOrder(plan.executionOwner.exitSourceOrder) ||
+        consumer.sourceOrder < plan.executionOwner.exitSourceOrder) return false;
+    let declarations = 0;
+    let carries = 0;
+    for (const entry of plans.values()) {
+      for (const carry of entry.geometryCarries ?? []) {
+        if (++carries > maxInspectionNodes) return false;
+        if (carry.bindingId !== target.bindingId) continue;
+        if (entry !== plan || ++declarations !== 1 || carry.declaredType.kind !== target.geometryKind) return false;
+      }
+    }
+    return declarations === 1;
+  };
+  const escapedCarryProperty = (node: TypedScalarGeometryPropertyReferenceNode) => {
+    const site = carryProperties.get(node.span.start);
+    const target = site?.target;
+    return node.type?.kind === "number" && node.elementId === null && !!node.geometryCarryBindingId &&
+      node.collectionValueId === undefined && node.geometryValueOccurrence === undefined &&
+      node.geometryCollectionPropertyArgument === undefined && node.forGroupOccurrenceTemplateElementId === undefined &&
+      node.stagePath === undefined && ordinaryOrder(node.targetSourceOrder) &&
+      site?.resolution === "resolved" && target?.kind === "geometryCarry" && target.bindingId === node.geometryCarryBindingId &&
+      site.geometryName === node.elementName && target.property === node.property &&
+      site.property === (target.pointKey ? target.pointKey + "." + node.property : node.property) &&
+      target.pointKey === node.geometryCarryPointKey && sameSpan(site.span, node.span) &&
+      sameSpan(site.elementNameSpan, node.elementNameSpan) && sameSpan(site.propertySpan, node.propertySpan) &&
+      provedEscapedCarry(target);
+  };
+  const escapedCarryCall = (node: TypedScalarCallExpressionNode) => {
+    if (!canInspectOrdinaryGeometryCall(node, false, true)) return false;
+    let proved = false;
+    for (const [slot, argument] of node.args.entries()) {
+      if (argument.kind === "scalar" || argument.target?.kind !== "geometryCarry") continue;
+      const target = argument.target;
+      const sites = builtinSlots.get(node.name + ":" + slot) ?? [];
+      const i = lowerBound(sites.length, index => sites[index]!.span.start < node.nameSpan.end);
+      const site = sites[i];
+      const source = site?.reference.target;
+      if (!site || site.span.end > node.span.end || (sites[i + 1]?.span.start ?? Infinity) < node.span.end ||
+          site.reference.resolution !== "resolved" || source?.kind !== "geometryCarry" ||
+          source.bindingId !== target.bindingId || source.pointKey !== target.pointKey ||
+          site.expectedGeometryType !== target.geometryType ||
+          site.endpointKey !== (argument.kind === "geometryEndpoint" ? argument.endpointKey : undefined) ||
+          !provedEscapedCarry(source)) return false;
+      proved = true;
+    }
+    return proved;
+  };
+  return Object.assign(proof, { indexedCall, indexedProperty, escapedCarryCall, escapedCarryProperty });
 };
 
 const optionalInnerKind = (type: { kind: string; valueType?: { kind: string } } | null | undefined) =>
@@ -767,11 +833,13 @@ const inspectionChildren = (
     case "call": {
       if (!node.target || node.args.length >= maxInspectionNodes) return null;
       const indexed = node.args.some(arg => arg.kind !== "scalar" && arg.target?.kind === "geometryCollectionIndex");
+      const escapedCarry = node.args.some(arg => arg.kind !== "scalar" && arg.target?.kind === "geometryCarry");
       if (node.args.some(arg => arg.kind !== "scalar") &&
-          (!proveDrawable || !(indexed ? proveCollection?.indexedCall(node) : canInspectOrdinaryGeometryCall(node)) ||
+          (!proveDrawable || !(indexed ? proveCollection?.indexedCall(node) : escapedCarry
+            ? proveCollection?.escapedCarryCall(node) : canInspectOrdinaryGeometryCall(node)) ||
             node.args.some(arg => arg.kind !== "scalar" && arg.target &&
               arg.target.kind !== "geometryValue" && arg.target.kind !== "geometryCollectionIndex" &&
-              !proveDrawable(arg.target.statementId)))) return null;
+              arg.target.kind !== "geometryCarry" && !proveDrawable(arg.target.statementId)))) return null;
       const children: ChildNode[] = [];
       for (const [index, arg] of node.args.entries()) {
         if (arg.kind === "scalar") children.push({ role: { role: "argument", index }, node: arg.expression });
@@ -785,7 +853,7 @@ const inspectionChildren = (
     case "geometryProperty": {
       const indexed = proveCollection?.indexedProperty(node);
       if (indexed) return [{ role: { role: "index" }, node: indexed.index }];
-      if (proveCollection?.(node)) return [];
+      if (proveCollection?.(node) || proveCollection?.escapedCarryProperty(node)) return [];
       return (proveDrawable
         ? canInspectOrdinaryGeometryProperty(node) && (node.elementId === null || proveDrawable(node.elementId))
         : drawableGeometryProperty(node)) ? [] : null;
@@ -3204,8 +3272,9 @@ export const readDslScalarInspectionRows = (
       .find(id => {
         const expression = id === undefined ? undefined : semantics?.get(id)?.expression;
         return Boolean(expression?.optionalMembers?.length ||
-          expression?.geometryProperties.some(site => site.target?.kind === "geometryCollectionIndexProperty") ||
-          expression?.geometryBuiltinArguments.some(site => site.reference.target?.kind === "collectionIndex"));
+          expression?.geometryProperties.some(site => site.target?.kind === "geometryCollectionIndexProperty" || site.target?.kind === "geometryCarry") ||
+          expression?.geometryBuiltinArguments.some(site => site.reference.target?.kind === "collectionIndex" ||
+            site.reference.target?.kind === "geometryCarry"));
       });
     if (statementId !== undefined) {
       const hasOptional = Boolean(semantics?.get(statementId)?.expression.optionalMembers?.length);

@@ -162,7 +162,8 @@ const runtimeDrawableProof = (elements: ReadonlyMap<string, CadElement> | undefi
 };
 
 const childrenFor = (
-  node: TypedScalarExpression, proveDrawable: DrawableProof | undefined, allowCollection: boolean, allowOptional: boolean, allowIndexedGeometry: boolean, allowIndexedProperty: boolean
+  node: TypedScalarExpression, proveDrawable: DrawableProof | undefined, allowCollection: boolean, allowOptional: boolean,
+  allowIndexedGeometry: boolean, allowIndexedProperty: boolean, proveCarry?: (id: string) => boolean
 ): Child[] | null => {
   if (node.type?.kind !== "number" && node.type?.kind !== "boolean" && node.type?.kind !== "string") return null;
   switch (node.kind) {
@@ -183,10 +184,11 @@ const childrenFor = (
     case "call": {
       if (!node.target || node.args.length >= MAX_NODES) return null;
       if (node.args.some(argument => argument.kind !== "scalar") &&
-          (!proveDrawable || !canInspectOrdinaryGeometryCall(node, allowIndexedGeometry) ||
+          (!proveDrawable || !canInspectOrdinaryGeometryCall(node, allowIndexedGeometry, Boolean(proveCarry)) ||
             node.args.some(argument => argument.kind !== "scalar" && argument.target &&
-              argument.target.kind !== "geometryValue" && argument.target.kind !== "geometryCollectionIndex" &&
-              !proveDrawable(argument.target.statementId)))) return null;
+              (argument.target.kind === "geometryCarry" ? !proveCarry?.(argument.target.bindingId)
+                : argument.target.kind !== "geometryValue" && argument.target.kind !== "geometryCollectionIndex" &&
+                  !proveDrawable(argument.target.statementId))))) return null;
       const children: Child[] = [];
       for (const [index, argument] of node.args.entries()) {
         if (argument.kind === "scalar") children.push({ role: { role: "argument", index }, node: argument.expression });
@@ -200,6 +202,10 @@ const childrenFor = (
         ? [{ role: { role: "index" }, node: node.index }] : null;
     case "geometryProperty":
       if (allowCollection && isInspectionCollectionLength(node)) return [];
+      if (node.type?.kind === "number" && node.elementId === null && node.geometryCarryBindingId &&
+          (node.geometryCarryPointKey === undefined || node.geometryCarryPointKey === "start" || node.geometryCarryPointKey === "end") &&
+          !node.geometryValueOccurrence && !node.geometryCollectionPropertyArgument && !node.forGroupOccurrenceTemplateElementId &&
+          node.stagePath === undefined && proveCarry?.(node.geometryCarryBindingId)) return [];
       if (allowIndexedProperty && node.type?.kind === "number" && node.elementId === null &&
           node.collectionValueId === undefined && node.geometryValueOccurrence === undefined &&
           node.geometryCollectionPointKey === undefined && node.geometryCarryBindingId === undefined &&
@@ -266,7 +272,8 @@ export const createScalarInspectionCapture = (
     onExhausted: () => void;
     onTarget?: (root: TypedScalarExpression, target: TypedScalarExpression) => void;
     onTargetEvaluation?: (evaluation: ScalarEvaluation) => void;
-  }
+  },
+  publishedEscapedCarry?: (bindingId: string, consumerOrder: number) => boolean
 ): ScalarInspectionCapture => {
   let remainingNodes = Math.min(MAX_NODES, limits?.nodes ?? MAX_NODES);
   const byteBudget = Math.min(MAX_BYTES, limits?.bytes ?? MAX_BYTES);
@@ -320,6 +327,8 @@ export const createScalarInspectionCapture = (
 
       // Index only this owner. Parent paths are not copied during discovery.
       const allowOptional = selector.ownerKind === undefined && isLocalOptionalInspectionAddress(selector);
+      const proveCarry = allowOptional && !limits && publishedEscapedCarry && selector.mode === "ordered"
+        ? (bindingId: string) => publishedEscapedCarry(bindingId, selector.sourceOrder) : undefined;
       const nodeBudget = selector.mode === "transformation" ? remainingNodes - selector.targets.length : remainingNodes;
       const childrenByNode = new Map<TypedScalarExpression, readonly Child[]>();
       const pending = [root];
@@ -339,7 +348,7 @@ export const createScalarInspectionCapture = (
         if (selector.ownerKind === "drawableNumeric" && !isStaticDrawableNumericInspectionNode(node) ||
             selector.mode === "transformation" && !isStaticTransformationNumericInspectionNode(node)) return undefined;
         const children = childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits,
-          selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional));
+          selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional), proveCarry);
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;
         const witness = node.kind === "valueMatch" ? node.scrutinee :

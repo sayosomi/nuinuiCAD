@@ -691,7 +691,7 @@ impl InspectionSelector {
         // Resolve the exact source path before allowing an absent trace edge to
         // mean unreachable. No condition expression is evaluated here.
         fn child_for(node: &Node, role: Role) -> Option<&Node> {
-            shape(node, false, true, true, false, false)?
+            shape(node, false, true, true, false, false, false)?
                 .2
                 .into_iter()
                 .find(|(step, _)| *step == role)
@@ -896,7 +896,20 @@ fn ordinary_geometry_call(
     name: BuiltinFunctionName,
     args: &[TypedBuiltinArgument],
     allow_indexed: bool,
+    allow_carry: bool,
 ) -> bool {
+    let target_proved_shape = |target: &ScalarExpressionResolvedGeometryTarget| {
+        ordinary_geometry_target(target)
+            || allow_carry
+                && target.geometry_value_binder_id.as_ref() == Some(&target.statement_id)
+                && !target.statement_id.is_empty()
+                && ordinary_order(target.statement_index)
+                && target.geometry_value_occurrence.is_none()
+                && target.for_group_template_element_id.is_none()
+                && target.for_group_target_source_order.is_none()
+                && target.for_group_index.is_none()
+                && target.stage_path.is_none()
+    };
     name.is_geometry()
         && name.argument_signatures().iter().any(|signature| {
             signature.len() == args.len()
@@ -941,7 +954,7 @@ fn ordinary_geometry_call(
                             },
                         ) => {
                             expected_geometry_type == expected
-                                && ordinary_geometry_target(target)
+                                && target_proved_shape(target)
                                 && (target.geometry_type == *expected
                                     || *expected == GeometryInterfaceType::Path
                                         && target.geometry_type == GeometryInterfaceType::Line)
@@ -956,7 +969,7 @@ fn ordinary_geometry_call(
                                 ..
                             },
                         ) => {
-                            ordinary_geometry_target(target)
+                            target_proved_shape(target)
                                 && target.geometry_type == GeometryInterfaceType::Path
                                 && target.point_key.is_none()
                         }
@@ -1085,8 +1098,16 @@ fn indexed_geometry_property_index(node: &Node) -> Option<&Node> {
     .then_some(index.as_ref())
 }
 
-fn geometry_provenance(node: &Node, prove_drawable: &mut impl FnMut(&str) -> bool) -> bool {
+fn geometry_provenance(
+    node: &Node,
+    prove_drawable: &mut impl FnMut(&str) -> bool,
+    prove_carry: Option<&dyn Fn(&str) -> bool>,
+) -> bool {
     match node {
+        Node::GeometryProperty {
+            geometry_value_binder_id: Some(binding),
+            ..
+        } => prove_carry.is_some_and(|prove| prove(binding)),
         Node::GeometryProperty {
             element_id,
             geometry_value_occurrence: None,
@@ -1100,7 +1121,13 @@ fn geometry_provenance(node: &Node, prove_drawable: &mut impl FnMut(&str) -> boo
             | TypedBuiltinArgument::GeometryEndpoint {
                 target: Some(target),
                 ..
-            } if target.geometry_value_occurrence.is_none() => prove_drawable(&target.statement_id),
+            } if target.geometry_value_occurrence.is_none() => {
+                if let Some(binding) = target.geometry_value_binder_id.as_deref() {
+                    prove_carry.is_some_and(|prove| prove(binding))
+                } else {
+                    prove_drawable(&target.statement_id)
+                }
+            }
             _ => true,
         }),
         _ => true,
@@ -1222,6 +1249,7 @@ fn shape(
     allow_optional: bool,
     allow_indexed_geometry: bool,
     allow_indexed_property: bool,
+    allow_carry: bool,
 ) -> Option<NodeShape<'_>> {
     use TypedScalarExpression::*;
     let (span, ty, children): (_, _, Vec<_>) = match node {
@@ -1327,6 +1355,28 @@ fn shape(
         GeometryProperty {
             span,
             element_id,
+            r#type: ty @ ScalarType::Number,
+            geometry_value_binder_id: Some(binding),
+            geometry_value_occurrence: None,
+            collection_value_id: None,
+            for_group_template_element_id: None,
+            for_group_index: None,
+            geometry_collection_property_argument: None,
+            stage_path: None,
+            geometry_value_point_key,
+            target_source_order,
+            ..
+        } if allow_carry
+            && element_id.is_empty()
+            && !binding.is_empty()
+            && ordinary_order(*target_source_order)
+            && ordinary_point_key(geometry_value_point_key.as_deref()) =>
+        {
+            (span, ty, vec![])
+        }
+        GeometryProperty {
+            span,
+            element_id,
             collection_value_id: None,
             geometry_value_occurrence,
             geometry_value_binder_id: None,
@@ -1402,7 +1452,7 @@ fn shape(
                 .any(|arg| !matches!(arg, TypedBuiltinArgument::Scalar { .. }))
                 && (!ordinary_numeric
                     || *ty != ScalarType::Number
-                    || !ordinary_geometry_call(*name, args, allow_indexed_geometry))
+                    || !ordinary_geometry_call(*name, args, allow_indexed_geometry, allow_carry))
             {
                 return None;
             }
@@ -1542,6 +1592,29 @@ impl InspectionFrame {
         root: &Node,
         prove_drawable: impl FnMut(&str) -> bool,
     ) -> Option<Self> {
+        Self::with_declaration_proofs(selector, root, prove_drawable, None)
+    }
+
+    pub(super) fn with_escaped_carry_proof(
+        selector: &InspectionSelector,
+        root: &Node,
+        state: &EvaluationState,
+        prove_carry: &dyn Fn(&str) -> bool,
+    ) -> Option<Self> {
+        Self::with_declaration_proofs(
+            selector,
+            root,
+            drawable_provenance(state),
+            Some(prove_carry),
+        )
+    }
+
+    fn with_declaration_proofs(
+        selector: &InspectionSelector,
+        root: &Node,
+        prove_drawable: impl FnMut(&str) -> bool,
+        prove_carry: Option<&dyn Fn(&str) -> bool>,
+    ) -> Option<Self> {
         let lane = if selector.mode == InspectionMode::Ordinary {
             InspectionLane::Ordinary
         } else if selector.version_id.as_deref() == selector.statement_id.as_deref()
@@ -1560,6 +1633,7 @@ impl InspectionFrame {
             selector.target_span,
             root,
             prove_drawable,
+            prove_carry,
             lane,
             MAX_NODES,
             None,
@@ -1582,6 +1656,7 @@ impl InspectionFrame {
             selector.target_span,
             root,
             drawable_provenance(state),
+            None,
             InspectionLane::Drawable,
             MAX_NODES,
             None,
@@ -1601,6 +1676,7 @@ impl InspectionFrame {
             selector.target_span,
             root,
             |_| false,
+            None,
             InspectionLane::Transformation,
             MAX_NODES.checked_sub(selector.targets.len())?,
             None,
@@ -1624,6 +1700,7 @@ impl InspectionFrame {
             selector.target_span,
             root,
             drawable_provenance(state),
+            None,
             lane,
             budget.nodes,
             Some(budget),
@@ -1637,6 +1714,7 @@ impl InspectionFrame {
         target_span: Span,
         root: &Node,
         mut prove_drawable: impl FnMut(&str) -> bool,
+        prove_carry: Option<&dyn Fn(&str) -> bool>,
         lane: InspectionLane,
         node_budget: usize,
         budget: Option<&OccurrenceBudget>,
@@ -1645,6 +1723,11 @@ impl InspectionFrame {
         let allow_collection =
             matches!(lane, InspectionLane::Ordered | InspectionLane::OrderedLocal);
         let allow_optional = matches!(lane, InspectionLane::OrderedLocal);
+        let prove_carry = if allow_optional && budget.is_none() {
+            prove_carry
+        } else {
+            None
+        };
         let allow_indexed_geometry = allow_optional && budget.is_none();
         let allow_indexed_property = budget.is_none()
             && matches!(
@@ -1687,6 +1770,7 @@ impl InspectionFrame {
                 allow_optional,
                 allow_indexed_geometry,
                 allow_indexed_property,
+                prove_carry.is_some(),
             )?;
             let prohibited_transform_node = matches!(lane, InspectionLane::Transformation)
                 && match node {
@@ -1702,7 +1786,7 @@ impl InspectionFrame {
                 || !(!ordinary_numeric
                     || allow_collection && collection_length_node(node)
                     || allow_indexed_property && indexed_geometry_property_index(node).is_some()
-                    || geometry_provenance(node, &mut prove_drawable))
+                    || geometry_provenance(node, &mut prove_drawable, prove_carry))
                 || control_witnesses.contains_key(&identity(node))
             {
                 return None;
