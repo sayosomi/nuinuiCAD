@@ -364,7 +364,6 @@ const hasRustSupportedCompiledReferences = (
   const hasBinding = (bindingId: string) => availableBindingIds.has(bindingId);
   const propertyEntries = [
     ...(options.propertyBindingEntries ?? []),
-    ...(options.controlBooleanEntries ?? []),
     ...(options.textPropertyBindingEntries ?? [])
   ];
   if (propertyEntries.some((entry) =>

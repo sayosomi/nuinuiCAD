@@ -1,10 +1,9 @@
 import { adjustEvaluationLimitForInsertion } from "../model/evaluationDivider";
 import { createCadElement } from "@nuinuicad/nui-language";
-import { isForGroupElement } from "@nuinuicad/nui-language";
 import { useCadDocumentStore } from "../state/cadDocumentStore";
 import type { CadElement, ElementId } from "../types/geometry";
 import type { CommandContext } from "./commandTypes";
-import { getSelectedElement, getSelectedElementIds, refuseCanvasSelectionMutation } from "./commandRuntime";
+import { getSelectedElementIds, refuseCanvasSelectionMutation } from "./commandRuntime";
 import { commitDocumentChangeAndSelect } from "./commitDocumentChangeAndSelect";
 import { addContainer } from "./containerCreation";
 import { focusCanvasAfterCreation } from "./postCreationFocus";
@@ -69,13 +68,4 @@ export const wrapSelectedElementsInForGroup = (context?: CommandContext) => {
     selectionAnchorElementId: group.id
   });
   focusCanvasAfterCreation(context);
-};
-
-export const toggleSelectedForGroupGenerated = () => {
-  if (refuseCanvasSelectionMutation()) return false;
-  const selected = getSelectedElement();
-  if (!selected || !isForGroupElement(selected)) return;
-  useCadDocumentStore.getState().updateElement(selected.id, {
-    showGenerated: !selected.showGenerated
-  });
 };

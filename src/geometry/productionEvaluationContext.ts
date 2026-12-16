@@ -1,5 +1,5 @@
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { buildConditionalGroupConditionsByElementId, buildControlBooleanRuntimeEntries } from "./controlBooleanRuntime";
+import { buildConditionalGroupConditionsByElementId } from "./controlBooleanRuntime";
 import {
   buildNumericBindingRuntimeEntries,
   buildTransformationNumericBindingRuntimeEntries
@@ -52,12 +52,6 @@ export const buildEvaluationOptions = ({
 
   const propertyBindingEntries = scalarProgram && propertyBindings
     ? buildPropertyBindingRuntimeEntries(
-        { propertyBindings, elementIdByStatementIndex, materializedPropertyBindings },
-        compiledElements
-      )
-    : undefined;
-  const controlBooleanEntries = scalarProgram && propertyBindings
-    ? buildControlBooleanRuntimeEntries(
         { propertyBindings, elementIdByStatementIndex, materializedPropertyBindings },
         compiledElements
       )
@@ -198,7 +192,6 @@ export const buildEvaluationOptions = ({
     ...(propertyBindingEntries?.length ? { propertyBindingEntries } : {}),
     ...(numericBindingEntries?.length ? { numericBindingEntries } : {}),
     ...(transformationNumericBindingEntries?.length ? { transformationNumericBindingEntries } : {}),
-    ...(controlBooleanEntries?.length ? { controlBooleanEntries } : {}),
     ...(conditionalGroupConditionsByElementId?.size ? { conditionalGroupConditionsByElementId } : {}),
     ...(textTemplateEntriesByElementId?.size ? { textTemplateEntriesByElementId } : {}),
     ...(textPropertyBindingEntries?.length ? { textPropertyBindingEntries } : {})

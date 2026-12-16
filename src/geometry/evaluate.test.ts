@@ -651,8 +651,7 @@ describe("evaluateElements", () => {
         type: "forGroup",
         activity: "visible",
         variableName: "i",
-        min: 0, max: 4, step: 2,
-        showGenerated: true
+        min: 0, max: 4, step: 2
       },
       {
         id: "p",
@@ -692,7 +691,6 @@ describe("evaluateElements", () => {
         activity: "visible",
         variableName: "i",
         min: 0, max: 1, step: 1,
-        showGenerated: true,
         modifierNames: ["Guide"]
       },
       {
@@ -727,8 +725,7 @@ describe("evaluateElements", () => {
         type: "forGroup",
         activity: "visible",
         variableName: "i",
-        min: 1, max: 2, step: 1,
-        showGenerated: false
+        min: 1, max: 2, step: 1
       },
       {
         id: "button",
@@ -793,8 +790,7 @@ describe("evaluateElements", () => {
         type: "forGroup",
         activity: "visible",
         variableName: "i",
-        min: 1, max: 2, step: 1,
-        showGenerated: true
+        min: 1, max: 2, step: 1
       },
       {
         id: "division",
@@ -873,8 +869,7 @@ describe("evaluateElements", () => {
         type: "forGroup",
         activity: "visible",
         variableName: "i",
-        min: 0, max: 10, step: 0,
-        showGenerated: false
+        min: 0, max: 10, step: 0
       }
     ]);
 
@@ -891,8 +886,7 @@ describe("evaluateElements", () => {
       type: "forGroup",
       activity: "visible",
       variableName: "i",
-      min: 0, max: 1, step: 1,
-      showGenerated: false
+      min: 0, max: 1, step: 1
     };
     const inner: CadElement = {
       id: "inner",
@@ -901,8 +895,7 @@ describe("evaluateElements", () => {
       activity: "visible",
       parentGroupId: "outer",
       variableName: "j",
-      min: 0, max: 2, step: 1,
-      showGenerated: false
+      min: 0, max: 2, step: 1
     };
     const p: CadElement = {
       id: "p",
@@ -1010,8 +1003,7 @@ for i in range(min: 100, max: 300, step: 100) {
       type: "forGroup",
       activity: "visible",
       variableName: "i",
-      min: 0, max: 0, step: 1,
-      showGenerated: true
+      min: 0, max: 0, step: 1
     };
     const inner: CadElement = {
       id: "inner",
@@ -1020,8 +1012,7 @@ for i in range(min: 100, max: 300, step: 100) {
       activity: "visible",
       parentGroupId: "outer",
       variableName: "j",
-      min: 0, max: 0, step: 1,
-      showGenerated: true
+      min: 0, max: 0, step: 1
     };
     const p: CadElement = {
       id: "p",
@@ -1049,7 +1040,7 @@ for i in range(min: 100, max: 300, step: 100) {
     const b: CadElement = { id: "b", name: "B", type: "freePoint", activity: "visible", x: 10, y: 0 };
     const outer: CadElement = {
       id: "outer", name: "Outer", type: "forGroup", activity: "visible",
-      variableName: "i", min: 0, max: 1, step: 1, showGenerated: false
+      variableName: "i", min: 0, max: 1, step: 1
     };
     const a: CadElement = {
       id: "a", name: "A", type: "freePoint", activity: "visible", parentGroupId: "outer",
@@ -1057,7 +1048,7 @@ for i in range(min: 100, max: 300, step: 100) {
     };
     const inner: CadElement = {
       id: "inner", name: "Inner", type: "forGroup", activity: "visible", parentGroupId: "outer",
-      variableName: "j", min: 0, max: 1, step: 1, showGenerated: false
+      variableName: "j", min: 0, max: 1, step: 1
     };
     const l: CadElement = {
       id: "l", name: "L", type: "line", activity: "visible", parentGroupId: "inner",
@@ -1087,21 +1078,21 @@ for i in range(min: 100, max: 300, step: 100) {
   it("accumulates ancestor element references across three nesting levels", () => {
     const outer: CadElement = {
       id: "outer", name: "Outer", type: "forGroup", activity: "visible",
-      variableName: "i", min: 0, max: 1, step: 1, showGenerated: false
+      variableName: "i", min: 0, max: 1, step: 1
     };
     const a: CadElement = {
       id: "a", name: "A", type: "freePoint", activity: "visible", parentGroupId: "outer", x: 0, y: 0
     };
     const middle: CadElement = {
       id: "middle", name: "Middle", type: "forGroup", activity: "visible", parentGroupId: "outer",
-      variableName: "j", min: 0, max: 1, step: 1, showGenerated: false
+      variableName: "j", min: 0, max: 1, step: 1
     };
     const m: CadElement = {
       id: "m", name: "M", type: "freePoint", activity: "visible", parentGroupId: "middle", x: 1, y: 1
     };
     const inner: CadElement = {
       id: "inner", name: "Inner", type: "forGroup", activity: "visible", parentGroupId: "middle",
-      variableName: "k", min: 0, max: 1, step: 1, showGenerated: false
+      variableName: "k", min: 0, max: 1, step: 1
     };
     const l: CadElement = {
       id: "l", name: "L", type: "line", activity: "visible", parentGroupId: "inner",
@@ -1135,14 +1126,14 @@ for i in range(min: 100, max: 300, step: 100) {
   it("resolves an ancestor reference and a current-invocation reference correctly in the same element", () => {
     const outer: CadElement = {
       id: "outer", name: "Outer", type: "forGroup", activity: "visible",
-      variableName: "i", min: 0, max: 1, step: 1, showGenerated: false
+      variableName: "i", min: 0, max: 1, step: 1
     };
     const a: CadElement = {
       id: "a", name: "A", type: "freePoint", activity: "visible", parentGroupId: "outer", x: 0, y: 0
     };
     const inner: CadElement = {
       id: "inner", name: "Inner", type: "forGroup", activity: "visible", parentGroupId: "outer",
-      variableName: "j", min: 0, max: 1, step: 1, showGenerated: false
+      variableName: "j", min: 0, max: 1, step: 1
     };
     const c: CadElement = {
       id: "c", name: "C", type: "freePoint", activity: "visible", parentGroupId: "inner", x: 1, y: 1
@@ -1325,8 +1316,7 @@ point Q = coordinate(x: distance(P, PR#start), y: 0)`, true);
       type: "forGroup",
       activity: "disabled",
       variableName: "i",
-      min: 0, max: 1, step: 1,
-      showGenerated: false
+      min: 0, max: 1, step: 1
     };
     const inner: CadElement = {
       id: "inner",
@@ -1335,8 +1325,7 @@ point Q = coordinate(x: distance(P, PR#start), y: 0)`, true);
       activity: "visible",
       parentGroupId: "outer",
       variableName: "j",
-      min: 0, max: 2, step: 1,
-      showGenerated: false
+      min: 0, max: 2, step: 1
     };
     const p: CadElement = {
       id: "p",
@@ -1361,8 +1350,7 @@ point Q = coordinate(x: distance(P, PR#start), y: 0)`, true);
       type: "forGroup",
       activity: "visible",
       variableName: "i",
-      min: 0, max: 1, step: 1,
-      showGenerated: false
+      min: 0, max: 1, step: 1
     };
     const inner: CadElement = {
       id: "inner",
@@ -1371,8 +1359,7 @@ point Q = coordinate(x: distance(P, PR#start), y: 0)`, true);
       activity: "visible",
       parentGroupId: "outer",
       variableName: "j",
-      min: 0, max: -1, step: 1,
-      showGenerated: false
+      min: 0, max: -1, step: 1
     };
     const p: CadElement = {
       id: "p",

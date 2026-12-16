@@ -117,7 +117,7 @@ describe("#2483 exact geometry member reads from authored iteration scope", () =
 });
 
 describe("#2432 exact ordinary iteration bindings through Group and if", () => {
-  const loop = "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {";
+  const loop = "for i in range(min: 0, max: 1, step: 1) {";
   const body = ["const local: number = i + 12", "point P = coordinate(x: local, y: 0)"];
   const indent = (lines: string[]) => lines.map(line => "  " + line);
   const group = (lines: string[]) => ["group Shape {", ...indent(lines), "}"];
@@ -138,11 +138,11 @@ describe("#2432 exact ordinary iteration bindings through Group and if", () => {
       "point Q = coordinate(x: local + 5, y: 1)"
     ])), xs: [12, 13], paths: [[0], [1]], qs: [17, 18] },
     { label: "outer and inner independently", source: withinLoop([
-      "for k in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for k in range(min: 0, max: 1, step: 1) {",
       ...indent(group(["const local: number = i * 10 + k", "point P = coordinate(x: local, y: 0)"])), "}"
     ]), xs: [0, 1, 10, 11], paths: [[0, 0], [0, 1], [1, 0], [1, 1]], binders: { local: "k" } },
     { label: "nested reads the exact outer local", source: withinLoop(group([
-      "const helper: number = i * 10", "for k in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "const helper: number = i * 10", "for k in range(min: 0, max: 1, step: 1) {",
       ...indent(group(["const local: number = helper + k", "point P = coordinate(x: local, y: 0)"])), "}"
     ])), xs: [0, 1, 10, 11], paths: [[0, 0], [0, 1], [1, 0], [1, 1]], binders: { local: "k", helper: "i" } },
     { label: "same-name root and local retain distinct bindings", source: [

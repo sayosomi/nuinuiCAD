@@ -22,7 +22,6 @@ fn path_reverse_flips_target_line_in_place_without_own_geometry() {
         geometry_value_program: None,
         module_materialization: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -67,7 +66,6 @@ fn path_reverse_reports_dependency_error_for_missing_target() {
         geometry_value_program: None,
         module_materialization: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -106,7 +104,6 @@ fn path_reverse_does_not_apply_inside_a_disabled_group() {
         geometry_value_program: None,
         module_materialization: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -158,7 +155,6 @@ fn path_reverse_only_applies_in_the_active_conditional_branch() {
         geometry_value_program: None,
         module_materialization: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -185,7 +181,6 @@ fn path_reverse_only_applies_in_the_active_conditional_branch() {
         geometry_value_program: None,
         module_materialization: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -207,7 +202,7 @@ fn path_reverse_only_applies_in_the_active_conditional_branch() {
 fn for_group(id: &str, name: &str, count: i64, parent_group_id: Option<&str>) -> serde_json::Value {
     let mut value = json!({
         "id": id, "name": name, "type": "forGroup", "activity": "visible",
-        "variableName": "i", "max": (count - 1) as f64, "min": 0, "step": 1, "showGenerated": false
+        "variableName": "i", "max": (count - 1) as f64, "min": 0, "step": 1
     });
     if let Some(parent) = parent_group_id {
         value["parentGroupId"] = json!(parent);
@@ -225,7 +220,6 @@ fn path_reverse_allows_target_declared_in_the_same_for_loop() {
         geometry_value_program: None,
         module_materialization: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -272,7 +266,6 @@ fn path_reverse_generated_clone_keeps_model_name_empty_but_reports_display_name_
         geometry_value_program: None,
         module_materialization: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -329,7 +322,6 @@ fn path_reverse_rejects_target_declared_outside_its_for_loop() {
         geometry_value_program: None,
         module_materialization: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -372,7 +364,6 @@ fn path_reverse_rejects_nested_inner_loop_reverse_targeting_outer_loop_only_elem
         geometry_value_program: None,
         module_materialization: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -418,7 +409,6 @@ fn path_reverse_allows_nested_inner_loop_reverse_targeting_same_inner_loop_eleme
         geometry_value_program: None,
         module_materialization: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -460,7 +450,6 @@ fn path_reverse_reports_geometry_error_for_non_line_target() {
         geometry_value_program: None,
         module_materialization: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,

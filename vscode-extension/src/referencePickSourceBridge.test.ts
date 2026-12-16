@@ -355,7 +355,7 @@ curve C = bezier(start: A, end: B, intermediates: [
   it("replaces a fixed generated endpoint with another exact occurrence through the Source bridge", async () => {
     const reference = "G[1]#end";
     const source = `nui 1
-for j in range(min: 0, max: 1, step: 1, showGenerated: true) {
+for j in range(min: 0, max: 1, step: 1) {
   line G = segment(start: (j * 20, 0), end: (j * 20 + 10, 0))
 }
 line H = segment(start: ${reference}, end: (10, 20))

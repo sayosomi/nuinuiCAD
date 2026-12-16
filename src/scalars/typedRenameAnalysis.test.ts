@@ -52,7 +52,7 @@ describe("typed binding rename safety analysis", () => {
 
 
   it("allows a safe rename of a property binding reference", () => {
-    const compiled = compile(["nui 1", "const flag: boolean = true", "for i in range(min: 0, max: 0, step: 1, showGenerated: flag) {", "}"].join("\n"));
+    const compiled = compile(["nui 1", "const flag: boolean = true", "for i in range(min: 0, max: 0, step: 1, visible: flag) {", "}"].join("\n"));
     const analysis = rename(compiled, "flag", "enabled");
     expect(analysis.verdict).toBe("ok");
     if (analysis.verdict !== "ok") return;

@@ -1825,8 +1825,9 @@ required. The generated values are exactly `min + n * step`, beginning at
 `max` is included only when the sequence reaches it exactly. Thus `min == max`
 produces one iteration, and a step larger than `max - min` still produces one
 iteration at `min`. The canonical source spelling uses the exact spacing
-`range(min: ..., max: ..., step: ...)`; `showGenerated` may remain in the
-statement-for header as a control option and does not change range values.
+`range(min: ..., max: ..., step: ...)`. Statement-for has no separate display
+option; `showGenerated` is not a valid argument. Generated drawables follow
+the ordinary activity, visibility, ancestor, and Layer rules.
 Non-finite operands, descending bounds, non-positive steps, and ranges that
 would generate more than 1000 values are evaluation diagnostics. A loop does
 not create an implicit outer binding. Each drawable declaration in a

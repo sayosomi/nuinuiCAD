@@ -73,10 +73,7 @@ import {
   type NumericBindingRuntimeEntry,
   type TransformationNumericBindingRuntimeEntry
 } from "./numericBindingRuntime";
-import {
-  resolveConditionalGroupCondition,
-  resolveForGroupEffectiveShowGenerated
-} from "./controlBooleanRuntime";
+import { resolveConditionalGroupCondition } from "./controlBooleanRuntime";
 import type { TypedScalarExpression } from "@nuinuicad/nui-language";
 import type { ConditionEvaluationTrace } from "../scalars/conditionEvaluationTrace";
 import type { ScalarEvaluation } from "@nuinuicad/nui-language";
@@ -190,12 +187,6 @@ export type EvaluateElementsOptions = {
    */
   conditionalGroupConditionsByElementId?: ReadonlyMap<ElementId, TypedScalarExpression>;
   /**
-   * Task 25's elementId-keyed `forGroup.showGenerated` bindings (already
-   * re-keyed by controlBooleanRuntime.ts's buildControlBooleanRuntimeEntries).
-   * Never affects iteration count/rows - presentation-only.
-   */
-  controlBooleanEntries?: readonly PropertyBindingRuntimeEntry[];
-  /**
    * Task 27's elementId-keyed compiled TextTemplateAst (already re-keyed by
    * textTemplateRuntime.ts's buildTextTemplateEntriesByElementId - never
    * built here). Unlike every entry above, this does NOT require
@@ -208,7 +199,7 @@ export type EvaluateElementsOptions = {
    * Task 27's elementId-keyed bare `@binding` `text.text` property source
    * (already re-keyed from textTemplateRuntime.ts's
    * buildTextPropertyBindingRuntimeEntries). Requires `scalarProgram`, like
-   * propertyBindingEntries/controlBooleanEntries above - a bound reference
+   * propertyBindingEntries above - a bound reference
    * always implies a typed declaration exists.
    */
   textPropertyBindingEntries?: readonly PropertyBindingRuntimeEntry[];
@@ -277,9 +268,9 @@ export const evaluateElements = (
   if (options.numericBindingEntries?.length && !options.scalarProgram) {
     throw new Error("evaluateElements: numericBindingEntries was given without a scalarProgram");
   }
-  if ((options.controlBooleanEntries?.length || options.conditionalGroupConditionsByElementId?.size) && !options.scalarProgram) {
+  if (options.conditionalGroupConditionsByElementId?.size && !options.scalarProgram) {
     throw new Error(
-      "evaluateElements: controlBooleanEntries/conditionalGroupConditionsByElementId was given without a " +
+      "evaluateElements: conditionalGroupConditionsByElementId was given without a " +
         "scalarProgram - a caller must always derive these from the same compiled document (see " +
         "controlBooleanRuntime.ts), never one without the other"
     );
@@ -374,7 +365,6 @@ export const evaluateElements = (
   const conditionInactiveElementIds = new Set<ElementId>();
   const conditionEvaluationTraces = new Map<ElementId, ConditionEvaluationTrace>();
   const effectiveEnabledIds = new Set<ElementId>();
-  const forGroupEffectiveShowGeneratedIds = new Set<ElementId>();
   const templateDescendantIds = forGroupTemplateDescendantIds(elements);
   const forGroupGeneratedRows: EvaluationResult["forGroupGeneratedRows"] = [];
   const moduleParameterOccurrences = new Map<string, ElementId>();
@@ -743,9 +733,6 @@ export const evaluateElements = (
     if (bucket) bucket.push(entry);
     else transformationNumericBindingsByRecipeId.set(entry.recipeId, [entry]);
   }
-  const controlBooleanEntriesByElementId = options.controlBooleanEntries
-    ? groupPropertyBindingRuntimeEntriesByElement(options.controlBooleanEntries)
-    : undefined;
   const conditionalGroupConditionsByElementId = options.conditionalGroupConditionsByElementId;
   const textPropertyBindingEntriesByElementId = options.textPropertyBindingEntries
     ? groupPropertyBindingRuntimeEntriesByElement(options.textPropertyBindingEntries)
@@ -2415,14 +2402,12 @@ export const evaluateElements = (
   const pushGeneratedVisibilityState = (
     generatedElement: CadElement,
     templateElement: CadElement,
-    showGenerated: boolean,
     forGroupElement: CadElement
   ) => {
-    if (showGenerated && (orderedVisibleEntries.size || orderedEnabledEntries.size)) {
+    if (orderedVisibleEntries.size || orderedEnabledEntries.size) {
       orderedGeneratedVisibility.push({ id: generatedElement.id, loopId: forGroupElement.id, templateId: templateElement.id });
     }
     if (
-      showGenerated &&
       effectiveVisibleIds.has(forGroupElement.id) &&
       effectiveVisibleIds.has(templateElement.id)
     ) {
@@ -2861,20 +2846,6 @@ export const evaluateElements = (
       for (const templateElement of forGroupOwnedTemplateElements(elements, sourceForGroup.id)) {
         forGroupExpectedOccurrenceCountByTemplateId.set(templateElement.id, expectedOccurrenceCount);
       }
-
-      // Evaluated once per forGroup entry, alongside min/max/step -
-      // never re-evaluated per iteration. Presentation-only: never gates ||
-      // alters the iteration loop below.
-      const showGeneratedEntry = controlBooleanEntriesByElementId?.get((sourceElement ?? element).id)?.[0];
-      const effectiveShowGenerated = showGeneratedEntry
-        ? resolveForGroupEffectiveShowGenerated(
-            showGeneratedEntry,
-            element.showGenerated,
-            lookupBinding,
-            resolveScalarGeometryProperty
-          )
-        : element.showGenerated;
-      if (effectiveShowGenerated) forGroupEffectiveShowGeneratedIds.add(element.id);
 
       const mutationOwner = options.forGroupMutationOwnerByElementId?.get((sourceElement ?? element).id);
       const moduleMutationOwner = options.moduleForGroupExecutionOwnerByElementId?.get((sourceElement ?? element).id);
@@ -3452,7 +3423,7 @@ export const evaluateElements = (
           if (row) forGroupGeneratedRows.push(row);
           runtimeElements.push(generatedElement);
           runtimeElementsById.set(generatedElement.id, generatedElement);
-          pushGeneratedVisibilityState(generatedElement, templateElement, effectiveShowGenerated, element);
+          pushGeneratedVisibilityState(generatedElement, templateElement, element);
           withGeometryBinder(iterationBindingId, iterationGeometryMembersForLoop?.[context.iterationIndex], () => {
             evaluateRuntimeElement(
               generatedElement,
@@ -3533,7 +3504,7 @@ export const evaluateElements = (
             runtimeElements.push(generatedElement);
             runtimeElementsById.set(generatedElement.id, generatedElement);
             if (templateElement) {
-              pushGeneratedVisibilityState(generatedElement, templateElement, effectiveShowGenerated, element);
+              pushGeneratedVisibilityState(generatedElement, templateElement, element);
             }
             evaluateRuntimeElement(
               generatedElement,
@@ -4927,7 +4898,6 @@ export const evaluateElements = (
     conditionInactiveElementIds,
     conditionEvaluationTraces,
     forGroupGeneratedRows,
-    forGroupEffectiveShowGeneratedIds,
     ...(moduleParameterOccurrences.size ? { moduleParameterOccurrences } : {}),
     ...(inspectionResult ? { inspectionResult } : {}),
     ...(localLoopInspectionResult && (!localLoopRequest?.ancestor || nestedParentInvocations === 1)

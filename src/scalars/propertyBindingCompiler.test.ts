@@ -187,25 +187,25 @@ describe("compilePropertyBindings: opted-in properties resolve to a binding sour
     expect(sourcesByOccurrenceKey.get(propertyBindingOccurrenceKey(1, "mirrorX"))).toMatchObject({ kind: "binding", type: { kind: "boolean" } });
   });
 
-  it("forGroup.showGenerated", () => {
+  it("forGroup.visible", () => {
     const compiled = compileFor([
       "const 印刷: boolean = true",
-      "for i in range(min: 0, max: 0, step: 1, showGenerated: 印刷) {", "}"
+      "for i in range(min: 0, max: 0, step: 1, visible: 印刷) {", "}"
     ].join("\n"));
     const { sourcesByOccurrenceKey, diagnostics } = compilePropertyBindings(compiled);
     expect(diagnostics).toEqual([]);
-    expect(sourcesByOccurrenceKey.get(propertyBindingOccurrenceKey(1, "showGenerated"))).toMatchObject({ kind: "binding", type: { kind: "boolean" } });
+    expect(sourcesByOccurrenceKey.get(propertyBindingOccurrenceKey(1, "visible"))).toMatchObject({ kind: "binding", type: { kind: "boolean" } });
   });
 
   it("accepts compound expressions for a scalar property through the common typed AST", () => {
     const compiled = compileFor([
       "const 印刷: boolean = true",
       "const 下書き: boolean = false",
-      "for i in range(min: 0, max: 0, step: 1, showGenerated: 印刷  and  not 下書き) {", "}"
+      "for i in range(min: 0, max: 0, step: 1, visible: 印刷  and  not 下書き) {", "}"
     ].join("\n"));
     const { sourcesByOccurrenceKey, diagnostics } = compilePropertyBindings(compiled);
     expect(diagnostics).toEqual([]);
-    const source = sourcesByOccurrenceKey.get(propertyBindingOccurrenceKey(2, "showGenerated"));
+    const source = sourcesByOccurrenceKey.get(propertyBindingOccurrenceKey(2, "visible"));
     expect(source).toMatchObject({ kind: "expression", type: { kind: "boolean" } });
     expect(source?.kind === "expression" ? source.expression.kind : null).toBe("binary");
   });
@@ -259,23 +259,23 @@ describe("compilePropertyBindings: opted-in properties resolve to a binding sour
     expect(diagnostics).toEqual([]);
   });
 
-  it("forGroup.showGenerated", () => {
+  it("forGroup.visible", () => {
     const compiled = compileFor([
       "const 表示: boolean = true",
-      "for i in range(min: 0, max: 2, step: 1, showGenerated: 表示) {", "}"
+      "for i in range(min: 0, max: 2, step: 1, visible: 表示) {", "}"
     ].join("\n"));
     const { sourcesByOccurrenceKey, diagnostics } = compilePropertyBindings(compiled);
     expect(diagnostics).toEqual([]);
-    expect(sourcesByOccurrenceKey.get(propertyBindingOccurrenceKey(1, "showGenerated"))).toMatchObject({ kind: "binding", type: { kind: "boolean" } });
+    expect(sourcesByOccurrenceKey.get(propertyBindingOccurrenceKey(1, "visible"))).toMatchObject({ kind: "binding", type: { kind: "boolean" } });
   });
 });
 
 describe("compilePropertyBindings: exact span", () => {
   it("keeps the name token's own offsets, not the whole arg || statement", () => {
-    const source = ["const 印刷: boolean = true", "for i in range(min: 0, max: 0, step: 1, showGenerated: 印刷) {", "}"].join("\n");
+    const source = ["const 印刷: boolean = true", "for i in range(min: 0, max: 0, step: 1, visible: 印刷) {", "}"].join("\n");
     const compiled = compileFor(source);
     const { sourcesByOccurrenceKey } = compilePropertyBindings(compiled);
-    const entry = sourcesByOccurrenceKey.get(propertyBindingOccurrenceKey(1, "showGenerated"));
+    const entry = sourcesByOccurrenceKey.get(propertyBindingOccurrenceKey(1, "visible"));
     expect(entry?.kind).toBe("binding");
     if (entry?.kind !== "binding") throw new Error("expected binding source");
     const line2 = source.split("\n")[1];
@@ -368,12 +368,12 @@ describe("compilePropertyBindings: schema-driven properties", () => {
   it("does not disturb an ordinary literal forGroup statement", () => {
     const compiled = compileFor([
       "const unused: number = 1",
-      "for i in range(min: 0, max: 0, step: 1, showGenerated: false) {", "}"
+      "for i in range(min: 0, max: 0, step: 1, visible: false) {", "}"
     ].join("\n"));
     const { sourcesByOccurrenceKey, diagnostics } = compilePropertyBindings(compiled);
     expect(sourcesByOccurrenceKey.size).toBe(0);
     expect(diagnostics).toEqual([]);
-    expect(compiled.elements[0]).toMatchObject({ showGenerated: false });
+    expect(compiled.elements[0]).toMatchObject({ visible: false });
   });
 });
 
@@ -381,7 +381,7 @@ describe("compilePropertyBindings: unresolved", () => {
   it("undefined name", () => {
     const compiled = compileFor([
       "const 印刷: boolean = true",
-      "for i in range(min: 0, max: 0, step: 1, showGenerated: Missing) {", "}"
+      "for i in range(min: 0, max: 0, step: 1, visible: Missing) {", "}"
     ].join("\n"));
     const { sourcesByOccurrenceKey, diagnostics } = compilePropertyBindings(compiled);
     expect(sourcesByOccurrenceKey.size).toBe(0);
@@ -396,7 +396,7 @@ describe("compilePropertyBindings: unresolved", () => {
 
   it("declared-later name resolves through the shared namespace", () => {
     const compiled = compileFor([
-      "for i in range(min: 0, max: 0, step: 1, showGenerated: Later) {", "}",
+      "for i in range(min: 0, max: 0, step: 1, visible: Later) {", "}",
       "const Later: boolean = true"
     ].join("\n"));
     const { sourcesByOccurrenceKey, diagnostics } = compilePropertyBindings(compiled);
@@ -409,7 +409,7 @@ describe("compilePropertyBindings: invalid", () => {
   it("propagates an already-invalid binding's own declaration issue", () => {
     const compiled = compileFor([
       "const 壊れた: boolean = 何か",
-      "for i in range(min: 0, max: 0, step: 1, showGenerated: 壊れた) {", "}"
+      "for i in range(min: 0, max: 0, step: 1, visible: 壊れた) {", "}"
     ].join("\n"));
     const { sourcesByOccurrenceKey, diagnostics } = compilePropertyBindings(compiled);
     expect(sourcesByOccurrenceKey.size).toBe(0);
@@ -424,7 +424,7 @@ describe("compilePropertyBindings: invalid", () => {
   it("rejects a property expression with the wrong result type", () => {
     const compiled = compileFor([
       "const 印刷: boolean = true",
-      "for i in range(min: 0, max: 0, step: 1, showGenerated: 印刷 + 1) {", "}"
+      "for i in range(min: 0, max: 0, step: 1, visible: 印刷 + 1) {", "}"
     ].join("\n"));
     const { sourcesByOccurrenceKey, diagnostics } = compilePropertyBindings(compiled);
     expect(sourcesByOccurrenceKey.size).toBe(0);
@@ -441,7 +441,7 @@ describe("compilePropertyBindings: literal properties are unaffected", () => {
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
       "line Off = offset(sources: [AB], distance: 10, side: @right, closed: false, suppressTrimWarnings: false)",
-      "for i in range(min: 0, max: 0, step: 1, showGenerated: 印刷) {", "}"
+      "for i in range(min: 0, max: 0, step: 1, visible: 印刷) {", "}"
     ].join("\n"));
     const { sourcesByOccurrenceKey, diagnostics } = compilePropertyBindings(compiled);
     expect(diagnostics).toEqual([]);

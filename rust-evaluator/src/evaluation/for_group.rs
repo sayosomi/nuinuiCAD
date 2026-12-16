@@ -907,8 +907,7 @@ mod tests {
             "variableName": "i",
             "min": min,
             "max": max,
-            "step": step,
-            "showGenerated": false
+            "step": step
         })
     }
 

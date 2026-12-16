@@ -273,7 +273,7 @@ describe("#1743 stale Canvas reference proof", () => {
 
   it("refuses old failures with retained geometry and exact current provenance contradictions", async () => {
     const original = stage8 + "\nline Follower = segment(start: Probe#start, end: (140, 0))\n" +
-      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {\n  point Mark = coordinate(x: i, y: 200)\n}\n";
+      "for i in range(min: 0, max: 1, step: 1) {\n  point Mark = coordinate(x: i, y: 200)\n}\n";
     const old = await compileStage8(original, 1);
     const ids = {
       rootStatementIdByStatementIndex: old.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex,

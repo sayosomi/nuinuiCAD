@@ -84,7 +84,7 @@ describe("SAY-292 computation/presentation separation", () => {
     const result = evaluateElements([
       { id: "if", name: "If", type: "conditionalGroup", activity: "visible", enabled: false, visible: true, condition: Number.NaN },
       { id: "if-child", name: "If child", type: "freePoint", activity: "visible", parentGroupId: "if", x: 1, y: 1, conditionalBranch: "then" },
-      { id: "for", name: "For", type: "forGroup", activity: "visible", enabled: false, visible: true, variableName: "i", min: Number.NaN, max: Number.NaN, step: 0, showGenerated: true },
+      { id: "for", name: "For", type: "forGroup", activity: "visible", enabled: false, visible: true, variableName: "i", min: Number.NaN, max: Number.NaN, step: 0 },
       { id: "for-child", name: "For child", type: "freePoint", activity: "visible", parentGroupId: "for", x: 1, y: 1 },
       { id: "instance", name: "Instance", type: "moduleInstance", activity: "visible", enabled: false, visible: true },
       { id: "instance-child", name: "Instance child", type: "freePoint", activity: "visible", parentGroupId: "instance", x: 1, y: 1 }

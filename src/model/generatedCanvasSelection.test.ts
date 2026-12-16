@@ -8,8 +8,8 @@ import type { EvaluationResult } from "../types/geometry";
 
 const fixture = () => {
   const compiled = compileDslDocument([
-    "nui 1", "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
-    "  for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+    "nui 1", "for i in range(min: 0, max: 1, step: 1) {",
+    "  for j in range(min: 0, max: 1, step: 1) {",
     "    point P = coordinate(x: i * 10 + j, y: 5)", "  }", "}",
     "line First = segment(start: P[0], end: (0, 0))",
     "line Last = segment(start: P[3], end: (0, 0))"
