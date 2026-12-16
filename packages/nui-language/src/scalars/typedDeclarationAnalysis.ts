@@ -1494,6 +1494,8 @@ export const analyzeTypedDeclarations = ({
       ...(geometryResolution?.geometryEndpointTargets.keys() ?? [])
     ]);
     const ownerContainerId = adapter.containerIndex.ownerContainerIdByStatementIndex.get(sourceStatementIndexFor(binding));
+    const expectedInitializerType = additional && Object.hasOwn(additional, "expectedType")
+      ? additional.expectedType ?? null : scalarExpressionTypeOfDslValueType(binding.declaredType);
     const geometryPropertyResolution = resolveGeometryPropertyMetadata(
       prepared?.ast ?? parsed.ast,
       reconciledContainers.elements,
@@ -1501,6 +1503,7 @@ export const analyzeTypedDeclarations = ({
       {
         currentElement: { parentGroupId: ownerContainerId ?? undefined },
         nameContext,
+        expectedInitializerType,
         pendingAuthoredModuleProperties: !additional || additional.sourceAuthoredExpression === "numericConstructionInput"
           ? pendingAuthoredModuleProperties?.(sourceStatementIndexFor(binding)) : undefined,
         authoredRecordDiagnostics: stagedRootScalarReferenceRoles && sourceNamespace ? { namespace: sourceNamespace, catalog } : undefined,
@@ -1547,9 +1550,7 @@ export const analyzeTypedDeclarations = ({
       }
     );
     const checked = typecheckScalarExpression(prepared?.ast ?? parsed.ast, {
-      expectedType: additional && Object.hasOwn(additional, "expectedType")
-        ? additional.expectedType ?? null
-        : scalarExpressionTypeOfDslValueType(binding.declaredType),
+      expectedType: expectedInitializerType,
       references: prepared?.references ?? referenceResolutionsForAst(
         parsed.ast,
         collectionIndexResolutionByBindingId.get(binding.id) ?? new Map(),

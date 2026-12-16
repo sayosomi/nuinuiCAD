@@ -25,6 +25,7 @@ import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "../d
 import { resolveRecordMember } from "../dsl/recordSemanticAnalysis";
 import { scopeChain } from "./lexicalScopeIndex";
 import type { BindingCatalog } from "./bindingCatalog";
+import type { ScalarExpressionType } from "./types";
 
 export type GeometryPropertyResolutionIssue = {
   span: { start: number; end: number };
@@ -49,6 +50,8 @@ export type TypedGeometryPropertyResolutionContext = {
   ) => Extract<ScalarExpressionResolvedGeometryProperty, { kind: "geometryValueForBinder" }> | null | undefined;
   pendingAuthoredModuleProperties?: ReadonlyMap<number, Extract<ScalarExpressionResolvedGeometryProperty, { kind: "pendingAuthoredModuleProperty" }>>;
   nameContext?: ElementNameContext;
+  /** Proven result constraint at this initializer root. Not a constraint on its children. */
+  expectedInitializerType?: ScalarExpressionType | null;
   /** Canonical lexical/nominal evidence for diagnostics on rejected authored access. */
   authoredRecordDiagnostics?: {
     namespace: SourceLexicalNamespaceIndex;
@@ -200,7 +203,8 @@ export const resolveGeometryPropertyMetadata = (
         // Keep the original read rejected. On a non-optional member chain,
         // check the declaration-backed geometry and the same property table
         // used by the successful '#' route before giving a spelling example.
-        if (receiver.kind === "reference" && !receiver.localArgumentDotSpan && !localBinders.has(receiver.name) &&
+        if (input === expression && context?.expectedInitializerType?.kind === "number" &&
+            receiver.kind === "reference" && !receiver.localArgumentDotSpan && !localBinders.has(receiver.name) &&
             member && postfix.every(part => part.kind === "member" && !part.optional)) {
           const names = postfix.flatMap(part => part.kind === "member" ? [part.name] : []);
           for (const memberCount of [0, 1] as const) {
@@ -239,7 +243,9 @@ export const resolveGeometryPropertyMetadata = (
           ? analysis?.definitionsByStatementId.get(value.typeIdentity) : undefined;
         const field = definition && resolveRecordMember(definition,
           identity => analysis?.definitionsByStatementId.get(identity), first.name);
-        if (field?.type && !field.property) {
+        const expectedKind = input === expression ? context.expectedInitializerType?.kind : undefined;
+        if ((expectedKind === "number" || expectedKind === "boolean" || expectedKind === "string") &&
+            field?.type?.kind === expectedKind && !field.property) {
           const correction = `${receiver.name}.${first.name}`;
           const scopeId = catalog.scopeIndex.scopeOfStatement.get(context.currentSourceOrder) ?? catalog.scopeIndex.rootScopeId;
           const resolved = catalog.sourceNamespaceBindingResolver?.(correction, context.currentSourceOrder, scopeId);

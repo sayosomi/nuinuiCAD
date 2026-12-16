@@ -106,6 +106,53 @@ describe("#2320 reference separator guidance", () => {
     }
   });
 
+  it("does not borrow an endpoint or a length from a same-named receiver in another scope", () => {
+    const lines = [
+      "nui 1", "line Edge = segment(start: (0, 0), end: (30, 0))", "group Scope {",
+      "  point Edge = coordinate(x: 4, y: 1)",
+      "  point Local = from(source: Edge.end)",
+      "  const length: number = Edge.length",
+      "  point Root = from(source: ::Edge.end)", "}"
+    ];
+    const diagnostics = automationDiagnosticsFor(lines.join("\n"), true);
+    for (const shadowed of [4, 5]) {
+      const errors = diagnostics.filter(item => item.range.start.line === shadowed && item.severity === "error");
+      expect(errors.length).toBeGreaterThan(0);
+      expect(errors.some(item => item.presentation?.key.startsWith("diagnostic.reference-separator-"))).toBe(false);
+    }
+    const root = diagnostics.find(item => item.range.start.line === 6);
+    expect(root?.presentation).toEqual({
+      key: "diagnostic.reference-separator-geometry-property",
+      parameters: { reference: "::Edge.end", correction: "::Edge#end" }
+    });
+    expect(diagnosticTextFor(root!, "en")).toContain("::Edge.end → ::Edge#end");
+    const corrected = lines.map(line => line.replace("source: Edge.end", "source: Edge")
+      .replace("Edge.length", "Edge#x").replace("::Edge.end", "::Edge#end"));
+    expect(automationDiagnosticsFor(corrected.join("\n"), true)).toEqual([]);
+  });
+
+  it.each([
+    ["const measurement: number = S#maybe", "S.maybe"],
+    ["const measurement: number = S#ready", "S.ready"],
+    ["const measurement: boolean = Edge.length", "Edge#length"]
+  ])("withholds a spelling whose value cannot satisfy %s", (read, correction) => {
+    const rows = [
+      "nui 1", "line Edge = segment(start: (0, 0), end: (30, 0))",
+      "record Size(maybe: number?, ready: boolean, wide: number)",
+      "const S: Size = Size(maybe: none, ready: true, wide: 9)"
+    ];
+    const diagnostics = automationDiagnosticsFor([...rows, read].join("\n"), true);
+    expect(diagnostics.some(item => item.severity === "error")).toBe(true);
+    expect(diagnostics.some(item => item.presentation?.key.startsWith("diagnostic.reference-separator-"))).toBe(false);
+    const applied = read.slice(0, read.indexOf(" = ") + 3) + correction;
+    expect(automationDiagnosticsFor([...rows, applied].join("\n"), true).some(item => item.code === "scalar-type-mismatch")).toBe(true);
+    const good = automationDiagnosticsFor([...rows, "const flag: boolean = S#ready"].join("\n"), true);
+    expect(good).toContainEqual(expect.objectContaining({
+      presentation: { key: "diagnostic.reference-separator-record-field", parameters: { reference: "S#ready", correction: "S.ready" } }
+    }));
+    expect(automationDiagnosticsFor([...rows, "const flag: boolean = S.ready"].join("\n"), true)).toEqual([]);
+  });
+
   it("reports a proven private member rather than suggesting a separator", () => {
     const actual = diagnose("point mark = from(source: ear::Private)").find(item =>
       item.presentation?.key === "diagnostic.module-private-member"
