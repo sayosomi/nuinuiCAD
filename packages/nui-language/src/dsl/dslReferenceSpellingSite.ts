@@ -1,3 +1,4 @@
+import type { PrintOutput, SvgOutput } from "../model/cadDocumentTypes";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { CadElement, LineEndpointReference, PointAnchor } from "../types/geometry";
@@ -17,7 +18,7 @@ import type { GeometryValueProgramNode, GeometryValueProgramTarget } from "./mod
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement, type ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
 import { unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type { ModuleGeometryConstructionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryValueExpressionSemantic, ModuleGeometryValueSemantic } from "./moduleSemanticTypes";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments } from "./sourceLexicalNamespaceIndex";
 
 type ListMembers = { readonly authored: readonly string[]; readonly projected: readonly unknown[] };
 
@@ -373,50 +374,113 @@ export const pointOffsetSpellingSiteAt = (
   return hits.length === 1 ? hits[0]! : null;
 };
 
-/** Borrow the selected output's compiler-owned Layer slots, never the
- * authored ordinal of a filtered product or a second document-wide index. */
-export const outputLayerReferenceSpellingSiteAt = (
+/** Output and placement arrays are appended in source order by the compiler.
+ * Borrow stable statement IDs, not the authored ordinal of a filtered product. */
+const orderedProductFor = <T extends { id: string }>(
+  products: readonly T[], reverse: ReadonlyMap<string, number>, statementIndex: number, id: string
+): T | null => {
+  let low = 0, high = products.length;
+  while (low < high) {
+    const mid = low + Math.floor((high - low) / 2);
+    const index = reverse.get(products[mid]!.id);
+    if (index === undefined) return null;
+    if (index < statementIndex) low = mid + 1;
+    else high = mid;
+  }
+  const product = products[low];
+  if (product?.id !== id ||
+      (low > 0 && !((reverse.get(products[low - 1]!.id) ?? Infinity) < statementIndex)) ||
+      (low + 1 < products.length && !((reverse.get(products[low + 1]!.id) ?? -Infinity) > statementIndex))) return null;
+  return product;
+};
+
+export const outputOrPlacementReferenceSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
   const use = compiled.statements[useIndex];
   const map = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   const doc = compiled.document;
-  if ((use?.kind !== "print" && use?.kind !== "svg") || !doc || !namespace || !map ||
+  if ((use?.kind !== "print" && use?.kind !== "svg" && use?.kind !== "place") || !doc || !namespace || !map ||
       map.sourceRevision !== source.sourceRevision || use.sourceRevision !== source.sourceRevision ||
       caret < use.documentRange.from || caret > use.documentRange.to) return null;
   const id = map.statementIdByStatementIndex?.get(useIndex);
   const reverse = map.statementIndexByStatementId;
-  if (!id || !reverse || reverse.get(id) !== useIndex ||
-      map.byKey.get(`${use.kind}:${id}`)?.statementIndex !== useIndex) return null;
-  const outputs = use.kind === "print" ? doc.printOutputs : doc.svgOutputs;
-  let low = 0, high = outputs.length;
-  // Each per-kind array is appended in order by the canonical output compiler.
-  while (low < high) {
-    const mid = low + Math.floor((high - low) / 2);
-    const index = reverse.get(outputs[mid]!.id);
-    if (index === undefined) return null;
-    if (index < useIndex) low = mid + 1;
-    else high = mid;
+  if (!id || !reverse || reverse.get(id) !== useIndex) return null;
+  const occurrenceAt = (raw: string, logical: DslSpan) => {
+    const physical = exactPhysicalSpan(compiled.spans, use, logical);
+    const range = physical?.segments[0];
+    return physical?.sourceRevision === source.sourceRevision && physical.segments.length === 1 && range &&
+      source.normalizedSource.slice(range.from, range.to) === raw &&
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) !== "none" ? { raw, range } : null;
+  };
+  const attrAt = (key: "layout" | "origin") => {
+    const matching = use.attrs.filter(attr => attr.key === key);
+    const attr = matching.length === 1 ? matching[0] : undefined;
+    return attr ? occurrenceAt(attr.value, { start: attr.valueStart, end: attr.valueEnd }) : null;
+  };
+  const prove = (
+    raw: string, range: { from: number; to: number }, expectedId: string,
+    kind: "layout" | "group" | "geometry" | "layer"
+  ) => {
+    const parsed = parseDslSourceReference(raw);
+    if (parsed.kind !== "valid" || parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null ||
+        parsed.reference.pathText !== raw) return null;
+    const terminalNamespace: "layer" | undefined = kind === "layer" ? "layer" : undefined;
+    const result = resolveSourceLexicalPathSegments(namespace, useIndex, parsed.reference.path, { terminalNamespace });
+    const declaration = result.segments.at(-1);
+    if (result.lookup.kind !== "resolved" || declaration?.kind !== kind || declaration.statementId !== expectedId) return null;
+    return { reference: parsed.reference, range, declaration, terminalNamespace };
+  };
+
+  if (use.kind === "place") {
+    const ownerIndex = use.enclosing?.statementIndex;
+    const layoutId = ownerIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(ownerIndex);
+    if (ownerIndex === undefined || !layoutId || reverse.get(layoutId) !== ownerIndex ||
+        compiled.statements[ownerIndex]?.kind !== "layout" ||
+        map.byKey.get(`layout:${layoutId}`)?.statementIndex !== ownerIndex) return null;
+    const layout = orderedProductFor(doc.layouts, reverse, ownerIndex, layoutId);
+    const placement = layout && orderedProductFor(layout.placements, reverse, useIndex, id);
+    if (!placement) return null;
+    const groupIndex = map.byElementId.get(placement.groupId)?.statementIndex;
+    const groupId = groupIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(groupIndex);
+    if (groupIndex === undefined || !groupId || reverse.get(groupId) !== groupIndex ||
+        compiled.sourceElementsByStatementIndex.get(groupIndex)?.id !== placement.groupId) return null;
+    const targetSpan = use.payloadSpans.group;
+    const group = targetSpan ? occurrenceAt(use.group, targetSpan) : null;
+    const origin = attrAt("origin");
+    if (group && origin) return null;
+    if (group) return prove(group.raw, group.range, groupId, "group");
+    if (!origin) return null;
+    if (placement.origin.kind === "localOrigin") return prove(origin.raw, origin.range, groupId, "group");
+    const pointIndex = map.byElementId.get(placement.origin.pointId)?.statementIndex;
+    const pointId = pointIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(pointIndex);
+    const point = pointIndex === undefined ? undefined : compiled.sourceElementsByStatementIndex.get(pointIndex);
+    if (!pointId || reverse.get(pointId) !== pointIndex || !point || !isPointElement(point) ||
+        point.id !== placement.origin.pointId) return null;
+    return prove(origin.raw, origin.range, pointId, "geometry");
   }
-  const output = outputs[low];
-  if (output?.id !== id ||
-      (low > 0 && !((reverse.get(outputs[low - 1]!.id) ?? Infinity) < useIndex)) ||
-      (low + 1 < outputs.length && !((reverse.get(outputs[low + 1]!.id) ?? -Infinity) > useIndex))) return null;
+
+  if (map.byKey.get(`${use.kind}:${id}`)?.statementIndex !== useIndex) return null;
+  const outputs: readonly (PrintOutput | SvgOutput)[] = use.kind === "print" ? doc.printOutputs : doc.svgOutputs;
+  const output = orderedProductFor(outputs, reverse, useIndex, id);
+  if (!output) return null;
   const selected = selectDslCaretTarget(output.layers.map(layer => ({
     layer, span: { from: layer.sourceSpan.start, to: layer.sourceSpan.end }
   })), caret, source.normalizedSource.length);
+  const layout = attrAt("layout");
+  if (layout && selected) return null;
+  if (layout) {
+    const index = reverse.get(output.layoutId);
+    if (index === undefined || map.byKey.get(`layout:${output.layoutId}`)?.statementIndex !== index ||
+        !orderedProductFor(doc.layouts, reverse, index, output.layoutId)) return null;
+    return prove(layout.raw, layout.range, output.layoutId, "layout");
+  }
   if (!selected || selected.layer.publicLayer || selected.layer.scopeId === "builtin" ||
       selected.span.from < use.documentRange.from || selected.span.to > use.documentRange.to ||
       source.normalizedSource.slice(selected.span.from, selected.span.to) !== selected.layer.reference) return null;
-  const parsed = parseDslSourceReference(selected.layer.reference);
-  if (parsed.kind !== "valid" || parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null ||
-      parsed.reference.pathText !== selected.layer.reference) return null;
-  const lookup = resolveSourceLexicalPath(namespace, useIndex, parsed.reference.path, { terminalNamespace: "layer" });
-  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "layer" ||
-      lookup.declaration.statementId !== selected.layer.identity || lookup.declaration.name !== selected.layer.name ||
-      lookup.declaration.scopeId !== selected.layer.scopeId) return null;
-  return { reference: parsed.reference, range: selected.span, declaration: lookup.declaration };
+  const layer = prove(selected.layer.reference, selected.span, selected.layer.identity, "layer");
+  return layer?.declaration.name === selected.layer.name && layer.declaration.scopeId === selected.layer.scopeId ? layer : null;
 };
 
 export const ordinaryReferenceSpellingSiteAt = (

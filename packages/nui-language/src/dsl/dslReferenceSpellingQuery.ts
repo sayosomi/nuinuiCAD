@@ -1,11 +1,11 @@
 import { typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
-import { immutableGeometryOperandSpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputLayerReferenceSpellingSiteAt } from "./dslReferenceSpellingSite";
+import { immutableGeometryOperandSpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
 import { formatDslReferencePath, type DslReferencePath } from "./dslReferenceTokens";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import type { ScopeId } from "../scalars/lexicalScopeIndex";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 
 export type DslReferenceSpellingDirection = "shorten" | "expand";
 export type DslReferenceSpellingEdit = { from: number; to: number; expectedText: string; newText: string };
@@ -65,12 +65,12 @@ export const queryDslReferenceSpellingEdits = (
   const namespace = compiled.sourceLexicalNamespace;
   if (compiled.majorVersion !== 1 || !map || !namespace) return {};
   const useIndex = extractOperandLookupIndex(compiled.statements, statementIndexAt(compiled, caret));
-  if (groupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex)) === null) return {};
-  const outputLayer = outputLayerReferenceSpellingSiteAt(source, compiled, useIndex, caret);
-  const typed = outputLayer ? null : typedReferenceSpellingSiteAt(source, compiled, useIndex, caret) ??
+  const output = outputOrPlacementReferenceSpellingSiteAt(source, compiled, useIndex, caret);
+  if (!output && groupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex)) === null) return {};
+  const typed = output ? null : typedReferenceSpellingSiteAt(source, compiled, useIndex, caret) ??
     immutableGeometryOperandSpellingSiteAt(source, compiled, useIndex, caret);
-  const geometry = typed || outputLayer ? null : ordinaryReferenceSpellingSiteAt(source, compiled, useIndex, caret);
-  const site = outputLayer ?? typed ?? geometry;
+  const geometry = typed || output ? null : ordinaryReferenceSpellingSiteAt(source, compiled, useIndex, caret);
+  const site = output ?? typed ?? geometry;
   if (!site) return {};
   const lookupIndex = "lookupIndex" in site && typeof site.lookupIndex === "number" ? site.lookupIndex : useIndex;
   const { reference, range, declaration } = site;
@@ -82,17 +82,23 @@ export const queryDslReferenceSpellingEdits = (
   const provenEdit = (candidate: DslReferencePath): DslReferenceSpellingEdit | undefined => {
     const newText = spell(candidate);
     if (!newText || newText === reference.pathText ||
-        (outputLayer && !candidate.absolute && candidate.segments.length === 1 && candidate.segments[0] === "default")) return undefined;
+        (output?.terminalNamespace === "layer" && !candidate.absolute && candidate.segments.length === 1 &&
+          candidate.segments[0] === "default")) return undefined;
+    if (output) {
+      const proof = resolveSourceLexicalPathSegments(namespace, lookupIndex, candidate, { terminalNamespace: output.terminalNamespace });
+      const target = proof.segments.at(-1);
+      return proof.lookup.kind === "resolved" && target?.kind === declaration.kind && target.statementId === declaration.statementId
+        ? { ...range, expectedText: reference.pathText, newText } : undefined;
+    }
     const candidateReceiver = resolveSourceLexicalPath(namespace, lookupIndex, candidate,
-      outputLayer ? { terminalNamespace: "layer" } : generatedMember ? { authoredRolePath: true } : {});
+      generatedMember ? { authoredRolePath: true } : {});
     if (candidateReceiver.kind !== "resolved" ||
         (generatedMember && candidateReceiver.declaration.statementId !== pathOwner.statementId)) return undefined;
     const lookup = generatedMember
       ? resolveSourceGeneratedPart(namespace, candidateReceiver.declaration, generatedMember) : candidateReceiver;
     if (lookup.kind !== "resolved" || lookup.declaration.statementId !== declaration.statementId) return undefined;
-    if (outputLayer ? lookup.declaration.kind !== "layer"
-      : typed ? lookup.declaration.kind !== declaration.kind || !typed.bindingProof(newText)
-        : map.elementIdByStatementIndex.get(lookup.declaration.statementIndex) !== geometry?.targetId) return undefined;
+    if (typed ? lookup.declaration.kind !== declaration.kind || !typed.bindingProof(newText)
+      : map.elementIdByStatementIndex.get(lookup.declaration.statementIndex) !== geometry?.targetId) return undefined;
     return { ...range, expectedText: reference.pathText, newText };
   };
   const expand = provenEdit({ absolute: true, segments });

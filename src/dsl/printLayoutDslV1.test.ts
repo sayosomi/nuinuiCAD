@@ -557,6 +557,50 @@ describe("SAY-63 output layers DSL v1", () => {
     }
   });
 
+  it("#2121 D1 preserves output layout and the selected placement's group or explicit origin", () => {
+    const source = [
+      "nui 1", "point Origin = coordinate(x: 99, y: 99)",
+      "group Detail {", "  point Origin = coordinate(x: 3, y: 4)", "}",
+      "layout L {", "  place Detail(origin: Detail, at: (1, 2))",
+      "  place ::Detail(origin: Detail::Origin, at: (4, 6)) // preserve",
+      "  place Detail(at: (7, 8))", "}",
+      "svg V(layout: L, layers: [default], margin: 0)"
+    ].join("\n");
+    const base = compileWithStatementIds(source);
+    expect(base.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const snapshot = { normalizedSource: source, sourceRevision: base.spans.sourceMap.sourceRevision };
+    const originPoint = source.indexOf("Detail::Origin");
+    const projection = (doc: NonNullable<typeof base.document>) => ({
+      svg: doc.svgOutputs.map(output => [output.id, output.layoutId, output.layers.map(layer => layer.identity)]),
+      places: doc.layouts.map(layout => [layout.id, layout.placements.map(({ id, groupId, origin }) => [id, groupId, origin])]),
+    });
+    for (const [anchor, token, direction, replacement] of [
+      ["place Detail", "Detail", "expand", "::Detail"],
+      ["origin: Detail,", "Detail", "expand", "::Detail"],
+      ["place ::Detail", "::Detail", "shorten", "Detail"],
+      ["origin: Detail::Origin", "Detail::Origin", "expand", "::Detail::Origin"],
+      ["layout: L,", "L", "expand", "::L"]
+    ] as const) {
+      const from = source.indexOf(anchor) + anchor.indexOf(token);
+      const edit = queryDslReferenceSpellingEdits(snapshot, base, from + token.length)[direction];
+      expect(edit).toEqual({ from, to: from + token.length, expectedText: token, newText: replacement });
+      const after = source.slice(0, edit!.from) + edit!.newText + source.slice(edit!.to);
+      const compiled = compileWithStatementIds(after);
+      expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      expect(projection(compiled.document!)).toEqual(projection(base.document!));
+      expect(after).toContain("at: (4, 6)) // preserve");
+    }
+    expect(queryDslReferenceSpellingEdits(snapshot, base, originPoint).shorten).toBeUndefined();
+    expect(queryDslReferenceSpellingEdits(snapshot, base, source.indexOf("at: (7, 8)") + 5)).toEqual({});
+    const brokenSource = source.replace("place Detail(origin: Detail,", "place Missing(origin: Detail,");
+    const broken = compileWithStatementIds(brokenSource);
+    expect(broken.diagnostics.some(d => d.severity === "error")).toBe(true);
+    expect(queryDslReferenceSpellingEdits(
+      { normalizedSource: brokenSource, sourceRevision: broken.spans.sourceMap.sourceRevision },
+      broken, brokenSource.indexOf("Missing") + 2
+    )).toEqual({});
+  });
+
   it("resolves qualified nested placement targets and origins for both output kinds", () => {
     const compiled = compileWithStatementIds([
       "nui 1",
