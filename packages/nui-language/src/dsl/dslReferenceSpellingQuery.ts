@@ -2,7 +2,7 @@ import { importedRootModuleCalleeSpellingEdits } from "./dslReferenceSpellingImp
 import { localModuleGeometryArgumentSpellingSiteAt } from "./dslReferenceSpellingModuleGeometryArgument";
 import { localModuleCalleeSpellingSiteAt } from "./dslReferenceSpellingModuleCallee";
 import { moduleExportReferenceSpellingEdits } from "./dslReferenceSpellingModuleExport";
-import { localConditionalConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, moduleRecipePropertySpellingSiteAt, rootModuleNumericArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
+import { localControlledConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, moduleRecipePropertySpellingSiteAt, rootModuleNumericArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
 import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -94,7 +94,7 @@ export const queryDslReferenceSpellingEdits = (
     ? special.closedScopeId : undefined;
   const ordinaryScope = special || groupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex)) !== null;
   const controlled = !ordinaryScope && use?.kind === "typedDeclaration"
-    ? localConditionalConstSpellingSiteAt(source, compiled, use, useIndex, caret) : null;
+    ? localControlledConstSpellingSiteAt(source, compiled, use, useIndex, caret) : null;
   if (!ordinaryScope && !controlled) return {};
   const typed = special ? null : controlled ?? typedReferenceSpellingSiteAt(source, compiled, useIndex, caret) ??
     immutableGeometryOperandSpellingSiteAt(source, compiled, useIndex, caret);

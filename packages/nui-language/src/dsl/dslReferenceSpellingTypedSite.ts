@@ -2147,9 +2147,9 @@ export const moduleRecipePropertySpellingSiteAt = (
 
 /** Source and compiler must independently agree on the current authored
  * token and its actual declaration version before any alternate is tried. */
-/** C: a direct numeric const in one root statement-if branch may change
- * the spelling of an immutable root const, not its branch or binding version. */
-export const localConditionalConstSpellingSiteAt = (
+/** C: a direct numeric const in one root statement-if branch or Example
+ * can spell an immutable outer root binding without changing its version. */
+export const localControlledConstSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
 ) => {
   if (use.kind !== "typedDeclaration" || use.bindingKind !== "const" || use.valueType?.kind !== "number" ||
@@ -2165,14 +2165,16 @@ export const localConditionalConstSpellingSiteAt = (
   const scopeId = index.scopeOfStatement.get(useIndex);
   const scope = scopeId ? index.scopes.get(scopeId) : undefined;
   const openingIndex = use.enclosing.statementIndex;
-  if (!scope || scope.kind !== use.enclosing.branch || scope.parentId !== index.rootScopeId ||
+  if (!scope || scope.parentId !== index.rootScopeId ||
       scope.openingStatementIndex !== openingIndex || useIndex < scope.entryStatementIndex ||
       useIndex >= scope.exitStatementIndex) return null;
   const opening = compiled.statements[openingIndex];
   const openingId = map.statementIdByStatementIndex?.get(openingIndex);
-  if (opening?.kind !== "element" || opening.type !== "conditionalGroup" || !openingId ||
-      map.statementIndexByStatementId?.get(openingId) !== openingIndex ||
-      scope.id !== `if:${openingId}:${use.enclosing.branch}`) return null;
+  if (!openingId || map.statementIndexByStatementId?.get(openingId) !== openingIndex) return null;
+  const exactScope = scope.kind === "example" && opening?.kind === "example" && scope.id === `example:${openingId}`
+    || scope.kind === use.enclosing.branch && opening?.kind === "element" && opening.type === "conditionalGroup" &&
+      scope.id === `if:${openingId}:${use.enclosing.branch}`;
+  if (!exactScope) return null;
   const id = map.statementIdByStatementIndex?.get(useIndex);
   if (!id || map.statementIndexByStatementId?.get(id) !== useIndex) return null;
   const ownerId = bindingIdForStableStatementId(id);
