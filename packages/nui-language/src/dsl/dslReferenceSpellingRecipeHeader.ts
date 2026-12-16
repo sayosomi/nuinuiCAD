@@ -1,7 +1,7 @@
 import { selectDslCaretTarget } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
-import { parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredTransformationTarget, parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslStatement } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { resolveSourceLexicalPathSegments } from "./sourceLexicalNamespaceIndex";
@@ -14,18 +14,31 @@ export const rootSimpleRecipeHeaderSpellingSiteAt = (
 ) => {
   const map = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
-  if (use.kind !== "transformation" || (use.construction !== "reverse" && use.construction !== "move") ||
-      (use.construction === "reverse" ? use.targets.length !== 1 : use.targets.length !== 2) ||
+  if (use.kind !== "transformation" || (use.construction !== "reverse" && use.construction !== "move" && use.construction !== "extend") ||
+      (use.construction === "move" ? use.targets.length !== 2 : use.targets.length !== 1) ||
       use.sourceRevision !== source.sourceRevision || !compiled.document || compiled.moduleRuntimeContext ||
       !namespace || !map || map.sourceRevision !== source.sourceRevision) return null;
   const selected = selectDslCaretTarget(use.targets.flatMap((authored, ordinal) => {
     const physical = exactPhysicalSpan(compiled.spans, use, authored.span);
     const span = physical?.segments[0];
-    return span && physical?.sourceRevision === source.sourceRevision && physical.segments.length === 1 &&
-      source.normalizedSource.slice(span.from, span.to) === authored.source ? [{ span, authored, ordinal }] : [];
+    if (!span || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+        source.normalizedSource.slice(span.from, span.to) !== authored.source) return [];
+    const parsed = use.construction === "extend"
+      ? parseDslAuthoredTransformationTarget(authored.source)
+      : (() => {
+          const ordinary = parseDslSourceReference(authored.source);
+          return ordinary.kind === "valid" ? ordinary.reference : null;
+        })();
+    if (!parsed || parsed.occurrenceIndex !== null || parsed.pathRange.start !== 0) return [];
+    const endpoint = parsed.property;
+    if (use.construction === "extend" ? endpoint !== "start" && endpoint !== "end"
+      : endpoint !== null || parsed.pathText !== authored.source) return [];
+    if (endpoint && authored.source.slice(parsed.pathRange.end) !== `#${endpoint}`) return [];
+    const pathSpan = { from: span.from, to: span.from + parsed.pathRange.end };
+    return [{ span: pathSpan, endpoint, reference: parsed, ordinal }];
   }), caret, source.normalizedSource.length);
   if (!selected) return null;
-  const { span: range, authored, ordinal } = selected;
+  const { span: range, endpoint, reference, ordinal } = selected;
   const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
   if (!useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group") return null;
   for (let scopeId = useScope; scopeId !== namespace.scopeIndex.rootScopeId;) {
@@ -44,12 +57,10 @@ export const rootSimpleRecipeHeaderSpellingSiteAt = (
       recipe.targets.length !== use.targets.length ||
       new Set(recipe.targets.map(target => target.ownerId)).size !== use.targets.length ||
       !recipe.targets.every((target, index) => target.source === use.targets[index]?.source &&
-        target.stagePath.length === 0 && target.occurrenceIndex === undefined && target.endpointKey === undefined)) return null;
+        target.stagePath.length === 0 && target.occurrenceIndex === undefined &&
+        target.endpointKey === (use.construction === "extend" ? endpoint : undefined))) return null;
   const target = recipe.targets[ordinal]!;
-  const reference = parseDslSourceReference(authored.source);
-  if (reference.kind !== "valid" || reference.reference.pathText !== authored.source ||
-      reference.reference.occurrenceIndex !== null || reference.reference.property !== null) return null;
-  const proof = resolveSourceLexicalPathSegments(namespace, useIndex, reference.reference.path);
+  const proof = resolveSourceLexicalPathSegments(namespace, useIndex, reference.path);
   const declaration = proof.segments.at(-1);
   if (proof.lookup.kind !== "resolved" || declaration?.kind !== "geometry" ||
       declaration.statement.kind !== "element" || declaration.statement.category !== "line" ||
@@ -59,5 +70,5 @@ export const rootSimpleRecipeHeaderSpellingSiteAt = (
       map.elementIdByStatementIndex.get(declaration.statementIndex) !== target.ownerId ||
       map.byElementId.get(target.ownerId)?.statementIndex !== declaration.statementIndex ||
       compiled.sourceElementsByStatementIndex.get(declaration.statementIndex)?.id !== target.ownerId) return null;
-  return { reference: reference.reference, range, declaration, terminalNamespace: undefined };
+  return { reference, range, declaration, terminalNamespace: undefined };
 };
