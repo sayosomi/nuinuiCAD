@@ -19,6 +19,10 @@ import { matchesAuthoredIndexedGeometryProperty, projectAuthoredIndexedGeometryP
 import type { DslDiagnosticPresentation } from "../dsl/dslTypes";
 import type { ScalarExpressionResolvedGeometryProperty } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
+import { parseDslReferenceToken } from "../dsl/dslReferenceTokens";
+import { resolveModuleLexicalDeclaration } from "../dsl/moduleLexicalResolution";
+import type { SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceIndex";
+import { scopeChain } from "./lexicalScopeIndex";
 
 export type GeometryPropertyResolutionIssue = {
   span: { start: number; end: number };
@@ -36,10 +40,10 @@ export type TypedGeometryPropertyResolutionContext = {
     receiver: Extract<ScalarExpressionAst, { kind: "reference" }>,
     member?: { name: string; nameRange: GeometryPropertyResolutionIssue["span"] }
   ) => ElementId | null;
-  /** undefined: not a lexical statement-for binder; null: owned but not a point. */
-  resolveAuthoredPointIterationProperty?: (
+  /** undefined: not a lexical statement-for binder; null: unsupported property for its exact type. */
+  resolveAuthoredGeometryIterationProperty?: (
     receiver: Extract<ScalarExpressionAst, { kind: "reference" }>,
-    property: "x" | "y"
+    property: "x" | "y" | "length"
   ) => Extract<ScalarExpressionResolvedGeometryProperty, { kind: "geometryValueForBinder" }> | null | undefined;
   pendingAuthoredModuleProperties?: ReadonlyMap<number, Extract<ScalarExpressionResolvedGeometryProperty, { kind: "pendingAuthoredModuleProperty" }>>;
   nameContext?: ElementNameContext;
@@ -97,6 +101,37 @@ const choiceGeometryPropertyTypeFor = (
   const type = scalarTypeForParameterDefinition(definition);
   return type?.kind === "choice" ? type : null;
 };
+
+/** Use the exact current lexical statement-for slot in both scalar frontends.
+ * The same materialized loop element owns this binding during evaluation. */
+export const authoredGeometryIterationPropertyResolver = (
+  sourceNamespace: SourceLexicalNamespaceIndex,
+  elementIdByStatementIndex: ReadonlyMap<number, ElementId>,
+  statementIndex: number
+): NonNullable<TypedGeometryPropertyResolutionContext["resolveAuthoredGeometryIterationProperty"]> =>
+  (receiver, property) => {
+    const path = parseDslReferenceToken(receiver.name);
+    if (path.absolute || path.segments.length !== 1) return undefined;
+    const scopeIndex = sourceNamespace.scopeIndex;
+    const scope = scopeIndex.scopeOfStatement.get(statementIndex);
+    if (!scope) return undefined;
+    const name = path.segments[0]!;
+    const activeSlot = scopeChain(scopeIndex, scope)
+      .map(id => scopeIndex.forGroupIterationSlots.get(id))
+      .find(slot => slot?.name === name);
+    if (!activeSlot) return undefined;
+    if (!elementIdByStatementIndex.has(activeSlot.statementIndex)) return null;
+    const lookup = resolveModuleLexicalDeclaration({
+      sourceNamespace, stableStatementIdByIndex: elementIdByStatementIndex
+    }, statementIndex, name);
+    if (lookup.kind !== "iteration") return undefined;
+    const type = lookup.valueType?.kind;
+    if (property === "length" ? type !== "line" && type !== "path" : type !== "point") return null;
+    return {
+      kind: "geometryValueForBinder", binderId: `binding:iteration:${lookup.statementId}`,
+      property, targetSourceOrder: lookup.statementIndex, type: { kind: "number" }
+    };
+  };
 
 export const resolveGeometryPropertyMetadata = (
   expression: ScalarExpressionAst,
@@ -167,8 +202,8 @@ export const resolveGeometryPropertyMetadata = (
         }
       }
       const axis = selectors.length === 1 ? selectors[0] : undefined;
-      if (!member && !localBinders.has(receiver.name) && (axis === "x" || axis === "y")) {
-        const iteration = context?.resolveAuthoredPointIterationProperty?.(receiver, axis);
+      if (!member && !localBinders.has(receiver.name) && (axis === "x" || axis === "y" || axis === "length")) {
+        const iteration = context?.resolveAuthoredGeometryIterationProperty?.(receiver, axis);
         if (iteration === null) {
           reject(receiver.nameSpan);
           return;

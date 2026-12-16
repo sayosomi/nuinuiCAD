@@ -1220,7 +1220,7 @@ fn decode_numeric_bindings(
     valid_binding_ids.extend(canonical_document_iteration_ids.iter().map(String::as_str));
     // This proof is offered per consumer, not to the global scalar binding
     // set. Bind the existing execution ID to its concrete authored loop and
-    // its decoded point collection, then check ancestry at each use.
+    // its decoded geometry collection, then check ancestry at each use.
     let mut duplicate_ids = HashSet::new();
     let mut seen_ids = HashSet::new();
     for id in input
@@ -1232,18 +1232,18 @@ fn decode_numeric_bindings(
             duplicate_ids.insert(id);
         }
     }
-    let point_iteration_ids_by_owner: HashMap<_, _> = input
+    let geometry_iteration_by_owner: HashMap<_, _> = input
         .elements
         .iter()
         .filter_map(|owner| {
             let owner_id = owner.get("id")?.as_str()?;
+            let kind = owner
+                .get("iterationElementValueType")?
+                .get("kind")?
+                .as_str()?;
             if !duplicate_ids.is_empty()
                 || element_type(owner) != Some("forGroup")
-                || owner
-                    .get("iterationElementValueType")?
-                    .get("kind")?
-                    .as_str()?
-                    != "point"
+                || !matches!(kind, "point" | "line" | "path")
                 || !geometry_collection_nodes
                     .contains_key(owner.get("iterationSourceValueId")?.as_str()?)
             {
@@ -1253,14 +1253,14 @@ fn decode_numeric_bindings(
                 .and_then(|versions| versions.for_group_owners_by_element_id.get(owner_id))
                 .map(|owner| owner.iteration_binding_id.clone())
                 .unwrap_or_else(|| format!("binding:iteration:{owner_id}"));
-            Some((owner_id, binding_id))
+            Some((owner_id, (binding_id, kind)))
         })
         .collect();
     validate_scoped_numeric_bindings_payload(
         &Value::Array(combined_payload),
         &elements_by_id,
         &valid_binding_ids,
-        &point_iteration_ids_by_owner,
+        &geometry_iteration_by_owner,
         binding_versions,
     )
     .map(Some)
