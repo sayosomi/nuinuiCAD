@@ -50,3 +50,33 @@ it("cannot offer a spelling against an omitted/default input", () => {
   const at = input.lastIndexOf("::Band::Lower") + 2;
   expect(compile(input).query(at)).toEqual({});
 });
+
+it.each([false, true])("keeps the authored Module construction input with materialized=%s", materialized => {
+  const fixture = (name: string) => [
+    "nui 1", "module M() {", "  group Band {", "    point A = coordinate(x:7,y:0)",
+    "    point B = offset(from:A,dx:1,dy:0)", `    point C = offset(from:${name}#input#from,dx:2,dy:0) // keep`,
+    "  }", "}", ...(materialized ? ["instance P = M()"] : [])
+  ].join("\n");
+  for (const [name, direction, replacement] of [
+    ["B", "expand", "Band::B"], ["Band::B", "shorten", "B"]
+  ] as const) {
+    const input = fixture(name);
+    const from = input.lastIndexOf(name);
+    const { compiled, query } = compile(input);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: replacement });
+    expect(query(input.lastIndexOf("#from") + 2)).toEqual({});
+    const after = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(after).toBe(fixture(replacement));
+    for (const candidate of [compiled, compile(after).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      expect(candidate.moduleSemanticAnalysis?.definitionsByStatementId.get("n-input:1")?.bodyStatements
+        .find(row => row.statementIndex === 5)?.geometryReferences[0]).toMatchObject({
+        parameterKey: "fromPoint", reference: { target: {
+          kind: "constructionInput", ownerStatementId: "n-input:4", argument: "from", parameterKey: "fromPoint",
+          sourceTarget: { kind: "sourceGeometry", statementId: "n-input:3", stagePath: ["final"] }
+        } }
+      });
+    }
+  }
+});

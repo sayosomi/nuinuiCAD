@@ -2101,6 +2101,58 @@ export const localModuleBodyPointOffsetSpellingSiteAt = (
   const slots = entry?.geometryReferences.filter(slot => !slot.runtimeOnly && slot.parameterKey === "fromPoint" && sameSpan(slot.span, authoredSpan));
   const reference = slots?.length === 1 ? slots[0]?.reference : undefined;
   const target = reference?.target;
+  if (target?.kind === "constructionInput") {
+    if (reference?.resolution !== "resolved" || reference.role !== "derivedPoint" ||
+        reference.expectedGeometryKind !== "point" || reference.coordinate !== null || !reference.nameSpan ||
+        !sameSpan(reference.span, authoredSpan) || reference.nameSpan.start !== authoredSpan.start ||
+        target.argument !== "from" || target.parameterKey !== "fromPoint" || target.interfaceType !== "point" ||
+        target.coordinate || target.ownerStatementIndex >= useIndex ||
+        map.statementIdByStatementIndex?.get(target.ownerStatementIndex) !== target.ownerStatementId ||
+        map.statementIndexByStatementId?.get(target.ownerStatementId) !== target.ownerStatementIndex) return null;
+    const supplier = compiled.statements[target.ownerStatementIndex];
+    if (supplier?.kind !== "element" || supplier.category !== "point" || supplier.construction !== "offset" ||
+        supplier.extractPart || moduleOwnerIndexOf(compiled.statements, target.ownerStatementIndex) !== ownerIndex) return null;
+    const argument = attributeValueSpan(supplier, "from");
+    const producer = moduleBodyEntryAt(owner.bodyStatements, target.ownerStatementIndex, target.ownerStatementId,
+      supplier.kind, analysis.documentId);
+    const selectedFrom = argument && producer?.geometryReferences.filter(slot =>
+      !slot.runtimeOnly && slot.parameterKey === target.parameterKey && sameSpan(slot.span, argument));
+    const point = selectedFrom?.length === 1 ? selectedFrom[0]?.reference : undefined;
+    const original = point?.target;
+    const supplied = target.sourceTarget;
+    if (point?.resolution !== "resolved" || point.coordinate !== null ||
+        original?.kind !== "sourceGeometry" || supplied?.kind !== "sourceGeometry" ||
+        original.geometryKind !== "point" || supplied.geometryKind !== "point" ||
+        original.pointKey !== undefined || supplied.pointKey !== undefined ||
+        original.statementId !== supplied.statementId || original.statementIndex !== supplied.statementIndex ||
+        original.stagePath?.length !== 1 || original.stagePath[0] !== "final" ||
+        supplied.stagePath?.length !== 1 || supplied.stagePath[0] !== "final" ||
+        map.statementIdByStatementIndex?.get(original.statementIndex) !== original.statementId ||
+        moduleOwnerIndexOf(compiled.statements, original.statementIndex) !== ownerIndex) return null;
+    const physical = exactPhysicalSpan(compiled.spans, use, reference.nameSpan);
+    const whole = exactPhysicalSpan(compiled.spans, use, authoredSpan);
+    const range = physical?.segments[0];
+    const token = whole?.segments[0];
+    if (!range || !token || physical?.sourceRevision !== source.sourceRevision || whole?.sourceRevision !== source.sourceRevision ||
+        physical.segments.length !== 1 || whole.segments.length !== 1 || range.from !== token.from ||
+        source.normalizedSource.slice(token.from, token.to) !== reference.source ||
+        source.normalizedSource.slice(range.to, token.to) !== "#input#from" ||
+        classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+    const name = source.normalizedSource.slice(range.from, range.to);
+    const parsed = parseDslSourceReference(name);
+    if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.pathText !== name ||
+        parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return null;
+    const resolve = (path: DslReferencePath) => {
+      if (path.absolute) return null;
+      const result = resolveSourceLexicalPath(namespace, useIndex, path);
+      return result.kind === "resolved" ? result.declaration : null;
+    };
+    const declaration = resolve(parsed.reference.path);
+    if (declaration?.kind !== "geometry" || declaration.scopeId !== useScope ||
+        declaration.statementId !== target.ownerStatementId || declaration.statementIndex !== target.ownerStatementIndex) return null;
+    return { reference: parsed.reference, range, declaration, closedScopeId: owner.bodyScopeId, terminalNamespace: undefined,
+      candidateProof: (path: DslReferencePath) => resolve(path) === declaration };
+  }
   if (reference?.resolution !== "resolved" || reference.role !== "pointReference" ||
       reference.expectedGeometryKind !== "point" || reference.coordinate !== null ||
       !reference.nameSpan || !sameSpan(reference.nameSpan, authoredSpan) || !sameSpan(reference.span, authoredSpan) ||
