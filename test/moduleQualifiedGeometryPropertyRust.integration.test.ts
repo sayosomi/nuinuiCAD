@@ -282,6 +282,39 @@ describe("#2469 Module transformation geometry-property slots", () => {
     }
   }, 30000);
 
+  it("schedules a forward eager property without admitting an unschedulable guarded property slot", async () => {
+    const source = (input: string) => [
+      "nui 1", "module Shape(dx: number) {",
+      "  line L = segment(start: (0, 0), end: (20, 0))",
+      `  move L(from: (0, 0), to: (${input}, 0))`,
+      "  line P = segment(start: (0, 0), end: (dx, 0))",
+      "  export { L }", "}", "instance A = Shape(dx: 3)", "instance B = Shape(dx: 7)"
+    ].join("\n");
+    const eager = fixtureFromSource(source("P#length"), true);
+    expect(eager.compiled?.doc.transformationNumericBindings).toHaveLength(2);
+    for (const plan of eager.compiled!.doc.typedDependencyGraph!.transformationPlans) {
+      expect(plan.argumentDependencies).toHaveLength(1);
+    }
+    const options = optionsFor(eager);
+    for (const payload of [evaluateElementsReferencePayload(eager.elements, options), await rust.evaluate(eager.elements, options)]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(eager.elements.filter(element => element.name === "L")
+        .map(element => result.computedGeometry.get(element.id))).toMatchObject([
+        { kind: "line", start: { x: 3, y: 0 }, end: { x: 23, y: 0 } },
+        { kind: "line", start: { x: 7, y: 0 }, end: { x: 27, y: 0 } }
+      ]);
+    }
+
+    const guarded = fixtureFromSource(source("if (true) { P#length } else { 0 }"), true).compiled!.doc;
+    expect(guarded.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const site = guarded.moduleSemanticAnalysis?.definitions.find(definition => definition.name === "Shape")?.bodyStatements
+      .find(body => body.statementKind === "transformation")?.scalarExpressions.find(site => site.parameterKey === "endPoint.x");
+    expect(site?.expression.references).toEqual([]);
+    expect(site?.expression.geometryProperties).toContainEqual(expect.objectContaining({ resolution: "resolved" }));
+    expect(guarded.transformationNumericBindings ?? []).toEqual([]);
+  }, 30000);
+
   it("keeps a valid source site in an unused definition without materializing a runtime recipe", () => {
     const { compiled } = fixtureFromSource(moduleRecipeSource("P#x", false), true);
     const doc = compiled!.doc;
