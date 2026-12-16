@@ -20,6 +20,7 @@ import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { authoredGeometryConstructionAt, authoredGeometryValueReferenceAt, geometrySpellingProgramAtBranch, pointOffsetSpellingSiteAt, rootGeometrySpellingEndpoint } from "./dslReferenceSpellingSite";
+import { resolveLocalReferenceNameDeclaration } from "./dslReferenceNameSemantics";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { GeometryValueProgramNode } from "./moduleGeometryValueProgram";
@@ -2144,6 +2145,44 @@ export const moduleRecipePropertySpellingSiteAt = (
 
 /** Source and compiler must independently agree on the current authored
  * token and its actual declaration version before any alternate is tried. */
+/** The compiler folded a whole local nameOf initializer to a string but
+ * retained its authored operand. Compound/binder contexts require their own
+ * proof; this direct initializer has no intervening expression scope. */
+const rootFoldedNameOfSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  statementId: string, caret: number
+) => {
+  if (use.kind !== "typedDeclaration" || use.bindingKind !== "const" || use.valueType?.kind !== "string" ||
+      !use.payloadSpans.initializer || compiled.moduleRuntimeContext) return null;
+  const namespace = compiled.sourceLexicalNamespace;
+  const map = compiled.statementMap;
+  const folded = compiled.bindingVersions?.versionsById.get(statementId);
+  const sites = compiled.staticNameReferencesByStatementIndex?.get(useIndex);
+  const proof = sites?.length === 1 ? sites[0] : undefined;
+  if (!namespace || !map || !proof || folded?.kind !== "declare" ||
+      folded.bindingId !== bindingIdForStableStatementId(statementId) || folded.initializer?.kind !== "stringLiteral" ||
+      proof.nameSpan.start < use.payloadSpans.initializer.start ||
+      proof.nameSpan.end > use.payloadSpans.initializer.end) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, proof.nameSpan);
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== proof.name ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const parsed = parseDslSourceReference(proof.name);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== proof.name ||
+      parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return null;
+  const resolve = (name: string) => resolveLocalReferenceNameDeclaration(namespace, useIndex, {
+    kind: "reference", name, span: proof.nameSpan, nameSpan: proof.nameSpan
+  });
+  const declaration = resolve(proof.name);
+  if (declaration?.kind !== "typedDeclaration" || declaration.statement.kind !== "typedDeclaration" ||
+      declaration.statement.bindingKind !== "const" || declaration.statementId !== proof.statementId ||
+      folded.initializer.value !== declaration.name ||
+      map.statementIndexByStatementId?.get(proof.statementId) !== declaration.statementIndex) return null;
+  const bindingProof = (name: string) => resolve(name)?.statementId === declaration.statementId;
+  return { reference: parsed.reference, range, declaration, bindingProof };
+};
+
 export const typedReferenceSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
@@ -2161,6 +2200,8 @@ export const typedReferenceSpellingSiteAt = (
   const statementId = map.statementIdByStatementIndex?.get(useIndex);
   if (!statementId || map.statementIndexByStatementId?.get(statementId) !== useIndex) return null;
   if (!semantic || semantic.documentId !== documentId) return null;
+  const named = rootFoldedNameOfSpellingSiteAt(source, compiled, use, useIndex, statementId, caret);
+  if (named) return named;
   const versionFor = (bindingId: string) => {
     const ids = graph?.versionIdsByBindingId.get(bindingId);
     if (ids?.length !== 1) return null;
