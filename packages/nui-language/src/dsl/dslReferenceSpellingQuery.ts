@@ -1,5 +1,5 @@
 import { constructionPointSpellingSiteAt } from "./dslReferenceSpellingConstructionPoint";
-import { rootGeneratedReverseHeaderSpellingSiteAt, rootRecipeNamedPointSpellingSiteAt, rootSimpleRecipeHeaderSpellingSiteAt } from "./dslReferenceSpellingRecipeHeader";
+import { rootGeneratedRecipeHeaderSpellingSiteAt, rootRecipeNamedPointSpellingSiteAt, rootSimpleRecipeHeaderSpellingSiteAt } from "./dslReferenceSpellingRecipeHeader";
 import { importedPublicPointSpellingEdits } from "./dslReferenceSpellingImportedPoint";
 import { importedModuleCalleeSpellingEdits } from "./dslReferenceSpellingImportedCallee";
 import { localModuleSuppliedArgumentSpellingSiteAt } from "./dslReferenceSpellingModuleSuppliedArgument";
@@ -70,7 +70,7 @@ export const queryDslReferenceSpellingEdits = (
     : use?.kind === "element" && use.type === "forGroup" && use.forSource
       ? localModuleCollectionForSourceSpellingSiteAt(source, compiled, useIndex, caret)
     : use?.kind === "transformation" ? rootSimpleRecipeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
-      rootGeneratedReverseHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
+      rootGeneratedRecipeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
       rootRecipeNamedPointSpellingSiteAt(source, compiled, use, useIndex, caret) ?? moduleRecipeNumericSpellingSiteAt(source, compiled, useIndex, caret)
       : use?.kind === "typedDeclaration" && use.enclosing ? localGeneratedPropertySpellingSiteAt(source, compiled, useIndex, caret) ??
         localModuleConstInitializerSpellingSiteAt(source, compiled, useIndex, caret)

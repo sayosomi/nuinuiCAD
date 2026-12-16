@@ -40,3 +40,34 @@ it("does not offer a rewrite for an index outside the exact simple range", () =>
   const input = fixture("Band::Mark", "[9]");
   expect(compile(input).query(input.lastIndexOf("Band::Mark") + 2)).toEqual({});
 });
+
+it.each([
+  ["move", "", "from:(0,0),to:(10,0)"],
+  ["mirrorMove", "", "axis1:(0,0),axis2:(0,10)"],
+  ["extend", "#end", "to:(14,1)"]
+] as const)("keeps the indexed generated target, operation and endpoint of %s", (operation, endpoint, args) => {
+  const text = (path: string) => fixture(path, "[1]").replace(
+    `reverse ${path}[1]()`, `${operation} ${path}[1]${endpoint}(${args})`
+  );
+  for (const [path, direction, replacement] of [
+    ["Mark", "expand", "Band::Mark"], ["Band::Mark", "shorten", "Mark"]
+  ] as const) {
+    const input = text(path);
+    const { compiled, query } = compile(input);
+    const from = input.lastIndexOf(path);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+    const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(changed).toBe(text(replacement));
+    const after = compile(changed).compiled;
+    for (const candidate of [compiled, after]) {
+      expect(candidate.diagnostics).toEqual([]);
+      expect(candidate.sourceTransformationSpelling?.recipesByStatementIndex.get(4)).toMatchObject({
+        construction: operation, sourceStatementId: "generated-recipe:4", stageName: "$prefix:4",
+        targets: [{ ownerId: "generated-recipe:3", occurrenceIndex: "1", stagePath: [], ...(endpoint ? { endpointKey: "end" } : {}) }]
+      });
+    }
+    expect(after.sourceTransformationSpelling?.recipesByStatementIndex.get(4)?.operation)
+      .toEqual(compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(4)?.operation);
+  }
+});

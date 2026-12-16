@@ -88,14 +88,16 @@ export const rootSimpleRecipeHeaderSpellingSiteAt = (
 };
 
 
-/** The selected generated reverse header either keeps its bulk role or
+/** The selected generated recipe header either keeps its bulk role or
  * keeps one literal occurrence. Runtime-expanded recipes are not source. */
-export const rootGeneratedReverseHeaderSpellingSiteAt = (
+export const rootGeneratedRecipeHeaderSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
 ) => {
   const map = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
-  if (use.kind !== "transformation" || use.construction !== "reverse" || use.targets.length !== 1 ||
+  if (use.kind !== "transformation" ||
+      (use.construction !== "reverse" && use.construction !== "move" && use.construction !== "mirrorMove" && use.construction !== "extend") ||
+      use.targets.length !== 1 ||
       use.stageName !== null || use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision ||
       !namespace || !compiled.document || compiled.moduleRuntimeContext) return null;
   const scopes = namespace.scopeIndex;
@@ -110,12 +112,14 @@ export const rootGeneratedReverseHeaderSpellingSiteAt = (
       header.forCarries?.length || loopElement?.type !== "forGroup") return null;
   const authored = use.targets[0]!;
   const read = parseDslSourceReference(authored.source);
-  if (read.kind !== "valid") return null;
-  const parsed = read.reference;
-  if (parsed.path.absolute || parsed.property !== null || parsed.pathRange.start !== 0) return null;
+  const parsed = use.construction === "extend" ? parseDslAuthoredTransformationTarget(authored.source)
+    : read.kind === "valid" ? read.reference : null;
+  const endpoint = use.construction === "extend" ? "end" : null;
+  if (!parsed || parsed.path.absolute || parsed.property !== endpoint || parsed.pathRange.start !== 0 ||
+      (use.construction !== "reverse" && parsed.occurrenceIndex === null)) return null;
   const selector = parsed.occurrenceIndex;
   if (selector !== null) {
-    if (!/^\d+$/u.test(selector) || authored.source.slice(parsed.pathRange.end) !== `[${selector}]` ||
+    if (!/^\d+$/u.test(selector) || authored.source.slice(parsed.pathRange.end) !== `[${selector}]${endpoint ? `#${endpoint}` : ""}` ||
         !Number.isSafeInteger(Number(selector)) || typeof loopElement.min !== "number" ||
         typeof loopElement.max !== "number" || typeof loopElement.step !== "number" || loopElement.step <= 0 ||
         loopElement.min + Number(selector) * loopElement.step > loopElement.max) return null;
@@ -128,11 +132,11 @@ export const rootGeneratedReverseHeaderSpellingSiteAt = (
   const recipe = compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(useIndex);
   const target = recipe?.targets.length === 1 ? recipe.targets[0] : undefined;
   if (!id || map.statementIndexByStatementId?.get(id) !== useIndex || recipe?.id !== id ||
-      recipe.sourceStatementId !== id || recipe.sourceStatementIndex !== useIndex || recipe.construction !== "reverse" ||
-      recipe.operation.kind !== "reverse" || !recipe.enabled || recipe.recipeOwnerPath.length ||
+      recipe.sourceStatementId !== id || recipe.sourceStatementIndex !== useIndex || recipe.construction !== use.construction ||
+      recipe.operation.kind !== use.construction || !recipe.enabled || recipe.recipeOwnerPath.length ||
       recipe.stageName !== transformationPrefixName(useIndex) || recipe.runtimeSourceOrder !== undefined ||
       recipe.runtimeInstancePath !== undefined || !target || target.source !== authored.source ||
-      target.stagePath.length || target.endpointKey !== undefined || target.occurrenceIndex !== (selector ?? undefined)) return null;
+      target.stagePath.length || target.endpointKey !== (endpoint ?? undefined) || target.occurrenceIndex !== (selector ?? undefined)) return null;
   const physical = exactPhysicalSpan(compiled.spans, use, authored.span);
   const whole = physical?.segments[0];
   if (!whole || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
