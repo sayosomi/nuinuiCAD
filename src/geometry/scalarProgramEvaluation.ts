@@ -930,7 +930,13 @@ export const createDocumentLinearScalarBindingResolver = (
     lookupBinding: evaluator.resolveCurrent,
     lookupGeometryProperty: (reference) => resolveDocumentGeometryProperty(geometry!, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex, undefined, resolveGeometryCollectionEndpoint),
     lookupGeometryTarget: (target) => resolveDocumentGeometryTarget(geometry!, target, sourceOrder, evaluateOccurrenceIndex),
-    ...collectionResolver?.environmentFor(sourceOrder)
+    ...collectionResolver?.environmentFor(sourceOrder),
+    // The ordinary collection environment supplies an unobserved lookup.
+    // Within a borrowed index, retain the request-local observer for the
+    // exact index of a reached nested property as well.
+    ...(observeIndex && resolveGeometryProperty ? {
+      lookupGeometryProperty: reference => resolveGeometryProperty(reference, sourceOrder, observeIndex)
+    } : {})
   });
   return {
     advanceTo: (position, dependencyReadyVersionIds, dependencyScheduledPrerequisiteVersionIdsByVersionId) => evaluator.advanceTo(

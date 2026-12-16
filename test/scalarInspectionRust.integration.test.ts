@@ -5843,6 +5843,123 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
       ]) expect(result.inspectionResult?.status).not.toBe("ok");
     } finally { await rust.dispose(); }
   });
+  const demandSource = ["nui 1", "point Anchor = coordinate(x: 0, y: 0)",
+    "const seeds: point[] = [(1, 2), (3, 4)]",
+    "const mapped: point[] = for item in seeds { coordinate(x: item#x + 10, y: item#y) }",
+    "for i in range(min: 0, max: 1, step: 1) {",
+    "  line H = segment(start: (0, 0), end: (10 + 20 * i, 0))", "  point G = coordinate(x: i * 20, y: 0)", "}",
+    "const forceOrder: number = seeds.length"];
+  it.each([
+    ["property", "H[0 * mapped[1]#x + 1]#length", "length", 30, [30, 1, 0, 0, 13, 1, 1]],
+    ["builtin", "distance(G[0 + 1], Anchor) + mapped[1]#x", "distance", 33, [20, 1, 0, 1]],
+  ] as const)("#2159 S1 preserves the selected %s through the actual ordered geometry demand", async (lane, expression, marker, rootValue, expected) => {
+    const declaration = `const selected: number = ${expression}`;
+    const f = fixtureFromSource([...demandSource, declaration].join("\n"), true);
+    const control = fixtureFromSource(demandSource.join("\n"), true);
+    const doc = f.compiled!.doc;
+    const options = optionsFor(f);
+    const line = demandSource.length;
+    const target = queryDslEvaluationResult(doc, { line, character: declaration.indexOf(marker) + 1 });
+    if (!target?.selector || target.selector.mode !== "ordered") throw new Error("missing actual ordered Source target");
+    expect(target.selector.targetPath).toEqual(lane === "property" ? [] : [{ role: "left" }]);
+    const version = doc.bindingVersions!.versionsById.get(target.owner.versionId);
+    if (!version?.initializer) throw new Error("missing actual selected typed producer");
+    const mapId = doc.statementMap.statementIdByStatementIndex?.get(3);
+    if (!mapId) throw new Error("missing authored mapped collection identity");
+    const driver = await import("../src/scalars/expressionEvaluator");
+    const evaluate = driver.evaluateTypedExpressionWithGeometryDemands;
+    const operations: string[] = [];
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const untouched = [
+        evaluateElementsReferencePayload(control.elements, optionsFor(control)),
+        await rust.evaluateInput(buildRustEvaluationInput(control.elements, optionsFor(control))),
+      ];
+      for (const payload of untouched) expect(payload.computedGeometryValues ?? []).toEqual([]);
+      const ordinary = [evaluateElementsReferencePayload(f.elements, options),
+        await rust.evaluateInput(buildRustEvaluationInput(f.elements, options))];
+      const request = { ...options, inspectionSelector: target.selector };
+      const spy = vi.spyOn(driver, "evaluateTypedExpressionWithGeometryDemands").mockImplementation((node, env, service) => {
+        if (node !== version.initializer || !service || !env.lookupGeometryProperty) return evaluate(node, env, service);
+        const lookup = env.lookupGeometryProperty;
+        return evaluate(node, {
+          ...env,
+          lookupGeometryProperty: ref => {
+            operations.push(ref.elementName);
+            return lookup(ref);
+          }
+        }, demand => {
+          expect(demand.target.occurrence).toEqual({ sourceStatementId: mapId, instancePath: [], mappedMemberIndex: 1 });
+          operations.push("service");
+          return service(demand);
+        });
+      });
+      let ts: ReturnType<typeof evaluateElementsReferencePayload>;
+      try { ts = evaluateElementsReferencePayload(f.elements, request); }
+      finally { spy.mockRestore(); }
+      expect(operations).toEqual(lane === "property" ? ["H", "service", "H"] : ["mapped", "service", "mapped"]);
+      const native = await rust.evaluateInput(buildRustEvaluationInput(f.elements, request));
+      expect(native.inspectionResult).toEqual(ts.inspectionResult);
+      for (const [engine, output] of [ts, native].entries()) {
+        const { inspectionResult, ...normal } = output;
+        expect(normal).toEqual(ordinary[engine]);
+        expect(normal.computedGeometryValues?.map(entry => entry.occurrence)).toEqual([
+          { sourceStatementId: mapId, instancePath: [], mappedMemberIndex: 1 },
+        ]);
+        const result = evaluationPayloadToResult(output);
+        const published = readDslEvaluationResult(target, result);
+        expect(published).toEqual({ kind: "number", value: rootValue });
+        expect(readDslScalarInspectionRows(doc, target, inspectionResult, published ?? undefined)?.map(row => row.value.value))
+          .toEqual(expected);
+      }
+    } finally { await rust.dispose(); }
+  });
+
+  it("#2159 S1 keeps actually untyped nested builtin and mapped-index forms closed", () => {
+    for (const expression of [
+      "distance(G[0 * distance(Anchor, Anchor) + 1], Anchor)",
+      "distance(G[0 * mapped[1]#x + 1], Anchor)",
+    ]) {
+      expect(compileFreshCanonicalText([...demandSource, `const invalid: number = ${expression}`].join("\n")))
+        .toMatchObject({ status: "fatal", diagnostics: expect.arrayContaining([
+          expect.objectContaining({ code: "module-collection-index-type" }),
+        ]) });
+    }
+  });
+
+  it("#2159 S1 uses the actual authored call rather than another same-name slot inside its span", () => {
+    const declaration = "const selected: number = distance(G[0 + 1], Anchor) + distance(Anchor, G[1])";
+    const f = fixtureFromSource([...demandSource, declaration].join("\n"), true);
+    const doc = f.compiled!.doc;
+    const line = demandSource.length;
+    const left = { line, character: declaration.indexOf("distance") + 1 };
+    const right = { line, character: declaration.lastIndexOf("distance") + 1 };
+    const control = queryDslEvaluationResult(doc, left);
+    expect(control?.selector?.targetPath).toEqual([{ role: "left" }]);
+    expect(queryDslEvaluationResult(doc, right)?.selector?.targetPath).toEqual([{ role: "right" }]);
+    const analysis = doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis;
+    const id = control?.owner.statementId;
+    const semantic = id ? analysis?.rootScalarExpressionsByStatementId.get(id) : undefined;
+    const original = semantic?.expression.geometryBuiltinArguments.find(arg => arg.argumentIndex === 0);
+    if (!id || !analysis || !semantic || !original) throw new Error("missing actual authored argument site");
+    const cloneWith = (site: typeof original) => {
+      const map = new Map(analysis.rootScalarExpressionsByStatementId);
+      map.set(id, { ...semantic, expression: {
+        ...semantic.expression, geometryBuiltinArguments: [...semantic.expression.geometryBuiltinArguments, site],
+      } });
+      const changed = { ...analysis, rootScalarExpressionsByStatementId: map };
+      return doc.moduleSemanticAnalysis ? { ...doc, moduleSemanticAnalysis: changed } : { ...doc, sourceSemanticAnalysis: changed };
+    };
+    // Query-level control only: this mimics a semantic site inside the child,
+    // not an assertion that the currently rejected nested syntax compiles.
+    const childStart = declaration.indexOf("0 + 1");
+    const nested = { ...original, span: { start: childStart, end: childStart + 1 } };
+    expect(queryDslEvaluationResult(cloneWith(nested), left)?.selector).toEqual(control?.selector);
+    expect(queryDslEvaluationResult(cloneWith(original), left)).toBeNull();
+  });
+
   const nested = [
     "nui 1", "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
     "  for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",

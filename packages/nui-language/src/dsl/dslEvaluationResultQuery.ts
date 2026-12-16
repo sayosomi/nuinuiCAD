@@ -544,20 +544,69 @@ const sourceCollectionInspectionProof = (
     }
     return undefined;
   };
+  // Geometry operand sites belong to an authored argument, not merely to the
+  // interval spanned by a typed call. Follow the one containing authored path
+  // on demand so nested calls cannot counterfeit an enclosing canonical slot.
+  let authoredCallBudget = maxInspectionNodes;
+  const authoredCallFor = (call: TypedScalarCallExpressionNode) => {
+    let current: ScalarExpressionAst = semantic.ast;
+    const containsCall = (candidate: ScalarExpressionAst) =>
+      candidate.span.start <= call.span.start && candidate.span.end >= call.span.end;
+    while (--authoredCallBudget >= 0 && containsCall(current)) {
+      if (current.kind === "call" && current.name === call.name &&
+          sameSpan(current.span, call.span) && sameSpan(current.nameSpan, call.nameSpan)) return current;
+      let children: readonly ScalarExpressionAst[];
+      switch (current.kind) {
+        case "call": children = current.args.map(arg => arg.expression); break;
+        case "binary": children = [current.left, current.right]; break;
+        case "unary": children = [current.operand]; break;
+        case "group": children = [current.expression]; break;
+        case "valueIf":
+          children = current.elseBranch ? [current.condition, current.thenBranch, current.elseBranch]
+            : [current.condition, current.thenBranch]; break;
+        case "valueMatch": children = [current.scrutinee, ...current.arms.map(arm => arm.expression)]; break;
+        case "geometryProperty": children = current.occurrenceIndex ? [current.occurrenceIndex] : []; break;
+        case "collectionIndex": children = [current.index]; break;
+        case "referenceAccess":
+          children = [current.receiver, ...current.postfix.flatMap(part => part.kind === "index" ? [part.index] : [])]; break;
+        case "recordFieldCollectionIndex":
+          children = current.receiver.occurrenceIndex ? [current.receiver.occurrenceIndex, current.index] : [current.index]; break;
+        case "pointOffset": children = [current.from, current.dx, current.dy]; break;
+        default: return undefined;
+      }
+      if (children.length > authoredCallBudget) return undefined;
+      authoredCallBudget -= children.length;
+      const path = children.filter(containsCall);
+      if (path.length !== 1 || path[0] === current) return undefined;
+      current = path[0]!;
+    }
+    return undefined;
+  };
   const generatedCall = (node: TypedScalarCallExpressionNode): boolean => {
     const consumer = compiled.statementMap?.statementIndexByStatementId?.get(consumerStatementId);
     if (!ordered || !hasCanonicalIndexedOwner() || consumer === undefined || !ordinaryCollectionScope(consumer) ||
         !canInspectOrdinaryGeometryCall(node, false, false, true)) return false;
+    const authored = authoredCallFor(node);
+    const signature = authored && getBuiltinFunctionDefinition(node.name)?.signatures.find(candidate =>
+      candidate.callingStyle === "named" ? authored.args.every(argument => argument.kind === "named")
+        : candidate.parameters.length === authored.args.length && authored.args.every(argument => argument.kind === "positional"));
+    if (!authored || !signature) return false;
     let found = false;
     for (const [slot, argument] of node.args.entries()) {
       if (argument.kind === "scalar") continue;
       const typed = argument.target;
       if (!typed) return false;
+      const matching = signature.callingStyle === "named"
+        ? authored.args.filter(candidate => candidate.kind === "named" && candidate.name === signature.parameters[slot]?.name)
+        : [authored.args[slot]];
+      const authoredArgument = matching.length === 1 ? matching[0]?.expression : undefined;
+      if (!authoredArgument) return false;
       const sites = builtinSlots.get(node.name + ":" + slot) ?? [];
-      const i = lowerBound(sites.length, n => sites[n]!.span.start < node.nameSpan.end);
+      const i = lowerBound(sites.length, n => sites[n]!.span.start < authoredArgument.span.start);
       const site = sites[i];
       const source = site?.reference.target;
-      if (!site || !source || site.span.end > node.span.end || (sites[i + 1]?.span.start ?? Infinity) < node.span.end ||
+      if (!site || !source || !sameSpan(site.span, authoredArgument.span) ||
+          sites[i + 1]?.span.start === site.span.start ||
           (site.reference.resolution !== "resolved" && site.reference.resolution !== "deferred") ||
           site.endpointKey !== (argument.kind === "geometryEndpoint" ? argument.endpointKey : undefined) ||
           site.expectedGeometryType !== (argument.kind === "geometryEndpoint" ? "path" : argument.expectedGeometryType)) return false;

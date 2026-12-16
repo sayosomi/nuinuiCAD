@@ -2518,6 +2518,57 @@ it("#2154 shows one record-field row and copies only its value on the registered
   expect(mocks.clipboard).toHaveBeenCalledTimes(6);
 });
 
+describe("#2159 real registered generated and escaped-carry Source commands", () => {
+  const generated = ["nui 1", "point Anchor = coordinate(x: 0, y: 0)",
+    "const seeds: point[] = [(1, 2), (3, 4)]",
+    "const mapped: point[] = for item in seeds { coordinate(x: item#x + 10, y: item#y) }",
+    "for i in range(min: 0, max: 1, step: 1) {", "  line H = segment(start: (0, 0), end: (10 + 20 * i, 0))",
+    "  point G = coordinate(x: i * 20, y: 0)", "}", "const forceOrder: number = seeds.length"];
+  const carry = ["nui 1", "line Axis = segment(start: (30, 30), end: (40, 30))",
+    "curve Curve25 = bezier(start: (0, 0), end: (20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
+    "curve Curve40 = bezier(start: (0, 0), end: (20, 5), startAngle: 40, startLength: 12, endAngle: 145, endLength: 8)",
+    "const ticks: number[] = [1]", "for i in ticks carry Edge: path = Curve25 {", "  next Edge = Curve40", "}"];
+  it.each([
+    ["property", generated, "H[0 * mapped[1]#x + 1]#length", "length", "H[0 * mapped[1]#x + 1]#length (Geometry length)", "30mm", "30"],
+    ["builtin", generated, "distance(G[0 + 1], Anchor) + mapped[1]#x", "distance", "distance(G[0 + 1], Anchor)", "20", "20"],
+    ["carry", carry, "lineAngle(Edge#start, Axis#start)", "lineAngle", "lineAngle(Edge#start, Axis#start)", "40", "40"],
+  ] as const)("keeps exact value, explanation and copy on the native %s route", async (_lane, lines, expression, token, shown, label, value) => {
+    const declaration = `const selected: number = ${expression}`;
+    const { fixture, run, request, pickers } = setup([...lines, declaration].join("\n"), "en", true, true, true);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      request.mockImplementation(input => rust.evaluateInput(input));
+      fixture.editor.selection.active = { line: lines.length, character: declaration.indexOf(token) };
+      await run();
+      expect(pickers[0]?.items).toEqual([{ label, description: "= " + shown, copy: value }]);
+      expect(request).toHaveBeenCalledOnce();
+      pickers[0]!.select(0);
+      pickers[0]!.accept();
+      expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(value);
+      await run();
+      const stale = pickers.at(-1)!;
+      stale.select(0);
+      fixture.doc.version += 1;
+      stale.accept();
+      expect(mocks.clipboard).toHaveBeenCalledTimes(1);
+    } finally { await rust.dispose(); }
+  });
+
+  it("does not evaluate or copy an untyped nested builtin", async () => {
+    const declaration = "const invalid: number = distance(G[0 * distance(Anchor, Anchor) + 1], Anchor)";
+    const { fixture, run, request, pickers } = setup([...generated, declaration].join("\n"), "en", true);
+    fixture.editor.selection.active = { line: generated.length, character: declaration.indexOf("distance") };
+    await run();
+    expect(request).not.toHaveBeenCalled();
+    expect(pickers[0]?.items).toEqual([expect.objectContaining({ label: "Close" })]);
+    pickers[0]?.select(0);
+    pickers[0]?.accept();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  });
+});
+
 describe("#2468 actual Source picker lifecycle for local ranges", () => {
   const source = ["nui 1", "for i in range(min: 0, max: 44, step: 1) {",
     "  const v: number = i * 0 + 12", "  point P = coordinate(x: v, y: 0)", "}"].join("\n");
