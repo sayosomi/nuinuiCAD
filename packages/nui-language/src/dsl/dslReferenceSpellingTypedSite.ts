@@ -2586,10 +2586,10 @@ const rootCollectionForSourceSpellingAt = (
   return { reference: parsed.reference, range, declaration, bindingProof };
 };
 
-const rootSingleRangeCarryProof = (
+const rootSingleNumericCarryProof = (
   compiled: CompiledDslDocument, use: DslStatement, useIndex: number, statementId: string
 ) => {
-  if (use.kind !== "element" || use.type !== "forGroup" || !use.opensBlock || use.forSource !== undefined ||
+  if (use.kind !== "element" || use.type !== "forGroup" || !use.opensBlock ||
       use.forCarries?.length !== 1 || !compiled.document || compiled.moduleRuntimeContext ||
       !compiled.bindingAnalysis || !compiled.bindingVersions) return null;
   const namespace = compiled.sourceLexicalNamespace;
@@ -2603,6 +2603,7 @@ const rootSingleRangeCarryProof = (
   const slot = plan?.carries.length === 1 ? plan.carries[0] : undefined;
   const entry = plan?.executionOwner;
   const key = map?.elementIdByStatementIndex.get(useIndex);
+  const compiledLoop = compiled.sourceElementsByStatementIndex.get(useIndex);
   if (!map || !namespace || !scopes || !scopeId || scopes.scopes.get(scopeId)?.kind !== "group" ||
       loop?.kind !== "forGroup" || loop.parentId !== scopeId || loop.openingStatementIndex !== useIndex ||
       carry.valueType?.kind !== "number" || plan?.ownerStatementId !== statementId || !slot ||
@@ -2610,7 +2611,9 @@ const rootSingleRangeCarryProof = (
       plan.geometryCollectionCarries?.length || entry?.scopeId !== loopScopeId ||
       entry.iterationBindingId !== `binding:iteration:${statementId}` || entry.entrySourceOrder === undefined ||
       entry.exitSourceOrder <= entry.entrySourceOrder || !key || map.byElementId.get(key)?.statementIndex !== useIndex ||
-      compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== key) return null;
+      compiledLoop?.type !== "forGroup" || compiledLoop.id !== key ||
+      (use.forSource !== undefined && (compiledLoop.iterationSource !== use.forSource || !compiledLoop.iterationSourceValueId ||
+        compiledLoop.iterationElementValueType?.kind !== "number" || compiledLoop.iterationSourceOrder === undefined))) return null;
   const declarations = namespace.declarationsByScopeAndName.get(scopeId)?.get(carry.name);
   const declaration = declarations?.length === 1 ? declarations[0] : undefined;
   const catalog = compiled.bindingAnalysis.catalog;
@@ -2628,7 +2631,7 @@ const rootSingleRangeCarryProof = (
 
 /** Check only a direct outer const, preserving the compiler's separate
  * immutable carry initializer/next plans and exact use scope. */
-const rootRangeCarryOperandSpellingAt = (
+const rootCarryOperandSpellingAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
   statementId: string, caret: number
 ) => {
@@ -2645,7 +2648,7 @@ const rootRangeCarryOperandSpellingAt = (
     const headerId = headerIndex === undefined ? undefined : map?.statementIdByStatementIndex?.get(headerIndex);
     if (!header || headerIndex === undefined || !headerId ||
         map?.statementIndexByStatementId?.get(headerId) !== headerIndex) return null;
-    const proof = rootSingleRangeCarryProof(compiled, header, headerIndex, headerId);
+    const proof = rootSingleNumericCarryProof(compiled, header, headerIndex, headerId);
     if (!proof || proof.next.statementIndex !== useIndex || proof.carry.name !== use.name ||
         compiled.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(useIndex) !== proof.loopScopeId) return null;
     receiverScope = proof.scopeId;
@@ -2655,7 +2658,7 @@ const rootRangeCarryOperandSpellingAt = (
     raw = use.expression;
     node = proof.slot.nextExpression;
   } else {
-    const proof = rootSingleRangeCarryProof(compiled, use, useIndex, statementId);
+    const proof = rootSingleNumericCarryProof(compiled, use, useIndex, statementId);
     if (!proof) return null;
     receiverScope = proof.scopeId;
     siteScope = proof.scopeId;
@@ -3112,7 +3115,7 @@ export const typedReferenceSpellingSiteAt = (
     rootPublicStyleWidthSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootRangeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
     rootCollectionForSourceSpellingAt(source, compiled, use, useIndex, caret) ??
-    rootRangeCarryOperandSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
+    rootCarryOperandSpellingAt(source, compiled, use, useIndex, statementId, caret) ??
     rootOutputNumericSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
     localLayerVisibilitySpellingAt(source, compiled, use, useIndex, caret);
   if (retained || use.kind === "place") return retained;

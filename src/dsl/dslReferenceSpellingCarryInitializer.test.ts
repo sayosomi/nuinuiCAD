@@ -44,3 +44,32 @@ it("does not treat the incoming carry itself as an outer const", () => {
     .toMatchObject({ kind: "reference", bindingId: "binding:c-in:4:carry:0:total" });
   expect(query(source.indexOf("= total\n") + 3)).toEqual({});
 });
+
+it.each(["initializer", "nextExpression"] as const)("preserves %s of a numeric collection loop", role => {
+  for (const [name, direction, newText] of [
+    ["Seed", "expand", "::Band::Seed"], ["::Band::Seed", "shorten", "Seed"]
+  ] as const) {
+    const fixture = (spelling: string) => text(
+      role === "initializer" ? spelling : "0", role === "nextExpression" ? spelling : "total + i"
+    ).replace(
+      "  for i in range(min:0,max:2,step:1)", "  const items: number[] = [1, 2, 3]\n  for i in items"
+    );
+    const input = fixture(name);
+    const { compiled, query } = compile(input);
+    const from = input.lastIndexOf(name);
+    const edit = query(from + 2)[direction];
+    expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText });
+    const output = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(output).toBe(fixture(newText));
+    for (const candidate of [compiled, compile(output).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      expect(candidate.bindingVersions?.immutableForGroups?.get("c-in:5")?.carries[0]).toMatchObject({
+        bindingId: "binding:c-in:5:carry:0:total", nextBindingId: "binding:next:c-in:5:6",
+        [role]: { kind: "reference", bindingId: "binding:c-in:3" }
+      });
+      expect(candidate.sourceElementsByStatementIndex.get(5)).toMatchObject({
+        iterationSource: "items", iterationSourceValueId: "c-in:4", iterationElementValueType: { kind: "number" }
+      });
+    }
+  }
+});
