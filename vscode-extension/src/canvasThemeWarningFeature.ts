@@ -1,6 +1,7 @@
 import type { DslFixedColorResult } from "@nuinuicad/nui-language";
-import type { CanvasTheme } from "../../src/components/canvasTheme";
+import { canvasThemeColorForRole, type CanvasTheme } from "../../src/components/canvasTheme";
 import {
+  compositeCssColorOver,
   contrastRatio,
   parseCssColor
 } from "../../src/vscode/vscodeCanvasTheme";
@@ -22,6 +23,7 @@ export type CanvasSessionToken = object;
 export type FixedColorContrastWarningsInput = {
   fixedColors: readonly DslFixedColorResult[];
   background: string;
+  theme?: CanvasTheme;
   displayLanguage?: string;
 };
 
@@ -29,6 +31,7 @@ export type FixedColorContrastWarningsInput = {
 export const fixedColorContrastWarningsFor = ({
   fixedColors,
   background,
+  theme,
   displayLanguage
 }: FixedColorContrastWarningsInput): readonly CanvasThemeWarning[] => {
   const backgroundColor = parseCssColor(background);
@@ -36,16 +39,27 @@ export const fixedColorContrastWarningsFor = ({
 
   return fixedColors.flatMap((fixedColor) => {
     const fixedColorValue = parseCssColor(fixedColor.hex);
-    if (!fixedColorValue || contrastRatio(fixedColorValue, backgroundColor) >= LOW_CONTRAST_FIXED_COLOR_RATIO) {
-      return [];
-    }
+    if (!fixedColorValue) return [];
+    const uses = fixedColor.contrastUses ?? [{ kind: "canvas" as const }];
+    const lowContrast = uses.find(use => {
+      let backdrop = backgroundColor;
+      if (use.kind === "text" && use.background.kind !== "none") {
+        const paint = use.background.kind === "fixed" ? use.background.hex
+          : theme ? canvasThemeColorForRole(theme, use.background.role) : undefined;
+        const color = paint ? parseCssColor(paint) : null;
+        if (!color) return false;
+        backdrop = compositeCssColorOver(color, backgroundColor);
+      }
+      return contrastRatio(fixedColorValue, backdrop) < LOW_CONTRAST_FIXED_COLOR_RATIO;
+    });
+    if (!lowContrast) return [];
     return [{
       severity: "warning",
-      message: canvasPresentationTextFor(
-        "canvas.fixedColorContrastWarning",
-        displayLanguage ?? "en",
-        { color: fixedColor.hex }
-      ),
+      message: lowContrast.kind === "text"
+        ? canvasPresentationTextFor("canvas.fixedTextContrastWarning", displayLanguage ?? "en",
+            { color: fixedColor.hex, name: lowContrast.name })
+        : canvasPresentationTextFor("canvas.fixedColorContrastWarning", displayLanguage ?? "en",
+            { color: fixedColor.hex }),
       code: "style-fixed-color-low-contrast",
       source: "nuinuiCAD",
       range: fixedColor.range
@@ -207,6 +221,7 @@ export const createCanvasThemeWarningFeature = (options: {
       return fixedColorContrastWarningsFor({
         fixedColors: input.fixedColors,
         background: observation.theme.background,
+        theme: observation.theme,
         displayLanguage: options.displayLanguageFor?.()
       });
     },

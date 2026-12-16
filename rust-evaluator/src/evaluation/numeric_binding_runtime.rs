@@ -1324,6 +1324,7 @@ mod tests {
 
     fn geometry_state(element: Value) -> EvaluationState {
         EvaluationState {
+            local_loop_inspection: None,
             effective_style: Default::default(),
             completed_transformation_recipe_indices: std::collections::HashSet::new(),
             completed_transformation_targets: HashMap::new(),
@@ -1385,6 +1386,7 @@ mod tests {
 
     fn state(element: Value) -> EvaluationState {
         EvaluationState {
+            local_loop_inspection: None,
             effective_style: Default::default(),
             completed_transformation_recipe_indices: std::collections::HashSet::new(),
             completed_transformation_targets: HashMap::new(),

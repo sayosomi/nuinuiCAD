@@ -141,6 +141,7 @@ pub(crate) enum ValidatedScalarProgramCollectionMember {
 #[derive(Debug)]
 pub(crate) struct ValidatedScalarProgramStatement {
     pub(crate) binding_id: BindingId,
+    pub(crate) inspection_scope_id: Option<String>,
     pub(crate) iteration_owner_binding_id: Option<BindingId>,
     pub(crate) source_order: usize,
     pub(crate) declared_type: ScalarType,
@@ -953,6 +954,7 @@ fn decode_declaration(
 fn decode_statement(
     json: &Value,
     binding_ids: &mut HashSet<String>,
+    inspect_binding: Option<&str>,
 ) -> Result<ValidatedScalarProgramStatement, ScalarPayloadIssue> {
     let object = as_object(json, "scalar program statement")?;
     reject_unexpected_fields(
@@ -989,7 +991,7 @@ fn decode_statement(
     }
     // The authored lexical scope remains part of the closed wire contract,
     // but is not the identity of an ordinary iteration execution frame.
-    non_empty_string(
+    let scope_id = non_empty_string(
         require_field(object, "scopeId", "scalar program statement")?,
         "scalar program statement scopeId",
     )?;
@@ -1015,6 +1017,7 @@ fn decode_statement(
     )?)?;
     Ok(ValidatedScalarProgramStatement {
         binding_id: binding_id.to_owned(),
+        inspection_scope_id: (inspect_binding == Some(binding_id)).then(|| scope_id.to_owned()),
         iteration_owner_binding_id,
         source_order,
         declared_type,
@@ -1024,6 +1027,13 @@ fn decode_statement(
 
 pub(crate) fn validate_scalar_program_payload(
     json: &Value,
+) -> Result<ValidatedScalarProgram, ScalarPayloadIssue> {
+    validate_scalar_program_for_inspection(json, None)
+}
+
+pub(crate) fn validate_scalar_program_for_inspection(
+    json: &Value,
+    inspect_binding: Option<&str>,
 ) -> Result<ValidatedScalarProgram, ScalarPayloadIssue> {
     let object = as_object(json, "scalar program")?;
     reject_unexpected_fields(
@@ -1042,7 +1052,11 @@ pub(crate) fn validate_scalar_program_payload(
     let mut binding_ids = HashSet::new();
     let mut decoded = Vec::with_capacity(statements.len());
     for statement in statements {
-        decoded.push(decode_statement(statement, &mut binding_ids)?);
+        decoded.push(decode_statement(
+            statement,
+            &mut binding_ids,
+            inspect_binding,
+        )?);
     }
     let collection_values = object
         .get("collectionValues")

@@ -12,10 +12,13 @@ export const writeCanonicalReferenceToClipboard = (
   referencePickAuthoredText(reference, property, stagedAuthoredGeometry)
 );
 
-/** Ordered, body-only references from a single current selection proof. */
+/** Exact Source spelling for the ordered, body-only proof, shared by preview and write. */
+export const formatCanonicalReferenceArray = (
+  references: readonly CanonicalGeometrySourceReference[],
+  stagedAuthoredGeometry?: true
+): string => `[${references.map(reference => referencePickAuthoredText(reference, undefined, stagedAuthoredGeometry)).join(", ")}]`;
+
 export const writeCanonicalReferenceArrayToClipboard = (
   references: readonly CanonicalGeometrySourceReference[],
   stagedAuthoredGeometry?: true
-): Thenable<void> => vscode.env.clipboard.writeText(
-  `[${references.map(reference => referencePickAuthoredText(reference, undefined, stagedAuthoredGeometry)).join(", ")}]`
-);
+): Thenable<void> => vscode.env.clipboard.writeText(formatCanonicalReferenceArray(references, stagedAuthoredGeometry));

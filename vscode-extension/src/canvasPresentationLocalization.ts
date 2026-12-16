@@ -141,6 +141,10 @@ export const canvasPresentationTranslationCatalog = {
   "canvas.fixedColorContrastWarning": {
     en: "Fixed style color {color} has low contrast against the current Canvas background.",
     ja: "固定Style色 {color} は現在のCanvas背景とのコントラストが低くなっています。"
+  },
+  "canvas.fixedTextContrastWarning": {
+    en: "Fixed style color {color} has low contrast against the background behind the text {name}.",
+    ja: "テキスト「{name}」の文字色 {color} は、文字の背後の色とのコントラストが低くなっています。"
   }
 } satisfies TranslationCatalog;
 

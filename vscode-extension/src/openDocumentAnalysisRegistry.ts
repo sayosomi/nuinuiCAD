@@ -1,12 +1,42 @@
 import * as vscode from "vscode";
 import { createLanguageAnalysisSession, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 
+export type OpenSourceHoverView = NonNullable<ReturnType<NuiLanguageAnalysisSession["prepareSourceHoverQueryView"]>> & {
+  normalizedOffset(rawOffset: number): number;
+  rawOffset(normalizedOffset: number): number;
+};
+
+/** Index only the code units removed by the existing CRLF normalization.
+ * BOM and all other code units keep the same caret and range semantics. */
+const hoverOffsetsFor = (raw: string) => {
+  const rawCrlfs: number[] = [];
+  const normalizedEnds: number[] = [];
+  for (let offset = raw.indexOf("\r\n"); offset !== -1; offset = raw.indexOf("\r\n", offset + 2)) {
+    normalizedEnds.push(offset - rawCrlfs.length + 1);
+    rawCrlfs.push(offset);
+  }
+  const before = (offsets: readonly number[], boundary: number): number => {
+    let low = 0;
+    let high = offsets.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (offsets[mid]! < boundary) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  };
+  return {
+    normalizedOffset: (offset: number) => offset - before(rawCrlfs, offset),
+    rawOffset: (offset: number) => offset + before(normalizedEnds, offset + 1)
+  };
+};
+
 type Snapshot = { uri: string; version: number; rawSource: string };
 type Entry = {
   snapshot: Snapshot;
   state:
     | { kind: "syncing"; previous?: NuiLanguageAnalysisSession }
-    | { kind: "current"; session: NuiLanguageAnalysisSession }
+    | { kind: "current"; session: NuiLanguageAnalysisSession; hoverView?: OpenSourceHoverView }
     | { kind: "failed"; error: unknown };
 };
 
@@ -18,8 +48,19 @@ export const createOpenDocumentAnalysisRegistry = (options?: Parameters<typeof c
   const entries = new Map<vscode.TextDocument, Entry>();
   const closed = new WeakSet<vscode.TextDocument>();
   let disposed = false;
+  let hoverEnabled = false;
   const isOpen = (document: vscode.TextDocument) =>
     !disposed && !closed.has(document) && vscode.workspace.textDocuments.includes(document);
+
+  const prepareHover = (session: NuiLanguageAnalysisSession, raw: string): OpenSourceHoverView | undefined => {
+    try {
+      const view = session.prepareSourceHoverQueryView();
+      return view ? { ...view, ...hoverOffsetsFor(raw) } : undefined;
+    } catch {
+      // Hover is a passive optional consumer, not analysis authority.
+      return undefined;
+    }
+  };
 
   const clearEntry = (entry: Entry | undefined) => {
     const state = entry?.state;
@@ -106,7 +147,12 @@ export const createOpenDocumentAnalysisRegistry = (options?: Parameters<typeof c
       next.clearRuntimeDiagnostics();
       throw new Error("The opened document changed during local analysis.");
     }
-    entry.state = { kind: "current", session: next };
+    const hoverView = hoverEnabled ? prepareHover(next, rawSource) : undefined;
+    if (entries.get(document) !== entry || !matchesSnapshot(document, snapshot)) {
+      next.clearRuntimeDiagnostics();
+      throw new Error("The opened document changed while preparing local analysis.");
+    }
+    entry.state = { kind: "current", session: next, hoverView };
     return next;
   };
 
@@ -114,6 +160,21 @@ export const createOpenDocumentAnalysisRegistry = (options?: Parameters<typeof c
     start,
     isOpen,
     getOrSync,
+    enableSourceHover() {
+      if (disposed || hoverEnabled) return;
+      hoverEnabled = true;
+      for (const [document, entry] of entries) {
+        if (entry.state.kind === "current" && matchesSnapshot(document, entry.snapshot)) {
+          const hoverView = prepareHover(entry.state.session, entry.snapshot.rawSource);
+          if (entries.get(document) === entry && matchesSnapshot(document, entry.snapshot)) entry.state.hoverView = hoverView;
+        }
+      }
+    },
+    peekSourceHover(document: vscode.TextDocument, rawSource: string) {
+      const entry = entries.get(document);
+      return entry?.state.kind === "current" && entry.snapshot.rawSource === rawSource &&
+        matchesSnapshot(document, entry.snapshot) ? entry.state.hoverView : undefined;
+    },
     peek: (document: vscode.TextDocument) => peekWithSource(document)?.session,
     peekWithSource,
     // For a synchronous caller that has already captured raw TextDocument

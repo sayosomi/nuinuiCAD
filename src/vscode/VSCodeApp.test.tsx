@@ -5515,7 +5515,12 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(commits[0]).toMatchObject({
       type: "canvasCommit",
       expectedDocumentVersion: 41,
-      mutationKind: "model-patch",
+      mutationKind: "text-insertion",
+      textInsertion: {
+        originalSourceText: source,
+        offset: source.length,
+        insertedText: "\ngroup {\n  line = segment(start: (2, 4), end: (12, 4))\n}"
+      },
       sourceText: useCadDocumentStore.getState().sourceText
     });
     expect(useCadDocumentStore.getState().sourceText).toContain(
@@ -5624,15 +5629,31 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(operationFailures()[1]).toMatchObject({ message: reason });
   });
 
-  it("snapshots selected imported Canvas runtime geometry with its graph commit authority", async () => {
+  it.each(["LF at EOF", "CRLF at root boundary", "CRLF mid-declaration"] as const)(
+    "#1716 inserts imported Canvas runtime geometry at the exact raw caret with its graph commit authority (%s)", async (mode) => {
     const fixture = await buildIssue1651ImportedModuleCanvasEditFixture(true);
     const api = { postMessage: vi.fn() };
+    const crlf = mode.startsWith("CRLF");
+    const rawSource = crlf ? fixture.source.replace(/\n/g, "\r\n") : fixture.source;
+    const rawRows = fixture.source.split("\n");
+    const line = crlf ? rawRows.findIndex(row => row.startsWith("point A =")) : rawRows.length - 1;
+    const middle = mode === "CRLF mid-declaration";
+    const character = crlf ? (middle ? "point ".length : 0) : rawRows.at(-1)!.length;
+    expect(line).toBeGreaterThanOrEqual(0);
+    const offset = crlf ? rawSource.indexOf("point A =") + character : rawSource.length;
+    const newline = crlf ? "\r\n" : "\n";
+    const declaration = [
+      "group {", "  point = coordinate(x: 50, y: 0)", "  point = coordinate(x: 0, y: 0)", "}"
+    ].join(newline);
+    const insertedText = (rawSource.slice(0, offset).endsWith(newline) ? "" : newline) +
+      declaration + (crlf ? newline : "");
+
     const view = render(<VSCodeAppForTest api={api} />);
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: {
           type: "replaceTextDocument",
-          sourceText: fixture.source,
+          sourceText: rawSource,
           documentVersion: issue1651DocumentVersion,
           hostDocumentUri: issue1651RootDocumentUri
         }
@@ -5686,7 +5707,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: issue1651RootDocumentUri,
           snapshotSelection,
-          sourcePosition: { documentVersion: issue1651DocumentVersion, line: fixture.source.split("\n").length - 1, character: fixture.source.split("\n").at(-1)!.length } }
+          sourcePosition: { documentVersion: issue1651DocumentVersion, line, character } }
       }));
     });
 
@@ -5698,15 +5719,17 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(commits[0]).toMatchObject({
       type: "canvasCommit",
       expectedDocumentVersion: issue1651DocumentVersion,
+      mutationKind: "text-insertion",
+      textInsertion: { originalSourceText: rawSource, offset, insertedText },
       graphAuthority: {
         rootDocumentId: fixture.publication.graph.rootDocumentId,
         graphRevision: fixture.publication.graph.revision
       }
     });
     const committedSource = useCadDocumentStore.getState().sourceText;
-    expect(committedSource.endsWith(
-      "group {\n  point = coordinate(x: 50, y: 0)\n  point = coordinate(x: 0, y: 0)\n}"
-    )).toBe(true);
+    expect(committedSource).toBe(rawSource.slice(0, offset) + insertedText + rawSource.slice(offset));
+    if (middle) expect(useCadDocumentStore.getState().currentCompiled.diagnostics.some(
+      diagnostic => diagnostic.severity === "error")).toBe(true);
     expect(useCadDocumentStore.getState().past).toHaveLength(historyBefore.length + 1);
     expect(evaluationRevisionCapture.revisions[0]).toBe(runtime.graphRevision);
     expect(useCadUiStore.getState().selectedElementIds).toEqual([imported.id, rootPoint.id]);

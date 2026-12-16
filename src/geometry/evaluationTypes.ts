@@ -1,3 +1,4 @@
+import type { LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
 import type { ScalarInspectionResult } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
 import type { BindingVersionId } from "@nuinuicad/nui-language";
@@ -436,6 +437,7 @@ export type EvaluationResult = {
    * until Task 21).
    */
   inspectionResult?: ScalarInspectionResult;
+  localLoopInspectionResult?: LocalLoopInspectionResult;
   computedScalarBindings?: ReadonlyMap<BindingId, ScalarEvaluation>;
   /** TS-only declaration execution history retained for runtime value projections. */
   computedScalarBindingVersions?: ReadonlyMap<BindingVersionId, BindingVersionRuntimeHistory>;

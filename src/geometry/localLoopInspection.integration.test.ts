@@ -1,0 +1,158 @@
+import { describe, expect, it } from "vitest";
+import { queryDslLocalRangeInspectionSite } from "@nuinuicad/nui-language";
+import { localLoopInspectionSelectorFor } from "../scalars/localLoopInspectionCapture";
+import { evaluateElements } from "./evaluate";
+import { fixtureFromSource, optionsFor } from "../../test/evaluationParitySupport";
+
+describe("#2468 actual root range binder retirement (TS)", () => {
+  it.each([
+    { ordered: false, owned: false }, { ordered: true, owned: false }, { ordered: true, owned: true }
+  ])("uses the actual route (ordered document=$ordered, ordered owner=$owned)", ({ ordered, owned }) => {
+    const unrelated = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const rows = ["nui 1", ...unrelated,
+      "for i in range(min: 5, max: 6, step: 1) {",
+      ...(owned ? ["  const v: number = i + 12"] : []),
+      `  point P = coordinate(x: ${owned ? "v" : "i"}, y: 0)`, "}"];
+    const fixture = fixtureFromSource(rows.join("\n"), true);
+    const doc = fixture.compiled!.doc;
+    const source = queryDslLocalRangeInspectionSite(doc, { line: 1 + unrelated.length, character: 4 });
+    if (!source) throw new Error("missing authored target");
+    const localLoopInspectionSelector = localLoopInspectionSelectorFor(source);
+    const options = optionsFor(fixture);
+    expect(options.bindingVersions?.requiresExecutionOrdering ?? false).toBe(ordered);
+    expect(options.forGroupMutationOwnerByElementId?.has(source.ownerElementId) ?? false).toBe(owned);
+    const ordinary = evaluateElements(fixture.elements, options);
+    const { localLoopInspectionResult, ...inspected } = evaluateElements(fixture.elements, { ...options, localLoopInspectionSelector });
+    expect(ordinary.errors).toEqual([]);
+    expect(ordinary).not.toHaveProperty("localLoopInspectionResult");
+    expect(inspected).toEqual(ordinary);
+    const witness = owned ? { route: "ordered", terminal: "committed" } : { route: "generic", terminal: "retired" };
+    expect(localLoopInspectionResult).toMatchObject({
+      selector: localLoopInspectionSelector, status: "complete", unreached: false, failed: false,
+      rows: [
+        { ordinal: 0, binder: 5, ...witness, value: { kind: "number", value: 5 } },
+        { ordinal: 1, binder: 6, ...witness, value: { kind: "number", value: 6 } }
+      ]
+    });
+  });
+});
+
+describe("#2468 actual local const-name retirement (TS)", () => {
+  const cases = [
+    { declaration: "const v: number = 1 / (i - 5)", consumer: "point P = coordinate(x: v, y: 0)", kind: "number", values: [1], ordinals: [1], failed: true },
+    { declaration: "const v: boolean = i > 5", consumer: "point P = coordinate(x: if (v) { 1 } else { 0 }, y: 0)", kind: "boolean", values: [false, true], ordinals: [0, 1], failed: false },
+    { declaration: 'const v: string = "前身頃"', consumer: "text T = label(text: v, anchor: none, size: 3)", kind: "string", values: ["前身頃", "前身頃"], ordinals: [0, 1], failed: false }
+  ];
+  it.each(cases.flatMap(fixture => [false, true].map(ordered => ({ ...fixture, ordered }))))(
+    "reads only actual values of $declaration (ordered=$ordered)", ({ declaration, consumer, kind, values, ordinals, failed, ordered }) => {
+    const unrelated = ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : [];
+    const fixture = fixtureFromSource([
+      "nui 1", ...unrelated, "for i in range(min: 5, max: 6, step: 1) {",
+      `  ${declaration}`, `  ${consumer}`, "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2 + unrelated.length, character: 8 });
+    expect(target?.selected.kind).toBe("const-name");
+    if (!target) throw new Error("missing declaration selection");
+    const options = optionsFor(fixture);
+    const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+    const ordinary = evaluateElements(fixture.elements, options);
+    const { localLoopInspectionResult, ...inspected } = evaluateElements(fixture.elements, { ...options, localLoopInspectionSelector });
+    expect(inspected).toEqual(ordinary);
+    expect(localLoopInspectionResult).toMatchObject({
+      selector: localLoopInspectionSelector,
+      status: "complete", unreached: false, failed,
+      rows: values.map((value, index) => ({
+        ordinal: ordinals[index], binder: 5 + ordinals[index]!,
+        route: ordered ? "ordered" : "generic", terminal: ordered ? "committed" : "retired", value: { kind, value }
+      }))
+    });
+  });
+});
+
+it("does not evaluate an unused generic local const just to inspect it", () => {
+  const fixture = fixtureFromSource([
+    "nui 1", "for i in range(min: 5, max: 6, step: 1) {",
+    '  const v: string = "前身頃"', "  point P = coordinate(x: i, y: 0)", "}"
+  ].join("\n"), true);
+  const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2, character: 8 });
+  if (!target) throw new Error("missing declaration selection");
+  const options = optionsFor(fixture);
+  expect(target.requiresExecutionOrdering).toBe(false);
+  const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+  const ordinary = evaluateElements(fixture.elements, options);
+  const { localLoopInspectionResult, ...inspected } =
+    evaluateElements(fixture.elements, { ...options, localLoopInspectionSelector });
+  expect(inspected).toEqual(ordinary);
+  expect(localLoopInspectionResult).toMatchObject({
+    selector: localLoopInspectionSelector, status: "complete", unreached: true, failed: false, rows: []
+  });
+});
+
+it.each([false, true])("records only reached partial-expression occurrences (ordered=%s)", ordered => {
+  const unrelated = ordered ? [
+    "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+    "  next total = total + 1", "}"
+  ] : [];
+  const declaration = "  const v: number = if (i > 5) { i + 12 } else { i + 50 }";
+  const fixture = fixtureFromSource([
+    "nui 1", ...unrelated, "for i in range(min: 5, max: 6, step: 1) {",
+    declaration, "  point P = coordinate(x: v, y: 0)", "}"
+  ].join("\n"), true);
+  const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+    line: 2 + unrelated.length, character: declaration.indexOf("12") + 1
+  });
+  expect(target?.selected.kind).toBe("const-expression");
+  expect(target?.expression).toBe("12");
+  if (!target || target.selected.kind !== "const-expression") throw new Error("missing partial expression target");
+  const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+  const options = optionsFor(fixture);
+  const ordinary = evaluateElements(fixture.elements, options);
+  const { localLoopInspectionResult, ...inspected } =
+    evaluateElements(fixture.elements, { ...options, localLoopInspectionSelector });
+  expect(inspected).toEqual(ordinary);
+  expect(localLoopInspectionResult).toMatchObject({
+    selector: localLoopInspectionSelector, status: "complete", unreached: true, failed: false,
+    rows: [{
+      ordinal: 1, binder: 6, route: ordered ? "ordered" : "generic", terminal: ordered ? "committed" : "retired",
+      value: { kind: "number", value: 12 }
+    }]
+  });
+  expect(evaluateElements(fixture.elements, {
+    ...options, localLoopInspectionSelector: {
+      ...localLoopInspectionSelector, selected: { ...target.selected, targetPath: [] }
+    }
+  }).localLoopInspectionResult).toBeUndefined();
+});
+
+it.each([false, true])("proves the exact ordered prefix from two actual numeric loop frames (ordered=%s)", ordered => {
+  const prefix = ordered ? [
+    "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+    "  next total = total + 1", "}"
+  ] : [];
+  const fixture = fixtureFromSource([
+    "nui 1", ...prefix, "for i in range(min: 3, max: 4, step: 1) {",
+    "  for k in range(min: i, max: i + 1, step: 1) {",
+    "    point P = coordinate(x: k, y: i)", "  }", "}"
+  ].join("\n"), true);
+  const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2 + prefix.length, character: 6 });
+  if (!target?.ancestor) throw new Error("missing direct authored ancestor");
+  const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+  const options = optionsFor(fixture);
+  const ordinary = evaluateElements(fixture.elements, options);
+  const { localLoopInspectionResult, ...inspected } = evaluateElements(fixture.elements, { ...options, localLoopInspectionSelector });
+  expect(ordinary.errors).toEqual([]);
+  expect(inspected).toEqual(ordinary);
+  expect(localLoopInspectionResult?.selector).toEqual(localLoopInspectionSelector);
+  expect(localLoopInspectionResult?.rows.map(row => [row.ordinal, row.binder, row.path])).toEqual([
+    [0, 3, [{ ordinal: 0, binder: 3 }, { ordinal: 0, binder: 3 }]],
+    [1, 4, [{ ordinal: 0, binder: 3 }, { ordinal: 1, binder: 4 }]],
+    [2, 4, [{ ordinal: 1, binder: 4 }, { ordinal: 0, binder: 4 }]],
+    [3, 5, [{ ordinal: 1, binder: 4 }, { ordinal: 1, binder: 5 }]]
+  ]);
+});

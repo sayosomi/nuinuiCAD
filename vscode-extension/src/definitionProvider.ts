@@ -23,7 +23,8 @@ export type NuiDefinitionSessionFor = (document: vscode.TextDocument) => NuiLang
 export const createNuiDefinitionProvider = (
   sessionFor: NuiDefinitionSessionFor
 ): vscode.DefinitionProvider => ({
-  provideDefinition: (document, position) => {
+  provideDefinition: (document, position, token) => {
+    if (token?.isCancellationRequested) return undefined;
     if (document.uri.scheme !== "file" || !document.fileName.endsWith(".nui")) return undefined;
 
     const provideSingleDocument = (): vscode.DefinitionLink[] | undefined => {
@@ -48,8 +49,8 @@ export const createNuiDefinitionProvider = (
 
     const multiDocument = activeVscodeMultiDocumentHost();
     return multiDocument
-      ? multiDocument.provideDefinition(document, position).then((handled) =>
-          handled.handled ? handled.value : provideSingleDocument()
+      ? multiDocument.provideDefinition(document, position, token).then((handled) =>
+          token?.isCancellationRequested ? undefined : handled.handled ? handled.value : provideSingleDocument()
         )
       : provideSingleDocument();
   }

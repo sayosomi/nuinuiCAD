@@ -633,7 +633,8 @@ export const createScalarProgramCollectionResolver = (
  */
 export const createLazyScalarProgramEvaluator = (
   program: ScalarProgram,
-  resolveGeometryProperty?: (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number) => ScalarEvaluation,
+  resolveGeometryProperty?: (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number,
+    observeIndex?: import("./scalarInspection").ScalarInspectionFrame["observe"]) => ScalarEvaluation,
   resolveGeometryTarget?: (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number) => GeometryBuiltinTargetLookupResult | undefined,
   resolveCollectionLength?: (collectionValueId: string, sourceOrder: number) => number | undefined,
   resolveGeometryCollectionEndpoint?: GeometryCollectionEndpointResolver,
@@ -644,6 +645,7 @@ export const createLazyScalarProgramEvaluator = (
     iteration?: {
       activeIterationBindingIds: ReadonlySet<BindingId>;
       lookupOutsideFrame: (bindingId: BindingId) => ScalarEvaluation;
+      onStableCache?: (peek: (bindingId: BindingId) => ScalarEvaluation | undefined) => void;
     };
   }
 ): LazyScalarProgramEvaluator => {
@@ -652,6 +654,7 @@ export const createLazyScalarProgramEvaluator = (
     new Map(program.statements.map(statement => [statement.bindingId, statement]));
 
   const cache = new Map<BindingId, ScalarEvaluation>();
+  iteration?.onStableCache?.(bindingId => cache.get(bindingId));
   // Defense-in-depth only (see module comment): a compiled program is already
   // proven acyclic before it reaches this module. Guards against this new
   // on-demand resolution ever silently looping forever if that upstream
@@ -662,6 +665,7 @@ export const createLazyScalarProgramEvaluator = (
   const requestResults = new Map<BindingId, ScalarEvaluation>();
   const frameFor = (statement: ScalarProgramStatement) => {
     const capture = inspection?.frame(statement, statement.declaration.initializer);
+    const observeGeometryProperty = capture?.geometryPropertyLookup;
     const environment: ScalarEvaluationEnvironment = {
       ...(capture ? { onExpressionEvaluated: capture.observe } : {}),
       lookupBinding: resolve,
@@ -671,6 +675,10 @@ export const createLazyScalarProgramEvaluator = (
         ? { lookupGeometryCollectionEndpoint: (target, index) => resolveGeometryCollectionEndpoint(target, index, statement.sourceOrder) }
         : {}),
       ...(collectionResolver ? collectionResolver.environmentFor(statement.sourceOrder) : {}),
+      ...(observeGeometryProperty && resolveGeometryProperty ? {
+        lookupGeometryProperty: reference => observeGeometryProperty(reference, observeIndex =>
+          resolveGeometryProperty(reference, statement.sourceOrder, observeIndex))
+      } : {}),
       ...(resolveCollectionLength ? {
         lookupCollectionLength: (collectionValueId: string) =>
           resolveCollectionLength(collectionValueId, statement.sourceOrder) ??
