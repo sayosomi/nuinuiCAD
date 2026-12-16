@@ -4,7 +4,7 @@ import {
   queryDslCanvasSourceDefinition,
   queryDslDocumentSymbols
 } from "@nuinuicad/nui-language";
-import { applyLineSplices, compileCanonicalText, compileFreshCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
+import { compileCanonicalText, compileFreshCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
@@ -132,7 +132,35 @@ const assertLine = (actual: unknown, start: { x: number; y: number }, end: { x: 
 };
 
 describe("Duplicate as Snapshot planner and command", () => {
-  it("inserts once at the explicit root boundary and refuses nested or invalid positions (#1716)", () => {
+  it.each([["LF", "\n", 12], ["CRLF", "\r\n", 13]])(
+    "#1716 commits literal bytes at the requested mid-declaration caret (%s)", (_, newline, offset) => {
+      const source = ["nui 1", "point P = coordinate(x: 12, y: 7)"].join(newline);
+      const declaration = ["group {", "  point = coordinate(x: 12, y: 7)", "}"].join(newline);
+      const inserted = newline + declaration + newline;
+      const expectedPrefix = "nui 1" + newline + "point ";
+      const expectedSuffix = "P = coordinate(x: 12, y: 7)";
+      const { state, selectedElementIds } = setupSelectedDocument(source, ["point P"]);
+      expect(state.sourceText).toBe(source);
+      const evaluation = evaluateElements(state.elements, buildEvaluationOptions({ compiledDocument: state.doc, evaluationLimitIndex: state.doc.document.evaluationLimitIndex }));
+      expect(dispatchCommand("duplicateAsSnapshot", {
+        evaluation, evaluationIsCurrent: true, duplicateSnapshotSelectedElementIds: selectedElementIds,
+        duplicateSnapshotSourceCursor: { line: 1, character: 6 },
+        duplicateSnapshotAuthorityIsCurrent: () => true,
+        duplicateSnapshotCanvasPresentation: presentation
+      })).toEqual({ status: "applied" });
+      const after = useCadDocumentStore.getState();
+      expect(after.sourceText).toBe(expectedPrefix + inserted + expectedSuffix);
+      expect(after.sourceUpdate).toMatchObject({ kind: "text-insertion", originalSourceText: source, offset, insertedText: inserted });
+      expect(after.currentCompiled.diagnostics.some(item => item.severity === "error")).toBe(true);
+      expect(after.past).toHaveLength(state.past.length + 1);
+      useCadDocumentStore.getState().undo();
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      useCadDocumentStore.getState().redo();
+      expect(useCadDocumentStore.getState().sourceText).toBe(expectedPrefix + inserted + expectedSuffix);
+    }
+  );
+
+  it("#1716 plans one literal insertion at valid UTF-16 carets and rejects invalid positions", () => {
     const rows = [
       "nui 1",
       "point A = coordinate(x: 1, y: 2)",
@@ -156,29 +184,26 @@ describe("Duplicate as Snapshot planner and command", () => {
       sourceText: compiled.sourceText, compiled: compiled.doc, compiledDocumentRevision: 1,
       elements, selectedElementIds, evaluation, presentation, sourceCursor
     });
-    for (const [cursorLine, character, insertionLine] of [
-      [0, 1, 2], [1, 0, 2], [1, 8, 3], [2, 4, 3], [3, 0, 4],
-      [4, 9, 8], [5, 4, 8], [7, 4, 13], [11, 1, 13], [12, rows[12]!.length, 14]
-    ]) {
-      const result = planAt({ line: cursorLine!, character: character! });
-      expect(result.status, String(cursorLine)).toBe("planned");
-      if (result.status !== "planned") continue;
-      const [splice] = result.plan.splices;
-      expect(splice.startLine).toBe(insertionLine);
-      expect(splice.endLine).toBe(insertionLine! - 1);
-      expect(splice.replacementLines.filter(row => row === "group {")).toHaveLength(1);
-      const patched = applyLineSplices(compiled.sourceText, result.plan.splices);
-      const patchedRows = patched.split("\n");
-      patchedRows.splice(insertionLine! - 1, splice.replacementLines.length);
-      expect(patchedRows).toEqual(rows);
-      expect(compile(patched).doc.document.elements.some(element => element.type === "group" &&
-        element.name === "" && !element.parentGroupId)).toBe(true);
+    const group = ["group {", "  point = coordinate(x: 1, y: 2)", "}"].join("\n");
+    for (const [cursorLine, character] of [
+      [0, 1], [1, 0], [1, 8], [2, 4], [3, 0], [4, 9], [5, 4], [7, 4],
+      [8, 2], [9, 0], [10, 4], [11, 0], [11, 1], [12, rows[12]!.length]
+    ] as const) {
+      const prefix = [...rows.slice(0, cursorLine), rows[cursorLine]!.slice(0, character)].join("\n");
+      const suffix = [rows[cursorLine]!.slice(character), ...rows.slice(cursorLine + 1)].join("\n");
+      const insertedText = (prefix && !prefix.endsWith("\n") ? "\n" : "") + group +
+        (suffix && !suffix.startsWith("\n") ? "\n" : "");
+      const result = planAt({ line: cursorLine, character });
+      expect(result, `${cursorLine}:${character}`).toMatchObject({
+        status: "planned", plan: { exactSourceText: prefix + suffix, insertion: { offset: prefix.length, insertedText } }
+      });
     }
-    for (const cursor of [undefined, { line: 8, character: 2 }, { line: 9, character: 0 },
-      { line: 10, character: 4 }, { line: 11, character: 0 }, { line: 12, character: 500 },
-      { line: 99, character: 0 }, { line: 1, character: -1 }]) {
+    for (const cursor of [undefined, { line: 12, character: 500 }, { line: 99, character: 0 },
+      { line: -1, character: 0 }, { line: 1, character: -1 }, { line: 1, character: 0.1 },
+      { line: 1.5, character: 0 }, { line: Number.NaN, character: 0 }]) {
       expect(planAt(cursor)).toMatchObject({ status: "rejected" });
     }
+
   });
 
   it.each([
@@ -187,7 +212,7 @@ describe("Duplicate as Snapshot planner and command", () => {
     { name: "before comment closer", line: 4, character: 0 },
     { name: "after inline group opener", line: 6, character: 9 },
     { name: "before group closer", line: 8, character: 0 }
-  ])("refuses a cursor at $name without mutating Source or history (#1716)", ({ line, character }) => {
+  ])("#1716 uses one exact native insertion for $name", ({ line, character }) => {
     const source = [
       "nui 1",
       "point P = coordinate(x: 1, y: 2)",
@@ -210,22 +235,25 @@ describe("Duplicate as Snapshot planner and command", () => {
       duplicateSnapshotAuthorityIsCurrent: () => true,
       duplicateSnapshotCanvasPresentation: presentation
     });
-    expect(result).toMatchObject({ status: "rejected" });
+    expect(result).toMatchObject({ status: "applied" });
     const after = useCadDocumentStore.getState();
-    expect(after.sourceText).toBe(state.sourceText);
-    expect(after.past).toBe(state.past);
-    expect(after.future).toBe(state.future);
-    expect(after.selectionPast).toBe(state.selectionPast);
-    expect(after.selectionFuture).toBe(state.selectionFuture);
+    const rows = source.split("\n");
+    const prefix = [...rows.slice(0, line), rows[line]!.slice(0, character)].join("\n");
+    const suffix = [rows[line]!.slice(character), ...rows.slice(line + 1)].join("\n");
+    const insertedText = (prefix.endsWith("\n") ? "" : "\n") +
+      "group {\n  point = coordinate(x: 1, y: 2)\n}" + (suffix.startsWith("\n") ? "" : "\n");
+    expect(after.sourceText).toBe(prefix + insertedText + suffix);
+    expect(after.sourceUpdate).toMatchObject({ kind: "text-insertion", offset: prefix.length, insertedText });
+    expect(after.past.length).toBe(state.past.length + 1);
     expect(useCadUiStore.getState().selectedElementIds).toEqual(ui.selectedElementIds);
+
   });
 
   it.each([
     { name: "before the multiline comment", line: 2, character: 0, insertionLine: 3 },
-    { name: "the root comment after the multiline comment", line: 5, character: 3, insertionLine: 6 },
-    { name: "before the opening brace", line: 6, character: 8, insertionLine: 10 },
-    { name: "after the closing brace", line: 8, character: 1, insertionLine: 10 }
-  ])("creates a real root snapshot at $name (#1716)", ({ line, character, insertionLine }) => {
+    { name: "on the version line end", line: 0, character: 5, insertionLine: 2 },
+    { name: "before the next root declaration", line: 9, character: 0, insertionLine: 10 }
+  ])("#1716 creates a real root snapshot at $name", ({ line, character, insertionLine }) => {
     const rows = [
       "nui 1",
       "point P = coordinate(x: 1, y: 2)",
@@ -287,10 +315,11 @@ describe("Duplicate as Snapshot planner and command", () => {
     expect(planned.status).toBe("planned");
     if (planned.status !== "planned") return;
     const { plan } = planned;
-    expect(plan.splices).toHaveLength(1);
+    expect(plan.insertion.offset).toBe(original.sourceText.length);
     expect(plan.createdElementIds).toHaveLength(11); // one root group plus ten primitive declarations
     expect(plan.generatedElementIds).toHaveLength(10);
-    const patched = applyLineSplices(original.sourceText, plan.splices);
+    const patched = original.sourceText.slice(0, plan.insertion.offset) + plan.insertion.insertedText +
+      original.sourceText.slice(plan.insertion.offset);
     const groupStart = patched.lastIndexOf("group {");
     const generatedSource = patched.slice(groupStart);
     expect(generatedSource).toMatch(/^group \{\n(?: {2}(?:point|line|arc|curve) = .+\n)+\}$/);
@@ -441,8 +470,7 @@ describe("Duplicate as Snapshot planner and command", () => {
     expect(result).toMatchObject({ status: "applied" });
     const after = useCadDocumentStore.getState();
     expect(after.past).toHaveLength(historyBefore + 1);
-    expect(after.sourceUpdate.kind).toBe("model-patch");
-    expect(after.sourceUpdate.kind === "model-patch" ? after.sourceUpdate.splices : []).toHaveLength(1);
+    expect(after.sourceUpdate).toMatchObject({ kind: "text-insertion", offset: state.sourceText.length, originalSourceText: state.sourceText });
     expect(useCadUiStore.getState().selectedElementIds).toEqual(selectionBefore);
     const snapshotText = after.sourceText;
     useCadDocumentStore.getState().undo();
@@ -693,7 +721,8 @@ describe("Duplicate as Snapshot planner and command", () => {
     });
     expect(planned.status).toBe("planned");
     if (planned.status !== "planned") return;
-    const snapshotText = applyLineSplices(original.sourceText, planned.plan.splices);
+    const { offset, insertedText } = planned.plan.insertion;
+    const snapshotText = original.sourceText.slice(0, offset) + insertedText + original.sourceText.slice(offset);
     const snapshotState = compile(snapshotText);
     const generatedGroup = [...snapshotState.doc.document.elements].reverse().find((element) =>
       element.type === "group" && element.name === "" && !element.parentGroupId
