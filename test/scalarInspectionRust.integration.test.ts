@@ -5041,16 +5041,6 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
     const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }));
     const compiled = compileDslDocument(source, { preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
       sourceRevision: root.sourceRevision, moduleRuntimeContext: context, stagedRootScalarReferenceRoles: true });
-    if (readsBinder) {
-      expect(context.valid).toBe(false);
-      expect(context.analysis.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
-        code: "module-semantic-invalid", presentation: expect.objectContaining({ key: "diagnostic.module-record-value-in-scalar" }),
-        location: expect.objectContaining({ source: expect.objectContaining({ kind: "dependency-saved" }) }),
-      })]));
-      expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: "module-unresolved-callee" })]));
-      expect(queryDslLocalRangeInspectionSite(compiled, { line: 2, character: 10 })).toBeNull();
-      return;
-    }
     expect(compiled.diagnostics).toEqual([]);
     expect(context.valid).toBe(true);
     if (!isLastGoodDslDocument(compiled)) throw new Error("missing saved graph");
@@ -5071,7 +5061,7 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
         expect(rows.map(row => row.occurrencePath.map(step => step.iterationIndex))).toEqual([[0], [1]]);
         expect(rows.map(row => evaluated.computedGeometry.get(row.generatedElementId))).toEqual([
           expect.objectContaining({ kind: "point", x: 12, y: 0 }),
-          expect.objectContaining({ kind: "point", x: 12, y: 0 }),
+          expect.objectContaining({ kind: "point", x: readsBinder ? 13 : 12, y: 0 }),
         ]);
       }
     } finally { await rust.dispose(); }
