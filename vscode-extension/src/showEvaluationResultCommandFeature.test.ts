@@ -1015,6 +1015,57 @@ it("#2148 displays and copies the applied label size rather than label text", as
   expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("6");
 });
 
+it.each([false, true])("#2153 displays the actual indexed length through the native Host (ordered=%s)", async ordered => {
+  const lines = ["nui 1", "line Short = segment(start: (0, 0), end: (10, 0))",
+    "line Long = segment(start: (0, 0), end: (30, 0))",
+    "const paths: path[] = [Short, Long]",
+    "const measured: number = paths[0 + 1]#length",
+    ...(ordered ? ["const count: number = paths.length"] : [])];
+  const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    request.mockImplementation(input => rust.evaluateInput(input));
+    fixture.editor.selection.active = { line: 4, character: lines[4]!.lastIndexOf("length") + 2 };
+    await run();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({ mode: ordered ? "ordered" : "ordinary" });
+    expect(pickers[0]?.items).toEqual([expect.objectContaining({
+      label: "30mm", description: "= paths[0 + 1]#length (Line length)", copy: "30",
+    })]);
+    pickers[0]!.select(0);
+    pickers[0]!.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("30");
+  } finally { await rust.dispose(); }
+});
+
+it("#2153 does not publish an ordinary length response with a substituted index role", async () => {
+  const lines = ["nui 1", "line A = segment(start: (0, 0), end: (10, 0))",
+    "line B = segment(start: (0, 0), end: (30, 0))",
+    "const paths: path[] = [A, B]", "const measured: number = paths[0 + 1]#length"];
+  const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    request.mockImplementation(async input => {
+      const response = await rust.evaluateInput(input);
+      const result = response.inspectionResult;
+      if (result?.status !== "ok") throw new Error("missing real geometry response before mutation");
+      expect(result.nodes.some(node => node.path[0]?.role === "index")).toBe(true);
+      return { ...response, inspectionResult: { ...result, nodes: result.nodes.map(node =>
+        node.path[0]?.role === "index" ? { ...node, path: [{ role: "right" }, ...node.path.slice(1)] } : node
+      ) } };
+    });
+    fixture.editor.selection.active = { line: 4, character: lines[4]!.lastIndexOf("length") + 2 };
+    await run();
+    expect(request).toHaveBeenCalledOnce();
+    expect(pickers[0]?.items).toEqual([expect.objectContaining({ label: "Close" })]);
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  } finally { await rust.dispose(); }
+});
+
 it.each(["en", "ja"] as const)("#2368 formats only semantic length reads, preserving raw copy (%s)", async language => {
   const lines = ["nui 1", "record R(length: number)", "const r: R = R(length: 2)",
     "const items: number[] = [6, 8]", "const Count: number = items.length",
@@ -1043,7 +1094,7 @@ it.each(["en", "ja"] as const)("#2368 formats only semantic length reads, preser
     [14, "??", "2", "2", "= Optional?.length ?? 0"],
     [16, "paths", "2", "2", en ? "= Array length (paths.length)" : "= 配列の長さ (paths.length)"],
     [18, "length", "0", "0", en ? "= Array length (empty.length)" : "= 配列の長さ (empty.length)"],
-    [19, "paths", "5 mm", "5", en ? "= Line length (paths[0 + 1]#length)" : "= 直線の長さ (paths[0 + 1]#length)"],
+    [19, "paths", "5mm", "5", en ? "= paths[0 + 1]#length (Line length)" : "= paths[0 + 1]#length (直線の長さ)"],
     [19, "+", "1", "1", "= 0 + 1"]
   ] as const;
   for (const [index, [line, token, label, copy, description]] of cases.entries()) {
