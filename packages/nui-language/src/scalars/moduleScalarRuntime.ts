@@ -7226,20 +7226,36 @@ export const compileModuleScalarRuntime = ({
       if (!recipe) continue;
       const operationInputs = transformationNumericInputs(recipe.operation);
       for (const site of body.scalarExpressions) {
-        if (!site.parameterKey || site.expression.references.length === 0) continue;
+        if (!site.parameterKey) continue;
+        const { references, geometryProperties, geometryBuiltinArguments } = site.expression;
+        const geometryOnly = references.length === 0;
+        // A numeric recipe coordinate can depend solely on a resolved
+        // geometry property. The existing recipe dependency planner admits
+        // those properties, but does not yet schedule geometry builtin
+        // operands. Keep a partial builtin binding out of this path.
+        if (geometryOnly && (
+          geometryProperties.length === 0 || geometryBuiltinArguments.length > 0 ||
+          geometryProperties.some(property => property.resolution !== "resolved" || !property.target)
+        )) continue;
         const input = operationInputs.find((candidate) => candidate.parameterPath === site.parameterKey);
         if (!input || !isNumericExpression(input.value)) continue;
+        let missingRuntimeGeometry = false;
         const lowered = lowerExpression(
           site.expression,
           (target) => resolvedBindingForContext(target, context),
           bindingsById,
-          (target) => resolvedGeometryPropertyForContext(target, context),
+          (target) => {
+            const resolved = resolvedGeometryPropertyForContext(target, context);
+            missingRuntimeGeometry ||= !resolved;
+            return resolved;
+          },
           (target) => collectionLengthForTargetContext(target, context),
           (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
           (valueId) => collectionValueIdFor(valueId, context),
           (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
           (target) => recordParameterCollectionForTargetContext(target, context)
         );
+        if (geometryOnly && missingRuntimeGeometry) continue;
         const binding = numericSourceForModuleValue(
           input.value,
           input.parameterKey,
