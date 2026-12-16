@@ -95,7 +95,7 @@ export type ForGroupExecutionExecutionPlan = {
   iterationRecordFieldOverrides?: readonly ReadonlyMap<BindingId, ScalarEvaluation>[];
   statements: readonly ForGroupExecutionStatement[];
   /** The document owner refreshes frame-local geometry before scalar execution. */
-  onIterationStart?: () => void;
+  onIterationStart?: (iterationIndex: number) => void;
   /** Read only the selected declaration produced by this iteration, not its history. */
   inspectionDeclaration?: {
     versionId: BindingVersionId;
@@ -910,7 +910,7 @@ export const createIncrementalLinearMutationEvaluator = (
         // generated payload carries an environment; the core frame is shared.
         if (activeIterationIndex !== context.iterationIndex) {
           activeIterationIndex = context.iterationIndex;
-          plan.onIterationStart?.();
+          plan.onIterationStart?.(context.iterationIndex);
           versionIndex = 0;
           executed.clear();
           iterationConditionalResults.clear();

@@ -10,9 +10,9 @@ use serde_json::{json, Value};
 use super::super::scalar_expression_runtime::{
     lookup_for_group_geometry_property, lookup_geometry_collection_length,
     lookup_geometry_collection_presence, lookup_geometry_property,
-    lookup_geometry_property_with_resolver, lookup_geometry_value_property,
-    resolve_for_group_geometry_builtin_target, resolve_geometry_collection_endpoint_target,
-    ForGroupGeometryPropertyRequest,
+    lookup_geometry_property_with_resolver, lookup_geometry_value_binder_property,
+    lookup_geometry_value_property, resolve_for_group_geometry_builtin_target,
+    resolve_geometry_collection_endpoint_target, ForGroupGeometryPropertyRequest,
 };
 use super::expression_evaluator::{
     evaluate_typed_expression, static_expression_type, ExpressionEvaluation,
@@ -1961,6 +1961,41 @@ impl ScalarEvaluationEnvironment for ResolvingEnvironment<'_, '_, '_, '_> {
             element_id,
             stage_path,
             property,
+            property_type,
+        )
+    }
+
+    fn lookup_geometry_value_binder_property(
+        &self,
+        binder_id: &str,
+        point_key: Option<&str>,
+        property: &str,
+        target_source_order: f64,
+        property_type: &ScalarType,
+    ) -> ScalarEvaluation {
+        // The generic scalar declaration resolver owns just the active
+        // lexical iteration. Do not use a document cache or an unrelated
+        // geometry member for a field read.
+        if !self
+            .resolver
+            .iteration
+            .as_ref()
+            .is_some_and(|frame| frame.owner_binding_ids.contains(binder_id))
+        {
+            return ScalarEvaluation::Error {
+                r#type: property_type.clone(),
+                issue_code: "evaluation-geometry-property-unavailable".to_owned(),
+                binding_id: None,
+                context: None,
+            };
+        }
+        lookup_geometry_value_binder_property(
+            self.state,
+            binder_id,
+            point_key,
+            property,
+            target_source_order,
+            Some(self.source_order),
             property_type,
         )
     }
