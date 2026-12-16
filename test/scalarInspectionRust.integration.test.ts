@@ -5715,3 +5715,262 @@ it("#2153 S2b retains the exact unqualified immutable other geometry operand", a
     ] });
   } finally { await rust.dispose(); }
 });
+
+describe("#2150 S0 ordinary drawable boolean carrier census", () => {
+  const orderedPrefix = [
+    "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+    "  next total = total + 1",
+    "}"
+  ];
+  const common = ["const on: boolean = true", "const off: boolean = false",
+    "const zero: number = 0", "const bad: boolean = (1 / zero) > 0"];
+  const point = (value: string, x = "5", name = "P") => `point ${name} = coordinate(x: ${x}, y: 7, enabled: ${value})`;
+  const line = "line AB = segment(start: (0, 0), end: (10, 0))";
+  const offset = (value: string, other = "false", name = "P") => [
+    line, `line ${name} = offset(sources: [AB], distance: 5, side: @right, closed: ${value}, suppressTrimWarnings: ${other})`
+  ];
+  const gateCases = [
+    { name: "literal true", body: [point("true"), point("false", "5", "Control")], value: "true", admitted: true, geometry: true },
+    { name: "direct on", body: [point("on")], value: "on", admitted: true, geometry: true },
+    { name: "direct off", body: [point("off")], value: "off", admitted: false, geometry: false },
+    { name: "typed on", body: [point("on == true")], value: "on == true", admitted: true, geometry: true },
+    { name: "typed off", body: [point("on == false")], value: "on == false", admitted: false, geometry: false },
+    { name: "gate poison", body: [point("bad")], value: "bad", admitted: false, geometry: false },
+    { name: "disabled Group", body: ["group Hold(enabled: false) {", "  " + point("on"), "}"], value: "on", admitted: false, geometry: false },
+    { name: "outside limit", body: [point("on")], value: "on", admitted: undefined, geometry: false },
+    { name: "applied gate, input poison", body: [point("on", "1 / zero"), point("off", "1 / zero", "Skip")],
+      value: "on", admitted: true, geometry: false }
+  ] as const;
+  const properties = [
+    { name: "direct false", body: [...offset("off"), offset("false", "false", "Literal")[1]!], value: "off", closed: false },
+    { name: "typed true", body: [...offset("AB#length > 0"), offset("true", "false", "Literal")[1]!],
+      value: "AB#length > 0", closed: true },
+    { name: "selected property poison", body: [...offset("bad"), offset("false", "false", "Literal")[1]!],
+      value: "bad", closed: undefined, failing: "closed" },
+    { name: "other property poison", body: [...offset("off", "bad"), offset("off", "false", "Literal")[1]!],
+      value: "off", closed: undefined, failing: "suppressTrimWarnings" }
+  ] as const;
+  // Each route contains nine gates and four ordinary properties. The two
+  // non-label string cases below complete the specified 28-cell census.
+  const cases = [false, true].flatMap(ordered => [
+    ...gateCases.map(item => ({ ...item, ordered, kind: "gate" as const })),
+    ...properties.map(item => ({ ...item, ordered, kind: "property" as const }))
+  ]);
+  const openRust = () => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+    return createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  };
+
+  it.each(cases)("$kind $name (ordered=$ordered)", async cell => {
+    const sourceLines = ["nui 1", ...(cell.ordered ? orderedPrefix : []), ...common, ...cell.body];
+    const source = sourceLines.join("\n");
+    const fixture = fixtureFromSource(source, true), compiled = fixture.compiled!, doc = compiled.doc;
+    expect(compiled.diagnostics).toEqual([]);
+    const p = fixture.elements.find(element => element.name === "P")!;
+    expect(p).toBeDefined();
+    const statementIndex = doc.statements.findIndex(statement => statement.name === "P");
+    const statement = doc.statements[statementIndex]!;
+    expect(doc.statementMap?.elementIdByStatementIndex.get(statementIndex)).toBe(p.id);
+    const key = cell.kind === "gate" ? "enabled" : "closed";
+    const checkSourceAttr = (ownerIndex: number, key: string, expected: string) => {
+      const owner = doc.statements[ownerIndex]!;
+      const attr = owner.attrs.find(value => value.key === key)!;
+      const logical = doc.spans.sourceMap.statements.find(item => item.range.startLine === owner.line)!;
+      expect(attr.value).toBe(expected);
+      for (const [span, wanted] of [
+        [{ start: attr.keyStart, end: attr.keyStart + key.length }, key],
+        [{ start: attr.valueStart, end: attr.valueEnd }, expected]
+      ] as const) {
+        const physical = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, span);
+        expect(physical?.segments).toHaveLength(1);
+        const physicalSpan = physical!.segments[0]!;
+        expect(source.slice(physicalSpan.from, physicalSpan.to)).toBe(wanted);
+      }
+      expect(attr.physicalSpan?.sourceRevision).toBe(doc.spans.sourceMap.sourceRevision);
+      return attr;
+    };
+    checkSourceAttr(statementIndex, key, cell.value);
+    const row = statement.line - 1;
+    if (cell.name === "literal true") {
+      const controlIndex = doc.statements.findIndex(statement => statement.name === "Control");
+      checkSourceAttr(controlIndex, "enabled", "false");
+      const ownerId = doc.statementMap!.elementIdByStatementIndex.get(controlIndex);
+      expect(fixture.elements.find(element => element.id === ownerId)).toMatchObject({ enabled: false });
+      expect(doc.propertyBindings?.get(`${controlIndex}:enabled`)).toBeUndefined();
+      expect(p).toMatchObject({ enabled: true });
+    }
+    const keyColumn = sourceLines[row]!.indexOf(key + ":");
+    const caret = { line: row, character: keyColumn + key.length };
+    expect(queryDslEvaluationResult(doc, caret)).toBeNull();
+    expect(queryDslDrawableNumericEvaluationResult(doc, caret)).toBeNull();
+    const options = { ...optionsFor(fixture), ...(cell.name === "outside limit"
+      ? { evaluationLimitIndex: fixture.elements.indexOf(p) } : {}) };
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(wire).not.toHaveProperty("inspectionSelector");
+    expect(Boolean(wire.bindingVersions)).toBe(cell.ordered);
+    if (!cell.ordered) expect(wire.scalarProgram).toBeDefined();
+
+    const catalog = doc.bindingAnalysis!.catalog.bindings;
+    const checkCarrier = (entries: typeof options.propertyBindingEntries, keyForCarrier: string, value: string) => {
+      const rows = entries?.filter(entry => entry.elementId === p.id && entry.parameterKey === keyForCarrier) ?? [];
+      const authored = checkSourceAttr(statementIndex, keyForCarrier, value);
+      const compilerCarrier = doc.propertyBindings?.get(`${statementIndex}:${keyForCarrier}`);
+      const valueSpan = { start: authored.valueStart, end: authored.valueEnd };
+      if (value === "true" || value === "false") {
+        expect(rows).toHaveLength(0);
+        expect(compilerCarrier).toBeUndefined();
+        return;
+      }
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.expectedType).toEqual({ kind: "boolean" });
+      if (/^(on|off|bad)$/.test(value)) {
+        const binding = catalog.find(item => item.name === value);
+        expect(binding).toBeDefined();
+        expect(compilerCarrier).toMatchObject({
+          kind: "binding", name: value, bindingId: binding!.id,
+          type: { kind: "boolean" }, span: valueSpan, nameSpan: valueSpan
+        });
+        expect(rows[0]).toMatchObject({ bindingId: binding!.id });
+        expect(rows[0]?.expression).toBeUndefined();
+      } else {
+        expect(compilerCarrier).toMatchObject({
+          kind: "expression", expression: rows[0]?.expression, span: valueSpan, type: { kind: "boolean" }
+        });
+        expect(rows[0]?.expression).toMatchObject({
+          kind: "binary",
+          span: valueSpan,
+          type: { kind: "boolean" },
+          ...(value === "AB#length > 0"
+            ? { operator: ">", left: { kind: "geometryProperty", elementId: fixture.elements.find(e => e.name === "AB")!.id, property: "length" },
+              right: { kind: "numberLiteral", value: 0, type: { kind: "number" } } }
+            : { operator: "==", left: { kind: "reference", bindingId: catalog.find(item => item.name === "on")!.id },
+              right: { kind: "booleanLiteral", value: value === "on == true" } })
+        });
+      }
+    };
+    for (const entries of [options.propertyBindingEntries, wire.propertyBindings]) {
+      checkCarrier(entries, key, cell.value);
+      if (cell.name === "literal true") {
+        const control = fixture.elements.find(element => element.name === "Control")!.id;
+        expect(entries?.filter(entry => entry.elementId === control && entry.parameterKey === "enabled") ?? []).toEqual([]);
+      }
+      if ("failing" in cell && cell.failing === "suppressTrimWarnings") checkCarrier(entries, cell.failing, "bad");
+    }
+
+    const rust = openRust();
+    try {
+      const results = [["TS", evaluateElementsReferencePayload(fixture.elements, options)],
+        ["Rust", await rust.evaluateInput(wire)]] as const;
+      for (const [engine, payload] of results) {
+        const evaluation = evaluationPayloadToResult(payload);
+        const geometry = evaluation.computedGeometry.get(p.id);
+        const errors = evaluation.errors.filter(error => error.elementId === p.id);
+        if (cell.kind === "gate") {
+          if (cell.admitted !== undefined) {
+            expect(payload.effectiveEnabledElementIds.includes(p.id), engine).toBe(cell.admitted);
+          }
+          if (cell.geometry) expect(geometry, engine).toMatchObject({ kind: "point", elementId: p.id, x: 5, y: 7 });
+          else expect(geometry, engine).toBeUndefined();
+          if (cell.name === "applied gate, input poison") {
+            expect(errors.length, engine).toBeGreaterThan(0);
+            const skipped = fixture.elements.find(element => element.name === "Skip")!.id;
+            expect(evaluation.computedGeometry.has(skipped), engine).toBe(false);
+            expect(evaluation.errors.some(error => error.elementId === skipped), engine).toBe(false);
+          } else if (cell.name === "gate poison") {
+            expect(errors.length, engine).toBe(cell.ordered ? 1 : 0);
+            const bad = catalog.find(item => item.name === "bad")!;
+            expect(evaluation.computedScalarBindings?.get(bad.id), engine).toMatchObject({
+              type: { kind: "boolean" }, status: "error", issueCode: "evaluation-divide-by-zero"
+            });
+          } else {
+            expect(errors, engine).toEqual([]);
+          }
+          if (cell.name === "outside limit") {
+            expect(payload.evaluatedElementIds, engine).not.toContain(p.id);
+          }
+          if (cell.name === "literal true") {
+            const control = fixture.elements.find(element => element.name === "Control")!.id;
+            expect(evaluation.computedGeometry.has(control), engine).toBe(false);
+            expect(payload.effectiveEnabledElementIds.includes(control), engine).toBe(false);
+          }
+        } else if (cell.closed === undefined) {
+          expect(geometry, engine).toBeUndefined();
+          expect(errors, engine).toEqual([expect.objectContaining({
+            elementId: p.id, missingDependencyId: p.id,
+            message: expect.stringContaining(`"${cell.failing}" に紐づく変数の評価に失敗`)
+          })]);
+          const literal = fixture.elements.find(element => element.name === "Literal")!.id;
+          expect(evaluation.errors.some(error => error.elementId === literal), engine).toBe(false);
+          expect(evaluation.computedGeometry.get(literal), engine).toMatchObject({
+            kind: "offsetLine", elementId: literal, closed: false, start: { x: 0, y: -5 }, end: { x: 10, y: -5 }
+          });
+        } else {
+          expect(errors, engine).toEqual([]);
+          const expected = { kind: "offsetLine", closed: cell.closed,
+            start: { x: 0, y: -5 }, end: { x: cell.closed ? 0 : 10, y: -5 } };
+          expect(geometry, engine).toMatchObject({ ...expected, elementId: p.id });
+          const literal = fixture.elements.find(element => element.name === "Literal")!.id;
+          expect(evaluation.computedGeometry.get(literal), engine).toMatchObject({ ...expected, elementId: literal });
+        }
+      }
+    } finally { await rust.dispose(); }
+  });
+
+  it("rejects a common name argument rather than inventing a string property carrier", () => {
+    const compiled = compileFreshCanonicalText('nui 1\npoint P = coordinate(x: 5, y: 7, name: "Shown")');
+    expect(compiled.status).toBe("fatal");
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "unknown-construction-argument",
+      presentation: expect.objectContaining({ parameters: expect.objectContaining({ argument: "name" }) }) }));
+  });
+
+  it("proves the existing image source string carrier but not a new selection route", async () => {
+    const attrs = 'origin: (0, 0), naturalWidthPx: 30, naturalHeightPx: 15, sourceDpi: 300';
+    const source = ["nui 1", 'const samplePath: string = "candidate.png"',
+      `image P = image(source: samplePath, ${attrs})`,
+      `image Literal = image(source: "candidate.png", ${attrs})`].join("\n");
+    const fixture = fixtureFromSource(source, true), compiled = fixture.compiled!, doc = compiled.doc;
+    expect(compiled.diagnostics).toEqual([]);
+    const image = fixture.elements.find(element => element.name === "P")!;
+    const literal = fixture.elements.find(element => element.name === "Literal")!;
+    const statementIndex = doc.statements.findIndex(statement => statement.name === "P");
+    expect(doc.statementMap?.elementIdByStatementIndex.get(statementIndex)).toBe(image.id);
+    const statement = doc.statements[statementIndex]!;
+    const attr = statement.attrs.find(entry => entry.key === "source")!;
+    expect(attr).toMatchObject({ value: "samplePath" });
+    expect(attr.physicalSpan?.sourceRevision).toBe(doc.spans.sourceMap.sourceRevision);
+    expect(source.slice(attr.physicalSpan!.segments[0]!.from, attr.physicalSpan!.segments[0]!.to)).toBe("samplePath");
+    const logical = doc.spans.sourceMap.statements.find(item => item.range.startLine === statement.line)!;
+    const keySpan = physicalSpanForLogicalRange(doc.spans.sourceMap, logical,
+      { start: attr.keyStart, end: attr.keyStart + "source".length })!.segments[0]!;
+    expect(source.slice(keySpan.from, keySpan.to)).toBe("source");
+    expect(image).toMatchObject({ type: "image", sourcePath: "samplePath" });
+    const options = optionsFor(fixture), wire = buildRustEvaluationInput(fixture.elements, options);
+    const binding = doc.bindingAnalysis!.catalog.bindings.find(item => item.name === "samplePath")!;
+    const valueSpan = { start: attr.valueStart, end: attr.valueEnd };
+    expect(doc.propertyBindings?.get(`${statementIndex}:sourcePath`)).toMatchObject({
+      kind: "binding", name: "samplePath", bindingId: binding.id, type: { kind: "string" },
+      span: valueSpan, nameSpan: valueSpan
+    });
+    for (const entries of [options.propertyBindingEntries, wire.propertyBindings]) {
+      expect(entries?.filter(entry => entry.elementId === image.id)).toEqual([expect.objectContaining({
+        parameterKey: "sourcePath", bindingId: binding.id, expectedType: { kind: "string" }
+      })]);
+      expect(entries?.filter(entry => entry.elementId === literal.id) ?? []).toEqual([]);
+    }
+    expect(queryDslEvaluationResult(doc, { line: 2, character: 17 })).toBeNull();
+    expect(queryDslDrawableNumericEvaluationResult(doc, { line: 2, character: 17 })).toBeNull();
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const rust = openRust();
+    try {
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(wire)]) {
+        const result = evaluationPayloadToResult(payload);
+        expect(result.errors).toEqual([]);
+        for (const id of [image.id, literal.id]) {
+          expect(result.computedGeometry.get(id)).toMatchObject({ elementId: id, kind: "image", sourcePath: "candidate.png" });
+        }
+      }
+    } finally { await rust.dispose(); }
+  });
+});
