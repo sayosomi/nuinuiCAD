@@ -218,3 +218,83 @@ it.each([
     }
   }
 });
+
+const keys = ["path", "point1", "point2"] as const;
+const names = ["Guide", "P", "Q"] as const;
+const measure = (role: number, spelling: string, instantiate: boolean, guarded = false) => {
+  const args = keys.map((key, i) => `${key}: ${i === role ? spelling : names[i]}`).join(", ");
+  const call = `pathDistance(${args})`;
+  return [
+    "nui 1", "point P = coordinate(x: 88, y: 0)", "module Piece() {", "  group Band {",
+    "    point P = coordinate(x: 2, y: 0)", "    point Q = coordinate(x: 12, y: 0)",
+    "    line Guide = segment(start: P, end: Q)", "    line Edge = segment(start: (0, 0), end: (12, 0))",
+    `    move Edge(from: (0, 0), to: (${guarded ? `if (true) { ${call} } else { 0 }` : call}, 0)) // keep`,
+    "  }", "}", ...(instantiate ? ["instance M = Piece()"] : [])
+  ].join("\n");
+};
+
+it.each(names.flatMap((name, role) => [false, true].flatMap(instantiate => [
+  { name, role, instantiate, direction: "expand" as const, spelling: name, replacement: `Band::${name}` },
+  { name, role, instantiate, direction: "shorten" as const, spelling: `Band::${name}`, replacement: name }
+])))("edits only Module measurement operand $role ($direction, materialized=$instantiate)", ({ role, instantiate, direction, spelling, replacement }) => {
+  const original = measure(role, spelling, instantiate);
+  const from = original.indexOf(`${keys[role]}: ${spelling}`) + keys[role]!.length + 2;
+  expect(original.slice(from, from + spelling.length)).toBe(spelling);
+  const { compiled, query } = compile(original);
+  expect(compiled.diagnostics).toEqual([]);
+  const action = query(from)[direction];
+  expect(action).toEqual({ from, to: from + spelling.length, expectedText: spelling, newText: replacement });
+  const edited = original.slice(0, action!.from) + action!.newText + original.slice(action!.to);
+  expect(edited).toBe(measure(role, replacement, instantiate));
+  for (const c of [compiled, compile(edited).compiled]) {
+    expect(c.diagnostics).toEqual([]);
+    const definition = c.moduleSemanticAnalysis?.definitionsByStatementId.get("r-mod-n:2");
+    const recipe = c.sourceTransformationSpelling?.recipesByStatementIndex.get(8);
+    expect(recipe).toMatchObject({ sourceStatementId: "r-mod-n:8", stageName: "$prefix:8" });
+    const slot = definition?.bodyStatements.find(x => x.statementIndex === 8)?.scalarExpressions
+      .find(x => x.parameterKey === "endPoint.x");
+    expect(slot?.expression.type).toEqual({ kind: "number" });
+    expect(slot?.expression.geometryBuiltinArguments.map(({ argumentIndex, reference }) =>
+      [argumentIndex, reference.resolution, reference.target?.kind === "sourceGeometry" ? reference.target.statementId : null])).toEqual([
+      [0, "resolved", "r-mod-n:6"], [1, "resolved", "r-mod-n:4"], [2, "resolved", "r-mod-n:5"]
+    ]);
+    expect(c.runtimeTransformationRecipes?.filter(r => r.sourceStatementId === "r-mod-n:8").length ?? 0)
+      .toBe(instantiate ? 1 : 0);
+  }
+});
+
+it("keeps guarded measurement outside this exact direct admission", () => {
+  const source = measure(0, "Guide", true, true);
+  const { query } = compile(source);
+  expect(query(source.indexOf("path: Guide") + 6)).toEqual({});
+});
+
+it("keeps a reordered measurement endpoint role and its preceding recipe prefix", () => {
+  const fixture = (receiver: string) => [
+    "nui 1", "module Piece() {", "  group Band {",
+    "    line Guide = segment(start: (0, 0), end: (10, 0))",
+    "    line Edge = segment(start: (0, 0), end: (12, 0))",
+    "    move Guide(from: (0, 0), to: (0, 0), scale: 2)",
+    `    move Edge(from: (0, 0), to: (pathDistance(point2: ${receiver}#end, path: Guide, point1: Guide#start), 0))`,
+    "    move Guide(from: (0, 0), to: (0, 0), scale: 3)", "  }", "}", "instance M = Piece()"
+  ].join("\n");
+  const source = fixture("Guide");
+  const from = source.indexOf("point2: Guide") + "point2: ".length;
+  const { compiled, query } = compile(source);
+  const edit = query(from + 1).expand;
+  expect(edit).toEqual({ from, to: from + 5, expectedText: "Guide", newText: "Band::Guide" });
+  expect(query(from + "Guide#".length)).toEqual({});
+  const edited = source.slice(0, edit!.from) + edit!.newText + source.slice(edit!.to);
+  expect(edited).toBe(fixture("Band::Guide"));
+  for (const c of [compiled, compile(edited).compiled]) {
+    expect(c.diagnostics).toEqual([]);
+    const definition = c.moduleSemanticAnalysis?.definitionsByStatementId.get("r-mod-n:1");
+    const slot = definition?.bodyStatements.find(x => x.statementIndex === 6)?.scalarExpressions
+      .find(x => x.parameterKey === "endPoint.x");
+    expect(slot?.expression.geometryBuiltinArguments).toMatchObject([
+      { argumentIndex: 2, reference: { target: { statementId: "r-mod-n:3", pointKey: "end", stagePath: ["$prefix:5"] } } },
+      { argumentIndex: 0, reference: { target: { statementId: "r-mod-n:3", stagePath: ["$prefix:5"] } } },
+      { argumentIndex: 1, reference: { target: { statementId: "r-mod-n:3", pointKey: "start", stagePath: ["$prefix:5"] } } }
+    ]);
+  }
+});

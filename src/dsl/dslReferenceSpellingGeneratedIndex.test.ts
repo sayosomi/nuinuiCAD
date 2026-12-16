@@ -59,12 +59,33 @@ it.each([
     .toBe(text("I").replace("Mark[I]", `${replacement}[I]`));
 });
 
-it.each(["I", "G::I"])("refuses an index tied to a loop-local binding that lacks Rust parity: %s", name => {
-  const input = text(name, true);
-  const { compiled, query } = compile(input);
-  expect(compiled.diagnostics).toEqual([]);
-  expect(query(input.lastIndexOf(name))).toEqual({});
-  expect(query(input.lastIndexOf("Mark[") + 1)).toEqual({});
+const loop = (spelling: string, localValue = 0) => [
+  "nui 1", "const I: number = 1", "for i in range(min: 0, max: 1, step: 1) {", "  group G {",
+  "    line Mark = segment(start: (0, i), end: (10 + 10 * i, i))", `    const I: number = ${localValue}`,
+  `    const Read: number = Mark[${spelling}]#length // keep`, "    point Consumer = coordinate(x: Read, y: 0)", "  }", "}"
+].join("\n");
+
+it.each([["I", "expand", "G::I"], ["G::I", "shorten", "I"]] as const)(
+  "edits its own loop frame's constant, not the same-named root decoy (%s)", (spelling, direction, replacement) => {
+    const source = loop(spelling);
+    const from = source.indexOf(`[${spelling}]`) + 1;
+    const { compiled, query } = compile(source);
+    expect(compiled.diagnostics).toEqual([]);
+    const edit = query(from)[direction];
+    expect(edit).toEqual({ from, to: from + spelling.length, expectedText: spelling, newText: replacement });
+    const edited = source.slice(0, edit!.from) + edit!.newText + source.slice(edit!.to);
+    expect(edited).toBe(loop(replacement));
+    for (const c of [compiled, compile(edited).compiled]) {
+      expect(c.diagnostics).toEqual([]);
+      expect(c.bindingVersions?.versionsById.get("g-index:6")).toMatchObject({
+        initializer: { kind: "geometryProperty", forGroupOccurrenceTemplateElementId: "g-index:4",
+          forGroupOccurrenceIndex: { kind: "reference", bindingId: "binding:g-index:5" } }
+      });
+    }
+  });
+it("does not extend admission to a not-yet-available loop-local ordinal", () => {
+  const source = loop("I", 1);
+  expect(compile(source).query(source.indexOf("[I]") + 1)).toEqual({});
 });
 
 it.each([

@@ -10,6 +10,7 @@ import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { ScalarExpressionAst, ScalarReferenceNode } from "../scalars/expressionAst";
 import { moduleCollectionValueIdFor } from "../scalars/moduleScalarRuntime";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
+import { getBuiltinFunctionDefinition } from "../scalars/builtinFunctions";
 import { resolveCurrentBindingReference, type BindingReferenceSite } from "../scalars/bindingResolution";
 import { afterStatement, beforeStatement, readBindingVersionAtPosition } from "../scalars/bindingVersions";
 import { attributeValueSpan, transformationNumericInputs } from "../scalars/numericBindingCompiler";
@@ -1963,9 +1964,8 @@ export const localGeneratedPropertySpellingSiteAt = (
       closedScopeId: loop.id, terminalNamespace: undefined } : null;
   }
 
-  // Select the index token independently, retaining both the template
-  // above and the exact root const version captured for this occurrence.
-  // Loop-local computed index bindings are not admitted by the Rust route.
+  // Select the index token independently. The generated template and
+  // the immutable scalar supplying the index are distinct authorities.
   const indexRead = target.index.references.length === 1 ? target.index.references[0] : undefined;
   const checked = indexRead?.target;
   if (index.type?.kind !== "number" || !index.bindingId || target.index.type?.kind !== "number" ||
@@ -1974,13 +1974,23 @@ export const localGeneratedPropertySpellingSiteAt = (
       indexRead?.resolution !== "resolved" || checked?.kind !== "documentBinding" ||
       checked.bindingId !== index.bindingId || indexRead.name !== index.name ||
       !sameSpan(indexRead.nameSpan, index.nameSpan)) return null;
-  if (loop.parentId !== scopeIndex.rootScopeId) {
-    // The first nested occurrence is already available in the inner loop;
-    // a later ordinal may not be available at the first consumer. Admit
-    // only an independently checked direct immutable zero source here.
-    const indexVersion = compiled.bindingVersions?.versionsById.get(checked.statementId);
+  const indexVersion = compiled.bindingVersions?.versionsById.get(checked.statementId);
+  const localIndex = indexVersion?.scopeId === useScope;
+  if (localIndex || loop.parentId !== scopeIndex.rootScopeId) {
+    // The supported exact read is an already-available occurrence zero,
+    // not an arbitrary loop-local computed value or a future ordinal.
     if (indexVersion?.kind !== "declare" || indexVersion.bindingId !== checked.bindingId ||
         indexVersion.initializer?.kind !== "numberLiteral" || indexVersion.initializer.value !== 0) return null;
+    if (localIndex) {
+      const control = indexVersion.control;
+      const owner = control?.ownerChain[0];
+      const loopIndex = loop.openingStatementIndex;
+      if (loop.parentId !== scopeIndex.rootScopeId || loopIndex === null ||
+          control?.kind !== "forGroup" || control.scopeId !== useScope || control.ownerChain.length !== 1 ||
+          owner?.kind !== "forGroup" || owner.scopeId !== loop.id ||
+          map.statementIdByStatementIndex?.get(loopIndex) !== owner.ownerStatementId ||
+          checked.statementIndex >= useIndex || indexVersion.sourceOrder >= version.sourceOrder) return null;
+    }
   }
   const indexPhysical = exactPhysicalSpan(compiled.spans, use, index.nameSpan);
   const indexStart = indexPhysical?.segments.length === 1 ? indexPhysical.segments[0]?.from : undefined;
@@ -1991,7 +2001,7 @@ export const localGeneratedPropertySpellingSiteAt = (
     resolutionSite: { scopeId: useScope, statementIndex: useIndex },
     ownerSite: { kind: "initializer", bindingId: version.bindingId }
   });
-  if (!result || result.declaration.scopeId !== scopeIndex.rootScopeId ||
+  if (!result || result.declaration.scopeId !== (localIndex ? useScope : scopeIndex.rootScopeId) ||
       result.declaration.statementId !== checked.statementId || result.declaration.statementIndex !== checked.statementIndex) return null;
   if (classifyDslCaretHit(result.range, caret, source.normalizedSource.length) === "none") {
     const receiver = scalarSite(source, compiled, useIndex, caret, initializer);
@@ -2003,7 +2013,7 @@ export const localGeneratedPropertySpellingSiteAt = (
     return resolved.kind === "resolved" && resolved.declaration === result.declaration &&
       result.bindingProof(formatDslReferencePath(path));
   };
-  return { ...result, terminalNamespace: undefined, candidateProof };
+  return { ...result, ...(localIndex ? { closedScopeId: loop.id } : {}), terminalNamespace: undefined, candidateProof };
 };
 
 /** M1: a nested Module's parameter default is evaluated at its declaration
@@ -3008,12 +3018,71 @@ const localModuleRecipePointSpellingSiteAt = (
     candidateProof: (path: DslReferencePath) => resolve(path) === selected.declaration };
 };
 
+/** Borrow the same definition-owned direct measurement roles used by the
+ * recipe compiler. Rename only a proven drawable path, never its slot,
+ * endpoint suffix or source-use position. Instances are not query authority. */
+const moduleRecipeMeasurementSpellingAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number,
+  { use, map, namespace, ownerIndex, analysis }: LocalModuleAuthoredRecipe,
+  slot: DslSpan, expression: ModuleScalarExpressionSemantic
+) => {
+  const call = expression.ast;
+  if (call.kind !== "call" || call.name !== "pathDistance" || !sameSpan(call.span, slot) ||
+      expression.type?.kind !== "number" || !expression.authoredReferenceRoles ||
+      expression.references.length || expression.geometryProperties.length ||
+      expression.geometryBuiltinArguments.length !== 3 || call.args.length !== 3) return null;
+  const signature = getBuiltinFunctionDefinition(call.name)?.signatures[0];
+  if (signature?.callingStyle !== "named" || signature.parameters.length !== 3) return null;
+
+  const roles = new Set<number>();
+  const picks = [];
+  for (const operand of expression.geometryBuiltinArguments) {
+    const parameter = signature.parameters[operand.argumentIndex];
+    const ref = operand.reference;
+    const target = ref.target;
+    if (!parameter || roles.has(operand.argumentIndex) || operand.builtinName !== call.name ||
+        operand.expectedGeometryType !== parameter.type || operand.endpointKey ||
+        ref.resolution !== "resolved" || ref.coordinate || !ref.nameSpan ||
+        !sameSpan(operand.span, ref.span) || operand.span.start < slot.start || operand.span.end > slot.end ||
+        target?.kind !== "sourceGeometry" || !target.stagePath?.length ||
+        !target.stagePath.every(stage => stage.length > 0) || target.statementIndex >= useIndex ||
+        moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== ownerIndex ||
+        map.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
+        map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex ||
+        (target.identity && (target.identity.documentId !== analysis.documentId ||
+          target.identity.localIdentity !== target.statementId))) return null;
+    roles.add(operand.argumentIndex);
+    const argument = call.args.find(candidate => candidate.kind === "named" && candidate.name === parameter.name);
+    if (!argument || !sameSpan(argument.expression.span, operand.span)) return null;
+    const whole = exactPhysicalSpan(compiled.spans, use, operand.span);
+    const name = exactPhysicalSpan(compiled.spans, use, ref.nameSpan);
+    const range = name?.segments[0];
+    const full = whole?.segments[0];
+    if (!full || !range || whole?.sourceRevision !== source.sourceRevision || name?.sourceRevision !== source.sourceRevision ||
+        whole.segments.length !== 1 || name.segments.length !== 1 || full.from !== range.from) return null;
+    const spelling = source.normalizedSource.slice(full.from, full.to);
+    const plain = target.pointKey ? undefined : parseDslSourceReference(spelling);
+    const reference = target.pointKey ? parseDslAuthoredGeometryOperandReference(spelling)
+      : plain?.kind === "valid" ? plain.reference : null;
+    if (!reference || reference.path.absolute || reference.occurrenceIndex !== null ||
+        reference.property !== (target.pointKey ?? null) ||
+        reference.pathText !== source.normalizedSource.slice(range.from, range.to) ||
+        source.normalizedSource.slice(range.to, full.to) !== (target.pointKey ? `#${target.pointKey}` : "")) return null;
+    const proof = resolveSourceLexicalPath(namespace, useIndex, reference.path);
+    if (proof.kind !== "resolved" || proof.declaration.kind !== "geometry" ||
+        proof.declaration.statementId !== target.statementId || proof.declaration.statementIndex !== target.statementIndex) return null;
+    picks.push({ reference, declaration: proof.declaration, range, span: range });
+  }
+  return selectDslCaretTarget(picks, caret, source.normalizedSource.length);
+};
+
 /** The selected closed Module numeric slot is source-owned even when the
  * definition has no materialized instance. */
 const moduleRecipeNumericSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number,
-  { use, map, namespace, analysis, ownerIndex, entry, recipe, closedScopeId }: LocalModuleAuthoredRecipe
+  authored: LocalModuleAuthoredRecipe
 ) => {
+  const { use, map, namespace, analysis, ownerIndex, entry, recipe, closedScopeId } = authored;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
   if (!logical) return null;
   const slots = transformationNumericInputs(recipe.operation);
@@ -3029,6 +3098,8 @@ const moduleRecipeNumericSpellingSiteAt = (
     if (site?.expression.type?.kind !== "number") continue;
     const numeric = directModulePrimitiveConstOperandAt(source, compiled, use, useIndex, caret, range, site.expression, ownerIndex, true);
     if (numeric) picks.push({ ...numeric, span: numeric.range });
+    const measurement = moduleRecipeMeasurementSpellingAt(source, compiled, useIndex, caret, authored, range, site.expression);
+    if (measurement) picks.push(measurement);
     for (const property of site.expression.geometryProperties) {
       const span = property.elementNameSpan;
       const target = property.target;
