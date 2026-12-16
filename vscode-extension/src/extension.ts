@@ -905,7 +905,7 @@ export const activate = (
   const activeCanvasTabContextKey = "nuinuiCAD.activeCanvasTab";
   const canvasCoordinatePointCreationContextKey = "nuinuiCAD.canvasCoordinatePointCreationActive";
   const canvasCoordinatePointCreationAvailabilityContextKey = "nuinuiCAD.canvasCoordinatePointCreationAvailable";
-  let canvasHistoryHandoffSession: DocumentSession | null = null;
+  let canvasSourceHandoffSession: DocumentSession | null = null;
   let lastActiveCanvasSession: DocumentSession | null = null;
   const coordinatePointCreationModeRuns = new Map<DocumentSession, number>();
   const surfaceDiagnosticsByUri = new Map<string, vscode.Diagnostic[]>();
@@ -1240,7 +1240,7 @@ export const activate = (
     const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
     if (!offer || !display || !session.panel.visible || !session.panel.active ||
         canvasSessionForCommand() !== session || canvasRefusalEditableSessions.has(session) ||
-        session.inFlightCanvasHistory || canvasHistoryHandoffSession || !isOpenDocument(session.document) ||
+        session.inFlightCanvasHistory || canvasSourceHandoffSession || !isOpenDocument(session.document) ||
         session.document.version !== offer.documentVersion ||
         session.authoritativeDocumentVersion !== offer.documentVersion ||
         !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, offer.incarnationId) ||
@@ -1257,7 +1257,7 @@ export const activate = (
     const display = offer?.display;
     const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
     return offer && display && vscode.window.state.focused && session.panel.active && session.panel.visible &&
-      !session.inFlightCanvasHistory && !canvasHistoryHandoffSession &&
+      !session.inFlightCanvasHistory && !canvasSourceHandoffSession &&
       !canvasRefusalEditableSessions.has(session) && isOpenDocument(session.document) &&
       session.authoritativeDocumentVersion === offer.documentVersion && session.document.version === offer.documentVersion &&
       surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, offer.incarnationId) &&
@@ -1273,7 +1273,7 @@ export const activate = (
     const snapshot = ordinaryDefinitionObservation(session);
     const selection = snapshot?.nativeSelection;
     if (benchmarkConfig || !vscode.window.state.focused || !session.panel.active || !session.panel.visible ||
-        canvasRefusalEditableSessions.has(session) || session.inFlightCanvasHistory || canvasHistoryHandoffSession ||
+        canvasRefusalEditableSessions.has(session) || session.inFlightCanvasHistory || canvasSourceHandoffSession ||
         !isOpenDocument(session.document) || session.authoritativeDocumentVersion !== session.document.version ||
         !surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession) ||
         publication?.status !== "current" || !publication.graph.valid ||
@@ -1445,9 +1445,9 @@ export const activate = (
     );
   };
 
-  const releaseSettledCanvasHistoryHandoff = (session: DocumentSession): void => {
-    if (canvasHistoryHandoffSession !== session) return;
-    canvasHistoryHandoffSession = null;
+  const releaseSettledCanvasSourceHandoff = (session: DocumentSession): void => {
+    if (canvasSourceHandoffSession !== session) return;
+    canvasSourceHandoffSession = null;
     updateCoordinatePointCreationContext();
   };
 
@@ -1506,7 +1506,7 @@ export const activate = (
       sessions.get(activeSession.documentUri, "canvas") === activeSession &&
       isOpenDocument(activeSession.document) &&
       activeSession.webviewReady &&
-      canvasHistoryHandoffSession === null &&
+      canvasSourceHandoffSession === null &&
       activeSession.inFlightCanvasHistory === null &&
       activeSession.authoritativeDocumentVersion === activeSession.document.version;
     void vscode.commands.executeCommand("setContext", canvasCoordinatePointCreationContextKey, active);
@@ -3519,7 +3519,7 @@ export const activate = (
     if (
       !canvasNavigationSourceReady(session) ||
       session.inFlightCanvasHistory !== null ||
-      canvasHistoryHandoffSession !== null
+      canvasSourceHandoffSession !== null
     ) return;
     session.pendingCanvasNavigation = null;
     session.pendingCanvasFocus = null;
@@ -3571,7 +3571,7 @@ export const activate = (
     pending.received = true;
     const requestIsCurrent = () => session.pendingSourceDefinitionRequest === pending &&
       session.generatedSelection === proof && nextNavigationRequestId === message.requestId + 1 &&
-      canvasHistoryHandoffSession === null && currentNativeGeneratedSelection(session) === proof;
+      canvasSourceHandoffSession === null && currentNativeGeneratedSelection(session) === proof;
     const host = activeVscodeMultiDocumentHost();
     const beforeNativeFocus = focus.observe;
     if (!requestIsCurrent() || !beforeNativeFocus()) return;
@@ -3692,7 +3692,7 @@ export const activate = (
       session.pendingSourceDefinitionRequest?.requestId !== message.requestId ||
       !session.panel.active ||
       session.inFlightCanvasHistory !== null ||
-      canvasHistoryHandoffSession !== null
+      canvasSourceHandoffSession !== null
     ) return;
     const pending = session.pendingSourceDefinitionRequest;
     if (pending.generated) {
@@ -3710,7 +3710,7 @@ export const activate = (
       pending.ordinarySelectionIsCurrent?.() === true && nextNavigationRequestId === message.requestId + 1 &&
       sessions.get(session.documentUri, "canvas") === session &&
       session.document.version === message.documentVersion &&
-      session.inFlightCanvasHistory === null && canvasHistoryHandoffSession === null;
+      session.inFlightCanvasHistory === null && canvasSourceHandoffSession === null;
     if (!sourceDefinitionRequestIsCurrent()) return;
     const beginInactiveTransfer = (document: vscode.TextDocument, placement: CanvasDefinitionPlacement) => {
       // A delayed Host lookup must not open Source or replace a newer focus guard.
@@ -3878,7 +3878,7 @@ export const activate = (
       if (
         session.document.version !== inFlight.documentVersion ||
         session.inFlightCanvasHistory !== null ||
-        canvasHistoryHandoffSession !== null
+        canvasSourceHandoffSession !== null
       ) {
         session.pendingCanvasFocus = null;
         session.inFlightCanvasNavigation = null;
@@ -4000,7 +4000,7 @@ export const activate = (
     };
     const nativeTimeline = nativeReleaseHostTimelines.get(session);
     const canvasSessionAndDocumentAreCurrent = (): boolean =>
-      !canvasHistoryHandoffSession && sessions.get(session.documentUri, "canvas") === session &&
+      !canvasSourceHandoffSession && sessions.get(session.documentUri, "canvas") === session &&
       session.document === document &&
       session.documentUri === documentUri &&
       document.uri.toString() === documentUri &&
@@ -4231,36 +4231,16 @@ export const activate = (
     }
   };
 
-  const applyCanvasHistory = async (
+  type CanvasSourceHandoffResult = "handed-off" | "busy" | "unavailable" | "read-only" | "no-source-tab" | "failed";
+  const handoffToExistingCanvasSource = async (
     session: DocumentSession,
-    message: Extract<VscodeToExtensionMessage, { type: "canvasHistoryRequest" }>
+    expectedDocumentVersion: number,
+    isCurrentIncarnation: () => boolean,
+    extraAuthority: () => boolean,
+    onComplete: (result: CanvasSourceHandoffResult) => void,
+    onDispatch?: () => void
   ): Promise<void> => {
-    const { requestId, incarnationId, direction, expectedDocumentVersion } = message;
-    const isCurrentIncarnation = () =>
-      sessions.get(session.documentUri, "canvas") === session &&
-      surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId);
-    if (!Number.isSafeInteger(requestId) || requestId < 1 || !isCurrentIncarnation()) return;
-    const previous = session.lastCanvasHistoryRequest;
-    if (previous?.incarnationId === incarnationId && requestId <= previous.requestId) return;
-    session.lastCanvasHistoryRequest = { incarnationId, requestId };
-
-    const reply = (
-      status: Extract<ExtensionToVscodeMessage, { type: "canvasHistoryResult" }>["status"],
-      notice: Parameters<typeof canvasPresentationTextFor>[0],
-      shouldResync = false
-    ) => {
-      if (!isCurrentIncarnation()) return;
-      if (shouldResync) resync(session);
-      void session.panel.webview.postMessage({
-        type: "canvasHistoryResult", requestId, incarnationId, direction, expectedDocumentVersion, status
-      } satisfies ExtensionToVscodeMessage);
-      void vscode.window.showInformationMessage(canvasPresentationTextFor(notice, extensionDisplayLanguage()));
-    };
-    if (session.inFlightCanvasHistory || canvasHistoryHandoffSession) {
-      reply("refused", "canvas.history.unavailable");
-      return;
-    }
-
+    if (canvasSourceHandoffSession) return onComplete("busy");
     session.pendingCanvasFocus = null;
     const doc = session.document;
     const uri = documentKey(doc);
@@ -4285,7 +4265,8 @@ export const activate = (
     const authorityIsCurrent = () => isCurrentIncarnation() && session.webviewReady &&
       vscode.workspace.textDocuments.includes(doc) && session.document === doc && documentKey(doc) === uri &&
       doc.version === expectedDocumentVersion && session.authoritativeDocumentVersion === expectedDocumentVersion &&
-      !canvasCommitsInFlight.has(session) && doc.getText() === rawSource && graphAuthorityIsCurrent();
+      !canvasCommitsInFlight.has(session) && doc.getText() === rawSource && graphAuthorityIsCurrent() &&
+      extraAuthority();
 
     const canvasGroup = tabs.activeTabGroup;
     const canvasTab = canvasGroup.activeTab;
@@ -4293,12 +4274,10 @@ export const activate = (
       tabs.activeTabGroup === canvasGroup && canvasGroup.activeTab === canvasTab;
     if (!authorityIsCurrent() || !canvasTab || !isNuiCanvasTab(canvasTab.input) ||
         !canvasGroup.tabs.includes(canvasTab) || !tabs.all.includes(canvasGroup) || !canvasAtOrigin()) {
-      reply("refused", "canvas.history.unavailable", true);
-      return;
+      return onComplete("unavailable");
     }
     if (sourceFileSystemIsReadOnly()) {
-      reply("refused", "canvas.history.readOnly", true);
-      return;
+      return onComplete("read-only");
     }
 
     const groups = [...tabs.all];
@@ -4314,8 +4293,7 @@ export const activate = (
       group.activeTab === tab && vscode.window.visibleTextEditors.some(editor =>
         editor.document === doc && editor.viewColumn === column)) ?? candidates[0];
     if (!target) {
-      reply("refused", "canvas.history.noSourceTab", true);
-      return;
+      return onComplete("no-source-tab");
     }
 
     const { group, tab, column } = target;
@@ -4360,38 +4338,85 @@ export const activate = (
       return !retired;
     };
 
-    session.inFlightCanvasHistory = message;
-    canvasHistoryHandoffSession = session;
+    onDispatch?.();
+    canvasSourceHandoffSession = session;
     updateCoordinatePointCreationContext();
     const observers: vscode.Disposable[] = [];
-    let handedOff = false;
+    let result: CanvasSourceHandoffResult = "failed";
     try {
       observers.push(tabs.onDidChangeTabs(observe));
       observers.push(tabs.onDidChangeTabGroups(observe));
       observers.push(vscode.window.onDidChangeActiveTextEditor(observe));
       observers.push(vscode.window.onDidChangeWindowState(observe));
       observers.push(session.panel.onDidChangeViewState(observe));
-      if (!canvasAtOrigin() || !observe() || sourceFileSystemIsReadOnly()) return;
-      const editor = await vscode.window.showTextDocument(doc, { viewColumn: column, preserveFocus: false, preview });
-      handedOff = observe() && transferStarted && !session.panel.active && session.panel.visible &&
-        exactEditor(editor) && vscode.window.activeTextEditor === editor;
+      if (canvasAtOrigin() && observe()) {
+        if (sourceFileSystemIsReadOnly()) result = "read-only";
+        else {
+          const editor = await vscode.window.showTextDocument(doc, { viewColumn: column, preserveFocus: false, preview });
+          if (sourceFileSystemIsReadOnly()) result = "read-only";
+          else if (observe() && transferStarted && !session.panel.active && session.panel.visible &&
+              exactEditor(editor) && vscode.window.activeTextEditor === editor) result = "handed-off";
+        }
+      }
     } catch {
       // A failed native show is not retried and has no compensating focus action.
     } finally {
       for (const observer of observers) observer.dispose();
-      const shouldReply = session.inFlightCanvasHistory === message;
-      if (shouldReply) session.inFlightCanvasHistory = null;
-      // A renderer can retire its reply without cancelling the native show.
-      // Only this attempt's settlement can release the shared dispatch guard.
-      releaseSettledCanvasHistoryHandoff(session);
-      if (shouldReply) {
-        if (handedOff) {
-          reply("handed-off", direction === "undo" ? "canvas.history.undoSource" : "canvas.history.redoSource");
-        } else {
-          reply("failed", "canvas.history.unavailable", true);
-        }
-      }
+      // Retiring a renderer cannot cancel an already dispatched native show.
+      // Release the shared guard only after the owner's native operation settles.
+      releaseSettledCanvasSourceHandoff(session);
     }
+    onComplete(result);
+  };
+
+  const applyCanvasHistory = async (
+    session: DocumentSession,
+    message: Extract<VscodeToExtensionMessage, { type: "canvasHistoryRequest" }>
+  ): Promise<void> => {
+    const { requestId, incarnationId, direction, expectedDocumentVersion } = message;
+    const isCurrentIncarnation = () =>
+      sessions.get(session.documentUri, "canvas") === session &&
+      surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId);
+    if (!Number.isSafeInteger(requestId) || requestId < 1 || !isCurrentIncarnation()) return;
+    const previous = session.lastCanvasHistoryRequest;
+    if (previous?.incarnationId === incarnationId && requestId <= previous.requestId) return;
+    session.lastCanvasHistoryRequest = { incarnationId, requestId };
+
+    const reply = (
+      status: Extract<ExtensionToVscodeMessage, { type: "canvasHistoryResult" }>["status"],
+      notice: Parameters<typeof canvasPresentationTextFor>[0],
+      shouldResync = false
+    ) => {
+      if (!isCurrentIncarnation()) return;
+      if (shouldResync) resync(session);
+      void session.panel.webview.postMessage({
+        type: "canvasHistoryResult", requestId, incarnationId, direction, expectedDocumentVersion, status
+      } satisfies ExtensionToVscodeMessage);
+      void vscode.window.showInformationMessage(canvasPresentationTextFor(notice, extensionDisplayLanguage()));
+    };
+    if (session.inFlightCanvasHistory || canvasSourceHandoffSession) {
+      reply("refused", "canvas.history.unavailable");
+      return;
+    }
+
+    let dispatched = false;
+    await handoffToExistingCanvasSource(session, expectedDocumentVersion, isCurrentIncarnation, () => true, result => {
+      if (dispatched) {
+        if (session.inFlightCanvasHistory !== message) return;
+        session.inFlightCanvasHistory = null;
+      }
+      if (result === "handed-off") {
+        reply("handed-off", direction === "undo" ? "canvas.history.undoSource" : "canvas.history.redoSource");
+      } else {
+        reply(result === "failed" ? "failed" : "refused",
+          result === "read-only" ? "canvas.history.readOnly" :
+            result === "no-source-tab" ? "canvas.history.noSourceTab" : "canvas.history.unavailable",
+          result !== "busy");
+      }
+    }, () => {
+      dispatched = true;
+      session.inFlightCanvasHistory = message;
+    });
   };
 
   const disposeCanvasSession = (session: DocumentSession, panelClosed = false): void => {
@@ -5830,7 +5855,7 @@ export const activate = (
         !session.webviewReady ||
         !isOpenDocument(session.document) ||
         sessions.get(session.documentUri, "canvas") !== session ||
-        canvasHistoryHandoffSession !== null ||
+        canvasSourceHandoffSession !== null ||
         session.inFlightCanvasHistory !== null
       ) return null;
       return {
@@ -5841,7 +5866,7 @@ export const activate = (
           return current && !current.containsGenerated && !current.containsReadOnlyOrdinary ? current.generation : null;
         },
         isAuthoritativeReady: () =>
-          canvasHistoryHandoffSession === null &&
+          canvasSourceHandoffSession === null &&
           sessions.get(session.documentUri, "canvas") === session &&
           session.webviewReady &&
           session.authoritativeDocumentVersion === session.document.version &&
@@ -5867,14 +5892,14 @@ export const activate = (
         !session.webviewReady ||
         !isOpenDocument(session.document) ||
         sessions.get(session.documentUri, "canvas") !== session ||
-        canvasHistoryHandoffSession !== null ||
+        canvasSourceHandoffSession !== null ||
         session.inFlightCanvasHistory !== null
       ) return null;
       return {
         document: session.document,
         panel: session.panel,
         isAuthoritativeReady: () =>
-          canvasHistoryHandoffSession === null &&
+          canvasSourceHandoffSession === null &&
           sessions.get(session.documentUri, "canvas") === session &&
           session.webviewReady &&
           session.authoritativeDocumentVersion === session.document.version &&
@@ -5897,7 +5922,7 @@ export const activate = (
         canvasSessionForCommand() !== session ||
         !session.webviewReady ||
         session.inFlightCanvasHistory !== null ||
-        canvasHistoryHandoffSession !== null
+        canvasSourceHandoffSession !== null
       ) return { accepted: false, retryable: true } satisfies CanvasNavigationHandoffResult;
       const requestId = nextNavigationRequestId++;
       session.pendingCanvasNavigation = { request: {
@@ -5964,7 +5989,7 @@ export const activate = (
     ensureCanvas: (document): CoordinatePointConversionCanvasEndpoint | null => {
       const key = documentKey(document);
       let session = sessions.get(key, "canvas");
-      if (canvasHistoryHandoffSession !== null || (session && session.inFlightCanvasHistory !== null)) return null;
+      if (canvasSourceHandoffSession !== null || (session && session.inFlightCanvasHistory !== null)) return null;
       if (!session) session = createCanvasPanel(document, true);
       if (!session || !sameDocument(session.document, document)) return null;
       const matchingSession = session;
@@ -5972,7 +5997,7 @@ export const activate = (
         document: matchingSession.document,
         panel: matchingSession.panel,
         isAuthoritativeReady: () =>
-          canvasHistoryHandoffSession === null &&
+          canvasSourceHandoffSession === null &&
           sessions.get(key, "canvas") === matchingSession &&
           matchingSession.webviewReady &&
           matchingSession.authoritativeDocumentVersion === matchingSession.document.version &&
@@ -5993,7 +6018,7 @@ export const activate = (
         sessions.get(session.documentUri, "canvas") === session &&
         isOpenDocument(session.document) && session.webviewReady &&
         session.authoritativeDocumentVersion === session.document.version &&
-        canvasHistoryHandoffSession === null && session.inFlightCanvasHistory === null;
+        canvasSourceHandoffSession === null && session.inFlightCanvasHistory === null;
       return {
         document: session.document,
         selectionGeneration: generation,
@@ -6026,7 +6051,7 @@ export const activate = (
     ensureCanvas: (document): VscodeReferencePickCanvasEndpoint | null => {
       const key = documentKey(document);
       let session = sessions.get(key, "canvas");
-      if (canvasHistoryHandoffSession !== null || (session && session.inFlightCanvasHistory !== null)) return null;
+      if (canvasSourceHandoffSession !== null || (session && session.inFlightCanvasHistory !== null)) return null;
       if (!session) session = createCanvasPanel(document, true);
       if (!session || !sameDocument(session.document, document)) return null;
       const matchingSession = session;
@@ -6082,7 +6107,7 @@ export const activate = (
           return reuse.decoded(entry);
         },
         isAuthoritativeReady: () =>
-          canvasHistoryHandoffSession === null &&
+          canvasSourceHandoffSession === null &&
           sessions.get(key, "canvas") === matchingSession &&
           matchingSession.webviewReady &&
           matchingSession.authoritativeDocumentVersion === matchingSession.document.version &&
@@ -6244,7 +6269,7 @@ export const activate = (
       isCurrent,
       isAuthoritativeReady: () =>
         isCurrent() &&
-        canvasHistoryHandoffSession === null &&
+        canvasSourceHandoffSession === null &&
         session.inFlightCanvasHistory === null &&
         session.authoritativeDocumentVersion === session.document.version,
       isCoordinatePointCreationActive: () => coordinatePointCreationModeRuns.has(session),
@@ -6285,6 +6310,7 @@ export const activate = (
     }
   });
 
+  const activeSnapshotSourceHandoffs = new WeakSet<DocumentSession>();
   const executeCanvasCommand = (commandId: VscodeCanvasCommandId): void => {
     const session = canvasSessionForCommand();
     if (!session) {
@@ -6292,13 +6318,14 @@ export const activate = (
       return;
     }
     if (commandId === "duplicateAsSnapshot") {
+      if (activeSnapshotSourceHandoffs.has(session)) return;
       const observation = ordinaryDefinitionObservation(session);
       const selected = observation?.nativeSelection;
       const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
       if (!session.webviewReady || !isOpenDocument(session.document) ||
           sessions.get(session.documentUri, "canvas") !== session ||
           session.authoritativeDocumentVersion !== session.document.version ||
-          session.inFlightCanvasHistory !== null || canvasHistoryHandoffSession !== null ||
+          session.inFlightCanvasHistory !== null || canvasSourceHandoffSession !== null ||
           observation?.documentVersion !== session.document.version || !incarnationId ||
           !observation.isCurrent || observation.isStale || observation.previewActive ||
           !selected || !Number.isSafeInteger(selected.generation) || selected.count < 1 ||
@@ -6309,12 +6336,41 @@ export const activate = (
         ));
         return;
       }
+      const sourcePosition = sourceAuthoringPositionFeature.explicitEditorPositionFor(session.document);
+      if (!sourcePosition) {
+        const expectedVersion = session.document.version;
+        const isCurrent = () => sessions.get(session.documentUri, "canvas") === session &&
+          surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId);
+        const isSameSelection = () => {
+          const live = ordinaryDefinitionObservation(session);
+          return live?.documentVersion === expectedVersion && live.isCurrent && !live.isStale && !live.previewActive &&
+            live.compiledDocumentRevision === observation.compiledDocumentRevision &&
+            live.evaluationRequestRevision === observation.evaluationRequestRevision &&
+            live.nativeSelection?.generation === selected.generation &&
+            live.nativeSelection.count === selected.count && !live.nativeSelection.containsGenerated &&
+            !live.nativeSelection.containsReadOnlyOrdinary &&
+            live.selectedElementIds.length === observation.selectedElementIds.length &&
+            live.selectedElementIds.every((id, index) => id === observation.selectedElementIds[index]);
+        };
+        activeSnapshotSourceHandoffs.add(session);
+        const presentHandoff = (result: CanvasSourceHandoffResult) => {
+          if (!isCurrent()) return;
+          const notice = result === "handed-off" ? "canvas.snapshotHandoffReady"
+            : result === "read-only" ? "canvas.history.readOnly"
+              : result === "no-source-tab" ? "canvas.snapshotHandoffNoSource" : "canvas.snapshotHandoffUnavailable";
+          void vscode.window.showInformationMessage(canvasPresentationTextFor(notice, extensionDisplayLanguage()));
+        };
+        void handoffToExistingCanvasSource(session, expectedVersion, isCurrent, isSameSelection, presentHandoff)
+          .catch(() => presentHandoff("failed"))
+          .finally(() => activeSnapshotSourceHandoffs.delete(session));
+        return;
+      }
       const overlapMenuToken = canvasRefusalGateFor(session, "overlap");
       void session.panel.webview.postMessage({
         type: "canvasCommand",
         commandId,
         hostDocumentUri: session.hostDocumentUri,
-        sourcePosition: sourceAuthoringPositionFeature.explicitEditorPositionFor(session.document),
+        sourcePosition,
         snapshotSelection: {
           incarnationId,
           generation: selected.generation,
@@ -6333,7 +6389,7 @@ export const activate = (
     if (
       !session ||
       session.inFlightCanvasHistory !== null ||
-      canvasHistoryHandoffSession !== null
+      canvasSourceHandoffSession !== null
     ) return;
     if (canvasRefusalGateFor(session, "overlap") !== undefined) {
       // The provisional menu owns this invocation even if focus or Source
@@ -6432,7 +6488,7 @@ export const activate = (
         nextNavigationRequestId === requestId + 1 && session.panel.visible &&
         !canvasRefusalEditableSessions.has(session) && canvasRefusalGateFor(session, "overlap") === undefined &&
         sessions.get(session.documentUri, "canvas") === session && isOpenDocument(session.document) &&
-        canvasHistoryHandoffSession === null && session.inFlightCanvasHistory === null &&
+        canvasSourceHandoffSession === null && session.inFlightCanvasHistory === null &&
         version === documentVersion && version === session.document.version && version === session.authoritativeDocumentVersion &&
         incarnationId && surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId) &&
         (generated ? currentNativeGeneratedSelection(session) === generated
@@ -6475,7 +6531,7 @@ export const activate = (
       }
       const key = documentKey(editor.document);
       let session = sessions.get(key, "canvas");
-      if (canvasHistoryHandoffSession !== null || (session !== undefined && session.inFlightCanvasHistory !== null)) {
+      if (canvasSourceHandoffSession !== null || (session !== undefined && session.inFlightCanvasHistory !== null)) {
         presentRevealInCanvasOutcome({ status: "failed", reason: "canvas-history-busy" });
         return;
       }

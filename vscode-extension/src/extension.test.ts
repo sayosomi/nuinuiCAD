@@ -3119,7 +3119,29 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it.each([
+  const missingCaretCases = ["hidden", "visible", "missing", "same-name", "read-only", "rejected", "interposed", "duplicate", "ja"] as const;
+  type RegisteredCanvasCase = {
+    name: string;
+    imported: boolean;
+    generated: boolean;
+    identityOnly: boolean;
+    localModule: boolean;
+    rootOnly: boolean;
+    expected: string[];
+    rustBeforeGraph?: boolean;
+    overlapProbe?: boolean;
+    dirtyProbe?: boolean;
+    disposeProbe?: boolean;
+    graphReplacementProbe?: boolean;
+    aliasRoot?: boolean;
+    emptyCopyProbe?: boolean;
+    multiCopyProbe?: boolean;
+    publicMultiCopyProbe?: boolean;
+    snapshotProbe?: boolean;
+    snapshotMissingCaret?: typeof missingCaretCases[number];
+    reuseInactiveDefinitionTab?: boolean;
+  };
+  const registeredCanvasCases: RegisteredCanvasCase[] = [
     { name: "#1761 imported", publicMultiCopyProbe: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
     { name: "#2035 imported ordinary Edge dirty dependency", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, expected: ["Root::Edge", "G1::I::Edge", "G2::I::Edge"] },
     { name: "#2035 stale-graph ordinary F12", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, graphReplacementProbe: true, expected: ["Root::Edge", "G1::I::Edge", "G2::I::Edge"] },
@@ -3132,6 +3154,11 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1761 standalone", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Straight"] },
     { name: "#2161 multiple Canvas selections and held native Snapshot", snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1716 exact aliased Canvas Snapshot", aliasRoot: true, snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    ...missingCaretCases.map(snapshotMissingCaret => ({
+      name: `#1716 hands off when only another Source has a caret (${snapshotMissingCaret})`, snapshotMissingCaret,
+      snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true,
+      identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"],
+    })),
     { name: "#2161 multiple imported Canvas selections", multiCopyProbe: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#2161 identity-only multi selection (graph before Rust)", multiCopyProbe: true, imported: false, generated: true, identityOnly: true, rustBeforeGraph: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#2161 identity-only multi selection (Rust before graph)", multiCopyProbe: true, imported: false, generated: true, identityOnly: true, rustBeforeGraph: true, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
@@ -3145,7 +3172,8 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
-  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, reuseInactiveDefinitionTab, expected }) => {
+  ];
+  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -4026,7 +4054,9 @@ describe("VS Code production document lifecycle", () => {
           const startCursor = source.split("\n").findIndex(line => line.startsWith("line RailA"));
           editor.selection.active.line = startCursor;
           editor.selection.active.character = 0;
-          for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
+          if (!snapshotMissingCaret) {
+            for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
+          }
           const latestObservation = () => toHost.findLast(message => message.type === "canvasObservationPublication")?.snapshot;
           const expectWholeSelection = (count: number, containsGenerated: boolean) =>
             vi.waitFor(() => expect(latestObservation()).toMatchObject({
@@ -4036,6 +4066,143 @@ describe("VS Code production document lifecycle", () => {
           await expectWholeSelection(1, false);
           const selected = useCadUiStore.getState().selectedElementIds;
           expect(selected).toHaveLength(1);
+          if (snapshotMissingCaret) {
+            const snapshotPanel = panel;
+            const otherPath = snapshotMissingCaret === "same-name"
+              ? join(folder, "other", "root.nui") : join(folder, "other.nui");
+            const otherSource = "nui 1\npoint B = coordinate(x: 70, y: 80)";
+            const other = documentFor(otherPath, vscode.Uri.file(otherPath).toString(), otherSource);
+            const otherEditor = editorFor(other);
+            otherEditor.viewColumn = editor.viewColumn = 2;
+            otherEditor.selection.active = { line: 1, character: 7 };
+            mocks.textDocuments = [...mocks.textDocuments, other];
+            const canvasTab = { input: mocks.activeTabInput };
+            const sourceTab = { input: new mocks.TabInputText(document.uri), isPreview: false };
+            const otherTab = { input: new mocks.TabInputText(other.uri), isPreview: false };
+            const canvasGroup = { viewColumn: 1, tabs: [canvasTab], activeTab: canvasTab };
+            const hasExactTab = snapshotMissingCaret !== "missing" && snapshotMissingCaret !== "same-name";
+            const views = hasExactTab ? [sourceTab, otherTab] : [otherTab];
+            const sourceGroup = { viewColumn: 2, tabs: views, activeTab: snapshotMissingCaret === "visible" ? sourceTab : otherTab };
+            mocks.tabGroupsForDefinition = [canvasGroup, sourceGroup];
+            mocks.historyActiveGroupOverride = canvasGroup;
+            mocks.activeTextEditor = otherEditor;
+            mocks.visibleTextEditors = snapshotMissingCaret === "visible" ? [editor] : [otherEditor];
+            mocks.historyFilesystemWritable = snapshotMissingCaret !== "read-only";
+            if (snapshotMissingCaret === "ja") mocks.displayLanguage = "ja";
+            const wasDirty = document.isDirty;
+            other.isDirty = true;
+            for (const listener of mocks.selectionChangeListeners) listener({ textEditor: otherEditor, kind: 1 });
+            const initialCaret = { ...editor.selection.active };
+            const beforeErrors = mocks.showErrorMessage.mock.calls.length;
+            const beforeInfo = mocks.showInformationMessage.mock.calls.length;
+            const beforeShows = mocks.showTextDocument.mock.calls.length;
+            const beforeEdits = mocks.applyEdit.mock.calls.length + editor.edit.mock.calls.length;
+            const startHost = toHost.length;
+            const startView = toView.length;
+            mocks.showTextDocument.mockImplementation(async () => {
+              if (snapshotMissingCaret === "rejected") throw new Error("synthetic editor activation refusal");
+              if (snapshotMissingCaret === "duplicate") snapshot();
+              mocks.activeTextEditor = editor;
+              mocks.visibleTextEditors = [editor];
+              sourceGroup.activeTab = sourceTab;
+              mocks.historyActiveGroupOverride = sourceGroup;
+              mocks.activeTabInput = sourceTab.input;
+              snapshotPanel.active = false;
+              emitTabsChange();
+              emitActiveEditorChange(editor);
+              emitPanelViewState(snapshotPanel);
+              if (snapshotMissingCaret === "interposed") {
+                sourceGroup.activeTab = otherTab;
+                mocks.activeTextEditor = otherEditor;
+                emitActiveEditorChange(otherEditor);
+                sourceGroup.activeTab = sourceTab;
+                mocks.activeTextEditor = editor;
+                emitActiveEditorChange(editor);
+              }
+              return editor;
+            });
+            try {
+              await invokeSnapshot();
+              const invocations = toView.slice(startView).filter(message =>
+                message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot");
+              const willShow = hasExactTab && snapshotMissingCaret !== "read-only";
+              const notice = !hasExactTab
+                ? "The target Source has no open tab in another editor group. Open it manually and set the insertion position."
+                : snapshotMissingCaret === "read-only" ? "nuinuiCAD: The Source is read-only."
+                : snapshotMissingCaret === "rejected" || snapshotMissingCaret === "interposed"
+                  ? "Could not confirm the switch to the target Source editor. Select the target Source manually and set the insertion position."
+                  : snapshotMissingCaret === "ja"
+                    ? "対象のSourceエディターに切り替えました。挿入位置を指定し、Canvasで再度「スナップショットとして複製」を実行してください。"
+                    : "Switched to the target Source editor. Set the insertion position, then run Duplicate as Snapshot again in Canvas.";
+              expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toEqual(willShow ? [
+                [document, { viewColumn: 2, preserveFocus: false, preview: false }],
+              ] : []);
+              expect(mocks.showInformationMessage.mock.calls.slice(beforeInfo)).toEqual([[notice]]);
+              expect(mocks.showErrorMessage.mock.calls.slice(beforeErrors)).toEqual([]);
+              expect(invocations).toEqual([]);
+              expect(toHost.slice(startHost).filter(message => message.type === "canvasCommit")).toEqual([]);
+              expect(mocks.applyEdit.mock.calls.length + editor.edit.mock.calls.length).toBe(beforeEdits);
+              expect(otherEditor.edit).not.toHaveBeenCalled();
+              expect(editor.selection.active).toEqual(initialCaret);
+              expect(document.getText()).toBe(source);
+              expect(other.getText()).toBe(otherSource);
+              expect(document.version).toBe(1);
+              expect(other.version).toBe(1);
+              expect(document.isDirty).toBe(wasDirty);
+              expect(other.isDirty).toBe(true);
+              expect(sourceGroup.tabs).toEqual(views);
+              expect(useCadUiStore.getState().selectedElementIds).toEqual(selected);
+              if (snapshotMissingCaret === "hidden") {
+                // Only a new explicit editor event plus a new Canvas invocation
+                // may proceed to the ordinary exact Source insertion.
+                editor.selection.active.line = startCursor;
+                editor.selection.active.character = 0;
+                for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
+                panel.active = true;
+                mocks.activeTabInput = canvasTab.input;
+                mocks.historyActiveGroupOverride = canvasGroup;
+                emitPanelViewState(panel);
+                holdSnapshotCommit = true;
+                await invokeSnapshot();
+                expect(toView.slice(startView).filter(message =>
+                  message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot")).toHaveLength(1);
+                const commit = toHost.slice(startHost).filter(message => message.type === "canvasCommit");
+                const offset = source.indexOf("line RailA = segment(start: (0, -20), end: (10, -20))");
+                const insertedText = "group {\n  line = segment(start: (0, -20), end: (10, -20))\n}\n";
+                expect(commit).toEqual([expect.objectContaining({
+                  mutationKind: "text-insertion", expectedDocumentVersion: 1,
+                  textInsertion: { originalSourceText: source, offset, insertedText },
+                  sourceText: source.slice(0, offset) + insertedText + source.slice(offset),
+                })]);
+                expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toHaveLength(1);
+                editor.edit.mockImplementationOnce(async callback => {
+                  callback(editor.editBuilder);
+                  const [position, text] = editor.editBuilder.insert.mock.calls.at(-1) ?? [];
+                  if (!position || typeof text !== "string") throw new Error("missing native text insertion");
+                  const actualOffset = document.offsetAt(position);
+                  document.setSourceText(document.getText().slice(0, actualOffset) + text + document.getText().slice(actualOffset));
+                  document.version += 1;
+                  document.isDirty = true;
+                  emitDocumentChange(document);
+                  return true;
+                });
+                holdSnapshotCommit = false;
+                await act(async () => { await handle(commit[0]!); await Promise.all([...pending]); });
+                expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
+                  undoStopBefore: true, undoStopAfter: true,
+                });
+                expect(editor.editBuilder.insert).toHaveBeenCalledExactlyOnceWith(new vscode.Position(startCursor, 0), insertedText);
+                expect(document.getText()).toBe(source.slice(0, offset) + insertedText + source.slice(offset));
+                expect(document.version).toBe(2);
+                expect(other.getText()).toBe(otherSource);
+              }
+            } finally {
+              mocks.historyActiveGroupOverride = undefined;
+              mocks.historyFilesystemWritable = true;
+              mocks.displayLanguage = "en";
+            }
+            return;
+          }
           holdSnapshot = true;
           await invokeSnapshot();
           expect(heldSnapshots).toHaveLength(1);
