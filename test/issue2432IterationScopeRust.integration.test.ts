@@ -56,6 +56,9 @@ describe("#2483 exact geometry member reads from authored iteration scope", () =
     { kind: "line", property: "length", declaration: "const entries: line[] = [A, B]",
       decoy: "line item = segment(start: (0, 0), end: (99, 0))",
       setup: ["line A = segment(start: (0, 0), end: (1, 0))", "line B = segment(start: (0, 0), end: (2, 0))"] },
+    { kind: "path", property: "length", declaration: "const entries: path[] = [A, B]",
+      decoy: "line item = segment(start: (0, 0), end: (99, 0))",
+      setup: ["line A = segment(start: (0, 0), end: (1, 0))", "line B = segment(start: (0, 0), end: (2, 0))"] },
   ] as const;
 
   it.each(lanes.flatMap(lane => [false, true].flatMap(ordered => [false, true].map(local => ({ ...lane, ordered, local })))))(
