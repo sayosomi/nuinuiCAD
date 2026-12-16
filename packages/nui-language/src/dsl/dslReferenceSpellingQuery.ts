@@ -5,7 +5,7 @@ import { importedModuleCalleeSpellingEdits } from "./dslReferenceSpellingImporte
 import { localModuleSuppliedArgumentSpellingSiteAt } from "./dslReferenceSpellingModuleSuppliedArgument";
 import { localModuleCalleeSpellingSiteAt } from "./dslReferenceSpellingModuleCallee";
 import { moduleExportReferenceSpellingEdits } from "./dslReferenceSpellingModuleExport";
-import { localModuleCollectionForSourceSpellingSiteAt, localControlledConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, moduleRecipeNumericSpellingSiteAt, rootModuleSameNameArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
+import { localModuleReverseHeaderSpellingSiteAt, localModuleCollectionForSourceSpellingSiteAt, localControlledConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, moduleRecipeNumericSpellingSiteAt, rootModuleSameNameArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
 import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt, publicLayerVisibilityReceiverSpellingSiteAt, publicStyleColorSpellingSiteAt, referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -71,6 +71,7 @@ export const queryDslReferenceSpellingEdits = (
       ? localModuleCollectionForSourceSpellingSiteAt(source, compiled, useIndex, caret)
     : use?.kind === "transformation" ? rootSimpleRecipeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
       rootGeneratedRecipeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
+      localModuleReverseHeaderSpellingSiteAt(source, compiled, useIndex, caret) ??
       rootRecipeNamedPointSpellingSiteAt(source, compiled, use, useIndex, caret) ?? moduleRecipeNumericSpellingSiteAt(source, compiled, useIndex, caret)
       : use?.kind === "typedDeclaration" && use.enclosing ? localGeneratedPropertySpellingSiteAt(source, compiled, useIndex, caret) ??
         localModuleConstInitializerSpellingSiteAt(source, compiled, useIndex, caret)

@@ -103,3 +103,29 @@ it.each([0, 1] as const)("preserves both ordered generated edge targets when cha
     }
   }
 });
+
+it.each([false, true])("retains the source-owned reverse target inside a closed Module, instantiated=%s", instantiated => {
+  const text = (path: string) => [
+    "nui 1", "line Edge = segment(start:(0,0),end:(90,0))", "module Piece() {", "  group Band {",
+    "    line Edge = segment(start:(0,0),end:(7,0))", `    reverse ${path}() // keep`, "  }", "}",
+    ...(instantiated ? ["instance P = Piece()"] : [])
+  ].join("\n");
+  for (const [path, direction, replacement] of [
+    ["Edge", "expand", "Band::Edge"], ["Band::Edge", "shorten", "Edge"]
+  ] as const) {
+    const input = text(path);
+    const { compiled, query } = compile(input);
+    const from = input.lastIndexOf(path);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+    const after = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(after).toBe(text(replacement));
+    for (const candidate of [compiled, compile(after).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      expect(candidate.sourceTransformationSpelling?.recipesByStatementIndex.get(5)).toMatchObject({
+        sourceStatementId: "generated-recipe:5", construction: "reverse", stageName: "$prefix:5",
+        targets: [{ ownerId: "generated-recipe:4", stagePath: [] }]
+      });
+    }
+  }
+});

@@ -21,6 +21,7 @@ import { constructionInputMetadata } from "./dslConstructionInputMetadata";
 import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "./rootNumericConstructionInputs";
 import { isModuleShorthandArgument } from "./dslModuleParser";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import { transformationPrefixName } from "./transformationRecipes";
 import type { CompiledDslDocument } from "./dslDocument";
 import { layoutScaleAttrKey, placeAtAttrKey, placeNumericAttrKeys, printOverlapAttrKey, svgMarginAttrKey } from "./dslPrintLayoutAttributes";
 import { coordinateComponent } from "./dslParameterSpanScanner";
@@ -2586,6 +2587,67 @@ export const localModuleCollectionForSourceSpellingSiteAt = (
       collection.statementIndex !== declaration.statementIndex || collection.value?.kind !== "literal" ||
       collection.declaredValueType?.kind !== "array" || collection.declaredValueType.elementType.kind !== "number") return null;
   return { reference: parsed.reference, range, declaration, closedScopeId: owner.bodyScopeId,
+    terminalNamespace: undefined, candidateProof: (path: DslReferencePath) => resolve(path) === declaration };
+};
+
+/** Use the definition-owned recipe and body entry, even with no instance.
+ * The closed Module boundary never acquires an absolute root spelling. */
+export const localModuleReverseHeaderSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const use = compiled.statements[useIndex];
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (use?.kind !== "transformation" || use.construction !== "reverse" || use.stageName !== null || use.targets.length !== 1 ||
+      use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision || !namespace || !analysis ||
+      !compiled.document || compiled.moduleRuntimeContext) return null;
+  const ownerIndex = moduleOwnerIndexOf(compiled.statements, useIndex);
+  if (ownerIndex === null) return null;
+  const ids = map.statementIdByStatementIndex;
+  const ownerId = ids?.get(ownerIndex);
+  const owner = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
+  const statementId = ids?.get(useIndex);
+  const recipe = compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(useIndex);
+  const target = recipe?.targets.length === 1 ? recipe.targets[0] : undefined;
+  if (!ownerId || owner?.statementId !== ownerId || owner.statementIndex !== ownerIndex ||
+      map.statementIndexByStatementId?.get(ownerId) !== ownerIndex || !statementId ||
+      map.statementIndexByStatementId?.get(statementId) !== useIndex ||
+      !moduleBodyEntryAt(owner.bodyStatements, useIndex, statementId, use.kind, analysis.documentId) ||
+      recipe?.id !== statementId || recipe.sourceStatementId !== statementId || recipe.sourceStatementIndex !== useIndex ||
+      recipe.operation.kind !== "reverse" || recipe.construction !== "reverse" || recipe.recipeOwnerPath.length ||
+      recipe.runtimeSourceOrder !== undefined || recipe.runtimeInstancePath !== undefined ||
+      recipe.stageName !== transformationPrefixName(useIndex) ||
+      !recipe.enabled || !target || target.occurrenceIndex !== undefined || target.endpointKey !== undefined ||
+      target.stagePath.length) return null;
+  const scope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
+  const groups = referenceSpellingGroupPath(compiled, namespace, scope, owner.bodyScopeId, false);
+  if (!groups?.length) return null;
+  const authored = use.targets[0]!;
+  if (target.source !== authored.source) return null;
+  const read = parseDslSourceReference(authored.source);
+  if (read.kind !== "valid" || read.reference.path.absolute || read.reference.pathText !== authored.source ||
+      read.reference.occurrenceIndex !== null || read.reference.property !== null) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, authored.span);
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== authored.source ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const resolve = (path: DslReferencePath) => {
+    if (path.absolute) return null;
+    const found = resolveSourceLexicalPath(namespace, useIndex, path);
+    return found.kind === "resolved" ? found.declaration : null;
+  };
+  const declaration = resolve(read.reference.path);
+  if (declaration?.kind !== "geometry" || declaration.scopeId !== scope ||
+      declaration.statement.kind !== "element" || declaration.statement.category !== "line" ||
+      declaration.statement.construction !== "segment" || declaration.statement.extractPart ||
+      declaration.statementId !== target.ownerId || declaration.statementIndex >= useIndex ||
+      ids?.get(declaration.statementIndex) !== declaration.statementId ||
+      map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex ||
+      !moduleBodyEntryAt(owner.bodyStatements, declaration.statementIndex, declaration.statementId,
+        declaration.statement.kind, analysis.documentId)) return null;
+  return { reference: read.reference, range, declaration, closedScopeId: owner.bodyScopeId,
     terminalNamespace: undefined, candidateProof: (path: DslReferencePath) => resolve(path) === declaration };
 };
 
