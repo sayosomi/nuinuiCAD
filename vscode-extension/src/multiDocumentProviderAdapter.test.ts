@@ -52,7 +52,7 @@ describe("VS Code multi-document provider adapters", () => {
     const result = await provider.provideDefinition(document, position, undefined as never);
 
     expect(result).toBe(definition);
-    expect(host.provideDefinition).toHaveBeenCalledWith(document, position);
+    expect(host.provideDefinition).toHaveBeenCalledWith(document, position, undefined);
     expect(unusedSessionFor).not.toHaveBeenCalled();
   });
 
@@ -71,7 +71,41 @@ describe("VS Code multi-document provider adapters", () => {
     );
 
     expect(result).toBe(references);
-    expect(host.provideReferences).toHaveBeenCalledWith(document, position, true);
+    expect(host.provideReferences).toHaveBeenCalledWith(document, position, true, undefined);
+    expect(unusedSessionFor).not.toHaveBeenCalled();
+  });
+
+  it("passes the native token through and avoids fallback when a request is cancelled", async () => {
+    const host = hostFor();
+    mocks.host = host;
+    let cancelled = false;
+    const token: vscode.CancellationToken = {
+      get isCancellationRequested() { return cancelled; },
+      onCancellationRequested: () => ({ dispose: vi.fn() })
+    };
+    const definition = createNuiDefinitionProvider(unusedSessionFor as never);
+    const references = createNuiReferenceProvider(unusedSessionFor as never);
+    host.provideDefinition.mockImplementationOnce(async () => {
+      cancelled = true;
+      return { handled: false };
+    });
+    expect(await definition.provideDefinition(document, position, token)).toBeUndefined();
+    expect(host.provideDefinition).toHaveBeenCalledWith(document, position, token);
+
+    cancelled = false;
+    host.provideReferences.mockImplementationOnce(async () => {
+      cancelled = true;
+      return { handled: false };
+    });
+    expect(await references.provideReferences(document, position, { includeDeclaration: false }, token)).toEqual([]);
+    expect(host.provideReferences).toHaveBeenCalledWith(document, position, false, token);
+
+    host.provideDefinition.mockClear();
+    host.provideReferences.mockClear();
+    expect(await definition.provideDefinition(document, position, token)).toBeUndefined();
+    expect(await references.provideReferences(document, position, { includeDeclaration: true }, token)).toEqual([]);
+    expect(host.provideDefinition).not.toHaveBeenCalled();
+    expect(host.provideReferences).not.toHaveBeenCalled();
     expect(unusedSessionFor).not.toHaveBeenCalled();
   });
 

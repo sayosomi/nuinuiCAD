@@ -40,6 +40,8 @@ import {
   planMultiDocumentRename,
   projectDslSemanticDocumentView,
   queryMultiDocumentDefinition,
+  queryMultiDocumentImportFileTarget,
+  queryMultiDocumentImportFileReferences,
   proveScopedImportAliasCandidate,
   queryMultiDocumentCopyOperandDefinition,
   queryMultiDocumentReferences,
@@ -1487,16 +1489,30 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   async provideDefinition(
     document: vscode.TextDocument,
-    position: vscode.Position
+    position: vscode.Position,
+    token?: vscode.CancellationToken
   ): Promise<VscodeMultiDocumentHandled<vscode.DefinitionLink[] | undefined>> {
+    if (token?.isCancellationRequested) return { handled: true, value: undefined };
     const query = await this.queryContext(document, position);
-    if (!query || !query.isCurrent()) return { handled: true, value: undefined };
+    if (!query || !query.isCurrent() || token?.isCancellationRequested) return { handled: true, value: undefined };
+    const imported = queryMultiDocumentImportFileTarget(query);
+    if (imported.kind !== "not-import-token") {
+      const source = query.index.sourceByDocument.get(query.documentId);
+      if (imported.kind !== "resolved" || !source) return { handled: true, value: undefined };
+      const anchor = rangeFor(imported.target.normalizedSource, { from: 0, to: 0 });
+      return { handled: true, value: [{
+        originSelectionRange: rangeFor(source.normalizedSource, imported.origin.range),
+        targetUri: vscode.Uri.parse(String(imported.target.documentId)),
+        targetRange: anchor,
+        targetSelectionRange: anchor
+      }] };
+    }
     if (query.selected?.publicIdentity) {
       const currentText = normalizedSourceFor(document.getText());
       const offset = normalizedOffsetAt(currentText, position);
       if (mayHaveDslLocalArgumentAt(currentText, offset)) {
         const current = await this.savedGraphLanguageStateFor(document);
-        if (!query.isCurrent()) return { handled: true, value: undefined };
+        if (!query.isCurrent() || token?.isCancellationRequested) return { handled: true, value: undefined };
         if (current.kind === "current") {
           const { compiled, normalizedSource, sourceRevision } = current;
           const local = queryDslLocalArgumentUse({ normalizedSource, sourceRevision },
@@ -1514,7 +1530,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     if (!query.selected?.publicIdentity && !query.selected?.importAliasIdentity) {
       const current = await this.savedGraphLanguageStateFor(document);
-      if (!query.isCurrent()) return { handled: true, value: undefined };
+      if (!query.isCurrent() || token?.isCancellationRequested) return { handled: true, value: undefined };
       if (current.kind === "local") return { handled: false };
       if (current.kind === "unavailable") return { handled: true, value: undefined };
       const { compiled, normalizedSource, sourceRevision } = current;
@@ -1569,13 +1585,39 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   async provideReferences(
     document: vscode.TextDocument,
     position: vscode.Position,
-    includeDeclaration: boolean
+    includeDeclaration: boolean,
+    token?: vscode.CancellationToken
   ): Promise<VscodeMultiDocumentHandled<vscode.Location[]>> {
+    const cancelled = () => token?.isCancellationRequested === true;
+    if (cancelled()) return { handled: true, value: [] };
     const query = await this.queryContext(document, position);
-    if (!query || !query.isCurrent()) return { handled: true, value: [] };
+    if (!query || !query.isCurrent() || cancelled()) return { handled: true, value: [] };
+    const imported = queryMultiDocumentImportFileTarget({ ...query, pathOnly: true });
+    if (imported.kind !== "not-import-token") {
+      if (imported.kind !== "resolved") return { handled: true, value: [] };
+      const reverse = await this.discoverReverseImporters(query, null, cancelled);
+      try {
+        if (cancelled() || !query.isCurrent() || reverse.discovery.status !== "complete" || !reverse.isCurrent?.()) {
+          return { handled: true, value: [] };
+        }
+        const references = queryMultiDocumentImportFileReferences({ ...query, reverseImporters: reverse.discovery });
+        if (!references) return { handled: true, value: [] };
+        const indexes = [query.index, ...reverse.indexes];
+        const value: vscode.Location[] = [];
+        for (const location of references) {
+          const source = this.sourceForLocation(indexes, location.source);
+          if (!source) return { handled: true, value: [] };
+          value.push(new vscode.Location(vscode.Uri.parse(String(location.source.documentId)),
+            rangeFor(source.normalizedSource, location.range)));
+        }
+        return { handled: true, value };
+      } finally {
+        reverse.releaseIdentityAuthorities?.();
+      }
+    }
     if (!query.selected?.publicIdentity && !query.selected?.importAliasIdentity) {
       const current = await this.savedGraphLanguageStateFor(document);
-      if (!query.isCurrent()) return { handled: true, value: [] };
+      if (!query.isCurrent() || cancelled()) return { handled: true, value: [] };
       if (current.kind === "local") return { handled: false };
       if (current.kind === "unavailable") return { handled: true, value: [] };
       const { compiled, normalizedSource, sourceRevision } = current;
@@ -1595,7 +1637,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!query.index.valid) return { handled: true, value: [] };
 
     const reverse: OptionalReverseDiscoveryResult = query.selected.publicIdentity
-      ? await this.discoverReverseImporters(query, query.selected.occurrence.identity)
+      ? await this.discoverReverseImporters(query, query.selected.occurrence.identity, cancelled)
       : {
           discovery: undefined,
           indexes: [] as const,
@@ -1604,7 +1646,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           isCurrent: undefined
         };
     try {
-      if (!query.isCurrent() || (query.selected.publicIdentity &&
+      if (cancelled() || !query.isCurrent() || (query.selected.publicIdentity &&
         (reverse.discovery?.status !== "complete" || !reverse.isCurrent?.()))) {
         return { handled: true, value: [] };
       }
@@ -3237,7 +3279,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   private async discoverReverseImporters(
     root: SemanticIndexAuthority,
-    identity: DocumentQualifiedSemanticIdentity<string>
+    identity: DocumentQualifiedSemanticIdentity<string> | null,
+    cancelled: () => boolean = () => false
   ): Promise<ReverseDiscoveryResult> {
     const indexes: MultiDocumentSemanticOccurrenceIndex[] = [];
     const graphs: MultiDocumentImportGraph<unknown>[] = [];
@@ -3263,13 +3306,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         document.uri.toString() === uri && document.getText() === source
       );
     };
+    if (cancelled()) return incomplete();
     let uris: vscode.Uri[];
     try {
       uris = await vscode.workspace.findFiles("**/*.nui");
     } catch {
       return incomplete();
     }
-    if (!root.isCurrent() || !openDocumentsAreCurrent()) return incomplete();
+    if (cancelled() || !root.isCurrent() || !openDocumentsAreCurrent()) return incomplete();
 
     const rootId = root.index.graph.rootDocumentId;
     const candidateUris = new Map<DocumentId, vscode.Uri>();
@@ -3281,45 +3325,52 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (state.documentId !== rootId) candidateUris.set(state.documentId, vscode.Uri.parse(state.documentUri));
     }
 
-    for (const [documentId, uri] of candidateUris) {
-      const document = this.openDocumentFor(documentId);
-      if (document) {
-        const state = this.rootByDocumentId.get(documentId);
-        if (!state) return incomplete();
-        const requestRevision = state.requestRevision;
-        if (state.pending) await state.pending;
-        if (state.requestRevision !== requestRevision || !root.isCurrent()) return incomplete();
-        const search = await this.acquireSemanticIndex(document, state);
-        if (!search?.index.valid || !search.isCurrent()) return incomplete();
-        authorities.push(search);
-        if (this.indexMayReferenceIdentity(search.index, identity)) {
-          indexes.push(search.index);
-          graphs.push(search.index.graph);
-          if (state.compiled) compiledByDocument.set(documentId, state.compiled);
+    try {
+      for (const [documentId, uri] of candidateUris) {
+        if (cancelled()) return incomplete();
+        const document = this.openDocumentFor(documentId);
+        if (document) {
+          const state = this.rootByDocumentId.get(documentId);
+          if (!state) return incomplete();
+          const requestRevision = state.requestRevision;
+          if (state.pending) await state.pending;
+          if (cancelled() || state.requestRevision !== requestRevision || !root.isCurrent()) return incomplete();
+          const search = await this.acquireSemanticIndex(document, state);
+          if (search) authorities.push(search);
+          if (cancelled() || !search?.index.valid || !search.isCurrent()) return incomplete();
+          // File identity discovery needs current import removals as well as hits.
+          if (!identity || this.indexMayReferenceIdentity(search.index, identity)) {
+            indexes.push(search.index);
+            graphs.push(search.index.graph);
+            if (state.compiled) compiledByDocument.set(documentId, state.compiled);
+          }
+          continue;
         }
-        continue;
-      }
 
-      const built = await this.discoveryIndexForUri(uri);
-      if (built) authorities.push(built);
-      if (!built?.index.valid || !built.isCurrent()) return incomplete();
-      if (this.indexMayReferenceIdentity(built.index, identity)) {
-        indexes.push(built.index);
-        graphs.push(built.index.graph);
-        for (const [compiledDocumentId, compiled] of built.compiledByDocument) {
-          compiledByDocument.set(compiledDocumentId, compiled);
+        const built = await this.discoveryIndexForUri(uri);
+        if (built) authorities.push(built);
+        if (cancelled() || !built?.index.valid || !built.isCurrent()) return incomplete();
+        if (!identity || this.indexMayReferenceIdentity(built.index, identity)) {
+          indexes.push(built.index);
+          graphs.push(built.index.graph);
+          for (const [compiledDocumentId, compiled] of built.compiledByDocument) {
+            compiledByDocument.set(compiledDocumentId, compiled);
+          }
         }
       }
+      const isCurrent = () => !cancelled() && openDocumentsAreCurrent() && authorities.every(authority => authority.isCurrent());
+      if (!isCurrent() || !(await Promise.all(authorities.map(async authority =>
+        await this.savedGraphSourcesCurrent(authority.index.graph, authority.isCurrent) &&
+          (!authority.savedRoot || await this.savedSourceStillCurrent(authority.savedRoot))
+      ))).every(Boolean) || !isCurrent()) return incomplete();
+      return {
+        discovery: { status: "complete", indexes }, indexes, graphs, compiledByDocument, isCurrent,
+        releaseIdentityAuthorities
+      };
+    } catch {
+      releaseIdentityAuthorities();
+      return incomplete();
     }
-    const isCurrent = () => openDocumentsAreCurrent() && authorities.every(authority => authority.isCurrent());
-    if (!isCurrent() || !(await Promise.all(authorities.map(async authority =>
-      await this.savedGraphSourcesCurrent(authority.index.graph, authority.isCurrent) &&
-        (!authority.savedRoot || await this.savedSourceStillCurrent(authority.savedRoot))
-    ))).every(Boolean) || !isCurrent()) return incomplete();
-    return {
-      discovery: { status: "complete", indexes }, indexes, graphs, compiledByDocument, isCurrent,
-      releaseIdentityAuthorities
-    };
   }
 
   private indexMayReferenceIdentity(
