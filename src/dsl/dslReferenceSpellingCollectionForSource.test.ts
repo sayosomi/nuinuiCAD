@@ -80,3 +80,37 @@ it.each([
   const sourceId = (doc: typeof compiled) => doc.document?.elements.find(e => e.type === "forGroup")?.iterationSourceValueId;
   expect(sourceId(after)).toEqual(sourceId(compiled));
 });
+
+it.each([
+  ["items", "expand", "::G::items"], ["::G::items", "shorten", "items"]
+] as const)("preserves the collection and the independent carry plan when changing %s", (path, direction, replacement) => {
+  const text = (source: string) => [
+    "nui 1", "group G {", "  const Seed: number = 7", "  const items: number[] = [1, 2, 3]",
+    `  for item in ${source} carry total: number = Seed { // keep`, "    next total = total + item",
+    "  }", "  point Mark = coordinate(x: total, y: 0)", "}"
+  ].join("\n");
+  const input = text(path);
+  const from = input.lastIndexOf(path);
+  const { compiled, query } = compile(input);
+  const edit = query(from + 2)[direction];
+  expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+  const output = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+  expect(output).toBe(text(replacement));
+  const after = compile(output).compiled;
+  const beforePlan = compiled.bindingVersions?.immutableForGroups?.get("collection-for:4");
+  expect(beforePlan?.carries[0]).toMatchObject({
+    declaredType: { kind: "number" },
+    initializer: { bindingId: "binding:collection-for:2" },
+    nextExpression: { kind: "binary" }
+  });
+  for (const candidate of [compiled, after]) {
+    expect(candidate.diagnostics).toEqual([]);
+    expect(candidate.sourceElementsByStatementIndex.get(4)).toMatchObject({
+      iterationSourceValueId: "collection-for:3", iterationElementValueType: { kind: "number" }, variableName: "item"
+    });
+  }
+  expect(after.bindingVersions?.immutableForGroups?.get("collection-for:4")?.executionOwner).toEqual(beforePlan?.executionOwner);
+  expect(after.bindingVersions?.immutableForGroups?.get("collection-for:4")?.carries[0]).toMatchObject({
+    bindingId: beforePlan?.carries[0]?.bindingId, nextBindingId: beforePlan?.carries[0]?.nextBindingId
+  });
+});

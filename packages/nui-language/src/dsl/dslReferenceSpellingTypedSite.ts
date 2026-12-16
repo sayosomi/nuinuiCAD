@@ -2539,7 +2539,7 @@ const rootCollectionForSourceSpellingAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
 ) => {
   if (use.kind !== "element" || use.type !== "forGroup" || !use.opensBlock || !use.forSource || !use.forSourceSpan ||
-      use.forCarries?.length || !compiled.document) return null;
+      !compiled.document) return null;
   const map = compiled.statementMap;
   const runtime = compiled.moduleRuntimeContext;
   const root = runtime?.documentFor(runtime.rootDocumentId);
@@ -2558,6 +2558,7 @@ const rootCollectionForSourceSpellingAt = (
       loop.iterationElementType?.kind !== "number" || loop.iterationSourceOrder === undefined) return null;
   const loopStatementId = map.statementIdByStatementIndex?.get(useIndex);
   if (runtime && (!loopStatementId || root?.statementIdByStatementIndex.get(useIndex) !== loopStatementId)) return null;
+  if (use.forCarries?.length && (!loopStatementId || !rootSingleNumericCarryProof(compiled, use, useIndex, loopStatementId))) return null;
   const parsed = parseDslSourceReference(use.forSource);
   if (parsed.kind !== "valid" || parsed.reference.pathText !== use.forSource ||
       parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return null;
