@@ -4601,6 +4601,7 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
       const line = lines.findIndex(text => text.includes(token));
       const target = queryDslLocalRangeInspectionSite(doc, { line, character: lines[line]!.indexOf(token) + 1 });
       if (lane === "C3 Group/if wrapper" || lane === "C3 nested collection") expect(target?.selected.kind).toBe("const-name");
+      else if (lane === "C3 nested collection condition") expect(target?.selected.kind).toBe("condition");
       else expect(target).toBeNull();
       const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
       if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
@@ -4768,7 +4769,8 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
     } finally { await rust.dispose(); }
   });
 
-  it.each([false, true])("C3c records actual nested condition traces before Source admission (ordered=%s)", async ordered => {
+  it.each([[false, false], [true, false], [true, true]] as const)(
+    "C3c uses actual nested trace and short-circuit terminal (ordered document=%s, ordered leaf=%s)", async (ordered, orderedLeaf) => {
     const carry = ordered ? [
       "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
       "  next total = total + 1", "}"
@@ -4776,7 +4778,10 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
     const fixture = fixtureFromSource([
       "nui 1", ...carry, "const entries: number[] = [2, 3]",
       "for i in range(min: 0, max: 1, step: 1) {", "  for k in entries {",
-      "    if (k > 2 && k < 4) {", "      point P = coordinate(x: k, y: i)", "    }", "  }", "}"
+      ...(orderedLeaf ? ["    const leaf: number = k + 0"] : []),
+      "    if (k > 2 && k < 4) {",
+      orderedLeaf ? "      point P = coordinate(x: leaf, y: i)" : "      point P = coordinate(x: k, y: i)",
+      "    }", "  }", "}"
     ].join("\n"), true);
     const opts = optionsFor(fixture);
     const outer = fixture.elements.find(el => el.type === "forGroup" && el.variableName === "i");
@@ -4788,7 +4793,10 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
     expect(opts.conditionalGroupConditionsByElementId?.get(condition.id)).toBeDefined();
     expect(Boolean(opts.bindingVersions?.requiresExecutionOrdering)).toBe(ordered);
     expect(canUseRustEvaluationForElements(fixture.elements, opts)).toBe(true);
-    expect(queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: carry.length + 4, character: 15 })).toBeNull();
+    const line = carry.length + 4 + Number(orderedLeaf);
+    const whole = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line, character: 14 });
+    const right = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line, character: 19 });
+    if (whole?.selected.kind !== "condition" || right?.selected.kind !== "condition") throw new Error("missing exact authored condition targets");
 
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
     if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
@@ -4820,6 +4828,35 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
         expect(observations).toEqual([
           [0, 0, bool(false), 1], [0, 1, bool(true), 2], [1, 0, bool(false), 1], [1, 1, bool(true), 2],
         ]);
+      }
+      const baseline = [
+        evaluateElementsReferencePayload(fixture.elements, opts),
+        await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, opts)),
+      ];
+      for (const [target, partial] of [[whole, false], [right, true]] as const) {
+        const selector = localLoopInspectionSelectorFor(target);
+        const options = { ...opts, localLoopInspectionSelector: selector };
+        const selected = [
+          evaluateElementsReferencePayload(fixture.elements, options),
+          await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options)),
+        ];
+        for (const [index, payload] of selected.entries()) {
+          const { localLoopInspectionResult, ...ordinary } = payload;
+          expect(ordinary).toEqual(baseline[index]);
+          expect(localLoopInspectionResult).toMatchObject({
+            selector, status: "complete", unreached: partial, failed: false,
+            rows: (partial ? [1, 3] : [0, 1, 2, 3]).map(ordinal => ({
+              ordinal, binder: ordinal % 2,
+              path: [{ ordinal: Math.floor(ordinal / 2), binder: Math.floor(ordinal / 2) },
+                { ordinal: ordinal % 2, binder: ordinal % 2 }],
+              member: { kind: "number", value: 2 + ordinal % 2 },
+              value: { kind: "boolean", value: ordinal % 2 === 1 },
+              route: orderedLeaf ? "ordered" : "generic",
+              terminal: orderedLeaf ? "committed" : "retired",
+            })),
+          });
+          expect(evaluationPayloadToResult(payload).localLoopInspectionResult).toEqual(localLoopInspectionResult);
+        }
       }
     } finally { await rust.dispose(); }
   });

@@ -38,7 +38,7 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
   if (selected.kind === "binder") {
     if (!shape(selected, ["kind"])) return undefined;
   } else if (selected.kind === "condition") {
-    if (value.ancestor || value.collection ||
+    if (Object.hasOwn(value, "ancestor") !== Object.hasOwn(value, "collection") ||
         !shape(selected, ["kind", "elementId", "valueType", "rootSpan", "targetSpan", "targetPath"]) ||
         !id(selected.elementId) || selected.elementId === value.ownerStatementId ||
         !valueKinds.some(kind => kind === selected.valueType) ||

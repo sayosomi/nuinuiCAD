@@ -361,6 +361,7 @@ pub(crate) struct LocalLoopInspection {
     address: Option<LocalConstAddress>,
     condition: Option<ConditionAddress>,
     condition_observed: Option<Observed>,
+    condition_runtime_owner: Option<String>,
     ordered_const_proven: bool,
     ordered_probe: Option<LocalProbe>,
     remaining_nodes: usize,
@@ -423,7 +424,7 @@ impl LocalLoopInspection {
             _ => return None,
         };
         let condition = if selection.get("kind")?.as_str()? == "condition" {
-            if collection.is_some() || fields.contains_key("ancestor") {
+            if collection.is_some() != fields.contains_key("ancestor") {
                 return None;
             }
             Some(ConditionAddress::parse(selection, owner)?)
@@ -495,6 +496,7 @@ impl LocalLoopInspection {
             address,
             condition,
             condition_observed: None,
+            condition_runtime_owner: None,
             ordered_const_proven: false,
             ordered_probe: None,
             remaining_nodes: MAX_NODES,
@@ -627,6 +629,9 @@ impl LocalLoopInspection {
             return Observation::None;
         }
         self.invocation = Some((route, count));
+        if self.condition.is_some() {
+            self.condition_runtime_owner = instance_id.map(str::to_owned);
+        }
         Observation::Selected
     }
 
@@ -773,7 +778,7 @@ impl LocalLoopInspection {
             return;
         };
         if template_id != condition.element
-            || runtime_element["parentGroupId"].as_str() != Some(self.owner.as_str())
+            || runtime_element["parentGroupId"].as_str() != self.condition_runtime_owner.as_deref()
             || !runtime_element["id"]
                 .as_str()
                 .is_some_and(|id| id != template_id)
@@ -913,7 +918,10 @@ impl LocalLoopInspection {
     ) {
         let (member, remaining) = match self.member_for(actual_member) {
             Ok(value) => value,
-            Err(failure) => return self.retire(ordinal, binder, Route::Generic, failure, None),
+            Err(failure) => {
+                self.condition_observed = None;
+                return self.retire(ordinal, binder, Route::Generic, failure, None);
+            }
         };
         let outcome = if self.condition.is_some() {
             self.condition_observed
@@ -980,6 +988,7 @@ impl LocalLoopInspection {
             Ok(value) => value,
             Err(failure) => {
                 let _ = self.ordered_probe.take();
+                self.condition_observed = None;
                 return self.retire(
                     context.iteration_index,
                     binder,
@@ -1147,6 +1156,10 @@ impl LocalLoopInspection {
     }
 
     pub(super) fn finish(&mut self, observation: Observation, completed: bool) {
+        if matches!(observation, Observation::Selected) {
+            self.condition_runtime_owner = None;
+            self.condition_observed = None;
+        }
         if let Some(outer) = &mut self.ancestor {
             match observation {
                 Observation::None => {}

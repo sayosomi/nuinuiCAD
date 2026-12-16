@@ -2236,7 +2236,10 @@ export const queryDslLocalRangeInspectionSite = (
     return token ? { ...identity, token, expression: slot.name, selected: { kind: "binder" } } : null;
   }
 
-  if (statement.kind === "element" && statement.type === "conditionalGroup" && !lexical && !ancestor && !collection) {
+  // Existing root range conditions and the proven single range → numeric
+  // collection path share the typed condition carrier; other paths stay closed.
+  if (statement.kind === "element" && statement.type === "conditionalGroup" && !lexical &&
+      (ancestor ? collection !== undefined : collection === undefined)) {
     const condition = statement.payloadSpans.condition;
     const elementId = statementMap.elementIdByStatementIndex.get(site.start);
     const conditionElement = compiled.sourceElementsByStatementIndex.get(site.start);

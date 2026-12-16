@@ -2618,6 +2618,62 @@ it.each([
   expect(mocks.clipboard).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["direct collection condition", ["const entries: number[] = [2, 3]", "for k in entries {"], ["}"]],
+  ["nested numeric range condition", ["for i in range(min: 0, max: 1, step: 1) {",
+    "  for k in range(min: 2, max: 3, step: 1) {"], ["  }", "}"]],
+] as const)("#2468 C3c does not widen admission to a %s", async (_lane, prefix, suffix) => {
+  const condition = "    if (k > 2 && k < 4) {";
+  const { fixture, run, request, pickers } = setup(
+    ["nui 1", ...prefix, condition, "      point P = coordinate(x: k, y: 0)", "    }", ...suffix].join("\n"), "en", true,
+  );
+  fixture.editor.selection.active = { line: prefix.length + 1, character: condition.indexOf("&&") };
+  await run();
+  expect(request).not.toHaveBeenCalled();
+  expect(pickers[0]?.items).toEqual([expect.objectContaining({ label: "Close" })]);
+  pickers[0]?.select(0);
+  pickers[0]?.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it.each(["&&", "<"] as const)("#2468 C3c presents the actual nested condition on the registered command (%s)", async token => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const condition = "    if (k > 2 && k < 4) {";
+    const { fixture, run, request, pickers } = setup([
+      "nui 1", "const entries: number[] = [2, 3]", "for i in range(min: 0, max: 1, step: 1) {",
+      "  for k in entries {", condition, "      point P = coordinate(x: k, y: i)", "    }", "  }", "}",
+    ].join("\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    fixture.editor.selection.active = { line: 4, character: condition.indexOf(token) };
+    await run();
+    const picker = pickers[0]!;
+    if (token === "&&") {
+      expect(picker.items).toMatchObject([
+        { label: "false", detail: "Iteration 1 / 1 (0 / 2)", description: "= k > 2 && k < 4" },
+        { label: "true", detail: "Iteration 1 / 2 (0 / 3)" },
+        { label: "false", detail: "Iteration 2 / 1 (1 / 2)" },
+        { label: "true", detail: "Iteration 2 / 2 (1 / 3)" },
+      ]);
+    } else {
+      expect(picker.items).toMatchObject([
+        { label: "true", detail: "Iteration 1 / 2 (0 / 3)", description: "= k < 4" },
+        { label: "true", detail: "Iteration 2 / 2 (1 / 3)" },
+        { label: "Some iterations did not reach this expression.", alwaysShow: true },
+      ]);
+      picker.select(2);
+      picker.accept();
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    }
+    expect(request).toHaveBeenCalledOnce();
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(token === "&&" ? "false" : "true");
+  } finally { await rust.dispose(); }
+});
+
 it("#2468 C3a displays numeric members and distinct nested ordinals on the native command", async () => {
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");

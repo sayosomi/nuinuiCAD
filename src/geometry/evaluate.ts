@@ -699,7 +699,9 @@ export const evaluateElements = (
   const conditionRequest = localLoopRequest?.selected.kind === "condition" ? localLoopRequest.selected : undefined;
   const reachIndex: Parameters<typeof createLocalLoopExpressionProbe>[3] | undefined =
     localLoopRequest?.selected.kind === "const-expression" ? {} : undefined;
-  let conditionBudget: (() => { nodes: number; bytes: number } | undefined) | undefined;
+  let conditionFrame: {
+    runtimeOwner: string; depth: number; budget: () => { nodes: number; bytes: number } | undefined;
+  } | undefined;
   let conditionReceipt: { ordinal: number; result: ReturnType<typeof readDslLocalLoopCondition> | "budget"; nodes: number } | undefined;
   let localLoopInspectionResult: LocalLoopInspectionResult | undefined;
   const transformationInspection = inspectionSelector?.mode === "transformation" ? inspectionSelector : undefined;
@@ -2659,12 +2661,13 @@ export const evaluateElements = (
           )
         : undefined;
       if (resolvedTypedCondition) conditionEvaluationTraces.set(element.id, resolvedTypedCondition.trace);
-      if (conditionRequest && conditionBudget && localLoopRequest && resolvedTypedCondition && typedCondition &&
-          sourceElement?.id === conditionRequest.elementId && ancestorOccurrencePath.length === 1 &&
-          ancestorOccurrencePath[0]?.templateForGroupId === localLoopRequest.ownerElementId) {
-        const ordinal = ancestorOccurrencePath[0]!.iterationIndex;
+      if (conditionRequest && conditionFrame && localLoopRequest && resolvedTypedCondition && typedCondition &&
+          sourceElement?.id === conditionRequest.elementId && element.parentGroupId === conditionFrame.runtimeOwner &&
+          ancestorOccurrencePath.length === conditionFrame.depth &&
+          ancestorOccurrencePath.at(-1)?.templateForGroupId === localLoopRequest.ownerElementId) {
+        const ordinal = ancestorOccurrencePath.at(-1)!.iterationIndex;
         const nodes = conditionRequest.targetPath.length + 1;
-        const budget = conditionBudget();
+        const budget = conditionFrame.budget();
         const fits = !!budget && nodes <= budget.nodes;
         const selected = conditionReceipt ? undefined :
           readDslLocalLoopCondition(typedCondition, conditionRequest, resolvedTypedCondition.trace);
@@ -3194,13 +3197,19 @@ export const evaluateElements = (
           : iterationValueOverrides === undefined && forGroupElement.iterationSource === undefined);
       const beginLocalLoopCapture = (route: "generic" | "ordered") => {
         if (nestedPath && (ancestorDepth >= 0 || observeLocalRange)) {
-          return nestedLoop?.begin(nestedPath, route, iterationValues.length);
+          const capture = nestedLoop?.begin(nestedPath, route, iterationValues.length);
+          if (observeLocalRange && conditionRequest && capture) {
+            conditionFrame = { runtimeOwner: element.id, depth: nestedPath.length + 1, budget: capture.budgetForNext };
+          }
+          return capture;
         }
         if (!observeLocalRange) return undefined;
         localLoopInspectionResult = undefined;
         if (++localLoopInvocations !== 1) return undefined;
         const capture = createLocalLoopInspectionCapture(localLoopRequest, { route, iterationCount: iterationValues.length });
-        if (conditionRequest) conditionBudget = capture?.budgetForNext;
+        if (conditionRequest && capture) {
+          conditionFrame = { runtimeOwner: element.id, depth: 1, budget: capture.budgetForNext };
+        }
         return capture;
       };
       type Member = NonNullable<LocalLoopInspectionResult["rows"][number]["member"]>;
@@ -3212,14 +3221,14 @@ export const evaluateElements = (
         return prepared.value;
       };
       const retireCondition = (capture: NonNullable<ReturnType<typeof beginLocalLoopCapture>>,
-        ordinal: number, binder: number, witness: Parameters<typeof capture.retire>[2]) => {
+        ordinal: number, binder: number, witness: Parameters<typeof capture.retire>[2], member?: Member) => {
         const receipt = conditionReceipt;
         conditionReceipt = undefined;
         if (!receipt) capture.retire(ordinal, binder, witness, { kind: "unreached" });
         else if (receipt.ordinal !== ordinal || !receipt.result) capture.finish("aborted");
         else if (receipt.result === "budget") capture.retire(ordinal, binder, witness, { kind: "budget" });
         else if (receipt.result.kind === "success") capture.retire(ordinal, binder, witness,
-          { kind: "success", value: receipt.result.value, nodes: receipt.nodes, probed: true });
+          { kind: "success", value: receipt.result.value, nodes: receipt.nodes, probed: true }, member);
         else capture.retire(ordinal, binder, witness, { kind: receipt.result.kind, nodes: receipt.nodes });
       };
       const retireConstName = (capture: NonNullable<ReturnType<typeof beginLocalLoopCapture>>,
@@ -3355,12 +3364,13 @@ export const evaluateElements = (
               const member = memberFor(prepared);
               const position = context.iterationValue;
               if (member === "failed") {
+                if (observeLocalRange && conditionRequest) conditionReceipt = undefined;
                 localLoopCapture.retire(context.iterationIndex, position, witness, { kind: "failed" });
                 expressionProbe = undefined;
                 return;
               }
-              if (conditionRequest) {
-                retireCondition(localLoopCapture, context.iterationIndex, position, witness);
+              if (observeLocalRange && conditionRequest) {
+                retireCondition(localLoopCapture, context.iterationIndex, position, witness, member);
                 return;
               }
               if (!provenConst || !localConst) {
@@ -3460,6 +3470,10 @@ export const evaluateElements = (
           return "completed";
         });
         const completion = outcome === "completed" ? "complete" : "aborted";
+        if (observeLocalRange && conditionRequest) {
+          conditionFrame = undefined;
+          conditionReceipt = undefined;
+        }
         if (localLoopCapture && (nestedPath || localLoopInvocations === 1)) {
           localLoopInspectionResult = localLoopCapture.finish(completion);
         }
@@ -3541,9 +3555,10 @@ export const evaluateElements = (
           const member = memberFor(iterationVariable.scalarValueOverride);
           if (provenConst && localConst) localRangeFrameObservers?.delete(childAncestorIterationVariables);
           if (member === "failed") {
+            if (observeLocalRange && conditionRequest) conditionReceipt = undefined;
             localLoopCapture.retire(iterationIndex, iterationVariable.value, witness, { kind: "failed" });
-          } else if (conditionRequest) {
-            retireCondition(localLoopCapture, iterationIndex, iterationVariable.value, witness);
+          } else if (observeLocalRange && conditionRequest) {
+            retireCondition(localLoopCapture, iterationIndex, iterationVariable.value, witness, member);
           } else if (provenConst && localConst) {
             const observed = peekSelectedBinding?.(localConst.bindingId);
             if (localConst.kind === "const-expression") {
@@ -3552,6 +3567,10 @@ export const evaluateElements = (
           } else localLoopCapture.retire(iterationIndex, iterationVariable.value, witness,
             { kind: "success", value: member ?? { kind: "number", value: iterationVariable.value }, nodes: 1 }, member);
         }
+      }
+      if (observeLocalRange && conditionRequest) {
+        conditionFrame = undefined;
+        conditionReceipt = undefined;
       }
       if (localLoopCapture && (nestedPath || localLoopInvocations === 1)) localLoopInspectionResult = localLoopCapture.finish("complete");
       return;
