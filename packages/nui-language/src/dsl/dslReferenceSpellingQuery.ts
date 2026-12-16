@@ -1,6 +1,6 @@
 import { rootSimpleRecipeHeaderSpellingSiteAt } from "./dslReferenceSpellingRecipeHeader";
 import { importedModuleCalleeSpellingEdits } from "./dslReferenceSpellingImportedCallee";
-import { localModuleGeometryArgumentSpellingSiteAt } from "./dslReferenceSpellingModuleGeometryArgument";
+import { localModuleSuppliedArgumentSpellingSiteAt } from "./dslReferenceSpellingModuleSuppliedArgument";
 import { localModuleCalleeSpellingSiteAt } from "./dslReferenceSpellingModuleCallee";
 import { moduleExportReferenceSpellingEdits } from "./dslReferenceSpellingModuleExport";
 import { localControlledConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, moduleRecipeNumericSpellingSiteAt, rootModuleNumericArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
@@ -87,7 +87,7 @@ export const queryDslReferenceSpellingEdits = (
       : use?.kind === "typedDeclaration" && use.enclosing ? localGeneratedPropertySpellingSiteAt(source, compiled, useIndex, caret) ??
         localModuleConstInitializerSpellingSiteAt(source, compiled, useIndex, caret)
       : use?.kind === "moduleInstance" ? localModuleCalleeSpellingSiteAt(source, compiled, useIndex, caret) ??
-        localModuleGeometryArgumentSpellingSiteAt(source, compiled, useIndex, caret)
+        localModuleSuppliedArgumentSpellingSiteAt(source, compiled, useIndex, caret)
       : use?.kind === "moduleDefinition" ? localModuleParameterDefaultSpellingSiteAt(source, compiled, useIndex, caret)
       : use?.kind === "print" || use?.kind === "svg" || use?.kind === "place"
         ? outputOrPlacementReferenceSpellingSiteAt(source, compiled, useIndex, caret)

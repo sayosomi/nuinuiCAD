@@ -1,14 +1,15 @@
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
+import { collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
 import { isModuleShorthandArgument } from "./dslModuleParser";
 import { parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { resolveSourceLexicalPathSegments } from "./sourceLexicalNamespaceIndex";
 
-/** A direct supplied drawable keeps its formal slot, authored target and
+/** A directly supplied named value keeps its formal slot, authored target and
  * source order. This is path-only; shorthand and derived points are separate. */
-export const localModuleGeometryArgumentSpellingSiteAt = (
+export const localModuleSuppliedArgumentSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
   const use = compiled.statements[useIndex];
@@ -46,28 +47,46 @@ export const localModuleGeometryArgumentSpellingSiteAt = (
   const candidates = instance.parameterBindings.filter(binding => binding.argumentIndex === argumentIndex);
   const binding = candidates.length === 1 ? candidates[0] : undefined;
   const formal = binding ? definition.parameters[binding.parameterIndex] : undefined;
-  const reference = binding?.value?.kind === "geometry" ? binding.value.reference : undefined;
-  const target = reference?.target;
+  const value = binding?.value;
   const kind = formal?.valueType?.kind;
   const same = (offset: { start: number; end: number } | null | undefined) =>
     offset?.start === arg.valueSpan.start && offset.end === arg.valueSpan.end;
   if (!binding || !formal?.required || formal.parameterIndex !== binding.parameterIndex ||
       formal.name !== arg.label || binding.argumentLabel !== arg.label || binding.parameterName !== arg.label ||
-      (kind !== "point" && kind !== "line") || binding.parameterValueType?.kind !== kind ||
-      binding.state !== "supplied" || binding.usesDefault || !same(binding.argumentSpan) ||
-      reference?.resolution !== "resolved" || reference.source !== arg.value || reference.coordinate !== null ||
-      !same(reference.span) || !same(reference.nameSpan) ||
-      target?.kind !== "sourceGeometry" || target.pointKey !== undefined || target.geometryKind !== kind ||
-      reference.expectedGeometryKind !== kind || indexes.get(target.statementId) !== target.statementIndex ||
-      (target.identity && (target.identity.documentId !== analysis.documentId || target.identity.localIdentity !== target.statementId))) return null;
+      binding.parameterValueType?.kind !== kind || binding.state !== "supplied" ||
+      binding.usesDefault || !same(binding.argumentSpan)) return null;
   const parsed = parseDslSourceReference(arg.value);
   if (parsed.kind !== "valid" || parsed.reference.pathText !== arg.value || parsed.reference.property !== null ||
       parsed.reference.occurrenceIndex !== null) return null;
   const proof = resolveSourceLexicalPathSegments(namespace, useIndex, parsed.reference.path);
   const declaration = proof.segments.at(-1);
-  if (proof.lookup.kind !== "resolved" || declaration?.kind !== "geometry" || declaration.statement.kind !== "element" ||
-      declaration.statement.extractPart || declaration.scopeId !== useScope || declaration.statementId !== target.statementId ||
-      declaration.statementIndex !== target.statementIndex) return null;
+  if (proof.lookup.kind !== "resolved" || !declaration || declaration.scopeId !== useScope ||
+      indexes.get(declaration.statementId) !== declaration.statementIndex) return null;
+  if (value?.kind === "geometry") {
+    const reference = value.reference;
+    const target = reference.target;
+    if ((kind !== "point" && kind !== "line") || reference.resolution !== "resolved" ||
+        reference.source !== arg.value || reference.coordinate !== null || !same(reference.span) || !same(reference.nameSpan) ||
+        target?.kind !== "sourceGeometry" || target.pointKey !== undefined || target.geometryKind !== kind ||
+        reference.expectedGeometryKind !== kind || declaration.kind !== "geometry" ||
+        declaration.statement.kind !== "element" || declaration.statement.extractPart ||
+        declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex ||
+        (target.identity && (target.identity.documentId !== analysis.documentId ||
+          target.identity.localIdentity !== target.statementId))) return null;
+  } else if (value?.kind === "collection") {
+    const arrays = namespace.geometryArraySemanticAnalysis;
+    const semantic = arrays ? collectionValueSemanticForStatement(arrays, declaration.statementIndex) : null;
+    if (formal.valueType?.kind !== "array" || formal.valueType.elementType.kind !== "number" ||
+        binding.parameterValueType?.kind !== "array" || binding.parameterValueType.elementType.kind !== "number" ||
+        value.valueType.kind !== "array" || value.valueType.elementType.kind !== "number" ||
+        value.source !== arg.value || !same(value.span) ||
+        declaration.kind !== "typedDeclaration" || declaration.statement.kind !== "typedDeclaration" ||
+        declaration.statement.bindingKind !== "const" ||
+        !semantic || semantic.statementId !== declaration.statementId || semantic.statementIndex !== declaration.statementIndex ||
+        semantic.ownerModuleDefinitionStatementIndex !== null || semantic.value?.kind !== "literal" ||
+        semantic.declaredValueType?.kind !== "array" || semantic.declaredValueType.elementType.kind !== "number" ||
+        value.targetValueId !== semantic.statementId) return null;
+  } else return null;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
   // The argument scanner cannot distinguish the label's colon from a
   // leading :: without a separator (p:::Group::Point). Do not widen the edit.
