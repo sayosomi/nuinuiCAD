@@ -1,3 +1,4 @@
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
@@ -318,4 +319,65 @@ it("#2486 does not make a later occurrence available to an earlier loop-frame re
       expect(result.errors[0]?.message).not.toContain("binding");
     }
   } finally { await rust.dispose(); }
+});
+
+describe("#2482 numeric field projection of the exact literal root record binder", () => {
+  const head = ["nui 1", "record Pair(x: number, label: string)",
+    'const entries: Pair[] = [Pair(x: 1, label: "one"), Pair(x: 2, label: "two")]'];
+  it.each([
+    { lane: "direct", local: false, shadow: false },
+    { lane: "local const", local: true, shadow: false },
+    { lane: "local const shadowing root record", local: true, shadow: true }
+  ])("$lane reads 11 and 12 in actual TypeScript and Rust", async ({ local, shadow }) => {
+    const lines = [...head, ...(shadow ? ['const item: Pair = Pair(x: 99, label: "unrelated")'] : []),
+      "for item in entries {",
+      ...(local ? ["  const selected: number = item.x + 10"] : []),
+      `  point P = coordinate(x: ${local ? "selected" : "item.x + 10"}, y: 0)`, "}"
+    ];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const doc = fixture.compiled!.doc;
+    const options = optionsFor(fixture);
+    const loop = fixture.elements.find(element => element.type === "forGroup");
+    const point = fixture.elements.find(element => element.name === "P");
+    const record = [...doc.sourceLexicalNamespace!.recordSemanticAnalysis!.definitionsByStatementId.values()]
+      .find(definition => definition.name === "Pair");
+    if (loop?.type !== "forGroup" || !point || !record) throw new Error("missing admitted record owner");
+    const [field] = loop.iterationRecordProjection?.fields ?? [];
+    expect(loop.iterationRecordProjection?.typeIdentity).toBe(record.statementId);
+    expect(field).toMatchObject({ recordStatementId: record.statementId, fieldIndex: 0, type: { kind: "number" } });
+    if (local) {
+      const declaration = lines.indexOf("  const selected: number = item.x + 10");
+      const statementId = doc.statementMap!.statementIdByStatementIndex!.get(declaration)!;
+      const version = options.bindingVersions?.versionsById.get(statementId);
+      expect(version?.initializer).toMatchObject({
+        kind: "binary", left: { kind: "reference", bindingId: field!.bindingId, type: { kind: "number" } }
+      });
+    }
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const rust = immutableRust();
+    try {
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(input)]) {
+        const evaluated = evaluationPayloadToResult(payload);
+        expect(evaluated.errors).toEqual([]);
+        const rows = (evaluated.forGroupGeneratedRows ?? []).filter(row => row.templateElementId === point.id);
+        expect(rows.map(row => [row.iterationIndex, evaluated.computedGeometry.get(row.generatedElementId)])).toEqual([
+          [0, expect.objectContaining({ kind: "point", x: 11, y: 0 })],
+          [1, expect.objectContaining({ kind: "point", x: 12, y: 0 })]
+        ]);
+      }
+    } finally { await rust.dispose(); }
+  });
+
+  it.each([
+    { field: "z", code: "module-record-field-unknown" },
+    { field: "label", code: "scalar-type-mismatch" }
+  ])("reports the authored invalid $field read without a program invariant exception", ({ field, code }) => {
+    const result = compileFreshCanonicalText([...head, "for item in entries {",
+      `  const selected: number = item.${field} + 10`, "  point P = coordinate(x: selected, y: 0)", "}"
+    ].join("\n"));
+    expect(result.status).toBe("fatal");
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", code }));
+  });
 });
