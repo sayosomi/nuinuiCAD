@@ -1,4 +1,5 @@
-import { describe, expect, inject, it } from "vitest";
+import { afterAll, aroundEach, describe, expect, inject, it } from "vitest";
+import { createParityTimingTrace, measureParity } from "./parityTimingTrace";
 import { fixtureFromSource, optionsFor, evaluateWithRustOptions, normalizeParityPayload } from "./evaluationParitySupport";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -6,21 +7,32 @@ import { buildOutputPlan } from "../src/output/outputCore";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const run = (source: string, diagnosticCount = 0) => {
-  const fixture = fixtureFromSource(source, true), options = optionsFor(fixture);
-  expect(fixture.compiled!.diagnostics).toHaveLength(diagnosticCount);
-  const ts = evaluateElementsReferencePayload(fixture.elements, options);
+const timing = createParityTimingTrace();
+if (timing) {
+  aroundEach((runTest, { task }) => timing.runCase(task.id, task.name, runTest));
+  afterAll(timing.finish);
+}
+const run = (source: string, diagnosticCount = 0, timingInfo?: { distance: number; channels: string }) => {
+  const trace = timing?.input(timingInfo);
+  const fixture = measureParity(trace, "compile", () => fixtureFromSource(source, true));
+  const options = measureParity(trace, "options", () => optionsFor(fixture));
+  measureParity(trace, "compile-diagnostics-assert", () => expect(fixture.compiled!.diagnostics).toHaveLength(diagnosticCount));
+  const ts = measureParity(trace, "ts-reference-eval", () => evaluateElementsReferencePayload(fixture.elements, options));
   let rustResult: ReturnType<typeof evaluationPayloadToResult> | undefined;
   if (process.env.VITE_RUN_RUST_PARITY === "1") {
     const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath");
     if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim() === "") {
       throw new Error("extractDeclarationRuntime parity requires the provided rustFixtureParityBinaryPath");
     }
-    const rust = evaluateWithRustOptions(root, fixture.elements, options, { prebuiltBinaryPath });
-    expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));
-    rustResult = evaluationPayloadToResult(rust);
+    const rust = evaluateWithRustOptions(root, fixture.elements, options, { prebuiltBinaryPath, trace });
+    const [normalizedRust, normalizedTs] = measureParity(trace, "normalize", () =>
+      [normalizeParityPayload(rust), normalizeParityPayload(ts)]);
+    measureParity(trace, "strict-parity-assert", () => expect(normalizedRust).toEqual(normalizedTs));
+    rustResult = measureParity(trace, "rust-result-materialize", () => evaluationPayloadToResult(rust));
   }
-  return { fixture, result: evaluationPayloadToResult(ts), rustResult };
+  const result = measureParity(trace, "ts-result-materialize", () => evaluationPayloadToResult(ts));
+  trace?.event("input", "end");
+  return { fixture, result, rustResult, trace };
 };
 
 describe("authored extract declarations", () => {
@@ -446,18 +458,20 @@ point Interior = tangentOffset(line: E.part, base: (1.5625,5.625), curveSide: @c
     ["mixed arc", "const A: path = bezier(start: (0,0), startAngle: 90, startLength: 10, end: (10,0), endAngle: 270, endLength: 10)\nconst B: path = arc(center: (20,0), radius: 10, start: 180, end: 90, direction: @clockwise)\nconst C: path = join(paths: [A,B], closed: false)", "(5,7.5)", "concave", "ベジェ曲線"]
   ])("reports %s for all distance signs through the drawable and pure channels", (_label, source, base, side, message) => {
     for (const distance of [-1, 0, 1]) {
-      const { fixture, result } = run(`nui 1
+      const { fixture, result, trace } = run(`nui 1
 ${source}
 extract E(source: C, parts: [part: start..end])
 point Bad = tangentOffset(line: E.part, base: ${base}, curveSide: @${side}, distance: ${distance})
-const BadPure: point = tangentOffset(line: E.part, base: ${base}, curveSide: @${side}, distance: ${distance})`);
-      const bad = fixture.elements.find(e => e.name === "Bad")!;
-      expect(result.computedGeometry.has(bad.id)).toBe(false);
-      expect(result.errors).toHaveLength(1);
-      expect(result.errors[0].elementId).toBe(bad.id);
-      expect(result.errors[0].message).toContain(message);
-      expect(result.geometryValueErrors).toHaveLength(1);
-      expect(result.geometryValueErrors![0].message).toContain(message);
+const BadPure: point = tangentOffset(line: E.part, base: ${base}, curveSide: @${side}, distance: ${distance})`, 0, { distance, channels: "drawable,pure" });
+      measureParity(trace, "independent-assertions", () => {
+        const bad = fixture.elements.find(e => e.name === "Bad")!;
+        expect(result.computedGeometry.has(bad.id)).toBe(false);
+        expect(result.errors).toHaveLength(1);
+        expect(result.errors[0].elementId).toBe(bad.id);
+        expect(result.errors[0].message).toContain(message);
+        expect(result.geometryValueErrors).toHaveLength(1);
+        expect(result.geometryValueErrors![0].message).toContain(message);
+      });
     }
   });
 

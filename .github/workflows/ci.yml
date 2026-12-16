@@ -455,10 +455,57 @@ jobs:
       - name: Prebuild Rust evaluation test binaries
         run: cargo build --quiet --manifest-path rust-evaluator/Cargo.toml --example evaluate_fixture --bin evaluation_stdio
 
+      - name: Prepare opt-in parity timing diagnostics
+        id: parity_timing
+        continue-on-error: true
+        env:
+          TRACE_SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          trace_dir="$(mktemp -d "$RUNNER_TEMP/extract-timing-$GITHUB_RUN_ATTEMPT.XXXXXXXX")"
+          echo "path=$trace_dir" >> "$GITHUB_OUTPUT"
+          TRACE_CHECKOUT="$(git rev-parse HEAD)" TRACE_TREE="$(git rev-parse HEAD^{tree})" TRACE_DIR="$trace_dir" node --input-type=module <<'NODE'
+          import { writeFileSync } from "node:fs";
+          import { join } from "node:path";
+          const { TRACE_DIR, TRACE_CHECKOUT, TRACE_TREE, TRACE_SOURCE_HEAD, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
+          writeFileSync(join(TRACE_DIR, "metadata.json"), JSON.stringify({
+            version: 1, checkout: TRACE_CHECKOUT, tree: TRACE_TREE, sourceHead: TRACE_SOURCE_HEAD,
+            run: GITHUB_RUN_ID, attempt: GITHUB_RUN_ATTEMPT
+          }) + "\n", { flag: "wx" });
+          NODE
+
       - name: TypeScript/Rust parity
         env:
           VITEST_JUNIT_OUTPUT_FILE: ${{ runner.temp }}/parity.xml
+          NUINUICAD_PARITY_TRACE_DIR: ${{ steps.parity_timing.outputs.path }}
         run: npm run test:parity
+
+      - name: Summarize parity timing diagnostics
+        if: ${{ always() && steps.parity_timing.outputs.path != '' }}
+        continue-on-error: true
+        env:
+          NUINUICAD_PARITY_TRACE_DIR: ${{ steps.parity_timing.outputs.path }}
+        run: |
+          node --import tsx --input-type=module <<'NODE'
+          import { writeFileSync } from "node:fs";
+          import { join } from "node:path";
+          import { summarizeParityTimingTrace } from "./test/parityTimingTrace.ts";
+          const directory = process.env.NUINUICAD_PARITY_TRACE_DIR;
+          const summary = summarizeParityTimingTrace(directory);
+          writeFileSync(join(directory, "summary.json"), JSON.stringify(summary) + "\n", { flag: "wx" });
+          console.log(JSON.stringify(summary));
+          NODE
+
+      - name: Upload parity timing diagnostics
+        if: ${{ always() && steps.parity_timing.outputs.path != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuinuicad-extract-timing-parity-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ steps.parity_timing.outputs.path }}
+            ${{ runner.temp }}/parity.xml
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload structured test results
         if: always()
