@@ -269,13 +269,19 @@ describe("#2486 resolves an explicit generated index through its current loop fr
         expect(geometry(probe.id), engine).toMatchObject([
           { kind: "point", x: localValue, y: 1 }, { kind: "point", x: localValue, y: 1 }
         ]);
-        const coordinates = geometry(consumer.id).flatMap(point => point?.kind === "point" ? [[point.x, point.y]] : []);
-        if (expected.length) expect(result.errors, engine).toEqual([]);
-        else {
+        const consumerRows = rows(consumer.id);
+        const outcomes = geometry(consumer.id);
+        if (expected.length) {
+          expect(result.errors, engine).toEqual([]);
+          expect(consumerRows.map(row => row.occurrencePath.map(step => step.iterationIndex)), engine)
+            .toEqual([[0], [1]]);
+          expect(new Set(consumerRows.map(row => row.generatedElementId)).size, engine).toBe(2);
+          expect(outcomes, engine).toMatchObject(expected.map(x => ({ kind: "point", x, y: 0 })));
+        } else {
           expect(result.errors, engine).not.toEqual([]);
           expect(result.errors.every(error => error.elementName.endsWith("Consumer")), engine).toBe(true);
+          expect(outcomes.every(outcome => outcome === undefined), engine).toBe(true);
         }
-        expect(coordinates, engine).toEqual(expected.map(x => [x, 0]));
       }
     } finally { await rust.dispose(); }
   });
