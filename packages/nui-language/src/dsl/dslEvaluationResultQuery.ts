@@ -1,3 +1,4 @@
+import { proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
 import { materializedRuntimeElementId, type ModuleOrigin } from "./moduleMaterialization";
 import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
 import type { ModuleDefinitionSemantic, ModuleInstanceSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
@@ -1640,101 +1641,10 @@ export const queryDslConditionEvaluationResult = (
     expression: logical.logicalText.slice(selected.node.span.start, selected.node.span.end) };
 };
 
-/** Reads only the selected parsed statement and its existing compiler identities. */
-const sameRuntimePath = (left: readonly string[] | undefined, right: readonly string[]) =>
-  !!left && left.length === right.length && left.every((value, i) => value === right[i]);
-
-const proveModuleInstance = (compiled: CompiledDslDocument, instance: ModuleInstanceSemantic | undefined) => {
-  const semantic = compiled.moduleSemanticAnalysis;
-  const runtime = compiled.moduleRuntimeContext;
-  const materialization = compiled.moduleMaterialization;
-  if (!semantic || !materialization || !instance?.callee || instance.calleeResolution !== "resolved" ||
-      instance.callerModuleDefinitionStatementId !== null ||
-      compiled.statements[instance.statementIndex]?.kind !== "moduleInstance" ||
-      compiled.statementMap?.statementIdByStatementIndex?.get(instance.statementIndex) !== instance.statementId) return null;
-  const callee = instance.callee;
-  const definition = runtime
-    ? runtime.definitionFor(callee.definitionIdentity)
-    : semantic.definitionsByStatementId.get(callee.definitionStatementId);
-  if (!definition || definition.statementId !== callee.definitionStatementId) return null;
-  const path = runtime ? runtime.runtimePathForInstance([], instance) : [instance.statementId];
-  const id = materializedRuntimeElementId("moduleInstance", path);
-  const origin = materialization.originByRuntimeElementId.get(id);
-  const identity = materialization.runtimeIdentityByElementId.get(id);
-  if (origin?.kind !== "moduleInstance" || identity?.kind !== "moduleInstance" ||
-      origin.sourceStatementId !== instance.statementId || origin.sourceStatementIndex !== instance.statementIndex ||
-      origin.moduleDefinitionStatementId !== definition.statementId ||
-      origin.callerModuleDefinitionStatementId !== null || !sameRuntimePath(origin.instancePath, [instance.statementId]) ||
-      !sameRuntimePath(origin.runtimeInstancePath ?? origin.instancePath, path) || !sameRuntimePath(identity.path, path) ||
-      runtime && (!instance.identity || !callee.definitionIdentity ||
-        instance.identity.documentId !== runtime.rootDocumentId ||
-        !origin.sourceIdentity || origin.sourceIdentity.documentId !== instance.identity.documentId ||
-        origin.sourceIdentity.localIdentity !== instance.identity.localIdentity ||
-        !origin.moduleDefinitionIdentity || origin.moduleDefinitionIdentity.documentId !== callee.definitionIdentity.documentId ||
-        origin.moduleDefinitionIdentity.localIdentity !== callee.definitionIdentity.localIdentity)) return null;
-  return { id, path, definition };
-};
-
-const proveModuleScalarBinding = (compiled: CompiledDslDocument, bindingId: string, versionId: string,
-  type: Primitive, statementIndex: number) => {
-  const binding = compiled.bindingAnalysis?.catalog.bindingsById.get(bindingId);
-  const ids = compiled.bindingVersions?.versionIdsByBindingId.get(bindingId);
-  const version = ids?.length === 1 && ids[0] === versionId ? compiled.bindingVersions?.versionsById.get(versionId) : undefined;
-  if (!binding || binding.kind !== "typed" || binding.mutability !== "const" || binding.resolutionMode !== "preResolvedOnly" ||
-      binding.declarationVersionId !== versionId || binding.statementIndex !== statementIndex || binding.declaredType?.kind !== type ||
-      !version || version.kind !== "declare" || version.id !== versionId || version.bindingId !== bindingId ||
-      version.declaredType.kind !== type || version.control.kind !== "linear" || version.control.ownerChain.length !== 0 ||
-      version.initialState.kind === "poisoned" || !version.initializer) return null;
-  return { proof: { bindingId, statementId: versionId, versionId, type }, version, initializer: version.initializer };
-};
-
 const proveModuleExport = (compiled: CompiledDslDocument, node: TypedScalarExpression, site: ModuleScalarReference | undefined) => {
-  const semantic = compiled.moduleSemanticAnalysis;
-  const target = site?.resolution === "resolved" ? site.target : undefined;
-  if (!semantic || node.kind !== "reference" || !site || target?.kind !== "deferredModuleScalarExport" ||
-      !sameSpan(site.nameSpan, node.nameSpan) || !sameSpan(target.referenceSpan, node.span) ||
-      !primitive(target.declaredType.kind) || node.type?.kind !== target.declaredType.kind) return null;
-  const instance = semantic.instancesByStatementId.get(target.instanceStatementId);
-  const selected = proveModuleInstance(compiled, instance);
-  if (!selected || !instance || instance.statementIndex !== target.instanceStatementIndex ||
-      compiled.moduleRuntimeContext && (!target.instanceIdentity || !instance.identity ||
-        target.instanceIdentity.documentId !== instance.identity.documentId ||
-        target.instanceIdentity.localIdentity !== instance.identity.localIdentity ||
-        target.exportedIdentity?.localIdentity !== target.exportedStatementId)) return null;
-  const bindingId = moduleScalarBindingIdFor(selected.path, selected.definition.statementId, target.exportedStatementId);
-  const versionId = moduleScalarDeclarationVersionIdFor(selected.path, selected.definition.statementId, target.exportedStatementId);
-  if (node.bindingId !== bindingId) return null;
-  // The public pre-resolved catalog seed is attached to the call site; the
-  // declaration identity encoded in the runtime binding and version is foreign/local definition-owned.
-  const exported = selected.definition.exports.find(item => item.kind === "scalar" &&
-    item.name === target.exportName && item.exportedStatementId === target.exportedStatementId &&
-    item.exportedStatementIndex === target.exportedStatementIndex);
-  if (!exported || exported.kind !== "scalar" || exported.declaredType.kind !== target.declaredType.kind) return null;
-  const runtime = compiled.moduleRuntimeContext;
-  if (runtime) {
-    const definitionIdentity = instance.callee?.definitionIdentity;
-    const definingDocument = runtime.documentFor(definitionIdentity?.documentId);
-    const declaration = definingDocument?.statements[target.exportedStatementIndex];
-    if (!definitionIdentity || !definingDocument || declaration?.kind !== "typedDeclaration" ||
-        definingDocument.statementIdByStatementIndex.get(target.exportedStatementIndex) !== target.exportedStatementId ||
-        exported.exportedIdentity && (exported.exportedIdentity.documentId !== definitionIdentity.documentId ||
-          exported.exportedIdentity.localIdentity !== target.exportedStatementId)) return null;
-    const slot = exported.sourceSlot;
-    if (slot) {
-      const block = definingDocument.statements[slot.blockStatementIndex];
-      const authored = block?.kind === "moduleExportBlock" ? block.entries[slot.entryIndex] : undefined;
-      if (target.exportedIdentity?.documentId !== definitionIdentity.documentId ||
-          exported.exportedIdentity?.documentId !== definitionIdentity.documentId ||
-          slot.targetStatementId !== target.exportedStatementId || slot.targetStatementIndex !== target.exportedStatementIndex ||
-          selected.definition.sourceExportEntries?.[slot.entryIndex] !== slot ||
-          definingDocument.statementIdByStatementIndex.get(slot.blockStatementIndex) !== slot.blockStatementId ||
-          block?.enclosing?.statementIndex !== selected.definition.statementIndex || authored?.name !== exported.name) return null;
-    } else if (!declaration.exported ||
-        (target.exportedIdentity?.documentId !== definitionIdentity.documentId &&
-          target.exportedIdentity?.documentId !== runtime.rootDocumentId)) return null;
-  }
-  const binding = proveModuleScalarBinding(compiled, bindingId, versionId, target.declaredType.kind, instance.statementIndex);
-  if (!binding) return null;
+  const verified = proveModuleScalarExportIdentity(compiled, node, site);
+  if (!verified) return null;
+  const { binding, selected, exported, target, runtime } = verified;
   const slot = exported.sourceSlot;
   let documentation: ModuleDocumentation | null = null;
   const localBlock = slot && !runtime ? compiled.statements[slot.blockStatementIndex] : undefined;

@@ -52,6 +52,7 @@ export const compilePropertyReferenceSyntax = ({
   spans,
   includeStatement,
   transformationRecipes,
+  sourceRecipeByStatementIndex,
   authoredRoles
 }: {
   statements: readonly DslStatement[];
@@ -60,10 +61,12 @@ export const compilePropertyReferenceSyntax = ({
   spans: DiagnosticSpanContext;
   includeStatement?: DslStatementInclusion;
   transformationRecipes?: readonly TransformationRecipe[];
+  sourceRecipeByStatementIndex?: ReadonlyMap<number, TransformationRecipe>;
   authoredRoles?: true;
 }): PropertyReferenceSyntaxCompilation => {
   const byId = new Map(elements.map((element) => [element.id, element]));
-  const recipeByStatementIndex = new Map(transformationRecipes?.map(recipe => [recipe.sourceStatementIndex, recipe]));
+  const recipeByStatementIndex = sourceRecipeByStatementIndex ?? (transformationRecipes?.length
+    ? new Map(transformationRecipes.map(recipe => [recipe.sourceStatementIndex, recipe] as const)) : undefined);
   const diagnostics: DslDiagnostic[] = [];
 
   statements.forEach((statement, statementIndex) => {
@@ -142,7 +145,7 @@ export const compilePropertyReferenceSyntax = ({
       return attribute ? { start: attribute.valueStart, end: attribute.valueEnd } : null;
     };
     if (statement.kind === "transformation") {
-      const recipe = recipeByStatementIndex.get(statementIndex);
+      const recipe = recipeByStatementIndex?.get(statementIndex);
       if (!recipe) return;
       for (const numeric of transformationNumericInputs(recipe.operation)) {
         const outer = attributeSpan(numeric.argumentKey);

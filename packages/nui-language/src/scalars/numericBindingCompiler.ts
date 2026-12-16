@@ -371,7 +371,7 @@ export const attributeValueSpan = (statement: DslStatement, attrKey: string): Ds
 export const compileNumericBindings = ({
   statements, elementIdByStatementIndex, elements, bindingAnalysis, spans,
   layouts, layoutIdsByStatementIndex, includeStatement, additionalGeometryPropertyResolver, additionalPropertyIssue,
-  resolveGeometryStageSelection, transformationRecipes, materializedNumericBindings, sourceNamespace, additionalGeometryResolver,
+  resolveGeometryStageSelection, transformationRecipes, sourceRecipeByStatementIndex, materializedNumericBindings, sourceNamespace, additionalGeometryResolver,
   stagedRootScalarReferenceRoles
 }: {
   statements: readonly DslStatement[];
@@ -401,6 +401,7 @@ export const compileNumericBindings = ({
    * stable ids and operation paths. Module recipes use per-instance semantic
    * targets from the Module scalar runtime. */
   transformationRecipes?: readonly TransformationRecipe[];
+  sourceRecipeByStatementIndex?: ReadonlyMap<number, TransformationRecipe>;
   /** Already lowered by the canonical Module/source semantic owner. */
   materializedNumericBindings?: readonly { elementId: ElementId; binding: CompiledNumericBinding }[];
 }): NumericBindingCompilation => {
@@ -414,7 +415,8 @@ export const compileNumericBindings = ({
   const layoutById = new Map((layouts ?? []).map((layout) => [layout.id, layout]));
   const candidates: Candidate[] = [];
   const requests: SiteReferenceRequest[] = [];
-  const recipeByStatementIndex = new Map((transformationRecipes ?? []).map((recipe) => [recipe.sourceStatementIndex, recipe] as const));
+  const recipeByStatementIndex = sourceRecipeByStatementIndex ?? (transformationRecipes?.length
+    ? new Map(transformationRecipes.map(recipe => [recipe.sourceStatementIndex, recipe] as const)) : undefined);
 
   const pushCandidate = (
     key: string,
@@ -579,7 +581,7 @@ export const compileNumericBindings = ({
     }
 
     if (statement.kind === "transformation") {
-      const recipe = recipeByStatementIndex.get(statementIndex);
+      const recipe = recipeByStatementIndex?.get(statementIndex);
       const logical = spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
       if (!recipe || !logical) return;
       for (const input of transformationNumericInputs(recipe.operation)) {

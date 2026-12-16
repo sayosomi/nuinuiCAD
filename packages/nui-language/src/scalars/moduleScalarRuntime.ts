@@ -288,7 +288,7 @@ const scalarTypeOf = (type: ModuleDefinitionSemantic["parameters"][number]["type
     : null;
 
 const pathKey = (path: readonly string[]) => encodeIdentityTuple(["instance", ...path]);
-const moduleCollectionValueIdFor = (path: readonly string[], valueId: string) =>
+export const moduleCollectionValueIdFor = (path: readonly string[], valueId: string) =>
   `module-collection:${encodeIdentityTuple([...path, valueId])}`;
 
 const mappedRecordMemberValueIdFor = (collectionValueId: string, index: number): string =>
