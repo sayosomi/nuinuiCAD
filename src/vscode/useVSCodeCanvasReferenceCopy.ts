@@ -51,6 +51,29 @@ export const canvasReferenceCopyPopupFits = (viewport: ViewportSize, top: number
   return batch ? width >= 40 && height >= 44 : width > 0 && height > 0;
 };
 
+/** Check measured, rendered content rather than treating viewport margins as
+ * proof that the opening of the array is visible below a wrapping heading. */
+export const canvasReferenceArrayPreviewIsReadable = (owner: HTMLElement, firstLine: boolean): boolean => {
+  const popup = owner.querySelector<HTMLElement>('[data-canvas-reference-array] [data-canvas-popup-bounded="true"]');
+  const label = popup?.querySelector<HTMLElement>('[role="treeitem"][aria-selected="true"] > strong');
+  if (!popup || !label) return false;
+  const popupStyle = window.getComputedStyle(popup);
+  if (popupStyle.visibility === "hidden" || popupStyle.display === "none") return false;
+  const labelStyle = window.getComputedStyle(label);
+  const fontSize = Number.parseFloat(labelStyle.fontSize) || 14;
+  const lineHeight = Number.parseFloat(labelStyle.lineHeight) || fontSize * 1.2;
+  const clip = popup.getBoundingClientRect();
+  const text = label.getBoundingClientRect();
+  const top = clip.top + popup.clientTop;
+  const bottom = top + popup.clientHeight;
+  const left = clip.left + popup.clientLeft;
+  const right = left + popup.clientWidth;
+  if (Math.min(text.right, right) - Math.max(text.left, left) < fontSize * 1.5) return false;
+  return firstLine
+    ? text.top >= top - 1 && text.top + lineHeight <= bottom + 1 && text.height >= lineHeight - 1
+    : Math.min(text.bottom, bottom) - Math.max(text.top, top) >= lineHeight - 1;
+};
+
 type Proof = CanvasReferenceCopyPreparation & {
   generation: number;
   leaves: readonly CanvasReferenceCopyLeaf[];
@@ -95,7 +118,7 @@ export const useVSCodeCanvasReferenceCopy = ({
   collectBatch: (generation: number, count: number, incarnationId: string) => CanvasReferenceCopyPreparation | null;
   post?: (message: CanvasReferenceCopyFromWebview) => void;
   isCurrent: (preparation: CanvasReferenceCopyPreparation) => boolean;
-  popupFits: (batch?: true) => boolean;
+  popupFits: (batch?: true, requireRenderedPreview?: true) => boolean;
 }) => {
   const generation = useRef(0);
   const proofRef = useRef<Proof | null>(null);
@@ -174,7 +197,7 @@ export const useVSCodeCanvasReferenceCopy = ({
     if (request.proof !== proof || !isCurrent(proof) || isEditableFocusTarget(document.activeElement)) { cancel(); return; }
     if (proof.batch ? leafKey !== CANVAS_REFERENCE_COPY_ARRAY_KEY || !request.batchPresentation :
         !proof.leaves.some(leaf => leaf.key === leafKey)) return;
-    if (request.batchPresentation?.kind === "preview" && !popupFits(true)) { cancel(); return; }
+    if (request.batchPresentation?.kind === "preview" && !popupFits(true, true)) { cancel(); return; }
     request.chosen = leafKey;
     post?.({
       type: "canvasReferenceCopyLeaf", requestId: request.id, generation: proof.generation, leafKey
@@ -294,7 +317,7 @@ export const useVSCodeCanvasReferenceCopy = ({
         reject(message.requestId);
         return;
       }
-      if (request.batchPresentation?.kind === "preview" && !popupFits(true)) { cancel(); return; }
+      if (request.batchPresentation?.kind === "preview" && !popupFits(true, true)) { cancel(); return; }
       post?.({ ...message, type: "canvasReferenceCopyConfirmed" });
     }
   }, [advanceBatchRequest, cancel, choose, collectBatch, incarnationId, isCurrent, popupFits, post, retire, stop]);

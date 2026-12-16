@@ -3539,6 +3539,7 @@ describe("VS Code production document lifecycle", () => {
         expect(within(tree).getAllByRole("treeitem")).toEqual([row]);
         expect(within(tree).getByRole("heading", { name: `${count} references` })).toBeVisible();
         expect(row).toHaveAttribute("aria-selected", "true");
+        await vi.waitFor(() => expect(row.closest("[data-canvas-reference-array]")).toHaveAttribute("data-array-preview-presented", "true"));
         expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(beforeInvocation);
         await act(async () => {
           if (mode === "click") fireEvent.click(row);

@@ -1,6 +1,6 @@
 import { createRef } from "react";
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
 import { VSCodeCanvasReferenceCopyPopup } from "./VSCodeCanvasReferenceCopyPopup";
 import { CANVAS_REFERENCE_COPY_ARRAY_KEY } from "./canvasReferenceCopyProtocol";
@@ -22,6 +22,28 @@ const propertyLeaves = properties.map(property => ({
   sourceText: `Straight.${property}`,
   presentation: { kind: "numericProperty", label: "Straight", reference: base, subgeometry: { kind: "body" }, properties: [property] }
 } satisfies CanvasReferenceCopyLeaf));
+const batchLayout = ({ popupWidth = 220, popupHeight = 116, labelTop = 38, labelHeight = 20 } = {}) => {
+  const bounds = (x: number, y: number, width: number, height: number) =>
+    ({ x, y, width, height, left: x, right: x + width, top: y, bottom: y + height, toJSON: () => ({}) }) as DOMRect;
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.matches('[data-canvas-popup-bounded="true"]') ? popupHeight : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+    return this.matches('[data-canvas-popup-bounded="true"]') ? popupWidth : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.matches('[data-canvas-popup-bounded="true"]')) return bounds(0, 0, popupWidth, popupHeight);
+    const popup = this.closest<HTMLElement>('[data-canvas-popup-bounded="true"]');
+    if (popup && this.matches('[role="treeitem"], [role="treeitem"] > strong')) {
+      return bounds(8, labelTop - popup.scrollTop, popupWidth - 16, labelHeight);
+    }
+    return bounds(0, 0, 240, 188);
+  });
+};
+const presented = (row: HTMLElement) => waitFor(() =>
+  expect(row.closest("[data-canvas-reference-array]")).toHaveAttribute("data-array-preview-presented", "true"));
+afterEach(() => vi.restoreAllMocks());
+
 const fixture = (copyLeaves: readonly CanvasReferenceCopyLeaf[] = [...leaves, ...propertyLeaves],
   batchPreview?: { count: number; text: string }, viewportSize = { width: 240, height: 188 }) => {
   const ref = createRef<HTMLDivElement>();
@@ -147,13 +169,16 @@ it("cancels on Escape or outside pointer without activating a leaf or selecting 
 });
 
 
-it.each([["en", "3 references"], ["ja", "3件の参照"]])("#2246 displays a single selected array in %s", (locale, heading) => {
+it.each([["en", "3 references"], ["ja", "3件の参照"]])("#2246 displays a single selected array in %s", async (locale, heading) => {
+  batchLayout();
   const previous = document.documentElement.lang;
   document.documentElement.lang = locale;
   try {
     const text = "[Root.Out, G1::I.Out, G2::I.Out]";
     const { onChoose, onCancel } = fixture([], { count: 3, text });
     const row = screen.getByRole("treeitem", { name: text });
+    await presented(row);
+    expect(screen.getByRole("tree")).toHaveFocus();
     expect(screen.getByRole("heading", { name: heading })).toBeVisible();
     expect(screen.getAllByRole("treeitem")).toEqual([row]);
     expect(row).toHaveAttribute("aria-selected", "true");
@@ -176,12 +201,14 @@ it("#2246 never shows an array candidate without room to display it", () => {
   expect(onChoose).not.toHaveBeenCalled();
 });
 
-it("#2246 preserves the full long array, consumes popup wheel, and cancels when narrowed", () => {
+it("#2246 preserves the full long array, consumes popup wheel, and cancels when narrowed", async () => {
+  batchLayout({ labelHeight: 720 });
   const names = Array.from({ length: 48 }, (_, i) => `Group${i}::PatternPiece${i}.Connector`);
   const text = `[${names.join(", ")}]`;
   const { resize, onChoose, onCancel, onBackgroundWheel } = fixture([], { count: names.length, text });
   const row = screen.getByRole("treeitem", { name: text });
   const popup = row.closest<HTMLElement>('[data-canvas-popup-bounded="true"]')!;
+  await presented(row);
   expect(row).toHaveTextContent(text);
   expect(popup.scrollTop).toBe(0);
   Object.defineProperties(popup, {
@@ -199,4 +226,16 @@ it("#2246 preserves the full long array, consumes popup wheel, and cancels when 
   expect(screen.queryByRole("treeitem")).toBeNull();
   expect(onCancel).toHaveBeenCalledOnce();
   expect(onChoose).not.toHaveBeenCalled();
+});
+
+it("#2246 rejects Enter if the wrapping heading hides the first candidate line", async () => {
+  // Dimension-only fit passes: 56-16 = 40 px, 116-56-16 = 44 px.
+  // Measured layout puts the label below that entire initial aperture.
+  batchLayout({ popupWidth: 40, popupHeight: 44, labelTop: 53, labelHeight: 38 });
+  const { onChoose, onCancel } = fixture([], { count: 2, text: "[A, B]" }, { width: 56, height: 116 });
+  const row = screen.getByRole("treeitem", { name: "[A, B]" });
+  fireEvent.keyDown(screen.getByRole("tree"), { key: "Enter" });
+  expect(onChoose).not.toHaveBeenCalled();
+  await waitFor(() => expect(onCancel).toHaveBeenCalled());
+  expect(row.closest("[data-canvas-reference-array]")).not.toHaveAttribute("data-array-preview-presented");
 });

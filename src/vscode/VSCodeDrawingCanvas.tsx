@@ -15,7 +15,7 @@ import {
   generatedCanvasReferenceName, generatedCanvasReferenceRoots,
   referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence
 } from "../model/referencePickCandidates";
-import { canvasReferenceCopyPopupFits, sameLiveGeneratedCopyAuthority, useVSCodeCanvasReferenceCopy, type CanvasReferenceCopyPreparation } from "./useVSCodeCanvasReferenceCopy";
+import { canvasReferenceArrayPreviewIsReadable, canvasReferenceCopyPopupFits, sameLiveGeneratedCopyAuthority, useVSCodeCanvasReferenceCopy, type CanvasReferenceCopyPreparation } from "./useVSCodeCanvasReferenceCopy";
 import { VSCodeCanvasReferenceCopyPopup } from "./VSCodeCanvasReferenceCopyPopup";
 import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import { canvasImageSourceUrl } from "./canvasImageResources";
@@ -1711,13 +1711,13 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         ui.selectedElementId !== selected || ui.selectedElementIds.length !== 1 || ui.selectedElementIds[0] !== selected) return false;
       return true;
     }, [currentSelectionGeneration, isCanvasReferenceCopyAuthorityCurrent]);
-    const copyPopupFits = useCallback((batch?: true) => {
+    const copyPopupFits = useCallback((batch?: true, requireRenderedPreview?: true) => {
       const viewport = canvasFocusRef.current;
       return Boolean(viewport && canvasReferenceCopyPopupFits(
         { width: viewport.clientWidth, height: viewport.clientHeight },
         viewport.querySelector(".canvas-mode-chrome")?.getBoundingClientRect().height ?? 0,
         batch
-      ));
+      ) && (!requireRenderedPreview || canvasReferenceArrayPreviewIsReadable(viewport, false)));
     }, [canvasFocusRef]);
     const referenceCopy = useVSCodeCanvasReferenceCopy({
       preparation: copyPreparation, collectBatch: collectBatchCopy, incarnationId: surfaceFeedbackIncarnationId,
@@ -2702,6 +2702,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       }) ? <PickModeStatus /> : null,
       renderHostDrawingOverlay: referenceCopy.popup ? (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <VSCodeCanvasReferenceCopyPopup
+          key={referenceCopy.popup!.id}
           key={referenceCopy.popup!.id}
           viewportSize={viewportSize}
           visibleTopInset={layout.canvasModeChromeHeight}
