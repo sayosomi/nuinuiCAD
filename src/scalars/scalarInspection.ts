@@ -659,7 +659,12 @@ export const parseScalarInspectionResult = (value: unknown): ScalarInspectionRes
       !Array.isArray(nodes) || !nodes.length || nodes.length +
         (selector.mode === "transformation" ? selector.targets.length : 0) > MAX_NODES) return undefined;
   let bytes = resultShellBytes(selector, ownerRoot);
-  const seen = new Set<string>();
+  const seen = new Map<string, Value["kind"]>();
+  // Geometry property evaluation can publish its actual scalar index subtree
+  // in an ordinary numeric declaration. This only parses the response shape;
+  // the Source reader still proves each returned edge against the authored AST.
+  const ordinaryNumeric = selector.mode === "ordinary" && selector.ownerKind === undefined &&
+    ownerRoot.kind === "number";
   const retained: ScalarInspectionNode[] = [];
   for (const node of nodes) {
     if (!keys(node, ["path", "span", "value"]) || !spanValid(node.span) ||
@@ -668,7 +673,8 @@ export const parseScalarInspectionResult = (value: unknown): ScalarInspectionRes
     let pathBytes = 2;
     for (let index = 0; index < node.path.length; index++) {
       const role = node.path[index];
-      if (!roleValid(role) || role.role === "index" && (selector.ownerKind !== undefined || selector.mode !== "ordered")) return undefined;
+      if (!roleValid(role) || role.role === "index" &&
+          (selector.ownerKind !== undefined || selector.mode !== "ordered" && !ordinaryNumeric)) return undefined;
       pathBytes = appendedRoleBytes(pathBytes, role, index);
       if (pathBytes > MAX_BYTES) return undefined;
     }
@@ -681,10 +687,13 @@ export const parseScalarInspectionResult = (value: unknown): ScalarInspectionRes
       codes.push("index" in role ? `${role.role}:${role.index}` : role.role);
     }
     const identity = codes.join("/");
+    const parent = seen.get(codes.slice(0, -1).join("/"));
     if (seen.has(identity) || (!path.length
       ? retained.length > 0 || !sameSpan(node.span, selector.targetSpan)
-      : retained.length === 0 || !seen.has(codes.slice(0, -1).join("/")))) return undefined;
-    seen.add(identity);
+      : retained.length === 0 || parent === undefined)) return undefined;
+    if (ordinaryNumeric && path.at(-1)?.role === "index" &&
+        (parent !== "number" || node.value.kind !== "number")) return undefined;
+    seen.set(identity, node.value.kind);
     retained.push({ path, span: node.span, value: node.value });
   }
   if (selector.ownerKind === "drawableNumericLiteral" &&
