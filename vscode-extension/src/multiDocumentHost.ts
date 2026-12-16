@@ -992,6 +992,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     for (const state of this.rootByDocumentId.values()) {
       const proof = state.sourceHoverProof;
       if (!proof?.pending.delete(observation)) continue;
+      // The graph owner ignores an older event from another URI once a
+      // newer event exists for the same canonical identity. Do the same only
+      // when this older URI was itself verified to still resolve to that
+      // identity; unavailable reads and retargeted aliases still fail closed.
+      if (verifiedOutcome?.kind === "snapshot" && previousDocumentId === documentId &&
+          this.latestSavedObservationByDocumentId.get(documentId) !== observation) continue;
       const fingerprint = proof.graph.dependencyFingerprints.get(documentId);
       if (verifiedOutcome?.kind !== "snapshot" || previousDocumentId !== documentId ||
           fingerprint !== verifiedOutcome.snapshot.savedSourceFingerprint ||

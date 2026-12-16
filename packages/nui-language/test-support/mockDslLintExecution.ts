@@ -4,7 +4,8 @@ const execution = vi.hoisted(() => ({
   enabled: false,
   depth: 0,
   lint: [] as string[],
-  lintIndex: [] as string[]
+  lintIndex: [] as string[],
+  onOccurrenceIndex: undefined as (() => void) | undefined
 }));
 
 vi.mock("../src/dsl/dslLintDiagnostics", async (importOriginal) => {
@@ -29,6 +30,7 @@ vi.mock("../src/dsl/dslSemanticOccurrenceIndex", async (importOriginal) => {
   return {
     ...actual,
     createDslSemanticOccurrenceIndex: (...args: Parameters<typeof actual.createDslSemanticOccurrenceIndex>) => {
+      execution.onOccurrenceIndex?.();
       if (execution.depth > 0) execution.lintIndex.push(args[0].spans.sourceMap.source);
       return actual.createDslSemanticOccurrenceIndex(...args);
     }
@@ -44,4 +46,8 @@ export const resetDslLintCallsForTest = (enabled = true) => {
   execution.enabled = enabled;
   execution.lint.length = 0;
   execution.lintIndex.length = 0;
+};
+
+export const setOccurrenceIndexObserverForTest = (observer?: () => void): void => {
+  execution.onOccurrenceIndex = observer;
 };

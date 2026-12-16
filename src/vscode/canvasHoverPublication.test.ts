@@ -6,13 +6,14 @@ import { canvasHoverCompletionIsCurrent, createCanvasHoverPublisher, localCanvas
 describe("completed Canvas Hover publication", () => {
   it("builds once, revokes in order, and requalifies the same rows without resending", () => {
     const post = vi.fn();
-    const publish = createCanvasHoverPublisher(post);
+    const { publish, acknowledge } = createCanvasHoverPublisher(post);
     const source = { sourceGeneration: 1, documentVersion: 7, incarnationId: "first" };
     const result: EvaluationResult = { computedGeometry: new Map(), errors: [], warnings: [] };
     const targets = vi.fn(() => []);
     const complete = { result, artifact: {}, evaluation: { kind: "local" as const }, targets };
     publish(source, undefined);
     publish(source, complete);
+    acknowledge({ ...source, type: "canvasHoverReceipt", builtAt: 1 });
     publish({ ...source }, { ...complete });
     publish(source, undefined);
     publish(source, undefined);
@@ -27,6 +28,25 @@ describe("completed Canvas Hover publication", () => {
     ]);
     publish({ ...source, incarnationId: "replacement" }, complete);
     expect(targets).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers rows not admitted in the previous visibility authority without rebuilding them", () => {
+    const post = vi.fn();
+    const { publish, acknowledge } = createCanvasHoverPublisher(post);
+    const source = { sourceGeneration: 1, documentVersion: 5, incarnationId: "retained-webview" };
+    const targets = vi.fn(() => []);
+    const complete = { result: { computedGeometry: new Map(), errors: [], warnings: [] },
+      artifact: {}, evaluation: { kind: "local" as const }, targets };
+    publish(source, complete);
+    const revealed = { ...source, sourceGeneration: 2 };
+    publish(revealed, complete);
+    acknowledge({ ...source, type: "canvasHoverReceipt", builtAt: 1 }); // Too late for the old authority.
+    acknowledge({ ...revealed, type: "canvasHoverReceipt", builtAt: 2 });
+    publish({ ...source, sourceGeneration: 3 }, complete);
+    expect(targets).toHaveBeenCalledOnce();
+    expect(post.mock.calls.map(([message]) => [message.status, message.sequence, message.builtAt])).toEqual([
+      ["current", 1, undefined], ["current", 2, undefined], ["requalified", 3, 2]
+    ]);
   });
 
   it("matches separate compiler identities by authored ownership, not ID or name", () => {

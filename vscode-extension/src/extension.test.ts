@@ -8597,9 +8597,13 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it.each(["local", "identity", "imported"] as const)("#1917 renders accepted Canvas completion through registered Hover (%s)", async mode => {
-    const imported = mode === "imported";
-    const hasImport = mode !== "local";
+  it.each(["local", "identity", "imported", "hidden-first", "reference", "fallback", "fatal-rust", "partial"] as const)("#1917 renders accepted Canvas completion through registered Hover (%s)", async mode => {
+    const imported = mode === "imported" || mode === "partial";
+    const hasImport = imported || mode === "identity";
+    const hiddenFirst = mode === "hidden-first";
+    const scalarFailure = mode === "fatal-rust";
+    const previousEngine = process.env.VITE_EVALUATION_ENGINE;
+    if (mode === "reference") vi.stubEnv("VITE_EVALUATION_ENGINE", "reference");
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-1917-actual-")));
     const rootPath = join(directory, "root.nui");
     const libraryPath = join(directory, "library.nui");
@@ -8610,10 +8614,19 @@ describe("VS Code production document lifecycle", () => {
     const root = (x: number, y: number) => [
       "nui 1",
       ...(hasImport ? ['import "./library.nui" as lib'] : []),
-      imported ? "instance I = lib::Marker()" : `point P = coordinate(x: ${x}, y: ${y})`,
+      ...(scalarFailure ? [`const width: number = ${x}`, `point P = coordinate(x: width, y: ${y})`] : []),
+      ...(imported ? ["instance I = lib::Marker()"] : []),
+      ...(!scalarFailure && mode !== "imported" ? [`point P = coordinate(x: ${x}, y: ${y})`] : []),
       "point O = coordinate(x: 0, y: 0)",
-      `line OP = segment(start: O, end: ${imported ? "I.Tip" : "P"})`,
-      ...(!imported ? ["line Seam = offset(sources: [OP], distance: 1, side: @right, closed: false, suppressTrimWarnings: false)"] : [])
+      `line OP = segment(start: O, end: ${mode === "imported" ? "I.Tip" : "P"})`,
+      ...((mode === "local" || mode === "identity") ?
+        ["line Seam = offset(sources: [OP], distance: 1, side: @right, closed: false, suppressTrimWarnings: false)"] : []),
+      ...(mode === "partial" ? [
+        "line L = segment(start: (0, 0), end: (100, 0))",
+        "extract E(source: L, parts: [whole: start..end])",
+        "transformCopy C(startPoint: (0, 0), parts: [good: E.whole, bad: E.whole])",
+        "line Dependent = segment(start: C.bad#end, end: (0, 80))"
+      ] : [])
     ].join("\n");
     const original = root(3, 4);
     const document = documentFor(rootPath, `file://${rootPath}`, original);
@@ -8633,7 +8646,15 @@ describe("VS Code production document lifecycle", () => {
       configurable: true, writable: true, value: class { observe() {} disconnect() {} }
     });
     const previousApi = vscodeWebviewApi();
-    const rustRequests = vi.fn(rust.evaluateInput);
+    let releaseFirst = () => {};
+    const firstHeld = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const rustRequests = vi.fn(async (input: Parameters<typeof rust.evaluateInput>[0]) => {
+      if (mode === "fallback" || scalarFailure) throw new Error("deliberate ordinary Rust transport failure");
+      const result = await rust.evaluateInput(input);
+      if (hiddenFirst) await firstHeld;
+      return result;
+    });
+    const outbound: ExtensionToVscodeMessage[] = [];
     const inbound: VscodeToExtensionMessage[] = [];
     const errors: unknown[] = [];
     const jobs = new Set<Promise<unknown>>();
@@ -8644,6 +8665,8 @@ describe("VS Code production document lifecycle", () => {
     try {
       await writeFile(rootPath, original);
       if (hasImport) await writeFile(libraryPath, lib(3, 4));
+      if (mode === "imported") await symlink(libraryPath, join(directory, "same-library.nui"));
+      copyTestReferenceRoles.staged = scalarFailure || mode === "partial";
       mocks.evaluateRust = rustRequests;
       mocks.registerHoverProvider = (_selector, provider) => { registered = provider; return disposable(); };
       context = setup(false, editor, [document], undefined, () => host.start(),
@@ -8651,6 +8674,7 @@ describe("VS Code production document lifecycle", () => {
       const canvas = panel = openPanelFor(editor);
       const deliver = rawMessageHandlerFor(canvas);
       canvas.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        outbound.push(message);
         const data = JSON.parse(JSON.stringify(message));
         queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message", { data }))));
         return Promise.resolve(true);
@@ -8681,8 +8705,33 @@ describe("VS Code production document lifecycle", () => {
       expect(JSON.stringify(await hover())).toContain("Geometry unavailable");
       mounted = render(createElement(VSCodeApp, { api }));
       const current = () => inbound.filter(message => message.type === "canvasHoverPublication" && message.status === "current");
+      if (scalarFailure) {
+        await vi.waitFor(() => expect(outbound.some(message => message.type === "rustEvaluationError")).toBe(true));
+        expect(rustRequests.mock.calls.some(([input]) => !!input.scalarProgram)).toBe(true);
+        expect(JSON.stringify(await hover())).toContain("Geometry unavailable");
+        expect(current()).toHaveLength(0);
+        return;
+      }
+      if (hiddenFirst) {
+        await vi.waitFor(() => expect(rustRequests).toHaveBeenCalledOnce());
+        await act(async () => { canvas.visible = false; emitPanelViewState(canvas); releaseFirst(); });
+        await vi.waitFor(() => expect(current()).toHaveLength(1));
+        expect(outbound.some(message => message.type === "canvasHoverReceipt")).toBe(false);
+        expect(JSON.stringify(await hover()) ?? "").not.toMatch(/5(?:\.0+)? mm/);
+        await act(async () => { canvas.visible = true; emitPanelViewState(canvas); });
+        await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/5(?:\.0+)? mm/));
+        expect(current()).toHaveLength(2);
+        expect(rustRequests).toHaveBeenCalledOnce();
+        expect(errors).toEqual([]);
+        return;
+      }
       await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/5(?:\.0+)? mm/));
-      expect(rustRequests.mock.calls.length).toBeGreaterThan(0);
+      if (mode === "reference") expect(rustRequests).not.toHaveBeenCalled();
+      else expect(rustRequests.mock.calls.length).toBeGreaterThan(0);
+      if (mode === "fallback") {
+        expect(rustRequests.mock.calls.every(([input]) => input.scalarProgram === undefined)).toBe(true);
+        expect(outbound.some(message => message.type === "rustEvaluationError")).toBe(true);
+      }
       expect(current()).toHaveLength(1);
       const first = current()[0];
       if (!first || first.type !== "canvasHoverPublication" || first.status !== "current") throw new Error("Missing initial completion");
@@ -8706,6 +8755,30 @@ describe("VS Code production document lifecycle", () => {
       expect(rustRequests.mock.calls.length).toBe(requestCount);
       expect(inbound).toContainEqual(expect.objectContaining({ type: "canvasHoverPublication", status: "requalified" }));
 
+      if (mode === "partial") {
+        const dependent = JSON.stringify(await hover("Dependent"))?.replaceAll(String.fromCharCode(92), "");
+        expect(dependent).toContain("128.06 mm");
+        document.setSourceText(original.replace("bad: E.whole", "bad: E.Missing"));
+        document.version += 1;
+        document.isDirty = true;
+        await act(async () => { emitDocumentChange(document); });
+        const ownership = await vi.waitFor(() => {
+          const publication = outbound.findLast(message => message.type === "multiDocumentGraphPublication" &&
+            message.status === "current" && message.documentVersion === document.version);
+          expect(publication).toMatchObject({ canvasRuntime: { partialEvaluation: true, evaluationOnly: true } });
+          if (publication?.type !== "multiDocumentGraphPublication" || publication.status !== "current" ||
+              !publication.canvasRuntime) throw new Error("Expected partial current runtime");
+          return publication.canvasRuntime;
+        });
+        const dependentId = ownership.preparedRustEvaluation.input.elements.find(element => element.name === "Dependent")?.id;
+        expect(dependentId).toBeDefined();
+        await vi.waitFor(() => expect(outbound.some(message => message.type === "rustEvaluationResponse" &&
+          message.retainedErrorGeometry?.some(element => element.elementId === dependentId))).toBe(true));
+        await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/5(?:\.0+)? mm/));
+        expect((JSON.stringify(await hover("Dependent")) ?? "").replaceAll(String.fromCharCode(92), "")).not.toContain("128.06 mm");
+        expect(errors).toEqual([]);
+        return;
+      }
       if (imported) {
         const notifications: unknown[] = [];
         const observe = host.onSavedDiagnosticObservationChanged(() => notifications.push(hover()));
@@ -8726,12 +8799,82 @@ describe("VS Code production document lifecycle", () => {
           await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/5(?:\.0+)? mm/));
           expect(rustRequests.mock.calls.length).toBe(requestsBeforeNoOp);
           expect(current()).toHaveLength(1);
+
+          // The earlier URI reads changed bytes and is delayed. A different
+          // alias of that same canonical file wins with the original bytes.
+          // Its same-byte verdict must not be poisoned by the older outcome.
+          const readFile = vscode.workspace.fs.readFile.bind(vscode.workspace.fs);
+          let captured = () => {};
+          const capturedFirst = new Promise<void>(resolve => { captured = resolve; });
+          let releaseOld = () => {};
+          const oldRelease = new Promise<void>(resolve => { releaseOld = resolve; });
+          let hold = true;
+          const spy = vi.spyOn(vscode.workspace.fs, "readFile").mockImplementation(async uri => {
+            const bytes = await readFile(uri);
+            if (hold && uri.fsPath === libraryPath) {
+              hold = false;
+              captured();
+              await oldRelease;
+            }
+            return bytes;
+          });
+          try {
+            await writeFile(libraryPath, lib(9, 12));
+            witness();
+            await capturedFirst;
+            await writeFile(libraryPath, lib(3, 4));
+            mocks.savedFileWatchers.at(-1)?.change?.(vscode.Uri.file(join(directory, "same-library.nui")));
+            await vi.waitFor(() => expect(spy.mock.calls.some(([uri]) => uri.fsPath.endsWith("/same-library.nui"))).toBe(true));
+            expect(JSON.stringify(await hover()) ?? "").not.toMatch(/5(?:\.0+)? mm/);
+            releaseOld();
+            await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/5(?:\.0+)? mm/));
+            expect(rustRequests.mock.calls.length).toBe(requestsBeforeNoOp);
+            expect(current()).toHaveLength(1);
+          } finally {
+            releaseOld();
+            spy.mockRestore();
+          }
           await writeFile(libraryPath, lib(6, 8));
           witness();
           expect(JSON.stringify(await hover()) ?? "").not.toMatch(/5(?:\.0+)? mm/);
           expect(document.version).toBe(version);
           await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/10(?:\.0+)? mm/));
-          expect(notifications.length).toBeGreaterThanOrEqual(4);
+          // Dirty text in a separately opened dependency cannot replace its
+          // saved fingerprint or become numeric Hover data.
+          const dirty = documentFor(libraryPath, `file://${libraryPath}`, lib(8, 15));
+          dirty.languageId = "nui";
+          dirty.isDirty = true;
+          await act(async () => {
+            mocks.textDocuments = [document, dirty];
+            emitDocumentOpen(dirty);
+          });
+          await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/10(?:\.0+)? mm/));
+          expect(JSON.stringify(await hover())).not.toMatch(/17(?:\.0+)? mm/);
+
+          await rm(libraryPath);
+          mocks.savedFileWatchers.at(-1)?.delete?.(vscode.Uri.file(libraryPath));
+          expect(JSON.stringify(await hover()) ?? "").not.toMatch(/10(?:\.0+)? mm/);
+          await vi.waitFor(() => {
+            const state = host.diagnosticsStateFor(document as unknown as vscode.TextDocument);
+            expect(state).toMatchObject({ status: "current", owner: "multi-document", snapshot: { graph: { valid: false } } });
+          });
+          expect(JSON.stringify(await hover()) ?? "").not.toMatch(/10(?:\.0+)? mm/);
+          await writeFile(libraryPath, lib(8, 15));
+          mocks.savedFileWatchers.at(-1)?.create?.(vscode.Uri.file(libraryPath));
+          await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/17(?:\.0+)? mm/));
+
+          // Replace the imported path with a different canonical file. The
+          // root's Source text and version stay unchanged.
+          const replacement = join(directory, "replacement-library.nui");
+          const replacementLink = join(directory, "replacement-link.nui");
+          await writeFile(replacement, lib(12, 16));
+          await symlink(replacement, replacementLink);
+          await rename(replacementLink, libraryPath);
+          witness();
+          expect(JSON.stringify(await hover()) ?? "").not.toMatch(/17(?:\.0+)? mm/);
+          await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/20(?:\.0+)? mm/));
+          expect(document.version).toBe(version);
+          expect(notifications.length).toBeGreaterThanOrEqual(10);
         } finally {
           observe.dispose();
         }
@@ -8750,6 +8893,10 @@ describe("VS Code production document lifecycle", () => {
         await deliver({ ...first, sequence: first.sequence + 99 });
         expect(JSON.stringify(await hover())).not.toMatch(/5(?:\.0+)? mm/);
         await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/10(?:\.0+)? mm/));
+        if (mode === "reference" || mode === "fallback") {
+          expect(errors).toEqual([]);
+          return;
+        }
         const md = (await hover("Seam"))?.contents as unknown as { value?: string } | undefined;
         const encoded = /command:nuinuiCAD\.hover\.revealSourceReference\?([^)]*)/.exec(md?.value ?? "")?.[1];
         expect(encoded, md?.value).toBeTruthy();
@@ -8779,6 +8926,9 @@ describe("VS Code production document lifecycle", () => {
       }
       expect(errors).toEqual([]);
     } finally {
+      releaseFirst();
+      copyTestReferenceRoles.staged = false;
+      if (mode === "reference") vi.stubEnv("VITE_EVALUATION_ENGINE", previousEngine);
       mounted?.unmount();
       await Promise.allSettled([...jobs]);
       panel?.dispose();
@@ -15301,6 +15451,7 @@ describe("VS Code production document lifecycle", () => {
     expect(reopened).not.toBe(panelA);
     expect(reopened.webview.postMessage).toHaveBeenCalledWith({
       type: "replaceTextDocument",
+      hoverSourceGeneration: expect.any(Number),
       imageResources: {},
       sourceText: "nui 1\n// reopened\n",
       documentVersion: 4,
@@ -15332,6 +15483,7 @@ describe("VS Code production document lifecycle", () => {
     expect(panelB).not.toBe(panelA);
     expect(panelB.webview.postMessage).toHaveBeenCalledWith({
       type: "replaceTextDocument",
+      hoverSourceGeneration: expect.any(Number),
       imageResources: {},
       sourceText: "nui 1\n// panel reopened\n",
       documentVersion: 6,
@@ -15355,6 +15507,7 @@ describe("VS Code production document lifecycle", () => {
     expect(mocks.activeTextEditor!.edit).not.toHaveBeenCalled();
     expect(panel.webview.postMessage).toHaveBeenCalledWith({
       type: "replaceTextDocument",
+      hoverSourceGeneration: expect.any(Number),
       imageResources: {},
       sourceText: "nui 1\n// authoritative\n",
       documentVersion: 2,
@@ -15588,6 +15741,7 @@ describe("VS Code production document lifecycle", () => {
     expect(panel.webview.postMessage.mock.calls.filter(([message]) => message?.type === "commitText")).toEqual([
       [{
         type: "commitText",
+        hoverSourceGeneration: expect.any(Number),
         imageResources: {},
         sourceText: postDrag,
         documentVersion: 2,
@@ -17137,6 +17291,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     await messageHandlerFor(panel)({ type: "webviewReady" });
     expect(panel.webview.postMessage).toHaveBeenCalledWith({
       type: "replaceTextDocument",
+      hoverSourceGeneration: expect.any(Number),
       imageResources: {},
       sourceText: source,
       documentVersion: 1,

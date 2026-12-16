@@ -40,3 +40,9 @@ export type VscodeCanvasHoverPublication = CanvasHoverSourceAuthority & {
   | { status: "requalified"; builtAt: number }
   | { status: "current"; evaluation: CanvasHoverEvaluationAuthority; targets: CanvasHoverTarget[] }
 );
+
+/** A delivery receipt for admitted rows, not an evaluation or resend request. */
+export type VscodeCanvasHoverReceipt = CanvasHoverSourceAuthority & {
+  type: "canvasHoverReceipt";
+  builtAt: number;
+};

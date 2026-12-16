@@ -642,7 +642,10 @@ incarnation, Source generation and (for imported runtime) the Host's settled
 graph and completed Rust request. Local owners match by authored statement
 location, element type and materialized path, not compiler-local IDs. A
 revocation removes values during a preview, source change or evaluation
-restart. Without accepted current values Hover can show only separately
+restart. An admission receipt lets a surviving Webview requalify the same
+rows after a visibility transition; if the first send was not admitted, it can
+deliver those already-built rows under the new Source authority. Without
+accepted current values Hover can show only separately
 proven Source information. Navigation links are built in the Host and retain
 the exact open-document and compilation proof alongside the native text check.
 

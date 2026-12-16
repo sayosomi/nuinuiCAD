@@ -14,7 +14,8 @@ import type {
   CanvasHoverSourceAuthority,
   CanvasHoverStatus,
   CanvasHoverTarget,
-  VscodeCanvasHoverPublication
+  VscodeCanvasHoverPublication,
+  VscodeCanvasHoverReceipt
 } from "./canvasHoverProtocol";
 
 const eligible = (element: CadElement) => element.name.trim() !== "" &&
@@ -126,10 +127,11 @@ export const createCanvasHoverPublisher = (post: (message: VscodeCanvasHoverPubl
     artifact: WeakRef<object>;
     evaluation: string;
     builtAt: number;
+    unconfirmedTargets?: CanvasHoverTarget[];
   } | undefined;
   let readable = false;
   let sequence = 0;
-  return (source: CanvasHoverSourceAuthority | undefined, completion: Completion | undefined): void => {
+  const publish = (source: CanvasHoverSourceAuthority | undefined, completion: Completion | undefined): void => {
     if (!source || !completion) {
       if (stored && readable) {
         post({ ...stored.source, type: "canvasHoverPublication", sequence: ++sequence, status: "revoked" });
@@ -141,18 +143,36 @@ export const createCanvasHoverPublisher = (post: (message: VscodeCanvasHoverPubl
     if (stored && stored.source.documentVersion === source.documentVersion &&
         stored.source.incarnationId === source.incarnationId && stored.result.deref() === completion.result &&
         stored.artifact.deref() === completion.artifact && stored.evaluation === evaluation) {
-      if (readable && stored.source.sourceGeneration === source.sourceGeneration) return;
+      const newAuthority = stored.source.sourceGeneration !== source.sourceGeneration;
+      if (readable && !newAuthority) return;
       stored.source = source;
       readable = true;
-      post({ ...source, type: "canvasHoverPublication", sequence: ++sequence,
-        status: "requalified", builtAt: stored.builtAt });
+      // If the first send crossed a hide/challenge boundary it may not have
+      // been admitted. Recover once in the new authority without rebuilding
+      // the rows. A receipt makes subsequent requalification proof-only.
+      if (newAuthority && stored.unconfirmedTargets) {
+        stored.builtAt = ++sequence;
+        post({ ...source, type: "canvasHoverPublication", sequence, status: "current",
+          evaluation: completion.evaluation, targets: stored.unconfirmedTargets });
+      } else {
+        post({ ...source, type: "canvasHoverPublication", sequence: ++sequence,
+          status: "requalified", builtAt: stored.builtAt });
+      }
       return;
     }
     const targets = completion.targets();
     stored = { source, result: new WeakRef(completion.result), artifact: new WeakRef(completion.artifact),
-      evaluation, builtAt: ++sequence };
+      evaluation, builtAt: ++sequence, unconfirmedTargets: targets };
     readable = true;
     post({ ...source, type: "canvasHoverPublication", sequence, status: "current",
       evaluation: completion.evaluation, targets });
   };
+  const acknowledge = (message: VscodeCanvasHoverReceipt): void => {
+    if (stored && stored.source.sourceGeneration === message.sourceGeneration &&
+        stored.source.documentVersion === message.documentVersion &&
+        stored.source.incarnationId === message.incarnationId && stored.builtAt === message.builtAt) {
+      stored.unconfirmedTargets = undefined;
+    }
+  };
+  return { publish, acknowledge };
 };

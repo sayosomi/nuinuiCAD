@@ -3259,6 +3259,10 @@ export const activate = (
     if (!presentations) return;
     session.hoverProjection = { view, source, incarnation: message.incarnationId, builtAt: message.sequence,
       readable: true, presentations, graph, rustRequest };
+    void session.panel.webview.postMessage({
+      type: "canvasHoverReceipt", sourceGeneration: source.generation, documentVersion: source.version,
+      incarnationId: message.incarnationId, builtAt: message.sequence
+    } satisfies ExtensionToVscodeMessage);
   };
 
   const hoverFeature = registerNuiHoverFeature({
