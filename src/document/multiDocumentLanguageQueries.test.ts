@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildMultiDocumentImportGraph,
+  SavedDocumentArtifactCache,
   type MultiDocumentSavedSourceLoader,
   type SavedDependencyLoadResult
 } from "@nuinuicad/nui-language/workspace";
@@ -14,6 +15,8 @@ import {
   buildMultiDocumentSemanticOccurrenceIndex,
   planMultiDocumentRename,
   queryMultiDocumentDefinition,
+  queryMultiDocumentImportFileTarget,
+  queryMultiDocumentImportFileReferences,
   queryMultiDocumentReferences,
   type MultiDocumentRenameDocumentProof,
   type MultiDocumentSemanticDocumentView
@@ -719,3 +722,102 @@ const applyPlannedEdits = (
     if (current.slice(edit.from, edit.to) !== edit.expectedText) throw new Error("rename plan did not match the fixture token");
     return current.slice(0, edit.from) + edit.newText + current.slice(edit.to);
   }, source);
+
+describe("#2131 import file targets", () => {
+  const aText = 'nui 1\nimport "./lib/notch.nui" as lib';
+  const bText = 'nui 1\nimport "../lib/notch.nui" as other';
+  const cText = 'nui 1\nimport "./notch.nui" as other';
+  const library = savedSource("fixture/library", "library-v1", libraryText);
+  const unrelated = savedSource("fixture/other/library", "same-content", libraryText);
+  const a = "fixture/a", b = "fixture/sub/b", c = "fixture/other/c";
+  const cache = new SavedDocumentArtifactCache();
+  const load = loaderFrom(new Map([
+    [`${a}|./lib/notch.nui`, library],
+    [`${b}|../lib/notch.nui`, library],
+    [`${c}|./notch.nui`, unrelated]
+  ]));
+  const indexFor = async (
+    id: string, text: string, revision = 1, loader = load,
+    savedDependencyStatementIdsForDocument?: (source: DependencySavedSourceSnapshot) => ReadonlyMap<number, string> | undefined
+  ) =>
+    buildMultiDocumentSemanticOccurrenceIndex({ graph: await buildMultiDocumentImportGraph({
+      root: rootSource(id, text, revision),
+      cache, loader, savedDependencyStatementIdsForDocument,
+      declarationContributors: [moduleDeclarationContributor]
+    }) });
+  const originA = { from: 13, to: 30 };
+  const locate = (index: Awaited<ReturnType<typeof indexFor>>, position: number, pathOnly = false) =>
+    queryMultiDocumentImportFileTarget({ index, documentId: documentIdFromHost(a), position, pathOnly });
+
+  it("uses the exact quoted path and declaration spans, including terminal caret positions", async () => {
+    const index = await indexFor(a, aText);
+    const alias = aText.lastIndexOf("lib");
+    for (const position of [originA.from, originA.from + 4, originA.to]) {
+      expect(locate(index, position)).toMatchObject({
+        kind: "resolved", token: "path", origin: { range: originA }, target: library
+      });
+    }
+    for (const position of [alias, alias + 1, alias + 3]) {
+      expect(locate(index, position)).toMatchObject({
+        kind: "resolved", token: "alias", origin: { range: { from: alias, to: alias + 3 } }, target: library
+      });
+      expect(locate(index, position, true)).toEqual({ kind: "not-import-token" });
+    }
+    expect(locate(index, 7)).toEqual({ kind: "not-import-token" });
+    expect(locate(await indexFor(a, aText, 1, loaderFrom(new Map())), originA.from)).toEqual({ kind: "unavailable" });
+    const dirtyTarget = rootSource(String(library.documentId), libraryText + "\n// not saved", 2);
+    const withDirty = { ...index, sourceByDocument: new Map(index.sourceByDocument).set(library.documentId, dirtyTarget) };
+    expect(locate(withDirty, originA.from)).toEqual({ kind: "unavailable" });
+    const id = documentIdFromHost(a);
+    const node = index.graph.nodes.get(id)!;
+    const ambiguous = {
+      ...index, graph: { ...index.graph, nodes: new Map(index.graph.nodes).set(id, { ...node, imports: [...node.imports, ...node.imports] }) }
+    };
+    expect(locate(ambiguous, originA.from)).toEqual({ kind: "unavailable" });
+  });
+
+  it("returns each direct path range when two local aliases import the same file", async () => {
+    const secondLine = 'import "./lib/notch.nui" as another';
+    const duplicate = await indexFor(a, `${aText}\n${secondLine}`);
+    const locations = queryMultiDocumentImportFileReferences({
+      index: duplicate, documentId: documentIdFromHost(a), position: originA.from,
+      reverseImporters: { status: "complete", indexes: [duplicate] }
+    });
+    expect(locations?.map(location => location.range)).toEqual([
+      originA, { from: aText.length + 8, to: aText.length + 25 }
+    ]);
+  });
+
+  it("deduplicates direct file edges and uses the exact preferred current importer, with no saved resurrection", async () => {
+    const aIndex = await indexFor(a, aText);
+    const bIndex = await indexFor(b, bText);
+    const cIndex = await indexFor(c, cText);
+    // A transitive importer sees B's saved graph; file mode has to prefer B's actual live artifact.
+    const savedB = savedSource(b, "b-original", bText);
+    const d = "fixture/d";
+    const bArtifact = bIndex.graph.nodes.get(savedB.documentId)!.artifact;
+    const dIndex = await indexFor(d, 'nui 1\nimport "./sub/b.nui" as transitive', 1, loaderFrom(new Map([
+      [`${d}|./sub/b.nui`, savedB], [`${b}|../lib/notch.nui`, library]
+    ])), source => source.documentId === savedB.documentId ? bArtifact.statementIdByStatementIndex : undefined);
+    const selected = { index: aIndex, documentId: documentIdFromHost(a), position: originA.from };
+    const query = (indexes: typeof aIndex[]) => queryMultiDocumentImportFileReferences({
+      ...selected, reverseImporters: { status: "complete", indexes }
+    });
+    const bPath = { from: 13, to: 31 };
+    expect(query([dIndex, bIndex, cIndex, bIndex])?.map(row => [String(row.source.documentId), row.range])).toEqual([
+      [a, originA], [b, bPath]
+    ]);
+    const shift = "// shifted\n";
+    const shifted = await indexFor(b, shift + bText, 2);
+    expect(query([dIndex, shifted, cIndex])?.map(row => [String(row.source.documentId), row.range])).toEqual([
+      [a, originA], [b, { from: bPath.from + shift.length, to: bPath.to + shift.length }]
+    ]);
+    const removed = await indexFor(b, "nui 1\n// removed", 3);
+    expect(query([dIndex, removed, cIndex])?.map(row => String(row.source.documentId))).toEqual([a]);
+    const sourceOnly = { ...dIndex, sourceByDocument: new Map(dIndex.sourceByDocument).set(
+      documentIdFromHost(b), rootSource(b, "nui 1\n// changed without current graph", 4)
+    ) };
+    expect(query([sourceOnly, cIndex])).toBeNull();
+    expect(queryMultiDocumentImportFileReferences({ ...selected, reverseImporters: { status: "incomplete" } })).toBeNull();
+  });
+});

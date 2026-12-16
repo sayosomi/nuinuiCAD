@@ -12,7 +12,8 @@ import type { CompiledDslDocument } from "../dsl/dslDocument";
 import {
   createGraphExternalNamespaceResolver,
   type MultiDocumentGraphNode,
-  type MultiDocumentImportGraph
+  type MultiDocumentImportGraph,
+  type MultiDocumentImportDirective
 } from "./multiDocumentImportGraph";
 import {
   qualifySemanticIdentity,
@@ -519,6 +520,126 @@ const preferredUniverse = (
     }
   }
   return { sourceByDocument, occurrences: [...deduped.values()] };
+};
+
+type ImportFileToken = "path" | "alias";
+
+export type MultiDocumentImportFileTarget =
+  | { kind: "not-import-token" }
+  | { kind: "unavailable" }
+  | {
+      kind: "resolved";
+      token: ImportFileToken;
+      origin: DocumentQualifiedSourceLocation;
+      target: MultiDocumentSourceSnapshot;
+    };
+
+const sameLocation = (left: DocumentQualifiedSourceLocation, right: DocumentQualifiedSourceLocation) =>
+  sourceIdentityKey(left.source) === sourceIdentityKey(right.source) &&
+  left.range.from === right.range.from && left.range.to === right.range.to;
+
+const importTokenLocation = (
+  node: MultiDocumentGraphNode<unknown>,
+  directive: MultiDocumentImportDirective,
+  token: ImportFileToken
+): DocumentQualifiedSourceLocation | null => {
+  const source = node.artifact.source;
+  const statement = node.artifact.parsed.statements[directive.statementIndex];
+  if (statement?.kind !== "import" || statement.importPath !== directive.importPath || statement.alias !== directive.alias ||
+      statement.payloadPhysicalSpans?.[token]?.sourceRevision !== (source.kind === "root-current" ? source.sourceRevision : 0)) return null;
+  const location = exactPayloadLocation(node, directive.statementIndex, token);
+  if (!location || !sourceRangeIsExact(source.normalizedSource, location.range)) return null;
+  return token === "alias" && !sameLocation(location, directive.aliasLocation) ? null : location;
+};
+
+const targetOfImport = (
+  graph: MultiDocumentImportGraph<unknown>,
+  node: MultiDocumentGraphNode<unknown>,
+  directive: MultiDocumentImportDirective
+): MultiDocumentSourceSnapshot | null => {
+  const { artifact, documentId } = node;
+  if (!node.valid || !artifact.syntaxValid || directive.identity.documentId !== documentId ||
+      artifact.statementIdByStatementIndex.get(directive.statementIndex) !== directive.identity.localIdentity) return null;
+  const matches = node.imports.filter(edge => sameIdentity(edge.importIdentity, directive.identity));
+  const edge = matches[0];
+  if (matches.length !== 1 || !edge || edge.importerDocumentId !== documentId ||
+      edge.importPath !== directive.importPath || edge.alias !== directive.alias ||
+      !sameLocation(edge.importLocation, directive.location) || !sameLocation(edge.aliasLocation, directive.aliasLocation) ||
+      edge.status !== "resolved" || !edge.targetDocumentId) return null;
+  const targetNode = graph.nodes.get(edge.targetDocumentId);
+  const target = targetNode?.artifact.source;
+  return targetNode?.valid && target?.kind === "dependency-saved" && target.documentId === edge.targetDocumentId &&
+    graph.dependencyFingerprints.get(target.documentId) === target.savedSourceFingerprint ? target : null;
+};
+
+/** Locate only authored import operands; alias uses keep their ordinary symbol identity. */
+export const queryMultiDocumentImportFileTarget = (input: {
+  index: MultiDocumentSemanticOccurrenceIndex;
+  documentId: DocumentId;
+  position: number;
+  pathOnly?: boolean;
+}): MultiDocumentImportFileTarget => {
+  const { index, documentId } = input;
+  const node = index.graph.nodes.get(documentId);
+  const source = index.sourceByDocument.get(documentId);
+  if (!node || !source || !sameSourceOwner(node.artifact.source, source)) return { kind: "unavailable" };
+  const tokens: readonly ImportFileToken[] = input.pathOnly ? ["path"] : ["path", "alias"];
+  const candidates = node.artifact.imports.flatMap(directive => tokens.flatMap(token => {
+    const origin = importTokenLocation(node, directive, token);
+    const fragments = origin ? [origin.range]
+      : node.artifact.parsed.statements[directive.statementIndex]?.payloadPhysicalSpans?.[token]?.segments ?? [];
+    return fragments.map(span => ({ token, origin, directive, span }));
+  }));
+  const hits = preferredDslCaretHits(candidates, item => item.span, input.position, source.normalizedSource.length);
+  if (hits.length === 0) return { kind: "not-import-token" };
+  const hit = hits[0];
+  if (!index.valid || hits.length !== 1 || !hit?.origin) return { kind: "unavailable" };
+  const target = targetOfImport(index.graph, node, hit.directive);
+  const preferred = target && index.sourceByDocument.get(target.documentId);
+  if (!target || !preferred || !sameSourceOwner(target, preferred)) return { kind: "unavailable" };
+  return { kind: "resolved", token: hit.token, origin: hit.origin, target: preferred };
+};
+
+/** File references contain only exact quoted paths on direct resolved import edges. */
+export const queryMultiDocumentImportFileReferences = (input: {
+  index: MultiDocumentSemanticOccurrenceIndex;
+  documentId: DocumentId;
+  position: number;
+  reverseImporters: MultiDocumentReverseImporterDiscovery;
+}): readonly DocumentQualifiedSourceLocation[] | null => {
+  const selected = queryMultiDocumentImportFileTarget({ ...input, pathOnly: true });
+  if (selected.kind !== "resolved" || input.reverseImporters.status !== "complete") return null;
+  const indexes = [input.index, ...input.reverseImporters.indexes];
+  const universe = preferredUniverse(indexes);
+  if (!universe) return null;
+  const exactLocationsByDocument = new Map<DocumentId, Map<string, DocumentQualifiedSourceLocation>>();
+  for (const { graph } of indexes) {
+    for (const [documentId, node] of graph.nodes) {
+      const source = universe.sourceByDocument.get(documentId);
+      if (!source || !sameSourceOwner(node.artifact.source, source)) continue;
+      const current = new Map<string, DocumentQualifiedSourceLocation>();
+      if (!node.valid || node.imports.length !== node.artifact.imports.length) return null;
+      for (const directive of node.artifact.imports) {
+        const target = targetOfImport(graph, node, directive);
+        if (!target) return null;
+        if (target.documentId !== selected.target.documentId) continue;
+        const path = importTokenLocation(node, directive, "path");
+        if (!path) return null;
+        current.set(JSON.stringify(path.range), path);
+      }
+      const earlier = exactLocationsByDocument.get(documentId);
+      if (earlier && (earlier.size !== current.size || [...current.keys()].some(key => !earlier.has(key)))) return null;
+      exactLocationsByDocument.set(documentId, current);
+    }
+  }
+  // A preferred open view cannot be replaced by an older saved artifact.
+  if (exactLocationsByDocument.size !== universe.sourceByDocument.size) return null;
+  const locations = [...exactLocationsByDocument.values()].flatMap(ranges => [...ranges.values()]);
+  if (!locations.some(location => sameLocation(location, selected.origin))) return null;
+  return locations.sort((left, right) =>
+    String(left.source.documentId).localeCompare(String(right.source.documentId)) ||
+    left.range.from - right.range.from || left.range.to - right.range.to
+  );
 };
 
 const queryIndexesFor = (
