@@ -135,3 +135,42 @@ it("spells the source Module edge index without touching its target list", () =>
   const { query } = compile(input);
   expect(query(from + 1).expand).toEqual({ from, to: from + 4, expectedText: "pick", newText: "Band::pick" });
 });
+
+it.each([true, false])("uses the exact Module operand even when literal activation is %s", active => {
+  const fixture = (path: string) => [
+    "nui 1", "module Piece() {", "  group Band {",
+    "    const dx: number = 3", "    point P = coordinate(x:2,y:0)",
+    "    line Edge = segment(start:(0,0),end:(12,0))",
+    `    move Edge(from:(0,0),to:(if (${active}) { ${path}+P#x } else { 40 },0)) // keep`, "  }", "}"
+  ].join("\n");
+  for (const [path, direction, replacement] of [
+    ["dx", "expand", "Band::dx"], ["Band::dx", "shorten", "dx"]
+  ] as const) {
+    const input = fixture(path);
+    const { compiled, query } = compile(input);
+    const from = input.lastIndexOf(path);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+    const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(changed).toBe(fixture(replacement));
+    for (const candidate of [compiled, compile(changed).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      const entry = candidate.moduleSemanticAnalysis?.definitionsByStatementId.get("r-mod-n:1")?.bodyStatements
+        .find(statement => statement.statementIndex === 6);
+      const slot = entry?.scalarExpressions.find(expression => expression.parameterKey === "endPoint.x");
+      expect(slot?.expression.ast).toMatchObject({ kind: "valueIf", condition: { kind: "booleanLiteral", value: active } });
+      expect(slot?.expression.references).toMatchObject([{ target: { kind: "moduleLocal", statementId: "r-mod-n:3" } }]);
+    }
+  }
+});
+
+it("does not borrow literal-guard proof for a caller-supplied condition", () => {
+  const input = [
+    "nui 1", "module Piece(gate: boolean) {", "  group Band {",
+    "    const dx: number = 3", "    line Edge = segment(start:(0,0),end:(12,0))",
+    "    move Edge(from:(0,0),to:(if (gate) { dx } else { 40 },0))", "  }", "}"
+  ].join("\n");
+  const { compiled, query } = compile(input);
+  expect(compiled.diagnostics).toEqual([]);
+  expect(query(input.lastIndexOf("dx") + 1)).toEqual({});
+});

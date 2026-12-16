@@ -309,7 +309,7 @@ type AuthoredRead = {
 
 const authoredScalarReadAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement,
-  caret: number, expression: ModuleScalarExpressionSemantic, eagerArithmeticOnly = false
+  caret: number, expression: ModuleScalarExpressionSemantic, boundedRecipeOperand = false
 ): AuthoredRead | undefined => {
   const hits: AuthoredRead[] = [];
   const project = (span: DslSpan) => exactPhysicalSpan(compiled.spans, use, span);
@@ -318,10 +318,18 @@ const authoredScalarReadAt = (
   const visit = (node: ScalarExpressionAst, binder: LocalBinder | null): void => {
     const projected = project(node.span);
     if (projected?.sourceRevision !== source.sourceRevision || !projected.segments.some(touches)) return;
-    if (eagerArithmeticOnly && node.kind !== "reference" && node.kind !== "unary" && node.kind !== "binary" &&
+    if (boundedRecipeOperand && node.kind === "valueIf") {
+      // A literal guard keeps the activation condition fixed. The selected branch
+      // still needs its own authored binding proof, including when inactive.
+      if (node.condition.kind !== "booleanLiteral" || !node.elseBranch) return;
+      visit(node.thenBranch, binder);
+      visit(node.elseBranch, binder);
+      return;
+    }
+    if (boundedRecipeOperand && node.kind !== "reference" && node.kind !== "unary" && node.kind !== "binary" &&
         node.kind !== "group") return;
-    if (eagerArithmeticOnly && node.kind === "binary" && !["+", "-", "*", "/", "%", "^"].some(op => op === node.operator)) return;
-    if (eagerArithmeticOnly && node.kind === "unary" && node.operator !== "+" && node.operator !== "-") return;
+    if (boundedRecipeOperand && node.kind === "binary" && !["+", "-", "*", "/", "%", "^"].some(op => op === node.operator)) return;
+    if (boundedRecipeOperand && node.kind === "unary" && node.operator !== "+" && node.operator !== "-") return;
     switch (node.kind) {
       case "reference": {
         const physical = project(node.nameSpan);
@@ -2256,7 +2264,7 @@ const directModuleNumericInputOperandAt = (
 const directModuleNumericConstOperandAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
   caret: number, initializer: DslSpan, expression: ModuleScalarExpressionSemantic, ownerIndex: number,
-  allowEagerArithmetic = false
+  allowRecipeOperand = false
 ) => {
   const namespace = compiled.sourceLexicalNamespace;
   const map = compiled.statementMap;
@@ -2266,7 +2274,7 @@ const directModuleNumericConstOperandAt = (
       expression.type?.kind !== "number" || !sameSpan(expression.ast.span, initializer)) return null;
   if (expression.ast.kind === "reference") {
     if (!sameSpan(expression.ast.nameSpan, initializer) || expression.references.length !== 1) return null;
-  } else if (!allowEagerArithmetic || !expression.authoredReferenceRoles) return null;
+  } else if (!allowRecipeOperand || !expression.authoredReferenceRoles) return null;
   const chosen = authoredScalarReadAt(source, compiled, use, caret, expression, true);
   if (!chosen || chosen.binder || !sameSpan(chosen.node.span, chosen.node.nameSpan)) return null;
   const selected = expression.references.filter(ref => ref.name === chosen.node.name &&
