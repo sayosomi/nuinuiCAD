@@ -2769,7 +2769,9 @@ const rootOutputNumericSpellingSiteAt = (
 export const localControlledConstSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
 ) => {
-  if (use.kind !== "typedDeclaration" || use.bindingKind !== "const" || use.valueType?.kind !== "number" ||
+  const type = use.kind === "typedDeclaration" ? use.valueType?.kind : undefined;
+  if (use.kind !== "typedDeclaration" || use.bindingKind !== "const" ||
+      (type !== "number" && type !== "boolean" && type !== "string") ||
       !use.enclosing || !use.payloadSpans.initializer || !compiled.document || compiled.moduleRuntimeContext ||
       use.sourceRevision !== source.sourceRevision) return null;
   const namespace = compiled.sourceLexicalNamespace;
@@ -2796,7 +2798,7 @@ export const localControlledConstSpellingSiteAt = (
       opening.opensBlock && !opening.forCarries?.length &&
       (opening.forSource === undefined || /^range\s*\(/u.test(opening.forSource.trim())) &&
       scope.id === `for:${openingId}` && iteration?.scopeId === scope.id && iteration.statementIndex === openingIndex;
-  if (!exactScope) return null;
+  if (!exactScope || (type !== "number" && scope.kind !== "then" && scope.kind !== "else")) return null;
   const id = map.statementIdByStatementIndex?.get(useIndex);
   if (!id || map.statementIndexByStatementId?.get(id) !== useIndex) return null;
   const ownerId = bindingIdForStableStatementId(id);
@@ -2808,9 +2810,9 @@ export const localControlledConstSpellingSiteAt = (
       owner.statementIndex !== useIndex || owner.effectiveScopeId !== scope.id ||
       version?.kind !== "declare" || version.scopeId !== scope.id || version.bindingId !== ownerId ||
       version.initialState.kind !== "uncomputed" || graph.versionIdsByBindingId.get(ownerId)?.length !== 1 ||
-      version.initializer?.kind !== "reference" || version.initializer.type?.kind !== "number" ||
+      version.initializer?.kind !== "reference" || version.initializer.type?.kind !== type ||
       !sameSpan(version.initializer.span, initializer) || !sameSpan(version.initializer.nameSpan, initializer) ||
-      authored?.expression.type?.kind !== "number" || !sameSpan(authored.span, initializer)) return null;
+      authored?.expression.type?.kind !== type || !sameSpan(authored.span, initializer)) return null;
   const selected = scalarSite(source, compiled, useIndex, caret, version.initializer);
   if (!selected) return null;
   const result = resolvedScalarOccurrenceSpellingAt(source, compiled, use, useIndex, caret, {

@@ -55,3 +55,30 @@ it("does not shorten an absolute outer name through a branch-local shadow", () =
     .toMatchObject({ kind: "reference", bindingId: "binding:c-branch:4" });
   expect(compile(text("width", "then", true)).query(text("width", "then", true).indexOf("width // first") + 1)).toEqual({});
 });
+
+it.each([
+  ["boolean", "true", "Value", "expand", "::Value"],
+  ["boolean", "true", "::Value", "shorten", "Value"],
+  ["string", '"ink"', "Value", "expand", "::Value"],
+  ["string", '"ink"', "::Value", "shorten", "Value"]
+] as const)("retains the authored %s reference when spelling %s %s (%s)", (type, literal, path, direction, replacement) => {
+  const fixture = (receiver: string) => [
+    "nui 1", `const Value: ${type} = ${literal}`, "const Gate: boolean = true", "if (Gate) {",
+    `  const Selected: ${type} = ${receiver} // keep`,
+    `  const Render: number = if (${type === "boolean" ? "Selected" : 'Selected == "ink"'}) { 9 } else { 33 }`,
+    "  point Mark = coordinate(x: Render, y: 0)", "}"
+  ].join("\n");
+  const input = fixture(path);
+  const from = input.lastIndexOf(path);
+  const { compiled, query } = compile(input);
+  const edit = query(from + 2)[direction];
+  expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+  const after = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+  expect(after).toBe(fixture(replacement));
+  for (const candidate of [compiled, compile(after).compiled]) {
+    expect(candidate.diagnostics).toEqual([]);
+    expect(candidate.bindingVersions?.versionsById.get("c-branch:4")).toMatchObject({
+      scopeId: "if:c-branch:3:then", initializer: { kind: "reference", bindingId: "binding:c-branch:1", type: { kind: type } }
+    });
+  }
+});

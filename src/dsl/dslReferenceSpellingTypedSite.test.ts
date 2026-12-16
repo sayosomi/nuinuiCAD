@@ -212,10 +212,11 @@ it("shortens only the drawable operand of declared and inline point offsets", ()
   }
 });
 
-it("accepts ordinary scalar references in the condition but not in the controlled body", () => {
+it("accepts the header reference but rejects a body rewrite through a local shadow", () => {
   const { source, compiled } = fixture([
     "const enabled: boolean = true",
     "if (::enabled && enabled) {",
+    "  const enabled: boolean = false",
     "  const other: boolean = ::enabled",
     "}"
   ].join("\n"));
