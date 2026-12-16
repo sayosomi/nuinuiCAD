@@ -15,6 +15,7 @@ import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler
 import { inheritedCallLocalArgument, type TypedScalarCallExpressionNode, type TypedScalarExpression, type TypedScalarReferenceNode, type TypedScalarCollectionIndexNode, type TypedScalarGeometryPropertyReferenceNode } from "../scalars/typedExpressionAst";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { constructionFor } from "./dslConstructions";
+import { isModuleShorthandArgument } from "./dslModuleParser";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { coordinateComponent } from "./dslParameterSpanScanner";
@@ -1679,6 +1680,97 @@ const resolvedScalarExpressionSpellingAt = (
   return result && !shadows(binder, result.reference.pathText) ? {
     ...result, bindingProof: (candidate: string) => !shadows(binder, candidate) && result.bindingProof(candidate)
   } : null;
+};
+
+/** Approved shorthand A, initially for the exact same-name required
+ * number in a local root call. Never lose a checked earlier argument slot. */
+export const rootModuleNumericArgumentSpellingEdits = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const use = compiled.statements[useIndex];
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (use?.kind !== "moduleInstance" || use.sourceRevision !== source.sourceRevision ||
+      !compiled.document || compiled.moduleRuntimeContext || !namespace || !map || !analysis ||
+      map.sourceRevision !== source.sourceRevision ||
+      namespace.scopeIndex.scopeOfStatement.get(useIndex) !== namespace.scopeIndex.rootScopeId) return null;
+  const id = map.statementIdByStatementIndex?.get(useIndex);
+  const instance = id ? analysis.instancesByStatementId.get(id) : undefined;
+  const callee = instance?.callee;
+  const definition = callee ? analysis.definitionsByStatementId.get(callee.definitionStatementId) : undefined;
+  if (!id || map.statementIndexByStatementId?.get(id) !== useIndex ||
+      instance?.statementId !== id || instance.statementIndex !== useIndex ||
+      instance.callerModuleDefinitionStatementId !== null || instance.calleeResolution !== "resolved" ||
+      !callee || !definition || callee.definitionStatementId !== definition.statementId ||
+      callee.definitionStatementIndex !== definition.statementIndex ||
+      map.statementIndexByStatementId?.get(definition.statementId) !== definition.statementIndex) return null;
+  const picks = use.arguments.flatMap((argument, index) => {
+    const exact = exactPhysicalSpan(compiled.spans, use, argument.valueSpan);
+    const span = exact?.segments[0];
+    return exact?.sourceRevision === source.sourceRevision && exact.segments.length === 1 && span &&
+      source.normalizedSource.slice(span.from, span.to) === argument.value ? [{ argument, index, span }] : [];
+  });
+  const selected = selectDslCaretTarget(picks, caret, source.normalizedSource.length);
+  if (!selected) return null;
+  const { argument, index, span } = selected;
+  const checked = instance.parameterBindings.filter(binding => binding.argumentIndex === index);
+  const binding = checked.length === 1 ? checked[0] : undefined;
+  const formal = binding ? definition.parameters[binding.parameterIndex] : undefined;
+  const expression = binding?.value?.kind === "scalar" ? binding.value.expression : undefined;
+  const name = binding?.parameterName;
+  if (!name || formal?.name !== name || formal.parameterIndex !== binding?.parameterIndex || !formal.required ||
+      formal.valueType?.kind !== "number" || binding?.parameterValueType?.kind !== "number" ||
+      binding.state !== "supplied" || binding.usesDefault || binding.argumentLabel !== argument.label ||
+      !binding.argumentSpan || !sameSpan(binding.argumentSpan, argument.valueSpan) ||
+      (argument.label !== null && argument.label !== name) ||
+      (argument.value !== name && argument.value !== `::${name}`) ||
+      expression?.type?.kind !== "number" || expression.ast.kind !== "reference" ||
+      expression.ast.localArgumentDotSpan || expression.ast.name !== argument.value ||
+      !sameSpan(expression.ast.nameSpan, argument.valueSpan) || expression.references.length !== 1) return null;
+  const reference = expression.references[0]!;
+  const actual = reference.target;
+  if (reference.resolution !== "resolved" || actual?.kind !== "documentBinding" ||
+      actual.bindingId !== bindingIdForStableStatementId(actual.statementId) ||
+      !sameSpan(reference.nameSpan, argument.valueSpan) ||
+      map.statementIndexByStatementId?.get(actual.statementId) !== actual.statementIndex) return null;
+  const matches = (absolute: boolean) => {
+    const candidate = resolveSourceLexicalPath(namespace, useIndex, { absolute, segments: [name] });
+    const declaration = candidate.kind === "resolved" ? candidate.declaration : undefined;
+    return declaration?.kind === "typedDeclaration" && declaration.statement.kind === "typedDeclaration" &&
+      declaration.statement.bindingKind === "const" && declaration.statement.valueType?.kind === "number" &&
+      declaration.scopeId === namespace.scopeIndex.rootScopeId && declaration.statementId === actual.statementId &&
+      declaration.statementIndex === actual.statementIndex;
+  };
+  if (!matches(false) || !matches(true)) return null;
+  const pathEdit = (newText: string) => ({ ...span, expectedText: argument.value, newText });
+  if (isModuleShorthandArgument(argument)) {
+    return argument.value === name ? { expand: pathEdit(`${name}: ::${name}`) } : null;
+  }
+
+  // Only the selected call is inspected. A later unsupported argument or
+  // actual occurrence of this earlier explicit slot cannot authorize collapse.
+  const canCollapse = instance.parameterBindings.every(later => {
+    if (later.argumentIndex === null || later.argumentIndex <= index) return true;
+    if (later.value?.kind !== "scalar") return false;
+    for (const earlier of later.value.expression.localArgumentOccurrences?.values() ?? []) {
+      if (earlier === expression || sameSpan(earlier.ast.span, expression.ast.span)) return false;
+    }
+    return true;
+  });
+  const label = argument.labelSpan;
+  const whole = label && exactPhysicalSpan(compiled.spans, use, { start: label.start, end: argument.valueSpan.end });
+  const range = whole ? whole.segments[0] : undefined;
+  const expectedText = range ? source.normalizedSource.slice(range.from, range.to) : "";
+  const middle = range && expectedText.startsWith(name) && expectedText.endsWith(argument.value)
+    ? source.normalizedSource.slice(range.from + name.length, span.from) : "";
+  const collapse = canCollapse && range && whole?.sourceRevision === source.sourceRevision && whole.segments.length === 1 &&
+    range.to === span.to && /^[ \t]*:[ \t]*$/u.test(middle)
+      ? { ...range, expectedText, newText: name } : undefined;
+  return {
+    ...(argument.value === name ? { expand: pathEdit(`::${name}`) } : {}),
+    ...(collapse ? { shorten: collapse } : argument.value !== name ? { shorten: pathEdit(name) } : {})
+  };
 };
 
 /** G1: the exact root loop's named Group gives this generated receiver a

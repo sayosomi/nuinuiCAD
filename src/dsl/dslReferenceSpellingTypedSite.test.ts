@@ -1132,3 +1132,71 @@ describe("#2121 G1 generated numeric receiver inside the same named Group", () =
     expect(wrong.compiled.diagnostics.some(diagnostic => diagnostic.code === "geometry-property-invalid")).toBe(true);
   });
 });
+
+describe("#2121 M2 same-name numeric Module argument spelling", () => {
+  const form = (args: string) => [
+    "const base: number = 3", "module Foo(base: number, other: number = 4, width: number = 4) {",
+    "  point P = coordinate(x: base, y: width)", "  export { P: P }", "}",
+    `instance Sample = Foo(${args}) // untouched`,
+  ].join("\n");
+
+  it.each([
+    ["base: ::base", "base", "shorten", "base: ::base", "base", 4],
+    ["base", "base: ::base", "expand", "base", "base: ::base", 4],
+    ["base: ::base, width: .base * 2", "base: base, width: .base * 2", "shorten", "::base", "base", 6],
+    ["base: ::base, other: 4, width: .other * sqrt(1)", "base, other: 4, width: .other * sqrt(1)", "shorten", "base: ::base", "base", 4],
+  ] as const)("changes only the selected argument (%s)", (before, after, direction, expectedText, newText, y) => {
+    const original = fixture(form(before));
+    expect(original.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const args = original.source.normalizedSource.indexOf("Foo(", original.source.normalizedSource.indexOf("instance Sample")) + 4;
+    const value = original.source.normalizedSource.indexOf(before.startsWith("base:") ? "::base" : "base", args);
+    const patch = queryDslReferenceSpellingEdits(original.source, original.compiled, value + 2)[direction];
+    expect(patch).toEqual({ from: original.source.normalizedSource.indexOf(expectedText, args),
+      to: original.source.normalizedSource.indexOf(expectedText, args) + expectedText.length, expectedText, newText });
+    const edited = original.source.normalizedSource.slice(0, patch!.from) + patch!.newText + original.source.normalizedSource.slice(patch!.to);
+    const replacement = fixture(form(after));
+    expect(edited).toBe(replacement.source.normalizedSource);
+    const snapshots = [original.compiled, replacement.compiled].map(compiled => {
+      if (!isLastGoodDslDocument(compiled)) throw new Error("missing canonical Module call");
+      const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+      const owner = analysis?.instancesByStatementId.get("typed-spelling:6");
+      const slot = owner?.parameterBindings.find(binding => binding.parameterName === "base");
+      const found = slot?.value?.kind === "scalar" ? slot.value.expression.references[0]?.target : undefined;
+      expect(found?.kind).toBe("documentBinding");
+      const result = evaluateElementsReferencePayload(compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.filter(point => point.kind === "point").map(point =>
+        point.kind === "point" ? [point.x, point.y] : null)).toEqual([[3, y]]);
+      return { callee: owner?.callee?.definitionStatementId, index: slot?.parameterIndex, target: found };
+    });
+    expect(snapshots[1]).toEqual(snapshots[0]);
+    if (before.startsWith("base:")) {
+      expect(queryDslReferenceSpellingEdits(original.source, original.compiled, args + 1)).toEqual({});
+    }
+  });
+
+  it("preserves a physical continuation and comment with the path-only edit", () => {
+    const f = fixture(form("base: // keep this comment\n  ::base"));
+    expect(f.compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    const at = f.source.normalizedSource.indexOf("::base");
+    const match = queryDslReferenceSpellingEdits(f.source, f.compiled, at + 3);
+    expect(match).toEqual({ shorten: { from: at, to: at + 6, expectedText: "::base", newText: "base" } });
+    const foreign = fixture(form("other: ::base, base: 2"));
+    expect(queryDslReferenceSpellingEdits(foreign.source, foreign.compiled, foreign.source.normalizedSource.indexOf("::base") + 3))
+      .toEqual({});
+  });
+
+  it("refuses a collapse that would remove the slot observed by a later .base", () => {
+    const control = fixture(form("base: base, width: .base * 2"));
+    const value = control.source.normalizedSource.indexOf("base, width");
+    expect(queryDslReferenceSpellingEdits(control.source, control.compiled, value + 2)).toEqual({
+      expand: { from: value, to: value + 4, expectedText: "base", newText: "::base" }
+    });
+    const disallowed = fixture(form("base, width: .base * 2"));
+    expect(disallowed.compiled.diagnostics.some(item => item.code === "local-argument-unavailable")).toBe(true);
+    const nested = fixture(form("base: ::base, other: 4, width: sqrt(.other * .other)"));
+    expect(nested.compiled.diagnostics.some(item => item.code === "local-argument-nested-call")).toBe(true);
+    expect(queryDslReferenceSpellingEdits(nested.source, nested.compiled, nested.source.normalizedSource.indexOf("::base") + 2)).toEqual({});
+  });
+});

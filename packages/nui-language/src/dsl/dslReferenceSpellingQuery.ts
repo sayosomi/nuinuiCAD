@@ -1,4 +1,4 @@
-import { localGeneratedPropertySpellingSiteAt, moduleRecipePropertySpellingSiteAt, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
+import { localGeneratedPropertySpellingSiteAt, moduleRecipePropertySpellingSiteAt, rootModuleNumericArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
 import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -67,6 +67,10 @@ export const queryDslReferenceSpellingEdits = (
   if (compiled.majorVersion !== 1 || !map || !namespace) return {};
   const useIndex = extractOperandLookupIndex(compiled.statements, statementIndexAt(compiled, caret));
   const use = compiled.statements[useIndex];
+  if (use?.kind === "moduleInstance") {
+    const argument = rootModuleNumericArgumentSpellingEdits(source, compiled, useIndex, caret);
+    if (argument) return argument;
+  }
   const special = use?.kind === "element" && use.type === "symmetricCopyLine"
     ? mirrorCopySpellingSiteAt(source, compiled, useIndex, caret)
     : use?.kind === "transformation" ? moduleRecipePropertySpellingSiteAt(source, compiled, useIndex, caret)
