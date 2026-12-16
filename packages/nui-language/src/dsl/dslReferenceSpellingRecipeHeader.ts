@@ -88,6 +88,74 @@ export const rootSimpleRecipeHeaderSpellingSiteAt = (
 };
 
 
+/** The selected generated reverse header either keeps its bulk role or
+ * keeps one literal occurrence. Runtime-expanded recipes are not source. */
+export const rootGeneratedReverseHeaderSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
+) => {
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  if (use.kind !== "transformation" || use.construction !== "reverse" || use.targets.length !== 1 ||
+      use.stageName !== null || use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision ||
+      !namespace || !compiled.document || compiled.moduleRuntimeContext) return null;
+  const scopes = namespace.scopeIndex;
+  const useScope = scopes.scopeOfStatement.get(useIndex);
+  const group = useScope ? scopes.scopes.get(useScope) : undefined;
+  const loop = group?.parentId ? scopes.scopes.get(group.parentId) : undefined;
+  if (group?.kind !== "group" || loop?.kind !== "forGroup" || loop.parentId !== scopes.rootScopeId ||
+      loop.openingStatementIndex === null) return null;
+  const header = compiled.statements[loop.openingStatementIndex];
+  const loopElement = compiled.sourceElementsByStatementIndex.get(loop.openingStatementIndex);
+  if (header?.kind !== "element" || header.type !== "forGroup" || header.forSource !== undefined ||
+      header.forCarries?.length || loopElement?.type !== "forGroup") return null;
+  const authored = use.targets[0]!;
+  const read = parseDslSourceReference(authored.source);
+  if (read.kind !== "valid") return null;
+  const parsed = read.reference;
+  if (parsed.path.absolute || parsed.property !== null || parsed.pathRange.start !== 0) return null;
+  const selector = parsed.occurrenceIndex;
+  if (selector !== null) {
+    if (!/^\d+$/u.test(selector) || authored.source.slice(parsed.pathRange.end) !== `[${selector}]` ||
+        !Number.isSafeInteger(Number(selector)) || typeof loopElement.min !== "number" ||
+        typeof loopElement.max !== "number" || typeof loopElement.step !== "number" || loopElement.step <= 0 ||
+        loopElement.min + Number(selector) * loopElement.step > loopElement.max) return null;
+    for (const key of ["min", "max", "step"] as const) {
+      const value = header.attrs.find(attribute => attribute.key === key)?.value;
+      if (!value || !/^-?\d+$/u.test(value) || Number(value) !== loopElement[key]) return null;
+    }
+  } else if (parsed.pathText !== authored.source) return null;
+  const id = map.statementIdByStatementIndex?.get(useIndex);
+  const recipe = compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(useIndex);
+  const target = recipe?.targets.length === 1 ? recipe.targets[0] : undefined;
+  if (!id || map.statementIndexByStatementId?.get(id) !== useIndex || recipe?.id !== id ||
+      recipe.sourceStatementId !== id || recipe.sourceStatementIndex !== useIndex || recipe.construction !== "reverse" ||
+      recipe.operation.kind !== "reverse" || !recipe.enabled || recipe.recipeOwnerPath.length ||
+      recipe.stageName !== transformationPrefixName(useIndex) || recipe.runtimeSourceOrder !== undefined ||
+      recipe.runtimeInstancePath !== undefined || !target || target.source !== authored.source ||
+      target.stagePath.length || target.endpointKey !== undefined || target.occurrenceIndex !== (selector ?? undefined)) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, authored.span);
+  const whole = physical?.segments[0];
+  if (!whole || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(whole.from, whole.to) !== authored.source) return null;
+  const range = { from: whole.from, to: whole.from + parsed.pathRange.end };
+  const selected = selectDslCaretTarget([{ span: range }], caret, source.normalizedSource.length);
+  if (!selected) return null;
+  const resolve = (path: DslReferencePath) => {
+    if (path.absolute) return null;
+    const found = resolveSourceLexicalPathSegments(namespace, useIndex, path);
+    return found.lookup.kind === "resolved" ? found.lookup.declaration : null;
+  };
+  const declaration = resolve(parsed.path);
+  if (declaration?.kind !== "geometry" || declaration.scopeId !== useScope ||
+      declaration.statement.kind !== "element" || declaration.statement.category !== "line" ||
+      declaration.statement.construction !== "segment" || declaration.statement.extractPart ||
+      declaration.statementIndex >= useIndex || map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex ||
+      map.elementIdByStatementIndex.get(declaration.statementIndex) !== target.ownerId ||
+      compiled.sourceElementsByStatementIndex.get(declaration.statementIndex)?.id !== target.ownerId) return null;
+  return { reference: parsed, range, declaration, closedScopeId: loop.id, terminalNamespace: undefined,
+    candidateProof: (path: DslReferencePath) => resolve(path) === declaration };
+};
+
 /** Point-reference arguments use the actual recipe anchor, not a point
  * inferred from the affected drawable or from an equal coordinate. */
 export const rootRecipeNamedPointSpellingSiteAt = (
