@@ -1910,6 +1910,115 @@ const queryRecordConstructorField = (compiled: CompiledDslDocument, site: NonNul
       : { ...address, mode: "ordinary" } };
 };
 
+
+/** Only the authored selection proof. The actual inspection producer must
+ * establish the iteration frame, evaluation/commit and terminal witness. */
+export type DslLocalRangeInspectionSite = {
+  ownerStatementId: string;
+  ownerElementId: string;
+  scopeId: string;
+  iterationBindingId: string;
+  requiresExecutionOrdering: boolean;
+  sourceRevision: number;
+  token: { from: number; to: number };
+  expression: string;
+  selected: { kind: "binder" } | (ScalarInspectionAddress & {
+    kind: "const-name" | "const-expression";
+    bindingId: string;
+    statementId: string;
+    sourceOrder: number;
+    valueType: Primitive;
+  });
+};
+
+/** First bounded carrier: a root numeric range and its direct required
+ * scalar const. Do not resolve by name or infer a route from document order. */
+export const queryDslLocalRangeInspectionSite = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslLocalRangeInspectionSite | null => {
+  const { statements, statementMap, bindingAnalysis, bindingVersions, spans } = compiled;
+  const site = locateCaret(compiled, caret);
+  if (!site || compiled.moduleRuntimeContext || !statementMap || !bindingAnalysis || !bindingVersions ||
+      site.end - site.start !== 1 || statementMap.sourceRevision !== site.map.sourceRevision) return null;
+  const statement = statements[site.start];
+  if (!statement) return null;
+  const onHeader = statement.kind === "element" && statement.type === "forGroup";
+  const headerIndex = onHeader ? site.start : statement.enclosing?.statementIndex;
+  if (headerIndex === undefined) return null;
+  const header = statements[headerIndex];
+  if (header?.kind !== "element" || header.type !== "forGroup" || header.category !== "for" ||
+      header.enclosing || !header.opensBlock || header.forSource !== undefined || header.forCarries?.length) return null;
+  const ownerStatementId = statementMap.statementIdByStatementIndex?.get(headerIndex);
+  const ownerElementId = statementMap.elementIdByStatementIndex.get(headerIndex);
+  const loop = compiled.sourceElementsByStatementIndex.get(headerIndex);
+  if (!ownerStatementId || !ownerElementId || loop?.type !== "forGroup" || loop.id !== ownerElementId ||
+      loop.parentGroupId != null || loop.iterationSource !== undefined ||
+      statementMap.statementIndexByStatementId?.get(ownerStatementId) !== headerIndex ||
+      statementMap.byElementId.get(ownerElementId)?.statementIndex !== headerIndex) return null;
+  const catalog = bindingAnalysis.catalog;
+  const scopeId = `for:${ownerStatementId}`;
+  const scope = catalog.scopeIndex.scopes.get(scopeId);
+  const slot = catalog.scopeIndex.forGroupIterationSlots.get(scopeId);
+  const iterationBindingId = `binding:iteration:${ownerStatementId}`;
+  const binder = catalog.bindingsById.get(iterationBindingId);
+  if (scope?.kind !== "forGroup" || scope.parentId !== catalog.scopeIndex.rootScopeId ||
+      scope.openingStatementIndex !== headerIndex || scope.exitStatementIndex === undefined ||
+      site.start >= scope.exitStatementIndex || slot?.statementIndex !== headerIndex || !slot.nameSpan ||
+      binder?.kind !== "iteration" || binder.effectiveScopeId !== scopeId || binder.declaredType?.kind !== "number" ||
+      binder.name !== slot.name || !binder.nameSpan || !sameSpan(binder.nameSpan, slot.nameSpan)) return null;
+
+  const identity = {
+    ownerStatementId, ownerElementId, scopeId, iterationBindingId,
+    requiresExecutionOrdering: bindingVersions.requiresExecutionOrdering === true,
+    sourceRevision: site.map.sourceRevision
+  };
+  const projectToken = (span: DslSpan) => {
+    const physical = physicalSpanForLogicalRange(site.map, site.logical, span);
+    const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+    return token && classifyDslCaretHit(token, site.offset, site.map.source.length) !== "none" ? token : undefined;
+  };
+  if (onHeader) {
+    if (site.logical.logicalText.slice(slot.nameSpan.start, slot.nameSpan.end) !== slot.name) return null;
+    const token = projectToken(slot.nameSpan);
+    return token ? { ...identity, token, expression: slot.name, selected: { kind: "binder" } } : null;
+  }
+
+  if (statement.kind !== "typedDeclaration" || statement.bindingKind !== "const" || !statement.nameSpan ||
+      !statement.payloadSpans.initializer || spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== site.logical) return null;
+  const statementId = statementMap.statementIdByStatementIndex?.get(site.start);
+  if (!statementId || statementMap.statementIndexByStatementId?.get(statementId) !== site.start) return null;
+  const bindingId = bindingIdForStableStatementId(statementId);
+  const declaration = catalog.bindingsById.get(bindingId);
+  const version = bindingVersions.versionsById.get(statementId);
+  const owner = version?.control.ownerChain[0];
+  const root = version?.initializer;
+  if (declaration?.kind !== "typed" || declaration.mutability !== "const" ||
+      declaration.effectiveScopeId !== scopeId || declaration.statementIndex !== site.start ||
+      declaration.declaredType?.kind !== statement.valueType?.kind || !declaration.nameSpan ||
+      !sameSpan(declaration.nameSpan, statement.nameSpan) || version?.bindingId !== bindingId || version.kind !== "declare" ||
+      version.scopeId !== scopeId || version.control.ownerChain.length !== 1 || owner?.kind !== "forGroup" ||
+      owner.ownerStatementId !== ownerStatementId || owner.scopeId !== scopeId ||
+      (owner.iterationBindingId !== undefined && owner.iterationBindingId !== iterationBindingId) ||
+      version.initialState.kind === "poisoned" || !root || !primitive(version.declaredType.kind)) return null;
+  const onName = classifyDslCaretHit(caretSpan(statement.nameSpan), site.local, site.logical.logicalText.length) !== "none";
+  const selection = selectionForInitializer(compiled, site.logical.logicalText, statement.payloadSpans.initializer, root,
+    onName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local);
+  const valueType = selection?.node.type?.kind;
+  if (!selection || !primitive(valueType)) return null;
+  const token = projectToken(onName ? statement.nameSpan : selection.tokenSpan);
+  if (!token) return null;
+  return {
+    ...identity,
+    token,
+    expression: site.logical.logicalText.slice(selection.node.span.start, selection.node.span.end),
+    selected: {
+      kind: onName ? "const-name" : "const-expression",
+      bindingId, statementId, sourceOrder: version.sourceOrder, valueType,
+      rootSpan: root.span, targetSpan: selection.node.span, targetPath: selection.path
+    }
+  };
+};
+
 export const queryDslEvaluationResult = (
   compiled: CompiledDslDocument,
   caret: { line: number; character: number }

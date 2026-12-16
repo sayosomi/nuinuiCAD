@@ -1,3 +1,5 @@
+import type { LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
+import { parseLocalLoopInspectionResult } from "../scalars/localLoopInspectionPayload";
 import { parseScalarInspectionResult } from "../scalars/scalarInspection";
 import type { ScalarInspectionResult } from "@nuinuicad/nui-language";
 import type {
@@ -327,6 +329,7 @@ export type EvaluationPayload = {
   forGroupEffectiveShowGeneratedIds?: ElementId[];
   /** Task 21: Rust && TypeScript share this JSON-friendly binding output. */
   inspectionResult?: ScalarInspectionResult;
+  localLoopInspectionResult?: LocalLoopInspectionResult;
   computedScalarBindings?: ScalarBindingEvaluationPayload[];
   computedScalarBindingVersions?: ScalarBindingVersionEvaluationPayload[];
 };
@@ -382,6 +385,7 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
     } : {}),
     forGroupEffectiveShowGeneratedIds: Array.from(result.forGroupEffectiveShowGeneratedIds ?? []),
     ...(result.inspectionResult ? { inspectionResult: result.inspectionResult } : {}),
+    ...(result.localLoopInspectionResult ? { localLoopInspectionResult: result.localLoopInspectionResult } : {}),
     computedScalarBindings: result.computedScalarBindings
       ? Array.from(result.computedScalarBindings, ([bindingId, evaluation]) => ({ bindingId, evaluation }))
       : undefined,
@@ -394,6 +398,11 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
 const inspectionFieldFor = (input: unknown): { inspectionResult?: ScalarInspectionResult } => {
   const inspectionResult = parseScalarInspectionResult(input);
   return inspectionResult ? { inspectionResult } : {};
+};
+
+const localLoopInspectionFieldFor = (input: unknown): { localLoopInspectionResult?: LocalLoopInspectionResult } => {
+  const localLoopInspectionResult = parseLocalLoopInspectionResult(input);
+  return localLoopInspectionResult ? { localLoopInspectionResult } : {};
 };
 
 type TerminalField = (value: unknown) => boolean;
@@ -506,6 +515,7 @@ export const evaluationPayloadToResult = (
   selectedModuleInstanceIds?: readonly ElementId[]
 ): EvaluationResultWithDrawingModifierInspection => ({
   ...inspectionFieldFor(payload.inspectionResult),
+  ...localLoopInspectionFieldFor(payload.localLoopInspectionResult),
   computedGeometry: new Map(payload.computedGeometry.map((geometry) => [geometry.elementId, geometry])),
   mirrorCopyPreviews: new Map((payload.mirrorCopyPreviews ?? []).map(({ elementId, preview }) => [elementId, preview])),
   transformationStageGeometry: new Map(

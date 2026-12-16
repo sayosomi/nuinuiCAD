@@ -1,0 +1,78 @@
+import type { LocalLoopInspectionResult, LocalLoopInspectionSelector } from "./localLoopInspectionCapture";
+import { isScalarInspectionSelector } from "./scalarInspection";
+
+const maxBytes = 1_048_576;
+const maxRows = 1_000;
+const maxNodes = 20_000;
+const encoder = new TextEncoder();
+const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const shape = (value: Record<string, unknown>, keys: readonly string[]) =>
+  Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+const id = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= maxBytes;
+const valueKinds = ["number", "boolean", "string"] as const;
+const natural = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspectionSelector | undefined => {
+  if (!record(value) || !shape(value, [
+    "ownerElementId", "ownerStatementId", "scopeId", "iterationBindingId", "requiresExecutionOrdering", "selected"
+  ]) || !id(value.ownerStatementId) || value.ownerElementId !== value.ownerStatementId ||
+      value.scopeId !== `for:${value.ownerStatementId}` || value.iterationBindingId !== `binding:iteration:${value.ownerStatementId}` ||
+      typeof value.requiresExecutionOrdering !== "boolean" || !record(value.selected)) return undefined;
+  const selected = value.selected;
+  if (selected.kind === "binder") {
+    if (!shape(selected, ["kind"])) return undefined;
+  } else {
+    if ((selected.kind !== "const-name" && selected.kind !== "const-expression") ||
+        !shape(selected, ["kind", "bindingId", "statementId", "sourceOrder", "valueType", "rootSpan", "targetSpan", "targetPath"]) ||
+        !id(selected.bindingId) || !id(selected.statementId) ||
+        !valueKinds.some(kind => kind === selected.valueType) || !Array.isArray(selected.targetPath) ||
+        selected.targetPath.length > maxNodes) return undefined;
+    const { rootSpan, sourceOrder, targetSpan, targetPath, bindingId } = selected;
+    if (!isScalarInspectionSelector({
+      ...(value.requiresExecutionOrdering ? { mode: "ordered", versionId: selected.statementId, statementId: selected.statementId }
+        : { mode: "ordinary" }),
+      bindingId, sourceOrder, rootSpan, targetSpan, targetPath
+    })) return undefined;
+    if (selected.kind === "const-name" && (targetPath.length || !record(rootSpan) || !record(targetSpan) ||
+      rootSpan.start !== targetSpan.start || rootSpan.end !== targetSpan.end)) return undefined;
+  }
+  return bytes(value) <= maxBytes ? value as LocalLoopInspectionSelector : undefined;
+};
+
+/** Untrusted Rust/host payloads must have a closed shape, exact route/terminal
+ * pairs and a bounded, strictly increasing prefix. The caller still checks
+ * request echo and current editor/compiled state before displaying anything. */
+export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspectionResult | undefined => {
+  if (!record(value) || !shape(value, ["selector", "status", "unreached", "failed", "rows"]) ||
+      (value.status !== "complete" && value.status !== "truncated") ||
+      typeof value.unreached !== "boolean" || typeof value.failed !== "boolean" ||
+      !Array.isArray(value.rows) || value.rows.length > maxRows) return undefined;
+  const selector = parseLocalLoopInspectionSelector(value.selector);
+  if (!selector || selector.selected.kind === "binder" && (value.unreached || value.failed)) return undefined;
+  let total = bytes({ selector, status: value.status, unreached: value.unreached, failed: value.failed, rows: [] });
+  if (total > maxBytes) return undefined;
+  let previousOrdinal = -1;
+  let route: unknown;
+  const expected = selector.selected.kind === "binder" ? "number" : selector.selected.valueType;
+  for (const row of value.rows) {
+    if (!record(row) || !shape(row, ["route", "terminal", "ordinal", "binder", "value"]) ||
+        !natural(row.ordinal) || row.ordinal <= previousOrdinal ||
+        (row.ordinal !== previousOrdinal + 1 && !value.unreached && !value.failed) ||
+        typeof row.binder !== "number" || !Number.isFinite(row.binder) ||
+        (route !== undefined && row.route !== route) ||
+        !(row.route === "generic" ? row.terminal === "retired" :
+          row.route === "ordered" && row.terminal === "committed" && selector.requiresExecutionOrdering) ||
+        !record(row.value) || !shape(row.value, ["kind", "value"]) || row.value.kind !== expected ||
+        typeof row.value.value !== expected ||
+        (expected === "number" && !Number.isFinite(row.value.value)) ||
+        (expected === "string" && (row.value.value as string).length > maxBytes - total) ||
+        (selector.selected.kind === "binder" && row.value.value !== row.binder)) return undefined;
+    total += (previousOrdinal < 0 ? 0 : 1) + bytes(row);
+    if (total > maxBytes) return undefined;
+    route = row.route;
+    previousOrdinal = row.ordinal;
+  }
+  return value as LocalLoopInspectionResult;
+};

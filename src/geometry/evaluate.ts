@@ -1,3 +1,4 @@
+import { createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
 import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { createScalarInspectionCapture, isScalarInspectionSelector, type ScalarInspectionFrame } from "../scalars/scalarInspection";
@@ -57,7 +58,8 @@ import {
   resolveDocumentGeometryProperty,
   resolveDependentStylePaint,
   generatedOccurrenceRowFor,
-  resolveDocumentGeometryTarget
+  resolveDocumentGeometryTarget,
+  type ScalarIterationInspectionObserver
 } from "./scalarProgramEvaluation";
 import {
   groupPropertyBindingRuntimeEntriesByElement,
@@ -121,6 +123,7 @@ import { resolveDerivedPoint } from "../model/pointAnchorsRuntime";
 export type EvaluateElementsOptions = {
   evaluationLimitIndex?: number;
   inspectionSelector?: ScalarInspectionSelector;
+  localLoopInspectionSelector?: LocalLoopInspectionSelector;
   /** Compiler-resolved dependency-first element order. */
   evaluationOrder?: readonly ElementId[];
   /** The complete compiler-owned graph, including conditional activation facts. */
@@ -687,6 +690,9 @@ export const evaluateElements = (
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
   const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById) : undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;
+  const localLoopRequest = options.localLoopInspectionSelector;
+  let localLoopInvocations = 0;
+  let localLoopInspectionResult: LocalLoopInspectionResult | undefined;
   const transformationInspection = inspectionSelector?.mode === "transformation" ? inspectionSelector : undefined;
   let committedTransformationInspection: {
     value: ScalarEvaluation;
@@ -905,6 +911,8 @@ export const evaluateElements = (
   // Keys are the arrays owned by a single generated iteration, never an
   // authored loop id or its numeric value. Results cannot escape that frame.
   const frameBindingLookups = new WeakMap<readonly ForGroupIterationBinding[], (bindingId: BindingId) => ScalarEvaluation>();
+  const localRangeFrameObservers = localLoopRequest && localLoopRequest.selected.kind !== "binder"
+    ? new WeakMap<readonly ForGroupIterationBinding[], ScalarIterationInspectionObserver>() : undefined;
   const scalarBindingLookupFor = (
     iterationVariables: readonly ForGroupIterationBinding[]
   ): ((bindingId: BindingId) => ScalarEvaluation) => {
@@ -917,7 +925,8 @@ export const evaluateElements = (
     const iterationValue = (binding: ForGroupIterationBinding): ScalarEvaluation =>
       binding.scalarValueOverride ?? { status: "ok", type: { kind: "number" }, value: { kind: "number", value: binding.value } };
     const binders = new Map(iterationVariables.map(binding => [binding.bindingId, iterationValue(binding)]));
-    const resolve = declarationResolver?.forIteration?.(new Set(binders.keys()), binders) ?? base;
+    const resolve = declarationResolver?.forIteration?.(new Set(binders.keys()), binders,
+      localRangeFrameObservers?.get(iterationVariables)) ?? base;
     const lookup = (bindingId: BindingId): ScalarEvaluation => {
       for (let index = iterationVariables.length - 1; index >= 0; index--) {
         const candidate = iterationVariables[index]!;
@@ -3103,6 +3112,55 @@ export const evaluateElements = (
       };
       initializeGeometryCarries();
       initializeGeometryCollectionCarries();
+      const localSelection = localLoopRequest?.selected;
+      // This carrier admits only the exact loop declaration from the compiled
+      // graph; a same-name value and final document history are not witnesses.
+      const localConst = localSelection?.kind !== "binder" ? localSelection : undefined;
+      const selectedVersion = localConst ? options.bindingVersions?.versionsById.get(localConst.statementId) : undefined;
+      const provenConst = localConst && selectedVersion?.kind === "declare" &&
+        selectedVersion.bindingId === localConst.bindingId && selectedVersion.sourceOrder === localConst.sourceOrder &&
+        selectedVersion.scopeId === `for:${sourceForGroup.id}` && selectedVersion.control.ownerChain.length === 1 &&
+        selectedVersion.control.ownerChain[0]?.kind === "forGroup" &&
+        selectedVersion.control.ownerChain[0].ownerStatementId === sourceForGroup.id &&
+        selectedVersion.initialState.kind !== "poisoned" &&
+        (localConst.kind === "const-expression" || selectedVersion.declaredType.kind === localConst.valueType) &&
+        selectedVersion.initializer?.span.start === localConst.rootSpan.start &&
+        selectedVersion.initializer.span.end === localConst.rootSpan.end &&
+        (localConst.kind === "const-expression" ||
+          (localConst.targetPath.length === 0 && localConst.targetSpan.start === localConst.rootSpan.start &&
+            localConst.targetSpan.end === localConst.rootSpan.end));
+      const observeLocalRange = localLoopRequest && (localSelection?.kind === "binder" || provenConst) &&
+        localLoopRequest.ownerElementId === element.id && sourceForGroup.id === element.id &&
+        localLoopRequest.ownerStatementId === sourceForGroup.id && sourceForGroup.parentGroupId == null &&
+        localLoopRequest.scopeId === `for:${sourceForGroup.id}` && localLoopRequest.iterationBindingId === iterationBindingId &&
+        localLoopRequest.requiresExecutionOrdering === linearMutationEnabled &&
+        iterationValueOverrides === undefined && forGroupElement.iterationSource === undefined;
+      const beginLocalLoopCapture = (route: "generic" | "ordered") => {
+        if (!observeLocalRange) return undefined;
+        localLoopInspectionResult = undefined;
+        if (++localLoopInvocations !== 1) return undefined;
+        return createLocalLoopInspectionCapture(localLoopRequest, { route, iterationCount: iterationValues.length });
+      };
+      const retireConstName = (capture: NonNullable<ReturnType<typeof beginLocalLoopCapture>>,
+        ordinal: number, binder: number, witness: Parameters<typeof capture.retire>[2],
+        observed: ScalarEvaluation | undefined) => {
+        if (!observed) capture.retire(ordinal, binder, witness, { kind: "unreached" });
+        else if (observed.status !== "ok") capture.retire(ordinal, binder, witness, { kind: "failed" });
+        else if (localSelection?.kind !== "const-name" || observed.type.kind !== localSelection.valueType ||
+            (observed.value.kind !== "number" && observed.value.kind !== "boolean" && observed.value.kind !== "string")) {
+          capture.finish("aborted");
+        } else capture.retire(ordinal, binder, witness, { kind: "success", value: observed.value, nodes: 1 });
+      };
+      const retireConstExpression = (capture: NonNullable<ReturnType<typeof beginLocalLoopCapture>>,
+        ordinal: number, binder: number, witness: Parameters<typeof capture.retire>[2],
+        observed: ScalarEvaluation | undefined, probe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined) => {
+        if (probe) {
+          const result = probe.finish(observed);
+          if (result) capture.retire(ordinal, binder, witness, result);
+          else capture.finish("aborted");
+        } else if (!observed) capture.retire(ordinal, binder, witness, { kind: "unreached" });
+        else capture.retire(ordinal, binder, witness, observed.status === "ok" ? { kind: "budget" } : { kind: "failed" });
+      };
       if (linearMutationResolver && mutationOwner) {
         if (!options.statementInfoByElementId) {
           throw new Error("evaluateElements: forGroup mutation requires compiled generated statement mapping");
@@ -3126,6 +3184,10 @@ export const evaluateElements = (
         let childAncestorElementIdMap: Map<ElementId, ElementId> = new Map(ancestorElementIdMap);
         let childAncestorOccurrencePath: readonly ForGroupGeneratedOccurrenceStep[] = ancestorOccurrencePath;
         const frameInputs = frameInputIdsByOwner.get(mutationOwner.ownerStatementId);
+        const localLoopCapture = beginLocalLoopCapture("ordered");
+        let observedExit = -1;
+        let observedDeclaration: { iteration: number; value: ScalarEvaluation } | undefined;
+        let expressionProbe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined;
         const outcome = linearMutationResolver.runForGroup({
           ownerStatementId: mutationOwner.ownerStatementId,
           ...(frameInputs && options.typedDependencyGraph ? {
@@ -3177,6 +3239,49 @@ export const evaluateElements = (
           ...(iterationValueOverrides ? { iterationValueOverrides } : {}),
           ...(iterationRecordFieldOverrides ? { iterationRecordFieldOverrides } : {}),
           statements,
+          ...(localLoopCapture ? {
+            ...(provenConst && selectedVersion ? {
+              inspectionDeclaration: {
+                versionId: selectedVersion.id,
+                ...(localConst?.kind === "const-expression" ? {
+                  captureForFrame: () => {
+                    const budget = localLoopCapture.budgetForNext();
+                    expressionProbe = budget ? createLocalLoopExpressionProbe(localConst, "ordered", budget) : undefined;
+                    return expressionProbe?.capture;
+                  }
+                } : {}),
+                onDeclared: (frame, value) => {
+                  if (observedDeclaration?.iteration === frame.iterationIndex ||
+                      frame.loopScopeId !== mutationOwner.scopeId || frame.iterationBindingId !== iterationBindingId) {
+                    localLoopCapture.finish("aborted");
+                    return;
+                  }
+                  observedDeclaration = { iteration: frame.iterationIndex, value };
+                }
+              }
+            } : {}),
+            onInspectionCommitted: (frame, context) => {
+              const binder = frame.read(iterationBindingId);
+              if (frame.loopScopeId !== mutationOwner.scopeId || frame.iterationBindingId !== iterationBindingId ||
+                  observedExit !== context.iterationIndex || frame.iterationIndex !== context.iterationIndex ||
+                  typeof binder !== "number" || binder !== context.iterationValue) {
+                localLoopCapture.finish("aborted");
+                return;
+              }
+              const witness = { route: "ordered", terminal: "committed" } as const;
+              if (!provenConst || !localConst) {
+                localLoopCapture.retire(context.iterationIndex, binder, witness,
+                  { kind: "success", value: { kind: "number", value: binder }, nodes: 1 });
+                return;
+              }
+              const observed = observedDeclaration?.iteration === context.iterationIndex ? observedDeclaration.value : undefined;
+              if (frame.read(localConst.bindingId) !== observed) localLoopCapture.finish("aborted");
+              else if (localConst.kind === "const-expression") {
+                retireConstExpression(localLoopCapture, context.iterationIndex, binder, witness, observed, expressionProbe);
+              } else retireConstName(localLoopCapture, context.iterationIndex, binder, witness, observed);
+              expressionProbe = undefined;
+            }
+          } : {}),
           onIterationStart: () => {
             for (const entry of geometryValueProgram) {
               if (!entry.frameOwnerIds?.includes(mutationOwner.ownerStatementId)) continue;
@@ -3205,7 +3310,10 @@ export const evaluateElements = (
             }
           } : {})
         }, (statement, context) => {
-          if (statement.kind === "exit") return "completed";
+          if (statement.kind === "exit") {
+            if (localLoopCapture && statement.sourceOrder === mutationOwner.exitSourceOrder) observedExit = context.iterationIndex;
+            return "completed";
+          }
           if (expandedIteration !== context.iterationIndex) {
             expandedIteration = context.iterationIndex;
             generatedByTemplateId = new Map();
@@ -3257,6 +3365,9 @@ export const evaluateElements = (
           });
           return "completed";
         });
+        if (localLoopCapture && localLoopInvocations === 1) {
+          localLoopInspectionResult = localLoopCapture.finish(outcome === "completed" ? "complete" : "aborted");
+        }
         if (outcome === "stopped") return;
         return;
       }
@@ -3268,6 +3379,7 @@ export const evaluateElements = (
       const numericRecordFieldIds = forGroupElement.iterationRecordProjection
         ? new Set(forGroupElement.iterationRecordProjection.fields.filter((field) => field.type.kind === "number").map((field) => field.bindingId))
         : undefined;
+      const localLoopCapture = beginLocalLoopCapture("generic");
       for (const [iterationIndex, variableValue] of iterationValues.entries()) {
         const { generatedElements, rows, templateElementIdByGeneratedId, iterationVariable, occurrencePath } = expandForGroupIteration({
           elements,
@@ -3296,6 +3408,17 @@ export const evaluateElements = (
         for (const row of rows) {
           if (ownedTemplateIds.has(row.templateElementId)) forGroupGeneratedRows.push(row);
         }
+        let peekSelectedBinding: ((bindingId: BindingId) => ScalarEvaluation | undefined) | undefined;
+        const expressionBudget = localLoopCapture && localConst?.kind === "const-expression"
+          ? localLoopCapture.budgetForNext() : undefined;
+        const expressionProbe = expressionBudget && localConst
+          ? createLocalLoopExpressionProbe(localConst, "generic", expressionBudget) : undefined;
+        if (localLoopCapture && provenConst) {
+          localRangeFrameObservers?.set(childAncestorIterationVariables, {
+            ...(expressionProbe ? { capture: expressionProbe.capture } : {}),
+            onStableCache: peek => { peekSelectedBinding = peek; }
+          });
+        }
         withGeometryBinder(iterationBindingId, iterationGeometryMembersForLoop?.[iterationIndex], () => {
           for (const generatedElement of generatedElements) {
             const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
@@ -3318,7 +3441,19 @@ export const evaluateElements = (
           commitGeometryCollectionCarries();
           commitGeometryCarries();
         });
+        if (localLoopCapture) {
+          const witness = { route: "generic", terminal: "retired" } as const;
+          if (localConst) {
+            localRangeFrameObservers?.delete(childAncestorIterationVariables);
+            const observed = peekSelectedBinding?.(localConst.bindingId);
+            if (localConst.kind === "const-expression") {
+              retireConstExpression(localLoopCapture, iterationIndex, iterationVariable.value, witness, observed, expressionProbe);
+            } else retireConstName(localLoopCapture, iterationIndex, iterationVariable.value, witness, observed);
+          } else localLoopCapture.retire(iterationIndex, iterationVariable.value, witness,
+            { kind: "success", value: { kind: "number", value: iterationVariable.value }, nodes: 1 });
+        }
       }
+      if (localLoopCapture && localLoopInvocations === 1) localLoopInspectionResult = localLoopCapture.finish("complete");
       return;
     }
 
@@ -4684,6 +4819,7 @@ export const evaluateElements = (
     forGroupEffectiveShowGeneratedIds,
     ...(moduleParameterOccurrences.size ? { moduleParameterOccurrences } : {}),
     ...(inspectionResult ? { inspectionResult } : {}),
+    ...(localLoopInspectionResult ? { localLoopInspectionResult } : {}),
     ...(publishedComputedScalarBindings ? { computedScalarBindings: publishedComputedScalarBindings } : {}),
     ...(publishedComputedScalarBindingVersions ? { computedScalarBindingVersions: publishedComputedScalarBindingVersions } : {})
   };
