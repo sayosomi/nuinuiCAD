@@ -10,6 +10,7 @@ import { isAbsolute } from "node:path";
 import { describe, expect, inject, it, vi } from "vitest";
 import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
+import { forGroupGeneratedElementId } from "../src/geometry/forGroupExpansion";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import { computedReferencePathValue } from "../src/geometry/numericExpressionsRuntime";
@@ -4585,9 +4586,9 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
       token: "selected:", occurrences: [[["0", [12, 0]], ["1", [13, 0]]]] },
     { lane: "D2 distinct actual instances", lines: [...taggedModuleRows, "instance One = Mark(tag: 20)", "instance Two = Mark(tag: 70)"],
       token: "selected:", occurrences: [[["0", [12, 20]], ["1", [13, 20]]], [["0", [12, 70]], ["1", [13, 70]]]] },
-    { lane: "D4 generated instance remap", lines: [...moduleRows, "for j in range(min: 0, max: 1, step: 1) {",
-      "  instance Is = Mark()", "}"],
-      token: "selected:", occurrences: [[["0.0", [12, 0]], ["0.1", [13, 0]]], [["1.0", [12, 0]], ["1.1", [13, 0]]]] },
+    { lane: "D4 generated instance remap", lines: [...taggedModuleRows, "for j in range(min: 0, max: 1, step: 1) {",
+      "  instance Is = Mark(tag: j)", "}"],
+      token: "selected:", occurrences: [[["0.0", [12, 0]], ["0.1", [13, 0]]], [["1.0", [12, 1]], ["1.1", [13, 1]]]] },
   ] as const;
 
   it.each(localMatrix)("$lane preserves actual ordinary values/ancestry without claiming picker admission",
@@ -4615,6 +4616,25 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
             const last = row.occurrencePath.at(-1);
             expect(last?.iterationIndex).toBe(row.iterationIndex);
             if (row.occurrencePath.length === 1) expect(last?.templateForGroupId).toBe(row.forGroupId);
+            if (row.occurrencePath.length === 2) {
+              const [outer, inner] = row.occurrencePath;
+              if (!outer || !inner) throw new Error("missing nested occurrence frames");
+              const authoredOuter = fixture.elements.find(element => element.type === "forGroup" && !element.parentGroupId);
+              const templatePoint = fixture.elements.find(element => element.id === row.templateElementId);
+              expect(outer.templateForGroupId).toBe(authoredOuter?.id);
+              const parent = templatePoint?.parentGroupId;
+              const templateParent = fixture.elements.find(element => element.id === parent);
+              const pointLoopId = templateParent?.type === "forGroup" ? parent : templateParent?.parentGroupId;
+              expect(inner.templateForGroupId).toBe(pointLoopId);
+              expect(row.forGroupId).toBe(forGroupGeneratedElementId({
+                forGroupId: outer.templateForGroupId,
+                templateElementId: inner.templateForGroupId,
+                iterationIndex: outer.iterationIndex,
+              }));
+            }
+            expect(row.generatedElementId).toBe(forGroupGeneratedElementId({
+              forGroupId: row.forGroupId, templateElementId: row.templateElementId, iterationIndex: row.iterationIndex,
+            }));
             const geometry = evaluated.computedGeometry.get(row.generatedElementId);
             if (geometry && geometry.kind !== "point") throw new Error("expected point geometry or a skipped occurrence");
             const list = byOwner.get(row.forGroupId) ?? [];
