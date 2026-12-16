@@ -13,6 +13,7 @@ export const localLoopInspectionSelectorFor = (site: DslLocalRangeInspectionSite
   iterationBindingId: site.iterationBindingId,
   requiresExecutionOrdering: site.requiresExecutionOrdering,
   ...(site.collection ? { collection: site.collection } : {}),
+  ...(site.ancestor ? { ancestor: site.ancestor } : {}),
   selected: site.selected
 });
 type Route = "generic" | "ordered";
@@ -27,6 +28,7 @@ export type LocalLoopInspectionRow = Terminal & {
   ordinal: number;
   binder: number;
   member?: PrimitiveValue;
+  path?: readonly [{ ordinal: number; binder: number }, { ordinal: number; binder: number }];
   value: PrimitiveValue;
 };
 
@@ -54,9 +56,10 @@ const validValue = (value: PrimitiveValue, expected: PrimitiveValue["kind"]) => 
  */
 export const createLocalLoopInspectionCapture = (
   selector: LocalLoopInspectionSelector,
-  prepared: { route: Route; iterationCount: number }
+  prepared: { route: Route; iterationCount?: number }
 ) => {
-  if (!natural(prepared.iterationCount) || (prepared.route === "ordered" && !selector.requiresExecutionOrdering) ||
+  if ((prepared.iterationCount !== undefined && !natural(prepared.iterationCount)) ||
+      (prepared.iterationCount === undefined && !selector.ancestor) || (prepared.route === "ordered" && !selector.requiresExecutionOrdering) ||
       bytesOf(selector) > byteLimit) return undefined;
   const rows: LocalLoopInspectionRow[] = [];
   const shell = bytesOf({ selector, status: "truncated", unreached: false, failed: false, rows });
@@ -75,8 +78,9 @@ export const createLocalLoopInspectionCapture = (
     /** The observer must not allocate a frame larger than this request budget. */
     budgetForNext: () => valid && !completed && !truncated && rows.length < rowLimit && remainingBytes > 0 && remainingNodes > 0
       ? { nodes: remainingNodes, bytes: remainingBytes } : undefined,
-    retire(ordinal: number, binder: number, witness: Terminal, outcome: Outcome, member?: PrimitiveValue) {
-      if (!valid || completed || !natural(ordinal) || ordinal !== attempted || ordinal >= prepared.iterationCount ||
+    retire(ordinal: number, binder: number, witness: Terminal, outcome: Outcome, member?: PrimitiveValue, path?: LocalLoopInspectionRow["path"]) {
+      if (!valid || completed || !natural(ordinal) || ordinal !== attempted ||
+          (prepared.iterationCount !== undefined && ordinal >= prepared.iterationCount) ||
           !Number.isFinite(binder) || witness.route !== prepared.route ||
           (witness.route === "ordered" ? witness.terminal !== "committed" : witness.terminal !== "retired")) {
         valid = false;
@@ -96,6 +100,9 @@ export const createLocalLoopInspectionCapture = (
           !natural(outcome.nodes) || outcome.nodes === 0 ||
           (selector.collection ? (!member || !validValue(member, selector.collection.valueType) || binder !== ordinal)
             : member !== undefined) ||
+          Boolean(path) !== Boolean(selector.ancestor) ||
+          (path && (!natural(path[0].ordinal) || !natural(path[1].ordinal) ||
+            !Number.isFinite(path[0].binder) || path[1].binder !== binder)) ||
           (selector.selected.kind === "binder" && (member ? outcome.value.value !== member.value : outcome.value.value !== binder))) {
         valid = false;
         return;
@@ -106,7 +113,7 @@ export const createLocalLoopInspectionCapture = (
         truncated = true;
         return;
       }
-      const row: LocalLoopInspectionRow = { ...witness, ordinal, binder, ...(member ? { member } : {}), value: outcome.value };
+      const row: LocalLoopInspectionRow = { ...witness, ordinal, binder, ...(member ? { member } : {}), ...(path ? { path } : {}), value: outcome.value };
       const bytes = bytesOf(row) + (rows.length ? 1 : 0);
       if (bytes > remainingBytes) {
         truncated = true;
@@ -116,8 +123,8 @@ export const createLocalLoopInspectionCapture = (
       remainingNodes -= outcome.nodes;
       rows.push(row);
     },
-    finish(completion: "complete" | "aborted"): LocalLoopInspectionResult | undefined {
-      if (!valid || completed || completion !== "complete" || attempted !== prepared.iterationCount) {
+    finish(completion: "complete" | "aborted", nestedCount?: number): LocalLoopInspectionResult | undefined {
+      if (!valid || completed || completion !== "complete" || attempted !== (prepared.iterationCount ?? nestedCount)) {
         valid = false;
         return undefined;
       }
@@ -151,6 +158,58 @@ export const createLocalLoopExpressionProbe = (
       if (exhausted) return { kind: "budget" };
       const value = proven?.status === "ok" ? proven.nodes[0]?.value : undefined;
       return value?.kind === selected.valueType && nodes > 0 ? { kind: "success", value, nodes } : undefined;
+    }
+  };
+};
+
+/** Prefix order is proved by matching each actual parent frame and each
+ * child invocation in its retirement order. Do not sort generated rows. */
+export const createNestedNumericLoopInspection = (selector: LocalLoopInspectionSelector, outerCount: number) => {
+  if (!selector.ancestor || !natural(outerCount)) return undefined;
+  let valid = true;
+  let nextOuter = 0;
+  let seen = 0;
+  let capture: ReturnType<typeof createLocalLoopInspectionCapture>;
+  let route: Route | undefined;
+  let inner: { ordinal: number; binder: number; completed: boolean } | undefined;
+  const invalidate = () => { valid = false; return undefined; };
+  return {
+    beginInner(outerOrdinal: number, outerBinder: number, childRoute: Route, count: number) {
+      if (!valid || inner || outerOrdinal !== nextOuter || outerOrdinal >= outerCount || !Number.isFinite(outerBinder) ||
+          !natural(count) || route && route !== childRoute) return invalidate();
+      route ??= childRoute;
+      capture ??= createLocalLoopInspectionCapture(selector, { route });
+      if (!capture) return invalidate();
+      const active = { ordinal: outerOrdinal, binder: outerBinder, completed: false };
+      inner = active;
+      let nextChild = 0;
+      return {
+        budgetForNext: capture.budgetForNext,
+        retire(childOrdinal: number, binder: number, witness: Terminal, value: Outcome, member?: PrimitiveValue) {
+          if (!valid || inner !== active || childOrdinal !== nextChild || childOrdinal >= count || member) return invalidate();
+          nextChild++;
+          capture!.retire(seen++, binder, witness, value, undefined, [
+            { ordinal: outerOrdinal, binder: outerBinder }, { ordinal: childOrdinal, binder }
+          ]);
+        },
+        finish(completion: "complete" | "aborted") {
+          if (!valid || completion !== "complete" || nextChild !== count || inner !== active) return invalidate();
+          active.completed = true;
+          return undefined;
+        }
+      };
+    },
+    retireOuter(ordinal: number, binder: number) {
+      if (!valid || !inner?.completed || inner.ordinal !== ordinal || inner.binder !== binder || ordinal !== nextOuter) return invalidate();
+      inner = undefined;
+      nextOuter++;
+    },
+    finish(completion: "complete" | "aborted"): LocalLoopInspectionResult | undefined {
+      if (!valid || completion !== "complete" || inner || nextOuter !== outerCount) return undefined;
+      // No parent iteration means no child route and no successful values.
+      return capture?.finish("complete", seen) ?? (
+        outerCount === 0 ? { selector, status: "complete", failed: false, unreached: false, rows: [] } : undefined
+      );
     }
   };
 };

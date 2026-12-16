@@ -1920,6 +1920,7 @@ export type DslLocalRangeInspectionSite = {
   iterationBindingId: string;
   requiresExecutionOrdering: boolean;
   collection?: { valueId: string; valueType: Primitive };
+  ancestor?: { ownerId: string };
   sourceRevision: number;
   token: { from: number; to: number };
   expression: string;
@@ -1948,12 +1949,11 @@ export const queryDslLocalRangeInspectionSite = (
   if (headerIndex === undefined) return null;
   const header = statements[headerIndex];
   if (header?.kind !== "element" || header.type !== "forGroup" || header.category !== "for" ||
-      header.enclosing || !header.opensBlock || header.forCarries?.length) return null;
+      !header.opensBlock || header.forCarries?.length) return null;
   const ownerStatementId = statementMap.statementIdByStatementIndex?.get(headerIndex);
   const ownerElementId = statementMap.elementIdByStatementIndex.get(headerIndex);
   const loop = compiled.sourceElementsByStatementIndex.get(headerIndex);
   if (!ownerStatementId || !ownerElementId || loop?.type !== "forGroup" || loop.id !== ownerElementId ||
-      loop.parentGroupId != null ||
       statementMap.statementIndexByStatementId?.get(ownerStatementId) !== headerIndex ||
       statementMap.byElementId.get(ownerElementId)?.statementIndex !== headerIndex) return null;
   const collectionType = loop.iterationElementType?.kind;
@@ -1962,13 +1962,26 @@ export const queryDslLocalRangeInspectionSite = (
     compiled.scalarProgram?.collectionValues?.some(entry => entry.valueId === loop.iterationSourceValueId)
     ? { valueId: loop.iterationSourceValueId, valueType: collectionType } : undefined;
   if (header.forSource !== undefined ? !collection : loop.iterationSource !== undefined) return null;
+  let ancestor: DslLocalRangeInspectionSite["ancestor"];
+  if (header.enclosing) {
+    if (collection) return null;
+    const parentIndex = header.enclosing.statementIndex;
+    const parent = statements[parentIndex];
+    const parentElement = compiled.sourceElementsByStatementIndex.get(parentIndex);
+    const parentId = statementMap.statementIdByStatementIndex?.get(parentIndex);
+    if (!parentId || parent.kind !== "element" || parent.type !== "forGroup" || parent.category !== "for" ||
+        parent.enclosing || parent.forSource !== undefined || parent.forCarries?.length ||
+        parentElement?.type !== "forGroup" || parentElement.id !== parentId || parentElement.parentGroupId != null ||
+        loop.parentGroupId !== parentId || statementMap.elementIdByStatementIndex.get(parentIndex) !== parentId) return null;
+    ancestor = { ownerId: parentId };
+  } else if (loop.parentGroupId != null) return null;
   const catalog = bindingAnalysis.catalog;
   const scopeId = `for:${ownerStatementId}`;
   const scope = catalog.scopeIndex.scopes.get(scopeId);
   const slot = catalog.scopeIndex.forGroupIterationSlots.get(scopeId);
   const iterationBindingId = `binding:iteration:${ownerStatementId}`;
   const binder = catalog.bindingsById.get(iterationBindingId);
-  if (scope?.kind !== "forGroup" || scope.parentId !== catalog.scopeIndex.rootScopeId ||
+  if (scope?.kind !== "forGroup" || scope.parentId !== (ancestor ? `for:${ancestor.ownerId}` : catalog.scopeIndex.rootScopeId) ||
       scope.openingStatementIndex !== headerIndex || scope.exitStatementIndex === undefined ||
       site.start >= scope.exitStatementIndex || slot?.statementIndex !== headerIndex || !slot.nameSpan ||
       binder?.kind !== "iteration" || binder.effectiveScopeId !== scopeId || binder.declaredType?.kind !== (collection?.valueType ?? "number") ||
@@ -1978,6 +1991,7 @@ export const queryDslLocalRangeInspectionSite = (
     ownerStatementId, ownerElementId, scopeId, iterationBindingId,
     requiresExecutionOrdering: bindingVersions.requiresExecutionOrdering === true,
     ...(collection ? { collection } : {}),
+    ...(ancestor ? { ancestor } : {}),
     sourceRevision: site.map.sourceRevision
   };
   const projectToken = (span: DslSpan) => {
@@ -1998,13 +2012,16 @@ export const queryDslLocalRangeInspectionSite = (
   const bindingId = bindingIdForStableStatementId(statementId);
   const declaration = catalog.bindingsById.get(bindingId);
   const version = bindingVersions.versionsById.get(statementId);
-  const owner = version?.control.ownerChain[0];
+  const owner = version?.control.ownerChain.at(-1);
+  const parentOwner = version?.control.ownerChain[0];
   const root = version?.initializer;
   if (declaration?.kind !== "typed" || declaration.mutability !== "const" ||
       declaration.effectiveScopeId !== scopeId || declaration.statementIndex !== site.start ||
       declaration.declaredType?.kind !== statement.valueType?.kind || !declaration.nameSpan ||
       !sameSpan(declaration.nameSpan, statement.nameSpan) || version?.bindingId !== bindingId || version.kind !== "declare" ||
-      version.scopeId !== scopeId || version.control.ownerChain.length !== 1 || owner?.kind !== "forGroup" ||
+      version.scopeId !== scopeId || version.control.ownerChain.length !== (ancestor ? 2 : 1) ||
+      (ancestor && (parentOwner?.kind !== "forGroup" || parentOwner.ownerStatementId !== ancestor.ownerId ||
+        parentOwner.scopeId !== `for:${ancestor.ownerId}`)) || owner?.kind !== "forGroup" ||
       owner.ownerStatementId !== ownerStatementId || owner.scopeId !== scopeId ||
       (owner.iterationBindingId !== undefined && owner.iterationBindingId !== iterationBindingId) ||
       version.initialState.kind === "poisoned" || !root || !primitive(version.declaredType.kind)) return null;

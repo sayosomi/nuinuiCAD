@@ -90,19 +90,22 @@ impl<'a> ForGroupExecutionRuntime<'a> {
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError> {
         let template_for_group_id = element_id(template_for_group)
             .expect("forGroup template must have a validated element id");
-        let observing = state.local_loop_inspection.as_mut().is_some_and(|request| {
-            request.begin(
-                template_for_group,
-                instance_for_group,
-                ancestor_occurrence_path.len(),
-                local_loop_inspection::Route::Ordered,
-                prepared_iterations.iteration_values.len(),
-                prepared_iterations
-                    .iteration_value_overrides
-                    .iter()
-                    .any(Option::is_some),
-            )
-        });
+        let observing = state.local_loop_inspection.as_mut().map_or(
+            local_loop_inspection::Observation::None,
+            |request| {
+                request.begin(
+                    template_for_group,
+                    instance_for_group,
+                    (ancestor_occurrence_path, ancestor_iteration_variables),
+                    local_loop_inspection::Route::Ordered,
+                    prepared_iterations.iteration_values.len(),
+                    prepared_iterations
+                        .iteration_value_overrides
+                        .iter()
+                        .any(Option::is_some),
+                )
+            },
+        );
         record_for_group_expected_occurrences(
             self.original_elements,
             &template_for_group_id,
@@ -229,12 +232,12 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 Ok(outcome)
             },
         );
-        if observing {
+        if observing != local_loop_inspection::Observation::None {
             if let Some(request) = state.local_loop_inspection.as_mut() {
-                request.finish(matches!(
-                    &execution,
-                    Ok(ForGroupExecutionRunOutcome::Completed)
-                ));
+                request.finish(
+                    observing,
+                    matches!(&execution, Ok(ForGroupExecutionRunOutcome::Completed)),
+                );
             }
         }
         execution

@@ -597,11 +597,12 @@ impl<'a> ScalarBindingResolver<'a> {
                 .or_else(|| {
                     use crate::evaluation::local_loop_inspection::LocalProbe;
                     let iteration = self.iteration.as_ref()?;
-                    if iteration.owner_binding_ids.len() != 1 {
+                    let request = state.local_loop_inspection.as_ref()?;
+                    if !request.has_exact_local_frame(&iteration.owner_binding_ids) {
                         return None;
                     }
                     let owner = statement.iteration_owner_binding_id.as_ref()?;
-                    let probe = state.local_loop_inspection.as_ref()?.generic_probe(
+                    let probe = request.generic_probe(
                         &statement.binding_id,
                         owner,
                         statement.source_order,

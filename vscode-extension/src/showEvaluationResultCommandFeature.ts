@@ -367,8 +367,10 @@ export const registerVscodeShowEvaluationResultFeature = ({
         for (const row of result.rows.slice(first, first + 20)) {
           visible.push(publishableResult({
             ...successRowFor(row.value, { expression }),
-            ...(distinguish ? { documentationDetail: `${text.iteration} ${row.ordinal + 1} (${row.member
-              ? successRowFor(row.member, { expression }).valueLabel : numberText(row.binder)})` } : {})
+            ...(distinguish ? { documentationDetail: row.path
+              ? `${text.iteration} ${row.path.map(step => step.ordinal + 1).join(" / ")} (${row.path.map(step => numberText(step.binder)).join(" / ")})`
+              : `${text.iteration} ${row.ordinal + 1} (${row.member
+                ? successRowFor(row.member, { expression }).valueLabel : numberText(row.binder)})` } : {})
           }));
         }
         more = visible.length < result.rows.length ? { label: text.more, alwaysShow: true } : undefined;

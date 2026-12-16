@@ -98,16 +98,19 @@ impl<'a> GenericForGroupRuntime<'a> {
             iteration_value_overrides,
             mut geometry_members,
         } = prepared_iterations;
-        let observing = state.local_loop_inspection.as_mut().is_some_and(|request| {
-            request.begin(
-                template_for_group,
-                instance_for_group,
-                ancestor_occurrence_path.len(),
-                local_loop_inspection::Route::Generic,
-                iteration_values.len(),
-                iteration_value_overrides.iter().any(Option::is_some),
-            )
-        });
+        let observing = state.local_loop_inspection.as_mut().map_or(
+            local_loop_inspection::Observation::None,
+            |request| {
+                request.begin(
+                    template_for_group,
+                    instance_for_group,
+                    (ancestor_occurrence_path, ancestor_iteration_variables),
+                    local_loop_inspection::Route::Generic,
+                    iteration_values.len(),
+                    iteration_value_overrides.iter().any(Option::is_some),
+                )
+            },
+        );
         record_for_group_expected_occurrences(
             self.original_elements,
             &template_for_group_id,
@@ -214,7 +217,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 );
             }
             state.geometry_value_binders.remove(&iteration_binding_id);
-            if observing {
+            if observing == local_loop_inspection::Observation::Selected {
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     request.generic_retire(
                         iteration_index,
@@ -236,11 +239,19 @@ impl<'a> GenericForGroupRuntime<'a> {
                         },
                     );
                 }
+            } else if observing == local_loop_inspection::Observation::Parent {
+                if let Some(request) = state.local_loop_inspection.as_mut() {
+                    request.retire_outer(
+                        iteration_index,
+                        variable_value,
+                        local_loop_inspection::Route::Generic,
+                    );
+                }
             }
         }
-        if observing {
+        if observing != local_loop_inspection::Observation::None {
             if let Some(request) = state.local_loop_inspection.as_mut() {
-                request.finish(true);
+                request.finish(observing, true);
             }
         }
         self.record_fields.truncate(ancestor_record_field_count);

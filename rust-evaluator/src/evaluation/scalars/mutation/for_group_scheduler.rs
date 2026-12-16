@@ -779,15 +779,10 @@ impl ScalarMutationResolver<'_> {
                         version.version_id == address.statement_id
                             && version.statement_id == address.statement_id
                             && version.binding_id == address.selector.binding_id
-                            && version
-                                .control
-                                .get("ownerChain")
-                                .and_then(Value::as_array)
-                                .is_some_and(|chain| {
-                                    chain.len() == 1
-                                        && chain[0]["kind"] == "forGroup"
-                                        && chain[0]["ownerStatementId"] == owner.owner_statement_id
-                                })
+                            && request.exact_ordered_owner_chain(
+                                &version.control,
+                                &owner.owner_statement_id,
+                            )
                             && match &version.kind {
                                 ValidatedBindingVersionKind::Declare {
                                     initializer: Some(root),

@@ -129,3 +129,30 @@ it.each([false, true])("records only reached partial-expression occurrences (ord
     }
   }).localLoopInspectionResult).toBeUndefined();
 });
+
+it.each([false, true])("proves the exact ordered prefix from two actual numeric loop frames (ordered=%s)", ordered => {
+  const prefix = ordered ? [
+    "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+    "  next total = total + 1", "}"
+  ] : [];
+  const fixture = fixtureFromSource([
+    "nui 1", ...prefix, "for i in range(min: 3, max: 4, step: 1) {",
+    "  for k in range(min: i, max: i + 1, step: 1) {",
+    "    point P = coordinate(x: k, y: i)", "  }", "}"
+  ].join("\n"), true);
+  const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 2 + prefix.length, character: 6 });
+  if (!target?.ancestor) throw new Error("missing direct authored ancestor");
+  const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+  const options = optionsFor(fixture);
+  const ordinary = evaluateElements(fixture.elements, options);
+  const { localLoopInspectionResult, ...inspected } = evaluateElements(fixture.elements, { ...options, localLoopInspectionSelector });
+  expect(ordinary.errors).toEqual([]);
+  expect(inspected).toEqual(ordinary);
+  expect(localLoopInspectionResult?.selector).toEqual(localLoopInspectionSelector);
+  expect(localLoopInspectionResult?.rows.map(row => [row.ordinal, row.binder, row.path])).toEqual([
+    [0, 3, [{ ordinal: 0, binder: 3 }, { ordinal: 0, binder: 3 }]],
+    [1, 4, [{ ordinal: 0, binder: 3 }, { ordinal: 1, binder: 4 }]],
+    [2, 4, [{ ordinal: 1, binder: 4 }, { ordinal: 0, binder: 4 }]],
+    [3, 5, [{ ordinal: 1, binder: 4 }, { ordinal: 1, binder: 5 }]]
+  ]);
+});
