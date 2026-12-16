@@ -425,6 +425,19 @@ const sourceCollectionInspectionProof = (
           return false;
         const source = site.reference.target;
         if (!source || (site.reference.resolution !== "resolved" && site.reference.resolution !== "deferred")) return false;
+        const matchesDirect = (resolved: {
+          kind: "drawable"; elementId: string; geometryType: string; pointKey?: string; stagePath?: readonly string[];
+        } | {
+          kind: "geometryValue"; occurrence: GeometryValueOccurrence; geometryType: string; pointKey?: string; stagePath?: readonly string[];
+        }) => {
+          if (resolved.pointKey !== target.pointKey || !ordinaryStage(resolved.stagePath) || !ordinaryStage(target.stagePath) ||
+              (resolved.geometryType !== target.geometryType && !(target.geometryType === "path" && resolved.geometryType === "line")))
+            return false;
+          if (resolved.kind === "drawable") return target.kind !== "geometryValue" && resolved.elementId === target.statementId;
+          return target.kind === "geometryValue" && ordinaryValueOccurrence(resolved.occurrence) &&
+            geometryValueOccurrenceKey(resolved.occurrence) === geometryValueOccurrenceKey(target.occurrence) &&
+            resolved.occurrence.sourceStatementId === target.statementId;
+        };
         if (source.kind === "collectionIndex") {
           const ordinal = source.index.ast;
           const collection = compiled.moduleGeometryRuntime?.geometryCollectionNodesByValueId?.get(source.collectionValueId);
@@ -436,16 +449,10 @@ const sourceCollectionInspectionProof = (
                 valueType: { kind: "array", elementType: { kind: source.elementInterfaceType } } },
                 owner.name, { kind: "length" })) return false;
           const member = collection.targets[ordinal.value];
-          if (member?.kind !== "drawable" || target.statementId !== member.elementId ||
-              target.kind === "geometryValue" || target.pointKey !== member.pointKey ||
-              !ordinaryStage(target.stagePath) || !ordinaryStage(member.stagePath) ||
-              (member.geometryType !== target.geometryType && !(target.geometryType === "path" && member.geometryType === "line")))
-            return false;
+          if ((member?.kind !== "drawable" && member?.kind !== "geometryValue") || !matchesDirect(member)) return false;
         } else {
           const lowered = compiled.moduleGeometryRuntime?.resolveBuiltinTarget(source, [], site.expectedGeometryType);
-          if (lowered?.kind !== "drawable" || target.kind === "geometryValue" ||
-              lowered.elementId !== target.statementId || lowered.pointKey !== target.pointKey ||
-              !ordinaryStage(lowered.stagePath) || !ordinaryStage(target.stagePath)) return false;
+          if ((lowered?.kind !== "drawable" && lowered?.kind !== "geometryValue") || !matchesDirect(lowered)) return false;
         }
         continue;
       }

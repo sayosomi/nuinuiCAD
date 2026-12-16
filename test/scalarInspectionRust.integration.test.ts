@@ -5668,3 +5668,50 @@ it("#2153 keeps a nested geometry-property expression with no admitted scalar lo
     expect(queryDslEvaluationResult(doc, { line, character: lines[line]!.indexOf(text) })).toBeNull();
   }
 });
+
+it("#2153 S2b retains the exact unqualified immutable other geometry operand", async () => {
+  const lines = ["nui 1", "point P0 = coordinate(x: 0, y: 0)",
+    "const P1: point = coordinate(x: 50, y: 0)", "const Other: point = coordinate(x: 50, y: 0)",
+    "const points: point[] = [P0]", "const count: number = points.length",
+    "const result: number = distance(points[0], P1)"];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const line = lines.length - 1;
+  const caret = { line, character: lines[line]!.indexOf("distance") };
+  const selected = queryDslEvaluationResult(doc, caret);
+  if (!selected?.selector) throw new Error("missing retained index plus immutable operand");
+  expect(queryDslEvaluationResult(doc, { line, character: lines[line]!.indexOf("P1") })).toBeNull();
+  const version = doc.bindingVersions!.versionsById.get(selected.owner.versionId)!;
+  const initializer = version.initializer;
+  if (initializer?.kind !== "call") throw new Error("missing immutable call");
+  const operand = initializer.args[1];
+  if (operand?.kind !== "geometryReference" || operand.target?.kind !== "geometryValue")
+    throw new Error("missing actual immutable geometry carrier");
+  const wrongId = doc.statementMap!.statementIdByStatementIndex!.get(3)!;
+  const changedInitializer = { ...initializer, args: initializer.args.map((arg, i) => i === 1
+    ? { ...operand, target: { ...operand.target!, statementId: wrongId, occurrence: { sourceStatementId: wrongId, instancePath: [] } } }
+    : arg) };
+  const versionsById = new Map(doc.bindingVersions!.versionsById);
+  versionsById.set(version.id, { ...version, initializer: changedInitializer });
+  const changed = { ...doc, bindingVersions: { ...doc.bindingVersions!, versionsById }, scalarProgram: {
+    ...doc.scalarProgram!, statements: doc.scalarProgram!.statements.map(stmt => stmt.bindingId === version.bindingId
+      ? { ...stmt, declaration: { ...stmt.declaration, initializer: changedInitializer } } : stmt),
+  } };
+  expect(queryDslEvaluationResult(changed, caret)).toBeNull();
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const request = { ...options, inspectionSelector: selected.selector };
+    const native = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, request));
+    const reference = evaluateElementsReferencePayload(fixture.elements, request);
+    expect(native.inspectionResult).toEqual(reference.inspectionResult);
+    expect(native.inspectionResult).toMatchObject({ status: "ok", nodes: [
+      { path: [], value: { kind: "number", value: 50 } },
+      { path: [{ role: "geometryArgumentIndex", index: 0 }], value: { kind: "number", value: 0 } },
+    ] });
+  } finally { await rust.dispose(); }
+});
