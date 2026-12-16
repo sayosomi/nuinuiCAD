@@ -282,7 +282,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     const source = [
       "nui 1",
       "point A = coordinate(x: -25, y: 0)",
-      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for i in range(min: 0, max: 1, step: 1) {",
       "  point Mark = coordinate(x: i * 24, y: 20)",
       "}",
       "point B = coordinate(x: 30, y: 0)"
@@ -326,7 +326,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
   it("#2102 labels each generated line with its selected Copy Reference root", async () => {
     const source = [
       "nui 1",
-      "for k in range(min: -100, max: 100, step: 100, showGenerated: true) {",
+      "for k in range(min: -100, max: 100, step: 100) {",
       "  line Mark = segment(start: (k, 0), end: (k, 30))",
       "}"
     ].join("\n");
@@ -419,7 +419,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
         'import "./dep.nui" as dep',
         ...(mode === "full" ? ["instance I = dep::Sample()"]
           : ["const settings: dep::Config = dep::Config(width: 20)", "const w: number = settings.width"]),
-        "for k in range(min: 0, max: 2, step: 1, showGenerated: true) {",
+        "for k in range(min: 0, max: 2, step: 1) {",
         `  line Mark = segment(start: (k * 20, 0), end: (k * 20, ${mode === "full" ? "20" : "w"}))`,
         "}"
       ].join("\n");
@@ -427,7 +427,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
         "nui 1",
         "export module Sample() {",
         "  point Anchor = coordinate(x: 55, y: 52)",
-        "  for k in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+        "  for k in range(min: 0, max: 1, step: 1) {",
         "    line Private = segment(start: (0, 50), end: (0, 60))",
         "  }", "}"
       ].join("\n") : "nui 1\nexport record Config(width: number)";
@@ -620,8 +620,8 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     const source = [
       "nui 1",
       "point First = coordinate(x: -5, y: 0)",
-      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
-      "  for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for i in range(min: 0, max: 1, step: 1) {",
+      "  for j in range(min: 0, max: 1, step: 1) {",
       "    point P = coordinate(x: i * 10 + j, y: 5)",
       "  }",
       "}",
@@ -815,7 +815,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     };
     const layerSource = source.replace("nui 1", "nui 1\nlayer marks")
       .replace("point P = ", "point P in marks = ").replace("i * 10", "i * 12");
-    presentSource(layerSource.replaceAll("showGenerated: true", "showGenerated: false"));
+    presentSource(layerSource.replace(/(point P in marks = coordinate\([^\n]+)(\))/u, "$1, visible: false$2"));
     expect(generatedProof()?.size ?? 0).toBe(0);
     expect(labels().map(label => label.textContent).sort()).toEqual(["First", "Guide", "Last"]);
     const recovered = presentSource(layerSource);
@@ -1842,7 +1842,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     const source = [
       "nui 1",
       "point Left = coordinate(x: -170, y: 80)",
-      "for i in range(min: 0, max: 2, step: 1, showGenerated: true) {",
+      "for i in range(min: 0, max: 2, step: 1) {",
       "  point Mark = coordinate(x: -140 + i * 140, y: -40)",
       "}",
       "point Right = coordinate(x: 170, y: 80)",

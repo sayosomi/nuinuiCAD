@@ -575,7 +575,6 @@ export type ForGroupElement = CadElementBase & {
   min: NumericValue;
   max: NumericValue;
   step: NumericValue;
-  showGenerated: boolean;
   /** Present for immutable collection iteration. Range iteration continues
    * to use min/max/step as its canonical source. */
   iterationSource?: string;

@@ -107,7 +107,7 @@ const bezierCurve = (
 const forGroupPickElements = (): CadElement[] => [
   {
     id: "loop", name: "Loop", type: "forGroup", activity: "visible",
-    variableName: "i", min: 0, max: 2, step: 1, showGenerated: true
+    variableName: "i", min: 0, max: 2, step: 1
   },
   {
     id: "loop-point", name: "Loop_point", type: "freePoint", activity: "visible",
@@ -135,7 +135,7 @@ const forGroupPickElements = (): CadElement[] => [
 
 const generatedGeometryNameSource = [
   "nui 1",
-  "for i in range(min: 0, max: 2, step: 1, showGenerated: true) {",
+  "for i in range(min: 0, max: 2, step: 1) {",
   "  line Mark = segment(start: (i * 30 + 10, i * 18 + 12), end: (i * 30 + 22, i * 18 + 12))",
   "}"
 ].join("\n");
@@ -3889,7 +3889,7 @@ describe("DrawingCanvas point dragging", () => {
     view.unmount();
 
     const hiddenCompiled = compileFreshCanonicalText(
-      generatedGeometryNameSource.replace("showGenerated: true", "showGenerated: false")
+      generatedGeometryNameSource.replace("end: (i * 30 + 22, i * 18 + 12)", "end: (i * 30 + 22, i * 18 + 12), visible: false")
     ).currentCompiled;
     const hiddenElements = hiddenCompiled.document?.elements ?? [];
     useCadStore.setState({

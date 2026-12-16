@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { emptyDocument, geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import type { GeometryInputTarget } from "../src/types/geometry";
+import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../src/geometry/canvasDrawingBounds";
+import { indexGeneratedCanvasSelection } from "../src/model/generatedCanvasSelection";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { useEvaluationEngine } from "../src/geometry/useEvaluationEngine";
@@ -201,6 +203,70 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     [instance, template, points.map((xy, index) => [[index], xy])];
   const nested = (instance: string | null, template: string, points: number[][]): ExpectedOccurrenceGroup =>
     [instance, template, points.map((xy, index) => [[0, index], xy])];
+
+  it.each(["range", "collection"] as const)(
+    "admits %s statement-for drawables without changing occurrence identity when normally hidden",
+    async (kind) => {
+      const source = (hidden: boolean) => [
+        "nui 1",
+        ...(kind === "collection" ? ["const Positions: number[] = [0, 1, 2]"] : []),
+        kind === "range" ? "for i in range(min: 0, max: 2, step: 1) {" : "for i in Positions {",
+        `  point Mark = coordinate(x: i * 10, y: 0${hidden ? ", visible: false" : ""})`,
+        "}",
+        "line Reader = segment(start: Mark[0], end: Mark[2])",
+      ].join("\n");
+      const visible = fixtureFromSource(source(false));
+      // Apply the visibility edit to the same canonical document so generated
+      // identities are compared across a real source edit, not across files.
+      const edited = compileCanonicalText(visible.compiled!, source(true));
+      const hidden = {
+        elements: edited.doc.document.elements,
+        evaluationLimitIndex: edited.doc.document.evaluationLimitIndex,
+        compiled: edited,
+      };
+      for (const fixture of [visible, hidden]) {
+        expectCompiledWithoutErrors(fixture);
+        const request = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+        expect(request).not.toHaveProperty("controlBooleanBindings");
+      }
+      const a = await evaluateBoth(visible);
+      const b = await evaluateBoth(hidden);
+      const template = elementNamed(visible, "Mark").id;
+      expect(elementNamed(hidden, "Mark").id).toBe(template);
+      for (const [live, concealed, livePayload, concealedPayload] of [
+        [a.reference, b.reference, a.referencePayload, b.referencePayload],
+        [a.rust, b.rust, a.rustPayload, b.rustPayload],
+      ] as const) {
+        for (const payload of [livePayload, concealedPayload]) {
+          expect(payload).not.toHaveProperty("forGroupEffectiveShowGeneratedIds");
+        }
+        expect(live.errors).toEqual([]);
+        expect(concealed.errors).toEqual([]);
+        const points = occurrencePointsFor(visible, live, template);
+        expect(points.map(({row, point}) => [row.iterationIndex, point.x, point.y])).toEqual([
+          [0, 0, 0], [1, 10, 0], [2, 20, 0],
+        ]);
+        expect(occurrencePointsFor(hidden, concealed, template)).toEqual(points);
+        const ids = points.map(({row}) => row.generatedElementId);
+        expect(new Set(ids).size).toBe(3);
+        const shown = { elements: visible.elements, evaluation: live, showCanvasPoints: true };
+        const suppressed = { elements: hidden.elements, evaluation: concealed, showCanvasPoints: true };
+        const hits = (input: typeof shown) => canvasGeneratedSelectionEligibility(
+          input, indexGeneratedCanvasSelection({ ...input, frame: {} })
+        );
+        expect(canvasPresentationEligibleElementIds(shown).has(template)).toBe(false);
+        expect(canvasPresentationEligibleElementIds(suppressed).has(template)).toBe(false);
+        expect(ids.filter(id => livePayload.effectiveVisibleElementIds.includes(id))).toEqual(ids);
+        expect(ids.filter(id => concealedPayload.effectiveVisibleElementIds.includes(id))).toEqual([]);
+        expect([...hits(shown).values()].map(hit => [hit.generatedElementId, hit.ordinal])).toEqual(
+          ids.map((id, ordinal) => [id, ordinal])
+        );
+        expect(hits(suppressed).size).toBe(0);
+        expect(geometryFor(visible, live, "Reader")).toMatchObject({kind: "line", end: {x: 20, y: 0}});
+        expect(geometryFor(hidden, concealed, "Reader")).toEqual(geometryFor(visible, live, "Reader"));
+      }
+    }
+  );
 
   const pointArrayForCases = [
     {

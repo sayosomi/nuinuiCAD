@@ -301,15 +301,15 @@ describe("useCanvasOverlayData", () => {
     })).toBe(privateId);
   });
 
-  it("keeps showGenerated=false loop geometry out of Canvas and pick overlays while retaining evaluation metadata", () => {
+  it("keeps normally hidden loop geometry out of Canvas and pick overlays while retaining evaluation metadata", () => {
     const elements: CadElement[] = [
       {
         id: "loop", name: "Loop", type: "forGroup", activity: "visible",
-        variableName: "i", min: 0, max: 1, step: 1, showGenerated: false
+        variableName: "i", min: 0, max: 1, step: 1
       },
       {
         id: "generated-point", name: "Generated point", type: "freePoint", activity: "visible",
-        parentGroupId: "loop", x: 10, y: 0
+        parentGroupId: "loop", visible: false, x: 10, y: 0
       }
     ];
     const evaluation = evaluateElements(elements);

@@ -4898,7 +4898,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     useCadUiStore.setState(initialCadUiState());
     const restore = await installActualCanvasPipeline();
     const source = [
-      "nui 1", "for i in range(min: 10, max: 30, step: 10, showGenerated: true) {",
+      "nui 1", "for i in range(min: 10, max: 30, step: 10) {",
       "  line Mark = segment(start: (i, 0), end: (i, 10))",
       "  point P = coordinate(x: i, y: 20)",
       "  curve C = bezier(start: (i, 30), end: (i, 40), startAngle: 90, startLength: 3, endAngle: 270, endLength: 3)",
@@ -5125,21 +5125,21 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const restore = await installActualCanvasPipeline();
     const nested = fixture === "nested";
     const source = (nested ? [
-      "nui 1", "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
-      "  for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "nui 1", "for i in range(min: 0, max: 1, step: 1) {",
+      "  for j in range(min: 0, max: 1, step: 1) {",
       "    point P = coordinate(x: i * 10 + j, y: 5)", "  }", "}",
       "line First = segment(start: P[0], end: (0, 0))",
       "line Last = segment(start: P[3], end: (0, 0))"
     ] : [
       "nui 1", 'import "./library.nui" as lib', "instance A = lib::Panel(y: 40)", "instance B = lib::Panel(y: 70)",
-      "for i in range(min: 10, max: 30, step: 10, showGenerated: true) {",
+      "for i in range(min: 10, max: 30, step: 10) {",
       "  line Mark = segment(start: (i, 0), end: (i, 10))", "}"
     ]).join("\n");
     const librarySource = [
       "nui 1", "export module Panel(y: number) {",
       // The Module graph rejects its scalar range binder in segment
       // coordinates. Use legal carry to place the same three occurrences.
-      "  for i in range(min: 0, max: 2, step: 1, showGenerated: true) carry xpos: number = 10 {",
+      "  for i in range(min: 0, max: 2, step: 1) carry xpos: number = 10 {",
       "    line PrivateMark = segment(start: (xpos, y), end: (xpos, y + 10))",
       "    next xpos = xpos + 10", "  }", "}"
     ].join("\n");
@@ -5322,7 +5322,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       for (const [index, cell] of cases.entries()) {
         const documentVersion = index + 1;
         const sourceText = ["nui 1",
-          "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+          "for i in range(min: 0, max: 1, step: 1) {",
           "  const v: number = " + cell.expression, "  " + point, "}"].join("\n");
         const requestStart = requests.length;
         await send({ type: index === 0 ? "replaceTextDocument" : "commitText", sourceText,
@@ -5394,16 +5394,16 @@ line Joined = join(paths: ${paths}, closed: false)`;
       await act(async () => window.dispatchEvent(new MessageEvent("message", { data })));
     };
     const f1 = [
-      "nui 1", "for i in range(min: 10, max: 30, step: 10, showGenerated: true) {",
+      "nui 1", "for i in range(min: 10, max: 30, step: 10) {",
       "  line Mark = segment(start: (i, 0), end: (i, 10))", "}"
     ].join("\n");
     const rootOnly = ["nui 1", ...[10, 20, 30].map(x => `line Root${x} = segment(start: (${x}, 0), end: (${x}, 10))`)].join("\n");
     const f2 = [
       "nui 1", "layer draft", "layer finished", "group G {",
-      "  for outer in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "  for outer in range(min: 0, max: 1, step: 1) {",
       "    line Base in draft = segment(start: (10,10), end: (110,10))",
       "    point Cut = coordinate(x: 50, y: 10)",
-      "    for inner in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "    for inner in range(min: 0, max: 1, step: 1) {",
       "      point Bound = coordinate(x: 70, y: 10 + 10*inner)",
       "      extract E in finished(source: Base, parts: [lower: start..Cut, upper in draft: Bound..end])",
       "      move E::lower(from: (0,0), to: (0,50*outer + 20*inner))",
@@ -5415,7 +5415,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       "nui 1", "layer draft", "layer finished", "group G {",
       "  line Base in draft = segment(start: (10,10), end: (110,10))",
       "  point Cut = coordinate(x: 50, y: 10)",
-      "  for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "  for i in range(min: 0, max: 1, step: 1) {",
       "    point Bound = coordinate(x: 70, y: 10 + 10*i)",
       "    extract E in finished(source: Base, parts: [lower: start..Cut, upper in draft: Bound..end])",
       "    move E::lower(from: (0,0), to: (0,20*i))",
@@ -5442,7 +5442,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       { name: "F1", source: f1, probe: "Mark", count: 3, expected: { zoom: 21.8, panX: -436, panY: 109 } },
       { name: "root only", source: rootOnly, probe: "Root10", count: 3, expected: { zoom: 21.8, panX: -436, panY: 109 } },
       { name: "mixed", source: f1 + "\nline Control = segment(start: (200,0), end: (200,10))", probe: "Control", count: 4, expected: { zoom: 436 / 190, panX: -105 * 436 / 190, panY: 5 * 436 / 190 } },
-      { name: "generated hidden", source: f1.replace("showGenerated: true", "showGenerated: false"), probe: "Mark", count: 0, expected: displaced },
+      { name: "generated hidden", source: f1.replace("end: (i, 10)", "end: (i, 10), visible: false"), probe: "Mark", count: 0, expected: displaced },
       { name: "F2 error", source: f2, probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 2 },
       { name: "F2 repaired", source: f2.replace("10 + 10*inner", "10"), probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 0, edit: true },
       { name: "F2 reintroduced error", source: f2, probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 2, edit: true },

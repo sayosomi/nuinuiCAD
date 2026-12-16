@@ -436,8 +436,8 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       { name: "visible partial failure", expression: "1 / i", visible: true, max: 1, xs: [1], failed: [0] },
       { name: "hidden total failure", expression: "1 / (i - i)", visible: false, max: 1, xs: [], failed: [0, 1] }
     ])("publishes exact authored diagnostics: $name", async ({ expression, visible, max, xs, failed }) => {
-      const point = "point P = coordinate(x: v, y: 0)";
-      const source = ["nui 1", `for i in range(min: 0, max: ${max}, step: 1, showGenerated: ${visible}) {`,
+      const point = `point P = coordinate(x: v, y: 0${visible ? "" : ", visible: false"})`;
+      const source = ["nui 1", `for i in range(min: 0, max: ${max}, step: 1) {`,
         "  const v: number = " + expression, "  " + point, "}"].join("\n");
       const fixture = fixtureFromSource(source);
       const doc = fixture.compiled!.doc;
@@ -473,7 +473,7 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     });
     it("keeps a binder-independent literal local to each ordinary for frame", async () => {
       const fixture = fixtureFromSource([
-        "nui 1", "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+        "nui 1", "for i in range(min: 0, max: 1, step: 1) {",
         "  const Width: number = 7", "  point P = coordinate(x: Width, y: i)", "}"
       ].join("\n"));
       const doc = fixture.compiled!.doc;
@@ -1944,7 +1944,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  fill: none,",
       "}",
       "group Shapes [Parent] {",
-      "  for i in range(min: 1, max: 2, step: 1, showGenerated: true) {",
+      "  for i in range(min: 1, max: 2, step: 1) {",
       "    line Ear [Original] = polyline(points: [(i, 0), (i + 4, 0), (i + 4, 4), (i, 4)], closed: true)",
       "    line Cross [Original] = polyline(points: [(i, 0), (i + 4, 4), (i + 4, 0), (i, 4)], closed: true)",
       "    line Open [Original] = polyline(points: [(i, 0), (i + 4, 0), (i + 4, 4), (i, 0)], closed: false)",

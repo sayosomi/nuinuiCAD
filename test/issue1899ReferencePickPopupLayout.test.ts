@@ -578,7 +578,7 @@ group Back {
   line Seam = segment(start: B, end: C)
 }
 arc Arch = arc(center: (45, 20), radius: 14, start: 10, end: 170, direction: @counterclockwise)
-for i in range(min: 0, max: 2, step: 1, showGenerated: true) {
+for i in range(min: 0, max: 2, step: 1) {
   line Mark = segment(start: (120, -105), end: (140, -105))
 }
 line Probe = offset(sources: [Front::Seam], distance: 3, side: @left, closed: false, suppressTrimWarnings: false)

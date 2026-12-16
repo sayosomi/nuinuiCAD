@@ -266,7 +266,7 @@ describe("#1797 generated Canvas reference leaves", () => {
     const compiled = compile([
       "nui 1",
       "group Front {",
-      `  for i in range(min: 0, max: ${max}, step: 1, showGenerated: true) {`,
+      `  for i in range(min: 0, max: ${max}, step: 1) {`,
       "    line Seam = segment(start: (i, 0), end: (i, 10))",
       "    point Mark = coordinate(x: i, y: 20)", "  }", "}",
       "point Control = coordinate(x: -2, y: 20)"
@@ -305,7 +305,7 @@ describe("#1797 generated Canvas reference leaves", () => {
   it("#2102 does not give a shadowed generated template the ordinary drawable's name", () => {
     const compiled = compile([
       "nui 1", "point Mark = coordinate(x: 100, y: 100)",
-      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for i in range(min: 0, max: 1, step: 1) {",
       "  point Mark = coordinate(x: i, y: 20)", "}"
     ].join("\n"), true);
     const { elements, evaluation } = setup(compiled);
@@ -324,7 +324,7 @@ describe("#1797 generated Canvas reference leaves", () => {
   it("copies the physically located middle occurrence with Browse-compatible canonical leaves", () => {
     const compiled = compile([
       "nui 1",
-      "for i in range(min: 10, max: 30, step: 10, showGenerated: true) {",
+      "for i in range(min: 10, max: 30, step: 10) {",
       "  line Mark = segment(start: (i, 0), end: (i, 10))",
       "}"
     ].join("\n"), true);
@@ -351,8 +351,8 @@ describe("#1797 generated Canvas reference leaves", () => {
   it("copies generated points and curves without guessing geometry names or reindexing nested rows", () => {
     const compiled = compile([
       "nui 1",
-      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
-      "  for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for i in range(min: 0, max: 1, step: 1) {",
+      "  for j in range(min: 0, max: 1, step: 1) {",
       "    point P = coordinate(x: i * 10 + j, y: 5)", "  }",
       "  curve C = bezier(start: (i * 10, 30), end: (i * 10, 40), startAngle: 90, startLength: 3, endAngle: 270, endLength: 3)",
       "}", "line First = segment(start: P[0], end: (0, 0))",

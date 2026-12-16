@@ -170,7 +170,7 @@ const containerStatement = (element: CadElement, spec: DslConstructionSpec, refs
         close: null
       };
     }
-    const rangeArgs = ["min", "max", "step", ...(element.showGenerated ? ["showGenerated"] : [])]
+    const rangeArgs = ["min", "max", "step"]
       .map((key) => spec.args.find((arg) => arg.arg === key))
       .filter((arg): arg is DslArgSpec => Boolean(arg))
       .map((arg) => serializeArg(element, arg, refs))

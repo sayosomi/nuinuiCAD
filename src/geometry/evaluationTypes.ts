@@ -421,15 +421,6 @@ export type EvaluationResult = {
   /** Compiler binding key to the generated drawable resolved at the Module call. */
   moduleParameterOccurrences?: ReadonlyMap<string, ElementId>;
   /**
-   * Task 25: `forGroup` element ids whose generated-result presentation is
-   * currently enabled (the literal `showGenerated` value, || the resolved
-   * typed boolean binding when bound). Never affects iteration count/rows -
-   * `forGroupGeneratedRows` above is always fully populated regardless of
-   * membership here. Consulted only by presentation surfaces such as the
-   * Source Editor's generated-rows widget.
-   */
-  forGroupEffectiveShowGeneratedIds?: Set<ElementId>;
-  /**
    * Task 20: version-0 TS reference evaluation of the compiled scalar
    * program's const declarations, keyed by BindingId. Present only when the source document had a non-empty
    * `EvaluateElementsOptions.scalarProgram` && only on the TS reference

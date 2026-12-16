@@ -61,7 +61,7 @@ const inserted = (header: string) => base.replace("line C", `${header}\nline C`)
 const generatedSource = "nui 1\nfor i in range(min: 0, max: 1, step: 1) {\n  line Mark = segment(start: (i * 20, 0), end: (i * 20 + 10, 0))\n  move Mark(from: (0, 0), to: (5, 0))\n  reverse ()\n}";
 const generatedPresentationSource = [
   "nui 1",
-  "for i in range(min: 0, max: 2, step: 1, showGenerated: false) {",
+  "for i in range(min: 0, max: 2, step: 1) {",
   "  line Mark = segment(start: (i * 80 + 10, i * 60 + 12), end: (i * 80 + 22, i * 60 + 12))",
   "  move Mark(from: (0, 0), to: (35, 24))",
   "  reverse ()",
@@ -774,7 +774,7 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
     expect(document.querySelector("[data-reference-pick-visuals] line")).not.toBeNull();
   });
 
-  it("presents hidden generated Pick candidates and names legibly after Fit, then clears them on cancel", async () => {
+  it("presents generated Pick candidates and names legibly after Fit, then clears them on cancel", async () => {
     const api = apiFor();
     useCadUiStore.setState({ showCanvasGeometryNames: true });
     render(<VSCodeApp api={api} />);
@@ -821,6 +821,22 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
     expect(results(api).at(-1)).toMatchObject({ status: "canceled" });
     expect(labels()).toHaveLength(0);
     expect(useCadDocumentStore.getState().sourceText).toBe(generatedPresentationSource);
+  });
+
+  it("does not present normally hidden generated drawables in the incomplete-target Pick overlay", async () => {
+    const api = apiFor();
+    useCadUiStore.setState({ showCanvasGeometryNames: true });
+    render(<VSCodeApp api={api} />);
+    const sourceText = generatedPresentationSource.replace(
+      "end: (i * 80 + 22, i * 60 + 12)", "end: (i * 80 + 22, i * 60 + 12), visible: false"
+    );
+    await changeSource(sourceText, "cold");
+    await settle(api);
+    await send(requestFor(sourceText));
+    await waitFor(() => expect(results(api)[0]).toMatchObject({ status: "started" }));
+    expect(document.querySelectorAll("[data-reference-pick-visuals] line")).toHaveLength(0);
+    expect(document.querySelectorAll("[data-reference-pick-geometry-identity]")).toHaveLength(0);
+    expect(useCadDocumentStore.getState().sourceText).toBe(sourceText);
   });
 
   it("clears active transient geometry on a version change and preserves authoritative Undo/Redo", async () => {

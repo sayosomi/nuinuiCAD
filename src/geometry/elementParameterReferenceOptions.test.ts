@@ -61,8 +61,7 @@ const forGroupElement = (id: string, name: string): CadElement => ({
   type: "forGroup",
   activity: "visible",
   variableName: "i",
-  min: 0, max: 4, step: 1,
-  showGenerated: true
+  min: 0, max: 4, step: 1
 });
 
 const baseEvaluation = (overrides: Partial<EvaluationResult> = {}): EvaluationResult => ({

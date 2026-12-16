@@ -39,8 +39,9 @@ exactly. Equal bounds produce one value, and a step larger than the interval
 still produces `min` once. Invalid, non-finite, or over-limit ranges are
 evaluation diagnostics. The canonical spacing is `range(min: ..., max: ...,
 step: ...)`. The variable is not added to the surrounding scope.
-`showGenerated` remains a for-control option; it controls whether generated
-rows are shown and does not change the range values.
+Generated drawables use the same visibility, enabled, ancestor, and Layer
+rules as other drawables. There is no separate for-display option:
+`showGenerated` is not a valid argument.
 
 ### Immutable carries
 

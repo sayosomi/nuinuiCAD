@@ -700,7 +700,7 @@ it.each([false, true])("#2257 selects nested inheritors, not overrides or siblin
     "  line Inherited = segment(start: (0, 5), end: (20, 5))",
     "  line Override in Other = segment(start: (3, 9), end: (8, 9))",
     "  line Reflected = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [Override])",
-    "  for i in range(min: 12, max: 14, step: 2, showGenerated: true) {",
+    "  for i in range(min: 12, max: 14, step: 2) {",
     "    line Generated = segment(start: (1, 12), end: (6, 12))", "  }", "}"
   ].join("\n");
   const outer = [
