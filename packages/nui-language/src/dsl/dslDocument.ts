@@ -6587,10 +6587,11 @@ export const compileDslDocument = (
         : declaration.statementId;
       const elementType = scalarExpressionTypeOfDslValueType(valueType.elementType);
       if (!collectionValueIds.has(valueId)) return element;
-      if (declaration.kind === "typedDeclaration" && valueType.elementType.kind === "point" &&
+      if (declaration.kind === "typedDeclaration" &&
+          (valueType.elementType.kind === "point" || valueType.elementType.kind === "line" || valueType.elementType.kind === "path") &&
           parsedSource.reference.occurrenceIndex === null) {
-        // The loop is itself a consumer of the resolved point collection.
-        // Register the same node as direct indexing before final publication.
+        // The loop consumes the same resolved geometry collection as direct
+        // indexing. Publish its existing node before publishing the element.
         geometryCollectionNodeForValueId(valueId);
       }
       const hasLiteralRootRecordProjection = bindingVersionsBase && !element.parentGroupId && !element.carries?.length &&

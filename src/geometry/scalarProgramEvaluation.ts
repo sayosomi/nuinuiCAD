@@ -113,6 +113,9 @@ export type LinearScalarBindingResolver = {
 };
 
 export type DocumentGeometryRuntime = {
+  resolveIterationGeometryProperty?: (
+    reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>, sourceOrder: number
+  ) => ScalarEvaluation;
   geometryValueErrors?: readonly import("./evaluationTypes").GeometryValueEvaluationError[];
   serviceGeometryDemand?: GeometryMaterializationService;
   attemptedGeometryMapOccurrences?: ReadonlySet<GeometryValueOccurrenceKey>;
@@ -260,6 +263,9 @@ export const resolveDocumentGeometryProperty = (
     sourceOrder: number
   ) => GeometryCollectionEndpointLookupResult
 ): ScalarEvaluation => {
+  if (reference.geometryValueBinderId !== undefined && geometry.resolveIterationGeometryProperty) {
+    return geometry.resolveIterationGeometryProperty(reference, sourceOrder);
+  }
   if (reference.type === null) {
     return { status: "error", type: { kind: "number" }, issueCode: "evaluation-static-type-null" };
   }

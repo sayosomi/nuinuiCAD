@@ -49,6 +49,73 @@ it.each([
   } finally { await rust.dispose(); }
 });
 
+describe("#2483 exact geometry member reads from authored iteration scope", () => {
+  const lanes = [
+    { kind: "point", property: "x", declaration: "const entries: point[] = [(1, 2), (2, 4)]",
+      decoy: "point item = coordinate(x: 99, y: 0)", setup: [] },
+    { kind: "line", property: "length", declaration: "const entries: line[] = [A, B]",
+      decoy: "line item = segment(start: (0, 0), end: (99, 0))",
+      setup: ["line A = segment(start: (0, 0), end: (1, 0))", "line B = segment(start: (0, 0), end: (2, 0))"] },
+    { kind: "path", property: "length", declaration: "const entries: path[] = [A, B]",
+      decoy: "line item = segment(start: (0, 0), end: (99, 0))",
+      setup: ["line A = segment(start: (0, 0), end: (1, 0))", "line B = segment(start: (0, 0), end: (2, 0))"] },
+  ] as const;
+
+  it.each(lanes.flatMap(lane => [false, true].flatMap(ordered => [false, true].map(local => ({ ...lane, ordered, local })))))(
+    "$kind $property uses the actual element (ordered=$ordered, local=$local)", async ({ kind, property, declaration, decoy, setup, ordered, local }) => {
+      const lines = [
+        "nui 1", ...(ordered ? orderControl : []), ...setup, decoy, declaration,
+        "for item in entries {",
+        ...(local ? [`  const selected: number = item#${property} + 10`] : []),
+        `  point Result = coordinate(x: ${local ? "selected" : `item#${property} + 10`}, y: 0)`, "}"
+      ];
+      const fixture = fixtureFromSource(lines.join("\n"), true);
+      const opts = optionsFor(fixture);
+      expect(fixture.compiled?.diagnostics).toEqual([]);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      expect(Boolean(opts.bindingVersions?.requiresExecutionOrdering)).toBe(ordered);
+      const loop = fixture.elements.find(x => x.type === "forGroup" && x.variableName === "item");
+      const result = fixture.elements.find(x => x.name === "Result");
+      if (loop?.type !== "forGroup" || !result) throw new Error("missing canonical iteration fixture");
+      expect(loop.iterationElementValueType?.kind).toBe(kind);
+      expect(opts.geometryCollectionNodesByValueId?.get(loop.iterationSourceValueId!)).toMatchObject({ kind: "leaf" });
+      if (local) {
+        const doc = fixture.compiled!.doc;
+        const idx = lines.findIndex(line => line.includes("const selected"));
+        const id = doc.statementMap!.statementIdByStatementIndex!.get(idx)!;
+        expect(opts.bindingVersions?.versionsById.get(id)?.initializer).toMatchObject({
+          kind: "binary", left: { kind: "geometryProperty", geometryValueBinderId: `binding:iteration:${loop.id}`,
+            property, type: { kind: "number" } }
+        });
+      }
+      const rust = immutableRust();
+      try {
+        const input = buildRustEvaluationInput(fixture.elements, opts);
+        for (const payload of [evaluateElementsReferencePayload(fixture.elements, opts), await rust.evaluateInput(input)]) {
+          const evaluated = evaluationPayloadToResult(payload);
+          expect(evaluated.errors).toEqual([]);
+          const rows = evaluated.forGroupGeneratedRows?.filter(row => row.templateElementId === result.id) ?? [];
+          expect(rows.map(row => [row.iterationIndex, evaluated.computedGeometry.get(row.generatedElementId)])).toEqual([
+            [0, expect.objectContaining({ kind: "point", x: 11, y: 0 })],
+            [1, expect.objectContaining({ kind: "point", x: 12, y: 0 })]
+          ]);
+        }
+      } finally { await rust.dispose(); }
+    }
+  );
+
+  it.each([false, true])("preserves invalid Point length rejection (local=%s)", local => {
+    const compiled = compileFreshCanonicalText([
+      "nui 1", lanes[0].declaration, "for item in entries {",
+      ...(local ? ["  const selected: number = item#length + 10"] : []),
+      `  point Result = coordinate(x: ${local ? "selected" : "item#length + 10"}, y: 0)`, "}"
+    ].join("\n"));
+    expect(compiled.status).toBe("fatal");
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ severity: "error",
+      code: local ? "geometry-property-invalid" : "numeric-binding-unresolved" }));
+  });
+});
+
 describe("#2432 exact ordinary iteration bindings through Group and if", () => {
   const loop = "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {";
   const body = ["const local: number = i + 12", "point P = coordinate(x: local, y: 0)"];
