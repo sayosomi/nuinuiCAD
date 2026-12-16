@@ -1049,18 +1049,26 @@ it("#2153 does not publish an ordinary length response with a substituted index 
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
   try {
+    let original: EvaluationPayload["inspectionResult"];
+    let sent: EvaluationPayload["inspectionResult"];
     request.mockImplementation(async input => {
       const response = await rust.evaluateInput(input);
-      const result = response.inspectionResult;
-      if (result?.status !== "ok") throw new Error("missing real geometry response before mutation");
-      expect(result.nodes.some(node => node.path[0]?.role === "index")).toBe(true);
-      return { ...response, inspectionResult: { ...result, nodes: result.nodes.map(node =>
+      original = response.inspectionResult;
+      if (original?.status !== "ok") return response;
+      sent = { ...original, nodes: original.nodes.map(node =>
         node.path[0]?.role === "index" ? { ...node, path: [{ role: "right" }, ...node.path.slice(1)] } : node
-      ) } };
+      ) };
+      return { ...response, inspectionResult: sent };
     });
     fixture.editor.selection.active = { line: 4, character: lines[4]!.lastIndexOf("length") + 2 };
     await run();
     expect(request).toHaveBeenCalledOnce();
+    expect(original).toMatchObject({ status: "ok", nodes: expect.arrayContaining([
+      expect.objectContaining({ path: [{ role: "index" }], value: { kind: "number", value: 1 } }),
+    ]) });
+    expect(sent).toMatchObject({ status: "ok", nodes: expect.arrayContaining([
+      expect.objectContaining({ path: [{ role: "right" }], value: { kind: "number", value: 1 } }),
+    ]) });
     expect(pickers[0]?.items).toEqual([expect.objectContaining({ label: "Close" })]);
     expect(mocks.clipboard).not.toHaveBeenCalled();
   } finally { await rust.dispose(); }
