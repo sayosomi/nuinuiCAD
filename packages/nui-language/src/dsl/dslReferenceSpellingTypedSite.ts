@@ -2147,8 +2147,8 @@ export const moduleRecipePropertySpellingSiteAt = (
 
 /** Source and compiler must independently agree on the current authored
  * token and its actual declaration version before any alternate is tried. */
-/** C: a direct numeric const in one root statement-if branch or Example
- * can spell an immutable outer root binding without changing its version. */
+/** C: in an exact root branch, Example, or simple range-loop body, a direct
+ * numeric initializer can spell an immutable outer root binding. */
 export const localControlledConstSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
 ) => {
@@ -2171,9 +2171,14 @@ export const localControlledConstSpellingSiteAt = (
   const opening = compiled.statements[openingIndex];
   const openingId = map.statementIdByStatementIndex?.get(openingIndex);
   if (!openingId || map.statementIndexByStatementId?.get(openingId) !== openingIndex) return null;
+  const iteration = scope.kind === "forGroup" ? index.forGroupIterationSlots.get(scope.id) : undefined;
   const exactScope = scope.kind === "example" && opening?.kind === "example" && scope.id === `example:${openingId}`
     || scope.kind === use.enclosing.branch && opening?.kind === "element" && opening.type === "conditionalGroup" &&
-      scope.id === `if:${openingId}:${use.enclosing.branch}`;
+      scope.id === `if:${openingId}:${use.enclosing.branch}`
+    || scope.kind === "forGroup" && opening?.kind === "element" && opening.type === "forGroup" &&
+      opening.opensBlock && !opening.forCarries?.length &&
+      (opening.forSource === undefined || /^range\s*\(/u.test(opening.forSource.trim())) &&
+      scope.id === `for:${openingId}` && iteration?.scopeId === scope.id && iteration.statementIndex === openingIndex;
   if (!exactScope) return null;
   const id = map.statementIdByStatementIndex?.get(useIndex);
   if (!id || map.statementIndexByStatementId?.get(id) !== useIndex) return null;
@@ -2196,7 +2201,10 @@ export const localControlledConstSpellingSiteAt = (
     resolutionSite: { scopeId: scope.id, statementIndex: useIndex },
     ownerSite: { kind: "initializer", bindingId: ownerId }, sourceOrder: version.sourceOrder
   });
-  return result?.declaration.scopeId === index.rootScopeId ? result : null;
+  if (result?.declaration.scopeId !== index.rootScopeId || !result) return null;
+  return iteration?.name ? {
+    ...result, bindingProof: (name: string) => name !== iteration.name && result.bindingProof(name)
+  } : result;
 };
 
 /** An authored #input# receiver is distinct from the synthetic scalar
