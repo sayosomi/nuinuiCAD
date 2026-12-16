@@ -62,3 +62,36 @@ it.each([
     });
   }
 });
+
+it.each([
+  ["localWidth", "expand", "::localWidth"], ["::localWidth", "shorten", "localWidth"]
+] as const)("keeps the public sourceName witness through %s", (name, direction, replacement) => {
+  const fixture = (receiver: string) => [
+    "nui 1", "module Piece() {", "  const RealWidth: number = 7", "  export { Width: RealWidth }", "}",
+    "instance Cut = Piece()", "const localWidth: number = Cut.Width",
+    `const Read: string? = sourceName(${receiver}) // keep`
+  ].join("\n");
+  const compile = (normalizedSource: string) => {
+    const source = { normalizedSource, sourceRevision: 1 };
+    const preparsed = parseDslSnapshot(source, true);
+    const compiled = compileDslDocument(normalizedSource, {
+      preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `forwarded-name:${i}`]))
+    });
+    return { compiled, query: (caret: number) => queryDslReferenceSpellingEdits(source, compiled, caret) };
+  };
+  const input = fixture(name);
+  const from = input.lastIndexOf(name);
+  const { compiled, query } = compile(input);
+  const edit = query(from + 2)[direction];
+  expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: replacement });
+  const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+  expect(changed).toBe(fixture(replacement));
+  for (const checked of [compiled, compile(changed).compiled]) {
+    expect(checked.diagnostics).toEqual([]);
+    const version = checked.bindingVersions?.versionsById.get("forwarded-name:7");
+    expect(version?.kind === "declare" ? version.initializer : undefined).toMatchObject({
+      kind: "valueMatch", scrutinee: { kind: "valueIf", thenBranch: { bindingId: "binding:forwarded-name:6" } },
+      arms: [expect.objectContaining({ label: "none" }), { label: "some", expression: { value: "Width" } }]
+    });
+  }
+});

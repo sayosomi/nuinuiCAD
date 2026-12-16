@@ -2804,7 +2804,7 @@ export const localControlledConstSpellingSiteAt = (
       opening.opensBlock && !opening.forCarries?.length &&
       (opening.forSource === undefined || /^range\s*\(/u.test(opening.forSource.trim()) || collectionLoop) &&
       scope.id === `for:${openingId}` && iteration?.scopeId === scope.id && iteration.statementIndex === openingIndex;
-  if (!exactScope || (type !== "number" && scope.kind !== "then" && scope.kind !== "else")) return null;
+  if (!exactScope || (type !== "number" && scope.kind !== "then" && scope.kind !== "else" && scope.kind !== "example")) return null;
   const id = map.statementIdByStatementIndex?.get(useIndex);
   if (!id || map.statementIndexByStatementId?.get(id) !== useIndex) return null;
   const ownerId = bindingIdForStableStatementId(id);

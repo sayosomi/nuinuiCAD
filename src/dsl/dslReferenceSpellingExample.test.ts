@@ -55,3 +55,33 @@ it("does not shorten an absolute reference through an Example-local shadow", () 
   expect(local.bindingVersions?.versionsById.get("c-example:4")?.initializer)
     .toMatchObject({ kind: "reference", bindingId: "binding:c-example:3" });
 });
+
+it.each([
+  ["boolean", "true", "Value", "expand", "::Value"],
+  ["boolean", "true", "::Value", "shorten", "Value"],
+  ["string", '"ink"', "Value", "expand", "::Value"],
+  ["string", '"ink"', "::Value", "shorten", "Value"]
+] as const)("changes only an Example-local use of the immutable %s reference", (type, literal, path, direction, replacement) => {
+  const fixture = (receiver: string) => [
+    "nui 1", `const Value: ${type} = ${literal}`, "example {",
+    `  const Selected: ${type} = ${receiver} // keep`,
+    `  const Render: number = if (${type === "boolean" ? "Selected" : 'Selected == "ink"'}) { 9 } else { 33 }`,
+    "  point Trial = coordinate(x: Render, y: 0)", "}", "point Formal = coordinate(x: 2, y: 0)"
+  ].join("\n");
+  const input = fixture(path);
+  const from = input.lastIndexOf(path);
+  const { compiled, query } = compile(input);
+  const edit = query(from + 2)[direction];
+  expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+  const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+  expect(changed).toBe(fixture(replacement));
+  for (const candidate of [compiled, compile(changed).compiled]) {
+    expect(candidate.diagnostics).toEqual([]);
+    expect(candidate.bindingVersions?.versionsById.get("c-example:3")).toMatchObject({
+      scopeId: "example:c-example:2", initializer: { kind: "reference", bindingId: "binding:c-example:1", type: { kind: type } }
+    });
+    const formal = compileFormalOutputFor(candidate);
+    if (!isLastGoodDslDocument(formal)) throw new Error("missing formal output");
+    expect(formal.document.elements.map(element => element.name)).toEqual(["Formal"]);
+  }
+});
