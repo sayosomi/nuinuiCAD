@@ -34,7 +34,7 @@ import { documentRecordTypeIdentity, readableRecordFields, resolveRecordMember }
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
-import type { ModuleBodyStatementSemantic, ModuleGeometryConstructionSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
+import type { ModuleBodyStatementSemantic, ModuleDefinitionSemantic, ModuleGeometryConstructionSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
 import { resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 const sameSpan = (a: DslSpan, b: DslSpan): boolean => a.start === b.start && a.end === b.end;
@@ -2333,7 +2333,7 @@ const directModulePrimitiveConstOperandAt = (
     : null;
 };
 
-/** Exact ordinary nominal field in a closed Module's numeric const. Keep
+/** Exact ordinary nominal field in a closed Module's primitive const. Keep
  * the immutable Record declaration and the field slot; spell the receiver only. */
 const directModuleRecordFieldOperandAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
@@ -2344,7 +2344,8 @@ const directModuleRecordFieldOperandAt = (
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const useScope = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
   const ast = expression.ast;
-  if (!namespace || !map || !analysis || !useScope || expression.type?.kind !== "number" ||
+  const kind = expression.type?.kind;
+  if (!namespace || !map || !analysis || !useScope || (kind !== "number" && kind !== "boolean" && kind !== "string") ||
       ast.kind !== "referenceAccess" || ast.receiver.kind !== "reference" || ast.postfix.length !== 1 ||
       !sameSpan(ast.span, initializer) || expression.references.length !== 1 || expression.geometryProperties.length !== 1) return null;
   const member = ast.postfix[0];
@@ -2358,9 +2359,9 @@ const directModuleRecordFieldOperandAt = (
   const projection = projected.target;
   if (checked.resolution !== "resolved" || checked.name !== `${receiver.name}.${member.name}` ||
       !sameSpan(checked.nameSpan, initializer) || !sameSpan(checked.span, initializer) ||
-      target?.kind !== "recordField" || target.record.kind !== "recordValue" || target.type?.kind !== "number" ||
-      target.valueType.kind !== "number" || target.fieldName !== member.name ||
-      projected.resolution !== "resolved" || !projected.authoredOrdinaryMember || projected.geometryName !== receiver.name ||
+      target?.kind !== "recordField" || target.record.kind !== "recordValue" || target.type?.kind !== kind ||
+      target.valueType.kind !== kind || target.fieldName !== member.name ||
+      projected.resolution !== "resolved" || projected.type?.kind !== kind || !projected.authoredOrdinaryMember || projected.geometryName !== receiver.name ||
       projected.property !== member.name || !sameSpan(projected.elementNameSpan, receiver.nameSpan) ||
       !sameSpan(projected.propertySpan, member.nameRange) || !sameSpan(projected.span, initializer) ||
       projection?.kind !== "recordField" || projection.record.kind !== "recordValue" ||
@@ -2375,7 +2376,7 @@ const directModuleRecordFieldOperandAt = (
   if (!record?.constructor || record.typeIdentity !== value.typeIdentity ||
       record.constructor.targetTypeIdentity !== value.typeIdentity || record.statementId !== value.statementId ||
       records?.valuesByStatementId.get(value.statementId) !== record ||
-      nominal?.statementId !== target.field.recordStatementId || field?.name !== member.name || field.type.kind !== "number" ||
+      nominal?.statementId !== target.field.recordStatementId || field?.name !== member.name || field.type.kind !== kind ||
       field.identity.recordStatementId !== target.field.recordStatementId || field.identity.fieldIndex !== target.field.fieldIndex ||
       moduleOwnerIndexOf(compiled.statements, value.statementIndex) !== ownerIndex ||
       (value.identity && (value.identity.documentId !== analysis.documentId || value.identity.localIdentity !== value.statementId)) ||
@@ -2576,6 +2577,67 @@ const directModuleGeometryAliasOperandAt = (
     candidateProof: (path: DslReferencePath) => prove(path) === declaration } : null;
 };
 
+/** The compiler orders each definition's Record values by source index.
+ * Match the authored alias with its checked target, not the materialized fields. */
+const directModuleRecordAliasOperandAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: Extract<DslStatement, { kind: "typedDeclaration" }>,
+  useIndex: number, caret: number, initializer: DslSpan, owner: ModuleDefinitionSemantic, id: string
+) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const records = namespace?.recordSemanticAnalysis;
+  const scope = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
+  const map = compiled.statementMap;
+  if (!namespace || !records || !scope || !map || use.valueType?.kind !== "record") return null;
+  const values = owner.recordValues;
+  let lo = 0;
+  let hi = values.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (values[mid]!.value.statementIndex < useIndex) lo = mid + 1;
+    else hi = mid;
+  }
+  const selected = values[lo];
+  const value = records.valuesByStatementIndex.get(useIndex);
+  const reference = value?.reference;
+  const target = selected?.target;
+  const identity = value?.typeIdentity;
+  // The preliminary Record analyzer may leave a qualified Module target
+  // unbound; the definition-owned checked target below resolves its identity.
+  if (!identity || !value || value.constructor || value.inlineCollectionMember || !reference ||
+      value.statementId !== id || value.statementIndex !== useIndex || records.valuesByStatementId.get(id) !== value ||
+      selected?.value.statementIndex !== useIndex || selected.value.statementId !== id || selected.value.typeIdentity !== identity ||
+      selected.value.reference?.name !== reference.name || !sameSpan(selected.value.reference.span, initializer) ||
+      values[lo + 1]?.value.statementIndex === useIndex || selected.valueExpression ||
+      (reference.targetTypeIdentity !== null && reference.targetTypeIdentity !== identity) || !sameSpan(reference.span, initializer) ||
+      target?.kind !== "recordValue" || target.typeIdentity !== identity || target.statementIndex >= useIndex ||
+      map.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
+      map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex ||
+      moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== owner.statementIndex) return null;
+  const producer = records.valuesByStatementIndex.get(target.statementIndex);
+  if (!producer?.constructor || producer.inlineCollectionMember || producer.typeIdentity !== identity ||
+      producer.statementId !== target.statementId || producer.statementIndex !== target.statementIndex ||
+      records.valuesByStatementId.get(target.statementId) !== producer) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, initializer);
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== reference.name ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const parsed = parseDslSourceReference(reference.name);
+  if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.pathText !== reference.name ||
+      parsed.reference.occurrenceIndex !== null || parsed.reference.property !== null) return null;
+  const prove = (path: DslReferencePath) => {
+    if (path.absolute) return null;
+    const found = resolveSourceLexicalPath(namespace, useIndex, path);
+    const declaration = found.kind === "resolved" ? found.declaration : null;
+    return declaration?.kind === "recordValue" && declaration.scopeId === scope &&
+      declaration.statement.kind === "typedDeclaration" && declaration.statement.bindingKind === "const" &&
+      declaration.statementId === target.statementId && declaration.statementIndex === target.statementIndex ? declaration : null;
+  };
+  const declaration = prove(parsed.reference.path);
+  return declaration ? { reference: parsed.reference, range, declaration,
+    candidateProof: (path: DslReferencePath) => prove(path) === declaration } : null;
+};
+
 /** M1's simple initializer uses the same authored body even if the closed
  * Module has never been instantiated. Use the exact local scalar or
  * Record field, literal index, or same-definition geometry value. */
@@ -2588,7 +2650,7 @@ export const localModuleConstInitializerSpellingSiteAt = (
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const kind = use?.kind === "typedDeclaration" ? use.valueType?.kind : undefined;
   if (use?.kind !== "typedDeclaration" || use.bindingKind !== "const" ||
-      (kind !== "number" && kind !== "boolean" && kind !== "string" && kind !== "point" && kind !== "line") ||
+      (kind !== "number" && kind !== "boolean" && kind !== "string" && kind !== "point" && kind !== "line" && kind !== "record") ||
       !use.payloadSpans.initializer || use.sourceRevision !== source.sourceRevision ||
       !compiled.document || compiled.moduleRuntimeContext || !analysis || !namespace || !map ||
       map.sourceRevision !== source.sourceRevision) return null;
@@ -2605,8 +2667,12 @@ export const localModuleConstInitializerSpellingSiteAt = (
   const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
   if (boundary?.kind !== "module" || boundary.openingStatementIndex !== ownerIndex ||
       !useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group") return null;
-  const entry = moduleBodyEntryAt(owner.bodyStatements, useIndex, id, use.kind, analysis.documentId);
   const initializer = use.payloadSpans.initializer;
+  if (kind === "record") {
+    const selected = directModuleRecordAliasOperandAt(source, compiled, use, useIndex, caret, initializer, owner, id);
+    return selected ? { ...selected, closedScopeId, terminalNamespace: undefined } : null;
+  }
+  const entry = moduleBodyEntryAt(owner.bodyStatements, useIndex, id, use.kind, analysis.documentId);
   if (kind === "point" || kind === "line") {
     const selected = entry && directModuleGeometryAliasOperandAt(source, compiled, use, useIndex, caret,
       initializer, entry, ownerIndex, ownerId);
