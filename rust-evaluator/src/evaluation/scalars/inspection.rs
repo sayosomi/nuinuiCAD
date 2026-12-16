@@ -691,7 +691,7 @@ impl InspectionSelector {
         // Resolve the exact source path before allowing an absent trace edge to
         // mean unreachable. No condition expression is evaluated here.
         fn child_for(node: &Node, role: Role) -> Option<&Node> {
-            shape(node, false, true, true, false)?
+            shape(node, false, true, true, false, false)?
                 .2
                 .into_iter()
                 .find(|(step, _)| *step == role)
@@ -1031,6 +1031,60 @@ fn collection_length_node(node: &Node) -> bool {
     )
 }
 
+fn indexed_geometry_property_index(node: &Node) -> Option<&Node> {
+    let Node::GeometryProperty {
+        element_id,
+        property,
+        geometry_collection_property_argument: Some(argument),
+        geometry_collection_declared_member_type: Some(kind),
+        collection_value_id: None,
+        geometry_value_occurrence: None,
+        geometry_value_binder_id: None,
+        geometry_collection_point_key: None,
+        for_group_template_element_id: None,
+        for_group_index: None,
+        target_source_order: order,
+        r#type: ScalarType::Number,
+        ..
+    } = node
+    else {
+        return None;
+    };
+    let TypedBuiltinArgument::GeometryCollectionArgument {
+        endpoint_key: None,
+        expected_geometry_type,
+        collection_value_id,
+        collection_length,
+        target_source_order,
+        stage_path: None,
+        index,
+    } = argument.as_ref()
+    else {
+        return None;
+    };
+    let compatible = match property.as_str() {
+        "length" => {
+            matches!(
+                kind,
+                GeometryInterfaceType::Line | GeometryInterfaceType::Path
+            ) && *expected_geometry_type == GeometryInterfaceType::Path
+        }
+        "x" | "y" => {
+            *kind == GeometryInterfaceType::Point
+                && *expected_geometry_type == GeometryInterfaceType::Point
+        }
+        _ => false,
+    };
+    (compatible
+        && element_id.is_empty()
+        && !collection_value_id.is_empty()
+        && order == target_source_order
+        && ordinary_order(*target_source_order)
+        && valid_collection_length(*collection_length)
+        && super::expression_evaluator::static_expression_type(index) == Some(ScalarType::Number))
+    .then_some(index.as_ref())
+}
+
 fn geometry_provenance(node: &Node, prove_drawable: &mut impl FnMut(&str) -> bool) -> bool {
     match node {
         Node::GeometryProperty {
@@ -1167,6 +1221,7 @@ fn shape(
     allow_collection: bool,
     allow_optional: bool,
     allow_indexed_geometry: bool,
+    allow_indexed_property: bool,
 ) -> Option<NodeShape<'_>> {
     use TypedScalarExpression::*;
     let (span, ty, children): (_, _, Vec<_>) = match node {
@@ -1256,6 +1311,16 @@ fn shape(
         {
             (span, ty, vec![(Role::Index, index.as_ref())])
         }
+        GeometryProperty {
+            span,
+            r#type: ty,
+            geometry_collection_property_argument: Some(_),
+            ..
+        } if allow_indexed_property => (
+            span,
+            ty,
+            vec![(Role::Index, indexed_geometry_property_index(node)?)],
+        ),
         GeometryProperty {
             span, r#type: ty, ..
         } if allow_collection && collection_length_node(node) => (span, ty, vec![]),
@@ -1581,6 +1646,11 @@ impl InspectionFrame {
             matches!(lane, InspectionLane::Ordered | InspectionLane::OrderedLocal);
         let allow_optional = matches!(lane, InspectionLane::OrderedLocal);
         let allow_indexed_geometry = allow_optional && budget.is_none();
+        let allow_indexed_property = budget.is_none()
+            && matches!(
+                lane,
+                InspectionLane::Ordinary | InspectionLane::OrderedLocal
+            );
         let ordinary_numeric =
             super::expression_evaluator::static_expression_type(root) == Some(ScalarType::Number);
         let byte_limit = budget.map_or(MAX_BYTES, |limit| limit.bytes);
@@ -1616,6 +1686,7 @@ impl InspectionFrame {
                 allow_collection,
                 allow_optional,
                 allow_indexed_geometry,
+                allow_indexed_property,
             )?;
             let prohibited_transform_node = matches!(lane, InspectionLane::Transformation)
                 && match node {
@@ -1628,9 +1699,10 @@ impl InspectionFrame {
             if static_drawable_only && !is_static_drawable_numeric_node(node)
                 || prohibited_transform_node
                 || !parent.contains(span)
-                || ordinary_numeric
-                    && !(allow_collection && collection_length_node(node))
-                    && !geometry_provenance(node, &mut prove_drawable)
+                || !(!ordinary_numeric
+                    || allow_collection && collection_length_node(node)
+                    || allow_indexed_property && indexed_geometry_property_index(node).is_some()
+                    || geometry_provenance(node, &mut prove_drawable))
                 || control_witnesses.contains_key(&identity(node))
             {
                 return None;

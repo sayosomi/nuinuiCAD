@@ -184,7 +184,8 @@ const conditionalOwners = (graph: BindingVersionGraph): ReadonlyMap<string, read
  */
 export const createIncrementalLinearMutationEvaluator = (
   graph: BindingVersionGraph,
-  resolveGeometryProperty?: (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number) => ScalarEvaluation,
+  resolveGeometryProperty?: (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number,
+    observeIndex?: import("./scalarInspection").ScalarInspectionFrame["observe"]) => ScalarEvaluation,
   resolveGeometryTarget?: (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number) => GeometryBuiltinTargetLookupResult | undefined,
   collectionValues?: readonly ScalarProgramCollection[],
   resolveCollectionLength?: (collectionValueId: string, sourceOrder: number) => number | undefined,
@@ -455,6 +456,7 @@ export const createIncrementalLinearMutationEvaluator = (
       version.initialState.kind !== "poisoned" && version.initializer
       ? inspection.frame({ bindingId: version.bindingId, sourceOrder: version.sourceOrder, versionId: version.id, statementId: statementIdFor(version) }, version.initializer)
       : undefined;
+    const observeGeometryProperty = capture?.geometryPropertyLookup;
     const evaluation = version.initialState.kind === "poisoned" || !version.initializer
       ? poisoned(version)
       : resultForDeclaredType(evaluateTypedExpression(version.initializer, {
@@ -466,7 +468,12 @@ export const createIncrementalLinearMutationEvaluator = (
             resolveCollectionLength(collectionValueId, version.sourceOrder) ??
             collectionResolver?.environmentFor(version.sourceOrder).lookupCollectionLength?.(collectionValueId)
         } : {}),
-        ...(resolveGeometryProperty ? { lookupGeometryProperty: (reference) => resolveGeometryProperty(reference, version.sourceOrder) } : {}),
+        ...(resolveGeometryProperty ? {
+          lookupGeometryProperty: observeGeometryProperty
+            ? reference => observeGeometryProperty(reference, observeIndex =>
+                resolveGeometryProperty(reference, version.sourceOrder, observeIndex))
+            : reference => resolveGeometryProperty(reference, version.sourceOrder)
+        } : {}),
         ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, version.sourceOrder) } : {})
       }), version.declaredType);
     currentByBindingId.set(version.bindingId, evaluation);

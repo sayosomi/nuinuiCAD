@@ -4981,8 +4981,10 @@ describe("#2153 S1 compiled geometry collections across both current evaluators"
       const line = source.split("\n")[statementIndex]!;
       const token = name === "sumIndex" ? "paths" : "pathDistance";
       const target = queryDslEvaluationResult(doc, { line: statementIndex, character: line.indexOf(token) + 1 });
-      if (name === "sumIndex") expect.soft(target).toBeNull();
-      else {
+      if (name === "sumIndex") {
+        expect.soft(target?.selector?.targetPath).toEqual([]);
+        expect.soft(target?.expression).toBe("paths[0 + 1]#length");
+      } else {
         expect.soft(target?.selector?.targetPath).toEqual([]);
         expect.soft(queryDslEvaluationResult(doc, {
           line: statementIndex, character: line.indexOf("paths[0]") + "paths[".length,
@@ -5203,10 +5205,12 @@ it("#2153 S1b keeps equal-valued indexed members distinct in compiled paths and 
     const span = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, carrier.index.span);
     expect(span?.segments).toEqual([{ from: absolute + numeric, to: absolute + numeric + 1 }]);
     expect(source.slice(span!.segments[0]!.from, span!.segments[0]!.to)).toBe(String(index));
-    for (const character of [lines[line]!.indexOf("paths") + 1, lines[line]!.indexOf("["), numeric, lines[line]!.lastIndexOf("]"), lines[line]!.indexOf("length") + 1]) {
-      // Current Source query does not yet admit these indexed geometry sites.
-      expect(queryDslEvaluationResult(doc, { line, character })).toBeNull();
+    const at = (character: number) => queryDslEvaluationResult(doc, { line, character });
+    for (const character of [lines[line]!.indexOf("paths") + 1, lines[line]!.indexOf("["),
+      lines[line]!.lastIndexOf("]"), lines[line]!.indexOf("length") + 1]) {
+      expect(at(character)?.selector?.targetPath).toEqual([]);
     }
+    expect(at(numeric)?.selector?.targetPath).toEqual([{ role: "index" }, { role: "index" }]);
     return { statementId, bindingId };
   });
   expect(proof[0].statementId).not.toBe(proof[1].statementId);
@@ -5454,6 +5458,107 @@ describe("#2153 S2b canonical geometry builtin index", () => {
             { expression: "0", value: { kind: "number", value: 0 } },
             { expression: name === "across" ? "pick" : "1", value: { kind: "number", value: 1 } },
           ]);
+        }
+      }
+    } finally { await rust.dispose(); }
+  });
+});
+
+describe("#2153 S3 selected indexed geometry property", () => {
+  it.each([[false, false], [true, false], [false, true], [true, true]] as const)(
+    "observes only the canonical property and reached index subtree (group=%s, ordered=%s)", async (group, ordered) => {
+    const body = [
+      "line A = segment(start: (0, 0), end: (50, 0))",
+      "line B = segment(start: (50, 0), end: (50, 30))",
+      "const paths: path[] = [A, B]",
+      "const seeds: point[] = [(1, 2), (3, 4)]",
+      "const mapped: point[] = for item in seeds { coordinate(x: item#x + 10, y: item#y) }",
+      "const length: number = paths[0 + 1]#length",
+      "const x: number = mapped[1]#x",
+      ...(ordered ? ["const count: number = paths.length"] : []),
+    ];
+    const lines = ["nui 1", ...(group ? ["group Details {", ...body.map(text => `  ${text}`), "}"] : body)];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    const doc = fixture.compiled!.doc;
+    expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    expect(Boolean(options.bindingVersions?.requiresExecutionOrdering)).toBe(ordered);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const tsBase = evaluateElementsReferencePayload(fixture.elements, options);
+      const rustBase = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+      for (const [expr, values, tokens] of [
+        ["paths[0 + 1]#length", [30, 1, 0, 1], ["paths", "[", "]", "length"]],
+        ["mapped[1]#x", [13, 1], ["mapped", "[", "]", "x"]],
+      ] as const) {
+        const line = lines.findIndex(source => source.endsWith(expr));
+        const offset = lines[line]!.lastIndexOf(expr);
+        const query = (local: number) => queryDslEvaluationResult(doc, { line, character: offset + local });
+        const target = query(0);
+        if (expr.startsWith("mapped") && !ordered) {
+          // The ordinary program did not materialize this map. Do not choose
+          // another resolver or manufacture a selectable evaluated property.
+          expect(target).toBeNull();
+          continue;
+        }
+        if (!target?.selector) throw new Error(`missing property selection for ${expr}`);
+        expect(target.selector.targetPath).toEqual([]);
+        for (const token of tokens) expect(query(expr.indexOf(token))?.selector).toEqual(target.selector);
+        expect(query(expr.indexOf("#"))).toBeNull();
+        const ordinal = query(expr.indexOf("[") + 1);
+        expect(ordinal?.selector?.targetPath).toEqual(expr.includes("+")
+          ? [{ role: "index" }, { role: "left" }] : [{ role: "index" }]);
+        if (expr.includes("+")) expect(query(expr.indexOf("+"))?.selector?.targetPath).toEqual([{ role: "index" }]);
+        const selectedOptions = { ...options, inspectionSelector: target.selector };
+        const selectedInput = buildRustEvaluationInput(fixture.elements, selectedOptions);
+        const rustSelected = await rust.evaluateInput(selectedInput);
+        const driver = await import("../src/scalars/expressionEvaluator");
+        const evaluate = driver.evaluateTypedExpressionWithGeometryDemands;
+        const mappedDemand: string[] = [];
+        const spy = expr.startsWith("mapped") ? vi.spyOn(driver, "evaluateTypedExpressionWithGeometryDemands")
+          .mockImplementation((node, environment, service) => {
+            if (node.kind !== "geometryProperty" || node.elementName !== "mapped" || !service ||
+                !environment.lookupGeometryProperty) return evaluate(node, environment, service);
+            const lookup = environment.lookupGeometryProperty;
+            return evaluate(node, {
+              ...environment,
+              lookupGeometryProperty: reference => {
+                mappedDemand.push("lookup");
+                try { return lookup(reference); }
+                catch (error) {
+                  if (error instanceof driver.GeometryMaterializationDemand) {
+                    const statementIndex = lines.findIndex(text => text.trimStart().startsWith("const mapped:"));
+                    const mappedId = doc.statementMap!.statementIdByStatementIndex!.get(statementIndex);
+                    expect(error.target.occurrence).toEqual({ sourceStatementId: mappedId, instancePath: [], mappedMemberIndex: 1 });
+                    mappedDemand.push("demand");
+                  }
+                  throw error;
+                }
+              }
+            }, demand => {
+              mappedDemand.push("service");
+              return service(demand);
+            });
+          }) : undefined;
+        let tsSelected: ReturnType<typeof evaluateElementsReferencePayload>;
+        try { tsSelected = evaluateElementsReferencePayload(fixture.elements, selectedOptions); }
+        finally { spy?.mockRestore(); }
+        if (spy) expect(mappedDemand).toEqual(["lookup", "demand", "service", "lookup"]);
+        expect(rustSelected.inspectionResult).toEqual(tsSelected.inspectionResult);
+        for (const [actual, baseline] of [[tsSelected, tsBase], [rustSelected, rustBase]] as const) {
+          const { inspectionResult, ...ordinary } = actual;
+          expect(ordinary).toEqual(baseline);
+          const owner = readDslEvaluationResult(target, evaluationPayloadToResult(actual));
+          expect(owner).toEqual({ kind: "number", value: values[0] });
+          expect(readDslScalarInspectionRows(doc, target, inspectionResult, owner)?.map(row => row.value.value))
+            .toEqual(values);
+          const path = expr.includes("+")
+            ? [[], [{ role: "index" }], [{ role: "index" }, { role: "left" }], [{ role: "index" }, { role: "right" }]]
+            : [[], [{ role: "index" }]];
+          expect(inspectionResult?.status === "ok" && inspectionResult.nodes.map(node => node.path)).toEqual(path);
         }
       }
     } finally { await rust.dispose(); }

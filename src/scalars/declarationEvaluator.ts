@@ -633,7 +633,8 @@ export const createScalarProgramCollectionResolver = (
  */
 export const createLazyScalarProgramEvaluator = (
   program: ScalarProgram,
-  resolveGeometryProperty?: (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number) => ScalarEvaluation,
+  resolveGeometryProperty?: (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number,
+    observeIndex?: import("./scalarInspection").ScalarInspectionFrame["observe"]) => ScalarEvaluation,
   resolveGeometryTarget?: (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number) => GeometryBuiltinTargetLookupResult | undefined,
   resolveCollectionLength?: (collectionValueId: string, sourceOrder: number) => number | undefined,
   resolveGeometryCollectionEndpoint?: GeometryCollectionEndpointResolver,
@@ -664,6 +665,7 @@ export const createLazyScalarProgramEvaluator = (
   const requestResults = new Map<BindingId, ScalarEvaluation>();
   const frameFor = (statement: ScalarProgramStatement) => {
     const capture = inspection?.frame(statement, statement.declaration.initializer);
+    const observeGeometryProperty = capture?.geometryPropertyLookup;
     const environment: ScalarEvaluationEnvironment = {
       ...(capture ? { onExpressionEvaluated: capture.observe } : {}),
       lookupBinding: resolve,
@@ -673,6 +675,10 @@ export const createLazyScalarProgramEvaluator = (
         ? { lookupGeometryCollectionEndpoint: (target, index) => resolveGeometryCollectionEndpoint(target, index, statement.sourceOrder) }
         : {}),
       ...(collectionResolver ? collectionResolver.environmentFor(statement.sourceOrder) : {}),
+      ...(observeGeometryProperty && resolveGeometryProperty ? {
+        lookupGeometryProperty: reference => observeGeometryProperty(reference, observeIndex =>
+          resolveGeometryProperty(reference, statement.sourceOrder, observeIndex))
+      } : {}),
       ...(resolveCollectionLength ? {
         lookupCollectionLength: (collectionValueId: string) =>
           resolveCollectionLength(collectionValueId, statement.sourceOrder) ??

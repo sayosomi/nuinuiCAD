@@ -136,7 +136,7 @@ const successRowForSelectedInspection = (row: SelectedInspectionRow,
   if (length.kind === "drawable") {
     const geometry = evaluation.computedGeometry.get(length.elementId);
     if (geometry?.elementId === length.elementId) concrete = geometry.kind;
-  } else {
+  } else if (length.kind === "geometryValue") {
     const key = geometryValueOccurrenceKey(length.occurrence);
     const entry = evaluation.computedGeometryValues?.get(key);
     if (entry && geometryValueOccurrenceKey(entry.occurrence) === key) concrete = entry.value.kind;

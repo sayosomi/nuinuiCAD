@@ -1026,7 +1026,8 @@ it.each(["en", "ja"] as const)("#2368 formats only semantic length reads, preser
     "const ArcSize: number = Saved#length",
     "const Optional: R? = r", "const Field: number = Optional?.length ?? 0",
     "const paths: path[] = [Two, AB]", "const PathCount: number = paths.length",
-    "const empty: point[] = []", "const EmptyCount: number = empty.length"];
+    "const empty: point[] = []", "const EmptyCount: number = empty.length",
+    "const Indexed: number = paths[0 + 1]#length"];
   const { fixture, run, pickers, request } = setup(lines.join("\r\n"), language, true);
   const en = language === "en";
   const arc = String(Math.PI * 5);
@@ -1041,7 +1042,9 @@ it.each(["en", "ja"] as const)("#2368 formats only semantic length reads, preser
     [12, "length", arc + " mm", arc, en ? "= Arc length (Saved#length)" : "= 円弧の長さ (Saved#length)"],
     [14, "??", "2", "2", "= Optional?.length ?? 0"],
     [16, "paths", "2", "2", en ? "= Array length (paths.length)" : "= 配列の長さ (paths.length)"],
-    [18, "length", "0", "0", en ? "= Array length (empty.length)" : "= 配列の長さ (empty.length)"]
+    [18, "length", "0", "0", en ? "= Array length (empty.length)" : "= 配列の長さ (empty.length)"],
+    [19, "paths", "5 mm", "5", en ? "= Line length (paths[0 + 1]#length)" : "= 直線の長さ (paths[0 + 1]#length)"],
+    [19, "+", "1", "1", "= 0 + 1"]
   ] as const;
   for (const [index, [line, token, label, copy, description]] of cases.entries()) {
     fixture.editor.selection.active = { line, character: lines[line]!.indexOf(token) };
