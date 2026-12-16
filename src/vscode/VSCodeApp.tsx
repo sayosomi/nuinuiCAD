@@ -664,6 +664,37 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     multiDocumentGraphPublicationRef.current = multiDocumentGraphPublication;
     multiDocumentRuntimePresentationRef.current = multiDocumentRuntimePresentation;
   }, [currentHostGraph, multiDocumentGraphPublication, multiDocumentRuntimePresentation]);
+  const importedReleaseTransport = useCanvasOpenPhaseAwareRustTransport(
+    rustTransport.importedCanvasReleaseTransport, canvasOpenCaptureConfigRef, observeCurrentCanvasOpenRustRequest
+  );
+  const quietExemptGraphRef = useRef<CurrentCanvasGraph | null>(null);
+  const lastAdmittedGraphRef = useRef<CurrentCanvasGraph | null>(null);
+  // Read authority for the first admission without making ACK/receipt/paint
+  // updates dependencies of the runtime evaluation callback.
+  useLayoutEffect(() => {
+    const release = canvasDragReleaseHostStatus;
+    const runtime = activeMultiDocumentRuntimeSnapshot;
+    const graph = currentHostGraph;
+    const source = authoritativeHostSourceSnapshot;
+    // committedGraph is assigned only for the first exact publication whose
+    // dependency fingerprints match the release's base (graphAdvances...).
+    quietExemptGraphRef.current = graph && release && source && runtime &&
+      release.committedGraph === graph && graph !== lastAdmittedGraphRef.current &&
+      release.committedGraphRevision === runtime.graphRevision && runtime.graphRevision === graph.graph.revision &&
+      runtime.rootSourceRevision === graph.graph.rootSource.sourceRevision &&
+      graph.graph.dependencyFingerprints.length > 0 && release.baseGraph &&
+      !runtime.rootOnly && !runtime.identityOnly && !runtime.evaluationOnly && !runtime.partialEvaluation &&
+      !runtime.staleForCurrent && runtime.preparedRustEvaluation.rustEligible &&
+      source.hostDocumentUri === release.rootDocumentId && runtime.rootDocumentId === release.rootDocumentId &&
+      source.documentEpoch === release.documentEpoch && source.documentEpoch === canvasDocumentEpoch &&
+      release.sourceRevision === currentSourceRevision &&
+      source.documentVersion === graph.documentVersion &&
+      source.documentVersion === release.authoritativeDocumentVersion &&
+      (release.acknowledgedDocumentVersion === null || release.acknowledgedDocumentVersion === source.documentVersion) &&
+      source.normalizedSource === normalizedSourceFor(release.sourceText)
+      ? graph : null;
+  }, [activeMultiDocumentRuntimeSnapshot, authoritativeHostSourceSnapshot, canvasDocumentEpoch,
+    canvasDragReleaseHostStatus, currentHostGraph, currentSourceRevision]);
   const graphEvaluationTransport = useCallback((input: EvaluateDocumentInput) => {
     if (activeMultiDocumentRuntimeSnapshot && currentHostGraph) {
       rustTransport.setCanvasGraphIdentityForInput(input, {
@@ -672,9 +703,15 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         graphRevision: activeMultiDocumentRuntimeSnapshot.graphRevision,
         sourceRevision: activeMultiDocumentRuntimeSnapshot.rootSourceRevision
       });
+      if (activeMultiDocumentRuntimeSnapshot.preparedRustEvaluation.input === input) {
+        const quietExempt = quietExemptGraphRef.current === currentHostGraph &&
+          lastAdmittedGraphRef.current !== currentHostGraph;
+        lastAdmittedGraphRef.current = currentHostGraph;
+        if (quietExempt) return importedReleaseTransport(input);
+      }
     }
     return sourceEvaluationTransport(input);
-  }, [activeMultiDocumentRuntimeSnapshot, currentHostGraph, rustTransport, sourceEvaluationTransport]);
+  }, [activeMultiDocumentRuntimeSnapshot, currentHostGraph, importedReleaseTransport, rustTransport, sourceEvaluationTransport]);
   const multiDocumentRuntimeEvaluationState = useVscodeMultiDocumentRuntimeEvaluation(
     activeMultiDocumentRuntimeSnapshot,
     graphEvaluationTransport
