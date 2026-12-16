@@ -1187,6 +1187,17 @@ describe("#2121 M2 same-name numeric Module argument spelling", () => {
       .toEqual({});
   });
 
+  it("does not concatenate a compact named argument colon with ::", () => {
+    const control = fixture(form("base:base"));
+    expect(control.compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    const value = control.source.normalizedSource.indexOf("base:base") + "base:".length;
+    expect(queryDslReferenceSpellingEdits(control.source, control.compiled, value + 1)).toEqual({
+      shorten: { from: value - "base:".length, to: value + "base".length, expectedText: "base:base", newText: "base" }
+    });
+    const invalid = fixture(form("base:::base"));
+    expect(invalid.compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
+  });
+
   it("refuses a collapse that would remove the slot observed by a later .base", () => {
     const control = fixture(form("base: base, width: .base * 2"));
     const value = control.source.normalizedSource.indexOf("base, width");

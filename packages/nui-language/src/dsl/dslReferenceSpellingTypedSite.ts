@@ -1768,8 +1768,10 @@ export const rootModuleNumericArgumentSpellingEdits = (
   const collapse = canCollapse && range && whole?.sourceRevision === source.sourceRevision && whole.segments.length === 1 &&
     range.to === span.to && /^[ \t]*:[ \t]*$/u.test(middle)
       ? { ...range, expectedText, newText: name } : undefined;
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
+  const separated = /\s/u.test(logical?.logicalText[argument.valueSpan.start - 1] ?? "");
   return {
-    ...(argument.value === name ? { expand: pathEdit(`::${name}`) } : {}),
+    ...(argument.value === name && (argument.label === null || separated) ? { expand: pathEdit(`::${name}`) } : {}),
     ...(collapse ? { shorten: collapse } : argument.value !== name ? { shorten: pathEdit(name) } : {})
   };
 };
