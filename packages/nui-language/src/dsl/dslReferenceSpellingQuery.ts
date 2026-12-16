@@ -1,4 +1,4 @@
-import { rootReverseHeaderSpellingSiteAt } from "./dslReferenceSpellingRecipeHeader";
+import { rootSimpleRecipeHeaderSpellingSiteAt } from "./dslReferenceSpellingRecipeHeader";
 import { importedRootModuleCalleeSpellingEdits } from "./dslReferenceSpellingImportedCallee";
 import { localModuleGeometryArgumentSpellingSiteAt } from "./dslReferenceSpellingModuleGeometryArgument";
 import { localModuleCalleeSpellingSiteAt } from "./dslReferenceSpellingModuleCallee";
@@ -82,7 +82,7 @@ export const queryDslReferenceSpellingEdits = (
     ? mirrorCopySpellingSiteAt(source, compiled, useIndex, caret)
     : use?.kind === "element" && use.construction === "offset" && use.enclosing
       ? localModuleBodyPointOffsetSpellingSiteAt(source, compiled, use, useIndex, caret)
-    : use?.kind === "transformation" ? rootReverseHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
+    : use?.kind === "transformation" ? rootSimpleRecipeHeaderSpellingSiteAt(source, compiled, use, useIndex, caret) ??
       moduleRecipePropertySpellingSiteAt(source, compiled, useIndex, caret)
       : use?.kind === "typedDeclaration" && use.enclosing ? localGeneratedPropertySpellingSiteAt(source, compiled, useIndex, caret) ??
         localModuleConstInitializerSpellingSiteAt(source, compiled, useIndex, caret)
