@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { collectionValueSemanticForStatement } from "../../packages/nui-language/src/dsl/geometryArraySemanticAnalysis";
 import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const text = (name: string, index: string, instantiate: boolean) => [
@@ -100,6 +101,33 @@ it.each([false, true])("changes only the receiver of Module-local collection len
       expect(body?.scalarExpressions[0]?.expression.geometryProperties).toMatchObject([
         { target: { kind: "collectionValueLength", statementId: "m-list:4", length: 2 } }
       ]);
+    }
+  }
+});
+
+it.each([false, true])("spells exactly the selected source of a Module collection alias (instance = %s)", instantiate => {
+  const fixture = (path: string) => [
+    "nui 1", "const cfg: number[] = [99,98]", "module Picture() {", "  group Band {",
+    "    const cfg: number[] = [7,8]", `    const Local: number[] = ${path} // keep`,
+    "    point Result = coordinate(x:Local[1],y:0)", "  }", "}", ...(instantiate ? ["instance Draw = Picture()"] : [])
+  ].join("\n");
+  for (const [path, direction, replacement] of [
+    ["cfg", "expand", "Band::cfg"], ["Band::cfg", "shorten", "cfg"]
+  ] as const) {
+    const input = fixture(path);
+    const { compiled, query } = compile(input);
+    const from = input.lastIndexOf(path);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+    const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(changed).toBe(fixture(replacement));
+    for (const candidate of [compiled, compile(changed).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      const arrays = candidate.sourceLexicalNamespace?.geometryArraySemanticAnalysis;
+      expect(arrays && collectionValueSemanticForStatement(arrays, 5)).toMatchObject({
+        statementId: "m-list:5", ownerModuleDefinitionStatementIndex: 2,
+        value: { kind: "alias", targetValueId: "m-list:4" }
+      });
     }
   }
 });

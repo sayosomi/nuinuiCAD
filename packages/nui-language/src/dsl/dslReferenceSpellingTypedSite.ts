@@ -2638,6 +2638,52 @@ const directModuleRecordAliasOperandAt = (
     candidateProof: (path: DslReferencePath) => prove(path) === declaration } : null;
 };
 
+/** A closed Module alias retains the exact source collection selected in
+ * semantic analysis. Do not follow computed or materialized collection rows. */
+const directModuleCollectionAliasOperandAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: Extract<DslStatement, { kind: "typedDeclaration" }>,
+  useIndex: number, caret: number, initializer: DslSpan, ownerIndex: number, id: string
+) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const arrays = namespace?.geometryArraySemanticAnalysis;
+  const map = compiled.statementMap;
+  const scope = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
+  if (!namespace || !arrays || !map || !scope || use.valueType?.kind !== "array" ||
+      use.valueType.elementType.kind !== "number") return null;
+  const value = collectionValueSemanticForStatement(arrays, useIndex);
+  const alias = value?.value;
+  if (value?.ownerModuleDefinitionStatementIndex !== ownerIndex || value.statementId !== id ||
+      value.statementIndex !== useIndex || value.declaredValueType?.kind !== "array" ||
+      value.declaredValueType.elementType.kind !== "number" || alias?.kind !== "alias" || !("valueType" in alias) ||
+      alias.valueType.kind !== "array" || alias.valueType.elementType.kind !== "number" ||
+      !sameSpan(alias.sourceSpan, initializer)) return null;
+  const originalIndex = map.statementIndexByStatementId?.get(alias.targetValueId);
+  const original = originalIndex === undefined ? undefined : collectionValueSemanticForStatement(arrays, originalIndex);
+  if (originalIndex === undefined || originalIndex >= useIndex || original?.statementIndex !== originalIndex ||
+      original.statementId !== alias.targetValueId || original.ownerModuleDefinitionStatementIndex !== ownerIndex ||
+      original.declaredValueType?.kind !== "array" || original.declaredValueType.elementType.kind !== "number" ||
+      original.value?.kind !== "literal" || map.statementIdByStatementIndex?.get(originalIndex) !== alias.targetValueId) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, initializer);
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const name = source.normalizedSource.slice(range.from, range.to);
+  const parsed = parseDslSourceReference(name);
+  if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.pathText !== name ||
+      parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return null;
+  const prove = (path: DslReferencePath) => {
+    if (path.absolute) return null;
+    const found = resolveSourceLexicalPath(namespace, useIndex, path);
+    const declaration = found.kind === "resolved" ? found.declaration : null;
+    return declaration?.kind === "typedDeclaration" && declaration.scopeId === scope &&
+      declaration.statement.kind === "typedDeclaration" && declaration.statement.bindingKind === "const" &&
+      declaration.statementId === original.statementId && declaration.statementIndex === originalIndex ? declaration : null;
+  };
+  const declaration = prove(parsed.reference.path);
+  return declaration ? { reference: parsed.reference, range, declaration,
+    candidateProof: (path: DslReferencePath) => prove(path) === declaration } : null;
+};
+
 /** M1's simple initializer uses the same authored body even if the closed
  * Module has never been instantiated. Use the exact local scalar or
  * Record field, literal index, or same-definition geometry value. */
@@ -2650,7 +2696,7 @@ export const localModuleConstInitializerSpellingSiteAt = (
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const kind = use?.kind === "typedDeclaration" ? use.valueType?.kind : undefined;
   if (use?.kind !== "typedDeclaration" || use.bindingKind !== "const" ||
-      (kind !== "number" && kind !== "boolean" && kind !== "string" && kind !== "point" && kind !== "line" && kind !== "record") ||
+      (kind !== "number" && kind !== "boolean" && kind !== "string" && kind !== "point" && kind !== "line" && kind !== "record" && kind !== "array") ||
       !use.payloadSpans.initializer || use.sourceRevision !== source.sourceRevision ||
       !compiled.document || compiled.moduleRuntimeContext || !analysis || !namespace || !map ||
       map.sourceRevision !== source.sourceRevision) return null;
@@ -2668,6 +2714,10 @@ export const localModuleConstInitializerSpellingSiteAt = (
   if (boundary?.kind !== "module" || boundary.openingStatementIndex !== ownerIndex ||
       !useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group") return null;
   const initializer = use.payloadSpans.initializer;
+  if (kind === "array") {
+    const selected = directModuleCollectionAliasOperandAt(source, compiled, use, useIndex, caret, initializer, ownerIndex, id);
+    return selected ? { ...selected, closedScopeId, terminalNamespace: undefined } : null;
+  }
   if (kind === "record") {
     const selected = directModuleRecordAliasOperandAt(source, compiled, use, useIndex, caret, initializer, owner, id);
     return selected ? { ...selected, closedScopeId, terminalNamespace: undefined } : null;
