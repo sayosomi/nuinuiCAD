@@ -91,3 +91,47 @@ it.each([
     }
   }
 });
+
+it.each([0, 1] as const)("edits only repeated eager Module recipe operand %s", selected => {
+  const fixture = (path: string) => [
+    "nui 1", "const dx: number = 3", "module Piece() {", "  group Band {",
+    "    const dx: number = 3", "    point P = coordinate(x:2,y:0)", "    line Edge = segment(start:(0,0),end:(12,0))",
+    `    move Edge(from:(0,0),to:(${selected === 0 ? path : "dx"}+P#x+${selected === 1 ? path : "dx"},dx)) // keep`, "  }", "}"
+  ].join("\n");
+  for (const [path, direction, replacement] of [
+    ["dx", "expand", "Band::dx"], ["Band::dx", "shorten", "dx"]
+  ] as const) {
+    const input = fixture(path);
+    const { compiled, query } = compile(input);
+    const start = input.indexOf("to:(");
+    const from = selected === 0 ? start + 4 : input.indexOf("+P#x+", start) + 5;
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+    const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(changed).toBe(fixture(replacement));
+    for (const candidate of [compiled, compile(changed).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      const body = candidate.moduleSemanticAnalysis?.definitionsByStatementId.get("r-mod-n:2")?.bodyStatements
+        .find(statement => statement.statementIndex === 7);
+      const x = body?.scalarExpressions.find(slot => slot.parameterKey === "endPoint.x");
+      expect(x?.expression.references).toMatchObject([
+        { target: { kind: "moduleLocal", statementId: "r-mod-n:4" } },
+        { target: { kind: "moduleLocal", statementId: "r-mod-n:4" } }
+      ]);
+      expect(x?.expression.geometryProperties).toMatchObject([
+        { target: { kind: "sourceGeometryProperty", statementId: "r-mod-n:5", property: "x" } }
+      ]);
+    }
+  }
+});
+
+it("spells the source Module edge index without touching its target list", () => {
+  const input = [
+    "nui 1", "module Piece() {", "  group Band {", "    const pick: number = 0",
+    "    line Edge = segment(start:(0,0),end:(12,0))", "    line Other = segment(start:(3,-10),end:(3,10))",
+    "    edge [Edge#end, Other#start](index:pick)", "  }", "}"
+  ].join("\n");
+  const from = input.lastIndexOf("pick");
+  const { query } = compile(input);
+  expect(query(from + 1).expand).toEqual({ from, to: from + 4, expectedText: "pick", newText: "Band::pick" });
+});

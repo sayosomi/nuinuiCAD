@@ -309,7 +309,7 @@ type AuthoredRead = {
 
 const authoredScalarReadAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement,
-  caret: number, expression: ModuleScalarExpressionSemantic
+  caret: number, expression: ModuleScalarExpressionSemantic, eagerArithmeticOnly = false
 ): AuthoredRead | undefined => {
   const hits: AuthoredRead[] = [];
   const project = (span: DslSpan) => exactPhysicalSpan(compiled.spans, use, span);
@@ -318,6 +318,10 @@ const authoredScalarReadAt = (
   const visit = (node: ScalarExpressionAst, binder: LocalBinder | null): void => {
     const projected = project(node.span);
     if (projected?.sourceRevision !== source.sourceRevision || !projected.segments.some(touches)) return;
+    if (eagerArithmeticOnly && node.kind !== "reference" && node.kind !== "unary" && node.kind !== "binary" &&
+        node.kind !== "group") return;
+    if (eagerArithmeticOnly && node.kind === "binary" && !["+", "-", "*", "/", "%", "^"].some(op => op === node.operator)) return;
+    if (eagerArithmeticOnly && node.kind === "unary" && node.operator !== "+" && node.operator !== "-") return;
     switch (node.kind) {
       case "reference": {
         const physical = project(node.nameSpan);
@@ -2251,30 +2255,32 @@ const directModuleNumericInputOperandAt = (
 
 const directModuleNumericConstOperandAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
-  caret: number, initializer: DslSpan, expression: ModuleScalarExpressionSemantic, ownerIndex: number
+  caret: number, initializer: DslSpan, expression: ModuleScalarExpressionSemantic, ownerIndex: number,
+  allowEagerArithmetic = false
 ) => {
   const namespace = compiled.sourceLexicalNamespace;
   const map = compiled.statementMap;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const useScope = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
   if (!namespace || !map || !analysis || !useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group" ||
-      expression.type?.kind !== "number" || expression.ast.kind !== "reference" ||
-      !sameSpan(expression.ast.nameSpan, initializer) || !sameSpan(expression.ast.span, initializer) ||
-      expression.references.length !== 1) return null;
-  const checked = expression.references[0]!;
+      expression.type?.kind !== "number" || !sameSpan(expression.ast.span, initializer)) return null;
+  if (expression.ast.kind === "reference") {
+    if (!sameSpan(expression.ast.nameSpan, initializer) || expression.references.length !== 1) return null;
+  } else if (!allowEagerArithmetic || !expression.authoredReferenceRoles) return null;
+  const chosen = authoredScalarReadAt(source, compiled, use, caret, expression, true);
+  if (!chosen || chosen.binder || !sameSpan(chosen.node.span, chosen.node.nameSpan)) return null;
+  const selected = expression.references.filter(ref => ref.name === chosen.node.name &&
+    sameSpan(ref.nameSpan, chosen.node.nameSpan) && sameSpan(ref.span, chosen.node.nameSpan));
+  const checked = selected.length === 1 ? selected[0] : undefined;
+  if (!checked || checked.authoredMember || checked.authoredCollectionIndexSpan || checked.blockedAuthoredMember) return null;
   const target = checked.target;
   if (checked.resolution !== "resolved" ||
-      !sameSpan(checked.nameSpan, initializer) || target?.kind !== "moduleLocal" || target.carryBindingId ||
+      target?.kind !== "moduleLocal" || target.carryBindingId || target.statementIndex >= useIndex ||
       (target.identity && (target.identity.documentId !== analysis.documentId || target.identity.localIdentity !== target.statementId)) ||
       moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== ownerIndex ||
       map.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
       map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex) return null;
-  const physical = exactPhysicalSpan(compiled.spans, use, initializer);
-  const range = physical?.segments[0];
-  const name = expression.ast.name;
-  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
-      source.normalizedSource.slice(range.from, range.to) !== name ||
-      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const { span: range, node: { name } } = chosen;
   const parsed = parseDslSourceReference(name);
   if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.property !== null ||
       parsed.reference.occurrenceIndex !== null || parsed.reference.pathText !== name) return null;
@@ -2795,7 +2801,7 @@ export const moduleRecipeNumericSpellingSiteAt = (
     const matches = entry.scalarExpressions.filter(site => site.parameterKey === slot.parameterPath && sameSpan(site.span, range));
     const site = matches.length === 1 ? matches[0] : undefined;
     if (site?.expression.type?.kind !== "number") continue;
-    const numeric = directModuleNumericConstOperandAt(source, compiled, use, useIndex, caret, range, site.expression, ownerIndex);
+    const numeric = directModuleNumericConstOperandAt(source, compiled, use, useIndex, caret, range, site.expression, ownerIndex, true);
     if (numeric) picks.push({ ...numeric, span: numeric.range });
     for (const property of site.expression.geometryProperties) {
       const span = property.elementNameSpan;
