@@ -2703,7 +2703,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       renderHostDrawingOverlay: referenceCopy.popup ? (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <VSCodeCanvasReferenceCopyPopup
           key={referenceCopy.popup!.id}
-          key={referenceCopy.popup!.id}
           viewportSize={viewportSize}
           visibleTopInset={layout.canvasModeChromeHeight}
           selectionAnchor={layout.referenceCopyAnchorFor?.(referenceCopy.popup!.proof.identity.runtimeElementId)}
