@@ -2604,40 +2604,53 @@ export const localModuleCollectionForSourceSpellingSiteAt = (
     terminalNamespace: undefined, candidateProof: (path: DslReferencePath) => resolve(path) === declaration };
 };
 
-/** Use the definition-owned recipe and body entry, even with no instance.
- * The closed Module boundary never acquires an absolute root spelling. */
-export const localModuleDirectRecipeHeaderSpellingSiteAt = (
-  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+/** Header, point and scalar slots borrow the same authored recipe/body pair.
+ * Never traverse materialized Module recipes to prove a source edit. */
+const localModuleAuthoredRecipeAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number
 ) => {
   const use = compiled.statements[useIndex];
   const map = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  if (use?.kind !== "transformation" || use.stageName !== null ||
-      (use.construction !== "reverse" && use.construction !== "move" && use.construction !== "mirrorMove" &&
-        use.construction !== "extend" && use.construction !== "edge") ||
-      use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision || !namespace || !analysis ||
+  if (use?.kind !== "transformation" || use.sourceRevision !== source.sourceRevision ||
+      map?.sourceRevision !== source.sourceRevision || !namespace || !analysis ||
       !compiled.document || compiled.moduleRuntimeContext) return null;
-  const targetCount = use.targets.length;
-  const allowsPair = use.construction === "move" || use.construction === "mirrorMove";
-  if (allowsPair ? targetCount !== 1 && targetCount !== 2
-    : targetCount !== (use.construction === "edge" ? 2 : 1)) return null;
   const ownerIndex = moduleOwnerIndexOf(compiled.statements, useIndex);
   if (ownerIndex === null) return null;
   const ids = map.statementIdByStatementIndex;
   const ownerId = ids?.get(ownerIndex);
   const owner = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
-  const statementId = ids?.get(useIndex);
+  const id = ids?.get(useIndex);
+  if (!ownerId || owner?.statementIndex !== ownerIndex || owner.statementId !== ownerId ||
+      map.statementIndexByStatementId?.get(ownerId) !== ownerIndex ||
+      !id || map.statementIndexByStatementId?.get(id) !== useIndex) return null;
+  const scopeId = owner.bodyScopeId;
+  const boundary = namespace.scopeIndex.scopes.get(scopeId);
+  if (scopeId !== `module:${ownerId}` || boundary?.kind !== "module" || boundary.openingStatementIndex !== ownerIndex) return null;
+  const entry = moduleBodyEntryAt(owner.bodyStatements, useIndex, id, use.kind, analysis.documentId);
   const recipe = compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(useIndex);
-  if (!ownerId || owner?.statementId !== ownerId || owner.statementIndex !== ownerIndex ||
-      map.statementIndexByStatementId?.get(ownerId) !== ownerIndex || !statementId ||
-      map.statementIndexByStatementId?.get(statementId) !== useIndex ||
-      !moduleBodyEntryAt(owner.bodyStatements, useIndex, statementId, use.kind, analysis.documentId) ||
-      recipe?.id !== statementId || recipe.sourceStatementId !== statementId || recipe.sourceStatementIndex !== useIndex ||
-      recipe.operation.kind !== use.construction || recipe.construction !== use.construction || recipe.recipeOwnerPath.length ||
-      recipe.runtimeSourceOrder !== undefined || recipe.runtimeInstancePath !== undefined ||
-      recipe.stageName !== transformationPrefixName(useIndex) ||
-      !recipe.enabled || recipe.targets.length !== targetCount) return null;
+  if (!entry || recipe?.id !== id || recipe.sourceStatementId !== id || recipe.sourceStatementIndex !== useIndex ||
+      recipe.construction !== use.construction || recipe.operation.kind !== use.construction ||
+      !recipe.enabled || recipe.stageName !== transformationPrefixName(useIndex) || recipe.recipeOwnerPath.length ||
+      recipe.runtimeSourceOrder !== undefined || recipe.runtimeInstancePath !== undefined) return null;
+  return { use, map, namespace, analysis, ownerIndex, owner, ids, entry, recipe, closedScopeId: scopeId };
+};
+
+type LocalModuleAuthoredRecipe = NonNullable<ReturnType<typeof localModuleAuthoredRecipeAt>>;
+
+/** Use the definition-owned recipe and body entry, even with no instance.
+ * The closed Module boundary never acquires an absolute root spelling. */
+const localModuleDirectRecipeHeaderSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number,
+  { use, map, namespace, analysis, owner, ids, recipe }: LocalModuleAuthoredRecipe
+) => {
+  if (use.stageName !== null) return null;
+  const targetCount = use.targets.length;
+  const allowsPair = use.construction === "move" || use.construction === "mirrorMove";
+  if (allowsPair ? targetCount !== 1 && targetCount !== 2
+    : targetCount !== (use.construction === "edge" ? 2 : 1)) return null;
+  if (recipe.targets.length !== targetCount) return null;
   const scope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
   const groups = referenceSpellingGroupPath(compiled, namespace, scope, owner.bodyScopeId, false);
   if (!groups?.length) return null;
@@ -2686,34 +2699,12 @@ export const localModuleDirectRecipeHeaderSpellingSiteAt = (
 };
 
 /** A direct point anchor must agree in the authored recipe and Module body. */
-export const localModuleRecipePointSpellingSiteAt = (
-  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+const localModuleRecipePointSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number,
+  { use, map, namespace, analysis, owner, ids, entry, recipe }: LocalModuleAuthoredRecipe
 ) => {
-  const use = compiled.statements[useIndex];
-  const map = compiled.statementMap;
-  const namespace = compiled.sourceLexicalNamespace;
-  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  if (use?.kind !== "transformation" ||
-      (use.construction !== "extend" && use.construction !== "move" && use.construction !== "mirrorMove") ||
-      use.sourceRevision !== source.sourceRevision || map?.sourceRevision !== source.sourceRevision ||
-      !namespace || !analysis || !compiled.document || compiled.moduleRuntimeContext) return null;
-  const ownerIndex = moduleOwnerIndexOf(compiled.statements, useIndex);
-  if (ownerIndex === null) return null;
-  const ids = map.statementIdByStatementIndex;
-  const ownerId = ids?.get(ownerIndex);
-  const owner = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
-  const id = ids?.get(useIndex);
-  if (!ownerId || owner?.statementIndex !== ownerIndex || owner.statementId !== ownerId ||
-      map.statementIndexByStatementId?.get(ownerId) !== ownerIndex ||
-      !id || map.statementIndexByStatementId?.get(id) !== useIndex) return null;
-  const entry = moduleBodyEntryAt(owner.bodyStatements, useIndex, id, use.kind, analysis.documentId);
-  const recipe = compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(useIndex);
-  if (!entry || recipe?.id !== id || recipe.sourceStatementId !== id || recipe.sourceStatementIndex !== useIndex ||
-      recipe.construction !== use.construction || recipe.operation.kind !== use.construction ||
-      !recipe.enabled || recipe.stageName !== transformationPrefixName(useIndex) || recipe.recipeOwnerPath.length ||
-      recipe.runtimeSourceOrder !== undefined || recipe.runtimeInstancePath !== undefined ||
-      recipe.targets.length !== use.targets.length || recipe.targets.some((target, ordinal) =>
-        target.source !== use.targets[ordinal]?.source || target.occurrenceIndex !== undefined || target.stagePath.length)) return null;
+  if (recipe.targets.length !== use.targets.length || recipe.targets.some((target, ordinal) =>
+      target.source !== use.targets[ordinal]?.source || target.occurrenceIndex !== undefined || target.stagePath.length)) return null;
   const op = recipe.operation;
   const slots = op.kind === "extend" ? [{ attr: "to", key: "point", anchor: op.point }]
     : op.kind === "move" ? [
@@ -2768,34 +2759,10 @@ export const localModuleRecipePointSpellingSiteAt = (
 
 /** The selected closed Module numeric slot is source-owned even when the
  * definition has no materialized instance. */
-export const moduleRecipeNumericSpellingSiteAt = (
-  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+const moduleRecipeNumericSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number,
+  { use, map, namespace, analysis, ownerIndex, entry, recipe, closedScopeId }: LocalModuleAuthoredRecipe
 ) => {
-  const use = compiled.statements[useIndex];
-  const map = compiled.statementMap;
-  const namespace = compiled.sourceLexicalNamespace;
-  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  if (use?.kind !== "transformation" || use.sourceRevision !== source.sourceRevision ||
-      !compiled.document || compiled.moduleRuntimeContext || !analysis || !namespace || !map ||
-      map.sourceRevision !== source.sourceRevision || caret < use.documentRange.from || caret > use.documentRange.to) return null;
-  const ownerIndex = moduleOwnerIndexOf(compiled.statements, useIndex);
-  if (ownerIndex === null) return null;
-  const ownerId = map.statementIdByStatementIndex?.get(ownerIndex);
-  const owner = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
-  const statementId = map.statementIdByStatementIndex?.get(useIndex);
-  const recipe = compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(useIndex);
-  if (!ownerId || owner?.statementIndex !== ownerIndex || owner.statementId !== ownerId ||
-      map.statementIndexByStatementId?.get(ownerId) !== ownerIndex ||
-      !statementId || map.statementIndexByStatementId?.get(statementId) !== useIndex ||
-      recipe?.sourceStatementId !== statementId || recipe.id !== statementId ||
-      recipe.sourceStatementIndex !== useIndex || !recipe.enabled || recipe.construction !== use.construction ||
-      recipe.operation.kind !== use.construction || recipe.stageName !== transformationPrefixName(useIndex) ||
-      recipe.recipeOwnerPath.length || recipe.runtimeSourceOrder !== undefined || recipe.runtimeInstancePath !== undefined) return null;
-  const closedScopeId = `module:${ownerId}`;
-  const boundary = namespace.scopeIndex.scopes.get(closedScopeId);
-  if (boundary?.kind !== "module" || boundary.openingStatementIndex !== ownerIndex) return null;
-  const entry = moduleBodyEntryAt(owner.bodyStatements, useIndex, statementId, use.kind, analysis.documentId);
-  if (!entry) return null;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
   if (!logical) return null;
   const slots = transformationNumericInputs(recipe.operation);
@@ -2842,6 +2809,16 @@ export const moduleRecipeNumericSpellingSiteAt = (
   const selected = selectDslCaretTarget(picks, caret, source.normalizedSource.length);
   return selected ? { reference: selected.reference, declaration: selected.declaration,
     range: selected.span, closedScopeId, terminalNamespace: undefined } : null;
+};
+
+export const localModuleRecipeSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const authored = localModuleAuthoredRecipeAt(source, compiled, useIndex);
+  if (!authored || caret < authored.use.documentRange.from || caret > authored.use.documentRange.to) return null;
+  return localModuleDirectRecipeHeaderSpellingSiteAt(source, compiled, useIndex, caret, authored) ??
+    localModuleRecipePointSpellingSiteAt(source, compiled, useIndex, caret, authored) ??
+    moduleRecipeNumericSpellingSiteAt(source, compiled, useIndex, caret, authored);
 };
 
 /** Source and compiler must independently agree on the current authored
