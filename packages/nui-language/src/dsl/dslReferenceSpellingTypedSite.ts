@@ -2163,6 +2163,48 @@ export const moduleRecipeNumericSpellingSiteAt = (
 
 /** Source and compiler must independently agree on the current authored
  * token and its actual declaration version before any alternate is tried. */
+/** Match the range maximum to the actual compiled numeric slot at the
+ * header's scope and execution position, before its iteration binding. */
+const rootRangeMaximumSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
+) => {
+  if (use.kind !== "element" || use.type !== "forGroup" || !use.opensBlock || use.forSource !== undefined ||
+      use.forCarries?.length || !compiled.document || compiled.moduleRuntimeContext) return null;
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const scopeId = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
+  const slot = attributeValueSpan(use, "max");
+  const id = map?.elementIdByStatementIndex.get(useIndex);
+  const info = id ? map?.byElementId.get(id) : undefined;
+  if (!map || !namespace || !scopeId || namespace.scopeIndex.scopes.get(scopeId)?.kind !== "group" ||
+      !slot || !id || info?.sourceRevision !== source.sourceRevision || info.statementIndex !== useIndex ||
+      compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== id) return null;
+  const numeric = compiled.numericBindings?.get(propertyBindingOccurrenceKey(useIndex, "max"));
+  if (numeric?.parameterKey !== "max" || numeric.typedExpression?.kind !== "reference" ||
+      numeric.typedExpression.type?.kind !== "number" || !numeric.typedExpression.bindingId ||
+      numeric.typedExpression.nameSpan.start !== 0 || numeric.typedExpression.nameSpan.end !== slot.end - slot.start ||
+      numeric.references.length !== 1) return null;
+  const node = numeric.typedExpression;
+  const proof = numeric.references[0]!;
+  const selected = scalarSite(source, compiled, useIndex, caret, node, slot.start);
+  if (!selected || !sameSpan(proof.nameSpan, slot) || proof.site.statementIndex !== useIndex ||
+      proof.site.scopeId !== scopeId || proof.name !== node.name || proof.bindingId !== node.bindingId ||
+      proof.physicalNameSpan?.sourceRevision !== source.sourceRevision || proof.physicalNameSpan.segments.length !== 1 ||
+      proof.physicalNameSpan.segments[0]?.from !== selected.span.from || proof.physicalNameSpan.segments[0].to !== selected.span.to) return null;
+  const sourceOrder = compiled.scalarExecutionPositionByRuntimeElementId?.get(id) ??
+    (compiled.bindingVersions?.requiresExecutionOrdering ? undefined : info.statementIndex);
+  if (sourceOrder === undefined) return null;
+  const result = resolvedScalarOccurrenceSpellingAt(source, compiled, use, useIndex, caret, {
+    selected, nameSpan: slot, resolutionSite: { scopeId, statementIndex: useIndex },
+    ownerSite: { kind: "ownerless" }, sourceOrder
+  });
+  if (!result || result.declaration.scopeId !== scopeId) return null;
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
+  const separated = /\s/u.test(logical?.logicalText[slot.start - 1] ?? "");
+  return { ...result, bindingProof: (name: string) =>
+    (!name.startsWith("::") || separated) && result.bindingProof(name) };
+};
+
 /** C: in an exact root branch, Example, or simple range-loop body, a direct
  * numeric initializer can spell an immutable outer root binding. */
 export const localControlledConstSpellingSiteAt = (
@@ -2335,7 +2377,8 @@ export const typedReferenceSpellingSiteAt = (
   if (!statementId || map.statementIndexByStatementId?.get(statementId) !== useIndex) return null;
   if (!semantic || semantic.documentId !== documentId) return null;
   const retained = rootFoldedNameOfSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
-    rootNumericConstructionInputSpellingSiteAt(source, compiled, use, useIndex, statementId, caret);
+    rootNumericConstructionInputSpellingSiteAt(source, compiled, use, useIndex, statementId, caret) ??
+    rootRangeMaximumSpellingSiteAt(source, compiled, use, useIndex, caret);
   if (retained) return retained;
   const versionFor = (bindingId: string) => {
     const ids = graph?.versionIdsByBindingId.get(bindingId);
