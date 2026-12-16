@@ -14,10 +14,13 @@ const text = (callee: string) => [
   "point Probe = offset(from:Cut.P,dx:0,dy:0)"
 ].join("\n");
 
-const compile = async (normalizedSource: string, cache = new SavedDocumentArtifactCache(), missing = false) => {
+const compile = async (
+  normalizedSource: string, cache = new SavedDocumentArtifactCache(), missing = false,
+  rootStatementIdByStatementIndex?: ReadonlyMap<number, string>
+) => {
   const source = { sourceRevision: 5, normalizedSource };
   const graph = await buildMultiDocumentImportGraph({
-    root: { ...source, kind: "root-current", documentId: rootId }, cache,
+    root: { ...source, kind: "root-current", documentId: rootId }, cache, rootStatementIdByStatementIndex,
     declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: true,
     loader: {
       async loadSavedDependency(_importer, path) {
@@ -187,4 +190,40 @@ it.each([
   const edit = query(from + 1)[direction];
   expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: alternate });
   expect(query(input.lastIndexOf("Width") + 1)).toEqual({});
+});
+
+const collectionFor = (path: string) => [
+  "nui 1", 'import "./lib.nui" as lib', "group G {", "  const values: number[] = [1, 7]",
+  `  for item in ${path} { // keep`, "    const value: number = item",
+  "    point Mark = coordinate(x: value, y: 0)", "  }", "}"
+].join("\n");
+
+it.each([
+  ["values", "expand", "::G::values"], ["::G::values", "shorten", "values"]
+] as const)("preserves the graph-root collection for %s without touching the saved import", async (path, direction, replacement) => {
+  const input = collectionFor(path);
+  const cache = new SavedDocumentArtifactCache();
+  const { compiled, source, query, runtime } = await compile(input, cache);
+  const from = input.lastIndexOf(path);
+  const edit = query(from + 2)[direction];
+  expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+  const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+  expect(changed).toBe(collectionFor(replacement));
+  const ids = runtime.documentFor(rootId)?.statementIdByStatementIndex;
+  expect(ids).toBeDefined();
+  const after = await compile(changed, cache, false, ids);
+  expect(after.runtime.documentFor(libId)?.sourceIdentity).toEqual(runtime.documentFor(libId)?.sourceIdentity);
+  const assertSource = (candidate: typeof compiled) => {
+    expect(candidate.diagnostics).toEqual([]);
+    expect(candidate.sourceElementsByStatementIndex.get(4)).toMatchObject({
+      iterationSourceValueId: ids?.get(3), iterationSourceOrder: 3,
+      iterationElementValueType: { kind: "number" }, variableName: "item"
+    });
+  };
+  assertSource(compiled);
+  assertSource(after.compiled);
+  expect(queryDslReferenceSpellingEdits(source, { ...compiled, moduleRuntimeContext: after.runtime }, from + 2)).toEqual({});
+  const missing = await compile(input, new SavedDocumentArtifactCache(), true, ids);
+  expect(missing.runtime.valid).toBe(false);
+  expect(queryDslReferenceSpellingEdits(source, { ...compiled, moduleRuntimeContext: missing.runtime }, from + 2)).toEqual({});
 });

@@ -2539,8 +2539,14 @@ const rootCollectionForSourceSpellingAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
 ) => {
   if (use.kind !== "element" || use.type !== "forGroup" || !use.opensBlock || !use.forSource || !use.forSourceSpan ||
-      use.forCarries?.length || !compiled.document || compiled.moduleRuntimeContext) return null;
+      use.forCarries?.length || !compiled.document) return null;
   const map = compiled.statementMap;
+  const runtime = compiled.moduleRuntimeContext;
+  const root = runtime?.documentFor(runtime.rootDocumentId);
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (runtime && (!runtime.valid || semantic?.documentId !== runtime.rootDocumentId ||
+      root?.source.kind !== "root-current" || root.source.sourceRevision !== source.sourceRevision ||
+      root.source.normalizedSource !== source.normalizedSource)) return null;
   const namespace = compiled.sourceLexicalNamespace;
   const arrays = namespace?.geometryArraySemanticAnalysis;
   const loop = compiled.sourceElementsByStatementIndex.get(useIndex);
@@ -2550,6 +2556,8 @@ const rootCollectionForSourceSpellingAt = (
       owner.sourceRevision !== source.sourceRevision || loop?.type !== "forGroup" || loop.id !== id ||
       loop.iterationSource !== use.forSource || loop.iterationElementValueType?.kind !== "number" ||
       loop.iterationElementType?.kind !== "number" || loop.iterationSourceOrder === undefined) return null;
+  const loopStatementId = map.statementIdByStatementIndex?.get(useIndex);
+  if (runtime && (!loopStatementId || root?.statementIdByStatementIndex.get(useIndex) !== loopStatementId)) return null;
   const parsed = parseDslSourceReference(use.forSource);
   if (parsed.kind !== "valid" || parsed.reference.pathText !== use.forSource ||
       parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return null;
@@ -2568,7 +2576,8 @@ const rootCollectionForSourceSpellingAt = (
       loop.iterationSourceValueId !== statementId || !value?.value ||
       value.ownerModuleDefinitionStatementIndex !== null || value.statementId !== statementId ||
       map.statementIdByStatementIndex?.get(statementIndex) !== statementId ||
-      map.statementIndexByStatementId?.get(statementId) !== statementIndex) return null;
+      map.statementIndexByStatementId?.get(statementId) !== statementIndex ||
+      (runtime && root?.statementIdByStatementIndex.get(statementIndex) !== statementId)) return null;
   const bindingProof = (name: string) => {
     const candidate = parseDslSourceReference(name);
     const resolution = candidate.kind === "valid" ? resolveSourceLexicalPath(namespace, useIndex, candidate.reference.path) : null;
