@@ -11,7 +11,26 @@ import { VSCodeApp } from "./VSCodeApp";
 import { setVscodeWebviewApi, vscodeWebviewApi } from "./vscodeWebviewApiContext";
 import { activePickCandidates } from "../commands/pickCommands";
 
-const lifecycle = vi.hoisted(() => ({ evaluationCurrent: true }));
+type ConversionMenuInteraction = {
+  onActivate: (index: number) => void;
+  onOptionPreview?: (index: number, input: "pointer" | "focus", active: boolean) => void;
+};
+
+const lifecycle = vi.hoisted(() => ({
+  evaluationCurrent: true,
+  conversionMenuInteraction: null as ConversionMenuInteraction | null
+}));
+
+vi.mock("../components/CanvasOverlapCandidateMenu", async importOriginal => {
+  const original = await importOriginal<typeof import("../components/CanvasOverlapCandidateMenu")>();
+  return {
+    ...original,
+    CanvasOverlapCandidateMenu: (props: Parameters<typeof original.CanvasOverlapCandidateMenu>[0]) => {
+      if (props.idPrefix === "conversion-point-candidate") lifecycle.conversionMenuInteraction = props;
+      return <original.CanvasOverlapCandidateMenu {...props} />;
+    }
+  };
+});
 
 vi.mock("../geometry/useEvaluationEngine", async () => {
   const { useCadDocumentStore } = await import("../state/cadDocumentStore");
@@ -66,6 +85,7 @@ const flush = async (): Promise<void> => {
 describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
   beforeEach(() => {
     lifecycle.evaluationCurrent = true;
+    lifecycle.conversionMenuInteraction = null;
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
     Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, value: 500 });
@@ -142,9 +162,12 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
       const base = [...viewport.querySelectorAll<SVGCircleElement>(".overlay-draggable-point")]
         .find(circle => circle.getAttribute("cx") === "260" && circle.getAttribute("cy") === "180");
       expect(base).toBeTruthy();
-      const open = async (pointerId: number) => {
-        fireEvent.pointerDown(base!, { button: 0, buttons: 1, clientX: 260, clientY: 180, pointerId });
-        fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: 260, clientY: 180, pointerId });
+      const open = async (pointerId: number, x = 260) => {
+        const projectedBase = [...viewport.querySelectorAll<SVGCircleElement>(".overlay-draggable-point")]
+          .find(circle => circle.getAttribute("cx") === String(x) && circle.getAttribute("cy") === "180");
+        expect(projectedBase).toBeInTheDocument();
+        fireEvent.pointerDown(projectedBase!, { button: 0, buttons: 1, clientX: x, clientY: 180, pointerId });
+        fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: x, clientY: 180, pointerId });
         await flush();
         return viewport.querySelector<HTMLElement>(".conversion-point-candidate-menu[role=listbox]");
       };
@@ -202,17 +225,123 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
       expect(messages.some(message => message.type === "canvasCommit")).toBe(false);
       expect(useCadDocumentStore.getState().sourceText).toBe(fixture);
 
-      const staleMenu = await open(53);
-      const staleRow = staleMenu!.querySelector<HTMLButtonElement>('[role="option"]')!;
+      const initialRevision = useCadDocumentStore.getState().sourceRevision;
+      const beforeExpiry = draft();
+      const hiddenMenu = await open(53);
+      const hiddenCallbacks = lifecycle.conversionMenuInteraction!;
+      fireEvent.wheel(hiddenMenu!, { deltaY: 20 });
+      const setVisibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      try {
+        act(() => document.dispatchEvent(new Event("visibilitychange")));
+        expect(hiddenMenu).not.toBeInTheDocument();
+        expect(preview()).toBeNull();
+        setVisibility.mockReturnValue("visible");
+        act(() => document.dispatchEvent(new Event("visibilitychange")));
+        const fresh = await open(54);
+        const freshActive = fresh!.getAttribute("aria-activedescendant");
+        const newPreview = preview()?.getAttribute("data-reference-pick-menu-preview");
+        fireEvent.wheel(fresh!, { deltaY: 8 }); // Would cycle if pre-hide wheel remainder leaked.
+        expect(fresh).toHaveAttribute("aria-activedescendant", freshActive);
+        act(() => {
+          hiddenCallbacks.onOptionPreview?.(1, "pointer", true);
+          hiddenCallbacks.onActivate(1);
+        });
+        expect(fresh).toBeInTheDocument();
+        expect(preview()).toHaveAttribute("data-reference-pick-menu-preview", newPreview);
+        expect(draft()).toBe(beforeExpiry);
+
+        const reprojectionCallbacks = lifecycle.conversionMenuInteraction!;
+        act(() => useCadUiStore.getState().panCanvasViewport(12, 0));
+        expect(fresh).not.toBeInTheDocument();
+        expect(preview()).toBeNull();
+        expect(draft()).toBe(beforeExpiry);
+        expect(useCadDocumentStore.getState().sourceRevision).toBe(initialRevision);
+        expect(await open(55, 272)).toBeInTheDocument();
+        const replacedCallbacks = lifecycle.conversionMenuInteraction!;
+        const replacement = await open(56, 272);
+        expect(replacement).toBeInTheDocument();
+        expect(lifecycle.conversionMenuInteraction?.onActivate).not.toBe(replacedCallbacks.onActivate);
+        act(() => {
+          reprojectionCallbacks.onActivate(0);
+          replacedCallbacks.onActivate(0);
+        });
+        expect(replacement).toBeInTheDocument();
+        expect(draft()).toBe(beforeExpiry);
+      } finally { setVisibility.mockRestore(); }
+      const staleMenu = await open(57, 272);
+      const staleCallbacks = lifecycle.conversionMenuInteraction!;
       const revised = fixture + "\n// new source revision";
       post({ type: "commitText", sourceText: revised, documentVersion: 2, reason: "edit", hostDocumentUri: uri });
       await flush();
       expect(staleMenu).not.toBeInTheDocument();
-      fireEvent.click(staleRow);
+      act(() => staleCallbacks.onActivate(0));
+      expect(useCadUiStore.getState().activePickModeSession).toBeNull();
       expect(messages.some(message => message.type === "canvasCommit")).toBe(false);
       expect(useCadDocumentStore.getState().sourceText).toBe(revised);
     } finally {
       mounted.unmount(); setVscodeWebviewApi({ postMessage: () => undefined });
+    }
+  });
+
+  it("#2087 Canvas-origin polar overlap chooses an exact draft and Esc closes one level at a time", async () => {
+    const fixture = ["nui 1", "point Base = coordinate(x: 10, y: 20)",
+      "point Target = coordinate(x: 13, y: 24)", "line Use = segment(start: Target, end: Base)"].join("\n");
+    const uri = "file:///tmp/2087-canvas-polar.nui";
+    const messages: VscodeToExtensionMessage[] = [];
+    const api: VscodeWebviewApi = { postMessage: message => { messages.push(message); } };
+    const previousApi = vscodeWebviewApi();
+    setVscodeWebviewApi(api);
+    const mounted = render(<VSCodeApp api={api} />);
+    try {
+      post({ type: "replaceTextDocument", sourceText: fixture, documentVersion: 1, hostDocumentUri: uri });
+      await flush();
+      const before = useCadDocumentStore.getState();
+      const target = before.elements.find(element => element.name === "Target")!;
+      const baseElement = before.elements.find(element => element.name === "Base")!;
+      act(() => {
+        const ui = useCadUiStore.getState();
+        ui.setCanvasSelectionEligibility(before.elements, new Set(before.elements.map(element => element.id)));
+        ui.setSelectedElementIds([target.id], target.id);
+      });
+      await flush();
+      const observed = messages.filter(message => message.type === "canvasObservationPublication").at(-1)?.snapshot;
+      expect(observed).toMatchObject({ selectedElementIds: [target.id], documentVersion: 1, nativeSelection: { count: 1 } });
+      post({ type: "coordinatePointConversionStart", requestId: 20871, documentVersion: 1, documentUri: uri,
+        mode: "angle-distance", origin: "canvas", targetIds: [target.id], canvasBasePick: true,
+        selectionGeneration: observed!.nativeSelection!.generation });
+      await flush();
+      const viewport = mounted.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+      const currentDraft = () => useCadUiStore.getState().activePickModeSession?.draft;
+      const open = (pointerId: number) => {
+        const baseCircle = [...viewport.querySelectorAll<SVGCircleElement>(".overlay-draggable-point")]
+          .find(circle => circle.getAttribute("cx") === "260" && circle.getAttribute("cy") === "180")!;
+        fireEvent.pointerDown(baseCircle, { button: 0, buttons: 1, clientX: 260, clientY: 180, pointerId });
+        fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: 260, clientY: 180, pointerId });
+        const menu = viewport.querySelector<HTMLElement>(".conversion-point-candidate-menu[role=listbox]");
+        expect(menu).toBeInTheDocument();
+        return menu!;
+      };
+      const menu = open(2087);
+      const baseRow = [...menu.querySelectorAll("[role=option]")].find(row => row.querySelector("strong")?.textContent?.trim() === "Base")!;
+      fireEvent.click(baseRow);
+      expect(currentDraft()).toEqual([expect.objectContaining({ kind: "point",
+        anchor: { mode: "reference", pointId: baseElement.id } })]);
+      expect(menu).not.toBeInTheDocument();
+      const draftBeforeEscape = currentDraft();
+      const reopened = open(2088);
+      fireEvent.keyDown(viewport, { key: "Escape" });
+      expect(reopened).not.toBeInTheDocument();
+      expect(currentDraft()).toBe(draftBeforeEscape);
+      expect(viewport).toHaveFocus();
+      fireEvent.keyDown(viewport, { key: "Escape" });
+      await flush();
+      expect(useCadUiStore.getState().activePointPickTarget).toBeNull();
+      expect(messages.some(message => message.type === "canvasCommit")).toBe(false);
+      expect(useCadDocumentStore.getState().sourceText).toBe(fixture);
+      expect(useCadDocumentStore.getState().past).toBe(before.past);
+    } finally {
+      mounted.unmount();
+      setVscodeWebviewApi(previousApi);
     }
   });
 

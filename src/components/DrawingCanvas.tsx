@@ -1668,6 +1668,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const conversionMenuCandidates = useCallback((menu: ConversionPointMenu) => {
     const current = hostAdapter.getCurrentCanonicalDocument();
     if (menu.requestId !== hostAdapter.conversionPointPickRequestId || !isPointPickActive ||
+        overlapPopupViewport?.ownerDocument.visibilityState === "hidden" ||
         !evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) ||
         menu.scope !== hostAdapter.selectionSessionScope || menu.evaluation !== evaluation ||
         menu.viewport !== canvasViewport || menu.size !== viewportSize ||
@@ -1675,12 +1676,25 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const hits = hitTestPointPickCandidates(menu.anchor, overlayPointPickCandidates, POINT_PICK_CANDIDATE_RADIUS_PX);
     return hits.length === menu.ids.length && hits.every((point, index) => conversionPointCandidateId(point) === menu.ids[index])
       ? hits : null;
-  }, [canvasViewport, compiledDocumentRevision, evaluation, evaluationState, hostAdapter, isPointPickActive, overlayPointPickCandidates, viewportSize]);
+  }, [canvasViewport, compiledDocumentRevision, evaluation, evaluationState, hostAdapter,
+    isPointPickActive, overlapPopupViewport, overlayPointPickCandidates, viewportSize]);
 
   useLayoutEffect(() => {
     const menu = conversionPointMenuRef.current;
     if (menu && !conversionMenuCandidates(menu)) updateConversionPointMenu(null);
   }, [conversionMenuCandidates, updateConversionPointMenu]);
+
+  useEffect(() => {
+    const ownerDocument = overlapPopupViewport?.ownerDocument;
+    if (!ownerDocument || hostAdapter.conversionPointPickRequestId === undefined) return;
+    const onVisibilityChange = () => {
+      if (ownerDocument.visibilityState === "hidden" && conversionPointMenuRef.current) {
+        updateConversionPointMenu(null);
+      }
+    };
+    ownerDocument.addEventListener("visibilitychange", onVisibilityChange);
+    return () => ownerDocument.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [hostAdapter.conversionPointPickRequestId, overlapPopupViewport, updateConversionPointMenu]);
 
   const openConversionPointMenu = useCallback((anchor: ScreenPoint, points: PointPickCandidate[]) => {
     const requestId = hostAdapter.conversionPointPickRequestId;
