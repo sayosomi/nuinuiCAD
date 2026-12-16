@@ -203,6 +203,8 @@ const mocks = vi.hoisted(() => ({
   activeTextEditor: null as TestEditor | null,
   displayLanguage: "en",
   windowFocused: true,
+  historyFilesystemWritable: true as boolean | undefined,
+  historyActiveGroupOverride: undefined as unknown,
   windowStateListeners: new Set<(state: vscode.WindowState) => void>(),
   visibleTextEditors: [] as TestEditor[],
   textDocuments: [] as TestDocument[],
@@ -538,7 +540,7 @@ vi.mock("vscode", () => {
       tabGroups: {
         get all() { return mocks.tabGroupsForDefinition; },
         get activeTabGroup() {
-          return mockTabGroup(mocks.activeTabColumn);
+          return mocks.historyActiveGroupOverride ?? mockTabGroup(mocks.activeTabColumn);
         },
         onDidChangeTabs: (listener: () => void) => {
           mocks.tabListeners.push(listener);
@@ -555,7 +557,7 @@ vi.mock("vscode", () => {
         return mocks.textDocuments;
       },
       fs: {
-        isWritableFileSystem: () => true,
+        isWritableFileSystem: () => mocks.historyFilesystemWritable,
         readFile: (uri: TestDocument["uri"]) => readFile(uri.fsPath)
       },
       onDidOpenTextDocument: mocks.onDidOpenTextDocument,
@@ -983,9 +985,12 @@ const panelFor = (): TestPanel => {
     panel.dispose.mockImplementation(() => (panel as TestPanel & { disposeHandler: () => void }).disposeHandler?.());
     return disposable();
   });
+  const viewStateListeners = new Set<() => void>();
   panel.onDidChangeViewState.mockImplementation((handler: () => void) => {
-    (panel as TestPanel & { viewStateHandler: () => void }).viewStateHandler = handler;
-    return disposable();
+    viewStateListeners.add(handler);
+    (panel as TestPanel & { viewStateHandler: () => void }).viewStateHandler =
+      () => { for (const listener of [...viewStateListeners]) listener(); };
+    return { dispose: () => viewStateListeners.delete(handler) };
   });
   mocks.panels.push(panel);
   return panel;
@@ -12647,226 +12652,146 @@ describe("VS Code production document lifecycle", () => {
     expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "canvasCommand", commandId: "redo" });
   });
 
-  it.each(["undo", "redo"] as const)("uses the requested Canvas history direction when the native change has no explicit reason (%s)", async (direction) => {
-    const document = documentFor("/tmp/history.nui", "file:///tmp/history.nui");
-    const editor = editorFor(document);
-    setup(false, editor);
-    const panel = openPanelFor(editor);
-    mocks.showTextDocument.mockResolvedValue(editor);
-    mocks.executeCommand.mockImplementation(async (command: string) => {
-      if (command === "setContext") return;
-      expect(command).toBe(direction);
-      document.version = 2;
-      document.setSourceText(`nui 1\n// native ${direction}\n`);
-      emitDocumentChange(document);
-    });
-
-    await messageHandlerFor(panel)({ type: "webviewReady" });
-    await messageHandlerFor(panel)({
-      type: "canvasHistoryRequest",
-      direction,
-      expectedDocumentVersion: 1
-    });
-    await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: 2 });
-
-    expect(mocks.showTextDocument).toHaveBeenCalledWith(document, expect.objectContaining({
-      preserveFocus: false,
-      preview: false
-    }));
-    expect(mocks.executeCommand).toHaveBeenCalledWith(direction);
-    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "commitText",
-      documentVersion: 2,
-      reason: direction
-    }));
-    expect(panel.webview.postMessage).toHaveBeenCalledWith({
-      type: "canvasHistoryResult",
-      direction,
-      status: "completed",
-      documentVersion: 2
-    });
-    expect(panel.reveal).toHaveBeenCalledWith(2, false);
-  });
-
-  it.each(["undo", "redo"] as const)("waits for a delayed native Canvas %s change event before completing history", async (direction) => {
-    const document = documentFor("/tmp/history.nui", "file:///tmp/history.nui");
-    const editor = editorFor(document);
-    setup(false, editor);
-    const panel = openPanelFor(editor);
-    mocks.showTextDocument.mockResolvedValue(editor);
-    mocks.executeCommand.mockImplementation(async (command: string) => {
-      if (command === "setContext") return;
-      expect(command).toBe(direction);
-      document.version = 2;
-      document.setSourceText(`nui 1\n// native ${direction}\n`);
-    });
-
-    await messageHandlerFor(panel)({ type: "webviewReady" });
-    await messageHandlerFor(panel)({
-      type: "canvasHistoryRequest",
-      direction,
-      expectedDocumentVersion: 1
-    });
-
-    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasHistoryResult" }));
-    expect(panel.reveal).not.toHaveBeenCalled();
-
-    emitDocumentChange(document);
-
-    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasHistoryResult" }));
-    await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: 2 });
-
-    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "commitText",
-      documentVersion: 2,
-      reason: direction
-    }));
-    expect(panel.webview.postMessage).toHaveBeenCalledWith({
-      type: "canvasHistoryResult",
-      direction,
-      status: "completed",
-      documentVersion: 2
-    });
-    expect(panel.reveal).toHaveBeenCalledWith(2, false);
-  });
-
-  it("completes changed Canvas history before releasing a deferred free-point invocation", async () => {
-    const document = documentFor("/tmp/history-free-point.nui", "file:///tmp/history-free-point.nui", "nui 1\n");
-    const editor = editorFor(document);
-    setup(false, editor);
-    document.languageId = "nui";
-    const panel = openPanelFor(editor);
-    await messageHandlerFor(panel)({ type: "webviewReady" });
-    await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
-    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
-    const modeRun = await coordinatePointCreationStartFor(panel);
-    await acceptCoordinatePointCreationStart(panel, modeRun);
-    mocks.showTextDocument.mockResolvedValue(editor);
-    mocks.executeCommand.mockImplementation(async (command: string) => {
-      if (command === "setContext") return;
-      if (command === "undo") {
-        document.version = 2;
-        document.setSourceText("nui 1\n// undone\n");
-        emitDocumentChange(document);
-      }
-    });
-
-    await messageHandlerFor(panel)({
-      type: "canvasHistoryRequest",
-      direction: "undo",
-      expectedDocumentVersion: 1
-    });
-    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasHistoryResult" }));
-
-    panel.webview.postMessage.mockClear();
-    await messageHandlerFor(panel)({
-      type: "canvasCoordinatePointCreationClick",
-      modeRunId: modeRun.requestId,
-      documentVersion: 2,
-      pointer: { x: 24, y: -13 }
-    });
-    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({
-      type: "canvasFreePointAtPointer"
-    }));
-
-    await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: 2 });
-
-    const messages = panel.webview.postMessage.mock.calls.map(([message]) => message);
-    const historyResultIndex = messages.findIndex((message) => message?.type === "canvasHistoryResult");
-    const freePointIndex = messages.findIndex((message) => message?.type === "canvasFreePointAtPointer");
-    expect(historyResultIndex).toBeGreaterThanOrEqual(0);
-    expect(freePointIndex).toBeGreaterThan(historyResultIndex);
-    expect(mocks.showTextDocument).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(["undo", "redo"] as const)("treats native Canvas %s with no document version change as a completed no-op", async (direction) => {
-    const document = documentFor("/tmp/history.nui", "file:///tmp/history.nui");
-    const editor = editorFor(document);
-    setup(false, editor);
-    const panel = openPanelFor(editor);
-    mocks.showTextDocument.mockResolvedValue(editor);
-
-    await messageHandlerFor(panel)({
-      type: "canvasHistoryRequest",
-      direction,
-      expectedDocumentVersion: 1
-    });
-
-    expect(mocks.executeCommand).toHaveBeenCalledWith(direction);
-    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "replaceTextDocument" }));
-    expect(panel.webview.postMessage).toHaveBeenCalledWith({
-      type: "canvasHistoryResult",
-      direction,
-      status: "completed",
-      documentVersion: 1
-    });
-    expect(panel.reveal).toHaveBeenCalledWith(2, false);
-  });
-
-  it("restores the Canvas panel when native history fails after source focus is transferred", async () => {
-    const document = documentFor("/tmp/history.nui", "file:///tmp/history.nui");
-    const editor = editorFor(document);
-    setup(false, editor);
-    const panel = openPanelFor(editor);
-    mocks.showTextDocument.mockImplementation(async () => {
+  it.each([
+    "hidden undo", "hidden redo", "visible preferred", "unknown writable",
+    "missing", "same group", "wrong URI", "diff", "custom", "read-only",
+    "stale version", "stale incarnation", "reopened", "unconfirmed Source", "graph stale", "graph changes",
+    "reject show", "throw show", "wrong editor", "focus ABA", "layout race",
+    "normal edit", "manual undo", "manual redo", "dispose", "duplicate"
+  ] as const)("#2307 hands off only to the exact existing Source tab: %s", async scenario => {
+    const initial = "nui 1\npoint A = coordinate(x: 0, y: 0)";
+    const moved = "nui 1\npoint A = coordinate(x: 12, y: 0)";
+    const other = "nui 1\npoint B = coordinate(x: 31, y: 5)";
+    const a = documentFor("/tmp/safe/A.nui", "file:///tmp/safe/A.nui", moved);
+    const b = documentFor("/other/A.nui", "file:///other/A.nui", other);
+    const editorA = editorFor(a), editorB = editorFor(b);
+    editorA.viewColumn = editorB.viewColumn = 2;
+    setup(false, editorA, [a, b]);
+    const panel = openPanelFor(editorA);
+    const handler = messageHandlerFor(panel);
+    const incarnationId = await confirmRawCanvasIncarnation(panel, handler);
+    if (scenario !== "unconfirmed Source") {
+      await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1, incarnationId });
+    }
+    mocks.textDocuments = scenario === "reopened" ? [documentFor(a.fileName, a.uri.toString(), moved), b] : [a, b];
+    let graphGeneration = 7;
+    if (scenario === "graph stale" || scenario === "graph changes") mocks.multiDocumentHost = {
+      diagnosticsStateFor: vi.fn(() => scenario === "graph stale"
+        ? { status: "invalidated", documentVersion: 1, rootGeneration: graphGeneration }
+        : { status: "current", owner: "local", documentVersion: 1, rootGeneration: graphGeneration }),
+      onDiagnosticsChanged: vi.fn()
+    };
+    a.isDirty = b.isDirty = true;
+    const canvasInput = mocks.activeTabInput;
+    const canvasTab = { input: canvasInput, isPreview: false };
+    const tabA = { input: new mocks.TabInputText(a.uri), isPreview: true };
+    const tabB = { input: new mocks.TabInputText(b.uri), isPreview: false };
+    const canvasGroup = { viewColumn: 1, tabs: [canvasTab], activeTab: canvasTab };
+    const sourceGroup = { viewColumn: 2, tabs: [tabA, tabB], activeTab: tabB };
+    const hiddenGroup = { viewColumn: 3, tabs: [{ ...tabA }, { ...tabB }], activeTab: tabB };
+    if (scenario === "same group") canvasGroup.tabs.push(tabA);
+    if (scenario === "missing" || scenario === "same group") sourceGroup.tabs.shift();
+    if (scenario === "wrong URI") tabA.input = new mocks.TabInputText(b.uri);
+    if (scenario === "diff" || scenario === "custom") {
+      sourceGroup.tabs[0] = { input: { uri: a.uri, kind: scenario }, isPreview: false } as unknown as typeof tabA;
+    }
+    if (scenario === "visible preferred") sourceGroup.activeTab = tabA;
+    mocks.tabGroupsForDefinition = scenario === "visible preferred"
+      ? [canvasGroup, hiddenGroup, sourceGroup] : [canvasGroup, sourceGroup];
+    mocks.historyActiveGroupOverride = canvasGroup;
+    mocks.activeTextEditor = editorB;
+    mocks.visibleTextEditors = scenario === "visible preferred" ? [editorA] : [editorB];
+    mocks.historyFilesystemWritable = scenario === "unknown writable" ? undefined : scenario !== "read-only";
+    const direction = scenario === "hidden redo" || scenario === "manual redo" ? "redo" : "undo";
+    const request = { type: "canvasHistoryRequest", requestId: 1, direction,
+      expectedDocumentVersion: scenario === "stale version" ? 0 : 1,
+      incarnationId: scenario === "stale incarnation" ? "retired-webview" : incarnationId };
+    const sourceFocus = () => {
+      sourceGroup.activeTab = tabA;
+      mocks.historyActiveGroupOverride = sourceGroup;
+      mocks.activeTabInput = tabA.input;
+      mocks.activeTextEditor = editorA;
+      mocks.visibleTextEditors = [editorA];
       panel.active = false;
-      return editor;
+      emitTabsChange();
+      emitActiveEditorChange(editorA);
+      emitPanelViewState(panel);
+    };
+    mocks.showTextDocument.mockImplementation((doc, options) => {
+      expect(doc).toBe(a);
+      expect(options).toEqual({ viewColumn: 2, preserveFocus: false, preview: true });
+      if (scenario === "throw show") throw new Error("synthetic throw");
+      if (scenario === "reject show") return Promise.reject(new Error("synthetic reject"));
+      return (async () => {
+        if (scenario === "duplicate") await handler(request);
+        if (scenario === "focus ABA") {
+          // Source never receives focus on this detour, even though Canvas returns.
+          for (const focused of [false, true]) {
+            mocks.windowFocused = focused;
+            for (const listener of mocks.windowStateListeners) listener({ focused, active: focused });
+          }
+        }
+        if (scenario === "graph changes") graphGeneration += 1;
+        if (scenario === "layout race") {
+          mocks.tabGroupsForDefinition.push({ viewColumn: 4, tabs: [{ ...tabA }] });
+          emitTabGroupsChange();
+        }
+        if (scenario === "dispose") panel.dispose();
+        else sourceFocus();
+        return scenario === "wrong editor" ? editorB : editorA;
+      })();
     });
-    panel.reveal.mockImplementation(() => {
-      panel.active = true;
-    });
-    mocks.executeCommand.mockImplementation(async (command: string) => {
-      if (command === "setContext") return;
-      throw new Error("native history failed");
-    });
-
-    await messageHandlerFor(panel)({
-      type: "canvasHistoryRequest",
-      direction: "undo",
-      expectedDocumentVersion: 1
-    });
-
-    expect(panel.reveal).toHaveBeenCalledWith(2, false);
-    expect(mocks.executeCommand).not.toHaveBeenCalledWith("setContext", "nuinuiCAD.canvasHistoryHandoff", false);
-    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "replaceTextDocument" }));
-    expect(panel.webview.postMessage).toHaveBeenCalledWith({
-      type: "canvasHistoryResult",
-      direction: "undo",
-      status: "failed",
-      documentVersion: 1
-    });
-
-    (panel as TestPanel & { viewStateHandler: () => void }).viewStateHandler();
-    await vi.waitFor(() => expect(mocks.executeCommand).toHaveBeenCalledWith(
-      "setContext",
-      "nuinuiCAD.canvasHistoryHandoff",
-      false
-    ));
-  });
-
-  it("resyncs and never executes native history for a stale Canvas document version", async () => {
-    setup();
-    const panel = openPanelFor();
-
-    await messageHandlerFor(panel)({
-      type: "canvasHistoryRequest",
-      direction: "redo",
-      expectedDocumentVersion: 99
-    });
-
-    expect(
-      mocks.executeCommand.mock.calls.filter(([command]) => command !== "setContext")
-    ).toHaveLength(0);
-    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "replaceTextDocument",
-      documentVersion: 1
-    }));
-    expect(panel.webview.postMessage).toHaveBeenCalledWith({
-      type: "canvasHistoryResult",
-      direction: "redo",
-      status: "resynced",
-      documentVersion: 1
-    });
+    try {
+      await handler(request);
+      await handler(request);
+      const succeeded = ["hidden undo", "hidden redo", "visible preferred", "unknown writable",
+        "normal edit", "manual undo", "manual redo", "duplicate"].includes(scenario);
+      const didShow = succeeded || ["reject show", "throw show", "wrong editor", "focus ABA", "layout race", "graph changes", "dispose"].includes(scenario);
+      const didReply = scenario !== "stale incarnation" && scenario !== "dispose";
+      expect(mocks.showTextDocument).toHaveBeenCalledTimes(Number(didShow));
+      expect(mocks.showInformationMessage).toHaveBeenCalledTimes(Number(didReply));
+      if (didReply) expect(panel.webview.postMessage).toHaveBeenCalledWith({
+        type: "canvasHistoryResult", requestId: 1, direction, incarnationId,
+        expectedDocumentVersion: request.expectedDocumentVersion,
+        status: succeeded ? "handed-off" : didShow ? "failed" : "refused"
+      });
+      if (succeeded) {
+        expect(mocks.showInformationMessage).toHaveBeenCalledWith(
+          direction === "undo" ? "nuinuiCAD: Use Undo in the Source editor." : "nuinuiCAD: Use Redo in the Source editor."
+        );
+        expect(mocks.historyActiveGroupOverride).toBe(sourceGroup);
+        expect(sourceGroup.tabs).toEqual([tabA, tabB]);
+        expect(mocks.tabGroupsForDefinition).toContain(canvasGroup);
+        commandHandlerFor("nuinuiCAD.canvasUndo")?.();
+        commandHandlerFor("nuinuiCAD.canvasRedo")?.();
+        expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasCommand" }));
+      }
+      expect(mocks.executeCommand.mock.calls.map(([command]) => command)).not.toContain("undo");
+      expect(mocks.executeCommand.mock.calls.map(([command]) => command)).not.toContain("redo");
+      expect(a.getText()).toBe(moved);
+      expect(b.getText()).toBe(other);
+      expect(a.version).toBe(1);
+      expect(b.version).toBe(1);
+      expect(a.isDirty && b.isDirty).toBe(true);
+      expect(editorA.edit).not.toHaveBeenCalled();
+      expect(editorB.edit).not.toHaveBeenCalled();
+      expect(panel.reveal).not.toHaveBeenCalled();
+      if (["normal edit", "manual undo", "manual redo"].includes(scenario)) {
+        a.setSourceText(initial);
+        a.version = 2;
+        const reason = scenario === "manual undo" ? 1 : scenario === "manual redo" ? 2 : undefined;
+        emitDocumentChange(a, reason);
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+          type: "commitText", sourceText: initial, documentVersion: 2,
+          reason: reason === 1 ? "undo" : reason === 2 ? "redo" : "edit"
+        }));
+        expect(b.getText()).toBe(other);
+        expect(panel.reveal).not.toHaveBeenCalled();
+      }
+    } finally {
+      mocks.historyActiveGroupOverride = undefined;
+      mocks.historyFilesystemWritable = true;
+    }
   });
 
   it("fails safely when no Canvas webview is active", () => {

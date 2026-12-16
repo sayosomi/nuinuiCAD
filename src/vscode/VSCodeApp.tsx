@@ -95,6 +95,7 @@ import type { BenchmarkRenderSurface } from "../performance/benchmarkResultSchem
 import type {
   CanvasRefusalDisplayIdentity,
   ExtensionToVscodeMessage,
+  VscodeToExtensionMessage,
   VscodeBenchmarkConfig,
   VscodeWebviewApi,
   VscodeCanvasPointer,
@@ -119,13 +120,7 @@ import {
 type CanvasHistoryDirection = "undo" | "redo";
 type CanvasHistoryEntry = "selection" | "source";
 
-type CanvasHistoryInFlight = {
-  direction: CanvasHistoryDirection;
-  entry: CanvasHistoryEntry | "native";
-  expectedDocumentVersion: number;
-  sourceTransitionObserved: boolean;
-  completedResultObserved: boolean;
-};
+type CanvasHistoryInFlight = Extract<VscodeToExtensionMessage, { type: "canvasHistoryRequest" }>;
 
 type AuthoritativeHostSourceSnapshot = {
   documentVersion: number;
@@ -431,7 +426,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const canvasHistoryFutureRef = useRef<CanvasHistoryEntry[]>([]);
   const canvasHistoryStoreMutationRef = useRef(false);
   const canvasHistoryInFlightRef = useRef<CanvasHistoryInFlight | null>(null);
-  const pendingCanvasHistoryRef = useRef<CanvasHistoryDirection[]>([]);
+  const nextCanvasHistoryIdRef = useRef(0);
   const canvasFocusRef = useRef<HTMLDivElement>(null);
   const drawingCanvasRef = useRef<VSCodeDrawingCanvasHandle>(null);
   const canvasPickModeActive = useCallback(
@@ -1104,7 +1099,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
 
   const invalidateCanvasHistory = useCallback(() => {
     canvasHistoryInFlightRef.current = null;
-    pendingCanvasHistoryRef.current = [];
     resetCanvasHistoryChronology();
   }, [resetCanvasHistoryChronology]);
 
@@ -1183,58 +1177,36 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return unsubscribe;
   }, [resetCanvasHistoryChronology]);
 
-  const pumpCanvasHistory = useCallback(() => {
-    while (
-      canvasHistoryInFlightRef.current === null
-      && pendingCanvasHistoryRef.current.length > 0
-    ) {
-      const direction = pendingCanvasHistoryRef.current.shift()!;
-      const localEntry = direction === "undo"
-        ? canvasHistoryPastRef.current.at(-1)
-        : canvasHistoryFutureRef.current[0];
-      const appliedLocally = localEntry === "selection"
-        ? applyLocalCanvasHistory(direction)
-        : false;
-      if (appliedLocally) continue;
-
-      const expectedDocumentVersion = latestHostDocumentVersionRef.current;
-      if (expectedDocumentVersion === null) return;
-      canvasHistoryInFlightRef.current = {
-        direction,
-        entry: localEntry === "source" ? "source" : "native",
-        expectedDocumentVersion,
-        sourceTransitionObserved: false,
-        completedResultObserved: false
-      };
-      api.postMessage({ type: "canvasHistoryRequest", direction, expectedDocumentVersion });
-    }
-  }, [api, applyLocalCanvasHistory]);
-
   const completeCanvasHistoryResult = useCallback((
     message: Extract<ExtensionToVscodeMessage, { type: "canvasHistoryResult" }>
   ) => {
     const inFlight = canvasHistoryInFlightRef.current;
-    if (!inFlight || inFlight.direction !== message.direction) return;
-    pendingCanvasFocusRequestRef.current = null;
-    latestCanvasNavigationRequestRef.current = null;
-    deferredCanvasNavigationRequestRef.current = null;
-    if (message.status === "completed" && inFlight.entry === "source" && !inFlight.sourceTransitionObserved) {
-      inFlight.completedResultObserved = true;
-      return;
-    }
+    if (!inFlight || inFlight.requestId !== message.requestId || inFlight.direction !== message.direction ||
+        inFlight.incarnationId !== message.incarnationId ||
+        inFlight.expectedDocumentVersion !== message.expectedDocumentVersion) return;
     canvasHistoryInFlightRef.current = null;
-    if (message.status !== "completed") pendingCanvasHistoryRef.current = [];
-    restoreCanvasFocus(message.status === "completed" ? pumpCanvasHistory : undefined);
-  }, [pumpCanvasHistory, restoreCanvasFocus]);
+  }, []);
 
   const requestCanvasHistory = useCallback((direction: CanvasHistoryDirection) => {
+    if (canvasHistoryInFlightRef.current) return;
     pendingCanvasFocusRequestRef.current = null;
     latestCanvasNavigationRequestRef.current = null;
     deferredCanvasNavigationRequestRef.current = null;
     drawingCanvasRef.current?.finalizeCanvasInteraction();
-    pendingCanvasHistoryRef.current.push(direction);
-    pumpCanvasHistory();
-  }, [pumpCanvasHistory]);
+    const localEntry = direction === "undo"
+      ? canvasHistoryPastRef.current.at(-1)
+      : canvasHistoryFutureRef.current[0];
+    if (localEntry === "selection" && applyLocalCanvasHistory(direction)) return;
+
+    const expectedDocumentVersion = latestHostDocumentVersionRef.current;
+    if (expectedDocumentVersion === null) return;
+    const request: CanvasHistoryInFlight = {
+      type: "canvasHistoryRequest", direction, expectedDocumentVersion,
+      requestId: ++nextCanvasHistoryIdRef.current, incarnationId: surfaceFeedbackIncarnationId
+    };
+    canvasHistoryInFlightRef.current = request;
+    api.postMessage(request);
+  }, [api, applyLocalCanvasHistory, surfaceFeedbackIncarnationId]);
 
   const currentGraphIsEvaluationOnly = useCallback((documentVersion: number) => {
     const partial = evaluationOnlySourceRef.current;
@@ -3554,6 +3526,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         }
         latestHostDocumentVersionRef.current = message.documentVersion;
         setLatestHostDocumentVersion(message.documentVersion);
+        const previousAuthority = lastAuthoritativeHostSourceSnapshotRef.current;
         lastAuthoritativeHostSourceSnapshotRef.current = null;
         setAuthoritativeHostSourceSnapshot(null);
         observeHostSourceMessage(message);
@@ -3565,20 +3538,19 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         multiDocumentRuntimePresentationRef.current = null;
         setMultiDocumentGraphPublication(null);
         if (message.reason === "undo" || message.reason === "redo") {
-          const sourceBeforeHistory = useCadDocumentStore.getState().sourceText;
-          const inFlightBeforeHistory = canvasHistoryInFlightRef.current;
-          const trackedSourceHistoryTransition =
-            inFlightBeforeHistory?.entry === "source" &&
-            inFlightBeforeHistory.direction === message.reason &&
-            message.documentVersion > inFlightBeforeHistory.expectedDocumentVersion &&
-            normalizedSourceFor(sourceBeforeHistory) !== normalizedSourceFor(message.sourceText);
-          const adjacentCheckpoint = trackedSourceHistoryTransition
-            ? message.reason === "undo"
-              ? useCadDocumentStore.getState().past.at(-1)
-              : useCadDocumentStore.getState().future[0]
-            : null;
-          const adjacentSelection = adjacentCheckpoint &&
-            normalizedSourceFor(adjacentCheckpoint.text) === normalizedSourceFor(message.sourceText)
+          const stateBeforeHistory = useCadDocumentStore.getState();
+          const previousVersion = previousAuthority?.documentVersion;
+          const history = message.reason === "undo" ? stateBeforeHistory.past : stateBeforeHistory.future;
+          const adjacentCheckpoint = message.reason === "undo" ? history.at(-1) : history[0];
+          const incomingSource = normalizedSourceFor(message.sourceText);
+          const currentSource = normalizedSourceFor(stateBeforeHistory.sourceText);
+          const attributableHistory = previousVersion !== undefined && message.documentVersion === previousVersion + 1 &&
+            previousAuthority?.hostDocumentUri === hostDocumentUri &&
+            previousAuthority?.normalizedSource === currentSource && incomingSource !== currentSource &&
+            adjacentCheckpoint?.text === message.sourceText &&
+            [...stateBeforeHistory.past, ...stateBeforeHistory.future]
+              .filter(checkpoint => normalizedSourceFor(checkpoint.text) === incomingSource).length === 1;
+          const adjacentSelection = attributableHistory && adjacentCheckpoint
             ? {
                 selectedElementId: adjacentCheckpoint.selection.selectedElementId,
                 selectedElementIds: [...adjacentCheckpoint.selection.selectedElementIds],
@@ -3588,9 +3560,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           canvasHistoryStoreMutationRef.current = true;
           let historyOutcome: "reconciled" | "reset";
           try {
-            historyOutcome = useCadDocumentStore.getState().reconcileAuthoritativeHistory(
-              message.sourceText,
-              message.reason
+            historyOutcome = stateBeforeHistory.reconcileAuthoritativeHistory(
+              message.sourceText, message.reason, { requireReset: !attributableHistory }
             );
           } catch (error) {
             recordLocalCompilerFailure(hostDocumentUri, message.documentVersion, error);
@@ -3598,7 +3569,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           } finally {
             canvasHistoryStoreMutationRef.current = false;
           }
-          if (historyOutcome === "reconciled" && trackedSourceHistoryTransition && adjacentSelection) {
+          if (historyOutcome === "reconciled" && adjacentSelection) {
             const reconciledState = useCadDocumentStore.getState();
             pendingCanvasSelectionRestoreRef.current = {
               sourceText: normalizedSourceFor(reconciledState.sourceText),
@@ -3608,29 +3579,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             };
             tryApplyPendingCanvasSelectionRestore();
           }
-          const inFlight = canvasHistoryInFlightRef.current;
-          const sourceTransitionObserved =
-            historyOutcome === "reconciled" &&
-            message.documentVersion > (inFlight?.expectedDocumentVersion ?? -1) &&
-            normalizedSourceFor(sourceBeforeHistory) !== normalizedSourceFor(message.sourceText);
-          if (sourceTransitionObserved && inFlight?.direction === message.reason) {
-            if (inFlight.entry === "source") {
-              inFlight.sourceTransitionObserved = moveCanvasSourceHistory(message.reason);
-              if (inFlight.sourceTransitionObserved && inFlight.completedResultObserved) {
-                completeCanvasHistoryResult({
-                  type: "canvasHistoryResult",
-                  direction: message.reason,
-                  status: "completed",
-                  documentVersion: message.documentVersion
-                });
-              }
-            } else {
-              syncCanvasHistoryChronologyToSelection();
-            }
-          } else if (historyOutcome === "reconciled") {
-            syncCanvasHistoryChronologyToSelection();
+          if (historyOutcome === "reconciled") {
+            if (!moveCanvasSourceHistory(message.reason)) syncCanvasHistoryChronologyToSelection();
           } else {
-            invalidateCanvasHistory();
+            resetCanvasHistoryChronology();
             pendingCanvasSourceCommitRef.current = null;
             lastCanvasSourceHistoryCommitRef.current = null;
           }
@@ -3643,7 +3595,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             recordLocalCompilerFailure(hostDocumentUri, message.documentVersion, error);
             return;
           }
-          if (!pendingCanvasSourceObserved) invalidateCanvasHistory();
+          if (!pendingCanvasSourceObserved) resetCanvasHistoryChronology();
         }
         const committedSourceText = useCadDocumentStore.getState().sourceText;
         if (normalizedSourceFor(committedSourceText) !== normalizedSourceFor(message.sourceText)) {
@@ -3744,7 +3696,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, pumpCanvasHistory, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
+  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
 
   // A valid import graph can settle without a Canvas runtime. When the
   // exact current Source also has no local or retained render path, finish
