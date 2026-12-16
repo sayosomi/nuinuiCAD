@@ -9047,7 +9047,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         if (!sourceElementType || !resultElementType) return;
         const raw = statement.initializer.slice(mapped.bodySpan.start - initializerStart, mapped.bodySpan.end - initializerStart);
         // Maps without a member operator need only the existing typed pass.
-        if (!raw.includes(".")) return;
+        if (!mapped.rangeSource && !raw.includes(".")) return;
         const previous = suppressLocalDiagnostics;
         const shadowedMembers = new Map<number, DslSpan>();
         suppressLocalDiagnostics = true; // The canonical root typed initializer reports body diagnostics.
@@ -9063,10 +9063,21 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             return resolveSourceScalar(value.statementIndex, null, reference.name, null, reference.span);
           }, undefined, ref => resolveGeometryProperty(value.statementIndex, null, ref),
           undefined, [], undefined, { name: mapped.binder, onRejectedMember: span => { shadowedMembers.set(span.start, span); } });
-          if (body?.references.some(ref => ref.authoredMember && ref.resolution === "resolved")) {
+          const analyzeBound = (bound: { text: string; span: DslSpan }) => analyzeExpression(
+            value.statementIndex, null, bound.text, bound.span, { kind: "number" },
+            ref => resolveSourceScalar(value.statementIndex, null, ref.name, null, ref.span),
+            undefined, ref => resolveGeometryProperty(value.statementIndex, null, ref), undefined, []
+          );
+          const min = mapped.rangeSource ? analyzeBound(mapped.rangeSource.min) : undefined;
+          const max = mapped.rangeSource ? analyzeBound(mapped.rangeSource.max) : undefined;
+          const step = mapped.rangeSource ? analyzeBound(mapped.rangeSource.step) : undefined;
+          const rangeBounds = min?.type && max?.type && step?.type ? { min, max, step } : null;
+          if (body && (mapped.rangeSource ? body.type && rangeBounds :
+            body.references.some(ref => ref.authoredMember && ref.resolution === "resolved"))) {
             rootMappedScalarCollectionBodies.set(mapped.binderId, {
               statementId: value.statementId, statementIndex: value.statementIndex, binderId: mapped.binderId,
-              sourceElementType: mapped.sourceElementType, resultElementType: mapped.resultElementType, body
+              sourceElementType: mapped.sourceElementType, resultElementType: mapped.resultElementType,
+              ...(rangeBounds ? { rangeBounds } : {}), body
             });
           }
         } finally { suppressLocalDiagnostics = previous; }
@@ -9334,6 +9345,24 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         const sourceElementType = scalarTypeOfDslValueType(mapped.sourceElementType);
         const resultElementType = scalarTypeOfDslValueType(mapped.resultElementType);
         if (!sourceElementType || !resultElementType) continue;
+        const analyzeBound = (bound: { text: string; span: DslSpan }) => analyzeExpression(
+          value.statementIndex, definition.statementIndex, bound.text, bound.span,
+          { kind: "number" },
+          reference => resolveBodyScalar(value.statementIndex, definition.statementIndex, reference),
+          undefined,
+          reference => resolveGeometryProperty(value.statementIndex, definition.statementIndex, reference),
+          reference => resolveGeometry(
+            value.statementIndex, definition.statementIndex, reference.name, reference.span,
+            reference.expectedGeometryType, {
+              expectedInterfaceType: reference.expectedGeometryType,
+              role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
+            }
+          ), undefined
+        );
+        const min = mapped.rangeSource && analyzeBound(mapped.rangeSource.min);
+        const max = mapped.rangeSource && analyzeBound(mapped.rangeSource.max);
+        const step = mapped.rangeSource && analyzeBound(mapped.rangeSource.step);
+        if (mapped.rangeSource && (!min?.type || !max?.type || !step?.type)) continue;
         const bodyRaw = statement.initializer.slice(mapped.bodySpan.start - initializerSpan.start, mapped.bodySpan.end - initializerSpan.start);
         const semantic = analyzeExpression(
         value.statementIndex,
@@ -9381,6 +9410,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             binderId: mapped.binderId,
             sourceElementType: mapped.sourceElementType,
             resultElementType: mapped.resultElementType,
+            ...(min && max && step ? { rangeBounds: { min, max, step } } : {}),
             body: semantic
           });
         }
@@ -10002,6 +10032,11 @@ export const decorateDocumentQualifiedModuleSemantics = (
     })),
     mappedScalarCollectionBodies: definition.mappedScalarCollectionBodies.map((mapped) => ({
       ...mapped,
+      ...(mapped.rangeBounds ? { rangeBounds: {
+        min: mapExpression(mapped.rangeBounds.min),
+        max: mapExpression(mapped.rangeBounds.max),
+        step: mapExpression(mapped.rangeBounds.step)
+      } } : {}),
       body: mapExpression(mapped.body)
     })),
     mappedRecordCollectionBodies: (definition.mappedRecordCollectionBodies ?? []).map((mapped) => ({
@@ -10158,7 +10193,13 @@ export const decorateDocumentQualifiedModuleSemantics = (
       [key, { ...definition, value: mapRecordFieldValueExpression(definition.value) }])) } : {}),
     ...(analysis.rootMappedScalarCollectionBodies ? {
       rootMappedScalarCollectionBodies: new Map([...analysis.rootMappedScalarCollectionBodies].map(([id, mapped]) =>
-        [id, { ...mapped, body: mapExpression(mapped.body) }]))
+        [id, {
+          ...mapped, body: mapExpression(mapped.body),
+          ...(mapped.rangeBounds ? { rangeBounds: {
+            min: mapExpression(mapped.rangeBounds.min), max: mapExpression(mapped.rangeBounds.max),
+            step: mapExpression(mapped.rangeBounds.step)
+          } } : {})
+        }]))
     } : {}),
     mappedRecordCollectionBodies: analysis.mappedRecordCollectionBodies.map((mapped) => ({
       ...mapped,

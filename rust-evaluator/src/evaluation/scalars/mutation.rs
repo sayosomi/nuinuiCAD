@@ -11,8 +11,9 @@ use super::super::scalar_expression_runtime::{
 };
 use super::bindings::ScalarDocumentBindingResolver;
 use super::bindings::{
-    record_field_path_matches, result_for_declared_type, result_for_scalar_type,
-    scalar_evaluation_json, select_collection_match_arm, ScalarRecordMapBinderContext,
+    evaluate_collection_range, index_collection_range, record_field_path_matches,
+    result_for_declared_type, result_for_scalar_type, scalar_evaluation_json,
+    select_collection_match_arm, ScalarRecordMapBinderContext,
 };
 use super::expression_evaluator::{evaluate_typed_expression, ScalarEvaluationEnvironment};
 use super::inspection::{InspectionFrame, InspectionSelector};
@@ -1416,6 +1417,24 @@ impl<'a> ScalarMutationResolver<'a> {
         match &value.value {
             ValidatedScalarProgramCollectionValue::None => Ok(Some(false)),
             ValidatedScalarProgramCollectionValue::Literal(_) => Ok(Some(true)),
+            ValidatedScalarProgramCollectionValue::Range {
+                bounds,
+                source_order,
+            } => evaluate_collection_range(
+                bounds,
+                &MutationEnvironment {
+                    resolver: self,
+                    state,
+                    source_order: *source_order,
+                    local_binding_id: None,
+                    local_binding: None,
+                    local_bindings: Some(local_bindings),
+                    record_map_context: None,
+                    collection_carry_snapshots,
+                    collection_traversal_seen: Some(seen),
+                },
+            )
+            .map(|_| Some(true)),
             ValidatedScalarProgramCollectionValue::Alias(target) => self
                 .resolve_collection_presence_with_bindings(
                     target,
@@ -1660,6 +1679,27 @@ impl<'a> ScalarMutationResolver<'a> {
                 ValidatedScalarProgramCollectionValue::Alias(target) => current = target.clone(),
                 ValidatedScalarProgramCollectionValue::Literal(members) => {
                     break members.get(index as usize)
+                }
+                ValidatedScalarProgramCollectionValue::Range {
+                    bounds,
+                    source_order,
+                } => {
+                    return index_collection_range(
+                        bounds,
+                        &MutationEnvironment {
+                            resolver: self,
+                            state,
+                            source_order: *source_order,
+                            local_binding_id: None,
+                            local_binding: None,
+                            local_bindings: Some(local_bindings),
+                            record_map_context: None,
+                            collection_carry_snapshots: carried_collection_snapshots.as_ref(),
+                            collection_traversal_seen: Some(seen),
+                        },
+                        index as usize,
+                        element_type,
+                    );
                 }
                 ValidatedScalarProgramCollectionValue::Map {
                     source_value_id,
@@ -1999,6 +2039,24 @@ impl<'a> ScalarMutationResolver<'a> {
             ValidatedScalarProgramCollectionValue::Literal(members) => {
                 Ok(Some(members.len() as f64))
             }
+            ValidatedScalarProgramCollectionValue::Range {
+                bounds,
+                source_order,
+            } => evaluate_collection_range(
+                bounds,
+                &MutationEnvironment {
+                    resolver: self,
+                    state,
+                    source_order: *source_order,
+                    local_binding_id: None,
+                    local_binding: None,
+                    local_bindings: Some(local_bindings),
+                    record_map_context: None,
+                    collection_carry_snapshots,
+                    collection_traversal_seen: Some(seen),
+                },
+            )
+            .map(|values| Some(values.len() as f64)),
             ValidatedScalarProgramCollectionValue::Map {
                 source_value_id, ..
             } => self.resolve_collection_length_with_bindings(

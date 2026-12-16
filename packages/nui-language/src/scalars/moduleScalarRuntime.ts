@@ -1,3 +1,4 @@
+import { valueForRangeSourceId } from "../dsl/geometryArraySemantics";
 import { classifyScalarInitializer, createScalarSourceNameLookup, type ScalarSourceOriginStep } from "./scalarSourceNames";
 import type { DslSpan } from "../dsl/dslTypes";
 import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember } from "./expressionAst";
@@ -5218,6 +5219,57 @@ export const compileModuleScalarRuntime = ({
       if (type && expressions.every(expression => expression !== null)) moduleCollectionValues.push(...scalarExpressionCollection(valueId, expressions, type, sourceOrder));
       return true;
     };
+    const appendModuleScalarMap = (
+      mapped: import("../dsl/geometryArraySemantics").DslArrayMappedValue,
+      valueId: string,
+      context: InstanceContext,
+      executionOrder: number
+    ): void => {
+      const mappedBody = context.definition.mappedScalarCollectionBodies.find(candidate => candidate.binderId === mapped.binderId);
+      if (!mappedBody || mapped.sourceElementType.kind === "record" || mapped.resultElementType.kind === "record") return;
+      const runtimeBinderId = moduleCollectionBinderIdFor(context.path, mapped.binderId);
+      bindingsById.set(runtimeBinderId, valueForBinderBindingFor({
+        kind: "valueForBinder",
+        binderId: mapped.binderId,
+        statementId: mappedBody.statementId,
+        statementIndex: mappedBody.statementIndex,
+        name: mapped.binder,
+        sourceElementType: mapped.sourceElementType
+      }, context));
+      let sourceValueId = collectionValueIdFor(mapped.sourceValueId, context);
+      if (mapped.rangeSource) {
+        if (!mappedBody.rangeBounds) return;
+        const { min, max, step } = mappedBody.rangeBounds;
+        sourceValueId = valueForRangeSourceId(runtimeBinderId);
+        moduleCollectionValues.push({
+          kind: "range", valueId: sourceValueId,
+          min: lowerCollectionScalar(min, context), max: lowerCollectionScalar(max, context),
+          step: lowerCollectionScalar(step, context),
+          sourceOrder: executionOrder
+        });
+      }
+      const loweredBody = lowerExpression(
+        mappedBody.body,
+        (target) => resolvedBindingForContext(target, context),
+        bindingsById,
+        (target) => resolvedGeometryPropertyForContext(target, context),
+        (target) => collectionLengthForTargetContext(target, context),
+        (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
+        (valueId) => collectionValueIdFor(valueId, context),
+        (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
+        (target) => recordParameterCollectionForTargetContext(target, context)
+      );
+      moduleCollectionValues.push({
+        valueId,
+        kind: "map",
+        sourceValueId,
+        sourceElementType: mapped.sourceElementType,
+        resultElementType: mapped.resultElementType,
+        binderId: runtimeBinderId,
+        body: loweredBody.expression,
+        sourceOrder: mapped.sourceOrder
+      });
+    };
     const appendConditional = (
       value: import("../dsl/geometryArraySemantics").DslArraySemanticValue<import("../dsl/geometryArraySemanticAnalysis").GenericArraySourceTarget>,
       valueId: string,
@@ -5316,6 +5368,10 @@ export const compileModuleScalarRuntime = ({
       if (value.kind === "map") {
         if (value.sourceElementType.kind === "record" || value.resultElementType.kind === "record") {
           appendRecordMap(value, valueId, context);
+          return;
+        }
+        if (value.rangeSource) {
+          appendModuleScalarMap(value, valueId, context, collectionSourceOrder);
           return;
         }
         if (!value.body) return;
@@ -5623,38 +5679,7 @@ export const compileModuleScalarRuntime = ({
           appendRecordMap(value.value, valueId, context);
           continue;
         }
-        const runtimeBinderId = moduleCollectionBinderIdFor(context.path, value.value.binderId);
-        bindingsById.set(runtimeBinderId, valueForBinderBindingFor({
-          kind: "valueForBinder",
-          binderId: value.value.binderId,
-          statementId: value.statementId,
-          statementIndex: value.statementIndex,
-          name: value.value.binder,
-          sourceElementType: value.value.sourceElementType
-        }, context));
-        const bodySemantic = context.definition.mappedScalarCollectionBodies.find((candidate) => candidate.statementId === value.statementId)?.body;
-        if (!bodySemantic) continue;
-        const loweredBody = lowerExpression(
-          bodySemantic,
-          (target) => resolvedBindingForContext(target, context),
-          bindingsById,
-          (target) => resolvedGeometryPropertyForContext(target, context),
-          (target) => collectionLengthForTargetContext(target, context),
-          (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
-          (valueId) => collectionValueIdFor(valueId, context),
-          (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
-          (target) => recordParameterCollectionForTargetContext(target, context)
-        );
-        moduleCollectionValues.push({
-          valueId,
-          kind: "map",
-          sourceValueId: collectionValueIdFor(value.value.sourceValueId, context),
-          sourceElementType: value.value.sourceElementType,
-          resultElementType: value.value.resultElementType,
-          binderId: runtimeBinderId,
-          body: loweredBody.expression,
-          sourceOrder: value.value.sourceOrder
-        });
+        appendModuleScalarMap(value.value, valueId, context, executionPositionForValue(context.path, value.statementIndex));
         continue;
       }
       if (value.value.kind === "alias") {
@@ -6224,6 +6249,40 @@ export const compileModuleScalarRuntime = ({
       }
       if (value.kind === "map") {
         if (value.sourceElementType.kind === "record" || value.resultElementType.kind === "record") return;
+        if (value.rangeSource) {
+          const mapped = moduleRuntimeContext?.analysisFor(foreign.documentId)
+            ?.rootMappedScalarCollectionBodies?.get(value.binderId);
+          if (!mapped?.rangeBounds) return;
+          const scopeId = baseScopeIndex.rootScopeId;
+          const binder: Binding = {
+            id: `module-document-collection-binder:${encodeIdentityTuple([String(foreign.documentId), value.binderId])}`,
+            kind: "typed", name: value.binder, nameSpan: null, statementIndex: sourceOrder,
+            effectiveScopeId: scopeId, visibility: { kind: "typed", scopeId }, mutability: "readonly",
+            declaredType: value.sourceElementType, rank: Number.MAX_SAFE_INTEGER, resolutionMode: "preResolvedOnly"
+          };
+          bindingsById.set(binder.id, binder);
+          const lower = (semantic: ModuleScalarExpressionSemantic, allowBinder: boolean) => lowerExpression(
+            semantic,
+            target => allowBinder && target.kind === "valueForBinder" && target.binderId === value.binderId
+              ? binder : foreignBindingForTarget(target),
+            bindingsById, undefined,
+            target => target.kind === "collectionValueLength"
+              ? target.length ?? collectionLengthForValueId(collectionAnalysis, target.valueId) ?? undefined
+              : undefined,
+            undefined, foreignValueIdFor, foreignSourceOrderFor
+          ).expression;
+          const rangeId = valueForRangeSourceId(binder.id);
+          foreignCollectionValues.push({
+            kind: "range", valueId: rangeId,
+            min: lower(mapped.rangeBounds.min, false), max: lower(mapped.rangeBounds.max, false),
+            step: lower(mapped.rangeBounds.step, false), sourceOrder: foreignSourceOrderFor(sourceOrder)
+          }, {
+            kind: "map", valueId, sourceValueId: rangeId,
+            sourceElementType: value.sourceElementType, resultElementType: value.resultElementType,
+            binderId: binder.id, body: lower(mapped.body, true), sourceOrder: foreignSourceOrderFor(sourceOrder)
+          });
+          return;
+        }
         if (!value.body) return;
         const bindingIdByLocalId = new Map<BindingId, BindingId>(foreign.bindingIdByLocalId);
         const runtimeBinderId = `module-document-collection-binder:${encodeIdentityTuple([String(foreign.documentId), value.binderId])}`;
@@ -9178,6 +9237,16 @@ export const compileModuleScalarRuntime = ({
       ...value,
       sourceValueId: collectionValueIdFor(value.sourceValueId, null)
     };
+    if (value.kind === "range") {
+      const remap = (expression: TypedScalarExpression) => remapTypedExpressionCollectionValueIds(
+        remapTypedExpressionSourceOrders(expression, (order) => order >= 0 ? executionPositionForValue([], order) : order),
+        (valueId) => collectionValueIdFor(valueId, null)
+      );
+      return {
+        ...value, min: remap(value.min), max: remap(value.max), step: remap(value.step),
+        sourceOrder: executionPositionForValue([], value.sourceOrder)
+      };
+    }
     if (value.kind === "if") {
       return {
         ...value,

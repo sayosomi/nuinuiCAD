@@ -66,7 +66,7 @@ import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, isDslRecordValueType, isDslValueTypeAssignable, nominalRecordTypeOfDslValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType, type DslArrayValueType } from "./dslValueTypes";
 import { collectionLengthForValueId, collectionValueSemanticForStatement, geometryArrayDeferredModuleExportId, geometryArrayModuleOwnerIndexOf, moduleParameterByName } from "./geometryArraySemanticAnalysis";
 import type { GenericArraySourceTarget, GenericArrayValueSemantic } from "./geometryArraySemanticAnalysis";
-import { type DslArrayMappedValue, type DslArraySemanticValue } from "./geometryArraySemantics";
+import { valueForRangeBoundBindingId, valueForRangeBoundNames, type DslArrayMappedValue, type DslArraySemanticValue } from "./geometryArraySemantics";
 import {
   buildSourceLexicalNamespaceIndex,
   isSourceStyleSelectorDiagnostic,
@@ -3004,8 +3004,32 @@ export const compileDslDocument = (
       catalogOrder: "source" as const
     };
   });
+  const rootValueForRangeBounds = rootValueForBodyEntries.flatMap(({ value, mapped, lane }) => {
+    if (!mapped.rangeSource) return [];
+    const scopeId = sourceLexicalNamespace!.scopeIndex.scopeOfStatement.get(value.statementIndex)
+      ?? sourceLexicalNamespace!.scopeIndex.rootScopeId;
+    return valueForRangeBoundNames.map((key, index) => ({
+      id: valueForRangeBoundBindingId(mapped.sourceValueId, key),
+      statementIndex: value.statementIndex,
+      sourceOrder: lane * valueForRangeBoundNames.length + index + 1,
+      scopeId,
+      bound: mapped.rangeSource![key]
+    }));
+  });
+  const rootValueForRangeBoundSeeds: readonly BindingSeed[] = rootValueForRangeBounds.map(entry => ({
+    id: entry.id, kind: "typed", name: entry.id, nameSpan: null,
+    statementIndex: entry.statementIndex, sourceOrder: entry.sourceOrder, effectiveScopeId: entry.scopeId,
+    visibility: { kind: "typed", scopeId: entry.scopeId }, mutability: "readonly",
+    declaredType: { kind: "number" }, resolutionMode: "preResolvedOnly", catalogOrder: "append"
+  }));
+  const rootValueForRangeInitializers: readonly import("../scalars/typedDeclarationAnalysis").AdditionalScalarInitializer[] =
+    rootValueForRangeBounds.map(({ id, statementIndex, bound }) => ({
+      bindingId: id, sourceStatementIndex: statementIndex, sourceAuthoredExpression: "valueForBound",
+      raw: bound.text, span: bound.span, expectedType: { kind: "number" }
+    }));
   const rootNonProgramBindingIds: ReadonlySet<BindingId> = new Set([
     ...rootValueForBodyBindingSeeds.map((seed) => seed.id),
+    ...rootValueForRangeBoundSeeds.map((seed) => seed.id),
     ...iterationRecordFieldBindingSeeds.map((seed) => seed.id)
   ]);
   const geometryCarryControllerBindings: BindingSeed[] = [];
@@ -3297,6 +3321,16 @@ export const compileDslDocument = (
       if (collectionValue.kind === "map") {
         if (collectionValue.sourceElementType.kind === "record" || collectionValue.resultElementType.kind === "record") return;
         if (!collectionValue.body) return;
+        if (collectionValue.rangeSource) {
+          const sourceValueId = collectionValue.sourceValueId;
+          const min = typedInitializers?.get(valueForRangeBoundBindingId(sourceValueId, "min"));
+          const max = typedInitializers?.get(valueForRangeBoundBindingId(sourceValueId, "max"));
+          const step = typedInitializers?.get(valueForRangeBoundBindingId(sourceValueId, "step"));
+          if (min?.type?.kind !== "number" || max?.type?.kind !== "number" || step?.type?.kind !== "number") return;
+          if (!values.some(value => value.valueId === sourceValueId)) {
+            values.push({ valueId: sourceValueId, kind: "range", min, max, step, sourceOrder: collectionValue.sourceOrder });
+          }
+        }
         values.push({ valueId, kind: "map", sourceValueId: collectionValue.sourceValueId, sourceElementType: collectionValue.sourceElementType, resultElementType: collectionValue.resultElementType, binderId: collectionValue.binderId, body: collectionValue.body, sourceOrder: collectionValue.sourceOrder });
         return;
       }
@@ -3341,6 +3375,10 @@ export const compileDslDocument = (
         continue;
       }
       if (collectionValue.kind === "map" && collectionValue.body) {
+        if (collectionValue.rangeSource) {
+          append(value.statementId, collectionValue, value.statementId, value.statementIndex);
+          continue;
+        }
         if (collectionValue.sourceElementType.kind === "record" || collectionValue.resultElementType.kind === "record") continue;
         const sourceElementType = scalarTypeOfDslValueType(collectionValue.sourceElementType);
         const resultElementType = scalarTypeOfDslValueType(collectionValue.resultElementType);
@@ -3722,6 +3760,7 @@ export const compileDslDocument = (
         additionalRecordFieldCollectionIndexResolver: rootRecordFieldCollectionIndexResolver,
         additionalBindings: [
           ...rootValueForBodyBindingSeeds,
+          ...rootValueForRangeBoundSeeds,
           ...iterationRecordFieldBindingSeeds,
           ...rootImmutableCarryBindings,
           ...(numericConstructionInputs?.bindings ?? []),
@@ -3733,6 +3772,7 @@ export const compileDslDocument = (
           ?? null,
         additionalInitializers: [
           ...rootValueForBodyInitializers,
+          ...rootValueForRangeInitializers,
           ...rootImmutableCarryInitializers,
           ...(numericConstructionInputs?.initializers ?? []),
           ...geometryCarryControllerInitializers
@@ -4673,6 +4713,7 @@ export const compileDslDocument = (
         } : undefined,
         additionalBindings: [
           ...rootValueForBodyBindingSeeds,
+          ...rootValueForRangeBoundSeeds,
           ...iterationRecordFieldBindingSeeds,
           ...rootImmutableCarryBindings,
           ...(numericConstructionInputs?.bindings ?? []),
@@ -4682,6 +4723,7 @@ export const compileDslDocument = (
         additionalBindingResolver,
         additionalInitializers: [
           ...rootValueForBodyInitializers,
+          ...rootValueForRangeInitializers,
           ...rootImmutableCarryInitializers,
           ...(numericConstructionInputs?.initializers ?? []),
           ...geometryCarryControllerInitializers

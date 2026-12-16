@@ -12,7 +12,7 @@ import {
   isGeometryDeclarationCategory,
   type DslArgSpec,
 } from "./dslConstructions";
-import { scanCallArgs, type ScannedArg } from "./dslArgScanner";
+import { matchingDslDelimiter, scanCallArgs, type ScannedArg } from "./dslArgScanner";
 import type { DslAttribute, DslDiagnosticPresentation, DslForCarryClause, DslSpan } from "./dslTypes";
 import { parseDslDeclaredValueType } from "./dslTypeParser";
 import { isBareDslName, unquoteDslString } from "./dslTokens";
@@ -501,11 +501,26 @@ const validateArgs = (
     return null;
   }
 
-  const positional = spec.args.find((arg) => arg.positional);
-  const allowed = new Map<string, DslArgSpec>(
-    (category === "transformation" ? spec.args : [...spec.args, ...commonArgSpecs])
-      .map((arg) => [arg.arg, arg])
-  );
+  validateScannedArgs(category, construction, categorySpan, constructionSpan, args,
+    diagnostics, payloadSpans, spec.args, category === "transformation" ? spec.args : [...spec.args, ...commonArgSpecs],
+    spec.exclusiveGroups ?? []);
+  return spec;
+};
+
+const validateScannedArgs = (
+  category: string,
+  construction: string,
+  categorySpan: DslSpan,
+  constructionSpan: DslSpan | null,
+  args: readonly ScannedArg[],
+  diagnostics: DslCallDiagnostic[],
+  payloadSpans: Record<string, DslSpan>,
+  argumentSpecs: readonly DslArgSpec[],
+  allowedSpecs: readonly DslArgSpec[],
+  exclusiveGroups: readonly (readonly string[])[]
+) => {
+  const positional = argumentSpecs.find((arg) => arg.positional);
+  const allowed = new Map<string, DslArgSpec>(allowedSpecs.map((arg) => [arg.arg, arg]));
   const seen = new Set<string>();
   for (const arg of args) {
     if (arg.key === null) {
@@ -571,7 +586,7 @@ const validateArgs = (
     seen.add(arg.key);
     payloadSpans[arg.key] = arg.valueSpan;
   }
-  for (const required of spec.args.filter((arg) => arg.required)) {
+  for (const required of argumentSpecs.filter((arg) => arg.required)) {
     const supplied = required.positional
       ? args.some((arg) => arg.key === null)
       : args.some((arg) => arg.key === required.arg);
@@ -585,7 +600,7 @@ const validateArgs = (
       );
     }
   }
-  for (const group of spec.exclusiveGroups ?? []) {
+  for (const group of exclusiveGroups) {
     if (group.every((key) => args.some((arg) => arg.key === key))) {
       const span = args.find((arg) => arg.key === group.at(-1))?.keySpan ?? constructionSpan ?? categorySpan;
       diagnostic(
@@ -597,7 +612,44 @@ const validateArgs = (
       );
     }
   }
-  return spec;
+};
+
+const rangeKeys = ["min", "max", "step"] as const;
+export type DslValueForRange = Readonly<Record<(typeof rangeKeys)[number], { text: string; span: DslSpan }>>;
+
+/** Use the shared call scanner and required statement-for numeric slots.
+ * Value-for admits neither a positional argument nor common attributes. */
+export const parseDslValueForRangeCall = (source: string, span: DslSpan): {
+  end: number;
+  range: DslValueForRange | null;
+  diagnostics: DslCallDiagnostic[];
+} | null => {
+  const prefix = /^range\s*\(/u.exec(source.slice(span.start, span.end));
+  if (!prefix) return null;
+  const nameSpan = { start: span.start, end: span.start + "range".length };
+  const open = span.start + prefix[0].length - 1;
+  const close = matchingDslDelimiter(source, open, span.end);
+  const diagnostics: DslCallDiagnostic[] = [];
+  if (close < 0) {
+    diagnostic(diagnostics, "range 呼び出しの「(」が閉じられていません。", { start: open, end: open + 1 }, "unclosed-range-call");
+    return { end: span.end, range: null, diagnostics };
+  }
+  const scanned = scanCallArgs(source, { start: open + 1, end: close });
+  diagnostics.push(...scanned.errors);
+  const argumentSpecs = constructionFor("for", "")!.args.filter(spec =>
+    rangeKeys.some(key => key === spec.arg)
+  );
+  const spans: Record<string, DslSpan> = {};
+  validateScannedArgs("for", "range", nameSpan, nameSpan, scanned.args, diagnostics,
+    spans, argumentSpecs, argumentSpecs, []);
+  if (diagnostics.length || rangeKeys.some(key => !spans[key])) {
+    return { end: close + 1, range: null, diagnostics };
+  }
+  const bound = (key: (typeof rangeKeys)[number]) => ({
+    text: source.slice(spans[key]!.start, spans[key]!.end),
+    span: spans[key]!
+  });
+  return { end: close + 1, range: { min: bound("min"), max: bound("max"), step: bound("step") }, diagnostics };
 };
 
 /** Parse one registry-backed `construction(...)` invocation.

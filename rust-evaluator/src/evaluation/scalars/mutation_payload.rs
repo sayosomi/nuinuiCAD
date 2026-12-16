@@ -187,7 +187,8 @@ fn collection_subgraph(
                 pending.extend(arms.iter().map(|arm| arm.value_id.clone()));
             }
             ValidatedScalarProgramCollectionValue::None
-            | ValidatedScalarProgramCollectionValue::Literal(_) => {}
+            | ValidatedScalarProgramCollectionValue::Literal(_)
+            | ValidatedScalarProgramCollectionValue::Range { .. } => {}
         }
     }
     reachable

@@ -1,4 +1,5 @@
 import type { DslDiagnosticPresentation, DslSpan } from "./dslTypes";
+import type { DslValueForRange } from "./dslCallParser";
 import type { DslSourceReference } from "./dslReferenceTokens";
 import type { ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
 import type { GeometryArrayExpression, GeometryArrayLiteralMember } from "./geometryArrayExpression";
@@ -159,10 +160,17 @@ export type DslArrayAliasValue = {
   sourceSpan: DslSpan;
 };
 
+export const valueForRangeBoundNames = ["min", "max", "step"] as const;
+export type ValueForRangeBoundName = (typeof valueForRangeBoundNames)[number];
+export const valueForRangeSourceId = (binderId: string): string => `value-for-range-source:${binderId}`;
+export const valueForRangeBoundBindingId = (sourceValueId: string, key: ValueForRangeBoundName): string =>
+  `value-for-range-bound:${key}:${sourceValueId}`;
+
 export type DslArrayMappedValue = {
   kind: "map";
   valueType: DslArrayValueType;
   sourceValueId: string;
+  rangeSource?: DslValueForRange;
   sourceElementType: ScalarType | DslRecordTypeReference;
   resultElementType: ScalarType | DslRecordTypeReference;
   binderId: string;

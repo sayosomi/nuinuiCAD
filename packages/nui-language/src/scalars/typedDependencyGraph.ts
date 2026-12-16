@@ -371,6 +371,9 @@ const referencesInSelectedCollections = (
       controllerId: `collection:${valueId}`, branch, controllerExpression
     });
     if (value.kind === "alias") follow(value.targetValueId);
+    else if (value.kind === "range") {
+      for (const bound of [value.min, value.max, value.step]) visit(bound, lazy, activation, locals);
+    }
     else if (value.kind === "recordField") follow(value.sourceValueId, activation, { ...value.field, bindingId: "" });
     else if (value.kind === "if") {
       projectCollectionExpression?.(value.condition, activation);
@@ -380,7 +383,10 @@ const referencesInSelectedCollections = (
     } else if (value.kind === "match") {
       visit(value.scrutinee, lazy, activation, locals);
       for (const arm of value.arms) follow(arm.valueId, guard(`match:${arm.label}`, value.scrutinee));
-    } else if (value.kind === "map" && index) {
+    } else if (value.kind === "map") {
+      // A range source is needed even when the body ignores its binder.
+      if (!index || collections.get(value.sourceValueId)?.kind === "range") follow(value.sourceValueId);
+      if (!index) return;
       // Bind the map variable to the same selected source occurrence in any
       // controller AST, so conditional graph edges remain evaluable outside
       // the member's local frame. This is a typed projection, not evaluation.
