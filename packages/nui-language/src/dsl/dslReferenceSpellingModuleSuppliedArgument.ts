@@ -1,13 +1,46 @@
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
+import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
+import { proveGraphRootArgumentCallee } from "./dslModuleScalarSourceProof";
 import { collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import { isModuleShorthandArgument } from "./dslModuleParser";
 import { parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
+import type { DslSpan, DslStatement } from "./dslTypes";
 import { resolveSourceLexicalPathSegments } from "./sourceLexicalNamespaceIndex";
+
+const sameSpan = (left: DslSpan | null | undefined, right: DslSpan) =>
+  left?.start === right.start && left.end === right.end;
+
+/** Arithmetic never introduces a lexical scope. Descend only through
+ * caret-overlapping arithmetic nodes; reject calls, selectors and binders. */
+const scalarArgumentPathAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement,
+  caret: number, ast: ScalarExpressionAst
+) => {
+  const hits = [];
+  const work = [ast];
+  while (work.length) {
+    const node = work.pop()!;
+    const projection = exactPhysicalSpan(compiled.spans, use, node.span);
+    if (projection?.sourceRevision !== source.sourceRevision || !projection.segments.some(span =>
+      classifyDslCaretHit(span, caret, source.normalizedSource.length) !== "none")) continue;
+    if (node.kind === "binary" && ["+", "-", "*", "/", "%", "^"].includes(node.operator)) {
+      work.push(node.left, node.right);
+    } else if (node.kind === "unary" && (node.operator === "+" || node.operator === "-")) {
+      work.push(node.operand);
+    } else if (node.kind === "group") {
+      work.push(node.expression);
+    } else if (node.kind === "reference" && !node.localArgumentDotSpan && sameSpan(node.span, node.nameSpan)) {
+      const span = projection.segments.length === 1 ? projection.segments[0] : undefined;
+      if (span && source.normalizedSource.slice(span.from, span.to) === node.name) hits.push({ node, span });
+    }
+  }
+  return selectDslCaretTarget(hits, caret, source.normalizedSource.length);
+};
 
 /** A directly supplied named value keeps its formal slot, authored target and
  * source order. This is path-only; shorthand and derived points are separate. */
@@ -15,34 +48,18 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
   const use = compiled.statements[useIndex];
+  const runtime = compiled.moduleRuntimeContext;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const namespace = compiled.sourceLexicalNamespace;
   const map = compiled.statementMap;
   const ids = map?.statementIdByStatementIndex;
   const indexes = map?.statementIndexByStatementId;
   if (use?.kind !== "moduleInstance" || use.sourceRevision !== source.sourceRevision ||
-      !compiled.document || compiled.moduleRuntimeContext || !analysis || !namespace || !ids || !indexes ||
+      !compiled.document || !analysis || !namespace || !ids || !indexes ||
       map?.sourceRevision !== source.sourceRevision) return null;
   const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
   const rootSupplied = useScope === namespace.scopeIndex.rootScopeId;
   if (!useScope || (!rootSupplied && namespace.scopeIndex.scopes.get(useScope)?.kind !== "group")) return null;
-  const id = ids.get(useIndex);
-  const instance = id ? analysis.instancesByStatementId.get(id) : undefined;
-  const callee = instance?.callee;
-  const definition = callee ? analysis.definitionsByStatementId.get(callee.definitionStatementId) : undefined;
-  if (!id || indexes.get(id) !== useIndex || instance?.statementId !== id ||
-      instance.statementIndex !== useIndex || instance.calleeResolution !== "resolved" ||
-      instance.authoredCalleeImport || !callee ||
-      definition?.statementId !== callee.definitionStatementId || definition.statementIndex !== callee.definitionStatementIndex ||
-      indexes.get(definition.statementId) !== definition.statementIndex) return null;
-
-  const callerId = instance.callerModuleDefinitionStatementId;
-  const caller = callerId ? analysis.definitionsByStatementId.get(callerId) : undefined;
-  if (callerId !== null && (!caller || caller.statementId !== callerId || indexes.get(callerId) !== caller.statementIndex ||
-      moduleOwnerIndexOf(compiled.statements, useIndex) !== caller.statementIndex ||
-      moduleOwnerIndexOf(compiled.statements, definition.statementIndex) !== caller.statementIndex ||
-      namespace.scopeIndex.scopes.get(caller.bodyScopeId)?.openingStatementIndex !== caller.statementIndex)) return null;
-
   const selected = selectDslCaretTarget(use.arguments.flatMap((arg, argumentIndex) => {
     if (!arg.label || isModuleShorthandArgument(arg)) return [];
     const physical = exactPhysicalSpan(compiled.spans, use, arg.valueSpan);
@@ -53,7 +70,25 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
   }), caret, source.normalizedSource.length);
   if (!selected) return null;
 
-  const { arg, argumentIndex, span } = selected;
+  const { arg, argumentIndex, span: argumentRange } = selected;
+  const id = ids.get(useIndex);
+  const instance = id ? analysis.instancesByStatementId.get(id) : undefined;
+  const callee = instance?.callee;
+  const graphCallee = runtime && rootSupplied ? proveGraphRootArgumentCallee(source, compiled, useIndex, instance) : null;
+  const definition = graphCallee?.definition ?? (callee ? analysis.definitionsByStatementId.get(callee.definitionStatementId) : undefined);
+  if (!id || indexes.get(id) !== useIndex || instance?.statementId !== id ||
+      instance.statementIndex !== useIndex || instance.calleeResolution !== "resolved" ||
+      ((runtime || instance.authoredCalleeImport) && !graphCallee) || !callee ||
+      definition?.statementId !== callee.definitionStatementId || definition.statementIndex !== callee.definitionStatementIndex ||
+      (!graphCallee && indexes.get(definition.statementId) !== definition.statementIndex)) return null;
+
+  const callerId = instance.callerModuleDefinitionStatementId;
+  const caller = callerId ? analysis.definitionsByStatementId.get(callerId) : undefined;
+  if (callerId !== null && (!caller || caller.statementId !== callerId || indexes.get(callerId) !== caller.statementIndex ||
+      moduleOwnerIndexOf(compiled.statements, useIndex) !== caller.statementIndex ||
+      moduleOwnerIndexOf(compiled.statements, definition.statementIndex) !== caller.statementIndex ||
+      namespace.scopeIndex.scopes.get(caller.bodyScopeId)?.openingStatementIndex !== caller.statementIndex)) return null;
+
   const candidates = instance.parameterBindings.filter(binding => binding.argumentIndex === argumentIndex);
   const binding = candidates.length === 1 ? candidates[0] : undefined;
   const formal = binding ? definition.parameters[binding.parameterIndex] : undefined;
@@ -65,7 +100,6 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
   const suppliedDefaultableNumber = formal?.optional === false && formalType?.kind === "number" &&
     slotType?.kind === "number" && formal.defaultValue !== null && formal.defaultSpan !== null;
   const kind = optionalNumber ? "number" : formalType?.kind;
-  if (rootSupplied && (value?.kind !== "scalar" || kind !== "number")) return null;
   const same = (offset: { start: number; end: number } | null | undefined) =>
     offset?.start === arg.valueSpan.start && offset.end === arg.valueSpan.end;
   if (!binding || !formal || (!formal.required && !optionalNumber && !suppliedDefaultableNumber) ||
@@ -74,12 +108,19 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
       formal.name !== arg.label || binding.argumentLabel !== arg.label || binding.parameterName !== arg.label ||
       slotType?.kind !== formalType?.kind || binding.state !== "supplied" ||
       binding.usesDefault || !same(binding.argumentSpan)) return null;
-  const parsed = parseDslSourceReference(arg.value);
-  if (parsed.kind !== "valid" || parsed.reference.pathText !== arg.value || parsed.reference.property !== null ||
+  const scalar = value?.kind === "scalar" ? value.expression : undefined;
+  const compound = scalar !== undefined && scalar.ast.kind !== "reference";
+  if (compound && (kind !== "number" || !sameSpan(scalar.ast.span, arg.valueSpan))) return null;
+  const scalarPath = scalar ? scalarArgumentPathAt(source, compiled, use, caret, scalar.ast) : undefined;
+  if (scalar && !scalarPath) return null;
+  const spelling = scalarPath?.node.name ?? arg.value;
+  const span = scalarPath?.span ?? argumentRange;
+  const parsed = parseDslSourceReference(spelling);
+  if (parsed.kind !== "valid" || parsed.reference.pathText !== spelling || parsed.reference.property !== null ||
       parsed.reference.occurrenceIndex !== null || (caller && parsed.reference.path.absolute)) return null;
   const proof = resolveSourceLexicalPathSegments(namespace, useIndex, parsed.reference.path);
   const declaration = proof.segments.at(-1);
-  if (proof.lookup.kind !== "resolved" || !declaration || declaration.scopeId !== useScope ||
+  if (proof.lookup.kind !== "resolved" || !declaration ||
       indexes.get(declaration.statementId) !== declaration.statementIndex ||
       (caller && moduleOwnerIndexOf(compiled.statements, declaration.statementIndex) !== caller.statementIndex)) return null;
   if (value?.kind === "geometry") {
@@ -125,18 +166,21 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
           target.identity.localIdentity !== target.statementId))) return null;
   } else if (value?.kind === "scalar") {
     const expression = value.expression;
-    const read = expression.references.length === 1 ? expression.references[0] : undefined;
+    if (!scalarPath) return null;
+    const node = scalarPath.node;
+    const reads = expression.references.filter(read => read.name === node.name && sameSpan(read.nameSpan, node.nameSpan));
+    const read = reads.length === 1 ? reads[0] : undefined;
     const target = read?.target;
-    if (kind !== "number" || declaration.name === formal.name || expression.type?.kind !== "number" ||
-        expression.ast.kind !== "reference" || expression.ast.localArgumentDotSpan ||
-        expression.ast.name !== arg.value || !same(expression.ast.span) || !same(expression.ast.nameSpan) ||
-        read?.resolution !== "resolved" || read.name !== arg.value || !same(read.nameSpan) ||
+    if ((kind !== "number" && kind !== "boolean" && kind !== "string") ||
+        expression.type?.kind !== kind ||
+        (!compound && (!same(node.span) || node.name !== arg.value || expression.references.length !== 1)) ||
+        read?.resolution !== "resolved" ||
         !target || (target.kind !== "documentBinding" && target.kind !== "moduleLocal") ||
         (caller ? target.kind !== "moduleLocal" || target.carryBindingId ||
           moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== caller.statementIndex
           : target.kind !== "documentBinding" || target.bindingId !== bindingIdForStableStatementId(target.statementId)) ||
         declaration.kind !== "typedDeclaration" || declaration.statement.kind !== "typedDeclaration" ||
-        declaration.statement.bindingKind !== "const" || declaration.statement.valueType?.kind !== "number" ||
+        declaration.statement.bindingKind !== "const" || declaration.statement.valueType?.kind !== kind ||
         declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex ||
         (target.identity && (target.identity.documentId !== analysis.documentId ||
           target.identity.localIdentity !== target.statementId))) return null;
@@ -144,7 +188,8 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
   const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
   // The argument scanner cannot distinguish the label's colon from a
   // leading :: without a separator (p:::Group::Point). Do not widen the edit.
-  const separated = /\s/u.test(logical?.logicalText[arg.valueSpan.start - 1] ?? "");
+  const separated = (scalarPath?.node.nameSpan.start ?? arg.valueSpan.start) > arg.valueSpan.start ||
+    /\s/u.test(logical?.logicalText[arg.valueSpan.start - 1] ?? "");
   const candidateProof = (path: DslReferencePath) => {
     if (path.absolute && (caller || !separated)) return false;
     const lookup = resolveSourceLexicalPathSegments(namespace, useIndex, path);

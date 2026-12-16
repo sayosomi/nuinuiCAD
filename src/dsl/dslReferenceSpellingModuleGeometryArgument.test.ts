@@ -64,3 +64,29 @@ it("does not turn a compact argument colon into a triple-colon token", () => {
   expect(compile(source.replace("p:Anchor", "p:::Front::Anchor")).compiled.diagnostics)
     .toEqual(expect.arrayContaining([expect.objectContaining({ severity: "error" })]));
 });
+
+it.each([
+  { name: "Anchor", label: "p", id: "m2-geometry:5", kind: "point" },
+  { name: "Edge", label: "l", id: "m2-geometry:6", kind: "line" }
+])("preserves the exact root supplied $kind and the neighboring argument", ({ name, label, id, kind }) => {
+  const fixture = (path: string) => [
+    "nui 1", "module M(p: point, l: line) {", "  point P = coordinate(x: 0, y: 0)", "  export { P }", "}",
+    "point Anchor = coordinate(x: 7, y: 2)", "line Edge = segment(start: (0, 0), end: (12, 0))",
+    `instance Cut = M(p: ${label === "p" ? path : "Anchor"}, l: ${label === "l" ? path : "Edge"}) // keep`
+  ].join("\n");
+  for (const direction of ["expand", "shorten"] as const) {
+    const old = direction === "expand" ? name : `::${name}`;
+    const replacement = direction === "expand" ? `::${name}` : name;
+    const source = fixture(old);
+    const from = source.lastIndexOf(old);
+    const { compiled, query } = compile(source);
+    const initial = bindings(compiled);
+    expect(initial?.[label === "p" ? 0 : 1]?.target).toMatchObject({
+      kind: "sourceGeometry", statementId: id, geometryKind: kind, stagePath: ["final"]
+    });
+    expect(bindings(compile(fixture(replacement)).compiled)).toEqual(initial);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + old.length, expectedText: old, newText: replacement });
+    expect(source.slice(0, edit!.from) + edit!.newText + source.slice(edit!.to)).toBe(fixture(replacement));
+  }
+});

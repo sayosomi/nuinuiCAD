@@ -1224,3 +1224,27 @@ describe("#2121 M2 same-name numeric Module argument spelling", () => {
     expect(queryDslReferenceSpellingEdits(nested.source, nested.compiled, nested.source.normalizedSource.indexOf("::base") + 2)).toEqual({});
   });
 });
+
+it("qualifies an enclosing root supplier, not the scope of its shorthand call", () => {
+  const textFor = (argument: string, shadow = false) => [
+    "const base: number = 3", "module Foo(base: number) {", "  point P = coordinate(x: base, y: 0)", "}",
+    "group Band {", ...(shadow ? ["  const base: number = 3"] : []),
+    `  instance Sample = Foo(${argument}) // keep`, "}"
+  ].join("\n");
+  for (const [argument, direction, replacement, shadow] of [
+    ["base", "expand", "base: ::base", false],
+    ["base: ::base", "shorten", "base", false],
+    ["base", "expand", "base: ::Band::base", true]
+  ] as const) {
+    const original = fixture(textFor(argument, shadow));
+    const source = original.source.normalizedSource;
+    const from = source.indexOf(argument, source.indexOf("instance Sample"));
+    const edit = queryDslReferenceSpellingEdits(original.source, original.compiled, from + argument.length - 2)[direction];
+    expect(edit).toEqual({ from, to: from + argument.length, expectedText: argument, newText: replacement });
+    const changed = source.slice(0, edit!.from) + edit!.newText + source.slice(edit!.to);
+    expect(changed).toBe(`nui 1\n${textFor(replacement, shadow)}`);
+  }
+  const shadow = fixture(textFor("base: ::base", true));
+  const at = shadow.source.normalizedSource.lastIndexOf("::base");
+  expect(queryDslReferenceSpellingEdits(shadow.source, shadow.compiled, at + 2)).toEqual({});
+});

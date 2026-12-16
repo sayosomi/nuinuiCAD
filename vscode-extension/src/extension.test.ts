@@ -24552,15 +24552,25 @@ it.each(["new graph", "silent saved change", "silent saved deletion", "anchor dr
 it.each([
   { role: "argument collapse", direction: "shorten", from: "base: ::base", to: "base", neighbor: ", width: 4" },
   { role: "argument expansion", direction: "expand", from: "base", to: "base: ::base", neighbor: ", width: 4" },
+  { role: "saved argument collapse", direction: "shorten", from: "base: ::base", to: "base", neighbor: ", width: 4" },
   { role: "typed Layer export collapse", direction: "shorten", from: "layer Outline: layer Outline", to: "layer Outline", neighbor: ", Width" }
 ] as const)("#2121 applies a single registered Refactor edit to $role in a CRLF document", async ({ role, direction, from, to, neighbor }) => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2121-"));
   const path = join(folder, "root.nui");
   const other = join(folder, "other.nui");
-  const otherSource = "nui 1\r\npoint A = coordinate(x: 1, y: 2)\r\n";
+  const saved = role === "saved argument collapse";
+  const otherSource = saved
+    ? [
+      "nui 1", "export module Piece(base: number, width: number) {",
+      "  point Mark = coordinate(x: base, y: width)", "  export { Mark }", "}", ""
+    ].join("\r\n")
+    : "nui 1\r\npoint A = coordinate(x: 1, y: 2)\r\n";
   const lines = role === "typed Layer export collapse" ? [
     "nui 1", "module Piece() {", "  layer Outline", "  const Width: number = 7",
     `  export { ${from}${neighbor} } // untouched trailing comment`, "}", "instance Run = Piece()", ""
+  ] : saved ? [
+    "nui 1", 'import "./other.nui" as lib', "const base: number = 3",
+    `instance Run = lib::Piece(${from}${neighbor}) // untouched trailing comment`, ""
   ] : [
     "nui 1", "const base: number = 3", "module Piece(base: number, width: number) {",
     "  point Mark = coordinate(x: base, y: width)", "}",
@@ -24586,7 +24596,7 @@ it.each([
     const native = doc as unknown as vscode.TextDocument;
     const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
     await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
-      status: "current", owner: "local", documentVersion: doc.version
+      status: "current", owner: saved ? "multi-document" : "local", documentVersion: doc.version
     }));
     const provider = mocks.codeActionRegistrations.find(registration => registration.providedCodeActionKinds.includes("refactor.rewrite"))!
       .provider as vscode.CodeActionProvider;

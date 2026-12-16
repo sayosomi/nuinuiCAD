@@ -67,3 +67,87 @@ it.each([["Width", "expand", "::Width"], ["::Width", "shorten", "Width"]] as con
     }
   }
 );
+
+it.each([
+  { kind: "boolean", value: "true", name: "Enabled" },
+  { kind: "string", value: '"Canvas"', name: "Label" }
+].flatMap(item => [false, true].map(group => ({ ...item, group }))))(
+  "keeps a differently named primitive $kind argument (named Group=$group)", ({ kind, value, name, group }) => {
+    const fixture = (path: string) => [
+      "nui 1", `module M(p: ${kind}) {`, `  const Read: ${kind} = p`, "  export { Read }", "}",
+      ...(group ? ["group Band {"] : []),
+      `const ${name}: ${kind} = ${value}`, `instance Cut = M(p: ${path}) // keep`, ...(group ? ["}"] : [])
+    ].join("\n");
+    const absolute = group ? `::Band::${name}` : `::${name}`;
+    for (const [path, direction, replacement] of [
+      [name, "expand", absolute], [absolute, "shorten", name]
+    ] as const) {
+      const source = fixture(path);
+      const from = source.lastIndexOf(path);
+      const { compiled, query } = compile(source);
+      for (const candidate of [compiled, compile(fixture(replacement)).compiled]) {
+        expect(candidate.diagnostics).toEqual([]);
+        const id = `m2-num:${group ? 6 : 5}`;
+        expect(candidate.moduleSemanticAnalysis?.instances[0]?.parameterBindings[0]).toMatchObject({
+          parameterIndex: 0, argumentLabel: "p", state: "supplied",
+          value: { kind: "scalar", expression: { type: { kind },
+            references: [{ target: { kind: "documentBinding", statementId: id, bindingId: `binding:${id}` } }]
+          } }
+        });
+      }
+      const edit = query(from + 1)[direction];
+      expect(edit).toEqual({ from, to: from + path.length, expectedText: path, newText: replacement });
+      expect(source.slice(0, edit!.from) + edit!.newText + source.slice(edit!.to)).toBe(fixture(replacement));
+    }
+  }
+);
+
+it.each([["Width", "expand", "::Width"], ["::Width", "shorten", "Width"]] as const)(
+  "proves only the selected numeric arithmetic reference and keeps later .p: %s", (form, direction, replacement) => {
+    const fixture = (operand: string) => [
+      "nui 1", "module M(p: number, q: number) {", "  point P = coordinate(x: p, y: q)", "  export { P }", "}",
+      "const Width: number = 7", "const Extra: number = 7",
+      `instance Cut = M(p: (${operand} + Extra) * 2, q: .p * 2) // keep`
+    ].join("\n");
+    const source = fixture(form);
+    const from = source.indexOf("M(p: (", source.indexOf("instance Cut")) + "M(p: (".length;
+    const { compiled, query } = compile(source);
+    for (const candidate of [compiled, compile(fixture(replacement)).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      const [p, q] = candidate.moduleSemanticAnalysis!.instances[0]!.parameterBindings;
+      if (p?.value?.kind !== "scalar" || q?.value?.kind !== "scalar") throw new Error("missing scalar call operands");
+      expect(p.value.expression.references.map(item => item.target)).toMatchObject([
+        { kind: "documentBinding", statementId: "m2-num:5", bindingId: "binding:m2-num:5" },
+        { kind: "documentBinding", statementId: "m2-num:6", bindingId: "binding:m2-num:6" }
+      ]);
+      expect([...q.value.expression.localArgumentOccurrences!.values()]).toContain(p.value.expression);
+    }
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + form.length, expectedText: form, newText: replacement });
+    expect(source.slice(0, edit!.from) + edit!.newText + source.slice(edit!.to)).toBe(fixture(replacement));
+  }
+);
+
+it.each([["Band::Width", "expand", "::Band::Width"], ["::Band::Width", "shorten", "Band::Width"]] as const)(
+  "resolves a named Group supplier from an ordinary root call: %s", (form, direction, replacement) => {
+    const fixture = (value: string) => [
+      "nui 1", "module M(p: number) {", "  point P = coordinate(x: p, y: 0)", "}",
+      "const Width: number = 7", "group Band {", "  const Width: number = 7", "}",
+      `instance Cut = M(p: ${value}) // keep`
+    ].join("\n");
+    const input = fixture(form);
+    const from = input.lastIndexOf(form);
+    const { compiled, query } = compile(input);
+    const edit = query(from + 2)[direction];
+    expect(edit).toEqual({ from, to: from + form.length, expectedText: form, newText: replacement });
+    const changed = input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to);
+    expect(changed).toBe(fixture(replacement));
+    for (const c of [compiled, compile(changed).compiled]) {
+      expect(c.diagnostics).toEqual([]);
+      expect(c.moduleSemanticAnalysis?.instances[0]?.parameterBindings[0]).toMatchObject({
+        argumentLabel: "p",
+        value: { expression: { references: [{ target: { kind: "documentBinding", statementId: "m2-num:6" } }] } }
+      });
+    }
+  }
+);

@@ -5,11 +5,10 @@ import { parseDslSourceReference } from "./dslReferenceTokens";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 
-/** Both candidates must retain the exact authored import prefix and member.
- * The already-resolved graph supplies the saved callee; no alias enumeration
- * or second external lookup is needed for adding/removing root qualification. */
-export const importedModuleCalleeSpellingEdits = (
-  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+/** Borrow the exact current caller and its existing saved definition.
+ * This doesn't enumerate aliases or acquire a graph. */
+export const proveImportedModuleCallee = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number
 ) => {
   const runtime = compiled.moduleRuntimeContext;
   const analysis = compiled.moduleSemanticAnalysis;
@@ -63,11 +62,23 @@ export const importedModuleCalleeSpellingEdits = (
   if (parsed.kind !== "valid" || parsed.reference.pathText !== use.moduleName || parsed.reference.property !== null ||
       parsed.reference.occurrenceIndex !== null || parsed.reference.path.segments.length !== 2 ||
       parsed.reference.path.segments[0] !== alias.alias || parsed.reference.path.segments[1] !== imported.memberName) return null;
+  return { use, namespace, imported, alias, parsed, definition };
+};
+
+/** Both spellings must retain the same authored import prefix and member. */
+export const importedModuleCalleeSpellingEdits = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const use = compiled.statements[useIndex];
+  if (use?.kind !== "moduleInstance" || !use.moduleNameSpan || !compiled.moduleRuntimeContext?.valid) return null;
   const physical = exactPhysicalSpan(compiled.spans, use, use.moduleNameSpan);
   const range = physical?.segments[0];
   if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
       source.normalizedSource.slice(range.from, range.to) !== use.moduleName ||
       classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const proof = proveImportedModuleCallee(source, compiled, useIndex);
+  if (!proof) return null;
+  const { namespace, imported, alias, parsed } = proof;
   for (const absolute of [false, true]) {
     const lookup = resolveSourceLexicalPath(namespace, useIndex, { absolute, segments: [alias.alias] });
     if (lookup.kind !== "resolved" || lookup.declaration.kind !== "import" ||

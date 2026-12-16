@@ -16,7 +16,8 @@ const text = (callee: string) => [
 
 const compile = async (
   normalizedSource: string, cache = new SavedDocumentArtifactCache(), missing = false,
-  rootStatementIdByStatementIndex?: ReadonlyMap<number, string>
+  rootStatementIdByStatementIndex?: ReadonlyMap<number, string>,
+  importedLibrarySource?: string
 ) => {
   const source = { sourceRevision: 5, normalizedSource };
   const graph = await buildMultiDocumentImportGraph({
@@ -30,7 +31,7 @@ const compile = async (
           status: "loaded", snapshot: {
             kind: "dependency-saved", documentId: other ? otherId : libId,
             savedSourceFingerprint: savedSourceFingerprintFromHost(other ? "spell-other-1" : "spell-lib-1"),
-            normalizedSource: ["nui 1", "export module Piece() {",
+            normalizedSource: (!other ? importedLibrarySource : undefined) ?? ["nui 1", "export module Piece() {",
               `  point P = coordinate(x:${other ? 90 : 7},y:2)`, "  const Width: number = 7",
               other ? "  const colors: number[] = [98]" : "  const colors: number[] = [3, 20, 9]",
               "  style Ink {", other ? "    width: 9px," : "    width: 4px,",
@@ -340,4 +341,165 @@ it.each([
   };
   expect(endpoint(compiled)).toBeDefined();
   expect(endpoint(after.compiled)).toEqual(endpoint(compiled));
+});
+
+it.each([["Width", "expand", "::Width"], ["::Width", "shorten", "Width"]] as const)(
+  "spells only the caller's exact root scalar argument to the saved Module: %s", async (form, direction, replacement) => {
+    const library = [
+      "nui 1", "export module Piece(p: number, q: number) {",
+      "  point P = coordinate(x: p, y: q)", "  export { P }", "}"
+    ].join("\n");
+    const fixture = (path: string) => [
+      "nui 1", 'import "./lib.nui" as lib', "const Width: number = 7",
+      `instance Cut = lib::Piece(p: ${path}, q: .p * 2) // keep`
+    ].join("\n");
+    const cache = new SavedDocumentArtifactCache();
+    const text = fixture(form);
+    const from = text.lastIndexOf(form);
+    const first = await compile(text, cache, false, undefined, library);
+    const ids = first.compiled.statementMap!.statementIdByStatementIndex!;
+    const second = await compile(fixture(replacement), cache, false, ids, library);
+    const snapshot = (candidate: typeof first) => {
+      expect(candidate.compiled.diagnostics).toEqual([]);
+      const instance = candidate.compiled.moduleSemanticAnalysis?.instancesByStatementId.get(ids.get(3)!);
+      const callee = instance?.callee?.definitionIdentity;
+      expect(callee?.documentId).toBe(libId);
+      const [p, q] = instance!.parameterBindings;
+      expect(p).toMatchObject({ argumentIndex: 0, parameterIndex: 0, argumentLabel: "p", state: "supplied" });
+      if (p?.value?.kind !== "scalar" || q?.value?.kind !== "scalar") throw new Error("missing scalar call operands");
+      const target = p.value.expression.references[0]?.target;
+      expect(target).toMatchObject({ kind: "documentBinding", statementId: ids.get(2) });
+      const laterReads = [...q.value.expression.localArgumentOccurrences!.values()];
+      expect(laterReads).toHaveLength(1);
+      expect(laterReads[0]).toMatchObject({
+        ast: p.value.expression.ast,
+        references: [{ resolution: "resolved", target: { kind: "documentBinding", statementId: ids.get(2) } }]
+      });
+      return { callee, target };
+    };
+    expect(snapshot(second)).toEqual(snapshot(first));
+    const change = first.query(from + 1)[direction];
+    expect(change).toEqual({ from, to: from + form.length, expectedText: form, newText: replacement });
+    expect(text.slice(0, change!.from) + change!.newText + text.slice(change!.to)).toBe(fixture(replacement));
+    expect(queryDslReferenceSpellingEdits(first.source, {
+      ...first.compiled, moduleRuntimeContext: second.runtime
+    }, from + 1)).toEqual({});
+    const missing = await compile(text, new SavedDocumentArtifactCache(), true, ids, library);
+    expect(missing.query(from + 1)).toEqual({});
+  }
+);
+
+it("proves exact drawable, array, and saved nominal argument slots in the current graph", async () => {
+  const library = [
+    "nui 1", "export record Packet(tag: number)",
+    "export module Piece(p: point, l: line, items: number[], data: Packet) {",
+    "  point Mark = coordinate(x: items[0], y: data.tag)", "  export { Mark }", "}"
+  ].join("\n");
+  const vars = ["Anchor", "Edge", "values", "Value"] as const;
+  const fixture = (enabled: number | undefined) => [
+    "nui 1", 'import "./lib.nui" as lib', "point Anchor = coordinate(x: 7, y: 2)",
+    "line Edge = segment(start: (0, 0), end: (12, 0))", "const values: number[] = [7, 8]",
+    "const Value: lib::Packet = lib::Packet(tag: 7)",
+    `instance Cut = lib::Piece(${vars.map((name, index) => `${["p", "l", "items", "data"][index]}: ${index === enabled ? "::" : ""}${name}`).join(", ")}) // keep`
+  ].join("\n");
+  const cache = new SavedDocumentArtifactCache();
+  const before = fixture(undefined);
+  const first = await compile(before, cache, false, undefined, library);
+  const ids = first.compiled.statementMap!.statementIdByStatementIndex!;
+  const slots = (candidate: typeof first) => {
+    expect(candidate.compiled.diagnostics).toEqual([]);
+    const instance = candidate.compiled.moduleSemanticAnalysis?.instancesByStatementId.get(ids.get(6)!);
+    expect(instance?.callee?.definitionIdentity?.documentId).toBe(libId);
+    const values = instance!.parameterBindings.map(slot => {
+      const value = slot.value;
+      return {
+        ordinal: slot.parameterIndex, argument: slot.argumentIndex, label: slot.argumentLabel,
+        target: value?.kind === "geometry" || value?.kind === "record" ? value.reference.target
+          : value?.kind === "collection" ? value.targetValueId : null
+      };
+    });
+    expect(values).toMatchObject([
+      { ordinal: 0, argument: 0, label: "p", target: { kind: "sourceGeometry", statementId: ids.get(2) } },
+      { ordinal: 1, argument: 1, label: "l", target: { kind: "sourceGeometry", statementId: ids.get(3) } },
+      { ordinal: 2, argument: 2, label: "items", target: ids.get(4) },
+      { ordinal: 3, argument: 3, label: "data", target: { kind: "recordValue", statementId: ids.get(5) } }
+    ]);
+    return values;
+  };
+  const expected = slots(first);
+  for (const [i, name] of vars.entries()) {
+    const qualified = fixture(i);
+    const second = await compile(qualified, cache, false, ids, library);
+    expect(slots(second)).toEqual(expected);
+    const from = before.lastIndexOf(name);
+    expect(first.query(from + 1)).toEqual({
+      expand: { from, to: from + name.length, expectedText: name, newText: `::${name}` }
+    });
+    expect(second.query(from + 3)).toEqual({
+      shorten: { from, to: from + name.length + 2, expectedText: `::${name}`, newText: name }
+    });
+  }
+});
+
+it.each([
+  { form: "p, q: 5", from: "p", to: "p: ::p", direction: "expand" },
+  { form: "p: ::p, q: 5", from: "p: ::p", to: "p", direction: "shorten" },
+  { form: "p: ::p, q: .p * 2", from: "::p", to: "p", direction: "shorten" }
+] as const)("checks the saved formal and later reads before changing shorthand: $form", async ({ form, from, to, direction }) => {
+  const library = [
+    "nui 1", "export module Piece(p: number, q: number) {",
+    "  point Mark = coordinate(x: p, y: q)", "  export { Mark }", "}"
+  ].join("\n");
+  const text = [
+    "nui 1", 'import "./lib.nui" as lib', "const p: number = 7",
+    `instance Cut = lib::Piece(${form}) // keep`
+  ].join("\n");
+  const at = text.indexOf(from, text.indexOf("lib::Piece("));
+  const caret = at + from.length - 1;
+  const cache = new SavedDocumentArtifactCache();
+  const before = await compile(text, cache, false, undefined, library);
+  const edit = before.query(caret)[direction];
+  expect(edit).toEqual({ from: at, to: at + from.length, expectedText: from, newText: to });
+  const changed = text.slice(0, edit!.from) + edit!.newText + text.slice(edit!.to);
+  const ids = before.compiled.statementMap!.statementIdByStatementIndex!;
+  const after = await compile(changed, cache, false, ids, library);
+  for (const candidate of [before, after]) {
+    expect(candidate.compiled.diagnostics).toEqual([]);
+    const instance = candidate.compiled.moduleSemanticAnalysis?.instancesByStatementId.get(ids.get(3)!);
+    expect(instance?.callee?.definitionIdentity?.documentId).toBe(libId);
+    const [p, q] = instance!.parameterBindings;
+    expect(p).toMatchObject({ parameterIndex: 0, argumentIndex: 0, state: "supplied",
+      value: { kind: "scalar", expression: { references: [{ target: { statementId: ids.get(2) } }] } }
+    });
+    if (p?.value?.kind !== "scalar" || q?.value?.kind !== "scalar") throw new Error("missing canonical arguments");
+    const dependents = [...q.value.expression.localArgumentOccurrences?.values() ?? []];
+    expect(dependents).toHaveLength(form.includes(".p") ? 1 : 0);
+    if (dependents.length) expect(dependents[0]?.ast).toEqual(p.value.expression.ast);
+  }
+});
+
+it("retains the current root definition when the graph contains a saved dependency", async () => {
+  const fixture = (path: string) => [
+    "nui 1", 'import "./lib.nui" as lib', "point Anchor = coordinate(x: 7, y: 2)",
+    "module Piece(p: point) {", "  point P = offset(from: p, dx: 1, dy: 0)", "  export { P }", "}",
+    `instance Cut = Piece(p: ${path}) // keep`
+  ].join("\n");
+  const source = fixture("Anchor");
+  const at = source.lastIndexOf("Anchor");
+  const cache = new SavedDocumentArtifactCache();
+  const first = await compile(source, cache);
+  const ids = first.compiled.statementMap!.statementIdByStatementIndex!;
+  const second = await compile(fixture("::Anchor"), cache, false, ids);
+  for (const candidate of [first, second]) {
+    expect(candidate.compiled.diagnostics).toEqual([]);
+    const instance = candidate.compiled.moduleSemanticAnalysis?.instancesByStatementId.get(ids.get(7)!);
+    expect(instance?.callee?.definitionIdentity?.documentId).toBe(rootId);
+    expect(instance?.parameterBindings[0]).toMatchObject({
+      parameterIndex: 0, argumentIndex: 0, value: { kind: "geometry",
+        reference: { target: { kind: "sourceGeometry", statementId: ids.get(2) } }
+      }
+    });
+  }
+  expect(first.query(at + 1).expand?.newText).toBe("::Anchor");
+  expect(second.query(at + 3).shorten?.newText).toBe("Anchor");
 });

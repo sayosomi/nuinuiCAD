@@ -46,3 +46,25 @@ it("does not rewrite a literal, argument label, or compact colon", () => {
   expect(compiled.diagnostics).toEqual([]);
   expect(query(compact.lastIndexOf("values") + 1)).toEqual({});
 });
+
+it.each([["values", "expand", "::values"], ["::values", "shorten", "values"]] as const)(
+  "retains the exact compiler-owned array at the ordinary root call: %s", (form, direction, replacement) => {
+    const fixture = (path: string) => [
+      "nui 1", "module M(items: number[]) {", "  const Pick: number = items[0]", "  export { Pick }", "}",
+      "const values: number[] = [7, 8]", `instance Cut = M(items: ${path}) // keep`
+    ].join("\n");
+    const before = fixture(form);
+    const from = before.lastIndexOf(form);
+    const { compiled, query } = compile(before);
+    for (const candidate of [compiled, compile(fixture(replacement)).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      expect(candidate.moduleSemanticAnalysis?.instances[0]?.parameterBindings[0]).toMatchObject({
+        argumentIndex: 0, parameterIndex: 0, argumentLabel: "items", state: "supplied",
+        value: { kind: "collection", targetValueId: "m2-list:5" }
+      });
+    }
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + form.length, expectedText: form, newText: replacement });
+    expect(before.slice(0, edit!.from) + edit!.newText + before.slice(edit!.to)).toBe(fixture(replacement));
+  }
+);

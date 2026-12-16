@@ -1,4 +1,4 @@
-import { proveModuleInstance, proveModuleScalarExportIdentity } from "./dslModuleScalarSourceProof";
+import { proveGraphRootArgumentCallee, proveModuleInstance, proveModuleScalarExportIdentity } from "./dslModuleScalarSourceProof";
 import type { GeometryInputTarget } from "../types/geometry";
 import type { ScalarProgramCollection } from "../scalars/scalarProgram";
 import type { DslArraySemanticValue } from "./geometryArraySemantics";
@@ -1720,30 +1720,10 @@ export const localModuleSameNameArgumentSpellingEdits = (
   const namespace = compiled.sourceLexicalNamespace;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   if (use?.kind !== "moduleInstance" || use.sourceRevision !== source.sourceRevision ||
-      !compiled.document || compiled.moduleRuntimeContext || !namespace || !map || !analysis ||
+      !compiled.document || !namespace || !map || !analysis ||
       map.sourceRevision !== source.sourceRevision) return null;
   const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
   if (!useScope) return null;
-  const id = map.statementIdByStatementIndex?.get(useIndex);
-  const instance = id ? analysis.instancesByStatementId.get(id) : undefined;
-  const callee = instance?.callee;
-  const definition = callee ? analysis.definitionsByStatementId.get(callee.definitionStatementId) : undefined;
-  if (!id || map.statementIndexByStatementId?.get(id) !== useIndex ||
-      instance?.statementId !== id || instance.statementIndex !== useIndex ||
-      instance.calleeResolution !== "resolved" || instance.authoredCalleeImport ||
-      !callee || !definition || callee.definitionStatementId !== definition.statementId ||
-      callee.definitionStatementIndex !== definition.statementIndex ||
-      map.statementIndexByStatementId?.get(definition.statementId) !== definition.statementIndex) return null;
-  const callerId = instance.callerModuleDefinitionStatementId;
-  const caller = callerId ? analysis.definitionsByStatementId.get(callerId) : undefined;
-  if (callerId !== null && (!caller || caller.statementId !== callerId ||
-      map.statementIndexByStatementId?.get(callerId) !== caller.statementIndex ||
-      moduleOwnerIndexOf(compiled.statements, useIndex) !== caller.statementIndex ||
-      moduleOwnerIndexOf(compiled.statements, definition.statementIndex) !== caller.statementIndex ||
-      namespace.scopeIndex.scopes.get(caller.bodyScopeId)?.openingStatementIndex !== caller.statementIndex)) return null;
-  const groups = referenceSpellingGroupPath(compiled, namespace, useScope,
-    caller?.bodyScopeId ?? namespace.scopeIndex.rootScopeId, false);
-  if (!groups || (caller && !groups.length)) return null;
   const picks = use.arguments.flatMap((argument, index) => {
     const exact = exactPhysicalSpan(compiled.spans, use, argument.valueSpan);
     const span = exact?.segments[0];
@@ -1753,6 +1733,28 @@ export const localModuleSameNameArgumentSpellingEdits = (
   const selected = selectDslCaretTarget(picks, caret, source.normalizedSource.length);
   if (!selected) return null;
   const { argument, index, span } = selected;
+  const id = map.statementIdByStatementIndex?.get(useIndex);
+  const instance = id ? analysis.instancesByStatementId.get(id) : undefined;
+  const callee = instance?.callee;
+  const runtime = compiled.moduleRuntimeContext;
+  const graphCallee = runtime ? proveGraphRootArgumentCallee(source, compiled, useIndex, instance) : null;
+  const definition = graphCallee?.definition ?? (callee ? analysis.definitionsByStatementId.get(callee.definitionStatementId) : undefined);
+  if (!id || map.statementIndexByStatementId?.get(id) !== useIndex ||
+      instance?.statementId !== id || instance.statementIndex !== useIndex ||
+      instance.calleeResolution !== "resolved" || ((runtime || instance.authoredCalleeImport) && !graphCallee) ||
+      !callee || !definition || callee.definitionStatementId !== definition.statementId ||
+      callee.definitionStatementIndex !== definition.statementIndex ||
+      (!graphCallee && map.statementIndexByStatementId?.get(definition.statementId) !== definition.statementIndex)) return null;
+  const callerId = instance.callerModuleDefinitionStatementId;
+  const caller = callerId ? analysis.definitionsByStatementId.get(callerId) : undefined;
+  if (callerId !== null && (!caller || caller.statementId !== callerId ||
+      map.statementIndexByStatementId?.get(callerId) !== caller.statementIndex ||
+      moduleOwnerIndexOf(compiled.statements, useIndex) !== caller.statementIndex ||
+      moduleOwnerIndexOf(compiled.statements, definition.statementIndex) !== caller.statementIndex ||
+      namespace.scopeIndex.scopes.get(caller.bodyScopeId)?.openingStatementIndex !== caller.statementIndex)) return null;
+  const callerGroups = referenceSpellingGroupPath(compiled, namespace, useScope,
+    caller?.bodyScopeId ?? namespace.scopeIndex.rootScopeId, false);
+  if (!callerGroups || (caller && !callerGroups.length)) return null;
   const checked = instance.parameterBindings.filter(binding => binding.argumentIndex === index);
   const binding = checked.length === 1 ? checked[0] : undefined;
   const formal = binding ? definition.parameters[binding.parameterIndex] : undefined;
@@ -1772,20 +1774,11 @@ export const localModuleSameNameArgumentSpellingEdits = (
       binding.state !== "supplied" || binding.usesDefault || binding.argumentLabel !== argument.label ||
       !binding.argumentSpan || !sameSpan(binding.argumentSpan, argument.valueSpan) ||
       (argument.label !== null && argument.label !== name)) return null;
-  const qualifiedPath = { absolute: !caller, segments: [...groups, name] };
-  let qualified: string;
-  try {
-    qualified = formatDslReferencePath(qualifiedPath);
-  } catch {
-    return null;
-  }
   const authored = parseDslSourceReference(argument.value);
   if (authored.kind !== "valid" || authored.reference.pathText !== argument.value ||
       authored.reference.property !== null || authored.reference.occurrenceIndex !== null) return null;
   const authoredPath = authored.reference.path;
-  const suffix = qualifiedPath.segments.slice(-authoredPath.segments.length);
-  if ((authoredPath.absolute && (caller || argument.value !== qualified)) || suffix.length !== authoredPath.segments.length ||
-      !authoredPath.segments.every((segment, index) => segment === suffix[index])) return null;
+  if (caller && authoredPath.absolute) return null;
   let actual: { statementId: string; statementIndex: number };
   if (scalar) {
     if (expression?.type?.kind !== kind || expression.ast.kind !== "reference" ||
@@ -1837,10 +1830,23 @@ export const localModuleSameNameArgumentSpellingEdits = (
   if (map.statementIdByStatementIndex?.get(actual.statementIndex) !== actual.statementId ||
       map.statementIndexByStatementId?.get(actual.statementId) !== actual.statementIndex ||
       (caller && moduleOwnerIndexOf(compiled.statements, actual.statementIndex) !== caller.statementIndex)) return null;
+  const supplier = resolveSourceLexicalPath(namespace, useIndex, authoredPath);
+  if (supplier.kind !== "resolved" || supplier.declaration.statementId !== actual.statementId ||
+      supplier.declaration.statementIndex !== actual.statementIndex) return null;
+  const supplierGroups = referenceSpellingGroupPath(compiled, namespace, supplier.declaration.scopeId,
+    caller?.bodyScopeId ?? namespace.scopeIndex.rootScopeId, false);
+  if (!supplierGroups) return null;
+  const qualifiedPath = { absolute: !caller, segments: [...supplierGroups, name] };
+  let qualified: string;
+  try {
+    qualified = formatDslReferencePath(qualifiedPath);
+  } catch {
+    return null;
+  }
   const matches = (path: DslReferencePath) => {
     const candidate = resolveSourceLexicalPath(namespace, useIndex, path);
     const declaration = candidate.kind === "resolved" ? candidate.declaration : undefined;
-    if (declaration?.scopeId !== useScope || declaration.statementId !== actual.statementId ||
+    if (!declaration || declaration.statementId !== actual.statementId ||
         declaration.statementIndex !== actual.statementIndex) return false;
     const sourceElement = compiled.sourceElementsByStatementIndex.get(actual.statementIndex);
     if (scalar || kind === "array" || kind === "record") {
