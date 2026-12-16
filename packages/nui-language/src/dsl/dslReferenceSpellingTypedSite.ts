@@ -2118,9 +2118,65 @@ const directModuleRecordFieldOperandAt = (
   return { reference: parsed.reference, range, declaration, candidateProof: (path: DslReferencePath) => prove(path) === declaration };
 };
 
+/** A literal index of an exact Module-local numeric collection. The index
+ * expression and selected value occurrence are not part of the edit. */
+const directModuleCollectionOperandAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number,
+  caret: number, initializer: DslSpan, expression: ModuleScalarExpressionSemantic, ownerIndex: number
+) => {
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const useScope = namespace?.scopeIndex.scopeOfStatement.get(useIndex);
+  const arrays = namespace?.geometryArraySemanticAnalysis;
+  const ast = expression.ast;
+  if (!namespace || !map || !arrays || !useScope || expression.type?.kind !== "number" ||
+      ast.kind !== "referenceAccess" || ast.receiver.kind !== "reference" || ast.postfix.length !== 1 ||
+      !sameSpan(ast.span, initializer) || expression.references.length !== 1 ||
+      expression.geometryProperties.length || expression.optionalMembers?.length) return null;
+  const receiver = ast.receiver;
+  const subscript = ast.postfix[0];
+  if (receiver.localArgumentDotSpan || !sameSpan(receiver.span, receiver.nameSpan) ||
+      subscript?.kind !== "index" || subscript.index.kind !== "numberLiteral" ||
+      subscript.range.start !== receiver.nameSpan.end || subscript.range.end !== initializer.end) return null;
+  const selected = subscript.index.value;
+  const occurrence = expression.references[0]!;
+  const target = occurrence.target;
+  if (target?.kind !== "collectionValue" || target.valueType.kind !== "array" || target.valueType.elementType.kind !== "number" ||
+      occurrence.resolution !== "resolved" || occurrence.name !== receiver.name ||
+      !sameSpan(occurrence.nameSpan, receiver.nameSpan) || occurrence.collectionValueId !== target.statementId ||
+      occurrence.collectionElementType?.kind !== "number" || occurrence.targetSourceOrder !== target.statementIndex ||
+      !Number.isSafeInteger(selected) || selected < 0 || selected >= (occurrence.collectionLength ?? 0) ||
+      map.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
+      map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex) return null;
+  const value = collectionValueSemanticForStatement(arrays, target.statementIndex);
+  if (!value || value.ownerModuleDefinitionStatementIndex !== ownerIndex || value.statementId !== target.statementId ||
+      value.statementIndex !== target.statementIndex || value.value?.kind !== "literal" ||
+      value.declaredValueType?.kind !== "array" || value.declaredValueType.elementType.kind !== "number" ||
+      collectionLengthForValueId(arrays, target.statementId) !== occurrence.collectionLength) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, receiver.nameSpan);
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== receiver.name ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const parsed = parseDslSourceReference(receiver.name);
+  if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.property !== null ||
+      parsed.reference.occurrenceIndex !== null || parsed.reference.pathText !== receiver.name) return null;
+  const find = (path: DslReferencePath) => {
+    if (path.absolute) return null;
+    const result = resolveSourceLexicalPathSegments(namespace, useIndex, path);
+    const candidate = result.segments.at(-1);
+    return result.lookup.kind === "resolved" && candidate?.kind === "typedDeclaration" && candidate.scopeId === useScope &&
+      candidate.statement.kind === "typedDeclaration" && candidate.statement.bindingKind === "const" &&
+      candidate.statementId === target.statementId && candidate.statementIndex === target.statementIndex ? candidate : null;
+  };
+  const declaration = find(parsed.reference.path);
+  return declaration ? { reference: parsed.reference, range, declaration,
+    candidateProof: (path: DslReferencePath) => find(path) === declaration } : null;
+};
+
 /** M1's simple initializer uses the same authored body even if the closed
  * Module has never been instantiated. Use the exact local scalar or
- * ordinary Record field that produced this numeric const. */
+ * Record field or literal index that produced this numeric const. */
 export const localModuleConstInitializerSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
 ) => {
@@ -2150,7 +2206,8 @@ export const localModuleConstInitializerSpellingSiteAt = (
   const initializer = use.payloadSpans.initializer;
   if (!site || site.parameterKey !== null || !sameSpan(site.span, initializer)) return null;
   const selected = directModuleNumericConstOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex) ??
-    directModuleRecordFieldOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex);
+    directModuleRecordFieldOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex) ??
+    directModuleCollectionOperandAt(source, compiled, use, useIndex, caret, initializer, site.expression, ownerIndex);
   return selected ? { ...selected, closedScopeId, terminalNamespace: undefined } : null;
 };
 
