@@ -425,6 +425,9 @@ export const evaluateElements = (
     frameInputIdsByOwner.set(owner.ownerStatementId, ids);
   }
   const geometryRuntime = {
+    resolveIterationGeometryProperty: (
+      reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>, sourceOrder: number
+    ) => resolveGeometryPropertyForEvaluation(reference, sourceOrder),
     geometryValueErrors,
     attemptedGeometryMapOccurrences,
     serviceGeometryDemand: (demand: import("../scalars/expressionEvaluator").GeometryMaterializationDemand) => {
@@ -3295,7 +3298,7 @@ export const evaluateElements = (
         let observedExit = -1;
         let observedDeclaration: { iteration: number; value: ScalarEvaluation } | undefined;
         let expressionProbe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined;
-        const outcome = linearMutationResolver.runForGroup({
+        const runOrderedForGroup = () => linearMutationResolver.runForGroup({
           ownerStatementId: mutationOwner.ownerStatementId,
           ...(frameInputs && options.typedDependencyGraph ? {
             activeBindingPrerequisites: (
@@ -3406,7 +3409,12 @@ export const evaluateElements = (
               expressionProbe = undefined;
             }
           } : {}),
-          onIterationStart: () => {
+          onIterationStart: (iterationIndex) => {
+            if (iterationGeometryMembersForLoop) {
+              const member = iterationGeometryMembersForLoop[iterationIndex];
+              if (member) activeGeometryMembersByBinderId.set(iterationBindingId, member);
+              else activeGeometryMembersByBinderId.delete(iterationBindingId);
+            }
             for (const entry of geometryValueProgram) {
               if (!entry.frameOwnerIds?.includes(mutationOwner.ownerStatementId)) continue;
               const key = geometryValueOccurrenceKey(entry.occurrence);
@@ -3489,6 +3497,11 @@ export const evaluateElements = (
           });
           return "completed";
         });
+        // Ordered scalar declarations run before their generated drawable.
+        // Keep the same active member for the whole iteration, including Exit.
+        const outcome = iterationGeometryMembersForLoop
+          ? withGeometryBinder(iterationBindingId, undefined, runOrderedForGroup)
+          : runOrderedForGroup();
         const completion = outcome === "completed" ? "complete" : "aborted";
         if (observeLocalRange && conditionRequest) {
           conditionFrame = undefined;

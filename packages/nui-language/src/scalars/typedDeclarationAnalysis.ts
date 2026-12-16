@@ -34,7 +34,7 @@ import type {
   ScalarExpressionResolvedReference,
   TypedScalarExpression
 } from "./typedExpressionAst";
-import { resolveGeometryPropertyMetadata } from "./typedGeometryPropertyResolution";
+import { authoredGeometryIterationPropertyResolver, resolveGeometryPropertyMetadata } from "./typedGeometryPropertyResolution";
 import { findParameterDefinition, getParameterDefinitions, scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
 import { getParameterValue } from "../parameters/parameterAccess";
 import { isNumericExpression } from "../geometry/numericExpressions";
@@ -1509,6 +1509,10 @@ export const analyzeTypedDeclarations = ({
                 parseDslReferenceToken(receiver.name), member?.name);
               return resolved ? reconciledContainers.elementIdByStatementIndex.get(resolved.statementIndex) ?? null : null;
             }
+          : undefined,
+        resolveAuthoredGeometryIterationProperty: stagedRootScalarReferenceRoles && sourceNamespace
+          ? authoredGeometryIterationPropertyResolver(sourceNamespace, reconciledContainers.elementIdByStatementIndex,
+              sourceStatementIndexFor(binding))
           : undefined,
         additionalGeometryPropertyResolver: ({ node }) => {
           const collectionMatchBinders = collectionMatchBindersByNodeStartByBindingId.get(binding.id)?.get(node.span.start) ?? [];
