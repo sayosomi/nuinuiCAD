@@ -1364,6 +1364,9 @@ it("#2416 paints only the visible ordinary label background in authored order an
     ["rect", LEGACY_CANVAS_THEME.background, 0, 0, 100, 100],
     ["rect", "#333333", -1, -1, 10, 10.8]
   ]);
+  expect(ctx.strokeText).not.toHaveBeenCalledWith("AB", 0, expect.any(Number));
+  expect(ctx.strokeText).not.toHaveBeenCalledWith("日本", 0, expect.any(Number));
+  expect(ctx.strokeText).toHaveBeenCalledWith("C", 0, expect.any(Number));
   expect(events.slice(1,7)).toEqual([
     ["translate",10,20], ["rotate",-Math.PI/2], ["rect","#333333",-1,-1,10,10.8],
     ["text",LEGACY_CANVAS_THEME.foreground,"AB",0,3.2],

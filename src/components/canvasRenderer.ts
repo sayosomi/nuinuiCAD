@@ -574,6 +574,7 @@ export const renderCanvasGeometry = ({
     ctx.lineWidth = 3;
     ctx.strokeStyle = canvasTheme.background;
     const background = effectiveDrawingModifierResolutions?.get(text.elementId)?.background?.value;
+    let paintedBackdrop = false;
     if (background && background.kind !== "none") {
       const bounds = textBackgroundBounds(resolveLogicalTextLayout(text.text, fontSizePx));
       if (bounds) {
@@ -581,6 +582,7 @@ export const renderCanvasGeometry = ({
         ctx.globalAlpha = 1;
         ctx.fillStyle = canvasPaintColor(background, canvasTheme);
         ctx.fillRect(bounds.minX, -bounds.maxY, bounds.maxX - bounds.minX, bounds.maxY - bounds.minY);
+        paintedBackdrop = true;
         ctx.restore();
       }
     }
@@ -588,7 +590,9 @@ export const renderCanvasGeometry = ({
     ctx.setLineDash([]);
     for (const [line, contents] of text.text.replace(/\r\n?/g, "\n").split("\n").entries()) {
       const y = (TEXT_LAYOUT_ASCENT_EM + line * TEXT_LAYOUT_LINE_HEIGHT_EM) * fontSizePx;
-      ctx.strokeText(contents, 0, y);
+      // The backdrop already separates this label from the drawing. A
+      // Canvas-colored halo on top would alter the glyphs in light themes.
+      if (!paintedBackdrop) ctx.strokeText(contents, 0, y);
       ctx.fillText(contents, 0, y);
     }
     ctx.restore();
