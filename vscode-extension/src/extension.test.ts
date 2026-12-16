@@ -19074,6 +19074,73 @@ describe("VS Code Canvas theme warning lifecycle", () => {
     expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasWarning" }));
   });
 
+  it("compares a root fixed color to an imported label's saved backdrop", async () => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2416-contrast-")));
+    const rootPath = join(directory, "root.nui");
+    const labelPath = join(directory, "label.nui");
+    const root = [
+      "nui 1", 'import "./label.nui" as labels',
+      "style Ink {", "  color: #FFFFFF,", "}",
+      "instance I[Ink] = labels::Plate()",
+      "line Control[Ink] = segment(start: (0, 0), end: (0, 12))",
+    ].join("\n");
+    const library = [
+      "nui 1", "export module Plate() {",
+      "  style Paper {", "    background: #FFFFFF,", "  }",
+      '  text Caption[Paper] = label(text: "Text", anchor: (0, 0), size: 4)',
+      "}",
+    ].join("\n");
+    const document = documentFor(rootPath, `file://${rootPath}`, root);
+    document.languageId = "nui";
+    const hostDocument = document as unknown as vscode.TextDocument;
+    const editor = editorFor(document);
+    const registry = createOpenDocumentAnalysisRegistry();
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(rootPath, root);
+      await writeFile(labelPath, library);
+      setup(false, editor, [document], undefined, () => host.start(),
+        (context, focus) => activate(context, focus, registry));
+      panel = openPanelFor(editor);
+      await messageHandlerFor(panel)({ type: "webviewReady" });
+      await vi.waitFor(() => {
+        const state = host.diagnosticsStateFor(hostDocument);
+        expect(state).toMatchObject({ status: "current", owner: "multi-document" });
+        if (state.status !== "current" || state.owner !== "multi-document") return;
+        expect(state.snapshot.compiled?.document?.elements).toEqual(expect.arrayContaining([
+          expect.objectContaining({ name: "Caption", type: "text" }),
+        ]));
+      });
+      await synchronizeCanvasTheme(panel, document.version, "#111111");
+      const collection = mocks.diagnosticCollections[0]!;
+      const latestRootWarnings = () => {
+        const call = collection.set.mock.calls.findLast(([uri]) => String(uri) === document.uri.toString());
+        const diagnostics = call?.[1] as Array<{ code?: string; message: string; range: unknown }> | undefined;
+        return diagnostics?.filter(({ code }) => code === "style-fixed-color-low-contrast") ?? [];
+      };
+      expect(latestRootWarnings()).toMatchObject([{
+        message: expect.stringContaining("Caption"),
+        range: { start: { line: 3, character: 9 }, end: { line: 3, character: 16 } },
+      }]);
+      await writeFile(labelPath, library.replace("#FFFFFF", "#111111"));
+      const before = host.diagnosticsStateFor(hostDocument).rootGeneration;
+      const notify = mocks.savedFileWatchers.at(-1)?.change;
+      expect(notify).toBeTypeOf("function");
+      notify?.(vscode.Uri.file(labelPath));
+      await vi.waitFor(() => {
+        const current = host.diagnosticsStateFor(hostDocument);
+        expect(current).toMatchObject({ status: "current", owner: "multi-document" });
+        expect(current.rootGeneration).toBeGreaterThan(before);
+        expect(latestRootWarnings()).toEqual([]);
+      });
+    } finally {
+      panel?.dispose();
+      host.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("preserves the exact fixed-color token range for CRLF Source documents", async () => {
     const source = sourceFor("#eeeeee").replace(/\n/g, "\r\n");
     const document = documentFor("/tmp/contrast-crlf.nui", "file:///tmp/contrast-crlf.nui", source);

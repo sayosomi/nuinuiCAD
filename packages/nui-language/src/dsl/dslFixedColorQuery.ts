@@ -70,6 +70,7 @@ export const queryDslFixedColors = ({ source, semantic }: DslFixedColorQueryInpu
   const compiled = semantic.compiled;
   const authoring = createModifierAuthoringIndex(compiled);
   const strokeProperties = authoring.properties.filter(({ key }) => key === "color");
+  if (!strokeProperties.length) return [];
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return directStyleColors(source, strokeProperties);
   const styleIds = new Map(authoring.definitions.map(definition => [definition.statementIndex,
