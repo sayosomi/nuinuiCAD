@@ -193,3 +193,34 @@ describe("#2468 D1 direct numeric const in a single local Module", () => {
     expect(queryDslLocalRangeInspectionSite(fixture.compiled!.doc, { line: 3, character: 11 })).toBeNull();
   });
 });
+
+it.each([
+  { token: "selected", values: [11, 12], kind: "const-name" },
+  { token: "x +", values: [1, 2], kind: "const-expression" }
+])("#2468 C1 retires only the selected scalar in a real Record iteration ($kind)", ({ token, values, kind }) => {
+  const lines = [
+    "nui 1", "record Pair(x: number, label: string)",
+    'const entries: Pair[] = [Pair(x: 1, label: "one"), Pair(x: 2, label: "two")]',
+    "for item in entries {", "  const selected: number = item.x + 10",
+    "  point Result = coordinate(x: selected, y: 0)", "}"
+  ];
+  const f = fixtureFromSource(lines.join("\n"), true);
+  const doc = f.compiled!.doc;
+  const options = optionsFor(f);
+  const target = queryDslLocalRangeInspectionSite(doc, { line: 4, character: lines[4]!.indexOf(token) });
+  if (!target) throw new Error("missing selected exact Record field witness");
+  expect(target.collection?.valueType).toMatchObject({ kind: "recordField", fieldIndex: 0 });
+  expect(target.selected.kind).toBe(kind);
+  expect(queryDslLocalRangeInspectionSite(doc, { line: 3, character: lines[3]!.indexOf("item") })).toBeNull();
+  const localLoopInspectionSelector = localLoopInspectionSelectorFor(target);
+  const baseline = evaluateElements(f.elements, options);
+  const { localLoopInspectionResult, ...ordinary } = evaluateElements(f.elements, { ...options, localLoopInspectionSelector });
+  expect(ordinary).toEqual(baseline);
+  expect(localLoopInspectionResult).toMatchObject({
+    status: "complete", unreached: false, failed: false,
+    rows: values.map((value, ordinal) => ({
+      ordinal, binder: ordinal, route: "ordered", terminal: "committed",
+      member: { kind: "number", value: ordinal + 1 }, value: { kind: "number", value }
+    }))
+  });
+});

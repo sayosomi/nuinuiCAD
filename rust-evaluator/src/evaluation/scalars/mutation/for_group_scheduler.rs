@@ -786,11 +786,13 @@ impl ScalarMutationResolver<'_> {
                             && match &version.kind {
                                 ValidatedBindingVersionKind::Declare {
                                     initializer: Some(root),
-                                } => address.matches(
-                                    version.source_order,
-                                    &version.declared_type,
-                                    root,
-                                ),
+                                } => {
+                                    address.matches(
+                                        version.source_order,
+                                        &version.declared_type,
+                                        root,
+                                    ) && request.matches_ordered_const_root(root)
+                                }
                                 _ => false,
                             }
                     });
@@ -980,10 +982,14 @@ impl ScalarMutationResolver<'_> {
                     state,
                 )?;
                 if let Some(request) = state.local_loop_inspection.as_mut() {
+                    let projected_field = request
+                        .record_field_binding()
+                        .and_then(|id| environment.read_current_record_field(id));
                     request.ordered_exit(
                         &owner.owner_statement_id,
                         &context,
                         environment.read_current_binder(&plan.iteration_binding_id),
+                        projected_field,
                         |id| environment.read_current_local(id),
                     );
                 }

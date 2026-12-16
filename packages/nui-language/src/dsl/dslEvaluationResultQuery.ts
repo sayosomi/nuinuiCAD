@@ -815,6 +815,8 @@ type RecordFieldReadProof = {
   propertySpan: DslSpan;
 };
 type RecordFieldReadProofFor = (node: Extract<TypedScalarExpression, { kind: "reference" }>) => RecordFieldReadProof | undefined;
+type RecordFieldTokenProofFor = (node: Extract<TypedScalarExpression, { kind: "reference" }>) =>
+  Omit<RecordFieldReadProof, "binding"> | undefined;
 
 /** Local authored direct required-field reads use the compiler's actual occurrence edge
  * and the existing synthetic field producer; neither is inferred from a dotted name. */
@@ -924,7 +926,8 @@ const selectionForInitializer = (
   selection: number | { caret: number; labelSpan: DslSpan },
   proveDrawable?: DrawableProof, staticDrawableOnly = false, admitsNode?: (node: TypedScalarExpression) => boolean,
   moduleReferenceAt?: (node: Extract<TypedScalarExpression, { kind: "reference" }>) => ModuleScalarReference | null | undefined,
-  proveCollection?: CollectionInspectionProof, proveOptional?: OptionalInspectionProof, recordFieldAt?: RecordFieldReadProofFor,
+  proveCollection?: CollectionInspectionProof, proveOptional?: OptionalInspectionProof,
+  recordFieldAt?: RecordFieldTokenProofFor,
   nodeBudget = maxInspectionNodes,
   isLoopChoiceComparison?: (node: TypedScalarExpression) => boolean
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
@@ -2016,7 +2019,8 @@ export type DslLocalRangeInspectionSite = {
   requiresExecutionOrdering: boolean;
   /** Exact runtime instance for a direct numeric range in one local Module. */
   moduleInstanceId?: string;
-  collection?: { valueId: string; valueType: Primitive | { kind: "optional"; valueType: { kind: "number" } } | ChoiceScalarType };
+  collection?: { valueId: string; valueType: Primitive | { kind: "optional"; valueType: { kind: "number" } } |
+    ChoiceScalarType | { kind: "recordField"; bindingId: string; recordStatementId: string; fieldIndex: number } };
   ancestor?: { ownerId: string; lineage?: readonly string[] };
   sourceRevision: number;
   token: { from: number; to: number };
@@ -2160,16 +2164,30 @@ export const queryDslLocalRangeInspectionSite = (
   const collectionType = scalarMemberType?.kind;
   const rootSelectedConst = !onHeader && !header.enclosing && !lexical && !lexicalParent &&
     statement.kind === "typedDeclaration" && statement.bindingKind === "const";
+  const collectionSource = loop.iterationSourceValueId &&
+    compiled.scalarProgram?.collectionValues?.find(entry => entry.valueId === loop.iterationSourceValueId);
+  const projection = loop.iterationRecordProjection;
+  const recordField = rootSelectedConst && bindingVersions.requiresExecutionOrdering &&
+    authoredMemberType?.kind === "record" && authoredMemberType.identity && projection?.typeIdentity === authoredMemberType.identity &&
+    projection.fields.length === 1 && collectionSource && collectionSource.kind === "literal"
+    ? projection.fields[0] : undefined;
+  const recordFieldDefinition = recordField && compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId
+    .get(recordField.recordStatementId)?.fields[recordField.fieldIndex];
+  const recordWitness = recordField && recordField.type.kind === "number" && recordFieldDefinition?.type.kind === "number" &&
+    recordField.recordStatementId === projection?.typeIdentity && recordField.fieldPath?.length === 1 &&
+    recordField.fieldPath[0]?.recordStatementId === recordField.recordStatementId &&
+    recordField.fieldPath[0]?.fieldIndex === recordField.fieldIndex
+    ? { kind: "recordField" as const, bindingId: recordField.bindingId, recordStatementId: recordField.recordStatementId,
+      fieldIndex: recordField.fieldIndex } : undefined;
   const exactCollectionType: NonNullable<DslLocalRangeInspectionSite["collection"]>["valueType"] | undefined =
     primitive(collectionType) && authoredMemberType?.kind === collectionType ? collectionType
       : rootSelectedConst && scalarMemberType?.kind === "optional" && authoredMemberType?.kind === "optional" &&
         scalarMemberType.valueType.kind === "number" && authoredMemberType.valueType.kind === "number"
         ? { kind: "optional", valueType: { kind: "number" } }
       : rootSelectedConst && scalarMemberType?.kind === "choice" && authoredMemberType?.kind === "choice" &&
-        scalarTypesEqual(scalarMemberType, authoredMemberType) ? scalarMemberType : undefined;
+        scalarTypesEqual(scalarMemberType, authoredMemberType) ? scalarMemberType : recordWitness;
   const collection = header.forSource !== undefined && loop.iterationSource === header.forSource &&
-    loop.iterationSourceValueId && exactCollectionType !== undefined &&
-    compiled.scalarProgram?.collectionValues?.some(entry => entry.valueId === loop.iterationSourceValueId)
+    loop.iterationSourceValueId && exactCollectionType !== undefined && collectionSource
     ? { valueId: loop.iterationSourceValueId, valueType: exactCollectionType } : undefined;
   if (header.forSource !== undefined ? !collection : loop.iterationSource !== undefined) return null;
   let ancestor: DslLocalRangeInspectionSite["ancestor"];
@@ -2217,7 +2235,9 @@ export const queryDslLocalRangeInspectionSite = (
   const binderTypeMatches = memberType === undefined || typeof memberType === "string"
     ? declaredMember?.kind === (memberType ?? "number")
     : memberType.kind === "optional" ? declaredMember?.kind === "optional" && declaredMember.valueType.kind === "number"
-      : declaredMember?.kind === "choice" && scalarTypesEqual(memberType, declaredMember);
+      : memberType.kind === "recordField"
+        ? declaredMember?.kind === "record" && authoredMemberType?.kind === "record" && declaredMember.name === authoredMemberType.name
+        : declaredMember?.kind === "choice" && scalarTypesEqual(memberType, declaredMember);
   if (scope?.kind !== "forGroup" || scope.parentId !== (ancestor ? `for:${ancestor.ownerId}` : catalog.scopeIndex.rootScopeId) ||
       scope.openingStatementIndex !== headerIndex || scope.exitStatementIndex === undefined ||
       site.start >= scope.exitStatementIndex || slot?.statementIndex !== headerIndex || !slot.nameSpan ||
@@ -2305,11 +2325,32 @@ export const queryDslLocalRangeInspectionSite = (
         operand.span.start < operand.span.end && operand.span.end <= node.span.end);
     return operandsMatch(node.left, node.right) || operandsMatch(node.right, node.left);
   } : undefined;
+  let hasRecordField = false;
+  const recipeField = memberType && typeof memberType === "object" && memberType.kind === "recordField" ? memberType : undefined;
+  const recordFieldAt: RecordFieldTokenProofFor | undefined = recipeField && recordFieldDefinition ? node => {
+    if (node.bindingId !== recipeField.bindingId || node.type?.kind !== "number") return undefined;
+    const receiver = slot.name;
+    const property = recordFieldDefinition.name;
+    if (node.name !== `${receiver}.${property}` || !sameSpan(node.nameSpan, node.span) ||
+        site.logical.logicalText.slice(node.span.start, node.span.end) !== node.name) return undefined;
+    const receiverEnd = node.span.start + receiver.length;
+    return {
+      receiver, property, receiverSpan: { start: node.span.start, end: receiverEnd },
+      propertySpan: { start: receiverEnd + 1, end: node.span.end }
+    };
+  } : undefined;
   const selection = selectionForInitializer(compiled, site.logical.logicalText, statement.payloadSpans.initializer, root,
     onName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local,
-    undefined, false, undefined, undefined, undefined, undefined, undefined, maxInspectionNodes, isLoopChoiceComparison);
+    undefined, false, recipeField ? node => {
+      if (node.kind === "reference" && node.bindingId === recipeField.bindingId) {
+        if (!recordFieldAt?.(node)) return false;
+        hasRecordField = true;
+      }
+      return node.type?.kind === "number" && (node.kind === "reference" || node.kind === "numberLiteral" ||
+        node.kind === "unary" || node.kind === "binary" || node.kind === "group");
+    } : undefined, undefined, undefined, undefined, recordFieldAt, maxInspectionNodes, isLoopChoiceComparison);
   const valueType = selection?.node.type?.kind;
-  if (!selection || !primitive(valueType)) return null;
+  if (!selection || !primitive(valueType) || (recipeField && (!hasRecordField || valueType !== "number"))) return null;
   const token = projectToken(onName ? statement.nameSpan : selection.tokenSpan);
   if (!token) return null;
   return {

@@ -1,5 +1,5 @@
 import { readDslLocalLoopCondition } from "@nuinuicad/nui-language";
-import { localLoopAncestorIds, localLoopMemberTypeMatches, localLoopMemberMatches, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
+import { localLoopAncestorIds, localLoopMemberTypeMatches, localLoopMemberMatches, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, orderedRecordInspectionRootMatches, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
 import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { createScalarInspectionCapture, isScalarInspectionSelector, type ScalarInspectionFrame } from "../scalars/scalarInspection";
@@ -3198,6 +3198,23 @@ export const evaluateElements = (
       if (nestedPath && depth === 0 && localLoopRequest && ++nestedParentInvocations === 1) {
         nestedLoop = createNestedNumericLoopInspection(localLoopRequest);
       }
+      const requestedMemberType = localLoopRequest?.collection?.valueType;
+      const recordFieldWitness = typeof requestedMemberType === "object" && requestedMemberType.kind === "recordField"
+        ? requestedMemberType : undefined;
+      const recordProjection = recordFieldWitness ? forGroupElement.iterationRecordProjection : undefined;
+      const projectedField = recordProjection?.fields[0];
+      const actualRecordField = recordFieldWitness && linearMutationEnabled && provenConst && !conditionRequest &&
+        forGroupElement.iterationElementValueType?.kind === "record" &&
+        forGroupElement.iterationElementValueType.identity === recordFieldWitness.recordStatementId &&
+        recordProjection?.typeIdentity === recordFieldWitness.recordStatementId && recordProjection.fields.length === 1 &&
+        projectedField?.bindingId === recordFieldWitness.bindingId &&
+        projectedField.recordStatementId === recordFieldWitness.recordStatementId &&
+        projectedField.fieldIndex === recordFieldWitness.fieldIndex && projectedField.type.kind === "number" &&
+        projectedField.fieldPath?.length === 1 &&
+        projectedField.fieldPath[0]?.recordStatementId === recordFieldWitness.recordStatementId &&
+        projectedField.fieldPath[0]?.fieldIndex === recordFieldWitness.fieldIndex &&
+        (iterationRecordFieldOverrides !== undefined || iterationValues.length === 0) &&
+        orderedRecordInspectionRootMatches(selectedVersion?.initializer ?? undefined, recordFieldWitness.bindingId);
       const observeLocalRange = localLoopRequest && (localSelection?.kind === "binder" || !!conditionRequest || provenConst) &&
         localLoopRequest.ownerElementId === sourceForGroup.id &&
         localLoopRequest.ownerStatementId === (moduleInspectionOwner?.ownerStatementId ?? sourceForGroup.id) &&
@@ -3207,9 +3224,10 @@ export const evaluateElements = (
         localLoopRequest.scopeId === (moduleInspectionOwner?.scopeId ?? `for:${sourceForGroup.id}`) && localLoopRequest.iterationBindingId === iterationBindingId &&
         localLoopRequest.requiresExecutionOrdering === linearMutationEnabled &&
         (localLoopRequest.collection
-          ? iterationValueOverrides !== undefined && forGroupElement.iterationSource !== undefined &&
+          ? forGroupElement.iterationSource !== undefined &&
             forGroupElement.iterationSourceValueId === localLoopRequest.collection.valueId &&
-            localLoopMemberTypeMatches(localLoopRequest.collection.valueType, forGroupElement.iterationElementType)
+            (recordFieldWitness ? actualRecordField : iterationValueOverrides !== undefined &&
+              localLoopMemberTypeMatches(localLoopRequest.collection.valueType, forGroupElement.iterationElementType))
           : iterationValueOverrides === undefined && forGroupElement.iterationSource === undefined);
       const selectedMemberType = observeLocalRange ? localLoopRequest?.collection?.valueType : undefined;
       const choiceMember = typeof selectedMemberType === "object" && selectedMemberType.kind === "choice"
@@ -3372,10 +3390,13 @@ export const evaluateElements = (
             } : {}),
             onInspectionCommitted: (frame, context) => {
               const binder = frame.read(iterationBindingId);
-              const prepared = iterationValueOverrides?.[context.iterationIndex];
+              const prepared = recordFieldWitness
+                ? iterationRecordFieldOverrides?.[context.iterationIndex]?.get(recordFieldWitness.bindingId)
+                : iterationValueOverrides?.[context.iterationIndex];
               if (frame.loopScopeId !== mutationOwner.scopeId || frame.iterationBindingId !== iterationBindingId ||
                   observedExit !== context.iterationIndex || frame.iterationIndex !== context.iterationIndex ||
-                  binder !== (selectedCollectionLeaf ? prepared : context.iterationValue)) {
+                  binder !== (selectedCollectionLeaf && !recordFieldWitness ? prepared : context.iterationValue) ||
+                  (recordFieldWitness && frame.read(recordFieldWitness.bindingId) !== prepared)) {
                 localLoopCapture.finish("aborted");
                 return;
               }

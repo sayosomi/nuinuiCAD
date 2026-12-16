@@ -370,6 +370,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
       const warning: ReasonItem | undefined = notices.length ? { label: notices.join(" "), alwaysShow: true } : undefined;
       const visible: ResultItem[] = [];
       const distinguish = result.rows.length > 1 || result.rows[0]!.ordinal !== 0 || notices.length > 0;
+      const memberType = result.selector.collection?.valueType;
+      const isRecordFieldWitness = typeof memberType === "object" && memberType.kind === "recordField";
       showNextPage = () => {
         if (!selectionIsCurrent() || !proof || !proofIsCurrent(proof)) return close();
         const first = visible.length;
@@ -379,8 +381,9 @@ export const registerVscodeShowEvaluationResultFeature = ({
             ...(distinguish ? { documentationDetail: row.path
               ? `${text.iteration} ${row.path.map(step => step.ordinal + 1).join(" / ")} (${row.path.map((step, index, path) => index === path.length - 1 && row.member
                 ? loopMemberLabel(row.member) : numberText(step.binder)).join(" / ")})`
-              : `${text.iteration} ${row.ordinal + 1} (${row.member
-                ? loopMemberLabel(row.member) : numberText(row.binder)})` } : {})
+              : isRecordFieldWitness ? `${text.iteration} ${row.ordinal + 1}`
+                : `${text.iteration} ${row.ordinal + 1} (${row.member
+                  ? loopMemberLabel(row.member) : numberText(row.binder)})` } : {})
           }));
         }
         more = visible.length < result.rows.length ? { label: text.more, alwaysShow: true } : undefined;

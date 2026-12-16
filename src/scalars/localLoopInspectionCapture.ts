@@ -64,14 +64,39 @@ export const localLoopMemberTypeMatches = (
   expected: MemberType, actual: ScalarEvaluation["type"] | undefined
 ): boolean => typeof expected === "string" ? actual?.kind === expected
   : expected.kind === "optional" ? actual?.kind === "optional" && actual.valueType.kind === "number"
-    : actual?.kind === "choice" && scalarTypesEqual(expected, actual);
+    : expected.kind === "recordField" ? actual?.kind === "number"
+      : actual?.kind === "choice" && scalarTypesEqual(expected, actual);
 
 export const localLoopMemberMatches = (expected: MemberType, value: ScalarValue): boolean => {
   if (value.kind === "number" && !Number.isFinite(value.value)) return false;
   if (typeof expected === "string") {
     return (value.kind === "number" || value.kind === "boolean" || value.kind === "string") && validValue(value, expected);
   }
-  return scalarValueMatchesType(expected, value);
+  return expected.kind === "recordField" ? value.kind === "number" : scalarValueMatchesType(expected, value);
+};
+
+/** Runtime independently verifies the selected initializer reads the projected field. */
+export const orderedRecordInspectionRootMatches = (root: TypedScalarExpression | undefined, bindingId: string): boolean => {
+  if (!root) return false;
+  const pending = [root];
+  let count = 0;
+  let found = false;
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (++count + pending.length > nodeLimit || node.type?.kind !== "number") return false;
+    switch (node.kind) {
+      case "numberLiteral": break;
+      case "reference":
+        if (!node.bindingId) return false;
+        found ||= node.bindingId === bindingId;
+        break;
+      case "unary": pending.push(node.operand); break;
+      case "group": pending.push(node.expression); break;
+      case "binary": pending.push(node.right, node.left); break;
+      default: return false;
+    }
+  }
+  return found;
 };
 
 /**

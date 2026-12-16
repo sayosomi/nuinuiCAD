@@ -2872,3 +2872,28 @@ it.each([
     expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(labels[1]);
   } finally { await rust.dispose(); }
 });
+
+it("#2468 C1 distinguishes equal Record results without displaying Record members", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const declaration = "  const selected: number = item.x + 10";
+    const { fixture, run, request, pickers } = setup([
+      "nui 1", "record Pair(x: number, label: string)",
+      'const entries: Pair[] = [Pair(x: 1, label: "one"), Pair(x: 1, label: "two")]',
+      "for item in entries {", declaration, "  point Result = coordinate(x: selected, y: 0)", "}"
+    ].join("\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    fixture.editor.selection.active = { line: 4, character: declaration.indexOf("selected") };
+    await run();
+    const picker = pickers[0]!;
+    expect(picker.items).toMatchObject([1, 2].map(ordinal =>
+      ({ label: "11", description: "= item.x + 10", detail: `Iteration ${ordinal}` })));
+    expect(request).toHaveBeenCalledOnce();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    picker.select(1);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("11");
+  } finally { await rust.dispose(); }
+});

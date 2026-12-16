@@ -357,12 +357,113 @@ impl ConditionAddress {
     }
 }
 
+struct RecordFieldWitness {
+    binding_id: String,
+    record_statement_id: String,
+    field_index: u64,
+}
+
+impl RecordFieldWitness {
+    fn parse(value: &Value) -> Option<Self> {
+        let fields = value.as_object()?;
+        let binding_id = fields.get("bindingId")?.as_str()?;
+        let record_statement_id = fields.get("recordStatementId")?.as_str()?;
+        let field_index = fields.get("fieldIndex")?.as_u64()?;
+        (fields.len() == 4
+            && !binding_id.is_empty()
+            && binding_id.len() <= MAX_BYTES
+            && !record_statement_id.is_empty()
+            && record_statement_id.len() <= MAX_BYTES
+            && field_index <= 9_007_199_254_740_991)
+            .then(|| Self {
+                binding_id: binding_id.into(),
+                record_statement_id: record_statement_id.into(),
+                field_index,
+            })
+    }
+
+    fn matches_element(&self, element: &Value) -> bool {
+        let descriptor_matches = |field: &Value| {
+            field["recordStatementId"].as_str() == Some(&self.record_statement_id)
+                && field["fieldIndex"].as_u64() == Some(self.field_index)
+        };
+        let projection = &element["iterationRecordProjection"];
+        let authored = &element["iterationElementValueType"];
+        authored["kind"] == "record"
+            && authored["identity"].as_str() == Some(&self.record_statement_id)
+            && projection["typeIdentity"].as_str() == Some(&self.record_statement_id)
+            && projection["fields"]
+                .as_array()
+                .is_some_and(|fields| match fields.as_slice() {
+                    [field] => {
+                        field["bindingId"].as_str() == Some(&self.binding_id)
+                            && field["type"]["kind"] == "number"
+                            && descriptor_matches(field)
+                            && field["fieldPath"].as_array().is_some_and(|path| {
+                                match path.as_slice() {
+                                    [leaf] => descriptor_matches(leaf),
+                                    _ => false,
+                                }
+                            })
+                    }
+                    _ => false,
+                })
+    }
+
+    fn matches_root(&self, root: &TypedScalarExpression) -> bool {
+        let mut pending = vec![root];
+        let mut count = 0;
+        let mut found = false;
+        while let Some(node) = pending.pop() {
+            count += 1;
+            if count + pending.len() > MAX_NODES {
+                return false;
+            }
+            match node {
+                TypedScalarExpression::NumberLiteral {
+                    r#type: ScalarType::Number,
+                    ..
+                } => {}
+                TypedScalarExpression::Reference {
+                    binding_id: Some(binding),
+                    r#type: Some(ScalarType::Number),
+                    ..
+                } => {
+                    found |= binding == &self.binding_id;
+                }
+                TypedScalarExpression::Unary {
+                    operand,
+                    r#type: Some(ScalarType::Number),
+                    ..
+                } => pending.push(operand),
+                TypedScalarExpression::Group {
+                    expression,
+                    r#type: Some(ScalarType::Number),
+                    ..
+                } => pending.push(expression),
+                TypedScalarExpression::Binary {
+                    left,
+                    right,
+                    r#type: Some(ScalarType::Number),
+                    ..
+                } => {
+                    pending.push(right);
+                    pending.push(left);
+                }
+                _ => return false,
+            }
+        }
+        found
+    }
+}
+
 pub(crate) struct LocalLoopInspection {
     selector: Value,
     owner: String,
     module_instance: Option<String>,
     ordered_document: bool,
     collection: Option<(String, ScalarType)>,
+    record_field: Option<RecordFieldWitness>,
     ancestor: Option<AncestorState>,
     address: Option<LocalConstAddress>,
     condition: Option<ConditionAddress>,
@@ -433,6 +534,7 @@ impl LocalLoopInspection {
         {
             return None;
         }
+        let mut record_field = None;
         let collection = if let Some(value) = fields.get("collection") {
             let value = value.as_object()?;
             let id = value.get("valueId")?.as_str()?;
@@ -444,6 +546,10 @@ impl LocalLoopInspection {
                 Some("number") => ScalarType::Number,
                 Some("boolean") => ScalarType::Boolean,
                 Some("string") => ScalarType::String,
+                None if wire_type["kind"] == "recordField" => {
+                    record_field = Some(RecordFieldWitness::parse(wire_type)?);
+                    ScalarType::Number
+                }
                 None if wire_type["kind"] == "choice"
                     || wire_type["kind"] == "optional"
                         && wire_type.pointer("/valueType/kind").and_then(Value::as_str)
@@ -482,6 +588,16 @@ impl LocalLoopInspection {
             || !address
                 .as_ref()
                 .is_some_and(|address| address.lexical.is_none()))
+        {
+            return None;
+        }
+        if record_field.is_some()
+            && (!ordered_document
+                || module_instance.is_some()
+                || fields.contains_key("ancestor")
+                || !address.as_ref().is_some_and(|address| {
+                    address.lexical.is_none() && address.expected == ScalarType::Number
+                }))
         {
             return None;
         }
@@ -560,6 +676,7 @@ impl LocalLoopInspection {
             module_instance: module_instance.map(str::to_owned),
             ordered_document,
             collection,
+            record_field,
             ancestor,
             address,
             condition,
@@ -618,6 +735,7 @@ impl LocalLoopInspection {
             || self.finished
             || !self.source_matches(template, count, scalar_overrides, parent_depth.is_none())
             || (route == Route::Ordered && !self.ordered_document)
+            || (self.record_field.is_some() && route != Route::Ordered)
         {
             self.invalidate();
             return Observation::None;
@@ -763,9 +881,13 @@ impl LocalLoopInspection {
                 .and_then(Value::as_str)
                 .is_some()
                 && element["iterationSourceValueId"].as_str() == Some(value_id)
-                && exact_type("iterationElementType")
-                && exact_type("iterationElementValueType")
-                && (scalar_overrides || count == 0)
+                && if let Some(witness) = &self.record_field {
+                    !scalar_overrides && witness.matches_element(element)
+                } else {
+                    exact_type("iterationElementType")
+                        && exact_type("iterationElementValueType")
+                        && (scalar_overrides || count == 0)
+                }
         } else {
             !scalar_overrides
                 && [
@@ -1035,6 +1157,18 @@ impl LocalLoopInspection {
         .flatten()
     }
 
+    pub(crate) fn matches_ordered_const_root(&self, root: &TypedScalarExpression) -> bool {
+        self.record_field
+            .as_ref()
+            .map_or(true, |witness| witness.matches_root(root))
+    }
+
+    pub(crate) fn record_field_binding(&self) -> Option<&str> {
+        self.record_field
+            .as_ref()
+            .map(|witness| witness.binding_id.as_str())
+    }
+
     pub(crate) fn set_ordered_const_proof(&mut self, proven: bool) {
         self.ordered_const_proven = proven;
     }
@@ -1074,6 +1208,7 @@ impl LocalLoopInspection {
         owner: &str,
         context: &ForGroupIterationContext<'_, Statement>,
         actual: Option<super::scalars::LoopRead<&ScalarEvaluation>>,
+        projected_field: Option<&ScalarEvaluation>,
         read_local: impl FnOnce(&str) -> Option<&'a ScalarEvaluation>,
     ) {
         if self
@@ -1105,11 +1240,18 @@ impl LocalLoopInspection {
         }
         let actual_member = match actual {
             Some(super::scalars::LoopRead::Iteration(number))
+                if self.record_field.is_some() && number == binder && projected_field.is_some() =>
+            {
+                projected_field
+            }
+            Some(super::scalars::LoopRead::Iteration(number))
                 if self.collection.is_none() && number == binder =>
             {
                 None
             }
-            Some(super::scalars::LoopRead::TypedIteration(value)) if self.collection.is_some() => {
+            Some(super::scalars::LoopRead::TypedIteration(value))
+                if self.collection.is_some() && self.record_field.is_none() =>
+            {
                 Some(value)
             }
             _ => return self.invalidate(),

@@ -4498,23 +4498,80 @@ describe("#2468 C1/C2 nonprimitive admission boundaries", () => {
     `  const selected: number = ${read}`, "  point Result = coordinate(x: selected, y: 0)", "}",
   ].join("\n");
 
-  it("keeps a nominal record binder rejected before inspection if its scalar initializer is not produced", () => {
+  it("admits only the scoped projected Number from the actual ordered Record frame", async () => {
     const source = loop([
       "record Pair(x: number, label: string)",
       'const entries: Pair[] = [Pair(x: 1, label: "one"), Pair(x: 2, label: "two")]',
-    ], "item.x + 10");
-    expect(() => fixtureFromSource(source, true)).toThrow(/eligible binding .* lacks a typed initializer/u);
+    ], "item.x + 10").replace("  point Result", "  const unrelated: number = 99\n  point Result");
+    const fixture = fixtureFromSource(source, true);
+    const opts = optionsFor(fixture);
+    expect(opts.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    const doc = fixture.compiled!.doc;
+    const line = source.split("\n").findIndex(text => text.includes("const selected"));
+    const authored = source.split("\n")[line]!;
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, opts));
+      expect(baseline.errors).toEqual([]);
+      for (const [token, values] of [["selected", [11, 12]], ["x +", [1, 2]]] as const) {
+        const site = queryDslLocalRangeInspectionSite(doc, { line, character: authored.indexOf(token) });
+        if (!site) throw new Error("missing exact record field inspection site");
+        const selector = localLoopInspectionSelectorFor(site);
+        const witness = selector.collection?.valueType;
+        if (!witness || typeof witness !== "object" || witness.kind !== "recordField") throw new Error("missing field witness");
+        const request = { ...opts, localLoopInspectionSelector: selector };
+        const { localLoopInspectionResult, ...ordinary } = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, request));
+        expect(ordinary).toEqual(baseline);
+        expect(localLoopInspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, request).localLoopInspectionResult);
+        expect(evaluationPayloadToResult({ ...ordinary, localLoopInspectionResult }).localLoopInspectionResult).toMatchObject({
+          status: "complete", rows: values.map((value, ordinal) => ({
+            ordinal, binder: ordinal, route: "ordered", terminal: "committed",
+            member: { kind: "number", value: ordinal + 1 }, value: { kind: "number", value }
+          }))
+        });
+        const unrelatedLine = source.split("\n").findIndex(text => text.includes("const unrelated"));
+        expect(queryDslLocalRangeInspectionSite(doc, { line: unrelatedLine,
+          character: source.split("\n")[unrelatedLine]!.indexOf("unrelated") })).toBeNull();
+        const unrelatedId = doc.statementMap!.statementIdByStatementIndex!.get(unrelatedLine)!;
+        const unrelated = opts.bindingVersions?.versionsById.get(unrelatedId);
+        if (!unrelated?.initializer) throw new Error("missing unrelated const control");
+        const wrongConst = { ...opts, localLoopInspectionSelector: {
+          ...selector, selected: { kind: "const-name" as const, bindingId: unrelated.bindingId,
+            statementId: unrelatedId, sourceOrder: unrelated.sourceOrder, valueType: "number" as const,
+            rootSpan: unrelated.initializer.span, targetSpan: unrelated.initializer.span, targetPath: [] }
+        } };
+        expect(await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, wrongConst))).toEqual(baseline);
+        expect(evaluateElementsReferencePayload(fixture.elements, wrongConst)).not.toHaveProperty("localLoopInspectionResult");
+        for (const valueType of [
+          { ...witness, fieldIndex: 1 },
+          { ...witness, recordStatementId: "unrelated-record" },
+          { ...witness, bindingId: "unrelated-field" },
+        ]) {
+          const wrong = { ...opts, localLoopInspectionSelector: {
+            ...selector, collection: { valueId: selector.collection!.valueId, valueType }
+          } };
+          expect(await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, wrong))).toEqual(baseline);
+          expect(evaluateElementsReferencePayload(fixture.elements, wrong)).not.toHaveProperty("localLoopInspectionResult");
+        }
+      }
+    } finally { await rust.dispose(); }
   });
 
   it.each([
     [ ["const entries: point[] = [(1, 2), (2, 4)]"], "item#x + 10" ],
     [ ["line A = segment(start: (0, 0), end: (1, 0))", "line B = segment(start: (0, 0), end: (2, 0))",
       "const entries: line[] = [A, B]"], "item#length + 10" ],
-  ] as const)("retains the current geometry-member compiler refusal", (declarations, read) => {
-    expect(compileFreshCanonicalText(loop(declarations, read))).toMatchObject({
-      status: "fatal",
-      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "geometry-property-invalid" })]),
-    });
+  ] as const)("does not infer geometry inspection admission from the separately repaired compiler", (declarations, read) => {
+    const source = loop(declarations, read);
+    const fixture = fixtureFromSource(source, true);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    const lines = source.split("\n");
+    const line = lines.findIndex(text => text.includes("const selected"));
+    expect(queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+      line, character: lines[line]!.indexOf("selected") + 1
+    })).toBeNull();
   });
 
   it.each([

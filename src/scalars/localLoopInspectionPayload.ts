@@ -21,6 +21,8 @@ const exactMemberType = (value: unknown): value is MemberType => {
     return shape(value, ["kind", "valueType"]) && record(value.valueType) &&
       shape(value.valueType, ["kind"]) && value.valueType.kind === "number";
   }
+  if (value.kind === "recordField") return shape(value, ["kind", "bindingId", "recordStatementId", "fieldIndex"]) &&
+    id(value.bindingId) && id(value.recordStatementId) && natural(value.fieldIndex);
   if (value.kind !== "choice" || !shape(value, ["kind", "options"]) || !Array.isArray(value.options) ||
       !value.options.length || value.options.length > 256) return false;
   let remaining = maxBytes;
@@ -31,6 +33,8 @@ const exactMemberType = (value: unknown): value is MemberType => {
 const sameMemberType = (left: MemberType | undefined, right: MemberType | undefined): boolean =>
   left === right || typeof left === "object" && typeof right === "object" &&
     (left.kind === "optional" ? right.kind === "optional" && left.valueType.kind === right.valueType.kind
+      : left.kind === "recordField" ? right.kind === "recordField" && left.bindingId === right.bindingId &&
+        left.recordStatementId === right.recordStatementId && left.fieldIndex === right.fieldIndex
       : right.kind === "choice" && left.options.length === right.options.length &&
         left.options.every((option, index) => option === right.options[index]));
 
@@ -58,6 +62,8 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
     if (typeof value.collection.valueType === "object" &&
         ((selected.kind !== "const-name" && selected.kind !== "const-expression") ||
           Object.hasOwn(value, "ancestor") || Object.hasOwn(selected, "lexical"))) return undefined;
+    if (typeof value.collection.valueType === "object" && value.collection.valueType.kind === "recordField" &&
+        (!value.requiresExecutionOrdering || selected.valueType !== "number")) return undefined;
   }
   if (Object.hasOwn(value, "ancestor")) {
     const ancestor = value.ancestor;
@@ -141,6 +147,7 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
     if (type.kind === "optional") {
       return candidate.kind === "none" ? shape(candidate, ["kind"]) : validValue(candidate, "number", remaining);
     }
+    if (type.kind === "recordField") return validValue(candidate, "number", remaining);
     return shape(candidate, ["kind", "value", "options"]) && candidate.kind === "choice" &&
       typeof candidate.value === "string" && type.options.includes(candidate.value) &&
       Array.isArray(candidate.options) && candidate.options.length === type.options.length &&
@@ -156,7 +163,8 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
         (row.ordinal !== previousOrdinal + 1 && !value.unreached && !value.failed) ||
         typeof row.binder !== "number" || !Number.isFinite(row.binder) ||
         (route !== undefined && row.route !== route) ||
-        (selector.moduleInstanceId !== undefined && row.route !== "ordered") ||
+        ((selector.moduleInstanceId !== undefined || typeof memberType === "object" && memberType.kind === "recordField") &&
+          row.route !== "ordered") ||
         !(row.route === "generic" ? row.terminal === "retired" :
           row.route === "ordered" && row.terminal === "committed" && selector.requiresExecutionOrdering) ||
         !validValue(row.value, expected, maxBytes - total) ||
