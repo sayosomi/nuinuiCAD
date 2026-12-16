@@ -1950,6 +1950,63 @@ const moduleBodyEntryAt = (
     ? entry : null;
 };
 
+/** M1: borrow the authored fromPoint slot of an ordinary point offset in
+ * this closed Module; do not find a target through an instance's result. */
+export const localModuleBodyPointOffsetSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
+) => {
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (use?.kind !== "element" || use.category !== "point" || use.construction !== "offset" ||
+      use.extractPart || use.sourceRevision !== source.sourceRevision || !compiled.document ||
+      compiled.moduleRuntimeContext || !analysis || !namespace || !map || map.sourceRevision !== source.sourceRevision) return null;
+  const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
+  const authoredSpan = attributeValueSpan(use, "from");
+  if (!useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group" || !authoredSpan) return null;
+  let ownerScope = namespace.scopeIndex.scopes.get(useScope);
+  while (ownerScope?.kind === "group") {
+    ownerScope = ownerScope.parentId ? namespace.scopeIndex.scopes.get(ownerScope.parentId) : undefined;
+  }
+  if (ownerScope?.kind !== "module" || ownerScope.openingStatementIndex === null) return null;
+  const ownerIndex = ownerScope.openingStatementIndex;
+  const ownerId = map.statementIdByStatementIndex?.get(ownerIndex);
+  const owner = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
+  const id = map.statementIdByStatementIndex?.get(useIndex);
+  if (!ownerId || owner?.statementIndex !== ownerIndex || owner.statementId !== ownerId ||
+      map.statementIndexByStatementId?.get(ownerId) !== ownerIndex ||
+      !id || map.statementIndexByStatementId?.get(id) !== useIndex) return null;
+  const boundary = namespace.scopeIndex.scopes.get(owner.bodyScopeId);
+  if (boundary?.kind !== "module" || boundary.openingStatementIndex !== ownerIndex) return null;
+  const entry = moduleBodyEntryAt(owner.bodyStatements, useIndex, id, use.kind, analysis.documentId);
+  const slots = entry?.geometryReferences.filter(slot => !slot.runtimeOnly && slot.parameterKey === "fromPoint" && sameSpan(slot.span, authoredSpan));
+  const reference = slots?.length === 1 ? slots[0]?.reference : undefined;
+  const target = reference?.target;
+  if (reference?.resolution !== "resolved" || reference.role !== "pointReference" ||
+      reference.expectedGeometryKind !== "point" || reference.coordinate !== null ||
+      !reference.nameSpan || !sameSpan(reference.nameSpan, authoredSpan) || !sameSpan(reference.span, authoredSpan) ||
+      target?.kind !== "sourceGeometry" || target.geometryKind !== "point" || target.pointKey !== undefined ||
+      target.stagePath?.length !== 1 || target.stagePath[0] !== "final" ||
+      (target.identity && (target.identity.documentId !== analysis.documentId || target.identity.localIdentity !== target.statementId)) ||
+      moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== ownerIndex ||
+      map.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
+      map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex) return null;
+  const physical = exactPhysicalSpan(compiled.spans, use, authoredSpan);
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== reference.source ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const parsed = parseDslSourceReference(reference.source);
+  if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.property !== null ||
+      parsed.reference.occurrenceIndex !== null || parsed.reference.pathText !== reference.source) return null;
+  const proof = resolveSourceLexicalPathSegments(namespace, useIndex, parsed.reference.path);
+  const declaration = proof.segments.at(-1);
+  if (proof.lookup.kind !== "resolved" || declaration?.kind !== "geometry" || declaration.statement.kind !== "element" ||
+      declaration.statement.extractPart || declaration.scopeId !== useScope ||
+      declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex) return null;
+  return { reference: parsed.reference, range, declaration, closedScopeId: owner.bodyScopeId, terminalNamespace: undefined };
+};
+
 /** M1's simple initializer uses the same authored body even if the closed
  * Module has never been instantiated. Only a directly checked numeric const
  * may use a different relative spelling here. */

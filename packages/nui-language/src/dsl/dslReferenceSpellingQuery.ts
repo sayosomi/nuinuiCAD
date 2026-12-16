@@ -1,7 +1,7 @@
 import { localModuleGeometryArgumentSpellingSiteAt } from "./dslReferenceSpellingModuleGeometryArgument";
 import { localModuleCalleeSpellingSiteAt } from "./dslReferenceSpellingModuleCallee";
 import { moduleExportReferenceSpellingEdits } from "./dslReferenceSpellingModuleExport";
-import { localGeneratedPropertySpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, moduleRecipePropertySpellingSiteAt, rootModuleNumericArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
+import { localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, moduleRecipePropertySpellingSiteAt, rootModuleNumericArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
 import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -77,6 +77,8 @@ export const queryDslReferenceSpellingEdits = (
   }
   const special = use?.kind === "element" && use.type === "symmetricCopyLine"
     ? mirrorCopySpellingSiteAt(source, compiled, useIndex, caret)
+    : use?.kind === "element" && use.construction === "offset" && use.enclosing
+      ? localModuleBodyPointOffsetSpellingSiteAt(source, compiled, use, useIndex, caret)
     : use?.kind === "transformation" ? moduleRecipePropertySpellingSiteAt(source, compiled, useIndex, caret)
       : use?.kind === "typedDeclaration" && use.enclosing ? localGeneratedPropertySpellingSiteAt(source, compiled, useIndex, caret) ??
         localModuleConstInitializerSpellingSiteAt(source, compiled, useIndex, caret)
