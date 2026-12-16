@@ -410,9 +410,11 @@ fn validate_typed_expression_runtime_targets(
                             geometry_iteration_by_owner,
                         )
                     {
-                        return Err(payload_error(
-                            "numeric binding typedExpression geometry property is not owned by the consumer's lexical forGroup",
-                        ));
+                        // Preserve the existing Point rejection reason for x/y payloads.
+                        return Err(payload_error(match property.as_str() {
+                            "x" | "y" => "numeric binding typedExpression point binder is not owned by the consumer's lexical forGroup",
+                            _ => "numeric binding typedExpression geometry property is not owned by the consumer's lexical forGroup",
+                        }));
                     }
                     continue;
                 }
