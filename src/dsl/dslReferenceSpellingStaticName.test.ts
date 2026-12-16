@@ -80,3 +80,26 @@ it.each(["nameOf", "sourceName"] as const)("keeps the closed Module %s operand a
     }
   }
 });
+
+it.each([["Edge", "expand", "::Band::Edge"], ["::Band::Edge", "shorten", "Edge"]] as const)(
+  "keeps the folded name and exact named drawable behind %s", (form, direction, replacement) => {
+    const fixture = (value: string) => [
+      "nui 1", "line Edge = segment(start: (0, 0), end: (20, 0))", "group Band {",
+      "  line Edge = segment(start: (0, 0), end: (20, 0))", `  const Read: string = nameOf(${value}) // keep`, "}"
+    ].join("\n");
+    const before = fixture(form);
+    const from = before.indexOf("nameOf(") + "nameOf(".length;
+    const { compiled, query } = compile(before);
+    const edit = query(from + 1)[direction];
+    expect(edit).toEqual({ from, to: from + form.length, expectedText: form, newText: replacement });
+    const edited = before.slice(0, edit!.from) + edit!.newText + before.slice(edit!.to);
+    expect(edited).toBe(fixture(replacement));
+    for (const candidate of [compiled, compile(edited).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      expect(candidate.bindingVersions?.versionsById.get("n-name:4")?.initializer).toMatchObject({
+        kind: "stringLiteral", value: "Edge"
+      });
+      expect(candidate.staticNameReferencesByStatementIndex?.get(4)).toMatchObject([{ statementId: "n-name:3" }]);
+    }
+  }
+);

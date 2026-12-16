@@ -24,7 +24,8 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
       !compiled.document || compiled.moduleRuntimeContext || !analysis || !namespace || !ids || !indexes ||
       map?.sourceRevision !== source.sourceRevision) return null;
   const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
-  if (!useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group") return null;
+  const rootSupplied = useScope === namespace.scopeIndex.rootScopeId;
+  if (!useScope || (!rootSupplied && namespace.scopeIndex.scopes.get(useScope)?.kind !== "group")) return null;
   const id = ids.get(useIndex);
   const instance = id ? analysis.instancesByStatementId.get(id) : undefined;
   const callee = instance?.callee;
@@ -64,6 +65,7 @@ export const localModuleSuppliedArgumentSpellingSiteAt = (
   const suppliedDefaultableNumber = formal?.optional === false && formalType?.kind === "number" &&
     slotType?.kind === "number" && formal.defaultValue !== null && formal.defaultSpan !== null;
   const kind = optionalNumber ? "number" : formalType?.kind;
+  if (rootSupplied && (value?.kind !== "scalar" || kind !== "number")) return null;
   const same = (offset: { start: number; end: number } | null | undefined) =>
     offset?.start === arg.valueSpan.start && offset.end === arg.valueSpan.end;
   if (!binding || !formal || (!formal.required && !optionalNumber && !suppliedDefaultableNumber) ||

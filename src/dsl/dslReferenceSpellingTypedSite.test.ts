@@ -1184,8 +1184,20 @@ describe("#2121 M2 same-name numeric Module argument spelling", () => {
     const match = queryDslReferenceSpellingEdits(f.source, f.compiled, at + 3);
     expect(match).toEqual({ shorten: { from: at, to: at + 6, expectedText: "::base", newText: "base" } });
     const foreign = fixture(form("other: ::base, base: 2"));
-    expect(queryDslReferenceSpellingEdits(foreign.source, foreign.compiled, foreign.source.normalizedSource.indexOf("::base") + 3))
-      .toEqual({});
+    const foreignAt = foreign.source.normalizedSource.indexOf("::base");
+    const foreignEdit = queryDslReferenceSpellingEdits(foreign.source, foreign.compiled, foreignAt + 3);
+    expect(foreignEdit).toEqual({
+      shorten: { from: foreignAt, to: foreignAt + 6, expectedText: "::base", newText: "base" }
+    });
+    const after = fixture(form("other: base, base: 2"));
+    const argsFor = (compiled: ReturnType<typeof fixture>["compiled"]) => {
+      expect(compiled.diagnostics).toEqual([]);
+      const other = compiled.moduleSemanticAnalysis?.instances[0]?.parameterBindings.find(slot => slot.parameterName === "other");
+      expect(other?.argumentLabel).toBe("other");
+      return other?.value?.kind === "scalar" ? other.value.expression.references[0]?.target : undefined;
+    };
+    expect(argsFor(foreign.compiled)).toMatchObject({ kind: "documentBinding" });
+    expect(argsFor(after.compiled)).toEqual(argsFor(foreign.compiled));
   });
 
   it("does not concatenate a compact named argument colon with ::", () => {

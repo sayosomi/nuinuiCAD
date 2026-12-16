@@ -298,3 +298,25 @@ it("keeps a reordered measurement endpoint role and its preceding recipe prefix"
     ]);
   }
 });
+
+it("does not look up the lexical names of unselected measurement roles", () => {
+  const normalizedSource = measure(0, "Guide", true);
+  const { compiled } = compile(normalizedSource);
+  const namespace = compiled.sourceLexicalNamespace!;
+  const lookups: string[] = [];
+  const declarationsByScopeAndName = new Map([...namespace.declarationsByScopeAndName].map(([scope, names]) => {
+    const observed = new Map(names);
+    observed.get = name => {
+      lookups.push(name);
+      return names.get(name);
+    };
+    return [scope, observed] as const;
+  }));
+  const found = queryDslReferenceSpellingEdits({ normalizedSource, sourceRevision: 1 },
+    { ...compiled, sourceLexicalNamespace: { ...namespace, declarationsByScopeAndName } },
+    normalizedSource.indexOf("path: Guide") + "path: G".length);
+  expect(found.expand?.newText).toBe("Band::Guide");
+  expect(lookups).toContain("Guide");
+  expect(lookups).not.toContain("P");
+  expect(lookups).not.toContain("Q");
+});

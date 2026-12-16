@@ -3054,26 +3054,30 @@ const moduleRecipeMeasurementSpellingAt = (
     roles.add(operand.argumentIndex);
     const argument = call.args.find(candidate => candidate.kind === "named" && candidate.name === parameter.name);
     if (!argument || !sameSpan(argument.expression.span, operand.span)) return null;
-    const whole = exactPhysicalSpan(compiled.spans, use, operand.span);
     const name = exactPhysicalSpan(compiled.spans, use, ref.nameSpan);
     const range = name?.segments[0];
-    const full = whole?.segments[0];
-    if (!full || !range || whole?.sourceRevision !== source.sourceRevision || name?.sourceRevision !== source.sourceRevision ||
-        whole.segments.length !== 1 || name.segments.length !== 1 || full.from !== range.from) return null;
-    const spelling = source.normalizedSource.slice(full.from, full.to);
-    const plain = target.pointKey ? undefined : parseDslSourceReference(spelling);
-    const reference = target.pointKey ? parseDslAuthoredGeometryOperandReference(spelling)
-      : plain?.kind === "valid" ? plain.reference : null;
-    if (!reference || reference.path.absolute || reference.occurrenceIndex !== null ||
-        reference.property !== (target.pointKey ?? null) ||
-        reference.pathText !== source.normalizedSource.slice(range.from, range.to) ||
-        source.normalizedSource.slice(range.to, full.to) !== (target.pointKey ? `#${target.pointKey}` : "")) return null;
-    const proof = resolveSourceLexicalPath(namespace, useIndex, reference.path);
-    if (proof.kind !== "resolved" || proof.declaration.kind !== "geometry" ||
-        proof.declaration.statementId !== target.statementId || proof.declaration.statementIndex !== target.statementIndex) return null;
-    picks.push({ reference, declaration: proof.declaration, range, span: range });
+    if (!range || name?.sourceRevision !== source.sourceRevision || name.segments.length !== 1) return null;
+    picks.push({ operand, target, range, span: range });
   }
-  return selectDslCaretTarget(picks, caret, source.normalizedSource.length);
+  const selected = selectDslCaretTarget(picks, caret, source.normalizedSource.length);
+  if (!selected) return null;
+  const { operand, target, range } = selected;
+  const whole = exactPhysicalSpan(compiled.spans, use, operand.span);
+  const full = whole?.segments[0];
+  if (!full || whole?.sourceRevision !== source.sourceRevision ||
+      whole.segments.length !== 1 || full.from !== range.from) return null;
+  const spelling = source.normalizedSource.slice(full.from, full.to);
+  const plain = target.pointKey ? undefined : parseDslSourceReference(spelling);
+  const reference = target.pointKey ? parseDslAuthoredGeometryOperandReference(spelling)
+    : plain?.kind === "valid" ? plain.reference : null;
+  if (!reference || reference.path.absolute || reference.occurrenceIndex !== null ||
+      reference.property !== (target.pointKey ?? null) ||
+      reference.pathText !== source.normalizedSource.slice(range.from, range.to) ||
+      source.normalizedSource.slice(range.to, full.to) !== (target.pointKey ? `#${target.pointKey}` : "")) return null;
+  const proof = resolveSourceLexicalPath(namespace, useIndex, reference.path);
+  if (proof.kind !== "resolved" || proof.declaration.kind !== "geometry" ||
+      proof.declaration.statementId !== target.statementId || proof.declaration.statementIndex !== target.statementIndex) return null;
+  return { reference, declaration: proof.declaration, range, span: range };
 };
 
 /** The selected closed Module numeric slot is source-owned even when the
@@ -3905,11 +3909,20 @@ const rootFoldedNameOfSpellingSiteAt = (
     kind: "reference", name, span: proof.nameSpan, nameSpan: proof.nameSpan
   });
   const declaration = resolve(proof.name);
-  if (declaration?.kind !== "typedDeclaration" || declaration.statement.kind !== "typedDeclaration" ||
-      declaration.statement.bindingKind !== "const" || declaration.statementId !== proof.statementId ||
-      folded.initializer.value !== declaration.name ||
+  if (!declaration || declaration.statementId !== proof.statementId || folded.initializer.value !== declaration.name ||
+      map.statementIdByStatementIndex?.get(declaration.statementIndex) !== proof.statementId ||
       map.statementIndexByStatementId?.get(proof.statementId) !== declaration.statementIndex) return null;
-  const bindingProof = (name: string) => resolve(name)?.statementId === declaration.statementId;
+  if (declaration.kind === "geometry") {
+    const elementId = map.elementIdByStatementIndex.get(declaration.statementIndex);
+    if (declaration.statement.kind !== "element" || declaration.statement.extractPart || !elementId ||
+        map.byElementId.get(elementId)?.statementIndex !== declaration.statementIndex ||
+        compiled.sourceElementsByStatementIndex.get(declaration.statementIndex)?.id !== elementId) return null;
+  } else if (declaration.kind !== "typedDeclaration" || declaration.statement.kind !== "typedDeclaration" ||
+      declaration.statement.bindingKind !== "const") return null;
+  const bindingProof = (name: string) => {
+    const candidate = resolve(name);
+    return candidate?.kind === declaration.kind && candidate.statementId === declaration.statementId;
+  };
   return { reference: parsed.reference, range, declaration, bindingProof };
 };
 
