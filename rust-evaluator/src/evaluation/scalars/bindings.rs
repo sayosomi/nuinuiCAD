@@ -153,6 +153,15 @@ fn is_transient_unavailable_evaluation(evaluation: &ScalarEvaluation) -> bool {
 }
 
 pub(crate) trait ScalarDocumentBindingResolver {
+    fn inspect_retired_local(
+        &self,
+        _address: &crate::evaluation::local_loop_inspection::LocalConstAddress,
+        _owner_binding_id: &str,
+        _byte_budget: usize,
+    ) -> crate::evaluation::local_loop_inspection::Observed {
+        crate::evaluation::local_loop_inspection::Observed::Unproven
+    }
+
     fn defer_geometry_materialization(
         &self,
         _demand: super::geometry_builtin_runtime::GeometryMaterializationDemand,
@@ -382,6 +391,7 @@ pub(crate) struct ScalarBindingResolver<'a> {
     suspended_frames: RefCell<Option<Vec<BindingEvaluationFrame<'a>>>>,
     inspection_selector: Option<&'a InspectionSelector>,
     inspection: RefCell<Option<InspectionFrame>>,
+    local_probe_failure: std::cell::Cell<Option<bool>>,
 
     program: &'a ValidatedScalarProgram,
     statement_by_binding_id: Rc<HashMap<&'a str, &'a ValidatedScalarProgramStatement>>,
@@ -464,6 +474,7 @@ impl<'a> ScalarBindingResolver<'a> {
             suspended_frames: RefCell::new(None),
             inspection_selector: None,
             inspection: RefCell::new(None),
+            local_probe_failure: std::cell::Cell::new(None),
             statement_by_binding_id,
             iteration_owner_ids,
             iteration,
@@ -582,6 +593,33 @@ impl<'a> ScalarBindingResolver<'a> {
                 .and_then(|selector| {
                     self.inspection.borrow_mut().take();
                     InspectionFrame::new(selector, statement.initializer.as_ref().ok()?, state)
+                })
+                .or_else(|| {
+                    use crate::evaluation::local_loop_inspection::LocalProbe;
+                    let iteration = self.iteration.as_ref()?;
+                    if iteration.owner_binding_ids.len() != 1 {
+                        return None;
+                    }
+                    let owner = statement.iteration_owner_binding_id.as_ref()?;
+                    let probe = state.local_loop_inspection.as_ref()?.generic_probe(
+                        &statement.binding_id,
+                        owner,
+                        statement.source_order,
+                        &statement.declared_type,
+                        statement.initializer.as_ref().ok()?,
+                        state,
+                    )?;
+                    match probe {
+                        LocalProbe::Frame(frame) => Some(frame),
+                        LocalProbe::Budget => {
+                            self.local_probe_failure.set(Some(true));
+                            None
+                        }
+                        LocalProbe::Unproven => {
+                            self.local_probe_failure.set(Some(false));
+                            None
+                        }
+                    }
                 });
             (
                 statement,
@@ -661,7 +699,11 @@ impl<'a> ScalarBindingResolver<'a> {
                 self.cache
                     .borrow_mut()
                     .insert(statement.binding_id.clone(), evaluation.clone());
-                if matches!(evaluation, ScalarEvaluation::Ok { .. }) {
+                if matches!(evaluation, ScalarEvaluation::Ok { .. })
+                    || capture
+                        .as_ref()
+                        .is_some_and(InspectionFrame::is_loop_occurrence)
+                {
                     if let Some(capture) = capture.take() {
                         #[cfg(test)]
                         super::inspection::record_test_count(2);
@@ -1575,6 +1617,39 @@ impl<'a> ScalarBindingResolver<'a> {
 }
 
 impl ScalarDocumentBindingResolver for ScalarBindingResolver<'_> {
+    fn inspect_retired_local(
+        &self,
+        address: &crate::evaluation::local_loop_inspection::LocalConstAddress,
+        owner_binding_id: &str,
+        byte_budget: usize,
+    ) -> crate::evaluation::local_loop_inspection::Observed {
+        use crate::evaluation::local_loop_inspection::Observed;
+        let binding = &address.selector.binding_id;
+        let Some(statement) = self.statement_by_binding_id.get(binding.as_str()) else {
+            return Observed::Unproven;
+        };
+        if !self
+            .iteration
+            .as_ref()
+            .is_some_and(|frame| frame.owner_binding_ids.contains(owner_binding_id))
+            || statement.iteration_owner_binding_id.as_deref() != Some(owner_binding_id)
+            || !statement.initializer.as_ref().is_ok_and(|root| {
+                address.matches(statement.source_order, &statement.declared_type, root)
+            })
+        {
+            return Observed::Unproven;
+        }
+        if address.expression {
+            address.observe_partial(
+                self.cache.borrow().get(binding),
+                self.inspection.borrow().as_ref(),
+                self.local_probe_failure.get(),
+            )
+        } else {
+            address.observe(self.cache.borrow().get(binding), byte_budget)
+        }
+    }
+
     fn defer_geometry_materialization(
         &self,
         demand: super::geometry_builtin_runtime::GeometryMaterializationDemand,

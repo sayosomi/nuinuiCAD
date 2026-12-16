@@ -76,3 +76,25 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
   }
   return value as LocalLoopInspectionResult;
 };
+
+export const sameLocalLoopInspectionSelector = (
+  left: LocalLoopInspectionSelector | undefined, right: LocalLoopInspectionSelector | undefined
+): boolean => {
+  if (left === right) return true;
+  if (!left || !right || left.ownerElementId !== right.ownerElementId ||
+      left.ownerStatementId !== right.ownerStatementId || left.scopeId !== right.scopeId ||
+      left.iterationBindingId !== right.iterationBindingId ||
+      left.requiresExecutionOrdering !== right.requiresExecutionOrdering ||
+      left.selected.kind !== right.selected.kind) return false;
+  const a = left.selected;
+  const b = right.selected;
+  if (a.kind === "binder" || b.kind === "binder") return a.kind === b.kind;
+  return a.bindingId === b.bindingId && a.statementId === b.statementId &&
+    a.sourceOrder === b.sourceOrder && a.valueType === b.valueType &&
+    a.rootSpan.start === b.rootSpan.start && a.rootSpan.end === b.rootSpan.end &&
+    a.targetSpan.start === b.targetSpan.start && a.targetSpan.end === b.targetSpan.end &&
+    a.targetPath.length === b.targetPath.length && a.targetPath.every((role, index) => {
+      const other = b.targetPath[index]!;
+      return role.role === other.role && (!("index" in role) || "index" in other && role.index === other.index);
+    });
+};

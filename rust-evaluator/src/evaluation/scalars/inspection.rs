@@ -9,6 +9,7 @@ use super::types::{
 use crate::evaluation::types::{element_type, EvaluationState, GeometryValueOccurrence};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
@@ -616,6 +617,11 @@ fn selector_bound(
 }
 
 impl InspectionSelector {
+    pub(crate) fn matches_root(&self, expression: &TypedScalarExpression) -> bool {
+        super::condition_evaluation_trace::node_span(expression)
+            == (self.root_span.start, self.root_span.end)
+    }
+
     pub(crate) fn parse(input: &Value) -> Option<Self> {
         let fields = input.as_object()?;
         let mode = fields.get("mode")?.as_str()?;
@@ -1269,6 +1275,22 @@ pub(crate) struct InspectionFrame {
     enclosing_optional: Vec<(usize, usize, usize)>,
     retained: usize,
     rejected: bool,
+    byte_limit: usize,
+    exhausted: bool,
+    loop_occurrence: bool,
+}
+
+pub(crate) struct OccurrenceBudget {
+    pub(crate) nodes: usize,
+    pub(crate) bytes: usize,
+    pub(crate) exhausted: Cell<bool>,
+}
+
+pub(crate) enum OccurrenceValue {
+    Value(Value),
+    Unreached,
+    Budget,
+    Unproven,
 }
 
 enum InspectionLane {
@@ -1313,6 +1335,7 @@ impl InspectionFrame {
             prove_drawable,
             lane,
             MAX_NODES,
+            None,
         )
     }
 
@@ -1334,6 +1357,7 @@ impl InspectionFrame {
             drawable_provenance(state),
             InspectionLane::Drawable,
             MAX_NODES,
+            None,
         )
     }
 
@@ -1352,9 +1376,34 @@ impl InspectionFrame {
             |_| false,
             InspectionLane::Transformation,
             MAX_NODES.checked_sub(selector.targets.len())?,
+            None,
         )
     }
 
+    pub(crate) fn for_loop_occurrence(
+        selector: &InspectionSelector,
+        root: &Node,
+        state: &EvaluationState,
+        budget: &OccurrenceBudget,
+    ) -> Option<Self> {
+        let lane = if selector.mode == InspectionMode::Ordinary {
+            InspectionLane::Ordinary
+        } else {
+            InspectionLane::OrderedLocal
+        };
+        Self::with_address(
+            selector.root_span,
+            &selector.target_path,
+            selector.target_span,
+            root,
+            drawable_provenance(state),
+            lane,
+            budget.nodes,
+            Some(budget),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn with_address(
         root_span: Span,
         target_path: &[Role],
@@ -1363,6 +1412,7 @@ impl InspectionFrame {
         mut prove_drawable: impl FnMut(&str) -> bool,
         lane: InspectionLane,
         node_budget: usize,
+        budget: Option<&OccurrenceBudget>,
     ) -> Option<Self> {
         let static_drawable_only = matches!(lane, InspectionLane::Drawable);
         let allow_collection =
@@ -1370,17 +1420,33 @@ impl InspectionFrame {
         let allow_optional = matches!(lane, InspectionLane::OrderedLocal);
         let ordinary_numeric =
             super::expression_evaluator::static_expression_type(root) == Some(ScalarType::Number);
-        let (span, _, _) = shape(root, ordinary_numeric, allow_collection, allow_optional)?;
-        if span != root_span {
+        let byte_limit = budget.map_or(MAX_BYTES, |limit| limit.bytes);
+        let limit_exceeded = || {
+            if let Some(limit) = budget {
+                limit.exhausted.set(true);
+            }
+        };
+        if super::condition_evaluation_trace::node_span(root) != (root_span.start, root_span.end) {
             return None;
         }
         let root_key = identity(root);
-        let mut pending = vec![(root, span)];
+        let mut pending = vec![(root, root_span)];
         let mut nodes = HashMap::new();
         let mut control_witnesses = HashMap::new();
         let mut optional_nodes = HashMap::new();
         let mut static_bytes = 0usize;
         while let Some((node, parent)) = pending.pop() {
+            if budget.is_some()
+                && match node {
+                    Node::Call { args, .. } => args.len(),
+                    Node::ValueMatch { arms, .. } => arms.len(),
+                    _ => 0,
+                } >= node_budget
+                    .saturating_sub(nodes.len() + control_witnesses.len() + pending.len())
+            {
+                limit_exceeded();
+                return None;
+            }
             let (span, ty, children) =
                 shape(node, ordinary_numeric, allow_collection, allow_optional)?;
             let prohibited_transform_node = matches!(lane, InspectionLane::Transformation)
@@ -1398,9 +1464,12 @@ impl InspectionFrame {
                     && !(allow_collection && collection_length_node(node))
                     && !geometry_provenance(node, &mut prove_drawable)
                 || control_witnesses.contains_key(&identity(node))
-                || nodes.len() + control_witnesses.len() + pending.len() + children.len()
-                    >= node_budget
             {
+                return None;
+            }
+            if nodes.len() + control_witnesses.len() + pending.len() + children.len() >= node_budget
+            {
+                limit_exceeded();
                 return None;
             }
             let refs = children
@@ -1419,7 +1488,8 @@ impl InspectionFrame {
                 } => {
                     for arm in arms {
                         static_bytes = static_bytes.checked_add(string_bound(&arm.label)?)?;
-                        if static_bytes > MAX_BYTES {
+                        if static_bytes > byte_limit {
+                            limit_exceeded();
                             return None;
                         }
                     }
@@ -1444,6 +1514,12 @@ impl InspectionFrame {
                     }
                     _ => return None,
                 };
+                if budget.is_some()
+                    && nodes.len() + control_witnesses.len() + pending.len() + 1 >= node_budget
+                {
+                    limit_exceeded();
+                    return None;
+                }
                 if !span.contains(witness_span)
                     || nodes.contains_key(&witness)
                     || control_witnesses.insert(witness, None).is_some()
@@ -1511,6 +1587,9 @@ impl InspectionFrame {
             enclosing_optional,
             retained: static_bytes,
             rejected: false,
+            byte_limit,
+            exhausted: false,
+            loop_occurrence: budget.is_some(),
         })
     }
 
@@ -1542,11 +1621,12 @@ impl InspectionFrame {
                             if let Some(bytes) = string_bound(value)
                                 .and_then(|bound| self.retained.checked_add(bound))
                             {
-                                if bytes <= MAX_BYTES {
+                                if bytes <= self.byte_limit {
                                     self.retained = bytes;
                                     *witness = Some(ControlWitness::Choice(value.clone()));
                                     return;
                                 }
+                                self.exhausted = true;
                             }
                         }
                         _ => {}
@@ -1566,13 +1646,52 @@ impl InspectionFrame {
                 .retained
                 .checked_add(if self.retained == 0 { 2 } else { 1 })?
                 .checked_add(value_bound(value)?)?;
-            if self.retained > MAX_BYTES {
+            if self.retained > self.byte_limit {
+                self.exhausted = true;
                 return None;
             }
             proof.value = Some(value.clone());
             Some(())
         };
         self.rejected = store().is_none();
+    }
+
+    pub(crate) fn is_loop_occurrence(&self) -> bool {
+        self.loop_occurrence
+    }
+
+    pub(crate) fn occurrence_nodes(&self) -> usize {
+        self.nodes.len() + self.control_witnesses.len()
+    }
+
+    pub(crate) fn occurrence_value(&self, published: &ScalarEvaluation) -> OccurrenceValue {
+        if self.exhausted {
+            return OccurrenceValue::Budget;
+        }
+        let ScalarEvaluation::Ok { r#type, value } = published else {
+            return OccurrenceValue::Unproven;
+        };
+        let Some(root) = self.nodes.get(&self.root) else {
+            return OccurrenceValue::Unproven;
+        };
+        if self.rejected
+            || root.value.as_ref() != Some(value)
+            || !super::scalar_payload::scalar_value_matches_type(r#type, value)
+        {
+            return OccurrenceValue::Unproven;
+        }
+        let Some(target) = self.nodes.get(&self.target) else {
+            return OccurrenceValue::Unproven;
+        };
+        if let Some(selected) = &target.value {
+            if value_bound(selected).is_some_and(|bytes| bytes <= self.byte_limit) {
+                OccurrenceValue::Value(value_json(selected))
+            } else {
+                OccurrenceValue::Budget
+            }
+        } else {
+            OccurrenceValue::Unreached
+        }
     }
 
     pub(crate) fn result(

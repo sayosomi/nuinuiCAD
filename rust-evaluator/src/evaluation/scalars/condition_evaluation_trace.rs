@@ -35,7 +35,7 @@ fn node_kind(node: &TypedScalarExpression) -> &'static str {
     }
 }
 
-fn node_span(node: &TypedScalarExpression) -> (usize, usize) {
+pub(super) fn node_span(node: &TypedScalarExpression) -> (usize, usize) {
     match node {
         TypedScalarExpression::NumberLiteral { span, .. }
         | TypedScalarExpression::StringLiteral { span, .. }

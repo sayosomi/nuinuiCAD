@@ -77,6 +77,7 @@ mod line_tangent_offset_point_evaluator;
 #[cfg(test)]
 mod line_tangent_offset_point_tests;
 mod line_transform;
+mod local_loop_inspection;
 #[cfg(test)]
 mod materialized_tests;
 mod math;
@@ -3724,6 +3725,18 @@ fn evaluate_document_input_with_scalar_program(
     let activities = effective_activity_by_runtime(&source_effective_drawing_modifier_runtime);
     let group_states = group_state_by_element_id(&input.elements, &activities);
     let mut state = EvaluationState {
+        local_loop_inspection: input
+            .inspection_selector
+            .as_ref()
+            .filter(|_| {
+                input.module_materialization.is_none() && input.evaluation_limit_index.is_none()
+            })
+            .and_then(|request| {
+                local_loop_inspection::LocalLoopInspection::parse(
+                    request,
+                    binding_versions.is_some(),
+                )
+            }),
         effective_style: source_effective_drawing_modifier_runtime,
         lazy_geometry_value_programs: input
             .geometry_value_program
@@ -6663,6 +6676,9 @@ fn evaluate_document_input_with_scalar_program(
         computed_scalar_bindings,
         computed_scalar_binding_versions,
         inspection_result,
+        local_loop_inspection_result: state
+            .local_loop_inspection
+            .and_then(local_loop_inspection::LocalLoopInspection::result),
     }
 }
 

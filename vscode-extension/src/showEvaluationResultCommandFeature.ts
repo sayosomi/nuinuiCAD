@@ -1,3 +1,5 @@
+import { localLoopInspectionSelectorFor, type LocalLoopInspectionResult, type LocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionCapture";
+import { sameLocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionPayload";
 import * as vscode from "vscode";
 import {
   queryDslConditionEvaluationResult,
@@ -5,6 +7,7 @@ import {
   queryDslDrawableNumericLiteralEvaluationResult,
   queryDslTransformationNumericEvaluationResult,
   queryDslEvaluationResult,
+  queryDslLocalRangeInspectionSite,
   queryDslDrawableEvaluationResult,
   queryDslDirectConstructionEvaluationResult,
   queryDslMaterializedGeometryOperandEvaluationResult,
@@ -157,13 +160,17 @@ const messages = {
     title: "Show Evaluation Result", busy: "Calculating…", close: "Close",
     unavailable: "The current Source document is not ready for evaluation.",
     unsupported: "Place the cursor on a supported const name, drawable name, or expression token, such as a coordinate or transformation argument.",
-    noValue: "No current evaluated value is available."
+    noValue: "No current evaluated value is available.",
+    more: "More…", iteration: "Iteration", limit: "Only the first values within the inspection limit are shown.",
+    unreached: "Some iterations did not reach this expression.", failed: "Evaluation failed in some iterations."
   },
   ja: {
     title: "計算結果を表示", busy: "計算中…", close: "閉じる",
     unavailable: "現在のソースは計算できる状態ではありません。",
     unsupported: "対応する図形やconstの名前、または座標や変形の引数など、式のトークンにカーソルを置いてください。",
-    noValue: "現在の計算結果を取得できませんでした。"
+    noValue: "現在の計算結果を取得できませんでした。",
+    more: "さらに表示…", iteration: "反復", limit: "表示できる上限までの結果です。",
+    unreached: "この式に到達しなかった反復があります。", failed: "計算に失敗した反復があります。"
   }
 } as const;
 
@@ -184,6 +191,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
   let closeActive: (() => void) | undefined;
   let flight: {
     captured: Capture; selector?: ScalarInspectionSelector; allowRustFallback: boolean;
+    loop?: LocalLoopInspectionSelector;
     selectedModuleInstanceIds?: readonly string[];
     waiter: () => boolean; joinable: boolean; result: Promise<NuiRuntimeEvaluationSnapshot | undefined>;
   } | undefined;
@@ -225,7 +233,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
 
   const start = (
     captured: Capture, selector: ScalarInspectionSelector | undefined,
-    allowRustFallback: boolean, waiter: () => boolean, selectedModuleInstanceIds?: readonly string[]
+    allowRustFallback: boolean, waiter: () => boolean, selectedModuleInstanceIds?: readonly string[],
+    localLoopInspection?: { caret: { line: number; character: number }; selector: LocalLoopInspectionSelector }
   ): NonNullable<typeof flight> => {
     const service = createNuiRuntimeEvaluationService({
       rustProcessOwner,
@@ -256,6 +265,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
         ...(graph ? { graphAuthority: graph } : {}),
         ...(allowRustFallback ? {} : { allowRustFallback: false }),
         ...(selector ? { inspectionSelector: selector } : {}),
+        ...(localLoopInspection ? { localLoopInspection } : {}),
         ...(selectedModuleInstanceIds ? { selectedModuleInstanceIds } : {})
       });
       if (graph && (!evaluated || !await verify())) {
@@ -271,7 +281,10 @@ export const registerVscodeShowEvaluationResultFeature = ({
       service.dispose();
       if (flight?.result === result) flight = undefined;
     });
-    const active = { captured, selector, allowRustFallback, waiter, joinable: true, result, selectedModuleInstanceIds };
+    const active = {
+      captured, selector, allowRustFallback, waiter, joinable: true, result, selectedModuleInstanceIds,
+      loop: localLoopInspection?.selector
+    };
     flight = active;
     return active;
   };
@@ -297,6 +310,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     let accepting = false;
     let ready: ReadonlySet<Item> | undefined;
     let reason: ReasonItem | undefined;
+    let more: ReasonItem | undefined;
+    let showNextPage: (() => void) | undefined;
     let proof: Capture | null = null;
 
     const close = () => {
@@ -336,12 +351,41 @@ export const registerVscodeShowEvaluationResultFeature = ({
     };
     const setResults = (rows: readonly SuccessRow[]) => publish({ kind: "success", rows });
     const setReason = (detail: string) => publish({ kind: "reason", detail });
+    const setLoopResults = (result: LocalLoopInspectionResult, expression: string) => {
+      const notices = [
+        ...(result.status === "truncated" ? [text.limit] : []),
+        ...(result.unreached ? [text.unreached] : []),
+        ...(result.failed ? [text.failed] : [])
+      ];
+      if (!result.rows.length) return setReason([text.noValue, ...notices].join(" "));
+      const warning: ReasonItem | undefined = notices.length ? { label: notices.join(" "), alwaysShow: true } : undefined;
+      const visible: ResultItem[] = [];
+      const distinguish = result.rows.length > 1 || result.rows[0]!.ordinal !== 0 || notices.length > 0;
+      showNextPage = () => {
+        if (!selectionIsCurrent() || !proof || !proofIsCurrent(proof)) return close();
+        const first = visible.length;
+        for (const row of result.rows.slice(first, first + 20)) {
+          visible.push(publishableResult({
+            ...successRowFor(row.value, { expression }),
+            ...(distinguish ? { documentationDetail: `${text.iteration} ${row.ordinal + 1} (${numberText(row.binder)})` } : {})
+          }));
+        }
+        more = visible.length < result.rows.length ? { label: text.more, alwaysShow: true } : undefined;
+        ready = new Set(visible);
+        picker.busy = false;
+        picker.placeholder = undefined;
+        picker.items = [...visible, ...(more ? [more] : []), ...(warning ? [warning] : [])];
+        picker.activeItems = visible.slice(first, first + 1);
+      };
+      showNextPage();
+    };
     listeners.push(
       picker.onDidHide(close),
       picker.onDidAccept(() => {
         if (accepting || closed || picker.busy || picker.selectedItems.length !== 1) return;
         const selected = picker.selectedItems[0]!;
         if (selected === reason) return close();
+        if (selected === more) return showNextPage?.();
         if (!ready?.has(selected) || selected.copy === undefined) return;
         accepting = true;
         const captured = proof;
@@ -395,7 +439,9 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const materialized = graph ? null : queryDslMaterializedGeometryOperandEvaluationResult(semantic, caret);
     const directConstruction = graph ? null : queryDslDirectConstructionEvaluationResult(semantic, caret);
     const geometryOffset = namedDrawable?.offset ?? immutable?.offset ?? materialized?.offset ?? directConstruction?.offset;
-    const target = geometryOffset === undefined ? scalarTarget : selectDslEvaluationResultCandidate([
+    const local = graph ? null : queryDslLocalRangeInspectionSite(semantic, caret);
+    const target = local ? { kind: "localRange" as const, value: local }
+      : geometryOffset === undefined ? scalarTarget : selectDslEvaluationResultCandidate([
       ...(namedDrawable ? [{ kind: "namedDrawable" as const, value: namedDrawable }] : []),
       ...(immutable ? [{ kind: "immutablePoint" as const, value: immutable }] : []),
       ...(materialized ? [{ kind: "materializedOperand" as const, value: materialized }] : []),
@@ -404,12 +450,14 @@ export const registerVscodeShowEvaluationResultFeature = ({
     ], geometryOffset, proof.semantic.sourceText.length);
     if (!target) return setReason(text.unsupported);
     const geometryTarget = target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction";
-    const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric";
-    const selector = geometryTarget ? undefined : target.value.selector;
+    const loop = target.kind === "localRange" ? localLoopInspectionSelectorFor(target.value) : undefined;
+    const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric" && !loop;
+    const selector = geometryTarget || target.kind === "localRange" ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
 
     while (flight && (!flight.joinable || !sameCapture(flight.captured, proof) ||
       flight.allowRustFallback !== allowRustFallback || !sameScalarInspectionSelector(flight.selector, selector) ||
+      !sameLocalLoopInspectionSelector(flight.loop, loop) ||
       !sameSelectedModuleInstances(flight.selectedModuleInstanceIds, selectedModuleInstanceIds))) {
       await flight.result;
       if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
@@ -419,11 +467,17 @@ export const registerVscodeShowEvaluationResultFeature = ({
       if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     }
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
-    const active = flight ?? start(proof, selector, allowRustFallback, selectionIsCurrent, selectedModuleInstanceIds);
+    const active = flight ?? start(proof, selector, allowRustFallback, selectionIsCurrent, selectedModuleInstanceIds,
+      loop ? { caret, selector: loop } : undefined);
     active.waiter = selectionIsCurrent;
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     if (!evaluated || !snapshotMatches(proof, evaluated)) return setReason(text.noValue);
+    if (target.kind === "localRange") {
+      const result = evaluated.evaluation.localLoopInspectionResult;
+      return result && sameLocalLoopInspectionSelector(loop, result.selector)
+        ? setLoopResults(result, target.value.expression) : setReason(text.noValue);
+    }
     if (target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction") {
       const rows = target.kind === "namedDrawable"
         ? drawableEvaluationResultRows(evaluated.evaluation, target.value.elementId, target.value.allowedKinds)
