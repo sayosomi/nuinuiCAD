@@ -191,3 +191,125 @@ it.each([false, true])("#2432 reports a selected failure only on its active occu
     }
   } finally { await rust.dispose(); }
 });
+
+describe("#2486 resolves an explicit generated index through its current loop frame", () => {
+  const cases = [
+    { index: "I", localValue: 0, expected: [10, 10], binding: "local" },
+    { index: "G::I", localValue: 0, expected: [10, 10], binding: "local" },
+    { index: "0", localValue: 0, expected: [10, 10], binding: "literal" },
+    { index: "::RootZero", localValue: 0, expected: [10, 10], binding: "root" },
+    { index: "I", localValue: -1, expected: [], binding: "local" },
+    { index: "I", localValue: 0.5, expected: [], binding: "local" },
+    { index: "I", localValue: 2, expected: [], binding: "local" }
+  ] as const;
+
+  it.each(cases)("uses $index with local I=$localValue", async ({ index, localValue, expected, binding }) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const I: number = 1",
+      "const RootZero: number = 0",
+      "for iteration in range(min: 0, max: 1, step: 1) {",
+      "  group G {",
+      "    line Mark = segment(start: (0, iteration), end: (10 + 10 * iteration, iteration))",
+      `    const I: number = ${localValue}`,
+      "    point FrameValue = coordinate(x: I, y: 1)",
+      `    const Read: number = Mark[${index}]#length`,
+      "    point Consumer = coordinate(x: Read, y: 0)",
+      "  }",
+      "}"
+    ].join("\n"), true);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const catalog = fixture.compiled!.doc.bindingAnalysis!.catalog;
+    const local = catalog.bindings.find(entry => entry.name === "I" && entry.effectiveScopeId !== catalog.scopeIndex.rootScopeId);
+    const decoy = catalog.bindings.find(entry => entry.name === "I" && entry.effectiveScopeId === catalog.scopeIndex.rootScopeId);
+    const root = catalog.bindings.find(entry => entry.name === "RootZero");
+    const read = catalog.bindings.find(entry => entry.name === "Read");
+    const loop = fixture.elements.find(element => element.type === "forGroup" && element.variableName === "iteration");
+    const mark = fixture.elements.find(element => element.name === "Mark");
+    const probe = fixture.elements.find(element => element.name === "FrameValue");
+    const consumer = fixture.elements.find(element => element.name === "Consumer");
+    if (!local || !decoy || !root || !read || !loop || !mark || !probe || !consumer) throw new Error("missing #2486 owner");
+    expect(local.id).not.toBe(decoy.id);
+    const wire = input.bindingVersions;
+    expect(wire?.forGroupOwners).toContainEqual(expect.objectContaining({
+      ownerStatementId: loop.id, iterationBindingId: `binding:iteration:${loop.id}`
+    }));
+    const frame = { scopeId: local.effectiveScopeId, control: {
+      kind: "forGroup", ownerChain: [expect.objectContaining({ kind: "forGroup", ownerStatementId: loop.id })]
+    } };
+    expect(wire?.versions.find(entry => entry.bindingId === local.id)).toMatchObject({
+      ...frame, initializer: localValue >= 0 ? { kind: "numberLiteral", value: localValue } : expect.any(Object)
+    });
+    const indexNode = binding === "literal" ? { kind: "numberLiteral", value: 0 }
+      : { kind: "reference", bindingId: binding === "local" ? local.id : root.id };
+    expect(wire?.versions.find(entry => entry.bindingId === read.id)).toMatchObject({
+      ...frame, initializer: { kind: "geometryProperty", forGroupOccurrenceTemplateElementId: mark.id,
+        forGroupOccurrenceIndex: indexNode, property: "length" }
+    });
+
+    const rust = immutableRust();
+    try {
+      const results = [
+        ["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
+        ["Rust", await rust.evaluateInput(input)]
+      ] as const;
+      for (const [engine, payload] of results) {
+        const result = evaluationPayloadToResult(payload);
+        const rows = (id: string) => result.forGroupGeneratedRows?.filter(row => row.templateElementId === id) ?? [];
+        const geometry = (id: string) => rows(id).map(row => result.computedGeometry.get(row.generatedElementId));
+        expect(rows(mark.id).map(row => row.occurrencePath.map(step => step.iterationIndex)), engine).toEqual([[0], [1]]);
+        expect(geometry(mark.id), engine).toMatchObject([
+          { kind: "line", start: { x: 0, y: 0 }, end: { x: 10, y: 0 } },
+          { kind: "line", start: { x: 0, y: 1 }, end: { x: 20, y: 1 } }
+        ]);
+        expect(geometry(probe.id), engine).toMatchObject([
+          { kind: "point", x: localValue, y: 1 }, { kind: "point", x: localValue, y: 1 }
+        ]);
+        const xs = geometry(consumer.id).flatMap(point => point?.kind === "point" ? [point.x] : []);
+        if (expected.length) expect(result.errors, engine).toEqual([]);
+        else {
+          expect(result.errors, engine).not.toEqual([]);
+          expect(result.errors.every(error => error.elementName.endsWith("Consumer")), engine).toBe(true);
+        }
+        expect(xs, engine).toEqual(expected);
+      }
+    } finally { await rust.dispose(); }
+  });
+});
+
+it("#2486 does not make a later occurrence available to an earlier loop-frame read", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "for iteration in range(min: 0, max: 1, step: 1) {",
+    "  group G {",
+    "    line Mark = segment(start: (0, iteration), end: (10 + 10 * iteration, iteration))",
+    "    const second: number = 1",
+    "    if (iteration == 0) {",
+    "      const Read: number = Mark[second]#length",
+    "      point Early = coordinate(x: Read, y: 0)",
+    "    }",
+    "  }",
+    "}"
+  ].join("\n"), true);
+  expect(fixture.compiled?.diagnostics).toEqual([]);
+  expect(isRustEligibleFixture(fixture)).toBe(true);
+  const options = optionsFor(fixture);
+  const input = buildRustEvaluationInput(fixture.elements, options);
+  const early = fixture.elements.find(element => element.name === "Early");
+  if (!early) throw new Error("missing early consumer");
+  const rust = immutableRust();
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(input)]) {
+      const result = evaluationPayloadToResult(payload);
+      const rows = result.forGroupGeneratedRows?.filter(row => row.templateElementId === early.id) ?? [];
+      expect(rows.every(row => !result.computedGeometry.has(row.generatedElementId))).toBe(true);
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]?.elementName).toMatch(/Early$/u);
+      expect(result.errors[0]?.message).not.toContain("binding");
+    }
+  } finally { await rust.dispose(); }
+});
