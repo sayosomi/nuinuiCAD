@@ -1066,8 +1066,14 @@ const selectionForInitializer = (
   if (classifyDslCaretHit(caretSpan(labelSpan ?? initializer), local, length) === "none" ||
       initializer.end - initializer.start > maxInspectionBytes || root.span.start < initializer.start ||
       root.span.end > initializer.end) return null;
+  // Reserve lexical work before scanning. Each emitted token must advance
+  // through at least one source code unit (including each fused postfix
+  // segment). The complete source width conservatively includes whitespace
+  // and bounded literal/reference lookahead. Leave ordinary queries on their
+  // existing byte- and node-bounded path.
+  if (charge && !charge(initializer.end - initializer.start)) return null;
   const { tokens, error } = tokenizeScalarExpression(logicalText, initializer, { rolePostfix: authoredReferenceRoles(compiled) });
-  if (error || (charge && !charge(tokens.length))) return null;
+  if (error) return null;
   // At most the exact terminal token and the adjacent inside token can own
   // this caret. Eligibility is proved against the AST before prioritization.
   const first = lowerBound(tokens.length, index => spanOf(tokens[index]!).end < local);

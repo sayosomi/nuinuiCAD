@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as expressionTokenizer from "../scalars/expressionTokenizer";
 import { compileFreshCanonicalText } from "../document/canonicalDocument";
 import { createNuiLanguageSession } from "../nuiLanguageSession";
 import { compileDslDocument } from "./dslDocument";
@@ -2309,8 +2310,18 @@ it("#2168 uses one work cap for nested alias token, AST and exact evidence check
   // consumes the same budget as the nested proof and authored token walk.
   const lazy = { ...edges[0]!, reference: { ...edges[0]!.reference, lazy: true } };
   const padded = (count: number) => [...edges, ...Array<typeof lazy>(count).fill(lazy)];
-  expect(selected(padded(19_965))?.selector).toEqual(expected!.selector);
-  expect(selected(padded(19_989))).toBeNull();
+  const tokenize = vi.spyOn(expressionTokenizer, "tokenizeScalarExpression");
+  try {
+    expect(selected(padded(19_950))?.selector).toEqual(expected!.selector);
+    expect(tokenize).toHaveBeenCalledTimes(1);
+    tokenize.mockClear();
+    // When edges leave too little space for the initializer's maximum lexical
+    // work, even the first tokenizer call is forbidden.
+    expect(selected(padded(19_989))).toBeNull();
+    expect(tokenize).not.toHaveBeenCalled();
+  } finally {
+    tokenize.mockRestore();
+  }
 });
 
 describe("#2468 directly authored local range selection proof", () => {
