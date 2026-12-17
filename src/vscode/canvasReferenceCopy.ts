@@ -1,5 +1,5 @@
 import {
-  formatDslReferencePath, materializedRuntimeElementId, moduleGeometryInterfaceTypeOfElement, resolveAuthoredSourceGeometryDeclaration,
+  formatDslReferencePath, moduleGeometryInterfaceTypeOfElement, resolveAuthoredSourceGeometryDeclaration,
   type CompiledDslDocument
 } from "@nuinuicad/nui-language";
 import type { ComputedGeometry } from "../types/geometry";
@@ -125,66 +125,51 @@ export const canvasModuleDefinitionReferenceCopyLeaf = (
   };
 };
 
-/** Exact same-Source coordinates, independent of separately allocated compiler IDs. */
-export type CanvasLocalModuleCopyOwner = {
+/** Host-published correspondence across independently compiled exact Source. */
+export type CanvasExampleCopyOccurrence = {
   declarationIndex: number;
-  declarationOffset: number;
   instanceIndex: number;
-  instanceOffset: number;
   definitionIndex: number;
-  definitionOffset: number;
-  localDeclarationId: string;
-  localInstanceId: string;
+  runtimeElementId: string;
 };
 
-const localModuleCopyCoordinates = (compiled: CompiledDslDocument, runtimeElementId: string) => {
+export const canvasExampleCopyOccurrenceFor = (
+  compiled: CompiledDslDocument, runtimeElementId: string, expectedGraphRoot?: string
+): CanvasExampleCopyOccurrence | null => {
   const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
   const ids = compiled.statementMap?.statementIndexByStatementId;
-  if (!ids || origin?.kind !== "moduleBody" || origin.instancePath.length !== 1 ||
-      compiled.moduleRuntimeContext) return null;
-  const declarationIndex = origin.sourceStatementIndex;
+  const namespace = compiled.sourceLexicalNamespace;
+  const root = compiled.moduleRuntimeContext?.rootDocumentId ?? null;
+  if (!ids || !namespace || origin?.kind !== "moduleBody" || origin.instancePath.length !== 1 ||
+      (expectedGraphRoot !== undefined && root !== expectedGraphRoot) ||
+      (origin.sourceDocumentId ?? null) !== root ||
+      (origin.moduleDefinitionIdentity?.documentId ?? origin.moduleDefinitionDocumentId ?? null) !== root) return null;
   const instanceIndex = ids.get(origin.instancePath[0]!);
   const definitionIndex = ids.get(origin.moduleDefinitionStatementId);
-  if (instanceIndex === undefined || definitionIndex === undefined) return null;
-  const offset = (index: number) => compiled.statements[index]?.keywordPhysicalSpan?.segments[0]?.from;
-  const declarationOffset = offset(declarationIndex);
-  const instanceOffset = offset(instanceIndex);
-  const definitionOffset = offset(definitionIndex);
-  if (declarationOffset === undefined || instanceOffset === undefined || definitionOffset === undefined) return null;
-  return { declarationIndex, declarationOffset, instanceIndex, instanceOffset, definitionIndex, definitionOffset };
+  if (instanceIndex === undefined || definitionIndex === undefined ||
+      compiled.statements[instanceIndex]?.kind !== "moduleInstance" ||
+      compiled.statements[definitionIndex]?.kind !== "moduleDefinition") return null;
+  const scopes = namespace.scopeIndex;
+  const example = scopes.scopeOfStatement.get(instanceIndex);
+  if (!example || scopes.scopes.get(example)?.kind !== "example" ||
+      scopes.scopeOfStatement.get(definitionIndex) !== scopes.rootScopeId) return null;
+  const declaration = compiled.statements[origin.sourceStatementIndex];
+  if (declaration?.kind !== "element" || declaration.extractPart ||
+      !moduleGeometryInterfaceTypeOfElement(declaration)) return null;
+  let owner = scopes.scopeOfStatement.get(origin.sourceStatementIndex);
+  while (owner && scopes.scopes.get(owner)?.kind === "group") owner = scopes.scopes.get(owner)?.parentId ?? undefined;
+  if (owner !== `module:${origin.moduleDefinitionStatementId}`) return null;
+  return { declarationIndex: origin.sourceStatementIndex, instanceIndex, definitionIndex, runtimeElementId };
 };
 
-export const canvasLocalModuleCopyOwner = (
-  compiled: CompiledDslDocument, runtimeElementId: string
-): CanvasLocalModuleCopyOwner | null => {
-  const coordinates = localModuleCopyCoordinates(compiled, runtimeElementId);
-  if (!coordinates || !canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeElementId)) return null;
-  const origin = compiled.moduleMaterialization!.originByRuntimeElementId.get(runtimeElementId)!;
-  const localDeclarationId = origin.sourceStatementId;
-  const localInstanceId = origin.instancePath[0]!;
-  return runtimeElementId === materializedRuntimeElementId("moduleBody", [localInstanceId, localDeclarationId])
-    ? { ...coordinates, localDeclarationId, localInstanceId } : null;
-};
-
-/** The caller must prove exact Source bytes, revision, graph association and
- * Webview incarnation first. Local IDs only correlate the sender's selection;
- * access and spelling come exclusively from the current Host compilation. */
-export const canvasModuleDefinitionReferenceCopyLeafForLocalOwner = (
-  compiled: CompiledDslDocument, runtimeElementId: string, owner: CanvasLocalModuleCopyOwner
-): CanvasReferenceCopyLeaf | null => {
-  if (!owner || typeof owner.localInstanceId !== "string" || !owner.localInstanceId ||
-      typeof owner.localDeclarationId !== "string" || !owner.localDeclarationId ||
-      materializedRuntimeElementId("moduleBody", [owner.localInstanceId, owner.localDeclarationId]) !== runtimeElementId) return null;
-  const keys = ["declarationIndex", "declarationOffset", "instanceIndex", "instanceOffset", "definitionIndex", "definitionOffset"] as const;
-  if (!keys.every(key => Number.isSafeInteger(owner[key]) && owner[key] >= 0)) return null;
-  const ids = compiled.statementMap?.statementIdByStatementIndex;
-  const declaration = ids?.get(owner.declarationIndex);
-  const instance = ids?.get(owner.instanceIndex);
-  if (!declaration || !instance) return null;
-  const hostId = materializedRuntimeElementId("moduleBody", [instance, declaration]);
-  const current = localModuleCopyCoordinates(compiled, hostId);
-  return current && keys.every(key => current[key] === owner[key])
-    ? canvasModuleDefinitionReferenceCopyLeaf(compiled, hostId) : null;
+export const hostCanvasExampleCopyOccurrenceFor = (
+  compiled: CompiledDslDocument, runtimeElementId: string, publication: readonly CanvasExampleCopyOccurrence[]
+): CanvasExampleCopyOccurrence | null => {
+  const local = canvasExampleCopyOccurrenceFor(compiled, runtimeElementId);
+  if (!local) return null;
+  const matching = publication.filter(occurrence => occurrence.declarationIndex === local.declarationIndex &&
+    occurrence.instanceIndex === local.instanceIndex && occurrence.definitionIndex === local.definitionIndex);
+  return matching.length === 1 ? matching[0]! : null;
 };
 
 /** Body copy currently uses the existing drawable reference candidate families. */

@@ -1,4 +1,4 @@
-import { canvasLocalModuleCopyOwner } from "../../src/vscode/canvasReferenceCopy";
+import { canvasExampleCopyOccurrenceFor, hostCanvasExampleCopyOccurrenceFor } from "../../src/vscode/canvasReferenceCopy";
 import issue1743Stage8 from "../../test/fixtures/issue-1710/stage8.nui?raw";
 import issue1743MiniLib from "../../test/fixtures/issue-1710/mini_lib.nui?raw";
 import { dslLintCallsForTest, resetDslLintCallsForTest } from "../../packages/nui-language/test-support/mockDslLintExecution";
@@ -7619,20 +7619,22 @@ describe("VS Code production document lifecycle", () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2540-local-")));
     const rootPath = join(directory, "root.nui");
     const source = [
-      "nui 1", "module Face() {", "  group box {",
+      "nui 1", "module Face() {", "  group box {", "    point Other = coordinate(x: 9, y: 7)",
       ...(kind === "path" ? ["    line Guide = segment(start: (0, 0), end: (10, 0))"] : []),
       `    ${kind} Subject = ${kind === "point" ? "coordinate(x: 3, y: 4)" :
         kind === "line" ? "segment(start: (0, 0), end: (10, 0))" : "from(source: Guide)"}`,
       "  }", ...(pub ? ["  export { Public: box::Subject }"] : []), "}", "example {", "  instance Preview = Face()", "}", ""
     ].join("\n");
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
     let panel: TestPanel | undefined;
     try {
       await writeFile(rootPath, source);
       const document = documentFor(rootPath, `file://${rootPath}`, source);
       document.languageId = "nui";
       const editor = editorFor(document);
-      setup(false, editor, [document], undefined, () => registry.start(), (context, focus) => activate(context, focus, registry));
+      setup(false, editor, [document], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => activate(context, focus, registry));
       panel = openPanelFor(editor);
       panel.webview.postMessage.mockResolvedValue(true);
       const canvas = panel;
@@ -7640,34 +7642,46 @@ describe("VS Code production document lifecycle", () => {
       const messages = () => canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
       await handle({ type: "webviewReady" });
       await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
-      const language = await vi.waitFor(() => {
-        const session = registry.peek(document as unknown as vscode.TextDocument);
-        if (!session) throw new Error("Missing current local compiler session");
-        return session;
+      const publication = await vi.waitFor(() => {
+        const current = messages().findLast(message => message.type === "multiDocumentGraphPublication" &&
+          message.status === "current" && message.localExampleCopyOccurrences?.length);
+        if (current?.type !== "multiDocumentGraphPublication" || current.status !== "current" || (current.canvasRuntime && !current.canvasRuntime.identityOnly))
+          throw new Error("Missing exact local occurrence projection");
+        return current;
       });
-      const compiled = currentCompiledSemanticSnapshotFor(language)?.compiled;
-      const hostRuntime = compiled?.document?.elements.find(element => element.name === "Subject");
       const webviewCompiled = compileFreshCanonicalText(source, true).doc;
       const runtime = webviewCompiled.document?.elements.find(element => element.name === "Subject");
-      if (!runtime || !hostRuntime) throw new Error("Missing independently compiled geometry");
-      expect(runtime.id).not.toBe(hostRuntime.id);
-      const localModuleOwner = canvasLocalModuleCopyOwner(webviewCompiled, runtime.id);
-      expect(localModuleOwner).not.toBeNull();
-      if (!localModuleOwner) throw new Error("Missing exact local owner");
+      const other = webviewCompiled.document?.elements.find(element => element.name === "Other");
+      if (!runtime || !other) throw new Error("Missing independently compiled geometry");
+      const local = canvasExampleCopyOccurrenceFor(webviewCompiled, runtime.id);
+      const localOther = canvasExampleCopyOccurrenceFor(webviewCompiled, other.id);
+      const projected = publication.localExampleCopyOccurrences!;
+      const owner = hostCanvasExampleCopyOccurrenceFor(webviewCompiled, runtime.id, projected);
+      const decoy = hostCanvasExampleCopyOccurrenceFor(webviewCompiled, other.id, projected);
+      expect(owner?.runtimeElementId).toBeDefined();
+      expect(owner?.runtimeElementId).not.toBe(runtime.id);
+      expect(localOther?.declarationIndex).not.toBe(local?.declarationIndex);
+      expect(decoy?.runtimeElementId).not.toBe(owner?.runtimeElementId);
+      expect(hostCanvasExampleCopyOccurrenceFor(webviewCompiled, runtime.id, [decoy!])).toBeNull();
       const identity = {
         generation: 1, incarnationId: canvas.incarnationId!, documentVersion: document.version,
-        hostDocumentUri: document.uri.toString(), normalizedSource: source, runtimeElementId: runtime.id,
-        localModuleOwner
+        hostDocumentUri: document.uri.toString(), normalizedSource: source, runtimeElementId: owner!.runtimeElementId,
+        localExample: true as const,
+        localGraph: { graphRevision: publication.graph.revision, sourceRevision: publication.graph.rootSource.sourceRevision }
       };
-      const publish = async (generation: number, changes: Partial<typeof identity>) => {
+      const publish = async (generation: number, id: string, localGraph = identity.localGraph) => {
         await handle({ type: "canvasReferenceCopyProof", generation, incarnationId: canvas.incarnationId,
-          identity: { ...identity, generation, ...changes }, localLeaves: [] });
+          identity: {
+            ...identity, generation, runtimeElementId: id, localGraph,
+            // Fields from an obsolete coordinate-override attempt are not an authority.
+            ...{ localModuleOwner: decoy, sourceStatementIndex: decoy?.declarationIndex }
+          }, localLeaves: [] });
         return messages().findLast(message => message.type === "canvasReferenceCopyProofResult");
       };
-      expect(await publish(1, {localModuleOwner: {...localModuleOwner, instanceOffset: localModuleOwner.instanceOffset + 1}}))
-        .toMatchObject({ generation: 1, leaves: [] });
-      expect(await publish(2, {runtimeElementId: hostRuntime.id})).toMatchObject({ generation: 2, leaves: [] });
-      await publish(3, {});
+      expect(await publish(1, runtime.id)).toMatchObject({ generation: 1, leaves: [] });
+      expect(await publish(2, identity.runtimeElementId, { ...identity.localGraph, graphRevision: identity.localGraph.graphRevision + 1 }))
+        .toMatchObject({ generation: 2, leaves: [] });
+      await publish(3, identity.runtimeElementId);
       const proof = messages().reverse().find(message => message.type === "canvasReferenceCopyProofResult");
       if (proof?.type !== "canvasReferenceCopyProofResult") throw new Error("Missing import-free definition proof");
       expect(proof.leaves).toEqual([expect.objectContaining({ sourceText: "box::Subject", moduleDefinitionScope: "Face" })]);
@@ -7695,6 +7709,7 @@ describe("VS Code production document lifecycle", () => {
       })?.declarationRange).toEqual({ from: expectedDefinition, to: expectedDefinition + "Subject".length });
     } finally {
       panel?.dispose();
+      host.dispose();
       registry.dispose();
       await rm(directory, { recursive: true, force: true });
     }

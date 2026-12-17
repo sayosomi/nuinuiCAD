@@ -1,3 +1,4 @@
+import { canvasExampleCopyOccurrenceFor, type CanvasExampleCopyOccurrence } from "./canvasReferenceCopy";
 import { generatedCanvasReferenceRoots, type GeneratedCanvasReferenceRoot } from "../model/referencePickCandidates";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { MultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
@@ -769,6 +770,24 @@ export const projectVscodeMultiDocumentCanvasIdentity = ({
       origins: []
     }
   };
+};
+
+/** Publish just canonical copy occurrences without changing local Canvas rendering. */
+export const projectVscodeLocalExampleCopyOccurrences = (
+  graph: MultiDocumentImportGraph<unknown>, compiled: CompiledDslDocument
+): readonly CanvasExampleCopyOccurrence[] => {
+  const document = exactLastGoodDocument(compiled);
+  const context = document?.moduleRuntimeContext;
+  if (!graph.valid || !document || !context?.valid || context.graph !== graph ||
+      context.rootDocumentId !== graph.rootDocumentId ||
+      document.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
+      document.spans.sourceMap.sourceRevision !== graph.rootSource.sourceRevision ||
+      document.statementMap.sourceRevision !== graph.rootSource.sourceRevision || hasGatingError(compiled)) return [];
+  return [...(compiled.moduleMaterialization?.originByRuntimeElementId.keys() ?? [])]
+    .flatMap(runtimeElementId => {
+      const occurrence = canvasExampleCopyOccurrenceFor(compiled, runtimeElementId, graph.rootDocumentId);
+      return occurrence ? [occurrence] : [];
+    });
 };
 
 /** Rehydrate only the presentation maps needed by Canvas helpers. */

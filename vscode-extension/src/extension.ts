@@ -11,7 +11,7 @@ import {
 } from "../../src/vscode/canvasGeneratedSelectionProtocol";
 import { indexGeneratedCanvasSelection, type GeneratedCanvasSelectionIndex } from "../../src/model/generatedCanvasSelection";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
-import { canvasModuleDefinitionReferenceCopyLeaf, canvasModuleDefinitionReferenceCopyLeafForLocalOwner, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
+import { canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import { validCanvasReferenceCopyGeneratedIdentity, type CanvasReferenceCopyBatchMember, type CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../../src/geometry/canvasDrawingBounds";
 import { proveStaleCanvasReference, type StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
@@ -5380,19 +5380,23 @@ export const activate = (
           let unsupported = !identity.graph && member.localUnsupported === true;
           let privateModule = member.localPrivateModule === true &&
             !identity.graph && !identity.staleGraph && !identity.generated && !member.localLeaves?.length;
-          let leaves: readonly CanvasReferenceCopyLeaf[] = identity.graph || identity.staleGraph || member.localPrivateModule ? [] :
+          let leaves: readonly CanvasReferenceCopyLeaf[] = identity.graph || identity.staleGraph ||
+            identity.localExample || member.localPrivateModule ? [] :
             (member.localLeaves ?? []).filter(leaf => !leaf.moduleDefinitionScope);
-          if (!forBatch && !identity.graph && !identity.staleGraph && !identity.generated &&
-              identity.localModuleOwner && canvasReferenceCopyIdentityIsCurrent(session, identity)) {
-            const analysis = openDocumentAnalysis.peek(session.document);
-            const compiled = analysis && normalizedSourceFor(analysis.getSource()) === identity.normalizedSource
-              ? currentCompiledSemanticSnapshotFor(analysis)?.compiled : undefined;
-            const leaf = compiled && canvasModuleDefinitionReferenceCopyLeafForLocalOwner(
-              compiled, identity.runtimeElementId, identity.localModuleOwner);
-            if (leaf) {
-              leaves = [...leaves, leaf];
-              privateModule = false;
+          if (identity.localExample === true) {
+            // A local Example request names only the canonical Host occurrence.
+            // Do not combine a rendered client ID with independent Source claims.
+            const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
+            if (!forBatch && !identity.graph && !identity.staleGraph && !identity.generated && identity.localGraph &&
+                canvasReferenceCopyIdentityIsCurrent(session, identity) && publication?.status === "current" &&
+                publication.localExampleCopyOccurrences?.some(occurrence =>
+                  occurrence.runtimeElementId === identity.runtimeElementId)) {
+              const leaf = activeVscodeMultiDocumentHost()?.localExampleReferenceCopyLeafFor(session.document, {
+                ...identity.localGraph, rootDocumentId: publication.graph.rootDocumentId
+              }, identity.runtimeElementId);
+              if (leaf) leaves = [leaf];
             }
+            return { identity, leaves, privateModule: false, displayName, unsupported };
           }
           if (identity.staleGraph && !member.localLeaves && canvasReferenceCopyIdentityIsCurrent(session, identity, forBatch)) {
             const stale = currentStaleCanvasReferenceCopy(session, identity);
