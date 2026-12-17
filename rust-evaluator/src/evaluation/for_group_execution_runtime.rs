@@ -7,12 +7,19 @@ use super::*;
 use crate::evaluation::for_group::{
     expand_for_group_iteration_from_template, for_group_owned_template_ids,
     iteration_local_variables, prepare_for_group_iterations, record_for_group_expected_occurrences,
-    PreparedForGroupIterations,
+    IterationScalarBindingResolver, PreparedForGroupIterations,
 };
 use crate::evaluation::scalars::{ForGroupExecutionEnvironment, ForGroupExecutionError};
 use crate::evaluation::types::element_name;
 
+struct GenericAncestorBindings<'a> {
+    variables: &'a [Value],
+    binding_ids: &'a [String],
+    value_overrides: &'a [Option<scalars::ScalarEvaluation>],
+}
+
 pub(super) struct ForGroupExecutionRuntime<'a> {
+    generic_ancestor_bindings: Option<GenericAncestorBindings<'a>>,
     pub(super) sibling_inspection: Option<local_loop_inspection::SiblingModuleLoopInspection>,
     dependency_graph: Option<&'a ConditionalDependencyGraph>,
     branch_selections: &'a HashMap<String, String>,
@@ -51,6 +58,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     ) -> Self {
         Self {
+            generic_ancestor_bindings: None,
             sibling_inspection: None,
             dependency_graph,
             branch_selections,
@@ -68,6 +76,20 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             condition_inactive_ids,
             visibility_admissions,
         }
+    }
+
+    pub(super) fn with_generic_ancestor_bindings(
+        mut self,
+        variables: &'a [Value],
+        binding_ids: &'a [String],
+        value_overrides: &'a [Option<scalars::ScalarEvaluation>],
+    ) -> Self {
+        self.generic_ancestor_bindings = Some(GenericAncestorBindings {
+            variables,
+            binding_ids,
+            value_overrides,
+        });
+        self
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -349,10 +371,25 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         }
         let loop_binding_resolver = resolver.for_group_binding_resolver(environment);
         if let Some(entries) = self.numeric_entries_by_element_id.get(&template_id) {
+            // These IDs belong only to the enclosing generic occurrence, not to
+            // an ordered frame. Give an already-admitted drawable read the same
+            // read-only values used by the parent, without adding scheduler slots.
+            let ancestor_resolver = self.generic_ancestor_bindings.as_ref().map(|ancestors| {
+                IterationScalarBindingResolver::from_exact_iteration_bindings(
+                    &loop_binding_resolver,
+                    ancestors.variables,
+                    ancestors.binding_ids,
+                    ancestors.value_overrides,
+                )
+            });
+            let numeric_resolver = ancestor_resolver.as_ref().map_or(
+                &loop_binding_resolver as &dyn ScalarDocumentBindingResolver,
+                |ancestors| ancestors,
+            );
             match apply_numeric_bindings_in_frame(
                 &generated_element,
                 Some(entries),
-                &loop_binding_resolver,
+                numeric_resolver,
                 resolver.source_order_for_element(&template_id),
                 state,
                 Some(ancestor_element_id_map),

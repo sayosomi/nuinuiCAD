@@ -97,6 +97,7 @@ export const createVscodeReferencePickSourceBridge = ({
   stagedAuthoredGeometry,
   semanticSnapshot,
   validateSemanticSnapshot,
+  validateGraphDraftEdit,
   terminalGraphRoot,
   postMessage
 }: {
@@ -112,6 +113,7 @@ export const createVscodeReferencePickSourceBridge = ({
   stagedAuthoredGeometry?: true;
   semanticSnapshot?: import("./multiDocumentHost").VscodeMultiDocumentLanguageSemanticSnapshot;
   validateSemanticSnapshot?: () => Promise<boolean>;
+  validateGraphDraftEdit?: (plan: { range: { from: number; to: number }; replacement: string }) => Promise<boolean>;
   terminalGraphRoot?: TerminalGeometryHoleParserEvidence;
   postMessage: (message: VscodeReferencePickStartRequest | VscodeReferencePickCancelRequest) => unknown;
 }): VscodeReferencePickSourceBridge => {
@@ -354,6 +356,7 @@ export const createVscodeReferencePickSourceBridge = ({
       targetProof: current.request.targetProof,
       references: result.resultKind === "geometry" ? result.references : [],
       allowedCandidateReferences: current.allowedCandidateReferences,
+      ...(validateGraphDraftEdit ? { requiresGraphDraftValidation: true } : {}),
       ...(terminalGraphRoot ? { terminalGraphRoot } : {}),
       ...(numericProperty ? { numericProperty } : {}),
       ...(current.allowedNumericCandidates ? { allowedNumericCandidates: current.allowedNumericCandidates } : {})
@@ -362,6 +365,12 @@ export const createVscodeReferencePickSourceBridge = ({
       cancel();
       return "rejected";
     }
+
+    if (validateGraphDraftEdit && !await validateGraphDraftEdit(plan)) {
+      cancel();
+      return "rejected";
+    }
+    if (state !== current || document.version !== current.request.documentVersion || document.getText() !== rawSource) return "stale";
 
     current.phase = "applying";
     const preConfirmSource = rawSource;

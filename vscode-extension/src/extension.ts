@@ -5383,13 +5383,14 @@ export const activate = (
             !identity.graph && !identity.staleGraph && !identity.generated && !member.localLeaves?.length;
           let leaves: readonly CanvasReferenceCopyLeaf[] = identity.graph || identity.staleGraph || member.localPrivateModule ? [] :
             (member.localLeaves ?? []).filter(leaf => !leaf.moduleDefinitionScope);
-          if (!forBatch && privateModule && canvasReferenceCopyIdentityIsCurrent(session, identity)) {
+          if (!forBatch && !identity.graph && !identity.staleGraph && !identity.generated &&
+              canvasReferenceCopyIdentityIsCurrent(session, identity)) {
             const analysis = openDocumentAnalysis.peek(session.document);
             const compiled = analysis && normalizedSourceFor(analysis.getSource()) === identity.normalizedSource
               ? currentCompiledSemanticSnapshotFor(analysis)?.compiled : undefined;
             const leaf = compiled && canvasModuleDefinitionReferenceCopyLeaf(compiled, identity.runtimeElementId);
             if (leaf) {
-              leaves = [leaf];
+              leaves = [...leaves, leaf];
               privateModule = false;
             }
           }
@@ -5446,7 +5447,7 @@ export const activate = (
                     : [...instanceNames, displayName].join("::");
                 }
               }
-              if (!generated && owner?.kind === "moduleBody" &&
+              const exactModuleCopyOwner = !generated && owner?.kind === "moduleBody" &&
                   owner.sourceDocumentId === identity.graph.sourceDocumentId &&
                   owner.sourceStatementId === identity.graph.sourceStatementId &&
                   JSON.stringify(owner.instancePath) === JSON.stringify(identity.graph.instancePath) &&
@@ -5454,13 +5455,14 @@ export const activate = (
                   (!templateId || (forBatch
                     ? result.generatedEligibility?.get(identity.runtimeElementId)?.templateElementId === templateId
                     : native?.generatedElementId === identity.runtimeElementId &&
-                      native.templateElementId === templateId && native.graph?.evaluationRequestId === identity.graph.evaluationRequestId))) {
+                      native.templateElementId === templateId && native.graph?.evaluationRequestId === identity.graph.evaluationRequestId));
+              if (exactModuleCopyOwner) {
                 privateModule = isPrivateModuleReferenceOrigin(originId, {
                   moduleMaterialization: compiled.moduleMaterialization, moduleSemanticAnalysis: compiled.moduleSemanticAnalysis,
                   moduleRuntimeContext: compiled.moduleRuntimeContext
                 });
               }
-              const definitionLeaf = !forBatch && privateModule && !templateId
+              const definitionLeaf = !forBatch && exactModuleCopyOwner && !templateId
                 ? canvasModuleDefinitionReferenceCopyLeaf(compiled, identity.runtimeElementId, identity.graph.rootDocumentId) : null;
               if (definitionLeaf) {
                 leaves = [definitionLeaf];
@@ -5468,7 +5470,7 @@ export const activate = (
               }
               const authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
               const selectionInput = { compiled, evaluation, selectedElementId: identity.runtimeElementId, stagedAuthoredMembers: authoredRoles };
-              const candidate = privateModule || definitionLeaf || templateId ? null : generated
+              const candidate = privateModule || templateId ? null : generated
                 ? result.generatedEligibility && referencePickCandidateForSelectedGeneratedOccurrence({
                     ...selectionInput, eligibleOccurrences: result.generatedEligibility
                   })
@@ -5486,7 +5488,7 @@ export const activate = (
                   (identity.graph.sourceStatementId === undefined && candidate.identity.instancePath.length === 0 &&
                     identity.graph.sourceDocumentId === identity.graph.rootDocumentId)) &&
                 JSON.stringify(candidate.identity.instancePath) === JSON.stringify(identity.graph.instancePath)) {
-                leaves = canvasReferenceCopyLeavesForCandidate(candidate, authoredRoles);
+                leaves = [...canvasReferenceCopyLeavesForCandidate(candidate, authoredRoles), ...leaves];
               }
             }
           }
@@ -6121,7 +6123,9 @@ export const activate = (
           const state = host?.diagnosticsStateFor(doc);
           if (!host || state?.status !== "current" || state.owner !== "multi-document" ||
               state.snapshot.compiled !== semantic.compiled || state.snapshot.graphRevision !== semantic.graphRevision) return null;
-          const isSavedGraphCurrent = await host.verifySavedPickGraph(doc, state.snapshot);
+          const isSavedGraphCurrent = semantic.compiled.graphUnassignedReferenceTargets
+            ? await host.verifySavedUnassignedPickGraph(doc, state.snapshot)
+            : await host.verifySavedPickGraph(doc, state.snapshot);
           if (!isSavedGraphCurrent) {
             // Only retire work belonging to this still-matching publication.
             const current = currentCanvasGraphRuntimePublicationFor(doc);

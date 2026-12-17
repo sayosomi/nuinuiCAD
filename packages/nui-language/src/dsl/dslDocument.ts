@@ -97,6 +97,15 @@ import {
   recordScalarBindingIdForPath,
   recordValueCollectionIdFor
 } from "../scalars/recordScalarLowering";
+import {
+  UNASSIGNED_GEOMETRY_REFERENCE_CODE, unassignedReferenceBindingInput
+} from "./dslUnassignedReference";
+import {
+  isUnassignedReferenceBindingDiagnostic, projectUnassignedReferenceDraft,
+  type UnassignedReferenceDraft
+} from "./dslUnassignedReferenceProjection";
+import { projectGraphUnassignedReferenceDraft } from "./moduleUnassignedReferenceProjection";
+import { resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { modifierConstReference, modifierPublicColorReference, modifierStylePaintRead } from "./dslModifierAuthoring";
@@ -332,6 +341,10 @@ export type CompiledDslDocument = {
   staticNameReferencesByStatementIndex?: ReadonlyMap<number, NonNullable<TextTemplateAst["staticNameReferences"]>>;
   /** Evaluation-neutral declaration and immutable-carry execution graph. */
   bindingVersions?: BindingVersionGraph;
+  /** Proven provisional execution, kept separate from current Source and formal output. */
+  /** Current exact authored geometry slots in an import or Example graph, never formal-output authority. */
+  graphUnassignedReferenceTargets?: ReadonlyMap<number, readonly GraphUnassignedReferenceTarget[]>;
+  unassignedReferenceDraft?: UnassignedReferenceDraft;
   /** Task 36 static dependency graph for this exact compile attempt. */
   typedDependencyGraph?: TypedDependencyGraph;
   /** Task 2 source-only lexical declarations, including inert module bodies. */
@@ -1168,6 +1181,88 @@ export const compileDslDocument = (
   const authored = options.preparsed ?? parseDslSnapshot(
     { normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 }, options.stagedRootScalarReferenceRoles
   );
+  const graphDraftContext = options.moduleRuntimeContext;
+  if (options.sourcePurpose !== "formal-output" && graphDraftContext &&
+      (!graphDraftContext.valid || authored.unassignedReferenceStatementIndexes?.length) &&
+      !graphDraftContext.isolatedRootTransformCopyDiagnostic) {
+    const root = graphDraftContext.documentFor(graphDraftContext.rootDocumentId);
+    if (root?.source.kind === "root-current" && root.source.normalizedSource === normalized &&
+        root.source.sourceRevision === authored.sourceRevision && root.statements === authored.statements) {
+      const targets = new Map<number, readonly GraphUnassignedReferenceTarget[]>();
+      for (const [index, statement] of authored.statements.entries()) {
+        if (statement.kind === "moduleInstance" ? !statement.arguments.some(arg => arg.value === "<?>")
+          : statement.kind !== "element" || !statement.attrs.some(attr => attr.value === "<?>")) continue;
+        const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index);
+        if (slots.length) targets.set(index, slots);
+      }
+      if (targets.size) {
+        const base = compileDslDocument(normalized, { ...options, preparsed: authored, moduleRuntimeContext: undefined });
+        const draft = projectGraphUnassignedReferenceDraft(authored, base, graphDraftContext, options,
+          (preparsed, projectedOptions) => compileDslDocument(normalized, { ...projectedOptions, preparsed }));
+        if (draft) {
+          const projectedMap = draft.compiled.statementMap;
+          const originalElements = new Map<number, ElementId>();
+          const sourceElementsByStatementIndex = new Map<number, CadElement>();
+          for (const [index, id] of root.statementIdByStatementIndex) {
+            const projectedIndex = projectedMap?.statementIndexByStatementId?.get(id);
+            if (projectedIndex === undefined) continue;
+            const elementId = projectedMap?.elementIdByStatementIndex.get(projectedIndex);
+            const element = draft.compiled.sourceElementsByStatementIndex.get(projectedIndex);
+            if (elementId) originalElements.set(index, elementId);
+            if (element) sourceElementsByStatementIndex.set(index, element);
+          }
+          return {
+            ...base,
+            document: null,
+            statementMap: buildStatementMap([...authored.statements], sourceLines.length, originalElements,
+              undefined, undefined, root.statementIdByStatementIndex),
+            sourceElementsByStatementIndex,
+            sourceLexicalNamespace: {
+              ...root.sourceLexicalNamespace,
+              ...(base.sourceLexicalNamespace?.geometryArraySemanticAnalysis ? {
+                geometryArraySemanticAnalysis: base.sourceLexicalNamespace.geometryArraySemanticAnalysis
+              } : {})
+            },
+            moduleSemanticAnalysis: root.moduleSemanticAnalysis,
+            moduleRuntimeContext: graphDraftContext,
+            graphUnassignedReferenceTargets: targets,
+            unassignedReferenceDraft: draft,
+            diagnostics: [
+              ...base.diagnostics.filter(item => item.severity !== "error"),
+              ...[...targets].flatMap(([statementIndex, slots]) => slots.map(slot => ({
+                severity: "error" as const,
+                code: UNASSIGNED_GEOMETRY_REFERENCE_CODE,
+                message: `引数「${slot.label}」の参照が未指定です。`,
+                line: authored.statements[statementIndex]!.line,
+                column: 1,
+                statementIndex,
+                logicalSpan: slot.logicalSpan,
+                physicalSpan: slot.physicalSpan,
+                exactSpanOnly: true as const,
+                presentation: { key: `diagnostic.${UNASSIGNED_GEOMETRY_REFERENCE_CODE}`,
+                  parameters: { parameter: slot.label } }
+              })))
+            ]
+          };
+        }
+      }
+    }
+  }
+  const incomplete = unassignedReferenceBindingInput(authored);
+  if (incomplete) {
+    const analysis = compileDslDocument(normalized, { ...options, preparsed: incomplete.parsed });
+    const draft = projectUnassignedReferenceDraft(authored, analysis, incomplete.seeds, options,
+      (preparsed, projectedOptions) => compileDslDocument(normalized, { ...projectedOptions, preparsed }));
+    return {
+      ...analysis,
+      ...(draft ? { unassignedReferenceDraft: draft } : {}),
+      // The incomplete binding input cannot be used as a complete document.
+      document: null,
+      statements: authored.statements,
+      diagnostics: analysis.diagnostics.map(item =>
+        isUnassignedReferenceBindingDiagnostic(item) ? { ...item, code: UNASSIGNED_GEOMETRY_REFERENCE_CODE } : item)
+    };
+  }
   const projection = options.sourcePurpose === "formal-output" && !options.moduleRuntimeContext
     ? projectSourceWithoutExample(authored)
     : null;

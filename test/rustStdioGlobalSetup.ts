@@ -35,6 +35,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue2094DynamicVisibleRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2310LayerVisibilityRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2432IterationScopeRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue2556NestedOrderedCarryRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2441BooleanIterationNumericIfRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2442OrderedStringIterationRust.integration.test.ts"),
   resolve(repositoryRoot, "test/moduleOptionalPointIterationRust.integration.test.ts"),
@@ -69,6 +70,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "src/output/outputCore.issue2416.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1493ModuleEvaluation.integration.test.ts"),
   resolve(repositoryRoot, "src/model/referencePickCandidateScopes.test.ts"),
+  resolve(repositoryRoot, "src/vscode/referencePickUnassignedDraft.test.ts"),
   resolve(repositoryRoot, "mcp-server/test/documentEvaluation.test.ts")
 ]);
 const fixtureTargetTestFiles = new Set([

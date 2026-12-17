@@ -1,4 +1,4 @@
-import { terminalGeometryHoleForPickRequest } from "./referencePickCandidateProjection";
+import { hasUnassignedReferenceDiagnostics, terminalGeometryHoleForPickRequest } from "./referencePickCandidateProjection";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { canvasRuntimePresentationFor, deserializeSourceEditingDocument, type VscodeMultiDocumentCanvasRuntimePresentation } from "./multiDocumentRuntimeTransport";
 import { rankReferencePickPointHits, type ReferencePickPointRankingContext } from "./referencePickPointRanking";
@@ -391,8 +391,9 @@ export const useVSCodeReferencePickSession = ({
       return;
     }
     const terminalHole = terminalGeometryHoleForPickRequest({ ...current, request: message });
-    const needsProjection = Boolean(terminalHole) || !current.compiled.document || [...current.compiled.diagnostics, ...current.compiled.bindingIssueDiagnostics ?? []].some(d => d.severity === "error");
-    if (!terminalHole && (current.evaluationIsCurrent || current.canvasSnapshot)) {
+    const explicitDraft = hasUnassignedReferenceDiagnostics(current.compiled);
+    const needsProjection = Boolean(terminalHole) || explicitDraft || !current.compiled.document || [...current.compiled.diagnostics, ...current.compiled.bindingIssueDiagnostics ?? []].some(d => d.severity === "error");
+    if (!terminalHole && !explicitDraft && (current.evaluationIsCurrent || current.canvasSnapshot)) {
       const defer = needsProjection && Boolean(prepareCandidateSnapshot) || message.mode !== "browse" && Boolean(current.canvasSnapshot) && !current.evaluationIsCurrent;
       if (start(message, current, authoritative, undefined, defer)) return;
     }
@@ -416,17 +417,17 @@ export const useVSCodeReferencePickSession = ({
           return;
         }
         if (snapshot && start(message, latest, authority, snapshot, true)) return;
-        if (terminalHole) {
+        if (terminalHole || explicitDraft) {
           pendingStartRequestRef.current = null;
           postStale(message);
           return;
         }
         start(message, latest, authority, snapshot ?? latest.canvasSnapshot, false, true);
       });
-    } else if (terminalHole && !prepareCandidateSnapshot) {
+    } else if ((terminalHole || explicitDraft) && !prepareCandidateSnapshot) {
       pendingStartRequestRef.current = null;
       postStale(message);
-    } else if (!terminalHole && (current.evaluationIsCurrent || current.canvasSnapshot)) {
+    } else if (!terminalHole && !explicitDraft && (current.evaluationIsCurrent || current.canvasSnapshot)) {
       start(message, current, authoritative, current.canvasSnapshot, false, true);
     }
   }, [api, canStart, currentContextFor, currentReferencePickAuthorityFor, postStale, prepareCandidateSnapshot, publishStart, start]);

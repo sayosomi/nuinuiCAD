@@ -305,7 +305,39 @@ impl<'a> IterationScalarBindingResolver<'a> {
         iteration_binding_ids: &[String],
         iteration_value_overrides: &[Option<ScalarEvaluation>],
     ) -> Self {
-        let mut values = iteration_local_variables(iteration_variables).0;
+        Self::from_iteration_bindings(
+            base,
+            iteration_variables,
+            iteration_binding_ids,
+            iteration_value_overrides,
+            iteration_local_variables(iteration_variables).0,
+        )
+    }
+
+    /// Typed consumers already carry a canonical binding ID and need no
+    /// alternate lookup by display name or generated variable identity.
+    pub(crate) fn from_exact_iteration_bindings(
+        base: &'a dyn ScalarDocumentBindingResolver,
+        iteration_variables: &[Value],
+        iteration_binding_ids: &[String],
+        iteration_value_overrides: &[Option<ScalarEvaluation>],
+    ) -> Self {
+        Self::from_iteration_bindings(
+            base,
+            iteration_variables,
+            iteration_binding_ids,
+            iteration_value_overrides,
+            HashMap::new(),
+        )
+    }
+
+    fn from_iteration_bindings(
+        base: &'a dyn ScalarDocumentBindingResolver,
+        iteration_variables: &[Value],
+        iteration_binding_ids: &[String],
+        iteration_value_overrides: &[Option<ScalarEvaluation>],
+        mut values: HashMap<String, f64>,
+    ) -> Self {
         for (binding_id, variable) in iteration_binding_ids.iter().zip(iteration_variables) {
             if let Some(value) = variable.get("value").and_then(Value::as_f64) {
                 values.insert(binding_id.clone(), value);

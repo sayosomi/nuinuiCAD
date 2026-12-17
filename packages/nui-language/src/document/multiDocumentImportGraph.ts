@@ -327,20 +327,30 @@ const statementIdsFor = (
   return ids;
 };
 
+type MultiDocumentSourceAnalysisOptions<Metadata> = {
+  declarationContributors?: readonly MultiDocumentDeclarationContributor<Metadata>[];
+  statementIdByStatementIndex?: ReadonlyMap<number, string>;
+  rootPurpose?: "authoring" | "formal-output";
+  stagedAuthoredEndpoint?: true;
+};
+
 export const analyzeMultiDocumentSource = <Metadata = unknown>(
   source: MultiDocumentSourceSnapshot,
-  options: {
-    declarationContributors?: readonly MultiDocumentDeclarationContributor<Metadata>[];
-    statementIdByStatementIndex?: ReadonlyMap<number, string>;
-    rootPurpose?: "authoring" | "formal-output";
-    stagedAuthoredEndpoint?: true;
-  } = {}
+  options: MultiDocumentSourceAnalysisOptions<Metadata> = {}
 ): MultiDocumentSourceArtifact<Metadata> => {
-  options = { ...options, stagedAuthoredEndpoint: true };
   const authored = parseDslSnapshot({
     normalizedSource: source.normalizedSource,
     sourceRevision: source.kind === "root-current" ? source.sourceRevision : 0
-  }, options.stagedAuthoredEndpoint);
+  }, true);
+  return analyzeParsedMultiDocumentSource(source, authored, options);
+};
+
+const analyzeParsedMultiDocumentSource = <Metadata>(
+  source: MultiDocumentSourceSnapshot,
+  authored: ParseDslResult,
+  options: MultiDocumentSourceAnalysisOptions<Metadata>
+): MultiDocumentSourceArtifact<Metadata> => {
+  options = { ...options, stagedAuthoredEndpoint: true };
   const authoredIds = statementIdsFor(
     authored,
     source.normalizedSource,
@@ -430,6 +440,53 @@ export const analyzeMultiDocumentSource = <Metadata = unknown>(
     declarations,
     syntaxValid
   };
+};
+
+/**
+ * Rebuild only an editing projection's root artifact. The saved graph,
+ * dependency fingerprints and import authority are retained exactly. Callers
+ * must keep this graph out of the formal output and source edit authority.
+ */
+export const projectAuthoringRootOnSavedGraph = <Metadata>(
+  graph: MultiDocumentImportGraph<Metadata>,
+  parsed: ParseDslResult,
+  statementIds: ReadonlyMap<number, string>,
+  declarationContributors: readonly MultiDocumentDeclarationContributor<Metadata>[]
+): MultiDocumentImportGraph<Metadata> | null => {
+  const root = graph.nodes.get(graph.rootDocumentId);
+  if (!graph.valid || !root?.valid || root.artifact.source !== graph.rootSource ||
+      parsed.sourceMap !== root.artifact.parsed.sourceMap || parsed.sourceRevision !== graph.rootSource.sourceRevision) return null;
+  const artifact = analyzeParsedMultiDocumentSource(graph.rootSource, parsed, {
+    declarationContributors, statementIdByStatementIndex: statementIds
+  });
+  if (!artifact.syntaxValid) return null;
+  const importKeys = (items: readonly MultiDocumentImportDirective[]) =>
+    items.map(({ identity, importPath, alias, location }) => JSON.stringify([identity, importPath, alias, location]));
+  const publicKeys = (items: readonly FileExportableDeclarationDescriptor<Metadata>[]) =>
+    items.filter(item => item.exported).map(({ identity, family, name, declaration }) => JSON.stringify([identity, family, name, declaration]));
+  if (JSON.stringify(importKeys(root.artifact.imports)) !== JSON.stringify(importKeys(artifact.imports)) ||
+      JSON.stringify(publicKeys(root.artifact.declarations)) !== JSON.stringify(publicKeys(artifact.declarations)) ||
+      JSON.stringify(root.artifact.reExports) !== JSON.stringify(artifact.reExports)) return null;
+  const catalogForImportDeclaration = (declaration: SourceLexicalDeclaration) => {
+    const edge = root.imports.find(candidate => candidate.importIdentity.localIdentity === declaration.statementId &&
+      candidate.status === "resolved");
+    return edge?.targetDocumentId ? graph.nodes.get(edge.targetDocumentId)?.publicApi ?? null : null;
+  };
+  const dependencyArtifacts = root.imports.flatMap(edge => {
+    const target = edge.status === "resolved" && edge.targetDocumentId ? graph.nodes.get(edge.targetDocumentId) : null;
+    return target ? [target.artifact] : [];
+  });
+  const namespace = artifact.imports.length === 0 ? artifact.sourceLexicalNamespace : bindDocumentRecordSemantics(
+    artifact, dependencyArtifacts, createPublicApiExternalNamespaceResolver(catalogForImportDeclaration)
+  );
+  if (namespace.diagnostics.some(item => item.severity === "error" && !isSourceStyleSelectorDiagnostic(item))) return null;
+  const nodes = new Map(graph.nodes);
+  nodes.set(graph.rootDocumentId, {
+    ...root,
+    artifact: { ...artifact, sourceLexicalNamespace: namespace },
+    sourceDiagnostics: [...artifact.parsed.diagnostics, ...namespace.diagnostics]
+  });
+  return { ...graph, nodes };
 };
 
 const loadDiagnostic = (

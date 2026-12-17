@@ -112,6 +112,12 @@ export type DslAttribute = {
   physicalSpan?: DslPhysicalSpan;
   /** Set only when `value` is empty - see `ScannedArg.rawValueSpan` (dslArgScanner.ts). */
   rawValueSpan?: DslSpan;
+  /** Authored whole-argument draft marker. Its Source text/value span is unchanged. */
+  unassignedReference?: {
+    kind: "unassignedReference";
+    geometryInterface: "point" | "line" | "path";
+    role: "geometry" | "endpoint";
+  };
 };
 
 export type DslEnclosing = {
@@ -291,6 +297,8 @@ export type DslExtractPart = {
 });
 
 export type DslModuleExportEntry = {
+  /** Internal execution projection only; preserves later authored slot ordinals. */
+  unassignedDraftExcluded?: true;
   /** The authored identifier is shared by the public slot and backing target. */
   shorthand?: true;
   /** Full ordinary const declaration span, excluding the entry delimiter. */
@@ -463,6 +471,8 @@ export type DslStatement =
   | (DslStatementBase & { kind: "blockElse" });
 
 export type ParseDslResult = {
+  /** Exact indexes of declarations with an admitted authored geometry marker. */
+  unassignedReferenceStatementIndexes?: readonly number[];
   statements: DslStatement[];
   diagnostics: DslDiagnostic[];
   sourceRevision: SourceRevision;
