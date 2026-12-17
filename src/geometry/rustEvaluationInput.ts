@@ -11,7 +11,7 @@ import type { PropertyBindingRuntimeEntry } from "./propertyBindingRuntime";
 import type { NumericBindingRuntimeEntry } from "./numericBindingRuntime";
 import type { TransformationNumericBindingRuntimeEntry } from "./numericBindingRuntime";
 import { toRustTextTemplateSegments, type RustTextTemplateSegment } from "./textTemplateRuntime";
-import type { ModuleMaterialization } from "@nuinuicad/nui-language";
+import type { ModuleMaterialization, OptionalGeometryIterationSource } from "@nuinuicad/nui-language";
 import type { GeometryInputCollectionNode } from "../types/geometry";
 import type { GeometryInputTarget } from "../types/geometry";
 
@@ -63,10 +63,10 @@ export type EvaluateDocumentInput = {
       target: import("../types/geometry").GeometryInputTarget | readonly import("../types/geometry").GeometryInputTarget[];
     }>;
   }>;
-  geometryCollectionNodes?: Array<{
-    collectionValueId: string;
-    value: GeometryInputCollectionNode;
-  }>;
+  geometryCollectionNodes?: Array<
+    { collectionValueId: string; value: GeometryInputCollectionNode } |
+    { collectionValueId: string; optionalIterationSource: OptionalGeometryIterationSource }
+  >;
   conditionExpressions?: readonly ConditionExpressionInput[];
   textTemplates?: readonly TextTemplateInput[];
   textPropertyBindings?: readonly PropertyBindingRuntimeEntry[];
@@ -154,8 +154,13 @@ export const buildRustEvaluationInput = (
           }))
         }
       : {}),
-    ...(options.geometryCollectionNodesByValueId?.size
-      ? { geometryCollectionNodes: Array.from(options.geometryCollectionNodesByValueId, ([collectionValueId, value]) => ({ collectionValueId, value })) }
+    ...(options.geometryCollectionNodesByValueId?.size || options.optionalGeometryIterationSources?.size
+      ? { geometryCollectionNodes: [
+          ...Array.from(options.geometryCollectionNodesByValueId ?? [], ([collectionValueId, value]) => ({ collectionValueId, value })),
+          ...Array.from(options.optionalGeometryIterationSources ?? [], ([collectionValueId, optionalIterationSource]) => ({
+            collectionValueId, optionalIterationSource
+          }))
+        ] }
       : {}),
     ...(options.conditionalGroupConditionsByElementId?.size
       ? { conditionExpressions: Array.from(options.conditionalGroupConditionsByElementId, ([elementId, expression]) => ({ elementId, expression })) }

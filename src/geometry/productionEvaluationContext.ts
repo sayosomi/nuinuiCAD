@@ -188,6 +188,9 @@ export const buildEvaluationOptions = ({
     ...(compiledDocument.moduleGeometryRuntime?.geometryCollectionNodesByValueId
       ? { geometryCollectionNodesByValueId: compiledDocument.moduleGeometryRuntime.geometryCollectionNodesByValueId }
       : {}),
+    ...(compiledDocument.moduleGeometryRuntime?.optionalGeometryIterationSources
+      ? { optionalGeometryIterationSources: compiledDocument.moduleGeometryRuntime.optionalGeometryIterationSources }
+      : {}),
     ...(compiledDocument.geometryValueProgram ? { geometryValueProgram: compiledDocument.geometryValueProgram } : {}),
     ...(propertyBindingEntries?.length ? { propertyBindingEntries } : {}),
     ...(numericBindingEntries?.length ? { numericBindingEntries } : {}),

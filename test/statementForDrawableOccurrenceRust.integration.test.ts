@@ -356,6 +356,136 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     expect(() => fixtureFromSource(source, true)).toThrow("module-undefined-geometry-reference");
   });
 
+  describe("#2497 optional-geometry statement-for source", () => {
+    it.each([
+      [false, "[A, none]", 2], [false, "[none, A]", 2], [false, "[]", 0],
+      [false, "[none, none]", 2], [false, "[A]", 1],
+      [false, "[A, none, B]", 3], [false, "[B, none, A]", 3],
+      [true, "[A, none]", 2], [true, "[none, A]", 2], [true, "[]", 0],
+      [true, "[none, none]", 2], [true, "[A]", 1],
+      [true, "[A, none, B]", 3], [true, "[B, none, A]", 3]
+    ] as const)("runs the real frame (ordered=%s, input=%s)", async (ordered, source, count) => {
+      const fixture = fixtureFromSource([
+        "nui 1",
+        "point A = coordinate(x: 1, y: 2)",
+        "point B = coordinate(x: 10, y: 20)",
+        `const items: point?[] = ${source}`,
+        ordered ? "for item in items carry marker: number = 0 {" : "for item in items {",
+        "  point Mark = coordinate(x: 43, y: 0)",
+        ...(ordered ? ["  next marker = marker + 1"] : []),
+        "}",
+        ...(ordered ? ["point Count = coordinate(x: marker, y: 0)"] : [])
+      ].join("\n"), true);
+      expectCompiledWithoutErrors(fixture);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const mark = elementNamed(fixture, "Mark");
+      const wire = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+      const loop = wire.elements.find(element => element.id === mark.parentGroupId && element.type === "forGroup");
+      if (!loop) throw new Error("missing actual consumer loop");
+      const owner = wire.bindingVersions?.forGroupOwners.find(candidate => candidate.elementId === loop.id);
+      const plan = wire.bindingVersions?.immutableForGroups?.find(candidate => candidate.ownerStatementId === loop.id);
+      expect(Boolean(owner)).toBe(ordered);
+      expect(Boolean(plan)).toBe(ordered);
+      if (loop.type !== "forGroup") throw new Error("missing loop payload");
+      const entry = wire.geometryCollectionNodes?.find(item =>
+        item.collectionValueId === loop.iterationSourceValueId && "optionalIterationSource" in item);
+      if (!entry || !("optionalIterationSource" in entry)) throw new Error("missing optional iteration source packet");
+      const names = source.slice(1, -1).split(",").map(part => part.trim()).filter(Boolean);
+      expect(entry.optionalIterationSource).toEqual({
+        geometryType: "point",
+        members: names.map(name => name === "none" ? { kind: "none" }
+          : { kind: "some", target: { kind: "drawable", geometryType: "point", elementId: elementNamed(fixture, name).id } })
+      });
+      const { reference, rust, referencePayload, rustPayload } = await evaluateBoth(fixture);
+      for (const [result, payload] of [[reference, referencePayload], [rust, rustPayload]] as const) {
+        const rows = occurrencePointsFor(fixture, result, elementNamed(fixture, "Mark").id);
+        expect(rows.map(({ row, point }) => [row.occurrencePath.map(step => step.iterationIndex), point]))
+          .toEqual(Array.from({ length: count }, (_, index) => [[index], { x: 43, y: 0 }]));
+        expect(new Set(rows.map(({ row }) => row.generatedElementId)).size).toBe(count);
+        if (ordered) expect(geometryFor(fixture, result, "Count")).toMatchObject({ kind: "point", x: count, y: 0 });
+        expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+      }
+    });
+    it.each(["line", "path"] as const)("keeps a typed optional %s alias tied to its authored source", async type => {
+      const fixture = fixtureFromSource([
+        "nui 1", "line Segment = segment(start: (1, 2), end: (11, 2))",
+        ...(type === "path" ? ["path Source = from(source: Segment)"] : []),
+        `const items: ${type}?[] = [${type === "path" ? "Source" : "Segment"}, none]`,
+        `const typed: ${type}?[] = items`, "for item in typed {",
+        "  point Mark = coordinate(x: 43, y: 0)", "}"
+      ].join("\n"), true);
+      expectCompiledWithoutErrors(fixture);
+      const mark = elementNamed(fixture, "Mark");
+      const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+      const loop = input.elements.find(element => element.id === mark.parentGroupId);
+      if (loop?.type !== "forGroup") throw new Error("missing loop");
+      const entry = input.geometryCollectionNodes?.find(node => node.collectionValueId === loop.iterationSourceValueId);
+      expect(entry).toMatchObject({ optionalIterationSource: { geometryType: type, members: [
+        { kind: "some", target: { kind: "drawable", geometryType: type,
+          elementId: elementNamed(fixture, type === "path" ? "Source" : "Segment").id } },
+        { kind: "none" }
+      ] } });
+      const { reference, rust } = await evaluateBoth(fixture);
+      for (const result of [reference, rust]) {
+        expect(occurrencePointsFor(fixture, result, mark.id).map(({ row }) => row.iterationIndex)).toEqual([0, 1]);
+        expect(result.errors).toEqual([]);
+      }
+    });
+
+    it("retains separate source IDs for same-spelled optional collections", async () => {
+      const fixture = fixtureFromSource([
+        "nui 1", "point A = coordinate(x: 1, y: 2)", "point B = coordinate(x: 10, y: 20)",
+        "group Left {", "  const items: point?[] = [A, none]",
+        "  for item in items {", "    point LeftMark = coordinate(x: 43, y: 0)", "  }", "}",
+        "group Right {", "  const items: point?[] = [none, B, A]",
+        "  for item in items {", "    point RightMark = coordinate(x: 47, y: 0)", "  }", "}"
+      ].join("\n"), true);
+      expectCompiledWithoutErrors(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+      const loops = input.elements.filter(element => element.type === "forGroup");
+      expect(loops).toHaveLength(2);
+      const sourceIds = loops.map(loop => loop.iterationSourceValueId);
+      expect(new Set(sourceIds).size).toBe(2);
+      expect(sourceIds.map(id =>
+        input.geometryCollectionNodes?.find(entry => entry.collectionValueId === id))).toMatchObject([
+        { optionalIterationSource: { members: [
+          { kind: "some", target: { elementId: elementNamed(fixture, "A").id } }, { kind: "none" }
+        ] } },
+        { optionalIterationSource: { members: [
+          { kind: "none" }, { kind: "some", target: { elementId: elementNamed(fixture, "B").id } },
+          { kind: "some", target: { elementId: elementNamed(fixture, "A").id } }
+        ] } }
+      ]);
+      const { reference, rust } = await evaluateBoth(fixture);
+      for (const result of [reference, rust]) {
+        expect(occurrencePointsFor(fixture, result, elementNamed(fixture, "LeftMark").id)
+          .map(({ point }) => point.x)).toEqual([43, 43]);
+        expect(occurrencePointsFor(fixture, result, elementNamed(fixture, "RightMark").id)
+          .map(({ point }) => point.x)).toEqual([47, 47, 47]);
+        expect(result.errors).toEqual([]);
+      }
+    });
+
+    it("rejects malformed or duplicate internal optional member descriptors", async () => {
+      const fixture = fixtureFromSource([
+        "nui 1", "point A = coordinate(x: 1, y: 2)", "const items: point?[] = [A, none]",
+        "for item in items {", "  point Mark = coordinate(x: 43, y: 0)", "}"
+      ].join("\n"), true);
+      const original = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+      for (const kind of ["duplicate", "wrong-interface", "none-with-target"] as const) {
+        const wire = structuredClone(original);
+        const entry = wire.geometryCollectionNodes?.find(item => "optionalIterationSource" in item);
+        if (!entry || !("optionalIterationSource" in entry)) throw new Error("missing optional frame admission");
+        const one = entry.optionalIterationSource.members[0];
+        if (!one || one.kind !== "some") throw new Error("missing canonical point");
+        if (kind === "duplicate") wire.geometryCollectionNodes!.push(entry);
+        else if (kind === "wrong-interface") Object.assign(one.target, { geometryType: "line" });
+        else Object.assign(entry.optionalIterationSource.members[1]!, { target: one.target });
+        await expect(rustStdio.evaluateInput(wire), kind).rejects.toThrow(/geometry-input-targets-invalid/);
+      }
+    });
+  });
+
   type ExpectedOccurrence = [indices: number[], xy: number[]];
   type ExpectedOccurrenceGroup = [instance: string | null, template: string, entries: ExpectedOccurrence[]];
 

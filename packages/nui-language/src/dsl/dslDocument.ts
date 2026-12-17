@@ -1864,6 +1864,40 @@ export const compileDslDocument = (
     }
     return null;
   };
+  const optionalGeometryIterationSources = new Map<string, import("./moduleGeometryRuntime").OptionalGeometryIterationSource>();
+  const optionalGeometryIterationSourceFor = (
+    valueId: string,
+    geometryType: import("./moduleGeometryRuntime").OptionalGeometryIterationSource["geometryType"],
+    seen = new Set<string>()
+  ): import("./moduleGeometryRuntime").OptionalGeometryIterationSource | null => {
+    const prepared = optionalGeometryIterationSources.get(valueId);
+    if (prepared) return prepared.geometryType === geometryType ? prepared : null;
+    if (seen.has(valueId)) return null;
+    const semantic = sourceLexicalNamespace?.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(valueId);
+    const element = semantic?.valueType.elementType;
+    if (!isDslOptionalValueType(element) || element.valueType.kind !== geometryType) return null;
+    const value = semantic?.value;
+    if (!value) return null;
+    const source: import("./moduleGeometryRuntime").OptionalGeometryIterationSource | null = value.kind === "alias"
+      ? optionalGeometryIterationSourceFor(value.targetValueId, geometryType, new Set([...seen, valueId]))
+      : value.kind === "literal" ? {
+          geometryType,
+          members: value.members.map(member => {
+            if (member.target.kind === "scalarValue" && member.sourceText.trim() === "none" &&
+                isDslOptionalValueType(member.elementType) && member.elementType.valueType.kind === geometryType) {
+              return { kind: "none" };
+            }
+            const target = geometryTargetForArrayMember(member.target);
+            if (target?.kind === "coordinate" && geometryType === "point") return { kind: "some", target };
+            if ((target?.kind === "drawable" || target?.kind === "geometryValue") && target.geometryType === geometryType) {
+              return { kind: "some", target };
+            }
+            return { kind: "unavailable" };
+          })
+        } : null;
+    if (source) optionalGeometryIterationSources.set(valueId, source);
+    return source;
+  };
   type GeometryCollectionCarrySourceResolution = {
     source: import("../scalars/bindingVersions").ImmutableGeometryCollectionSource;
     valueType: DslArrayValueType;
@@ -6640,6 +6674,9 @@ export const compileDslDocument = (
         // The loop consumes the same resolved geometry collection as direct
         // indexing. Publish its existing node before publishing the element.
         geometryCollectionNodeForValueId(valueId);
+      } else if (declaration.kind === "typedDeclaration" && parsedSource.reference.occurrenceIndex === null &&
+          isDslOptionalValueType(valueType.elementType) && isDslGeometryValueType(valueType.elementType.valueType)) {
+        optionalGeometryIterationSourceFor(valueId, valueType.elementType.valueType.kind);
       }
       const hasLiteralRootRecordProjection = bindingVersionsBase && !element.parentGroupId && !element.carries?.length &&
         !immutableForGroups.has(element.id) && !moduleScalarCompilation?.forGroupMutationOwnerByElementId.has(element.id) &&
@@ -6661,7 +6698,7 @@ export const compileDslDocument = (
       };
     });
   }
-  if (geometryCollectionNodesByValueId.size > 0) {
+  if (geometryCollectionNodesByValueId.size > 0 || optionalGeometryIterationSources.size > 0) {
     compiled = {
       ...compiled,
       moduleGeometryRuntime: {
@@ -6677,7 +6714,8 @@ export const compileDslDocument = (
           resolveGeometryCollectionIndexLine: () => null,
           coordinateForReference: () => undefined
         }),
-        geometryCollectionNodesByValueId
+        geometryCollectionNodesByValueId,
+        ...(optionalGeometryIterationSources.size ? { optionalGeometryIterationSources } : {})
       }
     };
   }

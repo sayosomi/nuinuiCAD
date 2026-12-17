@@ -161,6 +161,7 @@ export type EvaluateElementsOptions = {
   /** Compiler-resolved read-only line/path consumer targets. */
   geometryInputTargetsByElementId?: ReadonlyMap<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>;
   geometryCollectionNodesByValueId?: ReadonlyMap<string, import("../types/geometry").GeometryInputCollectionNode>;
+  optionalGeometryIterationSources?: ReadonlyMap<string, import("@nuinuicad/nui-language").OptionalGeometryIterationSource>;
   /** Compiled immutable geometry values; never converted into elements. */
   geometryValueProgram?: GeometryValueProgram;
   extractFailureIsolation?: import("./extractFailureIsolation").ExtractFailureIsolation;
@@ -2757,7 +2758,11 @@ export const evaluateElements = (
       if (forGroupElement.iterationSource && forGroupElement.iterationSourceValueId && forGroupElement.iterationElementValueType) {
         const sourceOrder = options.scalarExecutionPositionByElementId?.get((sourceElement ?? element).id) ??
           options.statementInfoByElementId?.get((sourceElement ?? element).id)?.statementIndex ?? 0;
-        const length = scalarBindingResolver?.resolveCollectionLength?.(forGroupElement.iterationSourceValueId, sourceOrder) ??
+        const iterationType = forGroupElement.iterationElementValueType;
+        const optionalGeometry = options.optionalGeometryIterationSources?.get(forGroupElement.iterationSourceValueId);
+        const preparedOptional = iterationType.kind === "optional" && optionalGeometry?.geometryType === iterationType.valueType.kind
+          ? optionalGeometry : undefined;
+        const length = preparedOptional?.members.length ?? scalarBindingResolver?.resolveCollectionLength?.(forGroupElement.iterationSourceValueId, sourceOrder) ??
           scalarBindingResolver?.resolveGeometryCollectionLength?.(forGroupElement.iterationSourceValueId, sourceOrder);
         if (length === undefined || length < 0 || !Number.isInteger(length) ||
           (forGroupElement.iterationElementType && !scalarBindingResolver?.resolveCollectionIndex)) {
@@ -2808,8 +2813,9 @@ export const evaluateElements = (
           if (recordMembers.some((fields) => fields.size > 0)) iterationRecordFieldOverrides = recordMembers;
         }
         const geometryCollectionNode = options.geometryCollectionNodesByValueId?.get(forGroupElement.iterationSourceValueId);
-        const iterationGeometryMembers = geometryCollectionNode
-          ? iterationValues.map((index) => {
+        const iterationGeometryMembers = preparedOptional
+          ? preparedOptional.members.map(member => member.kind === "some" ? member.target : undefined)
+          : geometryCollectionNode ? iterationValues.map((index) => {
             const target = resolveGeometryCollectionMemberForNode(
               geometryCollectionNode,
               index,

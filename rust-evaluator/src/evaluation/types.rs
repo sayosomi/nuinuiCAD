@@ -118,6 +118,31 @@ pub(crate) enum GeometryInputTarget {
     },
 }
 
+#[derive(Debug)]
+pub(crate) enum OptionalGeometryIterationMember {
+    Some(Box<GeometryInputTarget>),
+    None,
+    Unavailable,
+}
+
+impl OptionalGeometryIterationMember {
+    pub(crate) fn take_target(&mut self) -> Option<GeometryInputTarget> {
+        match self {
+            Self::Some(_) => match std::mem::replace(self, Self::Unavailable) {
+                Self::Some(target) => Some(*target),
+                _ => unreachable!("selected geometry member must be present"),
+            },
+            Self::None | Self::Unavailable => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct OptionalGeometryIterationSource {
+    pub(crate) geometry_type: String,
+    pub(crate) members: Vec<OptionalGeometryIterationMember>,
+}
+
 // For this field only, preserve explicit null for the inspection validator.
 fn present_inspection_selector<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -427,6 +452,8 @@ pub(crate) struct EvaluationState {
     pub(crate) geometry_input_targets:
         HashMap<ElementId, HashMap<String, Vec<GeometryInputTarget>>>,
     pub(crate) geometry_collection_nodes: HashMap<String, Arc<GeometryInputCollectionNode>>,
+    pub(crate) optional_geometry_iteration_sources:
+        HashMap<String, OptionalGeometryIterationSource>,
     pub(crate) geometry_value_binders: HashMap<String, GeometryInputTarget>,
     pub(crate) generated_input_values:
         HashMap<(ElementId, usize), HashMap<String, super::scalars::ScalarEvaluation>>,
