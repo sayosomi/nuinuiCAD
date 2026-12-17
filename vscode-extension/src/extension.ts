@@ -6088,7 +6088,9 @@ export const activate = (
           const state = host?.diagnosticsStateFor(doc);
           if (!host || state?.status !== "current" || state.owner !== "multi-document" ||
               state.snapshot.compiled !== semantic.compiled || state.snapshot.graphRevision !== semantic.graphRevision) return null;
-          const isSavedGraphCurrent = await host.verifySavedPickGraph(doc, state.snapshot);
+          const isSavedGraphCurrent = semantic.compiled.graphUnassignedReferenceTargets
+            ? await host.verifySavedUnassignedPickGraph(doc, state.snapshot)
+            : await host.verifySavedPickGraph(doc, state.snapshot);
           if (!isSavedGraphCurrent) {
             // Only retire work belonging to this still-matching publication.
             const current = currentCanvasGraphRuntimePublicationFor(doc);

@@ -33,6 +33,26 @@ export const buildTerminalReferencePickGraph = async ({
   const proof = target && proveTerminalTangentLineHole(source, compiled, target, evidence);
   if (!proof || !target) return null;
 
+  const rebuildExact = savedReferencePickGraphRebuilder(originalGraph, declarationContributors, stagedRootScalarReferenceRoles);
+  if (!rebuildExact) return null;
+  const rebuild = (normalizedSource: string, includeTerminal: boolean) => rebuildExact(normalizedSource,
+    new Map([...artifact.statementIdByStatementIndex]
+      .filter(([index]) => index < proof.statementIndex || includeTerminal && index === proof.statementIndex)));
+  const candidateGraph = await rebuild(proof.prefix, false);
+  if (!candidateGraph) return null;
+  const complete = (replacement: string) => rebuild(
+    source.normalizedSource.slice(0, target.range.from) + replacement + source.normalizedSource.slice(target.range.to), true
+  );
+  return { compiled, target, candidateGraph, evidence, complete };
+};
+
+/** Rebuild against only the same resolved, fingerprinted saved imports. */
+export const savedReferencePickGraphRebuilder = (
+  originalGraph: MultiDocumentImportGraph<unknown>,
+  declarationContributors?: readonly MultiDocumentDeclarationContributor<unknown>[],
+  stagedRootScalarReferenceRoles?: true
+) => {
+  const source = originalGraph.rootSource;
   const edgeKey = (edge: MultiDocumentImportGraph<unknown>["edges"][number]) =>
     JSON.stringify([edge.importerDocumentId, edge.importPath]);
   const edgeAuthority = new Map(originalGraph.edges.map(edge => [edgeKey(edge), edge.targetDocumentId]));
@@ -41,12 +61,11 @@ export const buildTerminalReferencePickGraph = async ({
   const directives = new Set(originalGraph.edges.map(directiveKey));
   if (directives.size !== originalGraph.edges.length) return null;
 
-  const rebuild = async (normalizedSource: string, includeTerminal: boolean) => {
+  return async (normalizedSource: string, statementIds: ReadonlyMap<number, string>) => {
     const root = { ...source, normalizedSource, sourceRevision: source.sourceRevision + 1 };
     const candidateGraph = await buildMultiDocumentImportGraph({
       root, declarationContributors, stagedAuthoredEndpoint: stagedRootScalarReferenceRoles,
-      rootStatementIdByStatementIndex: new Map([...artifact.statementIdByStatementIndex]
-        .filter(([index]) => index < proof.statementIndex || includeTerminal && index === proof.statementIndex)),
+      rootStatementIdByStatementIndex: statementIds,
       savedDependencyStatementIdsForDocument: saved => originalGraph.nodes.get(saved.documentId)?.artifact.statementIdByStatementIndex,
       loader: {
         loadSavedDependency: async (importer, relativePath) => {
@@ -67,10 +86,4 @@ export const buildTerminalReferencePickGraph = async ({
         candidateGraph.edges.some(edge => !directives.has(directiveKey(edge)))) return null;
     return candidateGraph;
   };
-  const candidateGraph = await rebuild(proof.prefix, false);
-  if (!candidateGraph) return null;
-  const complete = (replacement: string) => rebuild(
-    source.normalizedSource.slice(0, target.range.from) + replacement + source.normalizedSource.slice(target.range.to), true
-  );
-  return { compiled, target, candidateGraph, evidence, complete };
 };

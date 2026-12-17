@@ -2,6 +2,7 @@ import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, t
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
   queryDslReferencePickTarget,
+  compileDslDocument,
   createLogicalStatementSourceMap,
   parseDslSourceReferenceAt,
   type SourceSnapshot
@@ -180,6 +181,32 @@ const multilineReplacement = (
  * multi-value value references can also be retained; transformation header
  * seeds must belong to that authorized snapshot before any replacement.
  */
+const unassignedDraftReplacementIsValid = (
+  source: SourceSnapshot,
+  compiled: CompiledDslDocument,
+  range: { from: number; to: number },
+  replacement: string
+): boolean => {
+  const markers = (doc: CompiledDslDocument) => doc.diagnostics.filter(
+    item => item.code === "unassigned-geometry-reference");
+  const before = markers(compiled);
+  if (!before.length) return true;
+  if (!compiled.unassignedReferenceDraft || compiled.moduleRuntimeContext) return false;
+  const replaced = before.filter(item => item.physicalSpan?.segments.length === 1 &&
+    item.physicalSpan.segments[0]?.from === range.from && item.physicalSpan.segments[0]?.to === range.to);
+  if (replaced.length > 1) return false;
+  const result = compileDslDocument(
+    source.normalizedSource.slice(0, range.from) + replacement + source.normalizedSource.slice(range.to),
+    { sourceRevision: source.sourceRevision + 1, assignedStatementIds: compiled.statementMap?.statementIdByStatementIndex,
+      assignedElementIds: compiled.statementMap?.elementIdByStatementIndex }
+  );
+  const remaining = before.length - replaced.length;
+  return markers(result).length === remaining &&
+    ![...result.diagnostics, ...result.bindingIssueDiagnostics ?? []].some(
+      item => item.severity === "error" && item.code !== "unassigned-geometry-reference") &&
+    Boolean(remaining ? result.unassignedReferenceDraft : result.document);
+};
+
 export const planVscodeReferencePickSourceEdit = ({
   source,
   compiled,
@@ -189,7 +216,8 @@ export const planVscodeReferencePickSourceEdit = ({
   allowedCandidateReferences,
   numericProperty,
   allowedNumericCandidates,
-  terminalGraphRoot
+  terminalGraphRoot,
+  requiresGraphDraftValidation = false
 }: {
   source: SourceSnapshot;
   compiled: CompiledDslDocument;
@@ -200,6 +228,7 @@ export const planVscodeReferencePickSourceEdit = ({
   numericProperty?: VscodeReferencePickNumericPropertyDraft;
   allowedNumericCandidates?: readonly VscodeReferencePickNumericCandidate[];
   terminalGraphRoot?: TerminalGeometryHoleParserEvidence;
+  requiresGraphDraftValidation?: boolean;
 }): VscodeReferencePickSourceEditPlan | null => {
   const target = queryDslReferencePickTarget({
     source,
@@ -228,6 +257,7 @@ export const planVscodeReferencePickSourceEdit = ({
     // Confirmation identifies a published candidate; it cannot supply its
     // own spelling metadata, even when the canonical key is identical.
     const replacement = referencePickAuthoredText(allowedCandidate.reference, numericProperty.property, authoredRoles);
+    if (!unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
     return {
       range: { ...target.range },
       replacement,
@@ -273,6 +303,10 @@ export const planVscodeReferencePickSourceEdit = ({
     target.syntax === "transformationTarget" && /^as\b/.test(source.normalizedSource.slice(target.range.to))
       ? `${selectedText} ` : selectedText;
   if (replacement === null) return null;
+  const exactGraphDraftSlot = requiresGraphDraftValidation && compiled.unassignedReferenceDraft &&
+    compiled.graphUnassignedReferenceTargets && target.multiplicity === "single" &&
+    target.syntax !== "transformationTarget";
+  if (!exactGraphDraftSlot && !unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
   const terminalHole = proveTerminalTangentLineHole(source, compiled, target, terminalGraphRoot);
   if (terminalGraphRoot && !terminalHole) return null;
   if (terminalHole && !terminalGraphRoot && !compiled.statements.some(statement => statement.kind === "import") &&
