@@ -592,7 +592,7 @@ pub(crate) fn for_group_loop_values(
     }
 }
 
-fn generated_for_element_id(
+pub(super) fn generated_for_element_id(
     for_group_id: &str,
     template_element_id: &str,
     iteration_index: usize,

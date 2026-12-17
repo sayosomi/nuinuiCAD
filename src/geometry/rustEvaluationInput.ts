@@ -1,5 +1,6 @@
+import { moduleLoopMaterializationCensus, type ModuleLoopMaterializationCensus } from "./moduleLoopMaterializationCensus";
 import type { LocalLoopInspectionSelector } from "../scalars/localLoopInspectionCapture";
-import { parseLocalLoopInspectionSelector } from "../scalars/localLoopInspectionPayload";
+import { parseLocalLoopInspectionSelector, parseModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../scalars/localLoopInspectionPayload";
 import { isScalarInspectionSelector } from "../scalars/scalarInspection";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import type { CadElement, DrawingModifierDefinition, ElementId } from "../types/geometry";
@@ -35,7 +36,8 @@ const isGeometryInputTargetList = (
 ): target is readonly GeometryInputTarget[] => Array.isArray(target);
 
 export type EvaluateDocumentInput = {
-  inspectionSelector?: ScalarInspectionSelector | { mode: "localRange"; selector: LocalLoopInspectionSelector };
+  inspectionSelector?: ScalarInspectionSelector | { mode: "localRange"; selector: LocalLoopInspectionSelector } |
+    {mode: "moduleLoopBatch"; selector: ModuleLoopInspectionBatchSelector};
   elements: CadElement[];
   evaluationOrder?: readonly ElementId[];
   transformationRecipes?: readonly import("@nuinuicad/nui-language").TransformationRecipe[] | {
@@ -73,6 +75,7 @@ export type EvaluateDocumentInput = {
   moduleMaterialization?: {
     instances: readonly ModuleMaterialization["instanceBaseGeometrySnapshots"][number][];
     extractFailureIsolation?: EvaluateElementsOptions["extractFailureIsolation"];
+    loopInspectionCensus?: ModuleLoopMaterializationCensus;
     parameterOccurrenceRequests?: EvaluateElementsOptions["moduleParameterOccurrenceRequests"];
   };
 };
@@ -100,12 +103,19 @@ export const buildRustEvaluationInput = (
     : undefined;
   const loop = parseLocalLoopInspectionSelector(options.localLoopInspectionSelector);
   const inspection = loop && options.evaluationLimitIndex === undefined &&
+    !(loop.moduleInstanceId && loop.selected.kind === "binder") &&
     loop.requiresExecutionOrdering === Boolean(mutationPayload)
     ? { mode: "localRange" as const, selector: loop } : undefined;
+  const batch = !options.localLoopInspectionSelector && !options.inspectionSelector &&
+    options.evaluationLimitIndex === undefined && mutationPayload && options.moduleMaterialization
+    ? parseModuleLoopInspectionBatchSelector(options.moduleLoopInspectionBatchSelector) : undefined;
+  const loopInspectionCensus = batch && options.moduleMaterialization &&
+    moduleLoopMaterializationCensus(options.moduleMaterialization, batch);
   return {
     elements,
-    ...(inspection ? { inspectionSelector: inspection } :
-      isScalarInspectionSelector(options.inspectionSelector) ? { inspectionSelector: options.inspectionSelector } : {}),
+    ...(inspection ? { inspectionSelector: inspection }
+      : batch && loopInspectionCensus ? {inspectionSelector: {mode: "moduleLoopBatch" as const, selector: batch}}
+      : isScalarInspectionSelector(options.inspectionSelector) ? { inspectionSelector: options.inspectionSelector } : {}),
     ...(options.evaluationOrder ? { evaluationOrder: options.evaluationOrder } : {}),
     ...(options.transformationRecipes?.length
       ? {
@@ -171,6 +181,7 @@ export const buildRustEvaluationInput = (
     ...(options.textPropertyBindingEntries?.length ? { textPropertyBindings: options.textPropertyBindingEntries } : {}),
     ...(options.moduleMaterialization?.instanceBaseGeometrySnapshots.length || options.moduleParameterOccurrenceRequests?.length
       ? { moduleMaterialization: { instances: options.moduleMaterialization?.instanceBaseGeometrySnapshots ?? [],
+          ...(loopInspectionCensus ? { loopInspectionCensus } : {}),
           ...(options.moduleParameterOccurrenceRequests?.length ? {
             parameterOccurrenceRequests: options.moduleParameterOccurrenceRequests.map(({ target, ...request }) => ({
               ...request, target: rustGeometryInputTarget(target) as typeof target

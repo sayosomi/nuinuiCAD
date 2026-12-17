@@ -1215,6 +1215,87 @@ fn primitive_optional_witness(node: &Node) -> bool {
     }
 }
 
+fn exact_loop_choice_comparison<'a>(
+    node: &'a Node,
+    binding: &str,
+    expected: &ScalarType,
+) -> Option<(Span, [&'a Node; 2])> {
+    let ScalarType::Choice { options } = expected else {
+        return None;
+    };
+    let Node::Binary {
+        span,
+        operator: ScalarBinaryOperator::Eq | ScalarBinaryOperator::NotEq,
+        left,
+        right,
+        r#type: Some(ScalarType::Boolean),
+    } = node
+    else {
+        return None;
+    };
+    let whole = Span::from(*span);
+    let matches_operands = |reference: &Node, literal: &Node| match (reference, literal) {
+        (
+            Node::Reference {
+                binding_id: Some(id),
+                r#type: Some(ref_type),
+                span: ref_span,
+                ..
+            },
+            Node::ChoiceLiteral {
+                value,
+                r#type: Some(literal_type),
+                span: literal_span,
+            },
+        ) => {
+            id == binding
+                && ref_type == expected
+                && literal_type == expected
+                && options.contains(value)
+                && whole.contains(Span::from(*ref_span))
+                && whole.contains(Span::from(*literal_span))
+        }
+        _ => false,
+    };
+    (matches_operands(left, right) || matches_operands(right, left))
+        .then_some((whole, [left.as_ref(), right.as_ref()]))
+}
+
+/// Only a loop request with a proven prepared member may observe these
+/// compiler-authored property leaves. The ordinary inspection lane stays closed.
+pub(crate) fn exact_loop_geometry_property(
+    node: &Node,
+    binder: &str,
+    geometry_kind: &str,
+) -> Option<ScalarSpan> {
+    let Node::GeometryProperty {
+        span,
+        element_id,
+        geometry_value_binder_id: Some(actual),
+        geometry_value_occurrence: None,
+        geometry_collection_property_argument: None,
+        collection_value_id: None,
+        for_group_template_element_id: None,
+        for_group_index: None,
+        stage_path: None,
+        geometry_value_point_key: None,
+        property,
+        r#type: ScalarType::Number,
+        ..
+    } = node
+    else {
+        return None;
+    };
+    (element_id.is_empty()
+        && actual == binder
+        && match geometry_kind {
+            "point" => matches!(property.as_str(), "x" | "y"),
+            "line" | "path" => property == "length",
+            _ => false,
+        })
+    .then_some(*span)
+}
+
 fn shape(
     node: &Node,
     ordinary_numeric: bool,
@@ -1502,14 +1583,17 @@ pub(crate) struct InspectionFrame {
     byte_limit: usize,
     exhausted: bool,
     loop_occurrence: bool,
+    strict_choice_member: bool,
     reach_only: bool,
     loop_target_observed: Option<bool>,
 }
 
-pub(crate) struct OccurrenceBudget {
+pub(crate) struct OccurrenceBudget<'a> {
     pub(crate) nodes: usize,
     pub(crate) bytes: usize,
     pub(crate) exhausted: Cell<bool>,
+    pub(crate) choice_member: Option<(&'a str, &'a ScalarType)>,
+    pub(crate) geometry_member: Option<(&'a str, &'a str)>,
 }
 
 pub(crate) enum OccurrenceValue {
@@ -1611,7 +1695,7 @@ impl InspectionFrame {
         selector: &InspectionSelector,
         root: &Node,
         state: &EvaluationState,
-        budget: &OccurrenceBudget,
+        budget: &OccurrenceBudget<'_>,
     ) -> Option<Self> {
         let lane = if selector.mode == InspectionMode::Ordinary {
             InspectionLane::Ordinary
@@ -1639,7 +1723,7 @@ impl InspectionFrame {
         mut prove_drawable: impl FnMut(&str) -> bool,
         lane: InspectionLane,
         node_budget: usize,
-        budget: Option<&OccurrenceBudget>,
+        budget: Option<&OccurrenceBudget<'_>>,
     ) -> Option<Self> {
         let static_drawable_only = matches!(lane, InspectionLane::Drawable);
         let allow_collection =
@@ -1680,14 +1764,29 @@ impl InspectionFrame {
                 limit_exceeded();
                 return None;
             }
-            let (span, ty, children) = shape(
-                node,
-                ordinary_numeric,
-                allow_collection,
-                allow_optional,
-                allow_indexed_geometry,
-                allow_indexed_property,
-            )?;
+            let choice_comparison =
+                budget
+                    .and_then(|budget| budget.choice_member)
+                    .and_then(|(binding, expected)| {
+                        exact_loop_choice_comparison(node, binding, expected)
+                    });
+            let geometry_property = budget.and_then(|budget| budget.geometry_member).and_then(
+                |(binder, geometry_kind)| exact_loop_geometry_property(node, binder, geometry_kind),
+            );
+            let (span, ty, children) = if let Some((span, _)) = choice_comparison {
+                (span, Primitive::Boolean, Vec::new())
+            } else if let Some(span) = geometry_property {
+                (Span::from(span), Primitive::Number, Vec::new())
+            } else {
+                shape(
+                    node,
+                    ordinary_numeric,
+                    allow_collection,
+                    allow_optional,
+                    allow_indexed_geometry,
+                    allow_indexed_property,
+                )?
+            };
             let prohibited_transform_node = matches!(lane, InspectionLane::Transformation)
                 && match node {
                     Node::GeometryProperty { .. } | Node::CollectionIndex { .. } => true,
@@ -1700,6 +1799,7 @@ impl InspectionFrame {
                 || prohibited_transform_node
                 || !parent.contains(span)
                 || !(!ordinary_numeric
+                    || geometry_property.is_some()
                     || allow_collection && collection_length_node(node)
                     || allow_indexed_property && indexed_geometry_property_index(node).is_some()
                     || geometry_provenance(node, &mut prove_drawable))
@@ -1717,6 +1817,18 @@ impl InspectionFrame {
                 .map(|(role, child)| (*role, identity(child)))
                 .collect();
             pending.extend(children.into_iter().map(|(_, child)| (child, span)));
+            if let Some((_, witnesses)) = choice_comparison {
+                for witness in witnesses {
+                    if nodes.len() + control_witnesses.len() + pending.len() + 1 >= node_budget {
+                        limit_exceeded();
+                        return None;
+                    }
+                    let key = identity(witness);
+                    if nodes.contains_key(&key) || control_witnesses.insert(key, None).is_some() {
+                        return None;
+                    }
+                }
+            }
             let (carrier, match_labels) = match node {
                 Node::Binary {
                     operator: ScalarBinaryOperator::Coalesce,
@@ -1830,6 +1942,7 @@ impl InspectionFrame {
             byte_limit,
             exhausted: false,
             loop_occurrence: budget.is_some(),
+            strict_choice_member: budget.is_some_and(|budget| budget.choice_member.is_some()),
             reach_only: false,
             loop_target_observed: None,
         })
@@ -1851,6 +1964,7 @@ impl InspectionFrame {
             byte_limit: 0,
             exhausted: false,
             loop_occurrence: true,
+            strict_choice_member: false,
             reach_only: true,
             loop_target_observed: None,
         })
@@ -1869,6 +1983,11 @@ impl InspectionFrame {
             if let ScalarEvaluation::Ok { r#type: ty, value } = evaluation {
                 let exact_type = match node {
                     Node::OptionalMember { r#type, .. } => r#type.as_ref() == Some(ty),
+                    Node::Reference { r#type, .. } | Node::ChoiceLiteral { r#type, .. }
+                        if self.strict_choice_member =>
+                    {
+                        r#type.as_ref() == Some(ty)
+                    }
                     _ => true,
                 };
                 if witness.is_none()
