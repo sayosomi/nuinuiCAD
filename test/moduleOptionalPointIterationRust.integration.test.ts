@@ -202,7 +202,7 @@ describe("Module named optional point iteration, real Rust and TS", () => {
 
   it.each([["line", false], ["line", true], ["path", false], ["path", true]] as const)(
     "#2537 transports a named optional %s plan to each local Module (carry: %s)", async (type, explicitCarry) => {
-      const members = [["A", "none", "B"], ["none", "B"], [], ["missing", "none"]];
+      const members = [["A", "none", "B"], ["B", "none", "A"], [], ["missing", "none"]];
       const source = [
         "nui 1",
         `line ${type === "line" ? "A" : "ALine"} = segment(start: (0, 1), end: (7, 1))`,
@@ -224,8 +224,19 @@ describe("Module named optional point iteration, real Rust and TS", () => {
       const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
       const loops = f.elements.filter(element => element.type === "forGroup");
       expect(loops).toHaveLength(members.length);
-      const valueIds = loops.map(loop => loop.iterationSourceValueId);
-      expect(new Set(valueIds).size).toBe(members.length);
+      // Build the wire IDs from the authored owners, not the runtime loop under test.
+      const authoredId = (kind: "moduleDefinition" | "moduleInstance", name: string) => {
+        const index = doc.statements.findIndex(statement => statement.kind === kind && statement.name === name);
+        const id = doc.statementMap?.statementIdByStatementIndex?.get(index);
+        if (!id) throw new Error(`Missing authored ${kind} ${name}`);
+        return id;
+      };
+      const parameterId = `${authoredId("moduleDefinition", "Scan")}:parameter:0`;
+      const valueIds = members.map((_, index) => {
+        const instanceId = authoredId("moduleInstance", `M${index}`);
+        return `module-collection:${instanceId.length}:${instanceId}${parameterId.length}:${parameterId}`;
+      });
+      expect(loops.map(loop => loop.iterationSourceValueId)).toEqual(valueIds);
       expect(prepareRustEvaluation(f.elements, options).rustEligible).toBe(true);
       const input = buildRustEvaluationInput(f.elements, options);
       const authoredElementIds = new Map(f.elements.filter(el => el.name === "A" || el.name === "B").map(el => [el.name, el.id]));
@@ -242,7 +253,7 @@ describe("Module named optional point iteration, real Rust and TS", () => {
       for (const output of [evaluateElementsReferencePayload(f.elements, options), await rust.evaluateInput(input)]) {
         const result = evaluationPayloadToResult(output);
         expect(result.errors).toEqual([]);
-        expect(result.forGroupGeneratedRows).toHaveLength(7);
+        expect(result.forGroupGeneratedRows).toHaveLength(8);
         for (const [i, loop] of loops.entries()) {
           const rows = result.forGroupGeneratedRows.filter(row => row.forGroupId === loop.id);
           expect(rows.map(row => row.iterationIndex)).toEqual(members[i]!.map((_, index) => index));
