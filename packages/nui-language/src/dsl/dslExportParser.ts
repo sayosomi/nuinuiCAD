@@ -125,6 +125,12 @@ const shiftedModuleStatement = (
           ...parameter,
           nameSpan: shiftedSpan(parameter.nameSpan, offset),
           typeSpan: shiftedSpan(parameter.typeSpan, offset),
+          ...(parameter.instanceViewReference ? {
+            instanceViewReference: {
+              ...parameter.instanceViewReference,
+              nameSpan: shiftedSpan(parameter.instanceViewReference.nameSpan, offset)!
+            }
+          } : {}),
           defaultSpan: shiftedSpan(parameter.defaultSpan, offset),
           choiceOptionSpans: parameter.choiceOptionSpans.map((span) => ({ start: span.start + offset, end: span.end + offset }))
         }))

@@ -32,6 +32,10 @@ as a point boundary. Bare `start` and `end` refer to the extracted source.
 Choice values use
 `@option`; their names remain unprefixed in `choice(...)` declarations.
 
+A Module parameter such as `face: instance faceLib::Face` reads public
+geometry from an existing instance of that exact definition; see
+[Modules](dsl/en/modules.md#arguments-and-exports).
+
 Use a top-level `example { ... }` block to keep trial geometry and Module
 instances in the same Source file. Open the file in the usual Canvas. Put an
 import directly inside the example if only the preview needs it. Other files

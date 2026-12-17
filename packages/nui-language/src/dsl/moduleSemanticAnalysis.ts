@@ -573,7 +573,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const addLocal = (statementIndex: number, local: LocalDiagnostic) => {
     if (suppressLocalDiagnostics && local.code !== "module-collection-index-type" &&
       local.code !== EXAMPLE_OCCURRENCE_INACCESSIBLE && local.code !== "geometry-member-requires-dot" &&
-      !local.code.startsWith("module-record-") && local.code !== "module-optional-value-required") return;
+      !local.code.startsWith("module-record-") && local.code !== "module-optional-value-required" && !local.code.startsWith("module-instance-view-")) return;
     const bucket = localDiagnosticsByStatement.get(statementIndex) ?? [];
     bucket.push(local);
     localDiagnosticsByStatement.set(statementIndex, bucket);
@@ -825,6 +825,28 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     return { callee: null, externalTarget: null, lookup };
   };
 
+  const instanceViewDefinitionByParameter = new Map<ResolvedModuleParameter, NonNullable<ModuleCalleeResolution["callee"]>>();
+  for (const state of definitionStates) {
+    for (const [parameterIndex, parameter] of state.statement.parameters.entries()) {
+      const reference = parameter.instanceViewReference;
+      if (!reference) continue;
+      const resolved = resolveModuleCallee(state.statementIndex, null, reference.name).callee;
+      if (!resolved) {
+        addLocal(state.statementIndex, issue("module-instance-view-unresolved-type", reference.nameSpan,
+          `instance 型の module「${reference.name}」を一意に解決できません。`, {
+            presentation: { key: "diagnostic.module-instance-view-unresolved-type", parameters: { name: reference.name } }
+          }));
+        continue;
+      }
+      const resolvedParameter = state.parameters[parameterIndex]!;
+      instanceViewDefinitionByParameter.set(resolvedParameter, resolved);
+      resolvedParameter.instanceViewType = {
+        definitionStatementId: resolved.definitionStatementId,
+        ...(resolved.definitionIdentity ? { definitionIdentity: resolved.definitionIdentity } : {})
+      };
+    }
+  }
+
   // Body semantic analysis needs instance -> callee identity to resolve
   // qualified exports, while full argument analysis waits for branch facts.
   // Seed the existing instance collection with those identities first; the
@@ -856,6 +878,81 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       parameterBindings: []
     });
   }
+
+  const seededInstanceByStatementIndex = new Map(instances.map(instance => [instance.statementIndex, instance]));
+  const instanceViewArgument = (
+    statementIndex: number,
+    ownerIndex: number | null,
+    span: DslSpan,
+    text: string,
+    nominal: NonNullable<ResolvedModuleParameter["instanceViewType"]>
+  ): Extract<ModuleArgumentSemantic, { kind: "instanceView" }> | null => {
+    const parsed = parseDslSourceReference(text);
+    const lookup = parsed.kind === "valid" && parsed.reference.property === null &&
+      parsed.reference.occurrenceIndex === null
+      ? resolveSourceLexicalPath(sourceNamespace, statementIndex, parsed.reference.path, { authoredRolePath: true })
+      : null;
+    const sourceIndex = lookup?.kind === "resolved" && lookup.declaration.kind === "moduleInstance"
+      ? lookup.declaration.statementIndex : null;
+    const instance = sourceIndex === null || sourceIndex >= statementIndex ||
+      moduleOwnerIndexOf(statements, sourceIndex) !== ownerIndex ||
+      isMaterializedForGroupTemplate(statements, sourceIndex)
+      ? undefined : seededInstanceByStatementIndex.get(sourceIndex);
+    const actual = instance?.callee;
+    if (!instance || !actual || actual.definitionStatementId !== nominal.definitionStatementId ||
+        actual.definitionIdentity?.documentId !== nominal.definitionIdentity?.documentId) {
+      addLocal(statementIndex, issue("module-instance-view-invalid-argument", span,
+        "指定した Module と同じ定義を持つ、同じ Source の instance が必要です。", {
+          presentation: { key: "diagnostic.module-instance-view-invalid-argument" }
+        }));
+      return null;
+    }
+    return {
+      kind: "instanceView",
+      instanceStatementId: instance.statementId,
+      instanceStatementIndex: instance.statementIndex,
+      ...(input.documentId ? { instanceIdentity: qualifySemanticIdentity(input.documentId, instance.statementId) } : {})
+    };
+  };
+
+  const resolveInstanceViewMember = (
+    lookupIndex: number, ownerIndex: number, receiverName: string, receiverSpan: DslSpan, name: string, memberSpan: DslSpan
+  ): { target: Extract<ModuleGeometrySourceTarget, { kind: "instanceViewMember" }>;
+    category: DslGeometryDeclarationCategory | null; interfaceType: ModuleGeometryInterfaceType } | { invalid: true } | null => {
+    const receiver = resolveModuleLexicalDeclaration(lookupIndex, ownerIndex, receiverName);
+    const parameter = receiver.kind === "parameter" ? receiver.parameter.parameter : undefined;
+    const callee = parameter && instanceViewDefinitionByParameter.get(parameter);
+    if (!parameter || !callee) return null;
+    const external = callee.definition?.exports.find(item => item.name === name);
+    const slot = external?.sourceSlot ?? (!callee.definition
+      ? sourceExportEntriesByDefinition.get(callee.definitionStatementIndex)?.find(item => item.name === name && item.layerKeywordSpan === undefined)
+      : undefined);
+    const local = !callee.definition && slot ? statements[slot.targetStatementIndex] : undefined;
+    const localCategory = local?.kind === "element" && isGeometryDeclarationCategory(local.category) ? local.category : null;
+    const interfaceType = external?.kind === "geometry" ? external.interfaceType
+      : localCategory && local?.kind === "element" ? moduleGeometryInterfaceTypeOfElement(local)
+      : local?.kind === "typedDeclaration" && isDslGeometryValueType(local.valueType) ? local.valueType.kind : null;
+    if (!slot || !interfaceType) return { invalid: true };
+    return {
+      category: external?.kind === "geometry" ? external.category : localCategory,
+      interfaceType,
+      target: {
+        kind: "instanceViewMember",
+        definitionStatementId: parameter.definitionStatementId,
+        parameterIndex: parameter.parameterIndex,
+        ...(parameter.definitionIdentity ? { definitionIdentity: parameter.definitionIdentity } : {}),
+        exportName: name, receiverSpan, memberSpan,
+        producerDefinitionStatementId: callee.definitionStatementId,
+        ...(callee.definitionIdentity ? { producerDocumentId: callee.definitionIdentity.documentId } : {}),
+        sourceSlot: slot
+      }
+    };
+  };
+  const invalidInstanceViewMember = (name: string, memberSpan: DslSpan) =>
+    issue("module-instance-view-invalid-member", memberSpan,
+      `instance view から公開図形「${name}」を読み取れません。`, {
+        presentation: { key: "diagnostic.module-instance-view-invalid-member", parameters: { name } }
+      });
 
   const relatedForLookup = (
     lookup: ModuleLexicalLookup | ReturnType<typeof resolveModuleLexicalPath>,
@@ -2061,6 +2158,27 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 resolution: { target: { ...target, stagePath }, type: { kind: "number" }, resolution: "resolved" }
               };
             }
+            if (publicMember && ownerIndex !== null && !path.absolute && path.segments.length === 1) {
+              const view = resolveInstanceViewMember(lookupIndex, ownerIndex, receiver.name, receiver.nameSpan,
+                publicMember.name, publicMember.nameRange);
+              if (view) {
+                const property = "invalid" in view ? null : sourceNumericGeometryPropertyForStaticTarget(
+                  numericGeometryStaticTargetForModuleInterface(view.interfaceType), selectors);
+                const node = {
+                  kind: "geometryProperty" as const, span: access.span, elementName: `${receiver.name}.${publicMember.name}`,
+                  elementNameSpan: { start: receiver.nameSpan.start, end: publicMember.nameRange.end },
+                  property: property ?? selectors.join("."),
+                  propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
+                };
+                if ("invalid" in view) return {
+                  node, resolution: { target: null, type: null, resolution: "invalid",
+                    diagnostic: invalidInstanceViewMember(publicMember.name, publicMember.nameRange) }
+                };
+                if (!property) return unsupportedOnKnownGeometry();
+                return { node, resolution: { type: { kind: "number" }, resolution: "resolved", authoredModuleMember: true,
+                  target: { kind: "instanceViewMemberProperty", member: view.target, property } } };
+              }
+            }
             if (publicMember) {
               const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, publicMember);
               if (!qualified) {
@@ -2491,7 +2609,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     ownerIndex: number | null,
     base: string,
     span: DslSpan,
-    authoredExport?: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>
+    authoredExport?: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>,
+    directNumericIterationField?: string,
+    directOptionalIterationField = false
   ): RecordSourceLookup {
     if (!recordAnalysis) return { kind: "notRecord" };
     const matchBinding = [...activeRecordMatchBindings].reverse().find(binding => binding.name === base);
@@ -2569,7 +2689,33 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : { kind: "blocked", resolution: "invalid" };
     }
     if (lookup.kind === "iteration") {
-      const valueType = dslRequiredValueTypeOf(lookup.valueType);
+      let iterationType = lookup.valueType;
+      if (!iterationType && directNumericIterationField && ownerIndex !== null) {
+        const loop = statements[lookup.statementIndex];
+        const consumer = statements[statementIndex];
+        const source = loop?.kind === "element" && loop.type === "forGroup" && loop.forSource
+          ? parseDslSourceReference(loop.forSource) : null;
+        if (loop?.enclosing?.statementIndex === ownerIndex && consumer?.enclosing?.statementIndex === lookup.statementIndex &&
+            source?.kind === "valid" && !source.reference.path.absolute && source.reference.path.segments.length === 1 &&
+            source.reference.occurrenceIndex === null && source.reference.property === null) {
+          const parameter = resolveModuleLexicalPath(lookup.statementIndex, ownerIndex, source.reference.path);
+          const collection = parameter.kind === "parameter" && parameter.definition.statementIndex === ownerIndex
+            ? parameter.parameter.parameter.valueType : null;
+          const element = collection?.kind === "array" ? collection.elementType : null;
+          const member = directOptionalIterationField && isDslOptionalValueType(element) ? element.valueType : element;
+          if (member?.kind === "record" && directOptionalIterationField === isDslOptionalValueType(element)) {
+            const named = member.identity ? null : resolveSourceLexicalPath(sourceNamespace, lookup.statementIndex, parseDslReferenceToken(member.name));
+            const nominal = recordDefinitionFor(member.identity ?? null) ??
+              (named?.kind === "resolved" && named.declaration.kind === "recordDefinition"
+                ? recordAnalysis.definitionsByStatementIndex.get(named.declaration.statementIndex) : undefined);
+            if (nominal?.fields.some(field => field.name === directNumericIterationField && field.type.kind === "number")) {
+              const nominalType = { ...member, identity: nominal.statementId };
+              iterationType = directOptionalIterationField ? { kind: "optional", valueType: nominalType } : nominalType;
+            }
+          }
+        }
+      }
+      const valueType = dslRequiredValueTypeOf(iterationType);
       if (!isDslRecordValueType(valueType)) return { kind: "notRecord" };
       const typeLookup = valueType.identity ? null : resolveSourceLexicalPath(sourceNamespace, statementIndex, parseDslReferenceToken(valueType.name));
       const definition = recordDefinitionFor(valueType.identity ?? null) ?? (typeLookup?.kind === "resolved" && typeLookup.declaration.kind === "recordDefinition"
@@ -2586,6 +2732,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               typeIdentity: definition.statementId
             },
             typeIdentity: definition.statementId,
+            valueType: iterationType,
             definition
           }
         : { kind: "blocked", resolution: "invalid" };
@@ -3296,6 +3443,31 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // path already proven to name ordinary source geometry.
     const rootedGeometry = absoluteLookup?.kind === "resolved" && absoluteLookup.declaration.kind === "geometry"
       ? absoluteLookup : null;
+    if (ownerIndex !== null && authoredMember?.kind === "member" && !path.absolute && path.segments.length === 1) {
+      const name = authoredMember.name;
+      const memberSpan = {
+        start: semanticSpan.start + authoredMember.nameRange.start,
+        end: semanticSpan.start + authoredMember.nameRange.end
+      };
+      const view = resolveInstanceViewMember(lookupIndex, ownerIndex, base, baseSpan, name, memberSpan);
+      if (view && "invalid" in view) {
+        addLocal(statementIndex, invalidInstanceViewMember(name, memberSpan));
+        return semantic(null, "invalid", null, derivedRole);
+      }
+      if (view) {
+        const { category, interfaceType, target } = view;
+        if (inputMembers[0] === "input") return rejectAccessor("instance view の construction input は公開されていません。");
+        if (pointKey
+          ? expected !== "point" || role === "lineReference" || role === "lineReferenceList" ||
+            (role === "lineEndpointReference" && !isLineEndpointPointKey(pointKey)) ||
+            !isDerivedPointKeyForGeometryCategory(category ?? (interfaceType === "point" ? "point" : "path"), pointKey)
+          : !isModuleGeometryInterfaceAssignable(interfaceType, options.expectedInterfaceType ?? (expected === "point" ? "point" : "path"))) {
+          return rejectAccessor(`公開 geometry「${name}」の型が一致しません。`);
+        }
+        referenceNameSpan = memberSpan;
+        return semantic({ ...target, ...(pointKey ? { pointKey } : {}) }, "resolved", null, derivedRole);
+      }
+    }
     const memberExport = authoredMember?.kind === "member"
       ? resolveAuthoredInstanceExport(lookupIndex, ownerIndex, { name: base, nameSpan: baseSpan }, {
           name: authoredMember.name,
@@ -5714,7 +5886,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         }
       }
     }
-    const record = recordSourceLookup(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
+    const memberMarker = input.logicalTextByStatementIndex?.get(statementIndex)?.slice(
+      reference.elementNameSpan.end, reference.propertySpan.start
+    );
+    const optionalIterationField = memberMarker === "?." && reference.allowOptionalTraversal === true;
+    const directNumericIterationField = ((memberMarker === "." && !reference.allowOptionalTraversal) || optionalIterationField) && reference.property &&
+      !reference.property.includes(".") && reference.occurrenceIndex == null ? reference.property : undefined;
+    const record = recordSourceLookup(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan, undefined, directNumericIterationField, optionalIterationField);
     if (record.kind === "record") {
       const fieldTarget = recordFieldTargetFor(record, reference);
       if (!fieldTarget) {
@@ -6168,9 +6346,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
     }
     const valueTypeForName = (name: string, span: DslSpan): DslValueType | null => {
-      const record = recordSourceLookup(lookupIndex, ownerIndex, name, span);
+      const directOptional = reference.receiver.kind === "reference" && reference.authoredOperator?.role === "member" &&
+        !reference.member.includes(".");
+      const record = recordSourceLookup(lookupIndex, ownerIndex, name, span, undefined,
+        directOptional ? reference.member : undefined, directOptional);
       if (record.kind === "record") {
         const recordTarget = record.target;
+        if (recordTarget.kind === "recordValueForBinder" && record.valueType) {
+          return record.valueType;
+        }
         if (recordTarget.kind === "recordValue") {
           return recordAnalysis?.valuesByStatementId.get(recordTarget.statementId)?.declaredValueType
             ?? { kind: "record", name: record.definition.name, identity: record.typeIdentity };
@@ -8599,7 +8783,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             : null;
           let value: ModuleArgumentSemantic | null = null;
           const parameterScalarType = scalarExpressionTypeOfDslValueType(parameter.valueType);
-          if (parameter.valueType && argument.value.trim() === "none") {
+          if (parameter.instanceViewType) {
+            value = instanceViewArgument(statementIndex, ownerIndex, argument.valueSpan, argument.value, parameter.instanceViewType);
+          } else if (parameter.valueType && argument.value.trim() === "none") {
             if (!isDslOptionalValueType(parameter.valueType)) {
               addLocal(statementIndex, issue("optional-value-required", argument.valueSpan, "none は optional module parameter にのみ指定できます.", { presentation: { key: "diagnostic.optional-value-required" } }));
             } else {
@@ -10081,6 +10267,7 @@ export const decorateDocumentQualifiedModuleSemantics = (
     if (argument.kind === "scalar") return { ...argument, expression: mapExpression(argument.expression) };
     if (argument.kind === "geometry") return { ...argument, reference: mapGeometryReference(argument.reference) };
     if (argument.kind === "collection" || argument.kind === "collectionLiteral") return argument;
+    if (argument.kind === "instanceView") return { ...argument, instanceIdentity: argument.instanceIdentity ?? identityFor(argument.instanceStatementId) };
     if (argument.kind === "none") return argument;
     return { ...argument, reference: mapRecordReference(argument.reference) };
   };

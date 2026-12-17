@@ -12,9 +12,9 @@ use super::scalars::inspection::{
 };
 use super::scalars::{
     declared_scalar_expression_type, validate_typed_expression_payload, BuiltinFunctionName,
-    ScalarDocumentBindingResolver, ScalarEvaluation, ScalarEvaluationErrorContext, ScalarType,
-    ScalarValue, TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression,
-    ValidatedBindingVersions,
+    ScalarBinaryOperator, ScalarDocumentBindingResolver, ScalarEvaluation,
+    ScalarEvaluationErrorContext, ScalarType, ScalarValue, TypedBuiltinArgument,
+    TypedScalarCallTarget, TypedScalarExpression, ValidatedBindingVersions,
 };
 use super::types::{
     element_display_name, element_id, element_name, element_type, DependencyError, EvaluationState,
@@ -256,6 +256,15 @@ fn owns_record_iteration_field(
     let Some(mut consumer) = elements_by_id.get(consumer_id).copied() else {
         return false;
     };
+    // Module Record authority is limited to the direct drawable consumer;
+    // the validated owner must not leak a field to ancestors or siblings.
+    if versions
+        .for_group_owners_by_element_id
+        .get(field.owner_id)
+        .is_some_and(|owner| owner.module_execution_owner)
+    {
+        return consumer.get("parentGroupId").and_then(Value::as_str) == Some(field.owner_id);
+    }
     let mut visited = HashSet::from([consumer_id]);
     let mut owns_field = false;
     while let Some(parent) = consumer.get("parentGroupId") {
@@ -355,7 +364,26 @@ fn validate_typed_expression_runtime_targets(
                                 "numeric binding typedExpression record iteration field cannot be admitted with an ownerless nested ordered loop",
                             ));
                         }
-                        if field.declared_type != &ScalarType::Number
+                        let optional_direct = matches!(field.declared_type,
+                            ScalarType::Optional { value_type } if value_type.as_ref() == &ScalarType::Number)
+                            && matches!(expression, TypedScalarExpression::Binary {
+                                operator: ScalarBinaryOperator::Coalesce, left, ..
+                            } if std::ptr::eq(left.as_ref(), node))
+                            && elements_by_id
+                                .get(consumer_id)
+                                .and_then(|element| element.get("parentGroupId"))
+                                .and_then(Value::as_str)
+                                == Some(field.owner_id);
+                        let module_indirect = record_iteration.versions.is_some_and(|versions| {
+                            versions
+                                .for_group_owners_by_element_id
+                                .get(field.owner_id)
+                                .is_some_and(|owner| owner.module_execution_owner)
+                                && !std::ptr::eq(expression, node)
+                                && !optional_direct
+                        });
+                        if (field.declared_type != &ScalarType::Number && !optional_direct)
+                            || module_indirect
                             || r#type.as_ref() != Some(field.declared_type)
                             || local_binding_ids.contains(&binding_id.as_str())
                             || !record_iteration.versions.is_some_and(|versions| {
@@ -1414,6 +1442,7 @@ mod tests {
             transformation_dependency_plans: None,
             geometry_input_targets: HashMap::new(),
             geometry_collection_nodes: HashMap::new(),
+            optional_geometry_iteration_sources: Default::default(),
             geometry_value_binders: HashMap::new(),
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
@@ -1476,6 +1505,7 @@ mod tests {
             transformation_dependency_plans: None,
             geometry_input_targets: HashMap::new(),
             geometry_collection_nodes: HashMap::new(),
+            optional_geometry_iteration_sources: Default::default(),
             geometry_value_binders: HashMap::new(),
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),

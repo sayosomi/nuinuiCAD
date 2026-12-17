@@ -1942,6 +1942,25 @@ default-eligible. An eligible optional scalar such as
 the module's parameter context and do not capture values from the module's
 caller.
 
+A Module parameter may instead declare a nominal read-only geometry view as
+`name: instance ModuleName`, including a qualified definition name such as
+`name: instance faceLib::Face`. The argument must resolve to an existing named
+instance in the same caller Source. An ordinary Group may qualify its name
+(`face: Parts::Front`). The instance's Module definition must be the same
+original declaration in the same document as the parameter's type; a
+different definition with identical exports is not compatible. The defining
+documents may be imported and import aliases do not change nominal identity.
+
+Through the view, `face.Edge` names the producer's published geometry slot
+and has its existing `point`, `line`, or `path` interface. It uses the existing
+geometry and derived-point operand rules. Neither private members nor scalar,
+Layer, Record or collection exports are exposed by the view. The view does
+not create or copy an instance, does not allow modification, and cannot be
+stored, returned, forwarded as a view, defaulted, made optional, or wrapped in
+an array. Generated instances and instances in another Source are not
+arguments. Each geometry use follows the same geometry target and instance
+failure-atomicity rules as passing that member explicitly.
+
 The existing Module v1 evaluation-limit atomicity is retained: an instance is
 evaluated as an atomic module operation within its evaluation limit, and a
 failed instance does not leak partially valid materialization as normal output.

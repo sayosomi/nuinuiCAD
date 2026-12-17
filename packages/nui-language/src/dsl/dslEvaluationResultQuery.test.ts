@@ -10,7 +10,7 @@ import { parseDslSnapshot } from "./dslParser";
 import { parseDslCallStatement } from "./dslCallParser";
 import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
-import { queryDslLocalRangeInspectionSite } from "./dslEvaluationResultQuery";
+import { queryDslLocalModuleRangeConstInstances, queryDslLocalRangeInspectionSite } from "./dslEvaluationResultQuery";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
 const compiled = (text: string, authored?: true) => {
@@ -2482,5 +2482,85 @@ describe("#2153 S2a authored geometry cardinality proof", () => {
       })) } });
     reject({ ...original, moduleSemanticAnalysis: undefined,
       sourceSemanticAnalysis: { ...semantic, rootScalarExpressionsByStatementId: expressions } });
+  });
+});
+
+describe("#2468 D2 compiler-proven direct Module instances", () => {
+  const make = () => compiled([
+    "nui 1", "module Sample(tag: number) {", "  for i in range(min: 0, max: 1, step: 1) {",
+    "    const selected: number = i + tag * 10 + 12", "    point P = coordinate(x: selected, y: tag)",
+    "  }", "}", "instance First = Sample(tag: 0)", "instance Second = Sample(tag: 1)"
+  ].join("\n"), true);
+  const caret = { line: 3, character: 12 };
+  it("collects both exact instance owners in scalar execution order independent of census order", () => {
+    const doc = make();
+    const materialization = doc.moduleMaterialization!;
+    const ids = materialization.executionStatements.filter(row => row.origin?.kind === "moduleInstance")
+      .map(row => row.runtimeElementId);
+    expect(ids).toHaveLength(2);
+    const actual = queryDslLocalModuleRangeConstInstances(doc, caret);
+    expect(actual?.map(site => site.moduleInstanceId)).toEqual(ids);
+    expect(new Set(actual?.map(site => site.ownerStatementId)).size).toBe(2);
+    expect(actual?.map(site => site.expression)).toEqual(["i + tag * 10 + 12", "i + tag * 10 + 12"]);
+    expect(queryDslLocalModuleRangeConstInstances({...doc, moduleMaterialization: {...materialization,
+      instanceBaseGeometrySnapshots: [...materialization.instanceBaseGeometrySnapshots].reverse()}}, caret)).toEqual(actual);
+    expect(queryDslLocalRangeInspectionSite(doc, caret)).toBeNull();
+  });
+  it("rejects an ambiguous compiler execution position rather than falling back to source or census order", () => {
+    const doc = make();
+    const materialization = doc.moduleMaterialization!;
+    const [first, second] = materialization.instanceBaseGeometrySnapshots;
+    const positions = new Map(materialization.scalarExecutionPositionByRuntimeElementId);
+    positions.set(second!.instanceId, positions.get(first!.instanceId)!);
+    expect(queryDslLocalModuleRangeConstInstances({...doc, moduleMaterialization: {...materialization,
+      scalarExecutionPositionByRuntimeElementId: positions}}, caret)).toBeNull();
+  });
+});
+
+describe("#2468 same-parent generated Module admission", () => {
+  const header = [
+    "nui 1", "module Sample(tag: number) {", "  for i in range(min: 0, max: 1, step: 1) {",
+    "    const selected: number = i + tag * 10 + 12",
+    "    point P = coordinate(x: selected, y: tag)", "  }", "}"
+  ];
+  const direct = ["instance A = Sample(tag: 0)"];
+  const siblings = [
+    "for j in range(min: 1, max: 2, step: 1) {",
+    "  instance B = Sample(tag: j)", "  instance C = Sample(tag: j + 10)", "}"
+  ];
+  const caret = { line: 3, character: 12 };
+
+  it.each([false, true])("recognizes both sites under the same canonical parent (direct last: %s)", directLast => {
+    const lines = [...header, ...(directLast ? [...siblings, ...direct] : [...direct, ...siblings])];
+    const doc = compiled(lines.join("\n"), true);
+    const materialization = doc.moduleMaterialization!;
+    const outerId = doc.statementMap.statementIdByStatementIndex?.get(lines.indexOf(siblings[0]!));
+    expect(outerId).toBeTruthy();
+    const actual = queryDslLocalModuleRangeConstInstances(doc, caret);
+    expect(actual).toHaveLength(3);
+    const names = actual!.map(site => {
+      const origin = materialization.originByRuntimeElementId.get(site.moduleInstanceId!);
+      return origin?.kind === "moduleInstance" ? doc.statements[origin.sourceStatementIndex]?.name : undefined;
+    });
+    expect(names).toEqual(directLast ? ["B", "C", "A"] : ["A", "B", "C"]);
+    const nested = actual!.filter(site => site.ancestor);
+    expect(nested.map(site => site.ancestor?.ownerId)).toEqual([outerId, outerId]);
+    expect(new Set(nested.map(site => site.ownerElementId)).size).toBe(2);
+    expect(new Set(nested.map(site => site.selected.kind === "const-name" ? site.selected.statementId : undefined)).size).toBe(2);
+    expect(actual!.map(site => site.expression)).toEqual(Array(3).fill("i + tag * 10 + 12"));
+    expect(queryDslLocalModuleRangeConstInstances({
+      ...doc, moduleMaterialization: {
+        ...materialization, instanceBaseGeometrySnapshots: [...materialization.instanceBaseGeometrySnapshots].reverse()
+      }
+    }, caret)).toEqual(actual);
+  });
+
+  it("still rejects two distinct root generated parents", () => {
+    const doc = compiled([
+      ...header, ...direct, siblings[0]!, siblings[1]!, "}",
+      "for k in range(min: 1, max: 2, step: 1) {", "  instance C = Sample(tag: k + 10)", "}"
+    ].join("\n"), true);
+    expect(doc.diagnostics).toEqual([]);
+    expect(queryDslLocalModuleRangeConstInstances(doc, caret)).toBeNull();
   });
 });

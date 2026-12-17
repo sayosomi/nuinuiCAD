@@ -589,6 +589,7 @@ fn joined_path_consumes_its_compiler_selected_drawable_stage_snapshot() {
             )]),
         )]),
         geometry_collection_nodes: HashMap::new(),
+        optional_geometry_iteration_sources: Default::default(),
         geometry_value_binders: HashMap::new(),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),

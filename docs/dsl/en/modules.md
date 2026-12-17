@@ -104,6 +104,18 @@ choice values such as `@left`, and compound expressions. Positional arguments
 are not supported. Unknown, duplicate, missing, or mixed-style arguments are
 errors.
 
+A parameter of type `instance Face` reads public geometry from an existing
+instance of that exact Module definition. For a qualified definition, write
+`face: instance faceLib::Face`; for an instance inside a Group, pass
+`face: Parts::Front`. The caller's instance must be in the same Source, even
+when the Module definitions are imported. Another Module with the same
+published geometry is not a substitute.
+
+Inside the receiving Module, use `face.Edge` or a geometry operand such as
+`face.Edge#start`. The view does not copy geometry or create another instance.
+Only published points, lines and paths are available; the view cannot change
+them and cannot be stored, forwarded, or made optional.
+
 Module body declarations are private unless listed in its single optional
 `export { PublicName: internal::Name }` block. Entries can publish a named drawable
 or an eligible named const, including geometry, scalar, Record, and collection values.
