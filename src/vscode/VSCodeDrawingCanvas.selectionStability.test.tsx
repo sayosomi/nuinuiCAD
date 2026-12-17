@@ -1869,6 +1869,14 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     }));
     const proof = selectedCopyProofFor(post.mock.calls, owned.id)!;
     expect(proof.localLeaves ?? []).toEqual([]); // no ordinary public candidate
+    if (!imported) {
+      expect(proof.identity).toMatchObject({ localModuleOwner: {
+        declarationIndex: expect.any(Number), declarationOffset: source.indexOf("point Subject", source.indexOf("module Face")),
+        instanceIndex: expect.any(Number), instanceOffset: source.indexOf("instance Preview"),
+        definitionIndex: expect.any(Number), definitionOffset: source.indexOf("module Face")
+      } });
+      expect(proof.localPrivateModule).toBeUndefined();
+    }
     const reference = { base: "box::Subject" };
     const leaf = {
       key: "Face:Subject", optionKey: "geometry", kind: "geometry", reference,

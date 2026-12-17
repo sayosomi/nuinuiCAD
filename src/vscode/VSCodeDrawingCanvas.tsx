@@ -9,7 +9,7 @@ import { isPrivateModuleReferenceOrigin } from "../model/moduleSemanticCandidate
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
 import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds, evaluationWithCanvasPresentationVisibility } from "../geometry/canvasDrawingBounds";
-import { canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
+import { canvasLocalModuleCopyOwner, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
 import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 import {
   generatedCanvasReferenceName, generatedCanvasReferenceRoots,
@@ -1469,18 +1469,18 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         compiled: local.compiled, evaluation: local.evaluation, selectedElementId,
         canvasEligibleElementIds: eligibleIds, stagedAuthoredMembers: authoredRoles
       }), authoredRoles);
-      const localPrivateModule = localLeaves.length === 0 && isPrivateModuleReferenceOrigin(selectedElementId, {
+      const localModuleOwner = forBatch ? null : canvasLocalModuleCopyOwner(local.compiled, selectedElementId);
+      const localPrivateModule = !localModuleOwner && localLeaves.length === 0 && isPrivateModuleReferenceOrigin(selectedElementId, {
         moduleMaterialization: local.compiled.moduleMaterialization,
         moduleSemanticAnalysis: local.compiled.moduleSemanticAnalysis,
         moduleRuntimeContext: local.compiled.moduleRuntimeContext
       });
-      // An exported Example part may have no ordinary reference from the
-      // document root. Send identity only; the Host proves the scoped leaf.
-      const localDefinitionScopeEligible = !forBatch && !localLeaves.length && !localPrivateModule &&
-        canvasModuleDefinitionReferenceCopyLeaf(local.compiled, selectedElementId) !== null;
-      return localLeaves.length || localPrivateModule || localDefinitionScopeEligible || forBatch ? { hiddenLayerIds: copyHiddenLayerIds,
+      // The Host independently compiles local Source; its runtime IDs are not
+      // interchangeable with the Webview's. Send owner coordinates, not a leaf.
+      return localLeaves.length || localPrivateModule || localModuleOwner || forBatch ? { hiddenLayerIds: copyHiddenLayerIds,
         ...(localPrivateModule ? { localPrivateModule: true } : {}), identity: {
         ...identity,
+        ...(localModuleOwner ? { localModuleOwner } : {}),
         ...(hasFeedbackGraphIdentity && verifiedLocalFrameGraphAssociation ? { localGraph: {
           graphRevision: verifiedLocalFrameGraphAssociation.graphIdentity.graphRevision,
           sourceRevision: verifiedLocalFrameGraphAssociation.graphIdentity.sourceRevision

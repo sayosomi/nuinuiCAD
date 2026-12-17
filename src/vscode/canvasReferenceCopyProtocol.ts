@@ -1,6 +1,6 @@
 import type { VscodeCanvasStaleRustIdentity } from "./protocol";
 import type { GeneratedCanvasSelection } from "../model/generatedCanvasSelection";
-import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
+import type { CanvasLocalModuleCopyOwner, CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
 
 export type CanvasReferenceCopyGeneratedIdentity = Pick<
   GeneratedCanvasSelection, "templateElementId" | "ordinal" | "occurrencePath"
@@ -46,6 +46,8 @@ export type CanvasReferenceCopyIdentity = {
     instancePath: readonly string[];
   };
   localGraph?: { graphRevision: number; sourceRevision: number };
+  /** Geometry in a direct same-file Example; never a grant or clipboard leaf. */
+  localModuleOwner?: CanvasLocalModuleCopyOwner;
   graph?: {
     rootDocumentId: string;
     graphRevision: number;

@@ -1,3 +1,4 @@
+import { canvasLocalModuleCopyOwner } from "../../src/vscode/canvasReferenceCopy";
 import issue1743Stage8 from "../../test/fixtures/issue-1710/stage8.nui?raw";
 import issue1743MiniLib from "../../test/fixtures/issue-1710/mini_lib.nui?raw";
 import { dslLintCallsForTest, resetDslLintCallsForTest } from "../../packages/nui-language/test-support/mockDslLintExecution";
@@ -7614,7 +7615,7 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it.each((["point", "line", "path"] as const).flatMap(kind => ([false, true] as const).map(pub => ({ kind, pub }))))("#2540 copies and recompiles a definition-scoped $kind (public $pub) from the current import-free Example", async ({ kind, pub }) => {
+  it.each((["point", "line", "path"] as const).flatMap(kind => ([false, true] as const).map(pub => ({ kind, pub }))))("#2562 independent Webview IDs copy a definition-scoped $kind (public $pub) from the current import-free Example", async ({ kind, pub }) => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2540-local-")));
     const rootPath = join(directory, "root.nui");
     const source = [
@@ -7645,14 +7646,28 @@ describe("VS Code production document lifecycle", () => {
         return session;
       });
       const compiled = currentCompiledSemanticSnapshotFor(language)?.compiled;
-      const runtime = compiled?.document?.elements.find(element => element.name === "Subject");
-      if (!runtime) throw new Error("Missing exact local compiler geometry");
+      const hostRuntime = compiled?.document?.elements.find(element => element.name === "Subject");
+      const webviewCompiled = compileFreshCanonicalText(source, true).doc;
+      const runtime = webviewCompiled.document?.elements.find(element => element.name === "Subject");
+      if (!runtime || !hostRuntime) throw new Error("Missing independently compiled geometry");
+      expect(runtime.id).not.toBe(hostRuntime.id);
+      const localModuleOwner = canvasLocalModuleCopyOwner(webviewCompiled, runtime.id);
+      expect(localModuleOwner).not.toBeNull();
+      if (!localModuleOwner) throw new Error("Missing exact local owner");
       const identity = {
         generation: 1, incarnationId: canvas.incarnationId!, documentVersion: document.version,
-        hostDocumentUri: document.uri.toString(), normalizedSource: source, runtimeElementId: runtime.id
+        hostDocumentUri: document.uri.toString(), normalizedSource: source, runtimeElementId: runtime.id,
+        localModuleOwner
       };
-      await handle({ type: "canvasReferenceCopyProof", generation: 1, incarnationId: canvas.incarnationId,
-        identity, localPrivateModule: !pub, localLeaves: [] });
+      const publish = async (generation: number, changes: Partial<typeof identity>) => {
+        await handle({ type: "canvasReferenceCopyProof", generation, incarnationId: canvas.incarnationId,
+          identity: { ...identity, generation, ...changes }, localLeaves: [] });
+        return messages().findLast(message => message.type === "canvasReferenceCopyProofResult");
+      };
+      expect(await publish(1, {localModuleOwner: {...localModuleOwner, instanceOffset: localModuleOwner.instanceOffset + 1}}))
+        .toMatchObject({ generation: 1, leaves: [] });
+      expect(await publish(2, {runtimeElementId: hostRuntime.id})).toMatchObject({ generation: 2, leaves: [] });
+      await publish(3, {});
       const proof = messages().reverse().find(message => message.type === "canvasReferenceCopyProofResult");
       if (proof?.type !== "canvasReferenceCopyProofResult") throw new Error("Missing import-free definition proof");
       expect(proof.leaves).toEqual([expect.objectContaining({ sourceText: "box::Subject", moduleDefinitionScope: "Face" })]);

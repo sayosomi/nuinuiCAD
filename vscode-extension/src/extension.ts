@@ -11,7 +11,7 @@ import {
 } from "../../src/vscode/canvasGeneratedSelectionProtocol";
 import { indexGeneratedCanvasSelection, type GeneratedCanvasSelectionIndex } from "../../src/model/generatedCanvasSelection";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
-import { canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
+import { canvasModuleDefinitionReferenceCopyLeaf, canvasModuleDefinitionReferenceCopyLeafForLocalOwner, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import { validCanvasReferenceCopyGeneratedIdentity, type CanvasReferenceCopyBatchMember, type CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../../src/geometry/canvasDrawingBounds";
 import { proveStaleCanvasReference, type StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
@@ -5383,11 +5383,12 @@ export const activate = (
           let leaves: readonly CanvasReferenceCopyLeaf[] = identity.graph || identity.staleGraph || member.localPrivateModule ? [] :
             (member.localLeaves ?? []).filter(leaf => !leaf.moduleDefinitionScope);
           if (!forBatch && !identity.graph && !identity.staleGraph && !identity.generated &&
-              canvasReferenceCopyIdentityIsCurrent(session, identity)) {
+              identity.localModuleOwner && canvasReferenceCopyIdentityIsCurrent(session, identity)) {
             const analysis = openDocumentAnalysis.peek(session.document);
             const compiled = analysis && normalizedSourceFor(analysis.getSource()) === identity.normalizedSource
               ? currentCompiledSemanticSnapshotFor(analysis)?.compiled : undefined;
-            const leaf = compiled && canvasModuleDefinitionReferenceCopyLeaf(compiled, identity.runtimeElementId);
+            const leaf = compiled && canvasModuleDefinitionReferenceCopyLeafForLocalOwner(
+              compiled, identity.runtimeElementId, identity.localModuleOwner);
             if (leaf) {
               leaves = [...leaves, leaf];
               privateModule = false;
