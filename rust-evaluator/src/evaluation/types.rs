@@ -481,6 +481,8 @@ pub(crate) struct EvaluationState {
     pub(crate) optional_geometry_iteration_sources:
         HashMap<String, OptionalGeometryIterationSource>,
     pub(crate) geometry_value_binders: HashMap<String, GeometryInputTarget>,
+    /// Only explicit none in a live optional geometry iteration frame.
+    pub(crate) explicit_none_geometry_binders: HashSet<String>,
     pub(crate) generated_input_values:
         HashMap<(ElementId, usize), HashMap<String, super::scalars::ScalarEvaluation>>,
     pub(crate) for_group_generated_rows: Vec<ForGroupGeneratedRow>,
