@@ -1,8 +1,10 @@
 import type {
   CadElement, ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
-  ScalarInspectionSelector, ScalarValue, TypedScalarExpression
+  ScalarExpressionResolvedGeometryTarget, ScalarInspectionSelector, ScalarValue, TypedScalarExpression
 } from "@nuinuicad/nui-language";
 import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isCanonicalTransformationInspectionSlot, isDrawableNumericInspectionKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, sameTransformationInspectionAddress, isStaticDrawableNumericInspectionNode, isStaticTransformationNumericInspectionNode, isTransformationInspectionTargetCount, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
+
+import type { GeometryBuiltinTargetLookupResult } from "./expressionEvaluator";
 
 const MAX_NODES = 20_000;
 const MAX_BYTES = 1_048_576;
@@ -161,8 +163,36 @@ const runtimeDrawableProof = (elements: ReadonlyMap<string, CadElement> | undefi
   };
 };
 
+const runtimeGeneratedTemplateProof = (
+  elements: ReadonlyMap<string, CadElement> | undefined,
+  charge: () => boolean
+): DrawableProof => {
+  const checked = new Map<string, boolean>();
+  return id => {
+    const cached = checked.get(id);
+    if (cached !== undefined) return cached;
+    if (!charge()) return false;
+    const element = elements?.get(id);
+    let parentId = element?.parentGroupId;
+    let sawLoop = false;
+    let valid = !!element && element.type !== "moduleInstance" && element.type !== "forGroup" &&
+      element.type !== "conditionalGroup" && element.type !== "group";
+    while (valid && parentId != null) {
+      if (!charge()) return false;
+      const parent = elements?.get(parentId);
+      if (parent?.type === "forGroup") sawLoop = true;
+      valid = parent?.type === "forGroup" || parent?.type === "group";
+      parentId = parent?.parentGroupId;
+    }
+    checked.set(id, valid && sawLoop);
+    return valid && sawLoop;
+  };
+};
+
 const childrenFor = (
-  node: TypedScalarExpression, proveDrawable: DrawableProof | undefined, allowCollection: boolean, allowOptional: boolean, allowIndexedGeometry: boolean, allowIndexedProperty: boolean
+  node: TypedScalarExpression, proveDrawable: DrawableProof | undefined, allowCollection: boolean, allowOptional: boolean,
+  allowIndexedGeometry: boolean, allowIndexedProperty: boolean, proveCarry?: (id: string) => boolean,
+  proveGenerated?: DrawableProof
 ): Child[] | null => {
   if (node.type?.kind !== "number" && node.type?.kind !== "boolean" && node.type?.kind !== "string") return null;
   switch (node.kind) {
@@ -182,15 +212,21 @@ const childrenFor = (
     ];
     case "call": {
       if (!node.target || node.args.length >= MAX_NODES) return null;
+      const allowGenerated = node.args.some(argument => argument.kind !== "scalar" &&
+        (argument.target?.kind === "geometryCollectionIndex" || argument.target?.kind === "geometryCarry"))
+        ? undefined : proveGenerated;
       if (node.args.some(argument => argument.kind !== "scalar") &&
-          (!proveDrawable || !canInspectOrdinaryGeometryCall(node, allowIndexedGeometry) ||
+          (!proveDrawable || !canInspectOrdinaryGeometryCall(node, allowIndexedGeometry, Boolean(proveCarry), Boolean(allowGenerated)) ||
             node.args.some(argument => argument.kind !== "scalar" && argument.target &&
-              argument.target.kind !== "geometryValue" && argument.target.kind !== "geometryCollectionIndex" &&
-              !proveDrawable(argument.target.statementId)))) return null;
+              (argument.target.kind === "geometryCarry" ? !proveCarry?.(argument.target.bindingId)
+                : argument.target.kind === "forGroupOccurrence" ? !allowGenerated?.(argument.target.templateElementId)
+                : argument.target.kind !== "geometryValue" && argument.target.kind !== "geometryCollectionIndex" &&
+                  !proveDrawable(argument.target.statementId))))) return null;
       const children: Child[] = [];
       for (const [index, argument] of node.args.entries()) {
         if (argument.kind === "scalar") children.push({ role: { role: "argument", index }, node: argument.expression });
-        else if (allowIndexedGeometry && argument.target?.kind === "geometryCollectionIndex" && argument.target.index)
+        else if ((allowIndexedGeometry && argument.target?.kind === "geometryCollectionIndex" ||
+          allowGenerated && argument.target?.kind === "forGroupOccurrence") && argument.target.index)
           children.push({ role: { role: "geometryArgumentIndex", index }, node: argument.target.index });
       }
       return children;
@@ -200,6 +236,20 @@ const childrenFor = (
         ? [{ role: { role: "index" }, node: node.index }] : null;
     case "geometryProperty":
       if (allowCollection && isInspectionCollectionLength(node)) return [];
+      if (node.type.kind === "number" && node.elementId === null && node.forGroupOccurrenceTemplateElementId &&
+          node.forGroupOccurrenceIndex?.type?.kind === "number" && node.forGroupInputBindingId === undefined &&
+          node.collectionValueId === undefined && node.geometryCollectionPropertyArgument === undefined &&
+          node.geometryValueOccurrence === undefined && node.geometryValueBinderId === undefined &&
+          node.geometryCarryBindingId === undefined && node.targetSourceOrder !== null &&
+          Number.isFinite(node.targetSourceOrder) && node.targetSourceOrder >= 0 &&
+          (node.stagePath === undefined || node.stagePath.length === 1 && node.stagePath[0] === "final") &&
+          proveGenerated?.(node.forGroupOccurrenceTemplateElementId)) {
+        return [{ role: { role: "index" }, node: node.forGroupOccurrenceIndex }];
+      }
+      if (node.type?.kind === "number" && node.elementId === null && node.geometryCarryBindingId &&
+          (node.geometryCarryPointKey === undefined || node.geometryCarryPointKey === "start" || node.geometryCarryPointKey === "end") &&
+          !node.geometryValueOccurrence && !node.geometryCollectionPropertyArgument && !node.forGroupOccurrenceTemplateElementId &&
+          node.stagePath === undefined && proveCarry?.(node.geometryCarryBindingId)) return [];
       if (allowIndexedProperty && node.type?.kind === "number" && node.elementId === null &&
           node.collectionValueId === undefined && node.geometryValueOccurrence === undefined &&
           node.geometryCollectionPointKey === undefined && node.geometryCarryBindingId === undefined &&
@@ -238,6 +288,9 @@ export type ScalarInspectionFrame = {
     property: Extract<TypedScalarExpression, { kind: "geometryProperty" }>,
     lookup: (observeIndex?: ScalarInspectionFrame["observe"]) => ScalarEvaluation
   ) => ScalarEvaluation;
+  generatedTargetLookup?: (target: ScalarExpressionResolvedGeometryTarget,
+    lookup: (observeIndex?: ScalarInspectionFrame["observe"]) => GeometryBuiltinTargetLookupResult | undefined
+  ) => GeometryBuiltinTargetLookupResult | undefined;
   finish: (published: ScalarEvaluation) => ScalarInspectionResult | null;
   occurrenceValue: (published: ScalarEvaluation) => Value | undefined;
   targetWasReached: (published: ScalarEvaluation) => boolean | undefined;
@@ -268,7 +321,10 @@ export const createScalarInspectionCapture = (
     onTargetEvaluation?: (evaluation: ScalarEvaluation) => void;
     isLoopChoiceComparison?: (node: TypedScalarExpression) => boolean;
     isLoopGeometryProperty?: (node: TypedScalarExpression) => boolean;
-  }
+    borrowedGeometryRoot?: TypedScalarExpression;
+    proveBorrowedMappedProperty?: (node: TypedScalarExpression) => boolean;
+  },
+  publishedEscapedCarry?: (bindingId: string, consumerOrder: number, charge: () => boolean) => boolean
 ): ScalarInspectionCapture => {
   let remainingNodes = Math.min(MAX_NODES, limits?.nodes ?? MAX_NODES);
   const byteBudget = Math.min(MAX_BYTES, limits?.bytes ?? MAX_BYTES);
@@ -322,14 +378,38 @@ export const createScalarInspectionCapture = (
 
       // Index only this owner. Parent paths are not copied during discovery.
       const allowOptional = selector.ownerKind === undefined && isLocalOptionalInspectionAddress(selector);
-      const nodeBudget = selector.mode === "transformation" ? remainingNodes - selector.targets.length : remainingNodes;
+      const initialBudget = selector.mode === "transformation" ? remainingNodes - selector.targets.length : remainingNodes;
       const childrenByNode = new Map<TypedScalarExpression, readonly Child[]>();
-      const pending = [root];
-      const proveDrawable = root.type?.kind === "number" ? runtimeDrawableProof(elements) : undefined;
       const controlWitnesses = new Map<TypedScalarExpression, { present: boolean } | { choice: string } | null>();
+      let proofNodes = 0;
+      const nodeBudget = () => initialBudget - proofNodes;
+      // Provenance is part of the same request work as the AST. Reserve the
+      // current AST node before following a generated owner or carry plan.
+      const chargeProof = () => {
+        if (childrenByNode.size + controlWitnesses.size + 1 >= nodeBudget()) {
+          limits?.onExhausted();
+          return false;
+        }
+        proofNodes++;
+        if (limits) {
+          remainingNodes--;
+          limits.onNode();
+        }
+        return true;
+      };
+      const proveCarry = allowOptional && !limits && publishedEscapedCarry && selector.mode === "ordered"
+        ? (bindingId: string) => publishedEscapedCarry(bindingId, selector.sourceOrder, chargeProof) : undefined;
+      const generatedIndices = new Map<ScalarExpressionResolvedGeometryTarget, TypedScalarExpression>();
+      const pending = [root];
+      const boundedGeneratedRoot = limits?.borrowedGeometryRoot === root;
+      const boundedGeneratedProperty = boundedGeneratedRoot && root.kind === "geometryProperty";
+      let mappedPropertyCount = 0;
+      const proveDrawable = root.type?.kind === "number" && !boundedGeneratedProperty ? runtimeDrawableProof(elements) : undefined;
+      const proveGenerated = allowOptional && (!limits || boundedGeneratedRoot) && selector.mode === "ordered"
+        ? runtimeGeneratedTemplateProof(elements, chargeProof) : undefined;
       while (pending.length) {
         const node = pending.pop()!;
-        if (childrenByNode.size + controlWitnesses.size >= nodeBudget) { limits?.onExhausted(); return undefined; }
+        if (childrenByNode.size + controlWitnesses.size >= nodeBudget()) { limits?.onExhausted(); return undefined; }
         if (childrenByNode.has(node) || controlWitnesses.has(node) || !spanValid(node.span) ||
             node.span.start < root.span.start || node.span.end > root.span.end) return undefined;
         if (limits) {
@@ -342,8 +422,11 @@ export const createScalarInspectionCapture = (
             selector.mode === "transformation" && !isStaticTransformationNumericInspectionNode(node)) return undefined;
         const choiceComparison = node.kind === "binary" && limits?.isLoopChoiceComparison?.(node);
         const geometryField = node.kind === "geometryProperty" && limits?.isLoopGeometryProperty?.(node);
+        const indexedProperty = boundedGeneratedProperty && limits?.proveBorrowedMappedProperty?.(node);
+        if (indexedProperty && ++mappedPropertyCount > 1) return undefined;
         const children = choiceComparison || geometryField ? [] : childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits,
-          selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional));
+          indexedProperty || selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional), proveCarry,
+          boundedGeneratedRoot && node !== root ? undefined : proveGenerated);
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;
         const witnesses = choiceComparison && node.kind === "binary" ? [node.left, node.right]
@@ -352,15 +435,27 @@ export const createScalarInspectionCapture = (
         for (const witness of witnesses) {
           if (!spanValid(witness.span) || witness.span.start < node.span.start || witness.span.end > node.span.end ||
               childrenByNode.has(witness) || controlWitnesses.has(witness)) return undefined;
+          if (childrenByNode.size + controlWitnesses.size + 1 >= nodeBudget()) {
+            limits?.onExhausted();
+            return undefined;
+          }
           if (limits) {
-            if (remainingNodes <= 0) { limits.onExhausted(); return undefined; }
             remainingNodes--;
             limits.onNode();
           }
           controlWitnesses.set(witness, null);
         }
         childrenByNode.set(node, children);
-        if (childrenByNode.size + controlWitnesses.size + pending.length + children.length > nodeBudget) {
+        if (proveGenerated && node.kind === "call") for (const child of children) {
+          if (child.role.role !== "geometryArgumentIndex") continue;
+          const argument = node.args[child.role.index];
+          if (argument?.kind !== "geometryReference" && argument?.kind !== "geometryEndpoint") return undefined;
+          const target = argument.target;
+          if (target?.kind !== "forGroupOccurrence") continue;
+          if (target.index !== child.node || generatedIndices.has(target)) return undefined;
+          generatedIndices.set(target, child.node);
+        }
+        if (childrenByNode.size + controlWitnesses.size + pending.length + children.length > nodeBudget()) {
           limits?.onExhausted();
           return undefined;
         }
@@ -386,9 +481,10 @@ export const createScalarInspectionCapture = (
         return !invalid && ownerRoot && published.status === "ok" && published.type.kind === ownerRoot.kind &&
           sameValue(ownerRoot, published.value) ? ownerRoot : undefined;
       };
-      const frame: ScalarInspectionFrame = {
-        geometryPropertyLookup: (property, lookup) => {
-          const child = childrenByNode.get(property)?.find(entry => entry.role.role === "index");
+      const observeLookup = <Result>(
+          child: TypedScalarExpression | undefined,
+          lookup: (observeIndex?: ScalarInspectionFrame["observe"]) => Result,
+          successful: (result: Result) => boolean): Result => {
           if (!child || invalid) return lookup();
           // Never publish an index from a lookup that demanded another binding
           // or geometry. The retry uses the original reader and a fresh scratch.
@@ -412,7 +508,7 @@ export const createScalarInspectionCapture = (
             }
             const value = valueFor(evaluation, node);
             if (!value || !childrenByNode.has(node) || values.has(node) || scratch.has(node) ||
-                values.size + scratch.size + controlWitnesses.size >= nodeBudget) {
+                values.size + scratch.size + controlWitnesses.size >= nodeBudget()) {
               invalidScratch = true;
               return;
             }
@@ -420,8 +516,8 @@ export const createScalarInspectionCapture = (
             if (exceeded(retained + scratchBytes)) { invalidScratch = true; return; }
             scratch.set(node, evaluation);
           });
-          if (result.status === "ok") {
-            if (invalidScratch || !scratch.has(child.node)) invalid = true;
+          if (successful(result)) {
+            if (invalidScratch || !scratch.has(child)) invalid = true;
             else {
               for (const [node, witness] of scratchWitnesses) {
                 scratchWitnesses.delete(node);
@@ -435,7 +531,13 @@ export const createScalarInspectionCapture = (
             }
           }
           return result;
-        },
+      };
+      const frame: ScalarInspectionFrame = {
+        geometryPropertyLookup: (property, lookup) => observeLookup(
+          childrenByNode.get(property)?.find(entry => entry.role.role === "index")?.node, lookup,
+          result => result.status === "ok"),
+        generatedTargetLookup: (target, lookup) => observeLookup(generatedIndices.get(target), lookup,
+          result => result !== undefined && result.kind !== "unavailable"),
         occurrenceValue: published => {
           if (!provenRoot(published) || enclosingOptional.some(({ owner, witness, right }) => {
             const confirmation = controlWitnesses.get(witness);
@@ -481,7 +583,7 @@ export const createScalarInspectionCapture = (
           while (work.length) {
             const row = work.pop()!;
             const value = values.get(row.node);
-            if (!value || rows.length >= nodeBudget) return null;
+            if (!value || rows.length >= nodeBudget()) return null;
             bytes += (rows.length ? 1 : 0) + rowBytes(row.pathBytes, value);
             if (exceeded(bytes)) return null;
             const path: ScalarInspectionRole[] = [];
