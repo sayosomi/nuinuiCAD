@@ -1495,34 +1495,49 @@ const selectionForInitializer = (
 
 const locateCaretInSource = (
   map: CompiledDslDocument["spans"]["sourceMap"], statements: CompiledDslDocument["statements"],
-  caret: { line: number; character: number }
+  caret: { line: number; character: number }, spendWork?: (units: number) => boolean
 ) => {
   if (!Number.isInteger(caret.line) || !Number.isInteger(caret.character) ||
       caret.line < 0 || caret.character < 0) return null;
+  const searchCost = (length: number) => Math.ceil(Math.log2(length + 1));
+  if (spendWork && !spendWork(searchCost(map.statements.length))) return null;
   const line = caret.line + 1;
   const logical = map.statements[lowerBound(map.statements.length, (i) => map.statements[i]!.range.endLine < line)];
   if (!logical || line < logical.range.startLine) return null;
 
   let offset = logical.range.from;
   for (let row = logical.range.startLine; row < line; row++) {
-    while (offset < logical.range.to && map.source[offset] !== "\n") offset++;
+    while (offset < logical.range.to) {
+      if (spendWork && !spendWork(1)) return null;
+      if (map.source[offset] === "\n") break;
+      offset++;
+    }
     if (offset >= logical.range.to) return null;
     offset++;
   }
   for (let col = 0; col < caret.character; col++, offset++) {
-    if (offset >= logical.range.to || map.source[offset] === "\n") return null;
+    if (offset >= logical.range.to || (spendWork && !spendWork(1)) || map.source[offset] === "\n") return null;
+  }
+  if (spendWork) {
+    // Parser-owned physical fragments are ordered and disjoint. The inverse
+    // scans only the prefix through the hit (or all fragments on a gap).
+    const segments = logical.segments;
+    if (!spendWork(searchCost(segments.length))) return null;
+    const index = lowerBound(segments.length, i => segments[i]!.to < offset);
+    if (!segments[index] || offset < segments[index]!.from || !spendWork(index + 1)) return null;
   }
   const local = physicalToLogicalOffset(map, logical, offset);
   if (local === null) return null;
 
+  if (spendWork && !spendWork(2 * searchCost(statements.length))) return null;
   const startAt = (i: number) => statements[i]!.documentRange.from;
   const start = lowerBound(statements.length, (i) => startAt(i) < logical.range.from);
   const end = lowerBound(statements.length, (i) => startAt(i) <= logical.range.from);
   return { map, logical, offset, local, start, end };
 };
 
-const locateCaret = (compiled: CompiledDslDocument, caret: {line: number; character: number}) =>
-  locateCaretInSource(compiled.spans.sourceMap, compiled.statements, caret);
+const locateCaret = (compiled: CompiledDslDocument, caret: {line: number; character: number},
+  spendWork?: (units: number) => boolean) => locateCaretInSource(compiled.spans.sourceMap, compiled.statements, caret, spendWork);
 
 export type DslPointEvaluationResultTarget = {
   elementId: string;
@@ -2183,7 +2198,8 @@ const proveSegmentPointConstOccurrence = (
   while (spendWork(1)) {
     const referent = reference.target;
     const logical = compiled.spans.logicalStatementByRangeFrom.get(author.documentRange.from);
-    const projected = logical && physicalSpanForLogicalRange(compiled.spans.sourceMap, logical, reference.span);
+    if (!logical || !spendWork(logical.segments.length + 2 * reference.source.length)) return null;
+    const projected = physicalSpanForLogicalRange(compiled.spans.sourceMap, logical, reference.span);
     const span = projected?.segments[0];
     if (!ordinaryPointReferenceName.test(reference.source) || reference.role !== "pointReference" || reference.expectedGeometryKind !== "point" ||
         reference.resolution !== "resolved" || reference.coordinate !== null ||
@@ -2380,16 +2396,14 @@ const provePureSegmentOperandOccurrence = (
 export const queryDslOrdinaryConstructionOperandEvaluationResult = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
 ): DslSegmentPointOperandEvaluationResultTarget | DslOrdinaryLineOperandEvaluationResultTarget | null => {
-  if (compiled.moduleRuntimeContext) return null;
-  const located = locateCaret(compiled, caret);
+  if (compiled.moduleRuntimeContext || compiled.spans.sourceMap.source.length > 1_048_576) return null;
+  let remaining = maxInspectionNodes;
+  const spendWork = (units: number): boolean => (remaining -= units) >= 0;
+  const located = locateCaret(compiled, caret, spendWork);
   if (!located) return null;
   const { logical, map, offset, start, end } = located;
   const revision = map.sourceRevision;
-  if (map.source.length > 1_048_576 || end - start > maxInspectionNodes ||
-      logical.range.sourceRevision !== revision) return null;
-  let remaining = maxInspectionNodes;
-  const spendWork = (units: number): boolean => (remaining -= units) >= 0;
-  if (!spendWork(end - start)) return null;
+  if (logical.range.sourceRevision !== revision || !spendWork(end - start)) return null;
   const hits: Array<{
     index: number; span: DslPointEvaluationResultTarget["token"]; valueSpan: DslSpan;
     endpoint: "start" | "end" | "center" | "from" | "line1" | "line2"; name: string; path: ReturnType<typeof ordinaryOperandPath>;
@@ -2410,11 +2424,20 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
       const valueSpan = statement.payloadSpans[endpoint];
       if (attributes.length !== 1 || !attr || !valueSpan ||
           !sameSpan(valueSpan, { start: attr.valueStart, end: attr.valueEnd })) continue;
+      // Charge raw candidate text before parsing; rejected spellings still
+      // incur inspection work. Endpoint fallback is another scan.
+      if (!spendWork(attr.value.length)) return null;
       const path = ordinaryOperandPath(attr.value);
       if (path && !spendWork(path.segments.length)) return null;
-      const derived = !path && (form.construction === "segment" || form.construction === "onLine")
-        ? segmentDerivedPointReference(attr.value) : null;
+      let derived: ReturnType<typeof segmentDerivedPointReference> = null;
+      if (!path && (form.construction === "segment" || form.construction === "onLine")) {
+        if (!spendWork(attr.value.length)) return null;
+        derived = segmentDerivedPointReference(attr.value);
+      }
       if ((!path && !derived) || (form.construction === "onLine" && path && (path.absolute || path.segments.length !== 1))) continue;
+      // The forward projector walks the entire carrier even when only one
+      // fragment intersects this operand.
+      if (!spendWork(logical.segments.length + attr.value.length)) return null;
       const projected = physicalSpanForLogicalRange(map, logical, valueSpan);
       const span = projected?.segments[0];
       if (!span || projected.sourceRevision !== revision || projected.segments.length !== 1 ||

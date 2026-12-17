@@ -3094,8 +3094,48 @@ it("#2200 bounds cumulative relative-path work across real lexical ancestor and 
       ? [doc.statementMap!.elementIdByStatementIndex.get(index)] : []);
     return { result, pointId: points.at(-1) };
   };
-  const control = exercise(115, 65, true);
+  const control = exercise(103, 65, true);
   expect(control.result).toMatchObject({ pointId: control.pointId, endpoint: "start" });
-  expect(exercise(115, 65, true, 150).result).toBeNull();
+  expect(exercise(103, 65, true, 150).result).toBeNull();
   expect(exercise(200, 119, false).result).toBeNull();
+});
+
+const multilineInspectionExpression = (depth: number): string => depth === 0 ? "1" :
+  `(${multilineInspectionExpression(depth - 1)}/*fragment*/+/*fragment*/${multilineInspectionExpression(depth - 1)})`;
+
+it("#2200 charges every physical fragment of a multiline ordinary operand projection", () => {
+  for (const [depth, allowed] of [[12, true], [14, false]] as const) {
+    const rows = ["nui 1", "point P = coordinate(x: 4, y: 6)", "point Use = offset(", "  from: P,",
+      `  dx: ${multilineInspectionExpression(depth)},`, "  dy: 0", ")"];
+    const doc = compiled(rows.join("\r\n"), true);
+    expect(doc.spans.sourceMap.statements[2]!.segments.length).toBeGreaterThan(8_000);
+    const target = queryDslSegmentPointOperandEvaluationResult(doc, { line: 3, character: rows[3]!.indexOf("P") });
+    if (allowed) expect(target).toMatchObject({ consumerForm: "offset-point", endpoint: "from" });
+    else expect(target).toBeNull();
+  }
+});
+
+it("#2200 charges the physical fragments of the reached point-const reference carrier", () => {
+  for (const [depth, allowed] of [[11, true], [14, false]] as const) {
+    const rows = ["nui 1", "point P = coordinate(x: 4, y: 6)", "const Polar: point = polar(",
+      "  from: P, angle: 0,", `  distance: ${multilineInspectionExpression(depth)}`, ")",
+      "line Use = segment(start: Polar, end: (0, 0))"];
+    const doc = compiled(rows.join("\r\n"), true);
+    const carrier = doc.spans.sourceMap.statements[2]!;
+    expect(carrier.segments.length).toBeGreaterThan(4_000);
+    if (!allowed) expect(carrier.segments.length).toBeGreaterThan(20_000);
+    const target = queryDslSegmentPointOperandEvaluationResult(doc, { line: 6, character: rows[6]!.indexOf("Polar") });
+    if (allowed) expect(target?.occurrence).toBeDefined();
+    else expect(target).toBeNull();
+  }
+});
+
+it("#2200 charges a candidate's text before even a rejected reference parse and bounds the physical caret scan", () => {
+  const inspect = (use: string) => {
+    const doc = compiled(["nui 1", "point P = coordinate(x: 4, y: 6)", use].join("\n"), true);
+    return queryDslSegmentPointOperandEvaluationResult(doc, { line: 2, character: use.indexOf("P,") });
+  };
+  expect(inspect("line Use = segment(start: P, end: (000, 0))")).toMatchObject({ endpoint: "start" });
+  expect(inspect(`line Use = segment(start: P, end: (${"0".repeat(25_000)}, 0))`)).toBeNull();
+  expect(inspect(`line Use = segment(start:${" ".repeat(25_000)}P, end: (0, 0))`)).toBeNull();
 });
