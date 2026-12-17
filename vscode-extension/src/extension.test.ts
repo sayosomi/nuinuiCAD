@@ -1,4 +1,3 @@
-import { canvasExampleCopyOccurrenceFor, hostCanvasExampleCopyOccurrenceFor } from "../../src/vscode/canvasReferenceCopy";
 import issue1743Stage8 from "../../test/fixtures/issue-1710/stage8.nui?raw";
 import issue1743MiniLib from "../../test/fixtures/issue-1710/mini_lib.nui?raw";
 import { dslLintCallsForTest, resetDslLintCallsForTest } from "../../packages/nui-language/test-support/mockDslLintExecution";
@@ -7975,6 +7974,9 @@ describe("VS Code production document lifecycle", () => {
   }, 30_000);
 
   it.each((["point", "line", "path"] as const).flatMap(kind => ([false, true] as const).map(pub => ({ kind, pub }))))("#2562 independent Webview IDs copy a definition-scoped $kind (public $pub) from the current import-free Example", async ({ kind, pub }) => {
+    // Load after the suite installs its compiler spies; importing this model
+    // at module scope eagerly captures compiler bindings through its barrel.
+    const { canvasExampleCopyOccurrenceFor, hostCanvasExampleCopyOccurrenceFor } = await import("../../src/vscode/canvasReferenceCopy");
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2540-local-")));
     const rootPath = join(directory, "root.nui");
     const source = [
