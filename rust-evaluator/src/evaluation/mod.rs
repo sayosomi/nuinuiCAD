@@ -1408,7 +1408,7 @@ pub fn evaluate_document(
     }
     let property_bindings =
         decode_property_bindings(&input, scalar_program.as_ref(), binding_versions.as_ref())?;
-    let geometry_collection_nodes =
+    let (geometry_collection_nodes, optional_geometry_iteration_sources) =
         decode_geometry_collection_nodes(input.geometry_collection_nodes.as_ref())?;
     let numeric_bindings = decode_numeric_bindings(
         &input,
@@ -1451,6 +1451,7 @@ pub fn evaluate_document(
             geometry_input_targets,
             module_parameter_occurrence_targets,
             geometry_collection_nodes,
+            optional_geometry_iteration_sources,
             conditional_dependency_graph,
         },
     ))
@@ -1471,6 +1472,7 @@ struct DecodedScalarPayloads {
     geometry_input_targets: GeometryInputTargets,
     module_parameter_occurrence_targets: ModuleParameterOccurrenceTargets,
     geometry_collection_nodes: HashMap<String, types::GeometryInputCollectionNode>,
+    optional_geometry_iteration_sources: HashMap<String, types::OptionalGeometryIterationSource>,
     conditional_dependency_graph: Option<ConditionalDependencyGraph>,
 }
 
@@ -3402,7 +3404,7 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
     let property_bindings =
         decode_property_bindings(&input, scalar_program.as_ref(), binding_versions.as_ref())
             .expect("evaluation test input property_bindings must be valid");
-    let geometry_collection_nodes =
+    let (geometry_collection_nodes, optional_geometry_iteration_sources) =
         decode_geometry_collection_nodes(input.geometry_collection_nodes.as_ref())
             .expect("evaluation test input geometry_collection_nodes must be valid");
     let numeric_bindings = decode_numeric_bindings(
@@ -3450,6 +3452,7 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
             geometry_input_targets,
             module_parameter_occurrence_targets,
             geometry_collection_nodes,
+            optional_geometry_iteration_sources,
             conditional_dependency_graph,
         },
     )
@@ -3626,6 +3629,7 @@ fn evaluate_document_input_with_scalar_program(
         geometry_input_targets,
         module_parameter_occurrence_targets,
         geometry_collection_nodes,
+        optional_geometry_iteration_sources,
         conditional_dependency_graph,
     } = decoded;
     let inspection_selector = input
@@ -3785,6 +3789,7 @@ fn evaluate_document_input_with_scalar_program(
             .into_iter()
             .map(|(value_id, node)| (value_id, std::sync::Arc::new(node)))
             .collect(),
+        optional_geometry_iteration_sources,
         geometry_value_binders: HashMap::new(),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
