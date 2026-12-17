@@ -380,6 +380,7 @@ fn validate_typed_expression_runtime_targets(
                                 .get(field.owner_id)
                                 .is_some_and(|owner| owner.module_execution_owner)
                                 && !std::ptr::eq(expression, node)
+                                && !optional_direct
                         });
                         if (field.declared_type != &ScalarType::Number && !optional_direct)
                             || module_indirect

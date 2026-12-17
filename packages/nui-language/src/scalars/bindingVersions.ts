@@ -97,6 +97,7 @@ export type BindingVersionGraph = {
   immutableForGroups?: ReadonlyMap<string, ImmutableForGroupPlan>;
   /** Compiler-resolved caller edges for direct required Record field reads in Module loops. */
   moduleRecordIterationAuthority?: readonly ModuleRecordIterationAuthority[];
+  moduleOptionalRecordCallerAuthority?: readonly ModuleOptionalRecordCallerAuthority[];
   /** Independently resolved Source authority for optional root Record projections. */
   optionalRecordIterationAuthority?: {
     owners: readonly {
@@ -108,6 +109,12 @@ export type BindingVersionGraph = {
     }[];
     schemas: readonly { typeIdentity: string; requiredNumericFields: readonly number[] }[];
   };
+};
+
+export type ModuleOptionalRecordCallerAuthority = {
+  sourceValueId: string;
+  typeIdentity: string;
+  members: readonly { kind: "named" | "inline" | "none"; valueId: string }[];
 };
 
 export type ModuleRecordIterationAuthority = {

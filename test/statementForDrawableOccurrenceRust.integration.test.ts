@@ -417,6 +417,133 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     await expect(rustStdio.evaluateInput(indirect)).rejects.toThrow(/inactive owner/);
   });
 
+  it.each([
+    ["[A, none]", [7, 83]], ["[none, A]", [83, 7]], ["[Pair(x: 0), none]", [0, 83]],
+    ["[none]", [83]], ["[]", []]
+  ] as const)("#2519 reads optional Module Record members for %s", async (members, expected) => {
+    const fixture = fixtureFromSource([
+      "nui 1", "record Pair(x: number)", "const A: Pair = Pair(x: 7)", "const Bad: Pair = Pair(x: 1 / 0)",
+      `const supplied: Pair?[] = ${members}`, "module Scan(items: Pair?[]) {", "  for item in items {",
+      "    point Mark = coordinate(x: item?.x ?? 83, y: 0)", "  }", "}",
+      "instance S = Scan(items: supplied)"
+    ].join("\n"), true);
+    const { reference, rust } = await evaluateBoth(fixture);
+    for (const result of [reference, rust]) {
+      expect(result.forGroupGeneratedRows.map(row => {
+        const point = result.computedGeometry.get(row.generatedElementId);
+        return point?.kind === "point" ? point.x : null;
+      })).toEqual(expected);
+      expect(result.errors).toHaveLength(expected.some(value => value === null) ? 1 : 0);
+    }
+  });
+
+  it.each([["[Bad, none]", 0], ["[none, Bad]", 1]] as const)(
+    "#2519 retains the failed field and preserves atomic Module publication for %s", async (members, failedIndex) => {
+      const fixture = fixtureFromSource([
+        "nui 1", "record Pair(x: number)", "const Bad: Pair = Pair(x: 1 / 0)", "const Zero: Pair = Pair(x: 0)",
+        `const bad: Pair?[] = ${members}`, "const absent: Pair?[] = [none]", "const present: Pair?[] = [Zero, none]",
+        "module Scan(items: Pair?[]) {", "  for item in items {",
+        "    point Mark = coordinate(x: item?.x ?? 83, y: 0)", "  }", "}",
+        "instance Failing = Scan(items: bad)", "instance Absent = Scan(items: absent)", "instance Present = Scan(items: present)"
+      ].join("\n"), true);
+      const { reference, rust } = await evaluateBoth(fixture);
+      const loops = fixture.elements.filter(element => element.type === "forGroup");
+      for (const result of [reference, rust]) {
+        const rows = loops.map(loop => result.forGroupGeneratedRows.filter(row => row.forGroupId === loop.id));
+        expect(rows.map(group => group.map(row => {
+          const point = result.computedGeometry.get(row.generatedElementId);
+          return point?.kind === "point" ? [point.x, point.y] : null;
+        }))).toEqual([[null, null], [[83, 0]], [[0, 0], [83, 0]]]);
+        expect(result.errors).toEqual([expect.objectContaining({
+          elementId: rows[0]![failedIndex]!.generatedElementId,
+          message: expect.stringContaining("0での除算")
+        })]);
+      }
+    });
+
+  it("#2519 shares explicit none when root and Module both use the same inline caller", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1", "record Pair(x: number)", "const shared: Pair?[] = [Pair(x: 7), none]",
+      "for item in shared {", "  point RootMark = coordinate(x: item?.x ?? 83, y: 0)", "}",
+      "module Scan(items: Pair?[]) {", "  for item in items {",
+      "    point ModuleMark = coordinate(x: item?.x ?? 83, y: 0)", "  }", "}",
+      "instance S = Scan(items: shared)"
+    ].join("\n"), true);
+    const { options, reference, rust } = await evaluateBoth(fixture);
+    const graph = buildRustEvaluationInput(fixture.elements, options).bindingVersions!;
+    const callers = graph.moduleOptionalRecordCallerAuthority ?? [];
+    expect(callers).toHaveLength(1);
+    const noneId = callers[0]!.members[1]!.valueId;
+    expect(graph.collectionValues?.filter(value => value.valueId === noneId)).toEqual([{ kind: "none", valueId: noneId }]);
+    for (const result of [reference, rust]) {
+      expect(result.errors).toEqual([]);
+      expect(result.forGroupGeneratedRows.map(row => {
+        const point = result.computedGeometry.get(row.generatedElementId);
+        return point?.kind === "point" ? point.x : null;
+      })).toEqual([7, 83, 7, 83]);
+    }
+  });
+
+  it("#2519 independently validates optional caller and member order, sharing one caller proof", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1", "record Pair(x: number)", "const A: Pair = Pair(x: 7)", "const B: Pair = Pair(x: 23)",
+      "const supplied: Pair?[] = [A, none]", "const second: Pair?[] = [B, none]",
+      "module Scan(items: Pair?[]) {", "  for item in items {",
+      "    point Mark = coordinate(x: item?.x ?? 83, y: 0)", "  }", "}",
+      "instance One = Scan(items: supplied)", "instance Another = Scan(items: supplied)",
+      "instance Two = Scan(items: second)"
+    ].join("\n"), true);
+    const { reference, rust, options } = await evaluateBoth(fixture);
+    for (const result of [reference, rust]) {
+      expect(result.errors).toEqual([]);
+      expect(result.forGroupGeneratedRows.map(row => {
+        const point = result.computedGeometry.get(row.generatedElementId);
+        return point?.kind === "point" ? point.x : null;
+      })).toEqual([7, 83, 7, 83, 23, 83]);
+    }
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    const ids = wire.bindingVersions?.moduleRecordIterationAuthority ?? [];
+    const callers = wire.bindingVersions?.moduleOptionalRecordCallerAuthority ?? [];
+    expect(ids).toHaveLength(3);
+    expect(callers).toHaveLength(2);
+    expect(ids[0]?.callerSourceValueId).toBe(ids[1]?.callerSourceValueId);
+    for (const variant of ["wrong caller", "member order", "wrong none", "missing member", "missing none", "wrong ordinal"] as const) {
+      const changed = structuredClone(wire);
+      const versions = changed.bindingVersions!;
+      const loop = changed.elements.find(element => element.id === ids[0]!.elementId);
+      if (loop?.type !== "forGroup" || !loop.iterationRecordProjection?.optionalMemberValueIds) throw new Error("missing optional projection");
+      const members = [...loop.iterationRecordProjection.optionalMemberValueIds];
+      if (variant === "wrong caller") {
+        const alias = versions.collectionValues?.find(value => value.valueId === ids[0]!.parameterValueId);
+        if (alias?.kind !== "alias") throw new Error("missing named caller alias");
+        alias.targetValueId = ids[2]!.callerSourceValueId;
+        loop.iterationRecordProjection.optionalMemberValueIds = callers[1]!.members.map(member => member.valueId);
+      } else if (variant === "member order") {
+        loop.iterationRecordProjection.optionalMemberValueIds = members.reverse();
+      } else {
+        const collections = versions.collectionValues ?? [];
+        if (variant === "wrong ordinal") {
+          const caller = collections.find(value => value.valueId === ids[0]!.callerSourceValueId);
+          if (caller?.kind !== "literal" || caller.members[0]?.kind !== "literal") throw new Error("missing ordinal scaffold");
+          caller.members[0].value = { kind: "number", value: 1 };
+        } else {
+          versions.collectionValues = variant === "missing member" || variant === "missing none"
+            ? collections.filter(value => value.valueId !== members[variant === "missing none" ? 1 : 0])
+            : collections.map(value => value.valueId === members[0] ? { kind: "none", valueId: value.valueId } : value);
+        }
+      }
+      await expect(rustStdio.evaluateInput(changed), variant).rejects.toThrow();
+    }
+    const alias = fixtureFromSource([
+      "nui 1", "record Pair(x: number)", "const A: Pair = Pair(x: 7)", "const Alias: Pair = A",
+      "const supplied: Pair?[] = [Alias, none]", "module Scan(items: Pair?[]) {", "for item in items {",
+      "point Mark = coordinate(x: item?.x ?? 83, y: 0)", "}", "}", "instance S = Scan(items: supplied)"
+    ].join("\n"), true);
+    const unsupported = buildRustEvaluationInput(alias.elements, optionsFor(alias));
+    expect(unsupported.bindingVersions?.moduleOptionalRecordCallerAuthority).toBeUndefined();
+    expect(unsupported.bindingVersions?.moduleRecordIterationAuthority).toBeUndefined();
+  });
+
   it("#2519 refuses a same-shaped but different nominal caller Record", () => {
     expect(() => fixtureFromSource([
       "nui 1", "record Pair(x: number)", "record Other(x: number)",
@@ -427,18 +554,20 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     ].join("\n"), true)).toThrow(/array-argument-type-mismatch/);
   });
 
-  it("#2519 uses the nominal identity of an imported Record and Module", async () => {
+  it.each([false, true])("#2519 uses an imported Record and Module (optional=%s)", async optional => {
+    const type = optional ? "Pair?" : "Pair";
+    const read = optional ? "item?.x ?? 83" : "item.x";
     const source = [
       "nui 1", 'import "./parts.nui" as lib',
       "const A: lib::Pair = lib::Pair(x: 7)", "const B: lib::Pair = lib::Pair(x: 23)",
-      "const caller: lib::Pair[] = [A, B]", "instance Use = lib::Scan(items: caller)"
+      `const caller: lib::${type}[] = [A, ${optional ? "none" : "B"}]`, "instance Use = lib::Scan(items: caller)"
     ].join("\n");
     const library = [
-      "nui 1", "export record Pair(x: number)", "export module Scan(items: Pair[]) {",
-      "  for item in items {", "    point Mark = coordinate(x: item.x, y: 0)", "  }", "}"
+      "nui 1", "export record Pair(x: number)", `export module Scan(items: ${type}[]) {`,
+      "  for item in items {", `    point Mark = coordinate(x: ${read}, y: 0)`, "  }", "}"
     ].join("\n");
     // Prove the public imported nominal type and Module call without a selected field.
-    const fixed = await buildRecordImport(source, { "parts.nui": library.replace("item.x", "43") }, undefined, true);
+    const fixed = await buildRecordImport(source, { "parts.nui": library.replace(read, "43") }, undefined, true);
     expect(fixed.errors).toEqual([]);
     expect(fixed.compiled.bindingVersions?.moduleRecordIterationAuthority).toBeUndefined();
     const { compiled, errors } = await buildRecordImport(source, { "parts.nui": library }, undefined, true);
@@ -455,7 +584,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       expect(result.forGroupGeneratedRows.map(row => {
         const point = result.computedGeometry.get(row.generatedElementId);
         return point?.kind === "point" ? point.x : null;
-      })).toEqual([7, 23]);
+      })).toEqual([7, optional ? 83 : 23]);
     }
   });
 

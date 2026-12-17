@@ -2492,7 +2492,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     base: string,
     span: DslSpan,
     authoredExport?: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>,
-    directNumericIterationField?: string
+    directNumericIterationField?: string,
+    directOptionalIterationField = false
   ): RecordSourceLookup {
     if (!recordAnalysis) return { kind: "notRecord" };
     const matchBinding = [...activeRecordMatchBindings].reverse().find(binding => binding.name === base);
@@ -2582,14 +2583,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           const parameter = resolveModuleLexicalPath(lookup.statementIndex, ownerIndex, source.reference.path);
           const collection = parameter.kind === "parameter" && parameter.definition.statementIndex === ownerIndex
             ? parameter.parameter.parameter.valueType : null;
-          const member = collection?.kind === "array" ? collection.elementType : null;
-          if (member?.kind === "record") {
+          const element = collection?.kind === "array" ? collection.elementType : null;
+          const member = directOptionalIterationField && isDslOptionalValueType(element) ? element.valueType : element;
+          if (member?.kind === "record" && directOptionalIterationField === isDslOptionalValueType(element)) {
             const named = member.identity ? null : resolveSourceLexicalPath(sourceNamespace, lookup.statementIndex, parseDslReferenceToken(member.name));
             const nominal = recordDefinitionFor(member.identity ?? null) ??
               (named?.kind === "resolved" && named.declaration.kind === "recordDefinition"
                 ? recordAnalysis.definitionsByStatementIndex.get(named.declaration.statementIndex) : undefined);
             if (nominal?.fields.some(field => field.name === directNumericIterationField && field.type.kind === "number")) {
-              iterationType = { ...member, identity: nominal.statementId };
+              const nominalType = { ...member, identity: nominal.statementId };
+              iterationType = directOptionalIterationField ? { kind: "optional", valueType: nominalType } : nominalType;
             }
           }
         }
@@ -5743,9 +5746,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const memberMarker = input.logicalTextByStatementIndex?.get(statementIndex)?.slice(
       reference.elementNameSpan.end, reference.propertySpan.start
     );
-    const directNumericIterationField = memberMarker === "." && !reference.allowOptionalTraversal && reference.property &&
+    const optionalIterationField = memberMarker === "?." && reference.allowOptionalTraversal === true;
+    const directNumericIterationField = ((memberMarker === "." && !reference.allowOptionalTraversal) || optionalIterationField) && reference.property &&
       !reference.property.includes(".") && reference.occurrenceIndex == null ? reference.property : undefined;
-    const record = recordSourceLookup(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan, undefined, directNumericIterationField);
+    const record = recordSourceLookup(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan, undefined, directNumericIterationField, optionalIterationField);
     if (record.kind === "record") {
       const fieldTarget = recordFieldTargetFor(record, reference);
       if (!fieldTarget) {
@@ -6199,7 +6203,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
     }
     const valueTypeForName = (name: string, span: DslSpan): DslValueType | null => {
-      const record = recordSourceLookup(lookupIndex, ownerIndex, name, span);
+      const directOptional = reference.receiver.kind === "reference" && reference.authoredOperator?.role === "member" &&
+        !reference.member.includes(".");
+      const record = recordSourceLookup(lookupIndex, ownerIndex, name, span, undefined,
+        directOptional ? reference.member : undefined, directOptional);
       if (record.kind === "record") {
         const recordTarget = record.target;
         if (recordTarget.kind === "recordValueForBinder" && record.valueType) {
