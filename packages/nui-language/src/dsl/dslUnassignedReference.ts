@@ -105,22 +105,28 @@ const transformCopyPointArgumentNames = transformCopyDeclarationArguments.flatMa
   "type" in argument && argument.type === "point" ? [argument.name] : []);
 const transformCopyPointArgumentKeys = new Set<string>(transformCopyPointArgumentNames);
 
-/** Only the Source-only copy head owns these point slots and named part values. */
-export const transformCopyUnassignedSlotsFor = (
-  authored: ParseDslResult, index: number
-): TransformCopyUnassignedSlot[] => {
+export const ordinaryTransformCopyHeadFor = (authored: ParseDslResult, index: number) => {
   const statement = authored.statements[index];
-  if (statement?.kind !== "extract" || statement.declaration !== "transformCopy") return [];
+  if (statement?.kind !== "extract" || statement.declaration !== "transformCopy") return null;
   let enclosing = statement.enclosing;
   while (enclosing) {
     const owner = authored.statements[enclosing.statementIndex];
-    if (owner?.kind !== "group") return [];
+    if (owner?.kind !== "group") return null;
     enclosing = owner.enclosing;
   }
   const names = new Set(statement.parts.map(part => part.name));
   if (!statement.parts.length || names.size !== statement.parts.length ||
       statement.parts.some(part => part.kind !== "source" || !part.nameSpan) ||
-      transformCopyPointArgumentNames.some(key => statement.attrs.filter(attribute => attribute.key === key).length > 1)) return [];
+      transformCopyPointArgumentNames.some(key => statement.attrs.filter(attribute => attribute.key === key).length > 1)) return null;
+  return statement;
+};
+
+/** Only the Source-only copy head owns these point slots and named part values. */
+export const transformCopyUnassignedSlotsFor = (
+  authored: ParseDslResult, index: number
+): TransformCopyUnassignedSlot[] => {
+  const statement = ordinaryTransformCopyHeadFor(authored, index);
+  if (!statement) return [];
   const targets: TransformCopyUnassignedSlot[] = [];
   const collect = (label: string, value: string, logicalSpan: TransformCopyUnassignedSlot["logicalSpan"],
     physicalSpan: DslPhysicalSpan | null | undefined,

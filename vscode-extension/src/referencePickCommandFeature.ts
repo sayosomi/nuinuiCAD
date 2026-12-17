@@ -1218,7 +1218,8 @@ export const registerVscodeReferencePickFeature = ({
         : {}),
       ...(current.expectedTargetProof ? { expectedTargetProof: current.expectedTargetProof } : {}),
       ...(graphDraftPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
-        await host.verifyUnassignedReferencePickCompletion(current.editor.document, plan) && active === current &&
+        await host.verifyUnassignedReferencePickCompletion(current.editor.document, plan,
+          rustTransport ? prepared => evaluatePreparedRust(prepared, rustTransport) : undefined) && active === current &&
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(terminalGraph ? { terminalGraphRoot: terminalGraph.evidence } : {}),
       ...(graphSemantic ? {

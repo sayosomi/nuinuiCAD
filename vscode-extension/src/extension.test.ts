@@ -26110,6 +26110,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     host: ReturnType<typeof createVscodeModuleMultiDocumentHost>;
     rust: ReturnType<typeof createRustStdioParityClient>;
     acknowledge: () => Promise<unknown>;
+    savedPath: string;
   }) => Promise<R>) => {
     const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2a-")));
     const root = join(dir, "root.nui"), lib = join(dir, "lib.nui");
@@ -26164,7 +26165,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
-      return await action({ run, replies, proof: { from, to }, doc, editor, emit, patches, host, rust,
+      return await action({ run, replies, proof: { from, to }, doc, editor, emit, patches, host, rust, savedPath: lib,
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
       });
     } finally {
@@ -26282,6 +26283,132 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         buildEvaluationOptions({ compiledDocument: projected, evaluationLimitIndex: undefined })));
       expect(result.errors).toEqual([]);
       expect(result.computedGeometry.get(other.id)).toMatchObject({ kind: "point", x: 25, y: 0 });
+    });
+  });
+
+  it("withholds all generated siblings of a dependent copy until the upstream copy is filled", async () => {
+    const dependent = complete.replace("Top: A", "Top: <?>") + [
+      "transformCopy Next(startPoint: From, endPoint: To, parts: [NextTop: Copy.Top, NextPeer: B])",
+      "point AfterNext = offset(from: Next.NextTop#end, dx: 0, dy: 0)", ""
+    ].join("\n");
+    await setupNative(dependent, "Top", "<?>", async ({ doc, proof, host, rust, run, replies, emit, patches }) => {
+      const typed = await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to);
+      const projected = typed?.compiled.unassignedReferenceDraft?.compiled;
+      if (!projected || !isLastGoodDslDocument(projected)) throw new Error("No draft for the upstream and dependent copies");
+      const names = projected.document.elements.map(item => item.name);
+      expect(names).toContain("Kept");
+      for (const missing of ["Top", "Bottom", "NextTop", "NextPeer", "AfterCopy", "AfterNext"]) expect(names).not.toContain(missing);
+      await run();
+      const request = await vi.waitFor(() => {
+        const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
+        if (!message?.graphSnapshot) throw new Error("No registered chained-copy Pick");
+        return message;
+      });
+      const started = request.graphSnapshot!.result;
+      await emit(started);
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
+      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
+      const completed = await vi.waitFor(async () => {
+        const result = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if (!result || !isLastGoodDslDocument(result)) throw new Error("No rebuilt completed chained copy");
+        return result;
+      });
+      const elements = completed.document.elements;
+      const output = evaluationPayloadToResult(await rust.evaluate(elements,
+        buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
+      expect(output.errors).toEqual([]);
+      expect(elements.some(item => item.name === "NextPeer" && output.computedGeometry.has(item.id))).toBe(true);
+      const after = elements.find(item => item.name === "AfterNext");
+      expect(after?.id).toBeDefined();
+      expect(output.computedGeometry.get(after!.id)).toMatchObject({ kind: "point", x: 40, y: 0 });
+    });
+  });
+
+  it("never commits the final copy slot when the real copy cannot evaluate", async () => {
+    const invalid = complete.replace("Top: A", "Top: <?>").replace("startPoint: From,", "startPoint: From, scale: 0,");
+    await setupNative(invalid, "Top", "<?>", async ({ run, replies, doc, emit, patches, proof, host, rust }) => {
+      const typed = await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to);
+      if (!typed) throw new Error("No exact draft for the otherwise successful case");
+      await run();
+      const request = await vi.waitFor(() => {
+        const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
+        if (!message?.graphSnapshot) throw new Error("No registered final copy slot");
+        return message;
+      });
+      const started = request.graphSnapshot!.result;
+      expect(started.candidateReferences).toContainEqual({ base: "A" });
+      await emit(started);
+      let rejectedByRust = false;
+      mocks.evaluateRust = async input => {
+        const result = await rust.evaluateInput(input);
+        rejectedByRust ||= input.elements.some(element => element.name === "Top") && result.errors.length > 0;
+        return result;
+      };
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
+      await vi.waitFor(() => expect(patches.length + mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(0));
+      expect(rejectedByRust).toBe(true);
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(invalid);
+    });
+  });
+
+  it("rechecks the saved dependency after final Copy evaluation before editing", async () => {
+    const initial = complete.replace("Top: A", "Top: <?>");
+    await setupNative(initial, "Top", "<?>", async ({ run, replies, doc, emit, patches, rust, savedPath }) => {
+      await run();
+      const request = await vi.waitFor(() => {
+        const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
+        if (!message?.graphSnapshot) throw new Error("No saved graph Copy slot");
+        return message;
+      });
+      const started = request.graphSnapshot!.result;
+      await emit(started);
+      let changedDuringEvaluation = false;
+      mocks.evaluateRust = async input => {
+        const result = await rust.evaluateInput(input);
+        if (input.elements.some(element => element.name === "Top")) {
+          expect(result.errors).toEqual([]);
+          await writeFile(savedPath, library.replace("31,y:41", "39,y:41"));
+          changedDuringEvaluation = true;
+        }
+        return result;
+      };
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
+      await vi.waitFor(() => expect(changedDuringEvaluation).toBe(true));
+      await vi.waitFor(() => expect(patches.length + mocks.showErrorMessage.mock.calls.length +
+        replies().filter(message => message.type === "referencePickCancelRequest").length).toBeGreaterThan(0));
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(initial);
+    });
+  });
+
+  it("accepts an intentionally disabled completed copy without inventing geometry", async () => {
+    const disabled = complete.replace("Top: A", "Top: <?>").replace("startPoint: From,", "startPoint: From, enabled: false,")
+      .replace(/^point AfterCopy .*\n/m, "");
+    await setupNative(disabled, "Top", "<?>", async ({ run, replies, doc, emit, patches, proof, host, rust }) => {
+      await run();
+      const request = await vi.waitFor(() => {
+        const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
+        if (!message?.graphSnapshot) throw new Error("No registered disabled copy slot");
+        return message;
+      });
+      const started = request.graphSnapshot!.result;
+      await emit(started);
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
+      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
+      const completed = await vi.waitFor(async () => {
+        const result = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if (!result || !isLastGoodDslDocument(result)) throw new Error("No clean completed disabled copy");
+        return result;
+      });
+      const geometry = evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
+        buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
+      const top = completed.document.elements.find(item => item.name === "Top");
+      expect(top?.id).toBeDefined();
+      expect(geometry.errors).toEqual([]);
+      expect(geometry.evaluatedElementIds?.has(top!.id)).toBe(true);
+      expect(geometry.effectiveEnabledElementIds?.has(top!.id)).toBe(false);
+      expect(geometry.computedGeometry.has(top!.id)).toBe(false);
     });
   });
 
