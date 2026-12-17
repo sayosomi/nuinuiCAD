@@ -6978,6 +6978,134 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
+  it.each([
+    { scope: "saved", key: "first" }, { scope: "saved", key: "second" },
+    { scope: "saved-changed", key: "first" },
+    { scope: "Nested", key: "second" },
+    { scope: "Example", key: "start" }, { scope: "Example", key: "end" }
+  ] as const)("#2561 S2 $scope Module Pick commits only the selected $key tabstop", async ({ scope, key }) => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2561-s2-")));
+    const rootPath = join(directory, "root.nui");
+    const libraryPath = join(directory, "library.nui");
+    const sourceText = (scope === "Nested" ? [
+      "nui 1", 'import "./library.nui" as lib',
+      "module Parent(dx: number) {",
+      "  point A = coordinate(x: dx, y: 0)", "  point B = coordinate(x: dx + 20, y: 0)",
+      "  group Drafting {", "    instance Draft = lib::Part(first: <?>, second: <?>)",
+      "    point Dep = offset(from: Draft.Mark, dx: 2, dy: 3)",
+      "    point Transitive = offset(from: Dep, dx: 4, dy: 5)", "  }",
+      "  line Guide = segment(start: A, end: B)", "  export { Guide }", "}",
+      "example {", "  instance Demo = Parent(dx: 0)", "  instance Sibling = Parent(dx: 40)",
+      "  point A = coordinate(x: 120, y: 0)", "}", ""
+    ] : scope !== "Example" ? [
+      "nui 1", 'import "./library.nui" as lib',
+      "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 20)",
+      "instance Draft = lib::Part(first: <?>, second: <?>)",
+      "point Dep = offset(from: Draft.Mark, dx: 2, dy: 3)",
+      "instance Sibling = lib::Part(first: A, second: B)",
+      "point Tail = offset(from: Sibling.Mark, dx: 3, dy: 4)", ""
+    ] : [
+      "nui 1", "module Part(dx: number) {",
+      "  point A = coordinate(x: dx, y: 0)", "  point B = coordinate(x: dx + 20, y: 0)",
+      "  line Internal = segment(start: <?>, end: <?>)", "  path Derived = from(source: Internal)",
+      "  point Transitive = onLine(from: Derived#start, distance: 4)",
+      "  line Guide = segment(start: A, end: B)", "  export { Guide }", "}",
+      "module Other(dx: number) {", "  point A = coordinate(x: dx, y: 0)", "}",
+      "example {", "  instance Demo = Part(dx: 0)", "  instance Sibling = Part(dx: 40)",
+      "  instance Foreign = Other(dx: 80)", "  point A = coordinate(x: 120, y: 0)", "}", ""
+    ]).join("\n");
+    const library = "nui 1\nexport module Part(first: point, second: point) {\n" +
+      "point Mark = between(start: first, end: second, ratio: 0.5)\nexport { Mark }\n}\n";
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(rootPath, sourceText);
+      await writeFile(libraryPath, library);
+      const doc = documentFor(rootPath, `file://${rootPath}`, sourceText);
+      doc.languageId = "nui";
+      const editor = editorFor(doc);
+      const from = sourceText.indexOf(`${key}: <?>`) + key.length + 2;
+      const to = from + 3;
+      const a = doc.positionAt(from), b = doc.positionAt(to);
+      Object.assign(editor.selection, { anchor: a, active: b, start: a, end: b, isEmpty: false });
+      mocks.evaluateRust = rust.evaluateInput;
+      setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      mocks.showTextDocument.mockResolvedValue(editor);
+      const edits: { from: number; to: number; text: string }[] = [];
+      mocks.executeCommand.mockImplementation(async (name, args) => {
+        if (name !== "editor.action.insertSnippet") return undefined;
+        expect(args.ranges).toHaveLength(1);
+        const range = args.ranges[0];
+        const edit = { from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text: args.snippet as string };
+        edits.push(edit);
+        doc.setSourceText(doc.getText().slice(0, edit.from) + edit.text + doc.getText().slice(edit.to));
+        doc.version++;
+        emitDocumentChange(doc);
+        return true;
+      });
+      const canvas = panel = openPanelFor(editor);
+      canvas.webview.postMessage.mockResolvedValue(true);
+      const main = messageHandlerFor(canvas);
+      const listeners = new Set<(message: unknown) => unknown>();
+      canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      });
+      const emit = async (message: unknown) => {
+        for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(message)));
+      };
+      const messages = () => canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
+      await main({ type: "webviewReady" });
+      await vi.waitFor(() => expect(messages().some(message => message.type === "multiDocumentGraphPublication" &&
+        message.status === "current" && message.canvasRuntime?.evaluationOnly && message.canvasRuntime?.partialEvaluation)).toBe(true));
+      await main({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, to)).not.toBeNull();
+      await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
+      const request = await vi.waitFor(() => {
+        const sent = messages().findLast(message => message.type === "referencePickStartRequest");
+        if (!sent?.graphSnapshot) throw new Error("Missing proved imported marker Pick projection " +
+          JSON.stringify({ messages: messages().map(message => message.type), errors: mocks.showErrorMessage.mock.calls }));
+        return sent;
+      });
+      expect(request.targetProof).toMatchObject({ expectedGeometryInterface: "point", oldText: "<?>", range: { from, to } });
+      const started = request.graphSnapshot!.result;
+      const ref = key === "first" || key === "start" ? "A" : "B";
+      if (scope === "Example" || scope === "Nested") {
+        expect(started.candidateReferences.map(candidate => candidate.base).sort()).toEqual(["A", "B", "Guide", "Guide"]);
+        expect(request.graphSnapshot!.session.candidates.flatMap(candidate => {
+          const geometry = candidate.geometry;
+          return geometry?.kind === "point" ? [geometry.x] : [];
+        }).sort((left, right) => left - right)).toEqual([0, 20, 40, 60]);
+      }
+      expect(started.candidateReferences).toContainEqual({ base: ref });
+      await emit(started);
+      if (scope === "saved-changed") {
+        await writeFile(libraryPath, library.replace("ratio: 0.5", "ratio: 0.75"));
+        await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: ref }] });
+        await vi.waitFor(() => expect(messages().some(message => message.type === "referencePickCancelRequest")).toBe(true));
+        expect(edits).toEqual([]);
+        expect(doc.getText()).toBe(sourceText);
+        return;
+      }
+
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: ref }] });
+      await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: ref }]));
+      expect(doc.getText()).toBe(sourceText.slice(0, from) + ref + sourceText.slice(to));
+      expect(doc.getText().match(/<\?>/g)).toHaveLength(1);
+    } finally {
+      panel?.dispose();
+      host.dispose();
+      registry.dispose();
+      await rust.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("#1849 shares exact Canvas and Pick Rust work, but not across a saved dependency edit", async () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-1849-eval-")));
     const rootPath = join(directory, "root.nui");

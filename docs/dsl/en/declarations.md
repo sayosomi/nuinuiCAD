@@ -117,6 +117,12 @@ to fill in. Select either marker in Source and use Reference Pick to replace
 it with a compatible Canvas reference. You can fill the markers in either
 order; each confirmed pick changes only that argument.
 
+The same marker can be used for required single-geometry arguments in a
+Module call resolved through a saved import. It also works inside a private
+drawing declaration of a same-file Module viewed through a direct Example
+instance; candidate references belong to that defining Module, not a
+same-named drawing elsewhere in the Example.
+
 A marker means the drawing is incomplete, not that the argument has a default.
 While editing, the Canvas shows only geometry proved independent of the
 unfilled references. The incomplete drawing is not silently exported as

@@ -862,6 +862,18 @@ const targetCandidateAt = (
   if (!anchor) return null;
 
   const authored = compiled.statements[anchor.statementIndex];
+  {
+    const marker = compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)?.find(slot =>
+      exact.logicalPosition >= slot.logicalSpan.start && exact.logicalPosition <= slot.logicalSpan.end);
+    if (marker) {
+      const range = physicalRangeForLogical(exact, marker.logicalSpan, position);
+      if (range && range.from === marker.range.from && range.to === marker.range.to) {
+        return { target: targetFromExpectation(anchor, {
+          expectedGeometryInterface: marker.geometryInterface, role: marker.role, multiplicity: "single"
+        }, range), region: range };
+      }
+    }
+  }
   if (authored?.kind === "element") {
     // VS Code snippet tabstops may select the whole token, with the active
     // end exactly on the next comma or closing parenthesis.

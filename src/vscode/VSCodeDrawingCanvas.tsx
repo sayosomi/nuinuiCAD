@@ -390,11 +390,13 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       rootOnlySourceElementIds.size === rootOnlyRuntimeElementIds.size &&
       [...rootOnlyRuntimeElementIds].every((elementId) => rootOnlySourceElementIds.has(elementId))
     );
+    const graphAuthoringDraft = Boolean(runtimePresentationForRoot?.unassignedReferenceDraft &&
+      runtimePresentationForRoot.evaluationOnly && !staleCanvasPresentation);
     const rejectedRootOnlyPresentation = Boolean(
-      runtimePresentation?.rootOnly && (!runtimePresentationForRoot || !rootOnlySourceAuthorityIsCurrent)
+      runtimePresentation?.rootOnly && (!runtimePresentationForRoot || (!graphAuthoringDraft && !rootOnlySourceAuthorityIsCurrent))
     );
     const multiDocumentRuntimePresentation = runtimePresentationForRoot && (
-      !runtimePresentationForRoot.rootOnly || rootOnlySourceAuthorityIsCurrent
+      !runtimePresentationForRoot.rootOnly || rootOnlySourceAuthorityIsCurrent || graphAuthoringDraft
     ) ? runtimePresentationForRoot : null;
     const stalePresentationIsCurrent = Boolean(
       staleCanvasPresentation?.status === "ready" &&
@@ -736,17 +738,17 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       evaluation: suppressUnverifiedGeometry || rejectedGraphPresentation ? EMPTY_CANVAS_EVALUATION : evaluation,
       compiledDocumentRevision: presentationCompiledDocumentRevision,
       evaluationState: suppressUnverifiedGeometry && !waitingForReleaseHost ? undefined : evaluationState,
-      holdLastStable: !authoringDraft && (Boolean(waitingForReleaseHost) || waitingForReleaseEvaluation ||
+      holdLastStable: !authoringDraft && !graphAuthoringDraft && (Boolean(waitingForReleaseHost) || waitingForReleaseEvaluation ||
         (!suppressUnverifiedGeometry && (stalePresentationIsCurrent || (rejectedGraphPresentation && !rejectedRootOnlyPresentation) ||
           (multiDocumentRuntimePresentation
             ? evaluationState?.evaluation !== evaluation || Boolean(graphSourceEditing && !graphSourceEditingIsCurrent)
             : holdLastStableCanvasPresentation)))),
       allowCoherentPinnedCurrent: !suppressUnverifiedGeometry && stalePresentationIsCurrent,
-      retainLastStable: !authoringDraft && (Boolean(waitingForReleaseHost) || (!rejectedRootOnlyPresentation && !suppressUnverifiedGeometry)),
-      scopeKey: authoringDraft
+      retainLastStable: !authoringDraft && !graphAuthoringDraft && (Boolean(waitingForReleaseHost) || (!rejectedRootOnlyPresentation && !suppressUnverifiedGeometry)),
+      scopeKey: authoringDraft || graphAuthoringDraft
         ? JSON.stringify([hostRootDocumentId, hostDocumentEpoch, "authoringDraft"])
         : hostRootDocumentId ? JSON.stringify([hostRootDocumentId, hostDocumentEpoch]) : undefined,
-      awaitingGraph: !authoringDraft && awaitingHostGraph,
+      awaitingGraph: !authoringDraft && !graphAuthoringDraft && awaitingHostGraph,
       ...(!runtimePresentation && hostRootDocumentId ? { localOccurrenceScope: {
         rootDocumentId: hostRootDocumentId,
         sourceRevision: currentSourceRevision,

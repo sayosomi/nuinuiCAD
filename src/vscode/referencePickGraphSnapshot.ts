@@ -44,10 +44,13 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
     evidence: TerminalGeometryHoleParserEvidence;
   };
 }): VscodeReferencePickGraphSnapshot | null => {
+  const draft = !terminal && request.mode !== "browse" && request.targetProof?.oldText === "<?>" &&
+    semantic.compiled.graphUnassignedReferenceTargets ? semantic.compiled.unassignedReferenceDraft?.compiled : undefined;
+  if (draft && evaluation.errors.length) return null;
   if (request.documentUri !== semantic.sourceDocumentUri || request.documentVersion !== semantic.documentVersion ||
     semantic.compiled.spans.sourceMap.source !== semantic.sourceText ||
     semantic.compiled.spans.sourceMap.sourceRevision !== semantic.sourceRevision ||
-    (!terminal && (semantic.compiled.statementMap?.sourceRevision !== semantic.sourceRevision ||
+    (!terminal && !draft && (semantic.compiled.statementMap?.sourceRevision !== semantic.sourceRevision ||
       !semantic.compiled.document || semantic.compiled.diagnostics.some(d => d.severity === "error") ||
       (semantic.compiled.bindingIssueDiagnostics ?? []).some(d => d.severity === "error")))) return null;
   if (terminal && (request.mode === "browse" || evaluation.errors.length ||
@@ -57,7 +60,8 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
   const source = { normalizedSource: semantic.sourceText, sourceRevision: semantic.sourceRevision };
   const started = startVscodeReferencePickCanvasSession({ request, source, compiled: semantic.compiled, evaluation,
     authoritativeDocumentUri: semantic.sourceDocumentUri, authoritativeDocumentVersion: semantic.documentVersion,
-    evaluationIsCurrent: !terminal,
+    evaluationIsCurrent: !terminal && !draft,
+    ...(draft ? { requireCandidates: true, candidateSnapshot: { source, compiled: draft, evaluation } } : {}),
     ...(terminal ? { requireCandidates: true, candidateSnapshot: {
       source: { normalizedSource: terminal.candidate.spans.sourceMap.source, sourceRevision: terminal.runtime.rootSourceRevision },
       compiled: terminal.candidate, evaluation, terminalGraphRoot: terminal.evidence

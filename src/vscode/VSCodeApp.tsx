@@ -563,6 +563,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const activeMultiDocumentRuntimeSnapshot = multiDocumentRuntimeSnapshot?.identityOnly
     ? null
     : multiDocumentRuntimeSnapshot;
+  const graphAuthoringDraft = Boolean(activeMultiDocumentRuntimeSnapshot?.unassignedReferenceDraft &&
+    activeMultiDocumentRuntimeSnapshot.evaluationOnly && activeMultiDocumentRuntimeSnapshot.partialEvaluation);
   const localSourceIsCurrentAndValid =
     currentCompiledDocument.document !== null &&
     currentCompiledDocument.statementMap !== null &&
@@ -3960,11 +3962,11 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         authoringDraft={authoringDraft}
         canvasUpdateProgress={canvasUpdateProgress}
         surfaceFeedbackIncarnationId={surfaceFeedbackIncarnationId}
-        canvasUpdateTerminal={!authoringDraft && (currentCompilerFailure || canvasUpdateGraphIsTerminal || settledImportedCanvasUnavailable)
+        canvasUpdateTerminal={!authoringDraft && !graphAuthoringDraft && (currentCompilerFailure || canvasUpdateGraphIsTerminal || settledImportedCanvasUnavailable)
           ? "unavailable"
           : null}
-        compilerFailureMessage={authoringDraft ? null : currentCompilerFailure?.message ?? null}
-        suppressUnverifiedGeometry={!authoritativeHostSourceIsApplied || Boolean(!authoringDraft && currentCompilerFailure && !staleCanvasPresentation)}
+        compilerFailureMessage={authoringDraft || graphAuthoringDraft ? null : currentCompilerFailure?.message ?? null}
+        suppressUnverifiedGeometry={!authoritativeHostSourceIsApplied || Boolean(!authoringDraft && !graphAuthoringDraft && currentCompilerFailure && !staleCanvasPresentation)}
         documentVersion={latestHostDocumentVersion}
         currentSelectionGeneration={currentSelectionGeneration}
         emptyCopyDisplay={emptyCopyDisplay}

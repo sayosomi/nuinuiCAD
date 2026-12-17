@@ -53,6 +53,34 @@ const sameRetainedEdges = (
   return retained.size === 0;
 };
 
+export const projectUnassignedAuthoredStatements = (
+  authored: ParseDslResult,
+  oldIds: ReadonlyMap<number, string>,
+  excluded: ReadonlySet<string>
+) => {
+  const indexes = new Map<number, number>();
+  for (const [index] of authored.statements.entries()) {
+    const id = oldIds.get(index);
+    if (!id || !excluded.has(id)) indexes.set(index, indexes.size);
+  }
+  const statements = [];
+  for (const index of indexes.keys()) {
+    const statement = authored.statements[index]!;
+    const groupIndex = statement.enclosing ? indexes.get(statement.enclosing.statementIndex) : null;
+    if (groupIndex === undefined) return undefined;
+    const enclosing = statement.enclosing && groupIndex !== null
+      ? { ...statement.enclosing, statementIndex: groupIndex } : null;
+    if (statement.kind === "element" && statement.extractPart) {
+      const declarationIndex = indexes.get(statement.extractPart.declarationIndex);
+      if (declarationIndex === undefined) return undefined;
+      statements.push({ ...statement, enclosing, extractPart: { ...statement.extractPart, declarationIndex } });
+    } else {
+      statements.push({ ...statement, enclosing });
+    }
+  }
+  return { indexes, parsed: { ...authored, unassignedReferenceStatementIndexes: undefined, statements } };
+};
+
 export const projectUnassignedReferenceDraft = (
   authored: ParseDslResult,
   analysis: CompiledDslDocument,
@@ -112,27 +140,10 @@ export const projectUnassignedReferenceDraft = (
           (statement.kind === "typedDeclaration" && !statement.exported))) return undefined;
   }
 
-  const indexes = new Map<number, number>();
-  for (const [index] of authored.statements.entries()) {
-    const id = oldIds.get(index);
-    if (!id || !excluded.has(id)) indexes.set(index, indexes.size);
-  }
-  const statements = [];
-  for (const index of indexes.keys()) {
-    const statement = authored.statements[index]!;
-    const groupIndex = statement.enclosing ? indexes.get(statement.enclosing.statementIndex) : null;
-    if (groupIndex === undefined) return undefined;
-    const enclosing = statement.enclosing && groupIndex !== null
-      ? { ...statement.enclosing, statementIndex: groupIndex } : null;
-    if (statement.kind === "element" && statement.extractPart) {
-      const declarationIndex = indexes.get(statement.extractPart.declarationIndex);
-      if (declarationIndex === undefined) return undefined;
-      statements.push({ ...statement, enclosing, extractPart: { ...statement.extractPart, declarationIndex } });
-    } else {
-      statements.push({ ...statement, enclosing });
-    }
-  }
-  const projected = compile({ ...authored, unassignedReferenceStatementIndexes: undefined, statements }, {
+  const retained = projectUnassignedAuthoredStatements(authored, oldIds, excluded);
+  if (!retained) return undefined;
+  const { indexes, parsed } = retained;
+  const projected = compile(parsed, {
     ...options,
     assignedIntermediateIds: projectStatementIndexMap(options.assignedIntermediateIds, indexes),
     assignedStatementIds: projectStatementIndexMap(oldIds, indexes),

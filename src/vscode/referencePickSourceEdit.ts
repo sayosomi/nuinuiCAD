@@ -216,7 +216,8 @@ export const planVscodeReferencePickSourceEdit = ({
   allowedCandidateReferences,
   numericProperty,
   allowedNumericCandidates,
-  terminalGraphRoot
+  terminalGraphRoot,
+  requiresGraphDraftValidation = false
 }: {
   source: SourceSnapshot;
   compiled: CompiledDslDocument;
@@ -227,6 +228,7 @@ export const planVscodeReferencePickSourceEdit = ({
   numericProperty?: VscodeReferencePickNumericPropertyDraft;
   allowedNumericCandidates?: readonly VscodeReferencePickNumericCandidate[];
   terminalGraphRoot?: TerminalGeometryHoleParserEvidence;
+  requiresGraphDraftValidation?: boolean;
 }): VscodeReferencePickSourceEditPlan | null => {
   const target = queryDslReferencePickTarget({
     source,
@@ -300,7 +302,11 @@ export const planVscodeReferencePickSourceEdit = ({
   const replacement = isMultilineList ? multilineReplacement(targetProof, selected, authoredRoles) :
     target.syntax === "transformationTarget" && /^as\b/.test(source.normalizedSource.slice(target.range.to))
       ? `${selectedText} ` : selectedText;
-  if (replacement === null || !unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
+  if (replacement === null) return null;
+  const importedMarker = requiresGraphDraftValidation && compiled.unassignedReferenceDraft &&
+    compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(({ range }) =>
+      range.from === target.range.from && range.to === target.range.to);
+  if (!importedMarker && !unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
   const terminalHole = proveTerminalTangentLineHole(source, compiled, target, terminalGraphRoot);
   if (terminalGraphRoot && !terminalHole) return null;
   if (terminalHole && !terminalGraphRoot && !compiled.statements.some(statement => statement.kind === "import") &&

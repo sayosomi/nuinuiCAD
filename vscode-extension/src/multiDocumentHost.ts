@@ -85,7 +85,7 @@ import { reconcileStatements } from "@nuinuicad/nui-language/document";
 import { createLanguageAnalysisSession, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 import { createOpenDocumentAnalysisRegistry, type OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { normalizedSourceFor } from "./sourceOffsetAdapter";
-import { buildTerminalReferencePickGraph } from "./referencePickTerminalGraph";
+import { buildTerminalReferencePickGraph, savedReferencePickGraphRebuilder } from "./referencePickTerminalGraph";
 
 const currentCompiledFor = (
   session: NuiLanguageAnalysisSession,
@@ -879,7 +879,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       this.options.diagnosticsProjector &&
       graph &&
       diagnostics &&
-      rootNode?.artifact.imports.length
+      (rootNode?.artifact.imports.length || this.unassignedPickGraphIsProved(diagnostics))
     ) {
       return {
         status: "current",
@@ -1178,6 +1178,24 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       resolvedImportCount: [...graph.edges].filter((edge) => edge.status === "resolved").length,
       graphValid: graph.valid
     };
+  }
+
+  private unassignedPickGraphIsProved(snapshot: VscodeMultiDocumentDiagnosticSnapshot) {
+    const compiled = snapshot.compiled;
+    const graph = snapshot.graph;
+    const candidate = compiled?.unassignedReferenceDraft?.compiled.moduleRuntimeContext?.graph;
+    return Boolean(compiled?.graphUnassignedReferenceTargets?.size && compiled.document === null &&
+      compiled.moduleRuntimeContext?.graph === graph && candidate?.rootSource === graph.rootSource &&
+      candidate.dependencyFingerprints === graph.dependencyFingerprints);
+  }
+
+  async verifySavedUnassignedPickGraph(
+    document: vscode.TextDocument,
+    snapshot: VscodeMultiDocumentDiagnosticSnapshot
+  ): Promise<(() => boolean) | null> {
+    if (!this.unassignedPickGraphIsProved(snapshot)) return null;
+    const isCurrent = this.savedPickGraphCurrentFence(document, snapshot);
+    return isCurrent() && await this.savedGraphSourcesCurrent(snapshot.graph, isCurrent) && isCurrent() ? isCurrent : null;
   }
 
   /** Check saved bytes at an action boundary and retire a graph superseded on disk. */
@@ -1960,6 +1978,55 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       sourceText: graph.rootSource.normalizedSource,
       compiled
     };
+  }
+
+  /** Editor-only semantic authority for a proved unassigned argument. */
+  async unassignedReferencePickSemanticSnapshotFor(
+    document: vscode.TextDocument, normalizedSourceOffset: number
+  ): Promise<VscodeMultiDocumentLanguageSemanticSnapshot | null> {
+    const current = await this.currentRootSemanticStateFor(document);
+    if (!current?.isCurrent()) return null;
+    const { documentId, graph, compiled } = current;
+    if (!compiled?.unassignedReferenceDraft || compiled.moduleRuntimeContext?.graph !== graph ||
+        compiled.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
+        compiled.spans.sourceMap.sourceRevision !== graph.rootSource.sourceRevision ||
+        ![...(compiled.graphUnassignedReferenceTargets?.values() ?? [])].some(slots => slots.some(({ range }) =>
+          normalizedSourceOffset >= range.from && normalizedSourceOffset <= range.to))) return null;
+    const state = this.diagnosticsStateFor(document);
+    if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled ||
+        !(await this.verifySavedUnassignedPickGraph(document, state.snapshot)) || !current.isCurrent()) return null;
+    return { documentVersion: current.documentVersion, sourceDocumentUri: current.documentUri, rootDocumentId: String(documentId),
+      graphRevision: current.graphRevision, sourceRevision: graph.rootSource.sourceRevision,
+      sourceText: graph.rootSource.normalizedSource, compiled };
+  }
+
+  async verifyUnassignedReferencePickCompletion(document: vscode.TextDocument, edit: {
+    range: { from: number; to: number }; replacement: string;
+  }): Promise<boolean> {
+    const current = await this.currentRootSemanticStateFor(document);
+    if (!current?.isCurrent() || !this.options.semanticRootCompiler) return false;
+    const { graph, compiled } = current;
+    const targets = compiled?.graphUnassignedReferenceTargets;
+    const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
+    if (!targets || !compiled.unassignedReferenceDraft || !artifact || !document.getText() ||
+        artifact.source !== graph.rootSource || !edit.replacement ||
+        ![...targets.values()].flat().some(({ range }) => range.from === edit.range.from && range.to === edit.range.to)) return false;
+    const state = this.diagnosticsStateFor(document);
+    if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled) return false;
+    const valid = await this.verifySavedUnassignedPickGraph(document, state.snapshot);
+    if (!valid?.() || !current.isCurrent()) return false;
+    const rebuild = savedReferencePickGraphRebuilder(graph, this.options.declarationContributors, this.options.stagedRootScalarReferenceRoles);
+    const text = graph.rootSource.normalizedSource;
+    const next = await rebuild?.(text.slice(0, edit.range.from) + edit.replacement + text.slice(edit.range.to),
+      artifact.statementIdByStatementIndex);
+    if (!next || !current.isCurrent() || !valid()) return false;
+    const completed = this.options.semanticRootCompiler(next);
+    const remaining = [...targets.values()].flat().length - 1;
+    const projected = completed?.graphUnassignedReferenceTargets;
+    return Boolean(completed && completed.moduleRuntimeContext?.graph === next &&
+      (remaining === 0 ? completed.document && !completed.diagnostics.some(item => item.severity === "error")
+        : completed.unassignedReferenceDraft && projected && [...projected.values()].flat().length === remaining) &&
+      current.isCurrent() && valid());
   }
 
   /**

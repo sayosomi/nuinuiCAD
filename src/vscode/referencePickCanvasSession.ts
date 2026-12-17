@@ -590,8 +590,18 @@ export const startVscodeReferencePickCanvasSession = ({
       reanchorInsertedReferencePickTargetToCanvasSnapshot({ target, currentCompiled: compiled, canvasSnapshot: candidateSnapshot })
     : target;
   if (!candidateTarget) return { session: null, result: rejected("stale") };
+  const graphDraft = authoringDraft && candidateSnapshot && compiled.graphUnassignedReferenceTargets
+    ? candidateSnapshot.compiled : undefined;
+  const markedSlot = graphDraft && compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.find(
+    marker => marker.range.from === target.range.from && marker.range.to === target.range.to
+  );
+  const exampleInstances = markedSlot?.exampleInstanceIds && new Set(markedSlot.exampleInstanceIds);
   const candidateCompiled = authoringDraft && candidateSnapshot
-    ? { ...compiled, document: candidateSnapshot.compiled.document }
+    ? { ...compiled, document: candidateSnapshot.compiled.document,
+        ...(graphDraft ? {
+          moduleMaterialization: graphDraft.moduleMaterialization,
+          moduleGeometryRuntime: graphDraft.moduleGeometryRuntime
+        } : {}) }
     : candidateSnapshot
     ? candidateCompiledForReferencePickTarget(candidateSnapshot.compiled, candidateTarget)
     : compiled;
@@ -599,7 +609,13 @@ export const startVscodeReferencePickCanvasSession = ({
   const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
     target: candidateTarget, stagedAuthoredMembers: authoredRoles })
-    .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true);
+    .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true)
+    .filter(candidate => {
+      if (!exampleInstances) return true;
+      const origin = graphDraft?.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
+      return origin?.kind === "moduleBody" && origin.sourceDocumentId === compiled.moduleRuntimeContext?.rootDocumentId &&
+        origin.instancePath.length === 1 && exampleInstances.has(origin.instancePath[0]!);
+    });
   const authorizedCandidateReferences = referencePickCandidateReferences(candidates);
   if (candidateSnapshot && !candidateSnapshot.terminalGraphRoot && proveTerminalTangentLineHole(source, compiled, target)) {
     const first = authorizedCandidateReferences[0];
