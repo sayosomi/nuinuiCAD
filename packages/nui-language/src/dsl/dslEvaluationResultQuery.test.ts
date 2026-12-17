@@ -2737,3 +2737,35 @@ describe("#2200 S4 exact ordinary derived endpoint admission", () => {
     expect(queryDslSegmentPointOperandEvaluationResult(doc, { line: declarations.length + 1, character: line.indexOf(operand) })).toBeNull();
   });
 });
+
+describe("#2200 S5 exact extra construction point names", () => {
+  it("uses only the allowed written fields without taking callee, key or numeric tokens", () => {
+    const rows = ["nui 1", "group G {", "  point 𐐀P = coordinate(x: 4, y: 6)", "  point Q = coordinate(x: 11, y: 15)",
+      "  line L = polar(start: 𐐀P, angle: 45, length: 20)",
+      "  arc A = arc(center: 𐐀P, radius: 5, start: 0, end: 90)",
+      "  curve C = bezier(start: 𐐀P, end: Q)", "}"];
+    const doc = compiled(rows.join("\r\n"), true);
+    for (const [line, form, endpoint, name] of [[4,"polar","start","𐐀P"], [5,"arc","center","𐐀P"],
+      [6,"bezier","start","𐐀P"], [6,"bezier","end","Q"]] as const) {
+      const from = rows[line]!.indexOf(name);
+      const offset = rows.slice(0, line).join("\n").length + 1 + from;
+      const read = (character: number) => queryDslSegmentPointOperandEvaluationResult(doc, { line, character });
+      expect(read(from)).toMatchObject({ consumerForm: form, endpoint, token: { from: offset, to: offset + name.length } });
+      expect(read(from + name.length)).toEqual({ ...read(from), offset: offset + name.length });
+      expect(read(from - 1)).toBeNull();
+      expect(read(rows[line]!.indexOf(endpoint) + 1)).toBeNull();
+    }
+    const numeric = { line: 5, character: rows[5]!.indexOf("start: 0") + "start: ".length };
+    expect(queryDslSegmentPointOperandEvaluationResult(doc, numeric)).toBeNull();
+  });
+
+  it.each([
+    [["group G {", "  point P = coordinate(x: 4, y: 6)", "}"], "line Use = polar(start: G::P, angle: 45, length: 20)", "G::P"],
+    [["const Alias: point = coordinate(x: 4, y: 6)"], "arc Use = arc(center: Alias, radius: 5, start: 0, end: 90)", "Alias"],
+    [["line Base = segment(start: (4, 6), end: (5, 7))"], "curve Use = bezier(start: Base#start, end: (0, 0))", "Base#start"]
+  ] as const)("does not enable unapproved cross-products (fixture %#)", (prefix, use, token) => {
+    const source = compiled(["nui 1", ...prefix, use].join("\n"), true);
+    expect(source.diagnostics).toEqual([]);
+    expect(queryDslSegmentPointOperandEvaluationResult(source, { line: prefix.length + 1, character: use.indexOf(token) })).toBeNull();
+  });
+});

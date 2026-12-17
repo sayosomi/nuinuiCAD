@@ -1979,13 +1979,32 @@ type SegmentDerivedPointPublication = {
   stagePath: readonly [string];
 };
 
-export type DslSegmentPointOperandEvaluationResultTarget = DslPointEvaluationResultTarget & {
-  endpoint: "start" | "end";
-} & (
+type SegmentPointOperand = { endpoint: "start" | "end"; consumerForm?: never } & (
   | { pointId: string; occurrence?: never; derived?: never }
   | { occurrence: GeometryValueOccurrence; pointId?: never; derived?: never }
   | { derived: SegmentDerivedPointPublication; occurrence?: never; pointId?: never }
 );
+
+type OtherConstructionPointOperand = {
+  pointId: string;
+  occurrence?: never;
+  derived?: never;
+} & (
+  | { consumerForm: "polar"; endpoint: "start" }
+  | { consumerForm: "arc"; endpoint: "center" }
+  | { consumerForm: "bezier"; endpoint: "start" | "end" }
+);
+
+export type DslSegmentPointOperandEvaluationResultTarget = DslPointEvaluationResultTarget &
+  (SegmentPointOperand | OtherConstructionPointOperand);
+
+const pointOperandConstructions = [
+  { category: "line", construction: "segment", type: "line", slots: ["start", "end"] },
+  { category: "line", construction: "polar", type: "angleLengthLine", slots: ["start"] },
+  { category: "arc", construction: "arc", type: "arcLine", slots: ["center"] },
+  { category: "curve", construction: "bezier", type: "bezierCurve", slots: ["start", "end"] },
+] as const;
+
 
 type SegmentPointReferencePath = readonly [string] | readonly [string, string];
 
@@ -2128,8 +2147,8 @@ const proveSegmentDerivedPointPublication = (
   return { sourceId: source.elementId, pointKey: authored.pointKey, stagePath: [stage] };
 };
 
-/** Admit only an authored segment point operand with an exact local
- * drawable-final or root immutable point publication. */
+/** Select only the authored point operand whose exact ordinary slot is
+ * admitted: segment variants and the bare point slots of polar/arc/bezier. */
 export const queryDslSegmentPointOperandEvaluationResult = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
 ): DslSegmentPointOperandEvaluationResultTarget | null => {
@@ -2142,25 +2161,28 @@ export const queryDslSegmentPointOperandEvaluationResult = (
       logical.range.sourceRevision !== revision) return null;
   const hits: Array<{
     index: number; span: DslPointEvaluationResultTarget["token"]; valueSpan: DslSpan;
-    endpoint: "start" | "end"; name: string; path: SegmentPointReferencePath;
+    endpoint: "start" | "end" | "center"; name: string; path: SegmentPointReferencePath;
     derived: ReturnType<typeof segmentDerivedPointReference>;
+    form: typeof pointOperandConstructions[number];
   }> = [];
   for (let index = start; index < end; index++) {
     const statement = compiled.statements[index];
-    if (statement?.kind !== "element" || statement.type !== "line" || statement.category !== "line" ||
-        statement.construction !== "segment" || statement.opensBlock || statement.exported || statement.extractPart ||
+    if (statement?.kind !== "element" || statement.opensBlock || statement.exported || statement.extractPart ||
         compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical) continue;
+    const form = pointOperandConstructions.find(item =>
+      statement.category === item.category && statement.construction === item.construction && statement.type === item.type);
+    if (!form) continue;
     if (statement.attrs.length > maxInspectionNodes) return null;
-    for (const endpoint of ["start", "end"] as const) {
+    for (const endpoint of form.slots) {
       const attributes = statement.attrs.filter(attr => attr.key === endpoint);
       const attr = attributes[0];
       const valueSpan = statement.payloadSpans[endpoint];
       if (attributes.length !== 1 || !attr || !valueSpan ||
           !sameSpan(valueSpan, { start: attr.valueStart, end: attr.valueEnd })) continue;
       const plainPath = segmentPointReferencePath(attr.value);
-      const derived = plainPath ? null : segmentDerivedPointReference(attr.value);
+      const derived = !plainPath && form.construction === "segment" ? segmentDerivedPointReference(attr.value) : null;
       const path = plainPath ?? derived?.path;
-      if (!path) continue;
+      if (!path || (form.construction !== "segment" && path.length !== 1)) continue;
       const projected = physicalSpanForLogicalRange(map, logical, valueSpan);
       const span = projected?.segments[0];
       if (!span || projected.sourceRevision !== revision || projected.segments.length !== 1 ||
@@ -2168,7 +2190,7 @@ export const queryDslSegmentPointOperandEvaluationResult = (
       const recorded = [attr.physicalSpan, statement.payloadPhysicalSpans?.[endpoint]];
       if (recorded.some(physical => physical?.sourceRevision !== revision || physical.segments.length !== 1 ||
           physical.segments[0]?.from !== span.from || physical.segments[0]?.to !== span.to)) continue;
-      hits.push({ index, span, valueSpan, endpoint, name: attr.value, path, derived });
+      hits.push({ index, span, valueSpan, endpoint, name: attr.value, path, derived, form });
     }
   }
   const hit = selectDslCaretTarget(hits, offset, map.source.length);
@@ -2192,10 +2214,10 @@ export const queryDslSegmentPointOperandEvaluationResult = (
     if (!child || child.id !== childId || child.parentId !== rootScope.id) return null;
     if (child.kind === "example" && !importFreeScope(childId)) return null;
   }
-  const { index, endpoint, name, path, derived: authoredDerived, valueSpan, span: token } = hit;
-  const owner = proveOrdinaryDrawableOwner(compiled, index, "line", revision, "segment");
+  const { index, endpoint, name, path, derived: authoredDerived, form, valueSpan, span: token } = hit;
+  const owner = proveOrdinaryDrawableOwner(compiled, index, form.category, revision, form.construction);
   if (!owner) return null;
-  const key = endpoint === "start" ? "startPoint" : "endPoint";
+  const key = endpoint === "start" ? "startPoint" : endpoint === "end" ? "endPoint" : "centerPoint";
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const sites = analysis?.rootGeometryReferencesByStatementId.get(owner.statementId);
   if (!sites || sites.length > maxInspectionNodes) return null;
@@ -2208,7 +2230,8 @@ export const queryDslSegmentPointOperandEvaluationResult = (
       !reference.nameSpan || !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan)) return null;
   if (authoredDerived) {
     const { ownerRange } = authoredDerived;
-    if (reference.role !== "derivedPoint" || reference.valueType !== undefined || target?.kind !== "sourceGeometry" ||
+    if (form.construction !== "segment" || endpoint === "center" || key === "centerPoint" ||
+        reference.role !== "derivedPoint" || reference.valueType !== undefined || target?.kind !== "sourceGeometry" ||
         !sameSpan(reference.nameSpan, { start: valueSpan.start + ownerRange.start, end: valueSpan.start + ownerRange.end })) return null;
     const derived = proveSegmentDerivedPointPublication(compiled, owner, index, target, authoredDerived, name, key, revision);
     return derived ? { elementId: owner.elementId, derived, endpoint,
@@ -2216,7 +2239,8 @@ export const queryDslSegmentPointOperandEvaluationResult = (
   }
   if (reference.role !== "pointReference" || !sameSpan(reference.nameSpan, valueSpan)) return null;
   if (target?.kind === "geometryValue") {
-    if (path.length !== 1 || reference.valueType?.kind !== "point") return null;
+    if (form.construction !== "segment" || endpoint === "center" || key === "centerPoint" ||
+        path.length !== 1 || reference.valueType?.kind !== "point") return null;
     const occurrence = proveSegmentPointConstOccurrence(compiled, owner, index, target, name, key, revision);
     return occurrence ? { elementId: owner.elementId, occurrence, endpoint,
       statementIndex: index, sourceRevision: revision, token, offset } : null;
@@ -2251,15 +2275,25 @@ export const queryDslSegmentPointOperandEvaluationResult = (
   const source = compiled.sourceElementsByStatementIndex.get(target.statementIndex);
   const destination = compiled.sourceElementsByStatementIndex.get(index);
   if (!point || point.statementId !== target.statementId || !source || !isPointElement(source) ||
-      source.type === "materializedPoint" || destination?.type !== "line") return null;
-  const anchor = destination[key];
-  if (anchor.mode !== "reference" || anchor.pointId !== point.elementId ||
+      source.type === "materializedPoint" || destination?.type !== form.type) return null;
+  const anchor = key === "centerPoint" && destination.type === "arcLine" ? destination.centerPoint
+    : key === "startPoint" && (destination.type === "line" || destination.type === "angleLengthLine" ||
+      destination.type === "bezierCurve") ? destination.startPoint
+    : key === "endPoint" && (destination.type === "line" || destination.type === "bezierCurve") ? destination.endPoint
+    : undefined;
+  if (anchor?.mode !== "reference" || anchor.pointId !== point.elementId ||
       (anchor.stagePath !== undefined && (anchor.stagePath.length !== 1 || anchor.stagePath[0] !== "final"))) return null;
   // The ordinary anchor has no per-input lowering override. If one exists,
   // its stage/identity would need an independent proof outside this slice.
   if (compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.has(key)) return null;
-  return { elementId: owner.elementId, pointId: point.elementId, endpoint,
+  const base = { elementId: owner.elementId, pointId: point.elementId,
     statementIndex: index, sourceRevision: revision, token, offset };
+  switch (form.construction) {
+    case "segment": return endpoint !== "center" ? { ...base, endpoint } : null;
+    case "polar": return endpoint === "start" ? { ...base, endpoint, consumerForm: "polar" } : null;
+    case "arc": return endpoint === "center" ? { ...base, endpoint, consumerForm: "arc" } : null;
+    case "bezier": return endpoint !== "center" ? { ...base, endpoint, consumerForm: "bezier" } : null;
+  }
 };
 
 /** Apply authored precedence to every competing result, including exact ties. */

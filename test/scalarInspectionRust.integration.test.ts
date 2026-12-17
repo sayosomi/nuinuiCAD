@@ -8154,3 +8154,62 @@ it("#2200 S4 reads direct final, base, and exact authored prefix endpoints on bo
     }
   } finally { await rust.dispose(); }
 });
+
+it("#2200 S5 uses actual per-construction input slots on real Rust and TS", async () => {
+  const lines = ["nui 1", "point Origin = coordinate(x: 4, y: 6)", "point Twin = coordinate(x: 4, y: 6)",
+    "point Far = coordinate(x: 11, y: 15)", "point Mid = coordinate(x: 7, y: 9)",
+    "line L = polar(start: Origin, angle: 45, length: 20)",
+    "arc A = arc(center: Twin, radius: 5, start: 0, end: 90)",
+    "curve C = bezier(start: Origin, end: Far, intermediates: [knot(point: Mid, angle: 45, incoming: 3, outgoing: 5)])",
+    "move [L, A, C](from: (0, 0), to: (20, 40))",
+    "line Off = polar(start: Origin, angle: 45, length: 20, enabled: false)"];
+  const fixture = fixtureFromSource(lines.join("\r\n"), true);
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const doc = fixture.compiled!.doc;
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const payloads = [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))];
+    for (const payload of payloads) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      for (const [line, endpoint, name, form, x, y] of [[5,"start","Origin","polar",4,6], [6,"center","Twin","arc",4,6],
+        [7,"start","Origin","bezier",4,6], [7,"end","Far","bezier",11,15], [9,"start","Origin","polar",4,6]] as const) {
+        const target = queryDslSegmentPointOperandEvaluationResult(doc, { line, character: lines[line]!.indexOf(name) });
+        const pointId = fixture.elements.find(element => element.name === name)!.id;
+        expect(target).toMatchObject({ pointId, endpoint, consumerForm: form });
+        if (!target?.consumerForm) throw new Error("missing extra construction point target");
+        const pre = result.preMutationGeometry?.get(target.elementId);
+        const final = result.computedGeometry.get(target.elementId);
+        if (line === 9) {
+          expect(pre).toBeUndefined();
+          expect(segmentPointOperandEvaluationResultRows(result, target!)).toBeNull();
+          continue;
+        }
+        const currentPoint = (geometry: typeof pre) => {
+          if (geometry?.kind === "bezierCurve") {
+            expect(geometry.segments).toHaveLength(2);
+            return endpoint === "start" ? geometry.segments[0]!.start : geometry.segments[1]!.end;
+          }
+          return geometry?.kind === "arcLine" ? geometry.center : geometry?.kind === "line" ? geometry.start : undefined;
+        };
+        expect(currentPoint(pre)).toMatchObject({
+          x, y, elementId: form === "polar" ? `${target!.elementId}:start` : pointId
+        });
+        expect(currentPoint(final)).toMatchObject({ x: x + 20, y: y + 40 });
+        if (pre?.kind === "arcLine") expect(pre.start.elementId).not.toBe(pointId);
+        expect(segmentPointOperandEvaluationResultRows(result, target!)).toEqual([
+          { field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }
+        ]);
+        if (name !== "Far") {
+          const twinId = fixture.elements.find(element => element.name === (name === "Twin" ? "Origin" : "Twin"))!.id;
+          expect(segmentPointOperandEvaluationResultRows(result, { ...target, pointId: twinId })).toBeNull();
+        }
+      }
+    }
+  } finally { await rust.dispose(); }
+});

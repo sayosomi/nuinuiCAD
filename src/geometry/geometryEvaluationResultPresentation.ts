@@ -181,11 +181,50 @@ export const pointEvaluationResultRows = (
   return point?.kind === "point" && Number.isFinite(point.x) && Number.isFinite(point.y) ? pointRows(point.x, point.y) : null;
 };
 
+const drawablePointOperandRows = (evaluation: EvaluationResult, elementId: string, pointId: string, input: XY) => {
+  const point = currentEvaluatedDrawable(evaluation, pointId, ["point"]);
+  if (evaluation.errors.length > maximumErrors ||
+      evaluation.errors.some(error => error.elementId === elementId || error.elementId === pointId)) return null;
+  return point?.kind === "point" && Number.isFinite(point.x) && Number.isFinite(point.y) &&
+    point.x === input.x && point.y === input.y ? pointRows(point.x, point.y) : null;
+};
+
+const otherConstructionPointOperandRows = (
+  evaluation: EvaluationResult, target: Extract<DslSegmentPointOperandEvaluationResultTarget, { consumerForm: string }>
+): readonly PointResultRow[] | null => {
+  const { consumerForm, elementId, pointId, endpoint } = target;
+  const kind = consumerForm === "polar" ? "line" : consumerForm === "arc" ? "arcLine" : "bezierCurve";
+  if (!currentEvaluatedDrawable(evaluation, elementId, [kind])) return null;
+  const construction = evaluation.preMutationGeometry?.get(elementId);
+  if (construction?.elementId !== elementId || construction.kind !== kind) return null;
+  if (consumerForm === "polar" && construction.kind === "line") {
+    // A polar line's nested start is synthetic, distinct from its source ID.
+    return construction.startPointId === pointId && construction.start?.kind === "point" &&
+      construction.start.elementId === `${elementId}:start`
+      ? drawablePointOperandRows(evaluation, elementId, pointId, construction.start) : null;
+  }
+  if (consumerForm === "arc" && construction.kind === "arcLine") {
+    return construction.centerPointId === pointId && construction.center?.kind === "point" &&
+      construction.center.elementId === pointId
+      ? drawablePointOperandRows(evaluation, elementId, pointId, construction.center) : null;
+  }
+  if (consumerForm !== "bezier" || construction.kind !== "bezierCurve" ||
+      construction.segments.length > maximumSegments) return null;
+  const first = endpoint === "start";
+  const segment = first ? construction.segments[0] : construction.segments.at(-1);
+  const id = first ? "startPointId" : "endPointId";
+  const input = segment?.[endpoint];
+  return construction[id] === pointId && segment?.[id] === pointId &&
+    input?.kind === "point" && input.elementId === pointId
+    ? drawablePointOperandRows(evaluation, elementId, pointId, input) : null;
+};
+
 /** Require the exact consumer slot to have used the same current point. The
  * consumer's later shape is not the value of the selected operand. */
 export const segmentPointOperandEvaluationResultRows = (
   evaluation: EvaluationResult, target: DslSegmentPointOperandEvaluationResultTarget
 ): readonly PointResultRow[] | null => {
+  if (target.consumerForm) return otherConstructionPointOperandRows(evaluation, target);
   const { elementId, endpoint, pointId, occurrence, derived } = target;
   if (!currentEvaluatedDrawable(evaluation, elementId, ["line"])) return null;
   const constructed = evaluation.preMutationGeometry?.get(elementId);
@@ -224,11 +263,7 @@ export const segmentPointOperandEvaluationResultRows = (
       point.x === input.x && point.y === input.y ? pointRows(point.x, point.y) : null;
   }
   if (inputId !== pointId || input.elementId !== pointId) return null;
-  const point = currentEvaluatedDrawable(evaluation, pointId, ["point"]);
-  if (evaluation.errors.length > maximumErrors ||
-      evaluation.errors.some(error => error.elementId === elementId || error.elementId === pointId)) return null;
-  return point?.kind === "point" && Number.isFinite(point.x) && Number.isFinite(point.y) &&
-    point.x === input.x && point.y === input.y ? pointRows(point.x, point.y) : null;
+  return drawablePointOperandRows(evaluation, elementId, pointId, input);
 };
 
 const isExactRootOccurrence = (occurrence: GeometryValueOccurrence, sourceStatementId: string): boolean =>
