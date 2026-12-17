@@ -7115,14 +7115,14 @@ describe("VS Code production document lifecycle", () => {
         expect(doc.getText()).toBe(afterFirst.slice(0, finalFrom) + lastRef + afterFirst.slice(finalTo));
         const final = await vi.waitFor(() => {
           const { compiled } = currentSnapshot();
-          if (!compiled.document) throw new Error("Completed Work and its consumers did not return");
+          if (!isLastGoodDslDocument(compiled)) throw new Error("Completed Work and its consumers did not return");
           return compiled;
         });
-        const restored = evaluationPayloadToResult(await rust.evaluate(final.document!.elements,
+        const restored = evaluationPayloadToResult(await rust.evaluate(final.document.elements,
           buildEvaluationOptions({ compiledDocument: final, evaluationLimitIndex: undefined })));
         expect(restored.errors).toEqual([]);
         for (const name of ["Work", "After", "Free"]) {
-          const element = final.document!.elements.find(item => item.name === name);
+          const element = final.document.elements.find(item => item.name === name);
           expect(element?.id).toBeDefined();
           expect(restored.computedGeometry.has(element!.id)).toBe(true);
         }

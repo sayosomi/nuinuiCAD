@@ -163,6 +163,20 @@ describe("#2570 typed structured reference occurrences", () => {
     ]);
   });
 
+  it("allows an existing ordinary Group selector alongside a marked mirrorCopy item", async () => {
+    const { compileDslDocument } = await import("./dslDocument");
+    const source = top + [
+      "point Axis = coordinate(x: 0, y: 40)",
+      "group Half {",
+      "  line Child = segment(start: A, end: B)",
+      "}",
+      "line W = mirrorCopy(axis1: A, axis2: Axis, baseLines: [<?>, Half, L])"
+    ].join("\n");
+    const compiled = compileDslDocument(source, { sourceRevision: 12 });
+    expect(compiled.unassignedReferenceDraft).toBeDefined();
+    expect(compiled.diagnostics.map(item => item.code)).toEqual(["unassigned-geometry-reference"]);
+  });
+
   it.each([
     ["line W = polyline(points: [<?>, L, <?>])", "module-geometry-type-mismatch"],
     ["line W = polyline(points: [<?>, Unknown, <?>])", "module-undefined-geometry-reference"],

@@ -8430,7 +8430,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       for (const span of splitDslTopLevelSpans(rootSource, { start: attr.valueStart + 1, end: attr.valueEnd - 1 }, ",")) {
         if (span.start === span.end || holes.get(span.start) === span.end) continue;
         resolveGeometry(statementIndex, null, rootSource.slice(span.start, span.end), span, point ? "point" : "line", {
-          expectedInterfaceType, allowCoordinate: point, role: point ? "pointReference" : "lineReference",
+          expectedInterfaceType, allowCoordinate: point, role: point ? "pointReference" : "lineReferenceList",
           scalarResolver: reference => resolveSourceScalar(statementIndex, null, reference.name, null, reference.span),
           geometryPropertyResolver: reference => resolveGeometryProperty(statementIndex, null, reference)
         });
