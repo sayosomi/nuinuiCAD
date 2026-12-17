@@ -2022,15 +2022,19 @@ export const queryDslSegmentPointOperandEvaluationResult = (
   // Legal imports are owned by the file root or its direct example. Use only
   // those existing declaration buckets, not a document/occurrence scan.
   const { scopeIndex, declarationsByScope } = namespace;
-  let remaining = maxInspectionNodes - scopeIndex.scopes.size;
+  const rootScope = scopeIndex.scopes.get(scopeIndex.rootScopeId);
+  if (rootScope?.kind !== "root" || rootScope.id !== scopeIndex.rootScopeId || rootScope.parentId !== null) return null;
+  let remaining = maxInspectionNodes - rootScope.childIds.length;
   const importFreeScope = (id: string) => {
     const declarations = declarationsByScope.get(id) ?? [];
     remaining -= declarations.length;
     return remaining >= 0 && !declarations.some(item => item.kind === "import");
   };
-  if (!scopeIndex.scopes.has(scopeIndex.rootScopeId) || !importFreeScope(scopeIndex.rootScopeId)) return null;
-  for (const scope of scopeIndex.scopes.values()) {
-    if (scope.kind === "example" && scope.parentId === scopeIndex.rootScopeId && !importFreeScope(scope.id)) return null;
+  if (!importFreeScope(rootScope.id)) return null;
+  for (const childId of rootScope.childIds) {
+    const child = scopeIndex.scopes.get(childId);
+    if (!child || child.id !== childId || child.parentId !== rootScope.id) return null;
+    if (child.kind === "example" && !importFreeScope(childId)) return null;
   }
   const { index, endpoint, name, valueSpan, span: token } = hit;
   const owner = proveOrdinaryDrawableOwner(compiled, index, "line", revision, "segment");
