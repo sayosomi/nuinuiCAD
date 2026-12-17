@@ -357,7 +357,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       });
     });
     const selectedElementId = useCadUiStore((state) => state.selectedElementId);
-    const selectedElementIds = useCadUiStore((state) => state.selectedElementIds);
+    const selectedElementIds = useCadUiStore(useShallow((state) => state.selectedElementIds));
     const selectionAnchorElementId = useCadUiStore((state) => state.selectionAnchorElementId);
     const canvasViewport = useCadUiStore((state) => state.canvasViewport);
     const showCanvasPointNames = useCadUiStore((state) => state.showCanvasPointNames);
@@ -1467,10 +1467,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       multiDocumentRuntimePresentation, postCanvasReferenceCopy, sourceText, surfaceFeedbackIncarnationId,
       verifiedLocalFrameGraphAssociation
     ]);
-    const currentCopyPreparation = useMemo(() =>
+    // The single-selection copy input is the ID, not the array that holds it.
+    // Keep the other inputs to prepareOrdinaryCopy responsible for authority changes.
+    const ordinaryCopySelectionId =
       selectedElementId !== null && selectedElementIds.length === 1 && selectedElementIds[0] === selectedElementId
-        ? prepareOrdinaryCopy(selectedElementId) : null,
-    [prepareOrdinaryCopy, selectedElementId, selectedElementIds]);
+        ? selectedElementId : null;
+    const currentCopyPreparation = useMemo(() =>
+      ordinaryCopySelectionId === null ? null : prepareOrdinaryCopy(ordinaryCopySelectionId),
+    [prepareOrdinaryCopy, ordinaryCopySelectionId]);
     const selectedGeneratedOccurrence = generatedSelectionSubject.kind === "generated" && generatedHighlight !== null
       ? generatedSelectionSubject : null;
     const nativeGeneratedSelectionDraft = useMemo<CanvasGeneratedSelectionDraft | null>(() => {

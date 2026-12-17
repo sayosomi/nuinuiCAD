@@ -4911,6 +4911,25 @@ describe("VS Code production document lifecycle", () => {
               })
             }));
             expect(after, "equivalent visibility must not retire or recompute selected proof").toEqual(before);
+            if (!generated && (aliasRoot || localModule)) {
+              const stateBefore = useCadUiStore.getState();
+              const previousIds = stateBefore.selectedElementIds;
+              const controlBefore = snapshots();
+              expect(previousIds).toEqual([subject.id]);
+              const previousGraph = toHost.filter(message => message.type === "canvasFrameDrawn").at(-1);
+              await act(async () => {
+                useCadUiStore.setState({ selectedElementIds: [...previousIds] });
+                await Promise.all([...pending]);
+              });
+              await act(async () => { await Promise.all([...pending]); });
+              const stateAfter = useCadUiStore.getState();
+              expect(stateAfter.selectedElementIds).not.toBe(previousIds);
+              expect(stateAfter.selectedElementIds).toEqual(previousIds);
+              expect(stateAfter.selectionSubject).toBe(stateBefore.selectionSubject);
+              expect(stateAfter.hiddenCanvasLayerIds).toBe(stateBefore.hiddenCanvasLayerIds);
+              expect(toHost.filter(message => message.type === "canvasFrameDrawn").at(-1)).toEqual(previousGraph);
+              expect(snapshots(), "equal ordered IDs must not retire/recompute the actual ordinary proof").toEqual(controlBefore);
+            }
             if (rootOnly && generated) {
               const stateBefore = useCadUiStore.getState();
               const previousIds = stateBefore.selectedElementIds;
@@ -4979,6 +4998,25 @@ describe("VS Code production document lifecycle", () => {
       await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(expected.length + 1));
       await vi.waitFor(() => expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull());
       expect(counts()).toEqual(beforeCopy);
+
+      if (!generated && (aliasRoot || localModule)) {
+        // Clearing and reselecting the same ID requires fresh proof.
+        const before = snapshots();
+        const ui = useCadUiStore.getState();
+        const selected = ui.selectedElementId;
+        expect(selected).toBe(subjects.at(-1)?.id);
+        await act(async () => {
+          ui.clearElementSelection();
+          await Promise.all([...pending]);
+        });
+        expect(outgoingProofs().slice(before.proof).map(proof => proof.identity?.runtimeElementId ?? null))
+          .toEqual([null]);
+        await select(selected!);
+        await vi.waitFor(() => expect(selectedQuery).toHaveBeenCalledTimes(before.query + 1));
+        expect(outgoingProofs().slice(before.proof).map(proof => proof.identity?.runtimeElementId ?? null))
+          .toEqual([null, selected]);
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(before.writes);
+      }
 
       // #2053: separate the native binding/enablement context from the
       // result of deliberately invoking the actual registered Host command.
