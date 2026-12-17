@@ -3,12 +3,12 @@ import * as expressionTokenizer from "../scalars/expressionTokenizer";
 import { compileFreshCanonicalText } from "../document/canonicalDocument";
 import { createNuiLanguageSession } from "../nuiLanguageSession";
 import { compileDslDocument } from "./dslDocument";
-import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import { createModuleRuntimeContext, geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot } from "./dslParser";
 import { parseDslCallStatement } from "./dslCallParser";
-import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
+import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
 import { queryDslLocalModuleRangeConstInstances, queryDslLocalRangeInspectionSite } from "./dslEvaluationResultQuery";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
@@ -2563,4 +2563,579 @@ describe("#2468 same-parent generated Module admission", () => {
     expect(doc.diagnostics).toEqual([]);
     expect(queryDslLocalModuleRangeConstInstances(doc, caret)).toBeNull();
   });
+});
+
+describe("#2200 ordinary segment point-operand admission", () => {
+  it("projects the full UTF-16 name with CRLF, not the key or surrounding literals", () => {
+    const lines = ["nui 1", "point 𐐀P = coordinate(x: 4, y: 6)",
+      "line L = segment(", "  start: (0, 0),", "  end: 𐐀P,", ")"];
+    const doc = compiled(lines.join("\r\n"), true);
+    const at = (line: number, character: number) => queryDslSegmentPointOperandEvaluationResult(doc, { line, character });
+    const owner = doc.statements.findIndex(statement => statement.name === "L");
+    const source = doc.statements.findIndex(statement => statement.name === "𐐀P");
+    const elementId = doc.statementMap!.elementIdByStatementIndex.get(owner);
+    const pointId = doc.statementMap!.elementIdByStatementIndex.get(source);
+    const column = lines[4]!.indexOf("𐐀P");
+    const from = lines.slice(0, 4).join("\n").length + 1 + column;
+    for (const character of [column, column + 2, column + 3]) {
+      expect(at(4, character)).toMatchObject({
+        elementId, pointId, endpoint: "end", statementIndex: owner,
+        sourceRevision: doc.spans.sourceMap.sourceRevision, token: { from, to: from + 3 }
+      });
+    }
+    expect(at(4, column - 1)).toBeNull();
+    expect(at(4, 3)).toBeNull();
+    expect(at(3, 11)).toBeNull();
+    expect(at(1, 6)).toBeNull();
+  });
+
+  it("fails closed on both legal import scopes but keeps root operands in import-free files with an example", () => {
+    const lines = ["nui 1", "point P = coordinate(x: 4, y: 6)", "line L = segment(start: P, end: (0, 0))"];
+    const operand = { line: 2, character: lines[2]!.indexOf("start: ") + "start: ".length };
+    const rootImport = compileDslDocument([lines[0], 'import "./parts.nui" as lib', ...lines.slice(1)].join("\n"));
+    const exampleImport = compileDslDocument([...lines, "example {", '  import "./parts.nui" as lib', "}"].join("\n"));
+    const importFree = compileDslDocument([...lines, "example {", "  point Q = coordinate(x: 1, y: 2)", "}"].join("\n"));
+    for (const doc of [rootImport, exampleImport, importFree]) expect(doc.diagnostics).toEqual([]);
+    expect(queryDslSegmentPointOperandEvaluationResult(rootImport, { ...operand, line: 3 })).toBeNull();
+    expect(queryDslSegmentPointOperandEvaluationResult(exampleImport, operand)).toBeNull();
+    expect(queryDslSegmentPointOperandEvaluationResult(importFree, operand)).not.toBeNull();
+  });
+
+  it.each([
+    ["group G {\n  line Other = segment(start: (4, 6), end: (7, 8))\n}", "G::Other#start", "segment"],
+  ])("does not treat unsupported reference %s as an ordinary anchor", (extra, operand, construction) => {
+    const line = `line L = ${construction}(start: ${operand}, end: (0, 0))`;
+    const lines = ["nui 1", "point P = coordinate(x: 4, y: 6)", extra, line].join("\n").split("\n");
+    const doc = compiled(lines.join("\n"), true);
+    expect(queryDslSegmentPointOperandEvaluationResult(doc, {
+      line: lines.length - 1, character: line.indexOf(operand)
+    })).toBeNull();
+  });
+});
+
+describe("#2200 S2 exact qualified ordinary point-operand admission", () => {
+  it("uses one UTF-16 span, not separate targets for the Group, separator or point name", () => {
+    const lines = ["nui 1", "group 𐐀G {", "  point 終 = coordinate(x: 4, y: 6)", "}",
+      "line Use = segment(", "  start: (0, 0),", "  end: 𐐀G::終   , // keep 𐐀G::終 literal text", ")"];
+    const doc = compiled(lines.join("\r\n"), true);
+    const line = 6, expression = "𐐀G::終", from = lines[line]!.indexOf(expression);
+    const offset = lines.slice(0, line).join("\n").length + 1 + from;
+    const statementIndex = doc.statements.findIndex(statement => statement.name === "Use");
+    const sourceIndex = doc.statements.findIndex(statement => statement.name === "終");
+    const read = (character: number) => queryDslSegmentPointOperandEvaluationResult(doc, { line, character });
+    for (const character of [from, from + 2, from + 3, from + 4, from + 5, from + expression.length]) {
+      expect(read(character)).toMatchObject({
+        token: { from: offset, to: offset + expression.length }, endpoint: "end", statementIndex,
+        sourceRevision: doc.spans.sourceMap.sourceRevision,
+        pointId: doc.statementMap!.elementIdByStatementIndex.get(sourceIndex)
+      });
+    }
+    for (const character of [3, from - 1, from + expression.length + 1, lines[line]!.lastIndexOf(expression)]) {
+      expect(read(character)).toBeNull();
+    }
+  });
+
+  it.each([
+    ["unresolved", ["group G {", "  point Other = coordinate(x: 4, y: 6)", "}"], "G::P"],
+    ["ambiguous group", ["group G {", "  point P = coordinate(x: 4, y: 6)", "}",
+      "group G {", "  point P = coordinate(x: 10, y: 20)", "}"], "G::P"],
+    ["quoted qualifier", ['group "G" {', "  point P = coordinate(x: 4, y: 6)", "}"], '"G"::P'],
+    ["different operand role", ["group G {", "  line L = segment(start: (0, 0), end: (4, 6))", "}"], "G::L#end"]
+  ] as const)("fails closed for %s", (_name, declarations, target) => {
+    const use = `line Use = segment(start: ${target}, end: (0, 0))`;
+    const source = compileDslDocument(["nui 1", ...declarations, use].join("\n"));
+    expect(queryDslSegmentPointOperandEvaluationResult(source, {
+      line: declarations.length + 1, character: use.indexOf(target)
+    })).toBeNull();
+  });
+});
+
+describe("#2200 S3 immutable root segment-operand admission", () => {
+  it("requires the selected authored const ID in the slot override and canonical consumer edge", () => {
+    const lines = ["nui 1", "point P = coordinate(x: 4, y: 6)", "const Alias: point = P",
+      "const Twin: point = coordinate(x: 4, y: 6)", "line Use = segment(start: Alias, end: Twin)"];
+    const doc = compiled(lines.join("\r\n"), true);
+    const caret = { line: 4, character: lines[4]!.indexOf("Alias") + 2 };
+    const target = queryDslSegmentPointOperandEvaluationResult(doc, caret);
+    const twin = queryDslSegmentPointOperandEvaluationResult(doc, { line: 4, character: lines[4]!.indexOf("Twin") });
+    const aliasIndex = 2; // authored Source statement, including the version statement
+    expect(target?.occurrence?.sourceStatementId).toBe(doc.statementMap!.statementIdByStatementIndex!.get(aliasIndex));
+    expect(twin?.occurrence?.sourceStatementId).not.toBe(target?.occurrence?.sourceStatementId);
+    const id = target!.elementId;
+    const original = doc.geometryInputTargetsByElementId!.get(id)!;
+    const other = original.get("endPoint");
+    if (!other || !("kind" in other) || other.kind !== "geometryValue") throw new Error("missing independent const slot");
+    const swapped = new Map(doc.geometryInputTargetsByElementId);
+    swapped.set(id, new Map(original).set("startPoint", { ...other, sourceText: "Alias" }));
+    expect(queryDslSegmentPointOperandEvaluationResult({ ...doc, geometryInputTargetsByElementId: swapped }, caret)).toBeNull();
+    const graph = doc.typedDependencyGraph!;
+    const edges = new Map(graph.directByEndpointId);
+    edges.delete(`element:${id}`);
+    expect(queryDslSegmentPointOperandEvaluationResult({
+      ...doc, typedDependencyGraph: { ...graph, directByEndpointId: edges }
+    }, caret)).toBeNull();
+  });
+
+  it.each([
+    [["point P = coordinate(x: 4, y: 6)", "const Alias: point = P", "group G {",
+      "  line Use = segment(start: Alias, end: (0, 0))", "}"], 4, "Alias"],
+    [["group G {", "  const Alias: point = coordinate(x: 4, y: 6)",
+      "  line Use = segment(start: Alias, end: (0, 0))", "}"], 3, "Alias"],
+    [["group G {", "  const Alias: point = coordinate(x: 4, y: 6)", "}",
+      "line Use = segment(start: G::Alias, end: (0, 0))"], 4, "G::Alias"],
+    [["const Alias: point? = coordinate(x: 4, y: 6)", "line Use = segment(start: Alias, end: (0, 0))"], 2, "Alias"]
+  ] as const)("does not expand immutable scope beyond the single required root use (fixture %#)", (body, line, name) => {
+    const rows = ["nui 1", ...body];
+    const session = createNuiLanguageSession(rows.join("\n"), { stagedRootScalarReferenceRoles: true });
+    const doc = session.runtimeEvaluationSnapshot()?.compiled ?? compileDslDocument(rows.join("\n"));
+    expect(queryDslSegmentPointOperandEvaluationResult(doc, { line, character: rows[line]!.indexOf(name) })).toBeNull();
+  });
+});
+
+describe("#2200 S4 exact ordinary derived endpoint admission", () => {
+  it("projects one entire derived spelling, with independent owner-only span and exact stage edge", () => {
+    const lines = ["nui 1", "group G {", "  line 𐐀Base = segment(start: (4, 6), end: (5, 7))",
+      "  move 𐐀Base(from: (0, 0), to: (10, 20))",
+      "  line Read = segment(", "    start: (0, 0),", "    end: 𐐀Base#end  , // 𐐀Base#end", "  )", "}"];
+    const doc = compiled(lines.join("\r\n"), true);
+    const line = 6, token = "𐐀Base#end", column = lines[line]!.indexOf(token);
+    const from = lines.slice(0, line).join("\n").length + 1 + column;
+    const read = (character: number) => queryDslSegmentPointOperandEvaluationResult(doc, { line, character });
+    const target = read(column)!;
+    expect(target).toMatchObject({ endpoint: "end", token: { from, to: from + token.length },
+      derived: { pointKey: "end", stagePath: ["$prefix:3"] } });
+    for (const relative of [0, 2, token.indexOf("#"), token.indexOf("#") + 1, token.length]) expect(read(column + relative)?.token).toEqual(target.token);
+    for (const character of [column - 1, column + token.length + 1, lines[line]!.lastIndexOf(token), 5]) expect(read(character)).toBeNull();
+    const graph = doc.typedDependencyGraph!;
+    const direct = new Map(graph.directByEndpointId);
+    direct.delete(`element:${target.elementId}`);
+    expect(queryDslSegmentPointOperandEvaluationResult({
+      ...doc, typedDependencyGraph: { ...graph, directByEndpointId: direct }
+    }, { line, character: column })).toBeNull();
+    const inputs = new Map(doc.geometryInputTargetsByElementId);
+    const original = inputs.get(target.elementId)!;
+    const endpoint = original.get("endPoint");
+    if (!endpoint || !("kind" in endpoint) || endpoint.kind !== "drawable") throw new Error("missing exact stage slot");
+    inputs.set(target.elementId, new Map(original).set("endPoint", { ...endpoint, stagePath: ["base"] }));
+    expect(queryDslSegmentPointOperandEvaluationResult({
+      ...doc, geometryInputTargetsByElementId: inputs
+    }, { line, character: column })).toBeNull();
+  });
+
+  it.each([
+    [["group G {", "  line Base = segment(start: (4, 6), end: (5, 7))", "}"], "G::Base#start"],
+    [["line Base = segment(start: (4, 6), end: (5, 7))"], "::Base#start"],
+    [["line Base = segment(start: (4, 6), end: (5, 7))"], "Base#start#x"],
+    [["line Base = segment(start: (4, 6), end: (5, 7))", "const Saved: line = Base"], "Saved#start"]
+  ] as const)("keeps other endpoint forms out of scope (fixture %#)", (declarations, operand) => {
+    const line = `line Use = segment(start: ${operand}, end: (0, 0))`;
+    const doc = compileDslDocument(["nui 1", ...declarations, line].join("\n"));
+    expect(queryDslSegmentPointOperandEvaluationResult(doc, { line: declarations.length + 1, character: line.indexOf(operand) })).toBeNull();
+  });
+});
+
+describe("#2200 S5 exact extra construction point names", () => {
+  it("uses only the allowed written fields without taking callee, key or numeric tokens", () => {
+    const rows = ["nui 1", "group G {", "  point 𐐀P = coordinate(x: 4, y: 6)", "  point Q = coordinate(x: 11, y: 15)",
+      "  line L = polar(start: 𐐀P, angle: 45, length: 20)",
+      "  arc A = arc(center: 𐐀P, radius: 5, start: 0, end: 90)",
+      "  curve C = bezier(start: 𐐀P, end: Q)", "}"];
+    const doc = compiled(rows.join("\r\n"), true);
+    for (const [line, form, endpoint, name] of [[4,"polar","start","𐐀P"], [5,"arc","center","𐐀P"],
+      [6,"bezier","start","𐐀P"], [6,"bezier","end","Q"]] as const) {
+      const from = rows[line]!.indexOf(name);
+      const offset = rows.slice(0, line).join("\n").length + 1 + from;
+      const read = (character: number) => queryDslSegmentPointOperandEvaluationResult(doc, { line, character });
+      expect(read(from)).toMatchObject({ consumerForm: form, endpoint, token: { from: offset, to: offset + name.length } });
+      expect(read(from + name.length)).toEqual({ ...read(from), offset: offset + name.length });
+      expect(read(from - 1)).toBeNull();
+      expect(read(rows[line]!.indexOf(endpoint) + 1)).toBeNull();
+    }
+    // These particular angles and lengths also produced no result on S4.
+    for (const [line, spelling] of [[4, "angle: "], [4, "length: "], [5, "radius: "],
+      [5, "start: "], [5, "end: "]] as const) {
+      const numeric = { line, character: rows[line]!.indexOf(spelling) + spelling.length };
+      expect(queryDslSegmentPointOperandEvaluationResult(doc, numeric)).toBeNull();
+      expect(queryDslDrawableNumericLiteralEvaluationResult(doc, numeric)).toBeNull();
+      expect(queryDslEvaluationResult(doc, numeric)).toBeNull();
+    }
+  });
+
+  it.each([
+    [["const Alias: point = coordinate(x: 4, y: 6)"], "arc Use = arc(center: Alias, radius: 5, start: 0, end: 90)", "Alias"],
+    [["line Base = segment(start: (4, 6), end: (5, 7))"], "curve Use = bezier(start: Base#start, end: (0, 0))", "Base#start"]
+  ] as const)("does not enable unapproved cross-products (fixture %#)", (prefix, use, token) => {
+    const source = compiled(["nui 1", ...prefix, use].join("\n"), true);
+    expect(source.diagnostics).toEqual([]);
+    expect(queryDslSegmentPointOperandEvaluationResult(source, { line: prefix.length + 1, character: use.indexOf(token) })).toBeNull();
+  });
+});
+
+describe("#2200 S6 root-only point const aliases and polar values", () => {
+  it("requires the existing canonical terminal graph proof, not a same-coordinate alternate", () => {
+    const rows = ["nui 1", "point 𐐀P = coordinate(x: 4, y: 6)", "const Alias: point = 𐐀P",
+      "const Via: point = Alias", "const Twin: point = coordinate(x: 4, y: 6)",
+      "const Turn: point = polar(from: Via, angle: 0, distance: 10)",
+      "line Use = segment(start: Via, end: Turn)"];
+    const doc = compiled(rows.join("\r\n"), true);
+    const at = (name: string) => ({ line: 6, character: rows[6]!.indexOf(name) + 1 });
+    const via = queryDslSegmentPointOperandEvaluationResult(doc, at("Via"));
+    const turn = queryDslSegmentPointOperandEvaluationResult(doc, at("Turn"));
+    expect(via?.occurrence).toBeDefined();
+    expect(turn?.occurrence).toBeDefined();
+    expect(via!.occurrence!.sourceStatementId).not.toBe(turn!.occurrence!.sourceStatementId);
+    const graph = doc.typedDependencyGraph!;
+    const edges = new Map(graph.directByEndpointId);
+    const key = `geometry-value:${geometryValueOccurrenceKey(via!.occurrence!)}`;
+    expect(edges.has(key)).toBe(true);
+    edges.delete(key);
+    const isolated = { ...doc, typedDependencyGraph: { ...graph, directByEndpointId: edges } };
+    expect(queryDslSegmentPointOperandEvaluationResult(isolated, at("Via"))).toBeNull();
+    expect(queryDslSegmentPointOperandEvaluationResult(isolated, at("Turn"))?.occurrence).toEqual(turn!.occurrence);
+  });
+
+  it.each([
+    [["const A: point = B", "const B: point = A"], "A"],
+    [["point P = coordinate(x: 4, y: 6)", "const Maybe: point? = P", "const A: point = Maybe"], "A"],
+    [["group G {", "  point P = coordinate(x: 4, y: 6)", "}", "const A: point = G::P"], "A"],
+    [["point P = coordinate(x: 4, y: 6)", "const X: point = offset(from: P, dx: 10, dy: 0)",
+      "const A: point = X"], "A"],
+    [["point P = coordinate(x: 4, y: 6)", "const X: point = polar(from: P, angle: 0, distance: 10)",
+      "const A: point = X"], "A"],
+    [["group G {", "  point P = coordinate(x: 4, y: 6)", "}",
+      "const A: point = polar(from: G::P, angle: 0, distance: 10)"], "A"],
+  ] as const)("refuses an unproved chain: %s", (prefix, name) => {
+    const line = `line Use = segment(start: ${name}, end: (0, 0))`;
+    const source = [...["nui 1"], ...prefix, line].join("\n");
+    const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
+    const doc = session.runtimeEvaluationSnapshot()?.compiled ?? compileDslDocument(source);
+    expect(queryDslSegmentPointOperandEvaluationResult(doc, { line: prefix.length + 1, character: line.indexOf(name) })).toBeNull();
+  });
+});
+
+it("#2200 S7 requires the selected mandatory point edge independently of other operands", () => {
+  const rows = ["nui 1", "group G {", "  point Origin = coordinate(x: 4, y: 6)",
+    "  point Twin = coordinate(x: 4, y: 6)",
+    "  point Half = between(start: Origin, end: Twin, ratio: 0.5)", "}"];
+  const doc = compiled(rows.join("\r\n"), true);
+  const at = (name: string) => ({ line: 4, character: rows[4]!.indexOf(name) + 1 });
+  const start = queryDslSegmentPointOperandEvaluationResult(doc, at("Origin"));
+  const end = queryDslSegmentPointOperandEvaluationResult(doc, at("Twin"));
+  expect(start).toMatchObject({ consumerForm: "between-point", endpoint: "start" });
+  expect(end).toMatchObject({ consumerForm: "between-point", endpoint: "end" });
+  expect(start!.pointId).not.toBe(end!.pointId);
+  expect(queryDslSegmentPointOperandEvaluationResult(doc, at("between"))).toBeNull();
+  expect(queryDslSegmentPointOperandEvaluationResult(doc, at("start"))).toBeNull();
+  const graph = doc.typedDependencyGraph!;
+  const edges = new Map(graph.directByEndpointId);
+  const key = `element:${start!.elementId}`;
+  const original = edges.get(key)!;
+  const remaining = original.filter(edge => edge.to.kind !== "geometry-stage" || edge.to.ownerId !== start!.pointId);
+  expect(remaining).toHaveLength(original.length - 1);
+  edges.set(key, remaining);
+  const isolated = { ...doc, typedDependencyGraph: { ...graph, directByEndpointId: edges } };
+  expect(queryDslSegmentPointOperandEvaluationResult(isolated, at("Origin"))).toBeNull();
+  expect(queryDslSegmentPointOperandEvaluationResult(isolated, at("Twin"))).toEqual(end);
+});
+
+it("#2200 S8 distinguishes same-coordinate deep lexical and root paths by exact identity", () => {
+  const rows = ["nui 1", "group Outer {", "  group 中 {", "    point P = coordinate(x: 4, y: 6)", "  }", "}",
+    "group Room {", "  group Outer {", "    group 中 {", "      point P = coordinate(x: 4, y: 6)", "    }", "  }",
+    "  line Use = segment(start: Outer::中::P, end: ::Outer::中::P   )", "}"];
+  const doc = compiled(rows.join("\r\n"), true);
+  const line = 12;
+  const spelling = "::Outer::中::P";
+  const read = (character: number, input = doc) => queryDslSegmentPointOperandEvaluationResult(input, { line, character });
+  const column = rows[line]!.indexOf(spelling);
+  const terminal = read(column)!;
+  const lexical = read(rows[line]!.indexOf("Outer"))!;
+  const offset = rows.slice(0, line).join("\n").length + 1 + column;
+  expect(lexical.pointId).not.toBe(terminal.pointId);
+  expect(terminal).toMatchObject({ endpoint: "end", token: { from: offset, to: offset + spelling.length } });
+  expect(read(column - 1)).toBeNull();
+  expect(read(column + spelling.length + 1)).toBeNull();
+  const elements = new Map(doc.sourceElementsByStatementIndex);
+  const destination = elements.get(terminal.statementIndex);
+  if (destination?.type !== "line" || destination.endPoint.mode !== "reference" || !lexical.pointId) {
+    throw new Error("Expected directly resolved inputs");
+  }
+  elements.set(terminal.statementIndex, { ...destination, endPoint: { ...destination.endPoint, pointId: lexical.pointId } });
+  expect(read(column, { ...doc, sourceElementsByStatementIndex: elements })).toBeNull();
+  expect(read(rows[line]!.indexOf("Outer"), { ...doc, sourceElementsByStatementIndex: elements })).toEqual(lexical);
+});
+
+it.each([
+  [["group Outer {", "  group Inner {", "    point P = coordinate(x: 4, y: 6)", "  }",
+    "  group Inner {", "    point P = coordinate(x: 4, y: 6)", "  }", "}"],
+  "line Use = segment(start: Outer::Inner::P, end: (0, 0))"],
+  [["group Outer {", "  group Inner {", "    line P = segment(start: (4, 6), end: (14, 6))", "  }", "}"],
+  "point Use = onLine(from: ::Outer::Inner::P, distance: 1)"],
+] as const)("#2200 S8 fails closed on an ambiguous Group or a different recipe %#", (prefix, line) => {
+  const doc = compileDslDocument(["nui 1", ...prefix, line].join("\n"));
+  expect(queryDslSegmentPointOperandEvaluationResult(doc, {
+    line: prefix.length + 1, character: line.indexOf("Outer")
+  })).toBeNull();
+});
+
+it("#2200 S9 requires an exact intersection slot and an independent required final line edge", () => {
+  const rows = ["nui 1", "group G {", "  line 𐐀L = segment(start: (0, 0), end: (100, 0))",
+    "  line Twin = segment(start: (0, 0), end: (100, 0))", "  line V = segment(start: (70, -10), end: (70, 10))",
+    "  point At = onLine(from: 𐐀L#end, distance: 20)", "  point Cross = intersection(line1: 𐐀L, line2: V)", "}"];
+  const doc = compiled(rows.join("\r\n"), true);
+  const read = (line: number, name: string, input = doc) =>
+    queryDslOrdinaryConstructionOperandEvaluationResult(input, { line, character: rows[line]!.indexOf(name) });
+  const target = read(6, "𐐀L");
+  const control = read(6, "V");
+  if (target?.consumerForm !== "intersection-line" || control?.consumerForm !== "intersection-line") {
+    throw new Error("expected the two independent line operands");
+  }
+  expect(target.lineId).not.toBe(control.lineId);
+  expect(read(6, "intersection")).toBeNull();
+  expect(read(6, "line1")).toBeNull();
+  expect(read(6, "line2")).toBeNull();
+  expect(read(5, "𐐀L")).toMatchObject({ consumerForm: "onLine-endpoint" });
+  const graph = doc.typedDependencyGraph!;
+  const directByEndpointId = new Map(graph.directByEndpointId);
+  const key = `element:${target.elementId}`;
+  directByEndpointId.set(key, directByEndpointId.get(key)!.filter(edge =>
+    edge.to.kind !== "geometry-stage" || edge.to.ownerId !== target.lineId));
+  const isolated = { ...doc, typedDependencyGraph: { ...graph, directByEndpointId } };
+  expect(read(6, "𐐀L", isolated)).toBeNull();
+  expect(read(6, "V", isolated)).toEqual(control);
+
+  const elements = new Map(doc.sourceElementsByStatementIndex);
+  const cross = elements.get(target.statementIndex);
+  const twin = [...elements.values()].find(element => element.name === "Twin");
+  if (cross?.type !== "intersectionPoint" || !twin) throw new Error("expected the canonical intersection and alternate");
+  elements.set(target.statementIndex, { ...cross, line1Id: twin.id });
+  expect(read(6, "𐐀L", { ...doc, sourceElementsByStatementIndex: elements })).toBeNull();
+});
+
+it("#2200 S10 requires the existing invalid endpoint site and its exact bind to the default-start line slot", () => {
+  const rows = ["nui 1", "group G {", "  line Twin = segment(start: (0, 0), end: (100, 0))",
+    "  line L = segment(start: (0, 0), end: (100, 0))", "  point At = onLine(from: L, distance: 20)",
+    "  point Explicit = onLine(from: L#end, distance: 20)", "}"];
+  const doc = compiled(rows.join("\r\n"), true);
+  const caret = { line: 4, character: rows[4]!.indexOf("L,") };
+  const read = (input = doc) => queryDslOrdinaryConstructionOperandEvaluationResult(input, caret);
+  const target = read();
+  if (target?.consumerForm !== "onLine-line") throw new Error("expected the canonical implicit-start line operand");
+  const sourceIndex = doc.statements.findIndex(statement => statement.name === "L");
+  expect(target.lineId).toBe(doc.statementMap!.elementIdByStatementIndex.get(sourceIndex));
+  const ownerId = doc.statementMap!.statementIdByStatementIndex!.get(target.statementIndex)!;
+  const analysis = doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis;
+  expect(analysis?.rootGeometryReferencesByStatementId.get(ownerId)).toMatchObject([{
+    parameterKey: "endpoint", reference: { source: "L", resolution: "invalid", target: null }
+  }]);
+  expect(queryDslOrdinaryConstructionOperandEvaluationResult(doc, {
+    line: 5, character: rows[5]!.indexOf("L#")
+  })).toMatchObject({ consumerForm: "onLine-endpoint" });
+  const graph = doc.typedDependencyGraph!;
+  expect(read({ ...doc, typedDependencyGraph: { ...graph, directByEndpointId: new Map() } })).toBeNull();
+  const inputs = new Map(doc.geometryInputTargetsByElementId);
+  inputs.set(target.elementId, new Map([["endpoint", {
+    kind: "drawable", elementId: target.lineId, geometryType: "line", stagePath: ["base"], sourceText: "L"
+  }]]));
+  expect(read({ ...doc, geometryInputTargetsByElementId: inputs })).toBeNull();
+  const elements = new Map(doc.sourceElementsByStatementIndex);
+  const destination = elements.get(target.statementIndex);
+  const twin = [...elements.values()].find(element => element.name === "Twin");
+  if (destination?.type !== "lineDivisionPoint" || !twin) throw new Error("expected lowered endpoint and same-value alternate");
+  for (const endpoint of [
+    { ...destination.endpoint, lineId: twin.id },
+    { ...destination.endpoint, endpointKey: "end" as const }
+  ]) {
+    elements.set(target.statementIndex, { ...destination, endpoint });
+    expect(read({ ...doc, sourceElementsByStatementIndex: elements })).toBeNull();
+  }
+});
+
+it("#2200 S11 distinguishes equal-coordinate paths and requires the selected endpoint edge and its ordinary child scope", () => {
+  const lines = ["nui 1", "group G {", "  point P = coordinate(x: 4, y: 6)", "}",
+    "group Room {", "  group G {", "    point P = coordinate(x: 4, y: 6)", "  }",
+    "  curve Use = bezier(start: G::P, end: ::G::P)", "}"];
+  const doc = compiled(lines.join("\r\n"), true);
+  const line = 8;
+  const read = (spelling: string, input = doc) =>
+    queryDslOrdinaryConstructionOperandEvaluationResult(input, { line, character: lines[line]!.indexOf(spelling) });
+  const local = read("G::P");
+  const root = read("::G::P");
+  if (local?.consumerForm !== "bezier" || root?.consumerForm !== "bezier") throw new Error("expected point operands");
+  expect(local.pointId).not.toBe(root.pointId);
+  expect(local.endpoint).toBe("start");
+  expect(root.endpoint).toBe("end");
+  const graph = doc.typedDependencyGraph!;
+  const directByEndpointId = new Map(graph.directByEndpointId);
+  const key = `element:${root.elementId}`;
+  directByEndpointId.set(key, directByEndpointId.get(key)!.filter(edge =>
+    edge.to.kind !== "geometry-stage" || edge.to.ownerId !== root.pointId));
+  const isolated = { ...doc, typedDependencyGraph: { ...graph, directByEndpointId } };
+  expect(read("::G::P", isolated)).toBeNull();
+  expect(read("G::P", isolated)).toEqual(local);
+  const namespace = doc.sourceLexicalNamespace!;
+  const scopeOfStatement = new Map(namespace.scopeIndex.scopeOfStatement);
+  scopeOfStatement.set(2, scopeOfStatement.get(6)!);
+  const wrongScope = { ...doc, sourceLexicalNamespace: { ...namespace,
+    scopeIndex: { ...namespace.scopeIndex, scopeOfStatement }
+  } };
+  expect(read("::G::P", wrongScope)).toBeNull();
+  expect(read("G::P", wrongScope)).toEqual(local);
+});
+
+it("#2200 S12 admits bare ordinary arc inputs without admitting qualified arcs, explicit endpoints or split", () => {
+  const rows = ["nui 1", "group G {", "  arc A = arc(center: (0, 0), radius: 10, start: 0, end: 180)",
+    "  line V = segment(start: (3, -10), end: (3, 15))",
+    "  point Good = intersection(line1: A, line2: V)",
+    "  point Qualified = intersection(line1: ::G::A, line2: V)",
+    "  point Explicit = onLine(from: A#end, distance: 3)",
+    "  line S = split(source: V, at: (3, 0))", "  point SplitUse = onLine(from: S, distance: 3)", "}"];
+  const doc = compileDslDocument(rows.join("\r\n"));
+  const read = (line: number, spelling: string) => queryDslOrdinaryConstructionOperandEvaluationResult(doc, {
+    line, character: rows[line]!.indexOf(spelling) + spelling.length
+  });
+  expect(read(4, "line1: A")).toMatchObject({ consumerForm: "intersection-line", publicationKind: "arcLine" });
+  expect(read(5, "::G::A")).toBeNull();
+  expect(read(6, "A#end")).toBeNull();
+  expect(read(8, "from: S")).toBeNull();
+});
+
+it("#2200 S13 requires the exact source-use phase, override and authored endpoint of onLine", () => {
+  const lines = ["nui 1", "line Base = segment(start: (0, 0), end: (100, 0))", "group G {",
+    "  point Before = onLine(from: Base#start, distance: 20)", "  move Base(from: (0, 0), to: (10, 20))",
+    "  point After = onLine(from: Base#end, distance: 20)", "  reverse Base()", "}"];
+  const doc = compiled(lines.join("\r\n"), true);
+  const read = (line: number, input = doc) => queryDslOrdinaryConstructionOperandEvaluationResult(input, {
+    line, character: lines[line]!.indexOf("Base#") + "Base".length
+  });
+  const before = read(3);
+  const after = read(5);
+  expect(before).toMatchObject({ consumerForm: "onLine-endpoint", derived: { pointKey: "start", stagePath: ["base"] } });
+  if (after?.consumerForm !== "onLine-endpoint") throw new Error("missing canonical derived input");
+  expect(after.derived).toMatchObject({ pointKey: "end", stagePath: ["$prefix:4"] });
+  const graph = doc.typedDependencyGraph!;
+  const directByEndpointId = new Map(graph.directByEndpointId);
+  directByEndpointId.delete(`element:${after.elementId}`);
+  expect(read(5, { ...doc, typedDependencyGraph: { ...graph, directByEndpointId } })).toBeNull();
+  const inputs = new Map(doc.geometryInputTargetsByElementId);
+  const bad = new Map(inputs.get(after.elementId));
+  const endpoint = bad.get("endpoint");
+  if (!endpoint || !("kind" in endpoint) || endpoint.kind !== "drawable") throw new Error("expected staged override");
+  bad.set("endpoint", { ...endpoint, stagePath: ["base"] });
+  inputs.set(after.elementId, bad);
+  expect(read(5, { ...doc, geometryInputTargetsByElementId: inputs })).toBeNull();
+  const elements = new Map(doc.sourceElementsByStatementIndex);
+  const destination = elements.get(after.statementIndex);
+  if (destination?.type !== "lineDivisionPoint") throw new Error("expected exact lowered point");
+  elements.set(after.statementIndex, { ...destination, endpoint: { ...destination.endpoint, endpointKey: "start" } });
+  expect(read(5, { ...doc, sourceElementsByStatementIndex: elements })).toBeNull();
+});
+
+it("#2200 S14 refuses the same-shaped const with a different declared type or occurrence", () => {
+  const lines = ["nui 1", "line Equal = segment(start: (0, 3), end: (10, 3))",
+    "line V = segment(start: (3, 0), end: (3, 15))", "const Beam: path = segment(start: (0, 3), end: (10, 3))",
+    "const Twin: line = segment(start: (0, 3), end: (10, 3))",
+    "point Cross = intersection(line1: Beam, line2: V)", "line Use = segment(start: Beam#start, end: (13, 5))",
+    "point At = onLine(from: Beam#end, distance: 2)", "const Alias: path = Equal",
+    "point Aliased = onLine(from: Alias#end, distance: 2)"];
+  const doc = compiled(lines.join("\r\n"), true);
+  const read = (line: number, text: string, input = doc) => queryDslOrdinaryConstructionOperandEvaluationResult(input, {
+    line, character: lines[line]!.indexOf(text) + text.length
+  });
+  const beam = doc.statementMap!.statementIdByStatementIndex!.get(3)!;
+  const twin = doc.statementMap!.statementIdByStatementIndex!.get(4)!;
+  expect(beam).not.toBe(twin);
+  for (const [line, spelling, key] of [[5, "Beam", "line1Id"], [6, "Beam#start", "startPoint"], [7, "Beam#end", "endpoint"]] as const) {
+    const target = read(line, spelling);
+    expect(target).toMatchObject({ lineOccurrence: { sourceStatementId: beam, instancePath: [] } });
+    const overrides = new Map(doc.geometryInputTargetsByElementId);
+    const originals = overrides.get(target!.elementId);
+    const selected = originals?.get(key);
+    if (!selected || !("kind" in selected) || selected.kind !== "geometryValue") throw new Error("missing canonical value slot");
+    for (const mutate of [
+      { ...selected, occurrence: { ...selected.occurrence, sourceStatementId: twin } },
+      { ...selected, geometryType: "line" as const }
+    ]) {
+      overrides.set(target!.elementId, new Map(originals).set(key, mutate));
+      expect(read(line, spelling, { ...doc, geometryInputTargetsByElementId: overrides })).toBeNull();
+    }
+    const graph = doc.typedDependencyGraph!;
+    const directByEndpointId = new Map(graph.directByEndpointId);
+    directByEndpointId.delete(`element:${target!.elementId}`);
+    expect(read(line, spelling, { ...doc, typedDependencyGraph: { ...graph, directByEndpointId } })).toBeNull();
+  }
+  expect(read(9, "Alias#end")).toBeNull();
+});
+
+it("#2200 bounds cumulative relative-path work across real lexical ancestor and prefix lookups", () => {
+  const exercise = (depth: number, groups: number, local: boolean, extraBucketWork = 0) => {
+    const inner = Array.from({ length: groups }, (_, i) => `G${i}`);
+    const relative = [...inner, "P"].join("::");
+    const defs = (x: number) => [...inner.map(name => `group ${name} {`), `point P = coordinate(x: ${x}, y: 6)`,
+      ...inner.map(() => "}")];
+    const before = ["nui 1", ...defs(4), ...Array.from({ length: depth }, (_, i) => `group A${i} {`), ...(local ? defs(8) : [])];
+    const use = `line Use = segment(start: ${relative}, end: (0,0))`;
+    const doc = compiled([...before, use, ...Array.from({ length: depth }, () => "}")].join("\n"), true);
+    const original = doc.sourceLexicalNamespace!;
+    const scope = original.scopeIndex.scopeOfStatement.get(before.length)!;
+    const declarationsByScopeAndName = new Map(original.declarationsByScopeAndName);
+    if (extraBucketWork) {
+      const names = new Map(declarationsByScopeAndName.get(scope));
+      const entry = names.get(inner[0])![0]!;
+      const separateNamespace = Array.from({ length: extraBucketWork }, () => ({ ...entry, kind: "style" as const }));
+      names.set(inner[0], [entry, ...separateNamespace]);
+      declarationsByScopeAndName.set(scope, names);
+    }
+    const result = queryDslSegmentPointOperandEvaluationResult({
+      ...doc, sourceLexicalNamespace: { ...original, declarationsByScopeAndName }
+    }, {
+      line: before.length, character: use.indexOf(relative)
+    });
+    const points = doc.statements.flatMap((statement, index) => statement.name === "P"
+      ? [doc.statementMap!.elementIdByStatementIndex.get(index)] : []);
+    return { result, pointId: points.at(-1) };
+  };
+  const control = exercise(103, 65, true);
+  expect(control.result).toMatchObject({ pointId: control.pointId, endpoint: "start" });
+  expect(exercise(103, 65, true, 150).result).toBeNull();
+  expect(exercise(200, 119, false).result).toBeNull();
+});
+
+const multilineInspectionExpression = (depth: number): string => depth === 0 ? "1" :
+  `(${multilineInspectionExpression(depth - 1)}/*fragment*/+/*fragment*/${multilineInspectionExpression(depth - 1)})`;
+
+it("#2200 charges every physical fragment of a multiline ordinary operand projection", () => {
+  for (const [depth, allowed] of [[12, true], [14, false]] as const) {
+    const rows = ["nui 1", "point P = coordinate(x: 4, y: 6)", "point Use = offset(", "  from: P,",
+      `  dx: ${multilineInspectionExpression(depth)},`, "  dy: 0", ")"];
+    const doc = compiled(rows.join("\r\n"), true);
+    expect(doc.spans.sourceMap.statements[2]!.segments.length).toBeGreaterThan(8_000);
+    const target = queryDslSegmentPointOperandEvaluationResult(doc, { line: 3, character: rows[3]!.indexOf("P") });
+    if (allowed) expect(target).toMatchObject({ consumerForm: "offset-point", endpoint: "from" });
+    else expect(target).toBeNull();
+  }
+});
+
+it("#2200 charges the physical fragments of the reached point-const reference carrier", () => {
+  for (const [depth, allowed] of [[11, true], [14, false]] as const) {
+    const rows = ["nui 1", "point P = coordinate(x: 4, y: 6)", "const Polar: point = polar(",
+      "  from: P, angle: 0,", `  distance: ${multilineInspectionExpression(depth)}`, ")",
+      "line Use = segment(start: Polar, end: (0, 0))"];
+    const doc = compiled(rows.join("\r\n"), true);
+    const carrier = doc.spans.sourceMap.statements[2]!;
+    expect(carrier.segments.length).toBeGreaterThan(4_000);
+    if (!allowed) expect(carrier.segments.length).toBeGreaterThan(20_000);
+    const target = queryDslSegmentPointOperandEvaluationResult(doc, { line: 6, character: rows[6]!.indexOf("Polar") });
+    if (allowed) expect(target?.occurrence).toBeDefined();
+    else expect(target).toBeNull();
+  }
+});
+
+it("#2200 charges a candidate's text before even a rejected reference parse and bounds the physical caret scan", () => {
+  const inspect = (use: string) => {
+    const doc = compiled(["nui 1", "point P = coordinate(x: 4, y: 6)", use].join("\n"), true);
+    return queryDslSegmentPointOperandEvaluationResult(doc, { line: 2, character: use.indexOf("P,") });
+  };
+  expect(inspect("line Use = segment(start: P, end: (000, 0))")).toMatchObject({ endpoint: "start" });
+  expect(inspect(`line Use = segment(start: P, end: (${"0".repeat(25_000)}, 0))`)).toBeNull();
+  expect(inspect(`line Use = segment(start:${" ".repeat(25_000)}P, end: (0, 0))`)).toBeNull();
 });
