@@ -9,7 +9,7 @@ import { isPrivateModuleReferenceOrigin } from "../model/moduleSemanticCandidate
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
 import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds, evaluationWithCanvasPresentationVisibility } from "../geometry/canvasDrawingBounds";
-import { canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
+import { canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
 import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 import {
   generatedCanvasReferenceName, generatedCanvasReferenceRoots,
@@ -1461,7 +1461,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         moduleSemanticAnalysis: local.compiled.moduleSemanticAnalysis,
         moduleRuntimeContext: local.compiled.moduleRuntimeContext
       });
-      return localLeaves.length || localPrivateModule || forBatch ? { hiddenLayerIds: copyHiddenLayerIds,
+      // An exported Example part may have no ordinary reference from the
+      // document root. Send identity only; the Host proves the scoped leaf.
+      const localDefinitionScopeEligible = !forBatch && !localLeaves.length && !localPrivateModule &&
+        canvasModuleDefinitionReferenceCopyLeaf(local.compiled, selectedElementId) !== null;
+      return localLeaves.length || localPrivateModule || localDefinitionScopeEligible || forBatch ? { hiddenLayerIds: copyHiddenLayerIds,
         ...(localPrivateModule ? { localPrivateModule: true } : {}), identity: {
         ...identity,
         ...(hasFeedbackGraphIdentity && verifiedLocalFrameGraphAssociation ? { localGraph: {

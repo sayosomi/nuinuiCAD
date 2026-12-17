@@ -6987,7 +6987,12 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
-  it.each([false, true])("#1761/#2540 copies from the registered Canvas Rust result (definition-only: %s)", async definitionOnly => {
+  it.each([
+    { kind: "ordinary", pub: false },
+    ...(["point", "line", "path"] as const).flatMap(kind =>
+      ([false, true] as const).map(pub => ({ kind, pub })))
+  ])("#1761/#2562 copies from the registered Canvas Rust result ($kind, public $pub)", async ({ kind, pub }) => {
+    const definitionOnly = kind !== "ordinary";
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1761-copy-")));
     const rootPath = join(directory, "root.nui");
     const libraryPath = join(directory, "pick_group_lib.nui");
@@ -6998,8 +7003,10 @@ describe("VS Code production document lifecycle", () => {
       "group G2 {", "  instance I = lib::M(y: 40)", "}",
       ...(definitionOnly ? [
         "module Face() {", "  group box {",
-        "    point Hidden = coordinate(x: 1, y: 70)",
-        "  }", "}", "example {", "  instance Preview = Face()", "}"
+        ...(kind === "path" ? ["    line Guide = segment(start: (1, 70), end: (12, 70))"] : []),
+        `    ${kind} Hidden = ${kind === "point" ? "coordinate(x: 1, y: 70)" :
+          kind === "line" ? "segment(start: (1, 70), end: (12, 70))" : "from(source: Guide)"}`,
+        "  }", ...(pub ? ["  export { Public: box::Hidden }"] : []), "}", "example {", "  instance Preview = Face()", "}"
       ] : []), ""
     ].join("\n");
     const graphHost = createVscodeModuleMultiDocumentHost(undefined, true);
@@ -7048,21 +7055,20 @@ describe("VS Code production document lifecycle", () => {
       });
       const response = messages().reverse().find(message => message.type === "rustEvaluationResponse" && message.id === 42);
       if (response?.type !== "rustEvaluationResponse") throw new Error("Missing Rust response");
-      const lines = (response.payload as Awaited<ReturnType<typeof rust.evaluateInput>>).computedGeometry
-        .filter(geometry => geometry.kind === "line");
+      const geometry = (response.payload as Awaited<ReturnType<typeof rust.evaluateInput>>).computedGeometry;
+      const lines = geometry.filter(item => item.kind === "line" && item.name === "Out");
       expect(lines).toHaveLength(3);
       const state = graphHost.diagnosticsStateFor(document as unknown as vscode.TextDocument);
       if (state?.status !== "current" || state.owner !== "multi-document") throw new Error("Missing current graph compiler");
       if (!state.snapshot.compiled) throw new Error("Missing current graph compile");
       const origins = state.snapshot.compiled.moduleMaterialization!.originByRuntimeElementId;
       if (definitionOnly) {
-        const points = (response.payload as Awaited<ReturnType<typeof rust.evaluateInput>>).computedGeometry
-          .filter(geometry => geometry.kind === "point" && geometry.name === "Hidden");
-        const local = points.find(geometry => geometry.kind === "point" && geometry.y === 70);
-        const foreign = points.find(geometry => geometry.kind === "point" && geometry.y === 40);
+        const subjects = geometry.filter(item => item.name === "Hidden");
+        const local = subjects.find(item => (item.kind === "point" ? item.y : item.kind === "line" ? item.start.y : null) === 70);
+        const foreign = subjects.find(item => item.kind === "point" && item.y === 40);
         if (!local || !foreign) throw new Error("Missing exact same-name geometry in root and dependency");
-        const select = async (item: typeof local, generation: number) => {
-          const origin = origins.get(item.elementId);
+        const select = async (item: typeof local, generation: number, owner = item) => {
+          const origin = origins.get(owner.elementId);
           if (!origin) throw new Error("Missing tested geometry origin");
           await handle({
             type: "canvasReferenceCopyProof", generation, incarnationId: canvas.incarnationId,
@@ -7082,7 +7088,9 @@ describe("VS Code production document lifecycle", () => {
         };
         const foreignProof = await select(foreign, 1);
         expect(foreignProof).toMatchObject({ leaves: [], privateModule: true });
-        const localProof = await select(local, 2);
+        const wrongOwner = await select(local, 2, foreign);
+        expect(wrongOwner).toMatchObject({ generation: 2, leaves: [] });
+        const localProof = await select(local, 3);
         expect(localProof.leaves).toEqual([expect.objectContaining({
           sourceText: "box::Hidden", moduleDefinitionScope: "Face"
         })]);
@@ -7106,8 +7114,9 @@ describe("VS Code production document lifecycle", () => {
         await handle({ ...confirmed, type: "canvasReferenceCopyConfirmed", leafKey });
         expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("box::Hidden");
         const clipboardText = mocks.writeReferenceClipboard.mock.calls[0]![0];
-        const pasted = source.replace("}\nexample {",
-          `  point Copied = offset(from: ${clipboardText}, dx: 0, dy: 0)\n}\nexample {`);
+        const use = kind === "point" ? `point Copied = offset(from: ${clipboardText}, dx: 0, dy: 0)` :
+          `${kind} Copied = from(source: ${clipboardText})`;
+        const pasted = source.replace("}\nexample {", `  ${use}\n}\nexample {`);
         const rootId = documentIdFromHost(hostDocumentUri);
         const afterRevision = sourceRevision + 1;
         const pastedGraph = await buildMultiDocumentImportGraph({
@@ -7129,7 +7138,7 @@ describe("VS Code production document lifecycle", () => {
           moduleRuntimeContext: createModuleRuntimeContext(pastedGraph, pastedAnalysis)
         });
         expect(pastedCompile.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
-        const definitionOffset = pasted.indexOf("point Hidden =") + "point ".length;
+        const definitionOffset = pasted.indexOf(`${kind} Hidden =`) + kind.length + 1;
         expect(queryDslDefinition({
           source: { normalizedSource: pasted, sourceRevision: afterRevision },
           position: pasted.indexOf(clipboardText) + "box::".length + 1,
@@ -7221,7 +7230,7 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it.each(["point", "line", "path"] as const)("#2540 copies and recompiles a definition-scoped %s from the current import-free Example", async kind => {
+  it.each((["point", "line", "path"] as const).flatMap(kind => ([false, true] as const).map(pub => ({ kind, pub }))))("#2540 copies and recompiles a definition-scoped $kind (public $pub) from the current import-free Example", async ({ kind, pub }) => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2540-local-")));
     const rootPath = join(directory, "root.nui");
     const source = [
@@ -7229,7 +7238,7 @@ describe("VS Code production document lifecycle", () => {
       ...(kind === "path" ? ["    line Guide = segment(start: (0, 0), end: (10, 0))"] : []),
       `    ${kind} Subject = ${kind === "point" ? "coordinate(x: 3, y: 4)" :
         kind === "line" ? "segment(start: (0, 0), end: (10, 0))" : "from(source: Guide)"}`,
-      "  }", "}", "example {", "  instance Preview = Face()", "}", ""
+      "  }", ...(pub ? ["  export { Public: box::Subject }"] : []), "}", "example {", "  instance Preview = Face()", "}", ""
     ].join("\n");
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
     let panel: TestPanel | undefined;
@@ -7259,7 +7268,7 @@ describe("VS Code production document lifecycle", () => {
         hostDocumentUri: document.uri.toString(), normalizedSource: source, runtimeElementId: runtime.id
       };
       await handle({ type: "canvasReferenceCopyProof", generation: 1, incarnationId: canvas.incarnationId,
-        identity, localPrivateModule: true, localLeaves: [] });
+        identity, localPrivateModule: !pub, localLeaves: [] });
       const proof = messages().reverse().find(message => message.type === "canvasReferenceCopyProofResult");
       if (proof?.type !== "canvasReferenceCopyProofResult") throw new Error("Missing import-free definition proof");
       expect(proof.leaves).toEqual([expect.objectContaining({ sourceText: "box::Subject", moduleDefinitionScope: "Face" })]);

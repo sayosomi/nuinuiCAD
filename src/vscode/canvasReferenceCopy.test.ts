@@ -69,7 +69,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       if (!match) throw new Error(`fixture missing ${name} in ${instanceName}`);
       return { id: match[0], declaration };
     };
-    for (const name of ["left_top", "edge"]) {
+    for (const name of ["left_top", "edge", "lip"]) {
       const { id, declaration } = runtimeId(name);
       const leaf = canvasModuleDefinitionReferenceCopyLeaf(compiled, id);
       expect(leaf).toMatchObject({ kind: "geometry", sourceText: `face::box::${name}`, moduleDefinitionScope: "Face" });
@@ -78,7 +78,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       expect(language.resolveAuthoredSourceGeometryDeclaration(namespace, anchor.statementIndex, path)?.statementId)
         .toBe(declaration.statementId);
     }
-    expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeId("lip").id)).toBeNull();
+    expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeId("lip", "Outside").id)).toBeNull();
     expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeId("half").id)).toBeNull();
     expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeId("left_top", "Outside").id)).toBeNull();
     expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, "unknown")).toBeNull();
