@@ -3881,9 +3881,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return semantic(null, "undefined", null, derivedRole);
     }
     if (lookup.kind === "iteration") {
+      const optionalPointCoalesceLeft = options.requireOptional === true && !pointKey &&
+        lookup.valueType?.kind === "optional" && lookup.valueType.valueType.kind === "point" &&
+        options.expectedValueType?.kind === "optional" && options.expectedValueType.valueType.kind === "point";
       const actualInterfaceType = lookup.valueType && isDslGeometryValueType(lookup.valueType)
         ? lookup.valueType.kind
-        : null;
+        : optionalPointCoalesceLeft ? "point" : null;
       const expectedInterfaceType = options.expectedInterfaceType ?? (expected === "point" ? "point" : "path");
       const compatible = actualInterfaceType !== null && isModuleGeometryInterfaceAssignable(actualInterfaceType, expectedInterfaceType);
       if (compatible) {
@@ -5117,7 +5120,17 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           addDiagnostic
         });
         const leftType = left?.kind === "reference" ? left.reference.valueType : left?.valueType;
-        const rightType = right?.kind === "reference" ? right.reference.valueType : right?.valueType;
+        // Drawn points have an interface on their resolved source target,
+        // rather than a declared value type on the reference itself.
+        const authoredPointFallback = left?.kind === "reference" &&
+          left.reference.target?.kind === "geometryValueForBinder" &&
+          leftType?.kind === "optional" && leftType.valueType.kind === "point" &&
+          right?.kind === "reference" && right.reference.resolution === "resolved" &&
+          right.reference.target?.kind === "sourceGeometry" &&
+          right.reference.target.geometryKind === "point" && !right.reference.target.pointKey;
+        const rightType = right?.kind === "reference"
+          ? right.reference.valueType ?? (authoredPointFallback ? { kind: "point" as const } : undefined)
+          : right?.valueType;
         const resultType = dslCoalesceResultType(leftType, rightType);
         if (!left || !right || !resultType || !isDslValueTypeAssignable(resultType, requiredValueType)) return null;
         return { kind: "coalesce", span: node.span, left, right, valueType: resultType };

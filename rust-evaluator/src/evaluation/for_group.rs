@@ -33,6 +33,11 @@ thread_local! {
 }
 
 impl PreparedGeometryMembers {
+    pub(crate) fn is_explicit_none(&self, index: usize) -> bool {
+        matches!(self, Self::Optional(members)
+            if matches!(members.get(index), Some(OptionalGeometryIterationMember::None)))
+    }
+
     pub(crate) fn take_target(&mut self, index: usize) -> Option<GeometryInputTarget> {
         match self {
             Self::Ordinary(members) => members.get_mut(index).and_then(Option::take),
@@ -960,6 +965,7 @@ mod tests {
             geometry_input_targets: HashMap::new(),
             geometry_collection_nodes: HashMap::new(),
             optional_geometry_iteration_sources: Default::default(),
+            explicit_none_geometry_binders: std::collections::HashSet::new(),
             geometry_value_binders: HashMap::new(),
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),

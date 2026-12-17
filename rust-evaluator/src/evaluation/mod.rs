@@ -3970,6 +3970,7 @@ fn evaluate_document_input_with_scalar_program(
             .map(|(value_id, node)| (value_id, std::sync::Arc::new(node)))
             .collect(),
         optional_geometry_iteration_sources,
+        explicit_none_geometry_binders: std::collections::HashSet::new(),
         geometry_value_binders: HashMap::new(),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),

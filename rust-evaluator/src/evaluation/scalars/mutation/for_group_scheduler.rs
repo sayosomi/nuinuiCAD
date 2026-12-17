@@ -854,22 +854,39 @@ impl ScalarMutationResolver<'_> {
             .clone();
         let mut geometry_members = geometry_members;
         let mut active_geometry_iteration = None;
-        let mut previous_geometry_binder: Option<(String, Option<GeometryInputTarget>)> = None;
+        let mut previous_geometry_binder: Option<(String, Option<GeometryInputTarget>, bool)> =
+            None;
         let outcome = environment.run(&plan, |environment, context| {
             if active_geometry_iteration != Some(context.iteration_index) {
-                if let Some((binding_id, previous)) = previous_geometry_binder.take() {
+                if let Some((binding_id, previous, previous_none)) = previous_geometry_binder.take()
+                {
                     state.geometry_value_binders.remove(&binding_id);
+                    state.explicit_none_geometry_binders.remove(&binding_id);
+                    if previous_none {
+                        state
+                            .explicit_none_geometry_binders
+                            .insert(binding_id.clone());
+                    }
                     if let Some(previous) = previous {
                         state.geometry_value_binders.insert(binding_id, previous);
                     }
                 }
                 let previous = state.geometry_value_binders.remove(&geometry_binding_id);
+                let previous_none = state
+                    .explicit_none_geometry_binders
+                    .remove(&geometry_binding_id);
+                if geometry_members.is_explicit_none(context.iteration_index) {
+                    state
+                        .explicit_none_geometry_binders
+                        .insert(geometry_binding_id.clone());
+                }
                 if let Some(member) = geometry_members.take_target(context.iteration_index) {
                     state
                         .geometry_value_binders
                         .insert(geometry_binding_id.clone(), member);
                 }
-                previous_geometry_binder = Some((geometry_binding_id.clone(), previous));
+                previous_geometry_binder =
+                    Some((geometry_binding_id.clone(), previous, previous_none));
                 active_geometry_iteration = Some(context.iteration_index);
             }
             if active_iteration != Some(context.iteration_index) {
@@ -998,8 +1015,14 @@ impl ScalarMutationResolver<'_> {
             }
             execute_statement(self, environment, context, state)
         });
-        if let Some((binding_id, previous)) = previous_geometry_binder.take() {
+        if let Some((binding_id, previous, previous_none)) = previous_geometry_binder.take() {
             state.geometry_value_binders.remove(&binding_id);
+            state.explicit_none_geometry_binders.remove(&binding_id);
+            if previous_none {
+                state
+                    .explicit_none_geometry_binders
+                    .insert(binding_id.clone());
+            }
             if let Some(previous) = previous {
                 state.geometry_value_binders.insert(binding_id, previous);
             }
