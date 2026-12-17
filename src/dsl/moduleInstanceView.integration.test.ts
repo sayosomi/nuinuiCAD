@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildOutputPlan } from "../output/outputCore";
 import { expect, inject, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, parseDsl, queryDslFormatting } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, parseDsl, queryDslFormatting, resolveSourceLexicalPath } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph,
   buildMultiDocumentSemanticOccurrenceIndex, createMultiDocumentModuleRenameDocumentProof,
@@ -113,9 +113,9 @@ layout Sheet {
 }
 svg Vector(layout: Sheet, layers: [default], margin: 0)
 print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)`;
- const compile = async (src:string) => {
+ const compile = async (src: string, producerSource = producer) => {
   const root = rootSource("root2524", src);
-  return compileImported(root, new Map([[root.documentId+"|./producer.nui", producer], [root.documentId+"|./consumer.nui",consumer], [consumer.documentId+"|./producer.nui", producer]]));
+  return compileImported(root, new Map([[root.documentId+"|./producer.nui", producerSource], [root.documentId+"|./consumer.nui",consumer], [consumer.documentId+"|./producer.nui", producerSource]]));
  };
  const { compiled, graph } = await compile(source);
  expect(graph.diagnostics).toEqual([]);
@@ -214,6 +214,35 @@ print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)`;
    const output = await compile(source.replace("face: G::P1", `face: ${expression}`));
    expect(output.semantics.root?.diagnostics.map(diagnostic => diagnostic.code)).toContain("module-instance-view-invalid-argument");
  }
+ const ambiguous = await compile(source.replace("instance P2 = prodAgain::Producer(x: 100)",
+   "instance P1 = prodAgain::Producer(x: 60)\n instance P2 = prodAgain::Producer(x: 100)"));
+ expect(ambiguous.graph.diagnostics).toEqual([]);
+ const badArtifact = ambiguous.graph.nodes.get(ambiguous.graph.rootDocumentId)!.artifact;
+ const badCall = badArtifact.parsed.statements.findIndex(statement => statement.kind === "moduleInstance" && statement.name === "C1");
+ const ambiguousLookup = resolveSourceLexicalPath(badArtifact.sourceLexicalNamespace, badCall,
+   { absolute: false, segments: ["G", "P1"] }, { authoredRolePath: true });
+ expect(ambiguousLookup.kind).toBe("ambiguous");
+ if (ambiguousLookup.kind === "ambiguous") {
+   expect(ambiguousLookup.declarations.map(declaration => declaration.kind)).toEqual(["moduleInstance", "moduleInstance"]);
+ }
+ expect(ambiguous.semantics.valid).toBe(false);
+ expect(ambiguous.compiled.document).toBeNull();
+ // This dependency really declares and evaluates a named instance, but an
+ // import gives access to a Module definition, not to that remote instance.
+ const producerWithRemote = savedSource("producer2524", "sha256:producer2524-remote",
+   producer.normalizedSource + "\ninstance Remote = Producer(x: 200)");
+ const remote = await compile(source.replace("face: G::P1", "face: prod::Remote"), producerWithRemote);
+ expect(remote.graph.diagnostics).toEqual([]);
+ const remoteOwner = remote.semantics.analysesByDocument.get(producerWithRemote.documentId)?.instances
+   .find(instance => instance.name === "Remote");
+ expect(remoteOwner?.calleeResolution).toBe("resolved");
+ expect(remoteOwner?.identity?.documentId).toBe(producerWithRemote.documentId);
+ const { compiled: foreignSource } = await compileImported(
+   rootSource("producer2524", producerWithRemote.normalizedSource), new Map());
+ const foreignBase = foreignSource.document!.elements.find(element => element.name === "Base")!;
+ expect(evaluateCompiled(foreignSource).computedGeometry.get(foreignBase.id)).toMatchObject({ kind: "point", x: 200, y: 0 });
+ expect(remote.semantics.root?.diagnostics.map(diagnostic => diagnostic.code))
+   .toContain("module-instance-view-invalid-argument");
  const wrongMember = rootSource("consumer2524", consumer.normalizedSource.replace("face.PublicPoint, dx: 1", "face.PublicLine, dx: 1"));
  const wrongMemberOutput = await compileImported(wrongMember, new Map([[wrongMember.documentId+"|./producer.nui", producer]]));
  expect(wrongMemberOutput.semantics.root?.diagnostics.some(diagnostic => diagnostic.code === "module-geometry-type-mismatch")).toBe(true);
@@ -229,11 +258,11 @@ print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)`;
  const explicitSource = (text: string) => text.replaceAll(/face: (G::P\d+)/g,
    (_, path: string) => `p: ${path}.PublicPoint, l: ${path}.PublicLine, q: ${path}.PublicPath`);
  const explicit = savedSource("consumer2524", "sha256:consumer2524-explicit", explicitBody);
- const compileExplicit = (text: string) => {
+ const compileExplicit = (text: string, producerSource = producer) => {
    const explicitRoot = rootSource("root2524", explicitSource(text));
    return compileImported(explicitRoot, new Map([
-     [explicitRoot.documentId+"|./producer.nui", producer], [explicitRoot.documentId+"|./consumer.nui", explicit],
-     [explicit.documentId+"|./producer.nui", producer]
+     [explicitRoot.documentId+"|./producer.nui", producerSource], [explicitRoot.documentId+"|./consumer.nui", explicit],
+     [explicit.documentId+"|./producer.nui", producerSource]
    ]));
  };
  const { compiled: control } = await compileExplicit(source);
@@ -281,6 +310,50 @@ print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)`;
            return point?.kind === "point" ? [point.x, point.y] : null;
          });
        expect(values(compiled, current)).toEqual(values(control, baseline));
+     }
+   }
+   // Change only what the producer publishes as Unused. The effect must be
+   // real in each evaluator, not a stale document or an unapplied edit.
+   const producerWithExtraEdit = savedSource("producer2524", "sha256:producer2524-extra-edit",
+     producer.normalizedSource.replace("point Extra = coordinate(x: x, y: 50)",
+       "point Extra = coordinate(x: x, y: 80)"));
+   const { compiled: editedView } = await compile(source, producerWithExtraEdit);
+   const { compiled: editedControl } = await compileExplicit(source, producerWithExtraEdit);
+   const graphShape = (document: typeof compiled, input: typeof prepared.input) => {
+     const graph = input.scalarExpressionPayload!.conditionalDependencyGraph!.edges;
+     const extraIds = document.document!.elements.filter(element => element.name === "Extra").map(element => element.id);
+     const probes = document.document!.elements.filter(element => /^Probe/.test(element.name));
+     return {
+       elements: input.elements.length,
+       occurrences: document.moduleMaterialization!.executionStatements.filter(row => row.origin?.kind === "moduleInstance").length,
+       edgeCount: graph.length,
+       outgoing: probes.map(probe => graph.filter(edge => edge.from.id === probe.id).map(edge => edge.to.kind).sort()),
+       extraDirectEdges: graph.filter(edge => probes.some(probe => probe.id === edge.from.id) &&
+         extraIds.some(extra => edge.to.id.startsWith(extra))).length
+     };
+   };
+   const baselineGraphShape = graphShape(compiled, prepared.input);
+   expect(baselineGraphShape.extraDirectEdges).toBe(0);
+   for (const [edited, before, beforeRust] of [[editedView, compiled, rust], [editedControl, control, rustControl]] as const) {
+     expect(edited.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+     const editedPrepared = prepareRustEvaluation(edited.document!.elements, buildEvaluationOptions({
+       compiledDocument: { ...edited, document: edited.document!, statementMap: edited.statementMap!, majorVersion: edited.majorVersion! },
+       evaluationLimitIndex: edited.document!.evaluationLimitIndex
+     }));
+     expect(graphShape(edited, editedPrepared.input)).toEqual(baselineGraphShape);
+     const editedRust = await evaluatePreparedRust(editedPrepared, async request => await engine.request(request) as EvaluationPayload);
+     for (const [current, baseline] of [[evaluateCompiled(edited), evaluateCompiled(before)], [editedRust, beforeRust]]) {
+       expect(current.errors).toEqual([]);
+       const coordinates = (document: typeof compiled, result: typeof rust, name: string) => document.document!.elements
+         .filter(element => element.name === name).map(element => {
+           const point = result.computedGeometry.get(element.id);
+           return point?.kind === "point" ? [point.x, point.y] : null;
+         });
+       expect(coordinates(before, baseline, "Extra")).toEqual([[10, 50], [100, 50]]);
+       expect(coordinates(edited, current, "Extra")).toEqual([[10, 80], [100, 80]]);
+       for (const name of ["ProbePoint", "ProbeLine", "ProbePath", "ProbeDistance"]) {
+         expect(coordinates(edited, current, name)).toEqual(coordinates(before, baseline, name));
+       }
      }
    }
    const compiledOutputDocument = { ...compiled, document: compiled.document!, statementMap: compiled.statementMap!, majorVersion: compiled.majorVersion! };
