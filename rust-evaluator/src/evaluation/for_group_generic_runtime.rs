@@ -257,7 +257,14 @@ impl<'a> GenericForGroupRuntime<'a> {
                         active_geometry.as_ref(),
                         |address, byte_budget| {
                             iteration_resolver.as_ref().map_or(
-                                local_loop_inspection::Observed::Unreached,
+                                // The mutation adapter has no local declaration resolver.
+                                // Preserve its existing unproven result rather than
+                                // implying a proven inactive declaration.
+                                if mutation_resolver.is_some() {
+                                    local_loop_inspection::Observed::Unproven
+                                } else {
+                                    local_loop_inspection::Observed::Unreached
+                                },
                                 |resolver| {
                                     resolver.inspect_retired_local(
                                         address,
