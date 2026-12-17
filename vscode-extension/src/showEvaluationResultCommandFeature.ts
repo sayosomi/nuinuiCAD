@@ -1,4 +1,4 @@
-import { queryDslLocalModuleRangeConstInstances } from "../../packages/nui-language/src/dsl/dslEvaluationResultQuery";
+import { isSavedModuleRangeConstCaret, queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances } from "../../packages/nui-language/src/dsl/dslEvaluationResultQuery";
 import { localLoopInspectionSelectorFor, type LocalLoopInspectionResult, type LocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionCapture";
 import { sameLocalLoopInspectionSelector, sameModuleLoopInspectionBatchSelector, parseModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../../src/scalars/localLoopInspectionPayload";
 import * as vscode from "vscode";
@@ -31,7 +31,7 @@ import { nativeCreateQuickPick } from "./nativeQuickInput";
 import { createNuiRuntimeEvaluationService, sameSelectedModuleInstances, type NuiRuntimeEvaluationServiceDependencies,
   type NuiRuntimeEvaluationSnapshot } from "./runtimeEvaluationService";
 import { normalizedSourceFor } from "./sourceOffsetAdapter";
-import type { VscodeGraphScalarEvaluationAuthority } from "./multiDocumentHost";
+import type { VscodeGraphScalarEvaluationAuthority, VscodeMultiDocumentHost } from "./multiDocumentHost";
 
 export const VSCODE_SHOW_EVALUATION_RESULT = "nuinuiCAD.showEvaluationResult";
 
@@ -42,6 +42,7 @@ type Options = {
   authorityFor: (document: vscode.TextDocument) => Authority | null;
   rustProcessOwner: NuiRuntimeEvaluationServiceDependencies["rustProcessOwner"];
   language: () => string;
+  publishedRootsForDependency?: VscodeMultiDocumentHost["publishedScalarInspectionRootsForDependency"];
 };
 
 type Capture = Authority & {
@@ -167,7 +168,7 @@ const successRowForDrawable = (row: DrawableResultRow, locale: ResultLocale): Su
 
 const messages = {
   en: {
-    title: "Show Evaluation Result", busy: "Calculating…", close: "Close",
+    title: "Show Evaluation Result", busy: "Calculating…", close: "Close", rootPick: "Select the Source that calls this Module",
     unavailable: "The current Source document is not ready for evaluation.",
     unsupported: "Place the cursor on a supported const name, drawable name, or expression token, such as a coordinate or transformation argument.",
     noValue: "No current evaluated value is available.",
@@ -175,7 +176,7 @@ const messages = {
     unreached: "Some iterations did not reach this expression.", failed: "Evaluation failed in some iterations."
   },
   ja: {
-    title: "計算結果を表示", busy: "計算中…", close: "閉じる",
+    title: "計算結果を表示", busy: "計算中…", close: "閉じる", rootPick: "このModuleを呼び出すSourceを選択",
     unavailable: "現在のソースは計算できる状態ではありません。",
     unsupported: "対応する図形やconstの名前、または座標や変形の引数など、式のトークンにカーソルを置いてください。",
     noValue: "現在の計算結果を取得できませんでした。",
@@ -195,7 +196,7 @@ const snapshotMatches = (capture: Capture, result: NuiRuntimeEvaluationSnapshot)
   result.proof.compiledDocumentRevision === capture.semantic.compiledDocumentRevision;
 
 export const registerVscodeShowEvaluationResultFeature = ({
-  activeSourceEditor, authorityFor, rustProcessOwner, language
+  activeSourceEditor, authorityFor, rustProcessOwner, language, publishedRootsForDependency
 }: Options): vscode.Disposable => {
   let disposed = false;
   let closeActive: (() => void) | undefined;
@@ -203,6 +204,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     captured: Capture; selector?: ScalarInspectionSelector; allowRustFallback: boolean;
     loop?: LocalLoopInspectionSelector;
     batch?: ModuleLoopInspectionBatchSelector;
+    externalDocument?: vscode.TextDocument;
     selectedModuleInstanceIds?: readonly string[];
     waiter: () => boolean; joinable: boolean; result: Promise<NuiRuntimeEvaluationSnapshot | undefined>;
   } | undefined;
@@ -246,7 +248,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     captured: Capture, selector: ScalarInspectionSelector | undefined,
     allowRustFallback: boolean, waiter: () => boolean, selectedModuleInstanceIds?: readonly string[],
     localLoopInspection?: { caret: { line: number; character: number }; selector: LocalLoopInspectionSelector },
-    moduleLoopInspection?: {caret: {line: number; character: number}; selector: ModuleLoopInspectionBatchSelector}
+    moduleLoopInspection?: NonNullable<Parameters<ReturnType<typeof createNuiRuntimeEvaluationService>["evaluateCurrent"]>[0]["moduleLoopInspection"]>,
+    externalDocument?: vscode.TextDocument
   ): NonNullable<typeof flight> => {
     const service = createNuiRuntimeEvaluationService({
       rustProcessOwner,
@@ -296,7 +299,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     });
     const active = {
       captured, selector, allowRustFallback, waiter, joinable: true, result, selectedModuleInstanceIds,
-      loop: localLoopInspection?.selector, batch: moduleLoopInspection?.selector
+      loop: localLoopInspection?.selector, batch: moduleLoopInspection?.selector, externalDocument
     };
     flight = active;
     return active;
@@ -326,10 +329,17 @@ export const registerVscodeShowEvaluationResultFeature = ({
     let more: ReasonItem | undefined;
     let showNextPage: (() => void) | undefined;
     let proof: Capture | null = null;
+    type Candidate = NonNullable<ReturnType<NonNullable<Options["publishedRootsForDependency"]>>>[number];
+    let selectedRoot: Candidate | undefined;
+    let choices: ReadonlyMap<Item, Candidate> | undefined;
+    let resolveRoot: ((candidate?: Candidate) => void) | undefined;
 
     const close = () => {
       if (closed) return;
       closed = true;
+      resolveRoot?.();
+      resolveRoot = undefined;
+      choices = undefined;
       if (closeActive === close) closeActive = undefined;
       for (const listener of listeners.splice(0)) listener.dispose();
       picker.hide();
@@ -340,7 +350,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
       const current = activeSourceEditor();
       return !closed && !disposed && closeActive === close && current === editor &&
         current.document === document && document.version === version &&
-        current.selection.active.line === line && current.selection.active.character === character;
+        current.selection.active.line === line && current.selection.active.character === character &&
+        (!selectedRoot || selectedRoot.isCurrent());
     };
     const cancelIfStale = () => {
       if (!selectionIsCurrent() || (proof && !proofIsCurrent(proof))) close();
@@ -410,6 +421,12 @@ export const registerVscodeShowEvaluationResultFeature = ({
       picker.onDidAccept(() => {
         if (accepting || closed || picker.busy || picker.selectedItems.length !== 1) return;
         const selected = picker.selectedItems[0]!;
+        if (choices) {
+          const choice = choices.get(selected);
+          if (choice && selectionIsCurrent() && choice.isCurrent()) resolveRoot?.(choice);
+          else close();
+          return;
+        }
         if (selected === reason) return close();
         if (selected === more) return showNextPage?.();
         if (!ready?.has(selected) || selected.copy === undefined) return;
@@ -433,8 +450,12 @@ export const registerVscodeShowEvaluationResultFeature = ({
           close();
         }
       }),
-      vscode.workspace.onDidChangeTextDocument(({ document: changed }) => { if (changed === document) close(); }),
-      vscode.workspace.onDidCloseTextDocument((closedDocument) => { if (closedDocument === document) close(); }),
+      vscode.workspace.onDidChangeTextDocument(({ document: changed }) => {
+        if (changed === document || changed === selectedRoot?.document) close();
+      }),
+      vscode.workspace.onDidCloseTextDocument(closedDocument => {
+        if (closedDocument === document || closedDocument === selectedRoot?.document) close();
+      }),
       vscode.window.onDidChangeActiveTextEditor(cancelIfStale),
       vscode.window.onDidChangeTextEditorSelection(cancelIfStale)
     );
@@ -442,12 +463,33 @@ export const registerVscodeShowEvaluationResultFeature = ({
     picker.placeholder = text.busy;
     picker.show();
 
-    proof = capture(document);
-    if (!selectionIsCurrent()) return close();
-    if (!proof) return setReason(text.unavailable);
-    const semantic = proof.semantic.compiled;
     const caret = { line, character };
-    const declaration = queryDslEvaluationResult(semantic, caret);
+    const callers = publishedRootsForDependency?.(document);
+    if (callers?.length && isSavedModuleRangeConstCaret(callers[0]!.artifact, caret)) {
+      choices = new Map(callers.map(caller => [{
+        label: displayText(caller.document.fileName.split(/[\\/]/).at(-1) ?? caller.document.fileName),
+        detail: displayText(caller.document.fileName)
+      }, caller]));
+      picker.items = [...choices.keys()];
+      picker.activeItems = picker.items.slice(0,1);
+      picker.placeholder = text.rootPick;
+      picker.busy = false;
+      const picked = await new Promise<Candidate | undefined>(resolve => { resolveRoot = resolve; });
+      resolveRoot = undefined;
+      choices = undefined;
+      if (!picked || !selectionIsCurrent() || !picked.isCurrent()) return close();
+      selectedRoot = picked;
+      picker.items = [];
+      picker.value = "";
+      picker.busy = true;
+      picker.placeholder = text.busy;
+    }
+    proof = capture(selectedRoot?.document ?? document);
+    if (!selectionIsCurrent()) return close();
+    if (!proof || selectedRoot && (proof.graphAuthority?.snapshot !== selectedRoot.snapshot ||
+        proof.semantic.compiled !== selectedRoot.compiled)) return setReason(text.unavailable);
+    const semantic = proof.semantic.compiled;
+    const declaration = selectedRoot ? null : queryDslEvaluationResult(semantic, caret);
     const graph = proof.graphAuthority;
     const condition = declaration || graph ? null : queryDslConditionEvaluationResult(semantic, caret);
     const drawable = declaration || condition || graph ? null : queryDslDrawableNumericEvaluationResult(semantic, caret);
@@ -466,7 +508,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const directConstruction = graph ? null : queryDslDirectConstructionEvaluationResult(semantic, caret);
     const geometryOffset = namedDrawable?.offset ?? immutable?.offset ?? materialized?.offset ?? directConstruction?.offset;
     const local = graph ? null : queryDslLocalRangeInspectionSite(semantic, caret);
-    const moduleSites = graph || local ? null : queryDslLocalModuleRangeConstInstances(semantic, caret);
+    const moduleSites = selectedRoot ? queryDslSavedModuleRangeConstInstances(semantic, selectedRoot.artifact, caret)
+      : graph || local ? null : queryDslLocalModuleRangeConstInstances(semantic, caret);
     const batch = moduleSites && parseModuleLoopInspectionBatchSelector({
       kind:"module-instances", instances:moduleSites.map(localLoopInspectionSelectorFor)
     }) || undefined;
@@ -490,6 +533,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       flight.allowRustFallback !== allowRustFallback || !sameScalarInspectionSelector(flight.selector, selector) ||
       !sameLocalLoopInspectionSelector(flight.loop, loop) ||
       !sameModuleLoopInspectionBatchSelector(flight.batch, batch) ||
+      flight.externalDocument !== (selectedRoot ? document : undefined) ||
       !sameSelectedModuleInstances(flight.selectedModuleInstanceIds, selectedModuleInstanceIds))) {
       await flight.result;
       if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
@@ -501,7 +545,9 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     const active = flight ?? start(proof, selector, allowRustFallback, selectionIsCurrent, selectedModuleInstanceIds,
       loop ? { caret, selector: loop } : undefined,
-      batch ? { caret, selector: batch } : undefined);
+      batch ? { caret, selector: batch,
+        ...(selectedRoot ? {external:{artifact:selectedRoot.artifact,isCurrent:selectedRoot.isCurrent}} : {}) } : undefined,
+      selectedRoot ? document : undefined);
     active.waiter = selectionIsCurrent;
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
@@ -520,7 +566,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
         const runtimeId = child.selector.moduleInstanceId;
         const origin = runtimeId ? semantic.moduleMaterialization?.originByRuntimeElementId.get(runtimeId) : undefined;
         const name = origin?.kind === "moduleInstance"
-          ? semantic.moduleSemanticAnalysis?.instancesByStatementId.get(origin.sourceStatementId)?.name : undefined;
+          ? (semantic.moduleRuntimeContext?.instanceFor(origin.sourceIdentity) ??
+            semantic.moduleSemanticAnalysis?.instancesByStatementId.get(origin.sourceStatementId))?.name : undefined;
         if (!name) return setReason(text.noValue);
         for (const row of child.rows) {
           rows.push(row);

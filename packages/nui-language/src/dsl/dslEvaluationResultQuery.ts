@@ -1,3 +1,5 @@
+import type { DocumentId } from "../document/multiDocumentPrimitives";
+import type { MultiDocumentSourceArtifact } from "../document/multiDocumentImportGraph";
 import { proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
 import { materializedRuntimeElementId, type ModuleOrigin } from "./moduleMaterialization";
 import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
@@ -1260,11 +1262,12 @@ const selectionForInitializer = (
   return { node: match.node, tokenSpan: matchedSpan, path: path.reverse() };
 };
 
-const locateCaret = (compiled: CompiledDslDocument, caret: { line: number; character: number }) => {
+const locateCaretInSource = (
+  map: CompiledDslDocument["spans"]["sourceMap"], statements: CompiledDslDocument["statements"],
+  caret: { line: number; character: number }
+) => {
   if (!Number.isInteger(caret.line) || !Number.isInteger(caret.character) ||
       caret.line < 0 || caret.character < 0) return null;
-  const { spans, statements } = compiled;
-  const map = spans.sourceMap;
   const line = caret.line + 1;
   const logical = map.statements[lowerBound(map.statements.length, (i) => map.statements[i]!.range.endLine < line)];
   if (!logical || line < logical.range.startLine) return null;
@@ -1286,6 +1289,9 @@ const locateCaret = (compiled: CompiledDslDocument, caret: { line: number; chara
   const end = lowerBound(statements.length, (i) => startAt(i) <= logical.range.from);
   return { map, logical, offset, local, start, end };
 };
+
+const locateCaret = (compiled: CompiledDslDocument, caret: {line: number; character: number}) =>
+  locateCaretInSource(compiled.spans.sourceMap, compiled.statements, caret);
 
 export type DslPointEvaluationResultTarget = {
   elementId: string;
@@ -2238,9 +2244,14 @@ export type DslLocalRangeInspectionSite = {
 };
 
 const authoredLocalModuleRangeConst = (
-  compiled: CompiledDslDocument, site: NonNullable<ReturnType<typeof locateCaret>>, headerIndex: number
+  compiled: CompiledDslDocument, site: NonNullable<ReturnType<typeof locateCaret>>, headerIndex: number,
+  saved?: MultiDocumentSourceArtifact
 ) => {
-  const { statements, statementMap, bindingVersions, moduleMaterialization: materialization } = compiled;
+  const { bindingVersions, moduleMaterialization: materialization } = compiled;
+  const statements = saved?.parsed.statements ?? compiled.statements;
+  const statementMap = saved ? compiled.moduleRuntimeContext?.documentFor(saved.source.documentId)?.statementMap : compiled.statementMap;
+  const savedDocumentId: DocumentId | undefined = saved?.source.documentId;
+  const logicalStatements = saved?.parsed.logicalStatementByRangeFrom ?? compiled.spans.logicalStatementByRangeFrom;
   const declaration = statements[site.start];
   const header = statements[headerIndex];
   const definitionIndex = header?.enclosing?.statementIndex;
@@ -2250,27 +2261,30 @@ const authoredLocalModuleRangeConst = (
       declaration?.kind !== "typedDeclaration" || declaration.bindingKind !== "const" ||
       declaration.enclosing?.statementIndex !== headerIndex || declaration.valueType?.kind !== "number" ||
       !declaration.nameSpan || !declaration.payloadSpans.initializer ||
-      compiled.spans.logicalStatementByRangeFrom.get(declaration.documentRange.from) !== site.logical ||
+      logicalStatements.get(declaration.documentRange.from) !== site.logical ||
       !statementMap || !bindingVersions?.requiresExecutionOrdering ||
       !materialization) return null;
   const authoredIds = statementMap.statementIdByStatementIndex;
   const declarationId = authoredIds?.get(site.start);
   const loopId = authoredIds?.get(headerIndex);
   const definitionId = authoredIds?.get(definitionIndex);
-  const definition = definitionId && compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(definitionId);
+  const definition = definitionId && (savedDocumentId
+    ? compiled.moduleRuntimeContext?.definitionFor({documentId:savedDocumentId,localIdentity:definitionId})
+    : compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(definitionId));
   if (!declarationId || !loopId || !definition || definition.statementIndex !== definitionIndex ||
       statementMap.statementIndexByStatementId?.get(declarationId) !== site.start ||
       statementMap.statementIndexByStatementId?.get(loopId) !== headerIndex) return null;
 
   return { declaration, initializer: declaration.payloadSpans.initializer, nameSpan: declaration.nameSpan,
-    site, headerIndex, definition, declarationId, loopId, bindingVersions, materialization };
+    site, headerIndex, definition, declarationId, loopId, bindingVersions, materialization, savedDocumentId };
 };
 
 const proveLocalModuleRangeConstForInstance = (
   compiled: CompiledDslDocument, authored: NonNullable<ReturnType<typeof authoredLocalModuleRangeConst>>,
   instance: ProvenDefinitionInstance
 ): DslLocalRangeInspectionSite | null => {
-  const { site, initializer, nameSpan, headerIndex, definition, declarationId, loopId, bindingVersions, materialization } = authored;
+  const { site, initializer, nameSpan, headerIndex, definition, declarationId, loopId, bindingVersions,
+    materialization, savedDocumentId } = authored;
   const moduleInstanceId = instance.ids[0];
   if (instance.path.length !== 1 || !moduleInstanceId) return null;
   const instanceOrigin = materialization.originByRuntimeElementId.get(moduleInstanceId);
@@ -2282,8 +2296,11 @@ const proveLocalModuleRangeConstForInstance = (
   const owner = compiled.moduleForGroupExecutionOwnerByElementId?.get(ownerElementId);
   if (origin?.kind !== "moduleBody" || origin.sourceStatementId !== loopId ||
       origin.sourceStatementIndex !== headerIndex || origin.moduleDefinitionStatementId !== definition.statementId ||
-      !sameRuntimePath(origin.instancePath, instance.path) || owner?.elementId !== ownerElementId ||
-      !owner.iterationBindingId) return null;
+      !sameRuntimePath(origin.runtimeInstancePath ?? origin.instancePath, instance.path) || owner?.elementId !== ownerElementId ||
+      !owner.iterationBindingId ||
+      (savedDocumentId !== undefined && (origin.sourceDocumentId !== savedDocumentId ||
+        !sameQualifiedIdentity(origin.sourceIdentity,{documentId:savedDocumentId,localIdentity:loopId}) ||
+        !sameQualifiedIdentity(origin.moduleDefinitionIdentity,definition.identity)))) return null;
 
   const bindingId = moduleScalarBindingIdFor(instance.path, definition.statementId, declarationId);
   const statementId = moduleScalarDeclarationVersionIdFor(instance.path, definition.statementId, declarationId);
@@ -2346,7 +2363,12 @@ export const queryDslLocalModuleRangeConstInstances = (
   const loopIndex = compiled.statements[site.start]?.enclosing?.statementIndex;
   if (loopIndex === undefined) return null;
   const authored = authoredLocalModuleRangeConst(compiled, site, loopIndex);
-  if (!authored) return null;
+  return authored ? orderedModuleRangeConstInstances(compiled, authored) : null;
+};
+
+const orderedModuleRangeConstInstances = (
+  compiled: CompiledDslDocument, authored: NonNullable<ReturnType<typeof authoredLocalModuleRangeConst>>
+): readonly DslLocalRangeInspectionSite[] | null => {
   const census = definitionInstanceMetadata(compiled, authored.definition);
   const scalarPositions = authored.materialization.scalarExecutionPositionByRuntimeElementId;
   if (!census?.matches.length || !scalarPositions ||
@@ -2387,6 +2409,46 @@ export const queryDslLocalModuleRangeConstInstances = (
       actual.targetPath.some((step, stepIndex) => !sameInspectionRole(step, expected.targetPath[stepIndex]!));
   })) return null;
   return instances.map(instance => instance.range);
+};
+
+/** Syntax-only preflight for showing the explicit caller-root chooser. */
+export const isSavedModuleRangeConstCaret = (
+  artifact: MultiDocumentSourceArtifact, caret: {line:number;character:number}
+): boolean => {
+  if (artifact.source.kind !== "dependency-saved") return false;
+  const statements = artifact.parsed.statements;
+  const site = locateCaretInSource(artifact.parsed.sourceMap, statements, caret);
+  if (!site || site.end - site.start !== 1) return false;
+  const declaration = statements[site.start];
+  const header = declaration?.enclosing && statements[declaration.enclosing.statementIndex];
+  const definition = header?.enclosing && statements[header.enclosing.statementIndex];
+  const spans = declaration?.kind === "typedDeclaration" && declaration.bindingKind === "const" &&
+    declaration.valueType?.kind === "number" && declaration.nameSpan && declaration.payloadSpans.initializer
+    ? [declaration.nameSpan, declaration.payloadSpans.initializer] : [];
+  return definition?.kind === "moduleDefinition" && header?.kind === "element" &&
+    header.category === "for" && header.type === "forGroup" && header.forSource === undefined &&
+    spans.some(span => classifyDslCaretHit(caretSpan(span),site.local,site.logical.logicalText.length)!=="none");
+};
+
+/** Map an exact saved dependency artifact to one already-selected root's
+ * direct Module owners. This does not select the root or read the saved file. */
+export const queryDslSavedModuleRangeConstInstances = (
+  compiled: CompiledDslDocument, artifact: MultiDocumentSourceArtifact,
+  caret: {line: number; character: number}
+): readonly DslLocalRangeInspectionSite[] | null => {
+  const context = compiled.moduleRuntimeContext;
+  const source = artifact.source;
+  if (!context?.valid || !context.graph.valid || source.kind !== "dependency-saved" ||
+      source.documentId === context.rootDocumentId || context.graph.nodes.get(source.documentId)?.artifact !== artifact ||
+      context.documentFor(source.documentId)?.source !== source ||
+      context.graph.dependencyFingerprints.get(source.documentId) !== source.savedSourceFingerprint ||
+      artifact.parsed.sourceMap.source !== source.normalizedSource ||
+      artifact.parsed.sourceMap.sourceRevision !== 0) return null;
+  const site = locateCaretInSource(artifact.parsed.sourceMap, artifact.parsed.statements, caret);
+  const loopIndex = site && artifact.parsed.statements[site.start]?.enclosing?.statementIndex;
+  if (!site || site.end - site.start !== 1 || loopIndex == null) return null;
+  const authored = authoredLocalModuleRangeConst(compiled, site, loopIndex, artifact);
+  return authored ? orderedModuleRangeConstInstances(compiled, authored) : null;
 };
 
 /** A root numeric range or compiler-resolved primitive collection, plus its

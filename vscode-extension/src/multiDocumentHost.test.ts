@@ -9644,3 +9644,69 @@ it("#2131 native Definition and References use the direct import file identity",
     host.dispose();
   }
 });
+
+it("#2468 D3 lists only published exact open caller roots without reading files or starting a graph", async () => {
+  const folder = mkdtempSync(join(realpathSync(tmpdir()), "nui-2468-d3-"));
+  const library = "nui 1\nexport module Mark(tag: number) {\n  for i in range(min: 0, max: 1, step: 1) {\n    const selected: number = i + tag * 10 + 12\n    point P = coordinate(x: selected, y: tag)\n  }\n}";
+  const extra = "nui 1\nexport module Extra() {\n  point Origin = coordinate(x: 0, y: 0)\n}";
+  for (const [name, contents] of [["parts",library],["a-only",extra],["b-only",extra]]) {
+    const path = join(folder, name + ".nui");
+    writeFileSync(path, contents!);
+    mocks.files.set(path, encoder.encode(contents!));
+  }
+  const parts = documentFor(join(folder,"parts.nui"),library);
+  const a = documentFor(join(folder,"a.nui"),[
+    "nui 1",'import "./parts.nui" as lib','import "./a-only.nui" as extra',
+    "instance First = lib::Mark(tag: 0)","instance Second = lib::Mark(tag: 1)"
+  ].join("\n"));
+  const b = documentFor(join(folder,"b.nui"),[
+    "nui 1",'import "./parts.nui" as lib','import "./b-only.nui" as extra',
+    "instance Third = lib::Mark(tag: 2)"
+  ].join("\n"));
+  const unrelated = documentFor(join(folder,"unrelated.nui"),"nui 1\nconst Other: number = 12");
+  const pretendRoot = documentFor(join(folder,"never-published.nui"),a.getText());
+  mocks.textDocuments = [parts, a, b, unrelated];
+  const host = createVscodeModuleMultiDocumentHost();
+  host.start();
+  try {
+    await vi.waitFor(() => {
+      for (const root of [a, b]) {
+        const diagnostic = host.diagnosticsStateFor(asTextDocument(root));
+        expect(diagnostic).toMatchObject({status:"current",owner:"multi-document"});
+        if (diagnostic.status !== "current" || diagnostic.owner !== "multi-document") throw new Error("missing published graph");
+        expect(diagnostic.snapshot.graph.diagnostics).toEqual([]);
+        expect(host.captureGraphScalarEvaluation(asTextDocument(root))).not.toBeNull();
+      }
+    });
+    mocks.textDocuments.push(pretendRoot);
+    const filesystem = vi.spyOn(realpathSync,"native");
+    const read = vi.spyOn(vscode.workspace.fs,"readFile");
+    read.mockClear();
+    const candidates = host.publishedScalarInspectionRootsForDependency(asTextDocument(parts));
+    expect(candidates?.map(candidate=>candidate.document)).toEqual([a,b]);
+    expect(candidates?.every(candidate=>candidate.artifact.source.kind==="dependency-saved" && candidate.isCurrent())).toBe(true);
+    const {queryDslSavedModuleRangeConstInstances} = await import("../../packages/nui-language/src/dsl/dslEvaluationResultQuery");
+    const [aRoot,bRoot] = candidates!;
+    const wanted = {line:3,character:12};
+    const forA = queryDslSavedModuleRangeConstInstances(aRoot!.compiled,aRoot!.artifact,wanted);
+    const forB = queryDslSavedModuleRangeConstInstances(bRoot!.compiled,bRoot!.artifact,wanted);
+    expect(forA?.map(site=>site.expression)).toEqual(["i + tag * 10 + 12","i + tag * 10 + 12"]);
+    expect(forB?.map(site=>site.expression)).toEqual(["i + tag * 10 + 12"]);
+    expect(forA?.every(site=>!forB?.some(other=>other.moduleInstanceId===site.moduleInstanceId))).toBe(true);
+    expect(queryDslSavedModuleRangeConstInstances(aRoot!.compiled,{...aRoot!.artifact},wanted)).toBeNull();
+    expect(filesystem).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    filesystem.mockRestore();
+    const selected = host.captureGraphScalarEvaluation(candidates![0]!.document);
+    expect(selected?.snapshot).toBe(candidates![0]!.snapshot);
+    rmSync(join(folder,"b-only.nui"));
+    expect(await selected?.verifySaved(()=>true)).toBe(true);
+    expect(await host.captureGraphScalarEvaluation(asTextDocument(b))?.verifySaved(()=>true)).toBe(false);
+    parts.isDirty = true;
+    expect(candidates?.every(candidate=>!candidate.isCurrent())).toBe(true);
+    expect(host.publishedScalarInspectionRootsForDependency(asTextDocument(parts))).toBeNull();
+  } finally {
+    host.dispose();
+    rmSync(folder,{recursive:true,force:true});
+  }
+});

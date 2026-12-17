@@ -7,7 +7,7 @@ import { compileDslDocument, createModuleRuntimeContext, queryDslLocalImmutableP
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
-import type { VscodeGraphScalarEvaluationAuthority } from "./multiDocumentHost";
+import type { VscodeGraphScalarEvaluationAuthority, VscodeMultiDocumentHost } from "./multiDocumentHost";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, evaluationResultToPayload, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import type { EvaluateDocumentInput } from "../../src/geometry/rustEvaluationInput";
@@ -75,7 +75,10 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number = width", language = "en", authored?: true, allowDocumentedDetail = false, allowAuxiliary = false) {
+function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number = width", language = "en", authored?: true,
+  allowDocumentedDetail = false, allowAuxiliary = false,
+  publishedRootsForDependency?: VscodeMultiDocumentHost["publishedScalarInspectionRootsForDependency"]
+) {
   const host = {};
   const createDocument = (source: string) => ({
     languageId: "nui", fileName: "/tmp/inspection.nui", version: 1,
@@ -103,8 +106,8 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
     .mockImplementation(async input => payload(input));
   const sharedProcess = { request, dispose: vi.fn() };
   const rust = { get: vi.fn(() => sharedProcess) };
-  const authority = vi.fn((): { host: object; rootGeneration: number; session: typeof session;
-    graphAuthority?: VscodeGraphScalarEvaluationAuthority } | null =>
+  const authority = vi.fn<(document?: vscode.TextDocument) => { host: object; rootGeneration: number; session: typeof session;
+    graphAuthority?: VscodeGraphScalarEvaluationAuthority } | null>(() =>
     ({ host, rootGeneration: fixture.generation, session: liveSession }));
   const pickers: Array<ReturnType<typeof pickerFor>> = [];
   function pickerFor() {
@@ -128,7 +131,7 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
             expect(typeof item.copy).toBe("string");
             expect(item.description).toMatch(/^= (?![= ]).+/u);
             if (!allowDocumentedDetail) expect(item.detail).toBeUndefined();
-          } else if (allowAuxiliary && item.alwaysShow) {
+          } else if (allowAuxiliary && item.alwaysShow || publishedRootsForDependency && item.detail) {
             expect(item.description).toBeUndefined();
           } else {
             expect(item.label).toBe(language.startsWith("ja") ? "閉じる" : "Close");
@@ -156,6 +159,7 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
   const feature = registerVscodeShowEvaluationResultFeature({
     activeSourceEditor: () => fixture.active ? fixture.editor as unknown as vscode.TextEditor : undefined,
     authorityFor: authority,
+    publishedRootsForDependency,
     rustProcessOwner: rust as never,
     language: () => language
   });
@@ -3101,5 +3105,85 @@ it("#2468 D2 never mixes a different Module definition into the selected single 
       {label:"12",detail:"First · Iteration 1 (0)"},{label:"13",detail:"First · Iteration 2 (1)"}
     ]);
     expect(mocks.clipboard).not.toHaveBeenCalled();
+  } finally { rust.dispose(); }
+});
+
+it("#2468 D3 explicitly chooses one published caller root for a saved external Source", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  const library = [
+    "nui 1","export module Mark(tag: number) {","  for i in range(min: 0, max: 1, step: 1) {",
+    "    const selected: number = i + tag * 10 + 12","    point P = coordinate(x: selected, y: tag)","  }","}"
+  ].join("\n");
+  const dependency = documentIdFromHost("file:///tmp/parts.nui");
+  type Candidate = NonNullable<ReturnType<VscodeMultiDocumentHost["publishedScalarInspectionRootsForDependency"]>>[number];
+  let candidates: Candidate[] = [];
+  const ctx = setup(library,"en",true,true,true,()=>candidates);
+  const makeRoot = async (file: string, tags: number[]) => {
+    const source = ['nui 1','import "./parts.nui" as lib',
+      ...tags.map(tag=>`instance Item${tag} = lib::Mark(tag: ${tag})`)].join("\n");
+    const path = `/tmp/${file}.nui`;
+    const uri = `file://${path}`;
+    const document = {...ctx.createDocument(source),fileName:path,uri:{scheme:"file",toString:()=>uri}} as unknown as vscode.TextDocument;
+    const session = createLanguageAnalysisSession(source,{stagedRootScalarReferenceRoles:true});
+    const root = {kind:"root-current" as const,documentId:documentIdFromHost(uri),
+      sourceRevision:session.getSourceRevision(),normalizedSource:source};
+    const graph = await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],
+      loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",documentId:dependency,
+        savedSourceFingerprint:savedSourceFingerprintFromHost("same-test-saved-library"),normalizedSource:library}})}});
+    const rootArtifact = graph.nodes.get(root.documentId)!.artifact;
+    const context = createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+    const compiled = compileDslDocument(source,{preparsed:rootArtifact.parsed,sourceRevision:root.sourceRevision,
+      assignedStatementIds:rootArtifact.statementIdByStatementIndex,moduleRuntimeContext:context,stagedRootScalarReferenceRoles:true});
+    if (!context.valid || !isLastGoodDslDocument(compiled)) throw new Error("invalid external Module fixture");
+    const snapshot = {documentVersion:1,rootGeneration:1,graphRevision:1,graph,compiled,diagnostics:[]};
+    const verifySaved = vi.fn(async (current:()=>boolean)=>current());
+    const graphAuthority: VscodeGraphScalarEvaluationAuthority = {snapshot,compiled,session,isCurrent:()=>true,verifySaved};
+    const candidate: Candidate = {document,documentId:root.documentId,snapshot,compiled,
+      artifact:graph.nodes.get(dependency)!.artifact,isCurrent:()=>true};
+    return {candidate,graphAuthority,verifySaved};
+  };
+  try {
+    const roots = [await makeRoot("a",[0,1]),await makeRoot("b",[2])];
+    candidates = roots.map(root=>root.candidate);
+    mocks.documents = [ctx.fixture.doc as unknown as vscode.TextDocument,...candidates.map(candidate=>candidate.document)];
+    ctx.authority.mockImplementation(document=>{
+      const selected = roots.find(root=>root.candidate.document===document);
+      return selected ? {host:{},rootGeneration:1,session:selected.graphAuthority.session,graphAuthority:selected.graphAuthority} : null;
+    });
+    ctx.request.mockImplementation(wire=>rust.evaluateInput(wire));
+    ctx.fixture.editor.selection.active = {line:3,character:12};
+
+    const cancelled = ctx.run();
+    expect(ctx.pickers[0]!.items.map(item=>item.label)).toEqual(["a.nui","b.nui"]);
+    expect(ctx.authority).not.toHaveBeenCalled();
+    expect(ctx.request).not.toHaveBeenCalled();
+    ctx.pickers[0]!.esc();
+    await cancelled;
+    expect(ctx.request).not.toHaveBeenCalled();
+    expect(roots.every(root=>root.verifySaved.mock.calls.length===0)).toBe(true);
+
+    const chooseA = ctx.run();
+    ctx.pickers[1]!.select(0); ctx.pickers[1]!.accept();
+    await chooseA;
+    expect(ctx.pickers[1]!.items.map(item=>item.label)).toEqual(["12","13","22","23"]);
+    expect(ctx.request).toHaveBeenCalledTimes(1);
+    expect(roots[0]!.verifySaved).toHaveBeenCalledTimes(2);
+    expect(roots[1]!.verifySaved).not.toHaveBeenCalled();
+    expect(ctx.authority.mock.calls.map(([document])=>document)).toEqual([roots[0]!.candidate.document]);
+    ctx.pickers[1]!.esc();
+
+    candidates = [roots[1]!.candidate];
+    const chooseB = ctx.run();
+    expect(ctx.pickers[2]!.items.map(item=>item.label)).toEqual(["b.nui"]);
+    expect(ctx.request).toHaveBeenCalledTimes(1);
+    ctx.pickers[2]!.select(0); ctx.pickers[2]!.accept();
+    await chooseB;
+    expect(ctx.pickers[2]!.items.map(item=>item.label)).toEqual(["32","33"]);
+    expect(ctx.request).toHaveBeenCalledTimes(2);
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    expect(roots[0]!.verifySaved).toHaveBeenCalledTimes(2);
+    expect(roots[1]!.verifySaved).toHaveBeenCalledTimes(2);
   } finally { rust.dispose(); }
 });

@@ -1,4 +1,5 @@
-import { queryDslLocalModuleRangeConstInstances } from "../../packages/nui-language/src/dsl/dslEvaluationResultQuery";
+import type { MultiDocumentSourceArtifact } from "../../packages/nui-language/src/document/multiDocumentImportGraph";
+import { queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances } from "../../packages/nui-language/src/dsl/dslEvaluationResultQuery";
 import { localLoopInspectionSelectorFor, type LocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionCapture";
 import { parseLocalLoopInspectionSelector, sameLocalLoopInspectionSelector, parseModuleLoopInspectionBatchSelector, sameModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../../src/scalars/localLoopInspectionPayload";
 import { isCurrentDrawableNumericInspectionSelector, isCurrentDrawableNumericLiteralInspectionSelector, isCurrentTransformationNumericInspectionSelector, materializedRuntimeElementId, queryDslLocalRangeInspectionSite, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
@@ -51,7 +52,8 @@ export type NuiRuntimeEvaluationRequest = {
   graphAuthority?: VscodeGraphScalarEvaluationAuthority;
   inspectionSelector?: ScalarInspectionSelector;
   localLoopInspection?: { caret: { line: number; character: number }; selector: LocalLoopInspectionSelector };
-  moduleLoopInspection?: { caret: {line: number; character: number}; selector: ModuleLoopInspectionBatchSelector };
+  moduleLoopInspection?: {caret: {line: number; character: number}; selector: ModuleLoopInspectionBatchSelector;
+    external?: {artifact: MultiDocumentSourceArtifact; isCurrent: () => boolean} };
   selectedModuleInstanceIds?: readonly string[];
   allowRustFallback?: boolean;
   isCancelled?: () => boolean;
@@ -209,9 +211,13 @@ export class NuiRuntimeEvaluationService {
     const batchRequest = request.moduleLoopInspection;
     let moduleLoopInspectionBatchSelector: ModuleLoopInspectionBatchSelector | undefined;
     if (batchRequest) {
-      if (graph || loopRequest || request.inspectionSelector || request.selectedModuleInstanceIds) return undefined;
+      const external = batchRequest.external;
+      if (Boolean(graph) !== Boolean(external) || (external && !external.isCurrent()) ||
+          loopRequest || request.inspectionSelector || request.selectedModuleInstanceIds) return undefined;
       const selector = parseModuleLoopInspectionBatchSelector(batchRequest.selector);
-      const sites = selector && queryDslLocalModuleRangeConstInstances(compiled, batchRequest.caret);
+      const sites = selector && (external
+        ? queryDslSavedModuleRangeConstInstances(compiled, external.artifact, batchRequest.caret)
+        : queryDslLocalModuleRangeConstInstances(compiled, batchRequest.caret));
       const expected = sites && parseModuleLoopInspectionBatchSelector({
         kind:"module-instances", instances:sites.map(localLoopInspectionSelectorFor)
       });
