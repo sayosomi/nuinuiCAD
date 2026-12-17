@@ -2364,7 +2364,10 @@ impl InspectionFrame {
         attempted_nodes: usize,
     ) -> Option<Self> {
         let root_key = identity(root);
-        known.is_none_or(|known| root_key == known.0).then(|| Self {
+        if known.is_some_and(|(known_root, _)| root_key != known_root) {
+            return None;
+        }
+        Some(Self {
             root: root_key,
             target: known.map_or(0, |known| known.1),
             nodes: HashMap::new(),
