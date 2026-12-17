@@ -140,6 +140,30 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
 
   afterAll(() => rustStdio?.dispose());
 
+  const expectAuthoredIterationAliasTarget = (
+    fixture: EvaluationFixture,
+    mark: EvaluationFixture["elements"][number],
+    loop: EvaluationFixture["elements"][number],
+    alias: { statementId: string },
+    parameterKey: string
+  ) => {
+    const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+    const origin = fixture.compiled?.doc.moduleMaterialization?.originByRuntimeElementId.get(loop.id);
+    expect(origin?.kind).toBe("moduleBody");
+    const path = origin!.runtimeInstancePath ?? origin!.instancePath;
+    const occurrence = { sourceStatementId: alias.statementId, instancePath: path };
+    const parameter = input.geometryInputTargets?.find(entry => entry.elementId === mark.id)?.parameters
+      .find(value => value.parameterKey === parameterKey);
+    const target = Array.isArray(parameter?.target) ? parameter.target[0] : parameter?.target;
+    expect(target).toMatchObject({ kind: "geometryValue", occurrence });
+    expect(input.geometryValueProgram?.find(entry =>
+      geometryValueOccurrenceKey(entry.occurrence) === geometryValueOccurrenceKey(occurrence))?.construction).toMatchObject({
+      kind: "reference",
+      target: { kind: "geometryValueForBinder", statementId: origin!.sourceStatementId,
+        binderId: `module-iteration:${[...path, origin!.sourceStatementId].map(part => `${part.length}:${part}`).join("")}` }
+    });
+  };
+
   it.each([[false, "item"], [true, "renamedItem"]] as const)("#2495 preserves Module geometry binder aliases (with independent carry=%s)", async (ordered, binder) => {
     const fixture = fixtureFromSource([
       "nui 1",
@@ -166,6 +190,14 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       entry.construction.target.kind === "geometryValueForBinder") ?? [];
     expect(aliasPlans).toHaveLength(3);
     expect(new Set(aliasPlans.map(entry => geometryValueOccurrenceKey(entry.occurrence))).size).toBe(3);
+    const alias = [...fixture.compiled!.doc.moduleSemanticAnalysis!.definitionsByStatementId.values()]
+      .find(definition => definition.name === "Scan")!.localGeometryValues.find(value => value.name === "typed")!;
+    for (const instanceName of ["First", "Second", "Empty"]) {
+      const instance = elementNamed(fixture, instanceName);
+      const loop = fixture.elements.find(e => e.type === "forGroup" && e.parentGroupId === instance.id)!;
+      const mark = fixture.elements.find(e => e.name === "Mark" && e.parentGroupId === loop.id)!;
+      expectAuthoredIterationAliasTarget(fixture, mark, loop, alias, "startPoint");
+    }
     const { reference, rust, referencePayload, rustPayload } = await evaluateBoth(fixture);
     for (const [result, payload] of [[reference, referencePayload], [rust, rustPayload]] as const) {
       const actual: [string, number, number, number][] = [];
@@ -259,6 +291,43 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     expect(compile("    const typed: path = item", offset, [
       "line Leak = offset(sources: [First.typed], distance: 2, side: @left, closed: false)"
     ])).toThrow("module-undefined-export");
+  });
+
+  it("#2495 distinguishes same-spelling aliases in separate Module loop scopes", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1", "module Scan(left: point[], right: point[]) {",
+      "  for item in left {", "    const typed: point = item",
+      "    line Left = segment(start: typed, end: (100, 0))", "  }",
+      "  for item in right {", "    const typed: point = item",
+      "    line Right = segment(start: typed, end: (100, 0))", "  }", "}",
+      "instance One = Scan(left: [(1, 2)], right: [(31, 32)])"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const aliases = [...fixture.compiled!.doc.moduleSemanticAnalysis!.definitionsByStatementId.values()]
+      .find(definition => definition.name === "Scan")!.localGeometryValues.filter(value => value.name === "typed");
+    expect(aliases).toHaveLength(2);
+    for (const [index, name] of ["Left", "Right"].entries()) {
+      const mark = elementNamed(fixture, name);
+      const loop = fixture.elements.find(e => e.id === mark.parentGroupId)!;
+      expectAuthoredIterationAliasTarget(fixture, mark, loop, aliases[index]!, "startPoint");
+    }
+    const { reference, rust } = await evaluateBoth(fixture);
+    for (const result of [reference, rust]) {
+      expect(generatedLinesFor(fixture, result, "Left").map(({ geometry }) => [geometry.start.x, geometry.start.y])).toEqual([[1, 2]]);
+      expect(generatedLinesFor(fixture, result, "Right").map(({ geometry }) => [geometry.start.x, geometry.start.y])).toEqual([[31, 32]]);
+      expect(result.errors).toEqual([]);
+    }
+  });
+
+  it("#2495 does not resolve a missing name through an adjacent valid alias", () => {
+    const source = [
+      "nui 1", "module Scan(items: point[]) {", "  for item in items {",
+      "    const typed: point = item",
+      "    line Mark = segment(start: missing, end: (100, 0))", "  }", "}",
+      "instance One = Scan(items: [(1, 2)])"
+    ].join("\n");
+    expect(() => fixtureFromSource(source, true)).toThrow("module-undefined-geometry-reference");
   });
 
   type ExpectedOccurrence = [indices: number[], xy: number[]];
