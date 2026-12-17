@@ -3065,3 +3065,37 @@ it("#2200 S14 refuses the same-shaped const with a different declared type or oc
   }
   expect(read(9, "Alias#end")).toBeNull();
 });
+
+it("#2200 bounds cumulative relative-path work across real lexical ancestor and prefix lookups", () => {
+  const exercise = (depth: number, groups: number, local: boolean, extraBucketWork = 0) => {
+    const inner = Array.from({ length: groups }, (_, i) => `G${i}`);
+    const relative = [...inner, "P"].join("::");
+    const defs = (x: number) => [...inner.map(name => `group ${name} {`), `point P = coordinate(x: ${x}, y: 6)`,
+      ...inner.map(() => "}")];
+    const before = ["nui 1", ...defs(4), ...Array.from({ length: depth }, (_, i) => `group A${i} {`), ...(local ? defs(8) : [])];
+    const use = `line Use = segment(start: ${relative}, end: (0,0))`;
+    const doc = compiled([...before, use, ...Array.from({ length: depth }, () => "}")].join("\n"), true);
+    const original = doc.sourceLexicalNamespace!;
+    const scope = original.scopeIndex.scopeOfStatement.get(before.length)!;
+    const declarationsByScopeAndName = new Map(original.declarationsByScopeAndName);
+    if (extraBucketWork) {
+      const names = new Map(declarationsByScopeAndName.get(scope));
+      const entry = names.get(inner[0])![0]!;
+      const separateNamespace = Array.from({ length: extraBucketWork }, () => ({ ...entry, kind: "style" as const }));
+      names.set(inner[0], [entry, ...separateNamespace]);
+      declarationsByScopeAndName.set(scope, names);
+    }
+    const result = queryDslSegmentPointOperandEvaluationResult({
+      ...doc, sourceLexicalNamespace: { ...original, declarationsByScopeAndName }
+    }, {
+      line: before.length, character: use.indexOf(relative)
+    });
+    const points = doc.statements.flatMap((statement, index) => statement.name === "P"
+      ? [doc.statementMap!.elementIdByStatementIndex.get(index)] : []);
+    return { result, pointId: points.at(-1) };
+  };
+  const control = exercise(115, 65, true);
+  expect(control.result).toMatchObject({ pointId: control.pointId, endpoint: "start" });
+  expect(exercise(115, 65, true, 150).result).toBeNull();
+  expect(exercise(200, 119, false).result).toBeNull();
+});

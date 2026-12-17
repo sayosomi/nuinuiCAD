@@ -8539,3 +8539,41 @@ it("#2200 S14 requires the actual pure line occurrence and successful consumer i
     }
   } finally { await rust.dispose(); }
 });
+
+it("#2200 S13 refuses truly disabled input and a reached onLine error despite a current finite source endpoint", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const disabled of [true, false]) {
+      const source = ["nui 1", `line L = segment(start: (0, 0), end: (${disabled ? 10 : 0}, 0))`,
+        "point At = onLine(from: L#start, distance: 20)"];
+      const fixture = fixtureFromSource(source.join("\n"), true);
+      expect(fixture.compiled!.diagnostics).toEqual([]);
+      const target = queryDslSegmentPointOperandEvaluationResult(fixture.compiled!.doc, {
+        line: 2, character: source[2]!.indexOf("#")
+      });
+      if (target?.consumerForm !== "onLine-endpoint") throw new Error("expected exact authored source endpoint before runtime");
+      const options = optionsFor(fixture);
+      const elements = disabled ? fixture.elements.map(element => element.id === target.derived.sourceId
+        ? { ...element, enabled: false, activity: "disabled" as const } : element) : fixture.elements;
+      const payloads = [evaluateElementsReferencePayload(elements, options),
+        await rust.evaluateInput(buildRustEvaluationInput(elements, options))];
+      for (const payload of payloads) {
+        const evaluation = evaluationPayloadToResult(payload);
+        expect(evaluation.preMutationGeometry?.has(target.elementId)).toBe(false);
+        expect(evaluation.computedGeometry.has(target.elementId)).toBe(false);
+        expect(segmentPointOperandEvaluationResultRows(evaluation, target)).toBeNull();
+        const owner = evaluation.computedGeometry.get(target.derived.sourceId);
+        if (disabled) {
+          expect(evaluation.effectiveEnabledElementIds?.has(target.derived.sourceId)).toBe(false);
+          expect(owner).toBeUndefined();
+        } else {
+          expect(owner).toMatchObject({ kind: "line", elementId: target.derived.sourceId, length: 0,
+            start: { x: 0, y: 0 }, end: { x: 0, y: 0 } });
+          expect(evaluation.errors.some(error => error.elementId === target.elementId)).toBe(true);
+        }
+      }
+    }
+  } finally { await rust.dispose(); }
+});

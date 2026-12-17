@@ -245,7 +245,7 @@ export const isStaticDrawableNumericInspectionNode = (node: TypedScalarExpressio
 
 /** A lowered export can have an ordinary-looking operand but no authored
  * element at this source site. Use the current compiler's canonical maps. */
-const sourceDrawableProof = (compiled: CompiledDslDocument): DrawableProof => {
+const sourceDrawableProof = (compiled: CompiledDslDocument, spendWork?: (units: number) => boolean): DrawableProof => {
   const statements = compiled.statementMap;
   const scopes = compiled.sourceLexicalNamespace?.scopeIndex;
   let remaining = maxInspectionNodes;
@@ -261,7 +261,7 @@ const sourceDrawableProof = (compiled: CompiledDslDocument): DrawableProof => {
     while (valid && scopeId !== null) {
       const scope: { kind: string; parentId: string | null } | undefined =
         scopeId ? scopes?.scopes.get(scopeId) : undefined;
-      if (--remaining < 0 || !scope || (scope.kind !== "root" && scope.kind !== "group")) {
+      if (--remaining < 0 || (spendWork && !spendWork(1)) || !scope || (scope.kind !== "root" && scope.kind !== "group")) {
         valid = false;
         break;
       }
@@ -1551,7 +1551,8 @@ const drawablePublicationKinds = (element: CadElement): readonly DslDrawableEval
   }
 };
 
-const provenOrdinaryScope = (compiled: CompiledDslDocument, index: number, sourceRevision: number): string | null => {
+const provenOrdinaryScope = (compiled: CompiledDslDocument, index: number, sourceRevision: number,
+  spendWork?: (units: number) => boolean): string | null => {
   const namespace = compiled.sourceLexicalNamespace;
   const scope = namespace?.scopeIndex.scopeOfStatement.get(index);
   if (!namespace || !scope) return null;
@@ -1561,6 +1562,7 @@ const provenOrdinaryScope = (compiled: CompiledDslDocument, index: number, sourc
   let ownerId = scope;
   let member = index;
   for (let remaining = maxInspectionNodes; remaining > 0; remaining--) {
+    if (spendWork && !spendWork(1)) return null;
     const owner = scopeIndex.scopes.get(ownerId);
     if (!owner || owner.id !== ownerId || scopeIndex.scopeOfStatement.get(member) !== ownerId ||
         member < owner.entryStatementIndex || member >= owner.exitStatementIndex) return null;
@@ -1582,7 +1584,7 @@ const provenOrdinaryScope = (compiled: CompiledDslDocument, index: number, sourc
 };
 
 const proveOrdinaryDrawableOwner = (compiled: CompiledDslDocument, index: number,
-  category: string, sourceRevision: number, construction = "from") => {
+  category: string, sourceRevision: number, construction = "from", spendWork?: (units: number) => boolean) => {
   const mapping = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   const scope = namespace?.scopeIndex.scopeOfStatement.get(index);
@@ -1591,7 +1593,7 @@ const proveOrdinaryDrawableOwner = (compiled: CompiledDslDocument, index: number
   const element = compiled.sourceElementsByStatementIndex.get(index);
   if (!mapping || mapping.sourceRevision !== sourceRevision || !id || !element || statement?.kind !== "element") return null;
   const sameName = scope && statement.name && namespace?.declarationsByScopeAndName.get(scope)?.get(statement.name);
-  if (!sameName || sameName.length > maxInspectionNodes) return null;
+  if (!sameName || sameName.length > maxInspectionNodes || (spendWork && !spendWork(sameName.length))) return null;
   const authored = sameName.filter(declaration => declaration.kind === "geometry");
   if (authored.length !== 1) return null;
   const declaration = authored[0]!;
@@ -1602,11 +1604,11 @@ const proveOrdinaryDrawableOwner = (compiled: CompiledDslDocument, index: number
       !namespace || !scope || !statementId || !info || !statement.nameSpan ||
       declaration.statementIndex !== index || declaration.statementId !== statementId ||
       element.id !== id || element.type !== statement.type || info.statementIndex !== index ||
-      !sourceDrawableProof(compiled)(id) || declaration.statement !== statement || declaration.scopeId !== scope || declaration.name !== statement.name ||
+      !sourceDrawableProof(compiled, spendWork)(id) || declaration.statement !== statement || declaration.scopeId !== scope || declaration.name !== statement.name ||
       declaration.nameSpan?.start !== statement.nameSpan.start || declaration.nameSpan.end !== statement.nameSpan.end ||
       element.name !== statement.name || mapping.statementIndexByStatementId?.get(statementId) !== index ||
       mapping.statements[index] !== info || mapping.statementRangeById.get(statementId) !== info) return null;
-  if (provenOrdinaryScope(compiled, index, sourceRevision) !== scope) return null;
+  if (provenOrdinaryScope(compiled, index, sourceRevision, spendWork) !== scope) return null;
   return { elementId: id, statementId, statement, scope };
 };
 
@@ -1684,7 +1686,7 @@ export type DslImmutablePointEvaluationResultTarget = Omit<DslPointEvaluationRes
 };
 
 const proveImmutableOccurrence = (compiled: CompiledDslDocument, index: number, kind: "point" | "line" | "path",
-  expectedScope?: string): GeometryValueOccurrence | null => {
+  expectedScope?: string, spendWork?: (units: number) => boolean): GeometryValueOccurrence | null => {
   const statement = compiled.statements[index];
   const mapping = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
@@ -1695,11 +1697,11 @@ const proveImmutableOccurrence = (compiled: CompiledDslDocument, index: number, 
   const scopeId = scopeIndex.scopeOfStatement.get(index);
   const scope = scopeId && scopeIndex.scopes.get(scopeId);
   if (!scope || scopeId !== (expectedScope ?? scopeIndex.rootScopeId) || scope.id !== scopeId ||
-      provenOrdinaryScope(compiled, index, mapping.sourceRevision) !== scopeId) return null;
+      provenOrdinaryScope(compiled, index, mapping.sourceRevision, spendWork) !== scopeId) return null;
   const sameName = namespace.declarationsByScopeAndName.get(scopeId)?.get(statement.name);
   const statementId = mapping.statementIdByStatementIndex?.get(index);
   if (!statementId || mapping.statementIndexByStatementId?.get(statementId) !== index ||
-      !sameName || sameName.length > maxInspectionNodes) return null;
+      !sameName || sameName.length > maxInspectionNodes || (spendWork && !spendWork(sameName.length))) return null;
   const [authored, ...other] = sourceDeclarationsInNamespace(sameName);
   if (!authored || other.length || authored.kind !== "typedDeclaration" || authored.statement !== statement ||
       authored.scopeId !== scopeId || authored.name !== statement.name || authored.statementIndex !== index ||
@@ -2080,7 +2082,7 @@ const ordinaryOperandPath = (source: string) => {
 const proveSegmentPointConstOccurrence = (
   compiled: CompiledDslDocument, owner: NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
   index: number, target: Extract<ModuleGeometrySourceTarget, { kind: "geometryValue" }>,
-  name: string, key: "startPoint" | "endPoint", revision: number
+  name: string, key: "startPoint" | "endPoint", revision: number, spendWork: (units: number) => boolean
 ): GeometryValueOccurrence | null => {
   const namespace = compiled.sourceLexicalNamespace;
   const mapping = compiled.statementMap;
@@ -2088,7 +2090,6 @@ const proveSegmentPointConstOccurrence = (
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const root = namespace?.scopeIndex.rootScopeId;
   if (!namespace || !mapping || !graph || !analysis || !root || owner.scope !== root) return null;
-  let remaining = maxInspectionNodes;
   const sameDependency = (left: ModuleGeometrySourceTarget | null | undefined, right: ModuleGeometrySourceTarget) => {
     if (left?.kind !== right.kind) return false;
     if (left.kind === "sourceGeometry" && right.kind === "sourceGeometry") {
@@ -2105,16 +2106,16 @@ const proveSegmentPointConstOccurrence = (
   const rootPointConst = (candidate: Extract<ModuleGeometrySourceTarget, { kind: "geometryValue" }>) => {
     const { statementIndex, statementId } = candidate;
     const statement = compiled.statements[statementIndex];
-    if (--remaining < 0 || candidate.declaredInterfaceType !== "point" ||
+    if (!spendWork(1) || candidate.declaredInterfaceType !== "point" ||
         candidate.ownerModuleDefinitionStatementId !== null || candidate.ownerModuleDefinitionStatementIndex !== null ||
         candidate.pointKey !== undefined || candidate.stagePath?.length ||
         statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" || statement.exported ||
         statement.valueType?.kind !== "point" || statement.sourceRevision !== revision ||
-        provenOrdinaryScope(compiled, statementIndex, revision) !== root ||
+        provenOrdinaryScope(compiled, statementIndex, revision, spendWork) !== root ||
         mapping.statementIdByStatementIndex?.get(statementIndex) !== statementId ||
         mapping.statementIndexByStatementId?.get(statementId) !== statementIndex) return null;
     const candidates = namespace.declarationsByScopeAndName.get(root)?.get(statement.name);
-    if (!candidates || (remaining -= candidates.length) < 0) return null;
+    if (!candidates || !spendWork(candidates.length)) return null;
     const [authored, ...other] = sourceDeclarationsInNamespace(candidates);
     if (!authored || other.length || authored.kind !== "typedDeclaration" || authored.scopeId !== root ||
         authored.statement !== statement || authored.statementIndex !== statementIndex || authored.statementId !== statementId) return null;
@@ -2129,7 +2130,7 @@ const proveSegmentPointConstOccurrence = (
   };
   const selected = rootPointConst(target);
   if (!selected || selected.statement.name !== name) return null;
-  const lookup = resolveSourceLexicalDeclaration(namespace, index, name);
+  const lookup = resolveSourceLexicalDeclaration(namespace, index, name, spendWork);
   if (lookup.kind !== "resolved" || lookup.declaration.kind !== "typedDeclaration" ||
       lookup.declaration.statement !== selected.statement || lookup.declaration.statementIndex !== target.statementIndex ||
       lookup.declaration.statementId !== target.statementId || lookup.declaration.scopeId !== root) return null;
@@ -2143,7 +2144,7 @@ const proveSegmentPointConstOccurrence = (
   const position = graph.geometryValueExecutionPositionByOccurrence.get(occurrenceKey);
   const dependencies = graph.directByEndpointId.get(`element:${owner.elementId}`);
   if (position === undefined || !Number.isSafeInteger(position) || position < 0 ||
-      !dependencies || (remaining -= dependencies.length) < 0) return null;
+      !dependencies || !spendWork(dependencies.length)) return null;
   const consumerEdge = dependencies.find(edge => edge.kind === "geometry" && edge.requiredness === "required" && !edge.activation &&
     edge.from.kind === "element" && edge.from.id === owner.elementId && edge.from.statementIndex === index &&
     edge.to.kind === "geometry-value" && edge.to.id === occurrenceKey && edge.to.statementIndex === target.statementIndex);
@@ -2173,13 +2174,13 @@ const proveSegmentPointConstOccurrence = (
       loweredSource.kind !== "geometryValue") || loweredSource.geometryType !== "point" ||
       loweredSource.pointKey !== undefined) return null;
   const originEdges = graph.directByEndpointId.get(`geometry-value:${occurrenceKey}`);
-  if (!originEdges || (remaining -= originEdges.length) < 0) return null;
+  if (!originEdges || !spendWork(originEdges.length)) return null;
 
   // Walk only the compiler's existing backward links. Alias chains can
   // lower directly to the terminal drawable stage instead of each alias.
   const visited = new Set([target.statementId]);
   let author = statement;
-  while (--remaining >= 0) {
+  while (spendWork(1)) {
     const referent = reference.target;
     const logical = compiled.spans.logicalStatementByRangeFrom.get(author.documentRange.from);
     const projected = logical && physicalSpanForLogicalRange(compiled.spans.sourceMap, logical, reference.span);
@@ -2196,7 +2197,7 @@ const proveSegmentPointConstOccurrence = (
       if (reference.valueType !== undefined || referent.geometryKind !== "point" || referent.category !== "point" ||
           referent.pointKey !== undefined || referent.stagePath?.length !== 1 || referent.stagePath[0] !== "final" ||
           terminal?.kind !== "element" || terminal.name !== reference.source || terminal.category !== "point" ||
-          provenOrdinaryScope(compiled, referent.statementIndex, revision) !== root ||
+          provenOrdinaryScope(compiled, referent.statementIndex, revision, spendWork) !== root ||
           mapping.statementIdByStatementIndex?.get(referent.statementIndex) !== referent.statementId ||
           !drawable || !isPointElement(drawable) || drawable.type === "materializedPoint" ||
           !sourceDrawableProof(compiled)(drawable.id) || "occurrence" in loweredSource ||
@@ -2254,7 +2255,7 @@ const proveSegmentDerivedPointPublication = (
   compiled: CompiledDslDocument, owner: NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
   index: number, target: Extract<ModuleGeometrySourceTarget, { kind: "sourceGeometry" }>,
   authored: NonNullable<ReturnType<typeof segmentDerivedPointReference>>,
-  name: string, key: "startPoint" | "endPoint" | "endpoint", revision: number
+  name: string, key: "startPoint" | "endPoint" | "endpoint", revision: number, spendWork: (units: number) => boolean
 ): SegmentDerivedPointPublication | null => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace || target.category !== "line" || target.geometryKind !== "line" ||
@@ -2262,11 +2263,11 @@ const proveSegmentDerivedPointPublication = (
   const stage = target.stagePath[0]!;
   const prefix = /^\$prefix:(0|[1-9]\d*)$/.exec(stage);
   if (stage !== "final" && stage !== "base" && (!prefix || Number(prefix[1]) >= index)) return null;
-  const lookup = resolveSourceLexicalDeclaration(namespace, index, authored.name);
+  const lookup = resolveSourceLexicalDeclaration(namespace, index, authored.name, spendWork);
   if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
       lookup.declaration.statementIndex !== target.statementIndex || lookup.declaration.statementId !== target.statementId ||
       lookup.declaration.statement !== compiled.statements[target.statementIndex]) return null;
-  const source = proveOrdinaryDrawableOwner(compiled, target.statementIndex, "line", revision, "segment");
+  const source = proveOrdinaryDrawableOwner(compiled, target.statementIndex, "line", revision, "segment", spendWork);
   if (!source || source.statementId !== target.statementId || source.elementId === owner.elementId ||
       source.statement.exported || source.statement.extractPart || source.statement.opensBlock ||
       compiled.sourceElementsByStatementIndex.get(target.statementIndex)?.type !== "line") return null;
@@ -2288,7 +2289,7 @@ const proveSegmentDerivedPointPublication = (
       overridden.stagePath?.length !== 1 || overridden.stagePath[0] !== stage) return null;
   const stageKey = transformationStageKey(source.elementId, undefined, [stage]);
   const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`element:${owner.elementId}`);
-  if (!edges || edges.length > maxInspectionNodes ||
+  if (!edges || !spendWork(edges.length) ||
       !edges.some(edge => edge.kind === "geometry" && edge.requiredness === "required" && !edge.activation &&
         edge.from.kind === "element" && edge.from.id === owner.elementId && edge.from.statementIndex === index &&
         edge.to.kind === "geometry-stage" && edge.to.id === stageKey && edge.to.ownerId === source.elementId &&
@@ -2298,10 +2299,10 @@ const proveSegmentDerivedPointPublication = (
 };
 
 const hasRequiredFinalOperand = (compiled: CompiledDslDocument, consumerId: string, consumerIndex: number,
-  sourceId: string, sourceIndex: number): boolean => {
+  sourceId: string, sourceIndex: number, spendWork: (units: number) => boolean): boolean => {
   const stageKey = transformationStageKey(sourceId, undefined, ["final"]);
   const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`element:${consumerId}`);
-  return !!edges && edges.length <= maxInspectionNodes &&
+  return !!edges && spendWork(edges.length) &&
     edges.some(edge => edge.kind === "geometry" && edge.requiredness === "required" && !edge.activation &&
       edge.from.kind === "element" && edge.from.id === consumerId && edge.from.statementIndex === consumerIndex &&
       edge.to.kind === "geometry-stage" && edge.to.id === stageKey && edge.to.ownerId === sourceId &&
@@ -2311,14 +2312,15 @@ const hasRequiredFinalOperand = (compiled: CompiledDslDocument, consumerId: stri
 
 const resolveOrdinaryOperandDeclaration = (
   compiled: CompiledDslDocument, namespace: NonNullable<CompiledDslDocument["sourceLexicalNamespace"]>,
-  index: number, path: NonNullable<ReturnType<typeof ordinaryOperandPath>>, revision: number
+  index: number, path: NonNullable<ReturnType<typeof ordinaryOperandPath>>, revision: number, spendWork: (units: number) => boolean
 ) => {
   const { scopeIndex } = namespace;
-  const { lookup, segments } = resolveSourceLexicalPathSegments(namespace, index, path, { authoredRolePath: true });
+  const { lookup, segments } = resolveSourceLexicalPathSegments(namespace, index, path, { authoredRolePath: true, spendWork });
   if (lookup.kind !== "resolved" || segments.length !== path.segments.length ||
       segments.at(-1) !== lookup.declaration ||
       (path.absolute && segments[0]!.scopeId !== scopeIndex.rootScopeId)) return null;
   for (let part = 0; part < segments.length - 1; part++) {
+    if (!spendWork(1)) return null;
     const group = segments[part]!;
     if (group.kind !== "group") return null;
     const opener = compiled.statements[group.statementIndex];
@@ -2339,7 +2341,7 @@ const resolveOrdinaryOperandDeclaration = (
 const provePureSegmentOperandOccurrence = (
   compiled: CompiledDslDocument, owner: NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
   index: number, key: "line1Id" | "line2Id" | "startPoint" | "endPoint" | "endpoint",
-  reference: ModuleGeometryReferenceSemantic, name: string, pointKey?: "start" | "end"
+  reference: ModuleGeometryReferenceSemantic, name: string, spendWork: (units: number) => boolean, pointKey?: "start" | "end"
 ): GeometryValueOccurrence | null => {
   const namespace = compiled.sourceLexicalNamespace;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
@@ -2350,12 +2352,12 @@ const provePureSegmentOperandOccurrence = (
       reference.valueType?.kind !== target.declaredInterfaceType || target.backingTarget !== null ||
       target.ownerModuleDefinitionStatementId !== null || target.ownerModuleDefinitionStatementIndex !== null ||
       target.pointKey !== pointKey || target.stagePath?.length) return null;
-  const declaration = resolveSourceLexicalDeclaration(namespace, index, name);
+  const declaration = resolveSourceLexicalDeclaration(namespace, index, name, spendWork);
   if (declaration.kind !== "resolved" || declaration.declaration.kind !== "typedDeclaration" ||
       declaration.declaration.statement !== compiled.statements[target.statementIndex] ||
       declaration.declaration.statement.sourceRevision !== compiled.spans.sourceMap.sourceRevision ||
       declaration.declaration.statementIndex !== target.statementIndex || declaration.declaration.statementId !== target.statementId) return null;
-  const occurrence = proveImmutableOccurrence(compiled, target.statementIndex, target.declaredInterfaceType);
+  const occurrence = proveImmutableOccurrence(compiled, target.statementIndex, target.declaredInterfaceType, undefined, spendWork);
   const semantic = analysis.geometryValuesByStatementId.get(target.statementId);
   if (!occurrence || occurrence.sourceStatementId !== target.statementId ||
       semantic?.construction?.kind !== "segment" || semantic.backingTarget !== null) return null;
@@ -2366,7 +2368,7 @@ const provePureSegmentOperandOccurrence = (
       lowered.stagePath?.length || lowered.sourceText !== reference.source) return null;
   const id = geometryValueOccurrenceKey(occurrence);
   const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`element:${owner.elementId}`);
-  if (!edges || edges.length > maxInspectionNodes || !edges.some(edge =>
+  if (!edges || !spendWork(edges.length) || !edges.some(edge =>
     edge.kind === "geometry" && edge.requiredness === "required" && !edge.activation &&
     edge.from.kind === "element" && edge.from.id === owner.elementId && edge.from.statementIndex === index &&
     edge.to.kind === "geometry-value" && edge.to.id === id && edge.to.statementIndex === target.statementIndex &&
@@ -2385,6 +2387,9 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
   const revision = map.sourceRevision;
   if (map.source.length > 1_048_576 || end - start > maxInspectionNodes ||
       logical.range.sourceRevision !== revision) return null;
+  let remaining = maxInspectionNodes;
+  const spendWork = (units: number): boolean => (remaining -= units) >= 0;
+  if (!spendWork(end - start)) return null;
   const hits: Array<{
     index: number; span: DslPointEvaluationResultTarget["token"]; valueSpan: DslSpan;
     endpoint: "start" | "end" | "center" | "from" | "line1" | "line2"; name: string; path: ReturnType<typeof ordinaryOperandPath>;
@@ -2398,7 +2403,7 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
     const form = ordinaryOperandConstructions.find(item =>
       statement.category === item.category && statement.construction === item.construction && statement.type === item.type);
     if (!form) continue;
-    if (statement.attrs.length > maxInspectionNodes) return null;
+    if (!spendWork(form.slots.length * (1 + statement.attrs.length))) return null;
     for (const endpoint of form.slots) {
       const attributes = statement.attrs.filter(attr => attr.key === endpoint);
       const attr = attributes[0];
@@ -2406,6 +2411,7 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
       if (attributes.length !== 1 || !attr || !valueSpan ||
           !sameSpan(valueSpan, { start: attr.valueStart, end: attr.valueEnd })) continue;
       const path = ordinaryOperandPath(attr.value);
+      if (path && !spendWork(path.segments.length)) return null;
       const derived = !path && (form.construction === "segment" || form.construction === "onLine")
         ? segmentDerivedPointReference(attr.value) : null;
       if ((!path && !derived) || (form.construction === "onLine" && path && (path.absolute || path.segments.length !== 1))) continue;
@@ -2428,11 +2434,10 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
   const { scopeIndex, declarationsByScope } = namespace;
   const rootScope = scopeIndex.scopes.get(scopeIndex.rootScopeId);
   if (rootScope?.kind !== "root" || rootScope.id !== scopeIndex.rootScopeId || rootScope.parentId !== null) return null;
-  let remaining = maxInspectionNodes - rootScope.childIds.length;
+  if (!spendWork(rootScope.childIds.length)) return null;
   const importFreeScope = (id: string) => {
     const declarations = declarationsByScope.get(id) ?? [];
-    remaining -= declarations.length;
-    return remaining >= 0 && !declarations.some(item => item.kind === "import");
+    return spendWork(1 + declarations.length) && !declarations.some(item => item.kind === "import");
   };
   if (!importFreeScope(rootScope.id)) return null;
   for (const childId of rootScope.childIds) {
@@ -2441,7 +2446,7 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
     if (child.kind === "example" && !importFreeScope(childId)) return null;
   }
   const { index, endpoint, name, path, derived: authoredDerived, form, valueSpan, span: token } = hit;
-  const owner = proveOrdinaryDrawableOwner(compiled, index, form.category, revision, form.construction);
+  const owner = proveOrdinaryDrawableOwner(compiled, index, form.category, revision, form.construction, spendWork);
   if (!owner) return null;
   const lineOperand = endpoint === "line1" || endpoint === "line2";
   const onLine = form.construction === "onLine" && endpoint === "from";
@@ -2450,7 +2455,7 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
     : endpoint === "start" ? "startPoint" : endpoint === "end" ? "endPoint" : endpoint === "from" ? "fromPoint" : "centerPoint";
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const sites = analysis?.rootGeometryReferencesByStatementId.get(owner.statementId);
-  if (!sites || sites.length > maxInspectionNodes) return null;
+  if (!sites || !spendWork(sites.length)) return null;
   const matched = sites.filter(site => site.parameterKey === key);
   const site = matched[0];
   const reference = site?.reference;
@@ -2466,7 +2471,7 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
       if (!path || path.absolute || path.segments.length !== 1 || !sameSpan(reference.nameSpan, valueSpan) ||
           (key !== "line1Id" && key !== "line2Id") ||
           reference.role !== "lineReference" || destination?.type !== "intersectionPoint" || destination[key] !== name) return null;
-      const lineOccurrence = provePureSegmentOperandOccurrence(compiled, owner, index, key, reference, name);
+      const lineOccurrence = provePureSegmentOperandOccurrence(compiled, owner, index, key, reference, name, spendWork);
       return lineOccurrence ? { ...base, consumerForm: "intersection-line", publicationKind: "line", lineOccurrence } : null;
     }
     if (!authoredDerived || !sameSpan(reference.nameSpan, {
@@ -2476,12 +2481,12 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
     if (onLine && endpoint === "from") {
       if (reference.role !== "lineEndpointReference" || destination?.type !== "lineDivisionPoint" ||
           destination.endpoint.lineId !== authoredDerived.name || destination.endpoint.endpointKey !== pointKey) return null;
-      const lineOccurrence = provePureSegmentOperandOccurrence(compiled, owner, index, "endpoint", reference, authoredDerived.name, pointKey);
+      const lineOccurrence = provePureSegmentOperandOccurrence(compiled, owner, index, "endpoint", reference, authoredDerived.name, spendWork, pointKey);
       return lineOccurrence ? { ...base, consumerForm: "immutable-line-endpoint", endpoint, pointKey, lineOccurrence } : null;
     }
     if (form.construction !== "segment" || (endpoint !== "start" && endpoint !== "end") ||
         (key !== "startPoint" && key !== "endPoint") || destination?.type !== "line" || reference.role !== "derivedPoint") return null;
-    const lineOccurrence = provePureSegmentOperandOccurrence(compiled, owner, index, key, reference, authoredDerived.name, pointKey);
+    const lineOccurrence = provePureSegmentOperandOccurrence(compiled, owner, index, key, reference, authoredDerived.name, spendWork, pointKey);
     const anchor = destination[key];
     return lineOccurrence && anchor.mode === "geometryValue" && anchor.pointKey === pointKey &&
       ordinaryValueOccurrence(anchor.occurrence) && anchor.occurrence.sourceStatementId === lineOccurrence.sourceStatementId
@@ -2497,20 +2502,20 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
       : (form.construction !== "intersection" || reference.role !== "lineReference" || reference.resolution !== "resolved" ||
         target?.kind !== "sourceGeometry" || target.geometryKind !== "line" ||
         target.pointKey !== undefined || target.stagePath?.length !== 1 || target.stagePath[0] !== "final")) return null;
-    const lookup = resolveOrdinaryOperandDeclaration(compiled, namespace, index, path, revision);
+    const lookup = resolveOrdinaryOperandDeclaration(compiled, namespace, index, path, revision, spendWork);
     if (!lookup) return null;
     const { statementIndex: sourceIndex, statementId, statement: declaration } = lookup;
     if (compiled.statements[sourceIndex] !== declaration || declaration.kind !== "element" ||
         declaration.exported || declaration.extractPart || declaration.opensBlock ||
         (target?.kind === "sourceGeometry" && (target.statementIndex !== sourceIndex || target.statementId !== statementId ||
           target.category !== declaration.category))) return null;
-    const line = proveOrdinaryDrawableOwner(compiled, sourceIndex, declaration.category, revision, declaration.construction);
+    const line = proveOrdinaryDrawableOwner(compiled, sourceIndex, declaration.category, revision, declaration.construction, spendWork);
     const source = compiled.sourceElementsByStatementIndex.get(sourceIndex);
     const publicationKind = source && ordinaryLinearOperandPublication(source, !path.absolute && path.segments.length === 1);
     const destination = compiled.sourceElementsByStatementIndex.get(index);
     const inputs = compiled.geometryInputTargetsByElementId?.get(owner.elementId);
     if (!line || line.statementId !== statementId || !publicationKind ||
-        !hasRequiredFinalOperand(compiled, owner.elementId, index, line.elementId, sourceIndex)) return null;
+        !hasRequiredFinalOperand(compiled, owner.elementId, index, line.elementId, sourceIndex, spendWork)) return null;
     if (implicitLineStart ? (destination?.type !== "lineDivisionPoint" || destination.endpoint.endpointKey !== "start" ||
         destination.endpoint.lineId !== line.elementId || !!inputs?.size)
       : (destination?.type !== "intersectionPoint" ||
@@ -2526,13 +2531,13 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
         !sameSpan(reference.nameSpan, { start: valueSpan.start + ownerRange.start, end: valueSpan.start + ownerRange.end })) return null;
     if (onLine && key === "endpoint") {
       if (reference.role !== "lineEndpointReference") return null;
-      const derived = proveSegmentDerivedPointPublication(compiled, owner, index, target, authoredDerived, name, key, revision);
+      const derived = proveSegmentDerivedPointPublication(compiled, owner, index, target, authoredDerived, name, key, revision, spendWork);
       return derived ? { elementId: owner.elementId, derived, endpoint: authoredDerived.pointKey, consumerForm: "onLine-endpoint",
         statementIndex: index, sourceRevision: revision, token, offset } : null;
     }
     if (form.construction !== "segment" || (endpoint !== "start" && endpoint !== "end") ||
         (key !== "startPoint" && key !== "endPoint") || reference.role !== "derivedPoint") return null;
-    const derived = proveSegmentDerivedPointPublication(compiled, owner, index, target, authoredDerived, name, key, revision);
+    const derived = proveSegmentDerivedPointPublication(compiled, owner, index, target, authoredDerived, name, key, revision, spendWork);
     return derived ? { elementId: owner.elementId, derived, endpoint,
       statementIndex: index, sourceRevision: revision, token, offset } : null;
   }
@@ -2540,7 +2545,7 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
   if (target?.kind === "geometryValue") {
     if (form.construction !== "segment" || (endpoint !== "start" && endpoint !== "end") || (key !== "startPoint" && key !== "endPoint") ||
         (path.absolute || path.segments.length !== 1) || reference.valueType?.kind !== "point") return null;
-    const occurrence = proveSegmentPointConstOccurrence(compiled, owner, index, target, name, key, revision);
+    const occurrence = proveSegmentPointConstOccurrence(compiled, owner, index, target, name, key, revision, spendWork);
     return occurrence ? { elementId: owner.elementId, occurrence, endpoint,
       statementIndex: index, sourceRevision: revision, token, offset } : null;
   }
@@ -2548,11 +2553,11 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
       target.category !== "point" || target.geometryKind !== "point" || target.pointKey !== undefined ||
       target.stagePath?.length !== 1 || target.stagePath[0] !== "final") return null;
   const declaration = compiled.statements[target.statementIndex];
-  const lookup = resolveOrdinaryOperandDeclaration(compiled, namespace, index, path, revision);
+  const lookup = resolveOrdinaryOperandDeclaration(compiled, namespace, index, path, revision, spendWork);
   if (declaration?.kind !== "element" || declaration.exported || declaration.extractPart || declaration.opensBlock ||
       lookup?.statement !== declaration || lookup.statementIndex !== target.statementIndex ||
       lookup.statementId !== target.statementId) return null;
-  const point = proveOrdinaryDrawableOwner(compiled, target.statementIndex, "point", revision, declaration.construction);
+  const point = proveOrdinaryDrawableOwner(compiled, target.statementIndex, "point", revision, declaration.construction, spendWork);
   const source = compiled.sourceElementsByStatementIndex.get(target.statementIndex);
   const destination = compiled.sourceElementsByStatementIndex.get(index);
   if (!point || point.statementId !== target.statementId || !source || !isPointElement(source) ||
@@ -2574,7 +2579,7 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
   const newlyQualified = form.construction === "segment" ? path.absolute && path.segments.length === 1
     : path.absolute || path.segments.length > 1;
   if ((form.category === "point" || newlyQualified) &&
-      !hasRequiredFinalOperand(compiled, owner.elementId, index, point.elementId, target.statementIndex)) return null;
+      !hasRequiredFinalOperand(compiled, owner.elementId, index, point.elementId, target.statementIndex, spendWork)) return null;
   if (form.category === "point") {
     if (endpoint === "from" && (form.construction === "offset" || form.construction === "polar")) {
       return { ...base, endpoint, consumerForm: form.construction === "offset" ? "offset-point" : "polar-point" };

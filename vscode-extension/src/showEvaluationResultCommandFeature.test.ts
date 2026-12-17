@@ -1761,7 +1761,9 @@ it.each([[false, 2, "Base#start", "0", "0"], [true, 2, "Base#start", "0", "0"],
         fixture.editor.selection.active = { line, character: first + offset };
         await run();
         const picker = pickers.at(-1);
-        expect(picker?.items.map(item => item.label)).toEqual([`(${x}, ${y})`, x, y]);
+        expect(picker?.items.map(item => [item.label, item.description])).toEqual([
+          [`(${x}, ${y})`, "= Coordinates"], [x, "= x"], [y, "= y"]
+        ]);
         picker!.select(0);
         picker!.accept();
         expect(mocks.clipboard).toHaveBeenLastCalledWith(`(${x}, ${y})`);
@@ -1774,9 +1776,10 @@ it.each([[false, 2, "Base#start", "0", "0"], [true, 2, "Base#start", "0", "0"],
 
 describe.each(["line", "path"] as const)("#2200 S14 pure required %s value", type => {
   it.each([
-    [6, "Beam#start", ["(0, 3)", "0", "3"], "(0, 3)"],
-    [7, "Beam", ["10 mm", "(0, 3)", "(10, 3)"], "10"],
-    [8, "Beam#end", ["(10, 3)", "10", "3"], "(10, 3)"]
+    [6, "Beam#start", [["(0, 3)", "= Coordinates"], ["0", "= x"], ["3", "= y"]], "(0, 3)"],
+    [7, "Beam", [["10 mm", "= Line length"], ["(0, 3)", "= Start point"], ["(10, 3)", "= End point"],
+      ["0", "= Start angle"], ["180", "= End angle"]], "10"],
+    [8, "Beam#end", [["(10, 3)", "= Coordinates"], ["10", "= x"], ["3", "= y"]], "(10, 3)"]
   ] as const)("reads the exact operand through actual registered Rust Host at line %s", async (line, name, labels, copy) => {
     const source = ["nui 1", "line Equal = segment(start: (0, 3), end: (10, 3))", "point Seed = coordinate(x: 0, y: 3)",
       "line V = segment(start: (3, 0), end: (3, 15))", `const Beam: ${type} = segment(start: Seed, end: (10, 3))`,
@@ -1793,8 +1796,7 @@ describe.each(["line", "path"] as const)("#2200 S14 pure required %s value", typ
         fixture.editor.selection.active = { line, character: first + offset };
         await run();
         const picker = pickers.at(-1)!;
-        const actual = picker.items.map(item => item.label);
-        expect(name.includes("#") ? actual : actual.slice(0, 3)).toEqual(labels);
+        expect(picker.items.map(item => [item.label, item.description])).toEqual(labels);
         picker.select(0);
         picker.accept();
         expect(mocks.clipboard).toHaveBeenLastCalledWith(copy);

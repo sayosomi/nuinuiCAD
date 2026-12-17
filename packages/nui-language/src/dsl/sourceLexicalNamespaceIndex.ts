@@ -90,8 +90,9 @@ export const isSourceStyleSelectorDiagnostic = ({ code }: DslDiagnostic): boolea
 
 export const DEFAULT_SOURCE_LAYER_ID = "source-layer:builtin:default";
 
-const closedModuleScopeChain = (scopeIndex: LexicalScopeIndex, scopeId: ScopeId): readonly ScopeId[] => {
-  const chain = scopeChain(scopeIndex, scopeId);
+const closedModuleScopeChain = (scopeIndex: LexicalScopeIndex, scopeId: ScopeId, spendWork?: (units: number) => boolean): readonly ScopeId[] => {
+  const chain = scopeChain(scopeIndex, scopeId, spendWork);
+  if (spendWork && !spendWork(chain.length)) return [];
   const moduleBoundary = chain.findIndex((id) => scopeIndex.scopes.get(id)?.kind === "module");
   return moduleBoundary < 0 ? chain : chain.slice(0, moduleBoundary + 1);
 };
@@ -277,6 +278,9 @@ export type BuildSourceLexicalNamespaceOptions = {
 };
 
 export type ResolveSourceLexicalPathOptions = {
+  /** Optional budget shared with the invoking Source query. Exhaustion is a
+   * fail-closed lookup; unmetered compiler callers retain the same semantics. */
+  spendWork?: (units: number) => boolean;
   externalNamespaceResolver?: SourceLexicalExternalNamespaceResolver;
   /** During the coordinated cutover, an authored lexical path cannot cross generated-member namespaces. */
   authoredRolePath?: true;
@@ -820,12 +824,15 @@ export const buildLexicalNamespaceIndex = buildSourceLexicalNamespaceIndex;
 export const resolveSourceLexicalDeclaration = (
   index: SourceLexicalNamespaceIndex,
   statementIndex: number,
-  name: string
+  name: string,
+  spendWork?: ResolveSourceLexicalPathOptions["spendWork"]
 ): SourceLexicalLookup => {
   const startScope = index.scopeIndex.scopeOfStatement.get(statementIndex);
   if (!startScope) return { kind: "undefined" };
-  for (const scopeId of scopeChain(index.scopeIndex, startScope)) {
-    const declarations = sourceDeclarationsInNamespace(index.declarationsByScopeAndName.get(scopeId)?.get(name) ?? []);
+  for (const scopeId of scopeChain(index.scopeIndex, startScope, spendWork)) {
+    const bucket = index.declarationsByScopeAndName.get(scopeId)?.get(name) ?? [];
+    if (spendWork && !spendWork(1 + bucket.length)) return { kind: "undefined" };
+    const declarations = sourceDeclarationsInNamespace(bucket);
     if (declarations.length === 0) continue;
     if (declarations.length === 1) return { kind: "resolved", declaration: declarations[0] };
     return { kind: "ambiguous", scopeId, declarations };
@@ -861,16 +868,20 @@ export const resolveSourceLexicalPathFromDeclaration = (
   let current = declaration;
   for (const [remainingIndex, segment] of remainingSegments.entries()) {
     const segmentIndex = remainingIndex + 1;
+    if (options.spendWork && !options.spendWork(1)) return { kind: "undefined" };
     const scopeIds = options.authoredRolePath && current.kind === "extract"
       ? []
       : sourceNamespaceScopeIdsForDeclaration(index, current);
     if (scopeIds.length === 0) {
       return { kind: "invalidTraversal", declaration: current, segment, segmentIndex };
     }
-    const declarations = scopeIds.flatMap((scopeId) =>
-      sourceDeclarationsInNamespace(index.declarationsByScopeAndName.get(scopeId)?.get(segment) ?? [],
-        remainingIndex === remainingSegments.length - 1 ? options.terminalNamespace : undefined)
-    );
+    const declarations: SourceLexicalDeclaration[] = [];
+    for (const scopeId of scopeIds) {
+      const bucket = index.declarationsByScopeAndName.get(scopeId)?.get(segment) ?? [];
+      if (options.spendWork && !options.spendWork(1 + bucket.length)) return { kind: "undefined" };
+      for (const candidate of sourceDeclarationsInNamespace(bucket,
+        remainingIndex === remainingSegments.length - 1 ? options.terminalNamespace : undefined)) declarations.push(candidate);
+    }
     if (declarations.length === 1) {
       current = declarations[0];
       continue;
@@ -929,18 +940,19 @@ export function resolveSourceLexicalPath(
   if (path.segments.length === 0) return { kind: "undefined" };
   if (path.segments.length === 1 && options.terminalNamespace === "layer") {
     const start = index.scopeIndex.scopeOfStatement.get(statementIndex);
-    const scopes = path.absolute ? [index.scopeIndex.rootScopeId] : start ? closedModuleScopeChain(index.scopeIndex, start) : [];
+    const scopes = path.absolute ? [index.scopeIndex.rootScopeId] : start
+      ? closedModuleScopeChain(index.scopeIndex, start, options.spendWork) : [];
     for (const scopeId of scopes) {
-      const declarations = sourceDeclarationsInNamespace(
-        index.declarationsByScopeAndName.get(scopeId)?.get(path.segments[0]!) ?? [], "layer"
-      );
+      const bucket = index.declarationsByScopeAndName.get(scopeId)?.get(path.segments[0]!) ?? [];
+      if (options.spendWork && !options.spendWork(1 + bucket.length)) return { kind: "undefined" };
+      const declarations = sourceDeclarationsInNamespace(bucket, "layer");
       if (declarations.length === 1) return { kind: "resolved", declaration: declarations[0]! };
       if (declarations.length > 1) return { kind: "ambiguous", scopeId, declarations };
     }
     return { kind: "undefined" };
   }
   if (path.segments.length === 1 && !path.absolute) {
-    return resolveSourceLexicalDeclaration(index, statementIndex, path.segments[0]);
+    return resolveSourceLexicalDeclaration(index, statementIndex, path.segments[0], options.spendWork);
   }
 
   const startScope = index.scopeIndex.scopeOfStatement.get(statementIndex);
@@ -948,13 +960,16 @@ export function resolveSourceLexicalPath(
   const rootScope = index.scopeIndex.rootScopeId;
   const first = path.absolute
     ? (() => {
-        const declarations = sourceDeclarationsInNamespace(index.declarationsByScopeAndName.get(rootScope)?.get(path.segments[0]) ?? []);
+        const bucket = index.declarationsByScopeAndName.get(rootScope)?.get(path.segments[0]) ?? [];
+        if (options.spendWork && !options.spendWork(1 + bucket.length)) return { kind: "undefined" as const };
+        const declarations = sourceDeclarationsInNamespace(bucket);
         if (declarations.length === 1) return { kind: "resolved" as const, declaration: declarations[0] };
         if (declarations.length > 1) return { kind: "ambiguous" as const, scopeId: rootScope, declarations };
         return { kind: "undefined" as const };
       })()
-    : resolveSourceLexicalDeclaration(index, statementIndex, path.segments[0]);
+    : resolveSourceLexicalDeclaration(index, statementIndex, path.segments[0], options.spendWork);
   if (first.kind !== "resolved") return first;
+  if (options.spendWork && !options.spendWork(path.segments.length - 1)) return { kind: "undefined" };
   return resolveSourceLexicalPathFromDeclaration(
     index,
     first.declaration,
@@ -994,6 +1009,7 @@ export const resolveSourceLexicalPathSegments = (
   if (lookup.kind !== "resolved") return { lookup, segments: [] };
   const segments: SourceLexicalDeclaration[] = [];
   for (let segmentIndex = 0; segmentIndex < path.segments.length; segmentIndex += 1) {
+    if (options.spendWork && !options.spendWork(segmentIndex + 1)) return { lookup: { kind: "undefined" }, segments: [] };
     const prefix = resolveSourceLexicalPath(index, statementIndex, {
       absolute: path.absolute,
       segments: path.segments.slice(0, segmentIndex + 1)
@@ -1002,7 +1018,11 @@ export const resolveSourceLexicalPathSegments = (
       segments.push(prefix.namespace);
       break;
     }
-    if (prefix.kind !== "resolved") return { lookup, segments: [] };
+    if (prefix.kind !== "resolved") {
+      // An exhausted prefix must not leave the earlier full lookup looking
+      // usable under a metered contract.
+      return { lookup: options.spendWork ? prefix : lookup, segments: [] };
+    }
     segments.push(prefix.declaration);
   }
   return { lookup, segments };
