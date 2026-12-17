@@ -27207,4 +27207,53 @@ describe("#2570 S2b2 registered mutation contract", () => {
     });
   });
 
+  it.each([
+    { operation:"move", raw:"move <?>(from: LaterB, to: Later)", order:["A"], x:38,y:-10, bX:10,bY:10 },
+    { operation:"mirrorMove", raw:"mirrorMove <?>(axis1: LaterB, axis2: Later)", order:["A"],
+      x:14.072398190045249,y:11.402714932126695,bX:10,bY:10 },
+    { operation:"move", raw:"move [B, A, <?>](from: LaterB, to: Later)", order:["B","A","A"],x:66,y:-20,bX:38,bY:0 },
+    { operation:"mirrorMove", raw:"mirrorMove [B, A, <?>](axis1: LaterB, axis2: Later)", order:["B","A","A"],
+      x:10,y:0,bX:7.737556561085974,bY:3.6651583710407243 }
+  ] as const)("confirms $operation single value or nonpalindromic ordinal list $order",async({operation,raw,order,x,y,bX,bY})=>{
+    const source=body(raw);
+    await setupNative(source,"header-last","<?>",async({run,replies,doc,proof,emit,patches,host,rust})=>{
+      await run();
+      const request=await vi.waitFor(()=>{
+        const candidate=replies().findLast(message=>message.type==="referencePickStartRequest");
+        if(!candidate?.graphSnapshot?.stageHeaderFrame)throw new Error("No authoritative private marker frame");
+        return candidate;
+      });
+      expect(request.targetProof).toMatchObject({range:proof,oldText:"<?>",syntax:"transformationTarget",multiplicity:"single"});
+      const started=request.graphSnapshot!.result;
+      expect(started.candidateReferences).toContainEqual({base:"A"});
+      await emit(started);
+      await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:"A"}]});
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"A"}]));
+      expect(doc.getText()).toBe(source.slice(0,proof.from)+"A"+source.slice(proof.to));
+      const complete=await vi.waitFor(async()=>{
+        const result=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!result||!isLastGoodDslDocument(result))throw new Error("Canonical whole-target edit did not compile");
+        return result;
+      });
+      const a=complete.document.elements.find(element=>element.name==="A")!;
+      const b=complete.document.elements.find(element=>element.name==="B")!;
+      expect(a.id).not.toBe(b.id);
+      const ownerIds={A:a.id,B:b.id};
+      const recipes=complete.runtimeTransformationRecipes??complete.transformationRecipes??[];
+      expect(recipes).toHaveLength(1);
+      expect(recipes[0]?.construction).toBe(operation);
+      expect(recipes[0]?.targets.map((target,ordinal)=>[ordinal,target.ownerId]))
+        .toEqual(order.map((name,ordinal)=>[ordinal,ownerIds[name]]));
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,
+        buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
+      expect(evaluation.errors).toEqual([]);
+      for(const [name,wantX,wantY] of [["After",x,y],["AfterB",bX,bY]] as const){
+        const element=complete.document.elements.find(item=>item.name===name)!;
+        const result=evaluation.computedGeometry.get(element.id);
+        if(result?.kind!=="point")throw new Error("Missing production Rust dependent");
+        expect(result.x).toBeCloseTo(wantX);expect(result.y).toBeCloseTo(wantY);
+      }
+    });
+  });
+
 });
