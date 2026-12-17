@@ -1170,7 +1170,10 @@ it("#1601 starts Pick with every layer off and restores an ordinary visible cand
   }
 });
 
-it("#2545 uses a request-only evaluated frame and retires it on a newer graph even at unchanged Source", async () => {
+it.each(["canonical", "source-alias", "other-authority"] as const)("#2545 binds a request-only evaluated frame to the canonical host root (%s)", async identity => {
+  const rootDocumentId = "file:///private/tmp/pick.nui";
+  const documentUri = identity === "source-alias" ? "file:///tmp/pick.nui" : rootDocumentId;
+  const hostDocumentUri = identity === "other-authority" ? "file:///private/tmp/other.nui" : rootDocumentId;
   const { buildTerminalReferencePickGraph } = await import("../../vscode-extension/src/referencePickTerminalGraph");
   const { createModuleRuntimeContext } = await import("@nuinuicad/nui-language");
   const { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor, savedSourceFingerprintFromHost } = await import("@nuinuicad/nui-language/workspace");
@@ -1183,7 +1186,7 @@ it("#2545 uses a request-only evaluated frame and retires it on a newer graph ev
   const source = { normalizedSource, sourceRevision: HOST_REVISION };
   const normalizedSourceOffset = normalizedSource.indexOf("line: ,") + "line: ".length;
   const originalGraph = await buildMultiDocumentImportGraph({
-    root: { ...source, kind: "root-current", documentId: documentIdFromHost(DOCUMENT_URI) },
+    root: { ...source, kind: "root-current", documentId: documentIdFromHost(rootDocumentId) },
     declarationContributors: [moduleDeclarationContributor],
     loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
       kind: "dependency-saved", documentId: documentIdFromHost("file:///piece.nui"),
@@ -1201,13 +1204,13 @@ it("#2545 uses a request-only evaluated frame and retires it on a newer graph ev
     moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
   });
   const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: 9 })!;
-  const request = { type: "referencePickStartRequest" as const, requestId: 2545, documentUri: DOCUMENT_URI,
+  const request = { type: "referencePickStartRequest" as const, requestId: 2545, documentUri,
     documentVersion: DOCUMENT_VERSION, normalizedSourceOffset,
     targetProof: referencePickTargetProofFor(normalizedSource, work.target)! };
   const evaluated = evaluationFor(compiled);
   const graphSnapshot = projectReferencePickGraphSnapshot({
     request, evaluation: evaluated, semantic: {
-      sourceDocumentUri: DOCUMENT_URI, rootDocumentId: DOCUMENT_URI, documentVersion: DOCUMENT_VERSION, graphRevision: 9,
+      sourceDocumentUri: documentUri, rootDocumentId, documentVersion: DOCUMENT_VERSION, graphRevision: 9,
       sourceRevision: HOST_REVISION, sourceText: normalizedSource, compiled: work.compiled
     }, terminal: { candidate: compiled, runtime, evidence: work.evidence }
   })!;
@@ -1218,14 +1221,19 @@ it("#2545 uses a request-only evaluated frame and retires it on a newer graph ev
   const context = (): VscodeReferencePickCurrentContext => ({
     source: { ...source, sourceRevision: CANVAS_REVISION }, compiled: localCompile,
     evaluation: evaluated, evaluationIsCurrent: false,
-    terminalGraph: { rootDocumentId: DOCUMENT_URI, graphRevision, sourceRevision: HOST_REVISION, ready: false }
+    terminalGraph: { rootDocumentId, graphRevision, sourceRevision: HOST_REVISION, ready: false }
   });
   const hook = renderHook(() => useVSCodeReferencePickSession({
     api, currentContextFor: context,
-    currentReferencePickAuthorityFor: () => ({ documentVersion: DOCUMENT_VERSION, normalizedSource, hostDocumentUri: DOCUMENT_URI })
+    currentReferencePickAuthorityFor: () => ({ documentVersion: DOCUMENT_VERSION, normalizedSource, hostDocumentUri })
   }));
   // Round-trip through the same plain payload boundary used by the Webview.
   dispatch(JSON.parse(JSON.stringify({ ...request, graphSnapshot })));
+  if (identity === "other-authority") {
+    expect(resultMessages(api).at(-1)?.status).toBe("stale");
+    expect(hook.result.current.candidateSnapshot).toBeNull();
+    return;
+  }
   expect(resultMessages(api).at(-1)?.status).toBe("started");
   const frame = hook.result.current.candidateSnapshot;
   const edge = frame?.terminalRuntime?.elements.find(element => element.name === "Edge");
