@@ -840,6 +840,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         !authoritativeHostSourceSnapshot || !localEvaluationIsCurrent) return null;
     return {
       normalizedSource: authoritativeHostSourceSnapshot.normalizedSource,
+      localExampleCopyOccurrences: currentHostGraph.localExampleCopyOccurrences,
       graphIdentity: {
         hostDocumentUri: currentHostGraph.hostDocumentUri,
         graphRevision: currentHostGraph.graph.revision,

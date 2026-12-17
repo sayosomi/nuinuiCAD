@@ -1,3 +1,4 @@
+import { canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
   type CanvasErrorShape, type CanvasShapeHistory
@@ -79,6 +80,7 @@ import { vscodeMultiDocumentGraphSnapshot, type VscodeMultiDocumentGraphPublicat
 import type { VscodeCanvasGraphCommitAuthority } from "../../src/vscode/protocol";
 import {
   projectVscodeMultiDocumentCanvasIdentity,
+  projectVscodeLocalExampleCopyOccurrences,
   type VscodeMultiDocumentCanvasRuntimeSnapshot
 } from "../../src/vscode/multiDocumentRuntimeTransport";
 import { publishVscodeMultiDocumentGraphPublication } from "../../src/vscode/vscodeWebviewSession";
@@ -1533,6 +1535,26 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       document.getText() !== sourceText
     ) return true;
     return currentAuthority() ?? true;
+  }
+
+  /** Read the exact compiled graph which published this local Canvas occurrence.
+   * Local diagnostics ownership does not mean the installed graph is absent. */
+  localExampleReferenceCopyLeafFor(
+    document: vscode.TextDocument,
+    authority: { rootDocumentId: string; graphRevision: number; sourceRevision: number },
+    runtimeElementId: string
+  ) {
+    const current = this.captureReferenceSpellingPublication(document, document.getText());
+    const documentId = this.diagnosticRootIdByDocument.get(document);
+    const state = documentId && this.rootByDocumentId.get(documentId);
+    const graph = state?.graph;
+    const compiled = state?.compiled;
+    if (!current?.isCurrent() || !compiled || !graph || !graph.valid ||
+        graph.rootDocumentId !== authority.rootDocumentId ||
+        state.graphRevision !== authority.graphRevision ||
+        graph.rootSource.sourceRevision !== authority.sourceRevision ||
+        compiled.moduleRuntimeContext?.graph !== graph) return null;
+    return canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeElementId, authority.rootDocumentId);
   }
 
   async isCanvasGraphCommitAuthorityCurrent(
@@ -3026,12 +3048,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const canvasIdentity = !canvasRuntime && compiled && this.options.canvasRuntimeProjector
       ? projectVscodeMultiDocumentCanvasIdentity({ graph, compiled, graphRevision })
       : null;
+    const localExampleCopyOccurrences = !canvasRuntime && !staleCanvasRuntime && compiled && this.options.canvasRuntimeProjector
+      ? projectVscodeLocalExampleCopyOccurrences(graph, compiled) : [];
     const publication: VscodeMultiDocumentGraphPublication = {
       type: "multiDocumentGraphPublication",
       documentVersion,
       status: "current",
       hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)),
       graph: vscodeMultiDocumentGraphSnapshot(graph, graphRevision),
+      ...(localExampleCopyOccurrences.length ? { localExampleCopyOccurrences } : {}),
       canvasRuntime: canvasRuntime ?? staleCanvasRuntime ?? canvasIdentity
     };
     publishMultiDocumentGraphPhase({

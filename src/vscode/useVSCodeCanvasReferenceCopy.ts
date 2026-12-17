@@ -9,6 +9,8 @@ import { CANVAS_REFERENCE_COPY_ARRAY_KEY, MAX_STALE_REFERENCE_COPY_CANDIDATES, t
 
 export type CanvasReferenceCopyPreparation = {
   identity: Omit<CanvasReferenceCopyIdentity, "generation">;
+  /** renderer-only selection ID; never serialized into the Host proof */
+  presentationElementId?: string;
   localLeaves?: readonly CanvasReferenceCopyLeaf[];
   hiddenLayerIds: ReadonlySet<string>;
   batch?: readonly CanvasReferenceCopyPreparation[];

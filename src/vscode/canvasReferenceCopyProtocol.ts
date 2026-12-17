@@ -46,6 +46,8 @@ export type CanvasReferenceCopyIdentity = {
     instancePath: readonly string[];
   };
   localGraph?: { graphRevision: number; sourceRevision: number };
+  /** runtimeElementId is the exact Host-published Example occurrence, not a renderer ID. */
+  localExample?: true;
   graph?: {
     rootDocumentId: string;
     graphRevision: number;
