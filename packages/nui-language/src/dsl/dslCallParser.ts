@@ -848,6 +848,10 @@ const parseTransformationStatement = (
   }
 
   for (const target of targets) {
+    // This exact token is an authored hole, not a selector. It gains a
+    // typed editor phase only if the document proves the ordinary extend scope.
+    if (operation === "extend" && targets.length === 1 && target.source === "<?>" &&
+        target.span.start === targetSpan.start && target.span.end === targetSpan.end) continue;
     if (options.stagedAuthoredEndpoint && parseDslAuthoredTransformationTarget(target.source)) continue;
     const parsed = parseDslSourceReference(target.source);
     if (parsed.kind !== "valid") {

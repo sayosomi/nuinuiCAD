@@ -106,6 +106,7 @@ import {
   type UnassignedReferenceDraft
 } from "./dslUnassignedReferenceProjection";
 import { projectGraphUnassignedReferenceDraft } from "./moduleUnassignedReferenceProjection";
+import { extendUnassignedDiagnostic, projectExtendUnassignedReference } from "./dslExtendUnassignedReference";
 import { resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
@@ -1182,6 +1183,31 @@ export const compileDslDocument = (
   const authored = options.preparsed ?? parseDslSnapshot(
     { normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 }, options.stagedRootScalarReferenceRoles
   );
+  const extend = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && projectExtendUnassignedReference(
+    authored, options, (preparsed, projected) => compileDslDocument(normalized, { ...projected, preparsed })
+  );
+  if (extend) {
+    const phase = extend.draft.extendPhase!;
+    const graph = options.moduleRuntimeContext;
+    const root = graph?.documentFor(graph.rootDocumentId);
+    const projected = extend.draft.compiled;
+    return {
+      ...projected,
+      document: null,
+      statements: authored.statements,
+      statementMap: buildStatementMap(authored.statements, sourceLines.length,
+        new Map([...extend.sourceElements].map(([index, element]) => [index, element.id])),
+        undefined, undefined, extend.stableIds),
+      sourceElementsByStatementIndex: extend.sourceElements,
+      sourceLexicalNamespace: extend.namespace,
+      moduleSemanticAnalysis: root?.moduleSemanticAnalysis,
+      moduleRuntimeContext: graph,
+      ...(graph ? { graphUnassignedReferenceTargets: new Map([[extend.statementIndex, phase.slots]]) } : {}),
+      unassignedReferenceDraft: extend.draft,
+      diagnostics: phase.slots.map(slot => extendUnassignedDiagnostic(slot, extend.statementIndex,
+        authored.statements[extend.statementIndex]!.line))
+    };
+  }
   const transformCopyMarkers = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) ? authored.statements.flatMap((statement, statementIndex) =>
     statement.kind === "extract" && statement.declaration === "transformCopy"
       ? transformCopyUnassignedSlotsFor(authored, statementIndex).map(slot => ({ slot, statementIndex, line: statement.line }))

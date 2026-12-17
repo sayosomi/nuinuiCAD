@@ -1,3 +1,4 @@
+import { referencePickDraftExecutionFor } from "./referencePickDraftExecution";
 import {
   compileDslDocument,
   parseDslSnapshot,
@@ -56,7 +57,7 @@ export const projectIncompleteReferencePickCandidate = ({
   if (!target ||
     !referencePickTargetMatchesProof(source.normalizedSource, target, request.targetProof)) return null;
   if (hasUnassignedReferenceDiagnostics(compiled)) {
-    const provisional = compiled.unassignedReferenceDraft?.compiled;
+    const provisional = referencePickDraftExecutionFor(compiled, target);
     return provisional && isLastGoodDslDocument(provisional) ? provisional : null;
   }
   const tangentLine = proveTerminalTangentLineHole(source, compiled, target);

@@ -220,3 +220,5 @@ export { moduleScalarBindingIdFor, moduleParameterScalarBindingIdFor } from "./s
 export { compileDslLayerVisibilityValues } from "./dsl/dslLayerVisibility";
 export { compileDslLayerVisibilityCandidate, planDslLayerVisibilityEdit, planDslLayerVisibilityOperation, readDslLocalPublicLayerResetWitness, resolveDslLocalPublicLayerResetTarget } from "./dsl/dslLayerVisibilityEditQuery";
 export type { DslLayerVisibilityEditTarget, DslLayerVisibilityOperation, DslLayerVisibilitySourceEdit, DslLocalPublicLayerResetWitness } from "./dsl/dslLayerVisibilityEditQuery";
+
+export { extendPhaseSlotForPick } from "./dsl/dslExtendUnassignedReference";

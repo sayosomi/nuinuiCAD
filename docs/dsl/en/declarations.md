@@ -126,6 +126,14 @@ stand for `startPoint`, `endPoint`, or the value of a named part, not the
 part's name. The copy's generated parts and their consumers wait until all
 marked references have been filled.
 
+In a file containing ordinary root points and straight segments with a single
+`extend` stage, `extend <?>(to: <?>)` leaves its target endpoint and destination
+point unassigned. Reference Pick at the first marker offers eligible prior
+segment endpoints. At the `to` marker it offers independent named points,
+including eligible points defined later in the file. Either order works.
+The affected segment and dependent geometry are not shown as current until
+the stage is complete.
+
 The same marker can be used for required single-geometry arguments in a
 Module call resolved in the same file or through a saved import. It also
 works in the supported single-geometry and structured slots of a same-file

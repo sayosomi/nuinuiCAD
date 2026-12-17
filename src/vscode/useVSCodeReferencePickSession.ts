@@ -357,13 +357,14 @@ export const useVSCodeReferencePickSession = ({
     }
     if (message.graphSnapshot) {
       const prepared = message.graphSnapshot;
-      if (prepared.terminalFrame) {
+      const candidateFrame = prepared.terminalFrame ?? prepared.extendHeaderFrame;
+      if (candidateFrame) {
         try {
-          const frame = prepared.terminalFrame;
+          const frame = candidateFrame;
           const terminalRuntime = canvasRuntimePresentationFor(frame.runtime);
           const candidate = deserializeSourceEditingDocument(frame.candidate, terminalRuntime.revealMaterialization);
           const evaluation = evaluationPayloadToResult(frame.evaluation);
-          if (evaluation.errors.length) throw new Error("Terminal Pick frame could not be evaluated");
+          if (evaluation.errors.length) throw new Error("Private Pick frame could not be evaluated");
           publishStart(prepared.result, { ...prepared.session, request: message }, current.compiled, {
             source: { normalizedSource: candidate.sourceText, sourceRevision: candidate.sourceRevision },
             compiled: candidate.compiled, evaluation, terminalRuntime

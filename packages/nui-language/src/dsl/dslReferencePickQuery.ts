@@ -863,6 +863,21 @@ const targetCandidateAt = (
   if (!anchor) return null;
 
   const authored = compiled.statements[anchor.statementIndex];
+  const extendPhase = compiled.unassignedReferenceDraft?.extendPhase;
+  if (extendPhase?.ownerStatementId === anchor.statementId) {
+    const slot = extendPhase.slots.find(candidate =>
+      exact.logicalPosition >= candidate.logicalSpan.start && exact.logicalPosition <= candidate.logicalSpan.end);
+    const range = slot && physicalRangeForLogical(exact, slot.logicalSpan, position);
+    if (slot && range && slot.range.from === range.from && slot.range.to === range.to &&
+      slot.physicalSpan.sourceRevision === source.sourceRevision) {
+      const target = targetFromExpectation(anchor, {
+        expectedGeometryInterface: "point", role: slot.role, multiplicity: "single"
+      }, range);
+      return { target: slot.phase === "extendHeader" ? { ...target, syntax: "transformationTarget",
+        selectionCount: { min: 1, max: 1 } } : target, region: range, exactStructuredMarker: true };
+    }
+  }
+
   {
     const marker = compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)?.find(slot =>
       exact.logicalPosition >= slot.logicalSpan.start && exact.logicalPosition <= slot.logicalSpan.end);

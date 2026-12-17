@@ -26521,3 +26521,262 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   });
 
 });
+
+describe("#2570 S2b1 registered extend authoring contract", () => {
+  const body = (operation: string) => [
+    "nui 1", "line A = segment(start:(0,0),end:(10,0))",
+    "line B = segment(start:(0,10),end:(10,10))", operation,
+    "point Later = coordinate(x:28,y:0)", "point After = offset(from:A#end,dx:0,dy:0)",
+    "point AfterB = offset(from:B#end,dx:0,dy:0)", "point Kept = coordinate(x:90,y:14)", ""
+  ].join("\n");
+  const setupNative = async <R>(raw: string, key: string, value: string, action: (input: {
+    run: NonNullable<ReturnType<typeof commandHandlerFor>>;
+    replies: () => ExtensionToVscodeMessage[];
+    proof: { from: number; to: number };
+    doc: TestDocument; editor: TestEditor;
+    emit: (data: unknown) => Promise<void>;
+    patches: {from: number; to: number; text: string}[];
+    host: ReturnType<typeof createVscodeModuleMultiDocumentHost>;
+    rust: ReturnType<typeof createRustStdioParityClient>;
+    acknowledge: () => Promise<unknown>;
+  }) => Promise<R>) => {
+    const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2b1-")));
+    const root = join(dir, "root.nui");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(root, raw);
+      const doc = documentFor(root, `file://${root}`, raw);
+      doc.languageId = "nui";
+      const editor = editorFor(doc);
+      const cell = key === "header" ? "extend " : "to: ";
+      const from = raw.indexOf(cell + value) + cell.length;
+      const to = from + value.length;
+      const anchor = doc.positionAt(from), active = doc.positionAt(to);
+      Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
+      editor.selections = [editor.selection];
+      mocks.evaluateRust = rust.evaluateInput;
+      setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      mocks.showTextDocument.mockResolvedValue(editor);
+      const patches: {from: number; to: number; text: string}[] = [];
+      mocks.executeCommand.mockImplementation(async (name, args) => {
+        if (name !== "editor.action.insertSnippet") return undefined;
+        expect(args.ranges).toHaveLength(1);
+        const range = args.ranges[0];
+        const edit = { from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text: args.snippet as string };
+        patches.push(edit);
+        doc.setSourceText(doc.getText().slice(0, edit.from) + edit.text + doc.getText().slice(edit.to));
+        doc.version++;
+        emitDocumentChange(doc);
+        return true;
+      });
+      const canvas = panel = openPanelFor(editor);
+      canvas.webview.postMessage.mockResolvedValue(true);
+      const receive = messageHandlerFor(canvas);
+      const listeners = new Set<(message: unknown) => unknown>();
+      canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      });
+      const emit = async (data: unknown) => {
+        for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(data)));
+      };
+      const replies = () => canvas.webview.postMessage.mock.calls.map(([msg]) => msg as ExtensionToVscodeMessage);
+      await receive({ type: "webviewReady" });
+      await vi.waitFor(() => {
+        const s = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+        expect(s.status).toBe("current");
+      });
+      await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+      const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
+      if (!run) throw Error("Reference Pick was not registered");
+      return await action({ run, replies, proof: { from, to }, doc, editor, emit, patches, host, rust,
+        acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
+      });
+    } finally {
+      panel?.dispose(); host.dispose(); registry.dispose(); await rust.dispose();
+      await rm(dir, {recursive:true,force:true});
+    }
+  };
+
+
+  it("control: complete registered Host real Rust consumes forward to and final changed endpoint", async () => {
+    const source = body("extend A#end(to: Later)");
+    await setupNative(source,"to","Later",async ({doc,host,rust})=>{
+      const compiled = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+      if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("Complete input did not reach current registered Host");
+      const runtime=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+        buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(runtime.errors).toEqual([]);
+      expect(runtime.computedGeometry.get(compiled.document.elements.find(e=>e.name==="After")!.id)).toMatchObject({x:28,y:0});
+    });
+  });
+  it.each([
+    {key:"header", operation:"extend <?>(to: <?>)", desired:{base:"A",pointKey:"end"}, role:"endpoint"},
+    {key:"to", operation:"extend <?>(to: <?>)", desired:{base:"Later"}, role:"geometry"},
+    {key:"to", operation:"extend A#end(to: <?>)", desired:{base:"Later"}, role:"geometry"}
+  ])("registered owns exact $key cells of $operation", async ({key,operation,desired,role})=>{
+    const source=body(operation);
+    await setupNative(source,key,"<?>",async({run,doc,host,proof,replies,patches})=>{
+      const semantic=await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to);
+      await run();
+      // Future S2b1 must publish typed target-bound authority, not browse.
+      const req = replies().findLast(x=>x.type==="referencePickStartRequest");
+      const start=await vi.waitFor(()=> {
+        const next=replies().findLast(x=>x.type==="referencePickStartRequest");
+        if (!next || next.type!=="referencePickStartRequest" || next.mode!=="target-bound" ||
+          next.targetProof?.range.from!==proof.from || !semantic)
+          throw new Error("MISSING EXACT REGISTERED STAGE PICK: "+JSON.stringify({key,proof,hasCurrentDraft:!!semantic,request:req, events:replies().map(x=>x.type), errors:mocks.showErrorMessage.mock.calls, warnings:mocks.showWarningMessage.mock.calls}));
+        return next;
+      },{timeout:800});
+      expect(start.targetProof).toMatchObject({ range: proof, oldText: "<?>", role, multiplicity: "single" });
+      expect(start.graphSnapshot?.result.candidateReferences).toContainEqual(desired);
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(source);
+    });
+  });
+  it.each([
+    { order: ["header", "to"] as const },
+    { order: ["to", "header"] as const }
+  ])("fills one selected slot in either order, with honest Canvas and Undo: $order", async ({ order }) => {
+    const initial = body("extend <?>(to: <?>)");
+    await setupNative(initial, order[0], "<?>", async ({ run, replies, doc, editor, emit, patches, host, rust, acknowledge }) => {
+      let text = initial;
+      let previousRequestId: number | undefined;
+      let beforeFinal = initial;
+      for (const [turn, key] of order.entries()) {
+        const start = key === "header" ? "extend " : "to: ";
+        const from = doc.getText().indexOf(start + "<?>") + start.length;
+        const to = from + 3;
+        const anchor = doc.positionAt(from), active = doc.positionAt(to);
+        Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
+        const current = await vi.waitFor(async () => {
+          const semantic = await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, to);
+          if (!semantic?.compiled.unassignedReferenceDraft?.compiled.document) throw new Error("No current stage-independent Canvas");
+          return semantic.compiled.unassignedReferenceDraft.compiled.document;
+        });
+        const names = current.elements.map(element => element.name);
+        expect(names).toContain("Later");
+        expect(names).toContain("Kept");
+        expect(names).not.toContain("After");
+        expect(names).not.toContain("A");
+        if (text.includes("extend A#end")) {
+          expect(names).toContain("AfterB");
+          expect(names).toContain("B");
+        } else {
+          expect(names).not.toContain("AfterB");
+          expect(names).not.toContain("B");
+        }
+        await acknowledge();
+        await run();
+        const request = await vi.waitFor(() => {
+          const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
+          if (!message?.graphSnapshot || message.requestId === previousRequestId) throw new Error("No exact current native Pick");
+          return message;
+        });
+        previousRequestId = request.requestId;
+        expect(request.targetProof).toMatchObject({ range: { from, to }, role: key === "header" ? "endpoint" : "geometry" });
+        const started = request.graphSnapshot!.result;
+        if (key === "header") {
+          expect(started.candidateReferences).toEqual(expect.arrayContaining([{ base: "A", pointKey: "end" }, { base: "B", pointKey: "end" }]));
+          expect(started.candidateReferences.every(reference => reference.pointKey === "start" || reference.pointKey === "end")).toBe(true);
+          const privateNames = request.graphSnapshot?.extendHeaderFrame?.evaluation.computedGeometry.map(item => item.name);
+          expect(privateNames).toEqual(expect.arrayContaining(["A", "B"]));
+          expect(privateNames).not.toContain("After");
+          expect(privateNames).not.toContain("AfterB");
+          expect(request.graphSnapshot?.extendHeaderFrame?.candidate.sourceText).toBe(text);
+        } else {
+          expect(request.graphSnapshot?.extendHeaderFrame).toBeUndefined();
+          expect(started.candidateReferences).toContainEqual({ base: "Later" });
+          expect(started.candidateReferences).not.toContainEqual({ base: "After" });
+        }
+        const reference = key === "header" ? { base: "A", pointKey: "end" } : { base: "Later" };
+        const replacement = key === "header" ? "A#end" : "Later";
+        await emit(started);
+        if (turn === 1) beforeFinal = text;
+        await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [reference] });
+        await vi.waitFor(() => expect(patches[turn]).toEqual({ from, to, text: replacement }));
+        text = text.slice(0, from) + replacement + text.slice(to);
+        expect(doc.getText()).toBe(text);
+      }
+      expect(text).toBe(body("extend A#end(to: Later)"));
+      const final = await vi.waitFor(async () => {
+        const candidate = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if (!candidate || !isLastGoodDslDocument(candidate)) throw new Error("Exact completed extend not current");
+        return candidate;
+      });
+      const evaluation = evaluationPayloadToResult(await rust.evaluate(final.document.elements,
+        buildEvaluationOptions({ compiledDocument: final, evaluationLimitIndex: undefined })));
+      const geometryOf = (name: string) => evaluation.computedGeometry.get(final.document.elements.find(element => element.name === name)!.id);
+      expect(evaluation.errors).toEqual([]);
+      expect(geometryOf("After")).toMatchObject({ kind: "point", x: 28, y: 0 });
+      expect(geometryOf("AfterB")).toMatchObject({ kind: "point", x: 10, y: 10 });
+      doc.setSourceText(beforeFinal);
+      doc.version++;
+      emitDocumentChange(doc, 1);
+      const restoredOffset = beforeFinal.indexOf("<?>") + 3;
+      await vi.waitFor(async () => expect(
+        await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, restoredOffset)
+      ).not.toBeNull());
+      expect(doc.getText()).toBe(beforeFinal);
+      expect(patches).toHaveLength(2);
+    });
+  });
+
+  it("refuses a current final point whose canonical Rust effect would fail", async () => {
+    const invalid = body("extend A#end(to: <?>)").replace("x:28,y:0", "x:28,y:4");
+    await setupNative(invalid, "to", "<?>", async ({ run, replies, doc, emit, patches, rust }) => {
+      await run();
+      const request = await vi.waitFor(() => {
+        const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
+        if (!message?.graphSnapshot) throw new Error("No current candidate for off-line point");
+        return message;
+      });
+      const started = request.graphSnapshot!.result;
+      expect(started.candidateReferences).toContainEqual({ base: "Later" });
+      await emit(started);
+      let actualRustRefusal = false;
+      mocks.evaluateRust = async input => {
+        const result = await rust.evaluateInput(input);
+        actualRustRefusal ||= result.errors.length > 0;
+        return result;
+      };
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "Later" }] });
+      await vi.waitFor(() => expect(patches.length + mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(0));
+      expect(actualRustRefusal).toBe(true);
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(invalid);
+    });
+  });
+
+  it.each(["cancel", "stale source", "different URI"])("does not apply a private header receipt after %s", async (boundary) => {
+    const source = body("extend <?>(to: Later)");
+    await setupNative(source, "header", "<?>", async ({ run, replies, doc, emit, patches }) => {
+      await run();
+      const started = await vi.waitFor(() => {
+        const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
+        if (!message?.graphSnapshot?.extendHeaderFrame) throw new Error("No genuine private header receipt");
+        return message.graphSnapshot.result;
+      });
+      await emit(started);
+      let current = source;
+      if (boundary === "stale source") {
+        current = source.replace("x:90", "x:91");
+        doc.setSourceText(current);
+        doc.version++;
+        emitDocumentChange(doc, 1);
+      }
+      if (boundary === "cancel") await emit({ ...started, status: "canceled" });
+      await emit({
+        ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A", pointKey: "end" }],
+        ...(boundary === "different URI" ? { documentUri: "file:///other-stage.nui" } : {})
+      });
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(current);
+    });
+  });
+
+});
