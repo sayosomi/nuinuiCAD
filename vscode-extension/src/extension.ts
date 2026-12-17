@@ -6237,6 +6237,28 @@ export const activate = (
   const moveElementToGroupFeature = registerVscodeMoveElementToGroupCommandFeature({
     activeSourceEditor: activeNuiTextEditorForCommand,
     languageAnalysisSessionFor,
+    readModuleAuthority: async document => {
+      const host = activeVscodeMultiDocumentHost();
+      if (!host) return null;
+      const snapshot = await host.languageSemanticSnapshotFor(document);
+      const context = snapshot?.compiled.moduleRuntimeContext;
+      if (!snapshot || !context?.valid || snapshot.documentVersion !== document.version) return null;
+      const state = host.diagnosticsStateFor(document);
+      if (state.status !== "current" || state.documentVersion !== document.version ||
+          (state.owner === "multi-document" ? state.snapshot.compiled !== snapshot.compiled || state.snapshot.graph !== context.graph
+            : context.graph.dependencyFingerprints.size !== 0)) return null;
+      const isCurrent = () => {
+        if (activeVscodeMultiDocumentHost() !== host || document.isClosed || document.version !== snapshot.documentVersion ||
+            normalizedSourceFor(document.getText()) !== snapshot.sourceText) return false;
+        const latest = host.diagnosticsStateFor(document);
+        return latest.status === "current" && latest.rootGeneration === state.rootGeneration &&
+          (state.owner === "multi-document" ? latest.owner === "multi-document" && latest.snapshot === state.snapshot : latest.owner === "local");
+      };
+      const verify = async () => isCurrent() && (state.owner === "multi-document"
+        ? await host.isSavedGraphSnapshotCurrent(document, state.snapshot)
+        : (await host.languageSemanticSnapshotFor(document))?.compiled === snapshot.compiled) && isCurrent();
+      return await verify() ? { compiled: snapshot.compiled, sourceRevision: snapshot.sourceRevision, isCurrent, verify } : null;
+    },
     displayLanguageFor: extensionDisplayLanguage
   });
   const refactorCodeActionProvider = vscode.languages.registerCodeActionsProvider(
