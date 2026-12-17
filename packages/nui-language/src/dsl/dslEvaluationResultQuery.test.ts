@@ -2755,8 +2755,14 @@ describe("#2200 S5 exact extra construction point names", () => {
       expect(read(from - 1)).toBeNull();
       expect(read(rows[line]!.indexOf(endpoint) + 1)).toBeNull();
     }
-    const numeric = { line: 5, character: rows[5]!.indexOf("start: 0") + "start: ".length };
-    expect(queryDslSegmentPointOperandEvaluationResult(doc, numeric)).toBeNull();
+    // These particular angles and lengths also produced no result on S4.
+    for (const [line, spelling] of [[4, "angle: "], [4, "length: "], [5, "radius: "],
+      [5, "start: "], [5, "end: "]] as const) {
+      const numeric = { line, character: rows[line]!.indexOf(spelling) + spelling.length };
+      expect(queryDslSegmentPointOperandEvaluationResult(doc, numeric)).toBeNull();
+      expect(queryDslDrawableNumericLiteralEvaluationResult(doc, numeric)).toBeNull();
+      expect(queryDslEvaluationResult(doc, numeric)).toBeNull();
+    }
   });
 
   it.each([
