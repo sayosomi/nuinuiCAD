@@ -6539,7 +6539,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
   it.each([
     ["root point", "source-first"], ["overlap root point", "#2517 normal pointerup"],
     ["overlap root point", "#2517 deferred pointerup"], ["overlap root point", "#2517 later explicit selection"],
-    ["overlap root point", "#2517 display off during receipt"], ["root point", "predecessor before ACK and Source"],
+    ["overlap root point", "#2517 display off during receipt"], ["overlap root point", "#2517 short overlap click"], ["root point", "predecessor before ACK and Source"],
     ["root point", "predecessor after ACK before Source"], ["point", "ack-first"], ["point", "source-first"],
     ["handle", "ack-first"], ["handle", "source-first"], ["point", "source-first quiet"],
     ["offset", "ack-first quiet"], ["handle", "ack-first quiet"], ["point", "native benchmark"],
@@ -6554,6 +6554,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     const overlapPoint = kind === "overlap root point";
     const deferredGrip = order === "#2517 deferred pointerup";
     const laterSelection = order === "#2517 later explicit selection";
+    const shortOverlapClick = order === "#2517 short overlap click";
     const toggleDraggableTargets = order === "#2517 display off during receipt";
     const rootOnly = kind === "root point" || overlapPoint;
     const exactReleaseDuringQuiet = order === "source-first quiet" || order === "ack-first quiet";
@@ -6851,6 +6852,23 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
             expect(currentSelectionName(), "ordinary frontmost selection after leaving A").toBe("Zero");
             fireEvent.pointerCancel(viewport, { pointerId: 9 });
           });
+          return;
+        }
+        if (shortOverlapClick) {
+          await act(async () => {
+            fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: startX + 22, clientY: 200, pointerId: 9 });
+            fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: startX + 22, clientY: 200, pointerId: 9 });
+          });
+          const names = useCadDocumentStore.getState().elements
+            .filter(element => element.name === "A" || element.name === "Zero");
+          const menu = viewport.querySelector('[role="listbox"]');
+          expect(menu).not.toBeNull();
+          expect(Array.from(menu!.querySelectorAll('[role="option"]')).map(option => option.id).sort())
+            .toEqual(names.map(element => `canvas-overlap-candidate-${element.id}`).sort());
+          const zero = names.find(element => element.name === "Zero")!;
+          await act(async () => fireEvent.click(menu!.querySelector(`[id="canvas-overlap-candidate-${zero.id}"]`)!));
+          expect(currentSelectionName()).toBe("Zero");
+          expect(api.postMessage.mock.calls.filter(([msg]) => msg.type === "canvasCommit")).toHaveLength(1);
           return;
         }
         if (toggleDraggableTargets) act(() => useCadUiStore.getState().setShowCanvasDraggableTargets(true));

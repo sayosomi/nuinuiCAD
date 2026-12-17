@@ -623,6 +623,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     elementId: ElementId;
     handleId?: string;
     pointOnly?: true;
+    afterRelease?: true;
     evaluation: EvaluationResult;
     sourceRevision: number;
     compiledDocumentRevision: number;
@@ -984,6 +985,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     confirmedDragOverlapRef.current = {
       elementId: formalId,
       pointOnly: true,
+      afterRelease: true,
       evaluation,
       sourceRevision: document.sourceRevision,
       compiledDocumentRevision: document.compiledDocumentRevision,
@@ -2730,7 +2732,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const shortClick = Math.max(movement, deferredBlank?.peakHeldDistance ?? 0) < POINT_DRAG_THRESHOLD_PX;
     const allHits = hitCandidatesAt(screen, includeGenerated, !selectStaleReference && shortClick);
     const hitCandidates = confirmedElementId ? allHits.filter(candidate => candidate.elementId === confirmedElementId) : allHits;
-    const identityCandidates = identityCandidatesForHits(hitCandidates, includeGenerated);
+    // A successful drag biases the next grip, not an ordinary short
+    // click. Keep the original candidate order for the pointerup menu.
+    const identityCandidates = identityCandidatesForHits(
+      confirmedPoint && chosenDrag.afterRelease ? allHits : hitCandidates,
+      includeGenerated
+    );
     const frontmostCandidate = hitCandidates[0];
     if (frontmostCandidate && !intent.pointerReleased && showCanvasFills &&
         hitCandidatesAt(screen, includeGenerated).length === 0) {
