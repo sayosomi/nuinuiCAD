@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { emptyDocument, geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
-import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
+import { compileCanonicalText, compileFreshCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import type { GeometryInputTarget } from "../src/types/geometry";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../src/geometry/canvasDrawingBounds";
 import { indexGeneratedCanvasSelection } from "../src/model/generatedCanvasSelection";
@@ -423,11 +423,17 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     ].join("\n"), true);
     expectCompiledWithoutErrors(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
-    const alias = fixture.compiled?.doc.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementIndex
-      .get(4);
+    const doc = fixture.compiled!.doc;
+    const ids = doc.statementMap.statementIdByStatementIndex!;
+    const nominal = ids.get(1);
+    const loopId = ids.get(3);
+    expect(nominal).toBeDefined();
+    expect(loopId).toBeDefined();
+    const alias = doc.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementIndex.get(4);
+    expect(alias?.typeIdentity).toBe(nominal);
     expect(alias?.reference).toMatchObject({
-      iterationStatementId: expect.any(String),
-      valueType: { kind: "optional", valueType: { kind: "record", identity: alias?.typeIdentity } }
+      iterationStatementId: loopId,
+      valueType: { kind: "optional", valueType: { kind: "record", identity: nominal } }
     });
     const { reference, rust, referencePayload, rustPayload } = await evaluateBoth(fixture);
     const template = elementNamed(fixture, "Mark").id;
@@ -449,6 +455,73 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "Pair = item")).toThrow("record-reference-not-record");
     expect(compile(["const item: Pair = Pair(x: 7)", "const items: number[] = [3]"],
       "for item in items {", "Pair = item")).toThrow("record-reference-not-record");
+  });
+
+  it.each([false,true])("#2496 keeps structurally equal sibling Record loops nominally separate (renamed=%s)", async renamed => {
+    const second = renamed ? "otherItem" : "item";
+    const secondAlias = renamed ? "otherTyped" : "typed";
+    const fixture = fixtureFromSource([
+      "nui 1","record Pair(x: number)","record Other(x: number)",
+      "const pairs: Pair[] = [Pair(x: 7), Pair(x: 23)]",
+      "const others: Other[] = [Other(x: 31), Other(x: 47)]",
+      "for item in pairs {","  const typed: Pair = item","  point First = coordinate(x: typed.x, y: 0)","}",
+      `for ${second} in others {`,`  const ${secondAlias}: Other = ${second}`,
+      `  point Second = coordinate(x: ${secondAlias}.x, y: 0)`,"}"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const doc = fixture.compiled!.doc;
+    const ids = doc.statementMap.statementIdByStatementIndex!;
+    const aliases = doc.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementIndex;
+    const input = buildRustEvaluationInput(fixture.elements,optionsFor(fixture));
+    const computed = await evaluateBoth(fixture);
+    const fieldIds = new Set<string>(), owners = new Set<string>(), nominalIds = new Set<string>();
+    for (const [templateName,typeName,typeIndex,sourceIndex,loopIndex,aliasIndex,values] of [
+      ["First","Pair",1,3,5,6,[7,23]], ["Second","Other",2,4,9,10,[31,47]]
+    ] as const) {
+      const nominal = ids.get(typeIndex), ownerId = ids.get(loopIndex), sourceId = ids.get(sourceIndex);
+      const template = elementNamed(fixture,templateName);
+      const loop = input.elements.find(element=>element.id===template.parentGroupId && element.type==="forGroup");
+      if (!nominal || !ownerId || !sourceId || !loop) throw new Error("missing one of the exact declarations");
+      expect(loop.id).toBe(ownerId);
+      expect(loop.iterationSourceValueId).toBe(sourceId);
+      expect(loop.iterationElementValueType).toEqual({kind:"record",identity:nominal,name:typeName});
+      const alias = aliases?.get(aliasIndex);
+      expect(alias?.typeIdentity).toBe(nominal);
+      expect(alias?.reference).toMatchObject({iterationStatementId:ownerId,valueType:{kind:"record",identity:nominal}});
+      const fieldPath = [{recordStatementId:nominal,fieldIndex:0}];
+      const bindingId = moduleRecordCollectionBinderFieldIdForPath([], `binding:iteration:${ownerId}`,fieldPath);
+      expect(loop.iterationRecordProjection?.fields).toContainEqual({
+        ...fieldPath[0],fieldPath,bindingId,type:{kind:"number"}
+      });
+      expect(input.scalarExpressionPayload?.numericBindings.find(binding=>binding.elementId===template.id && binding.parameterKey==="x")?.typedExpression)
+        .toMatchObject({kind:"reference",bindingId,type:{kind:"number"}});
+      expect(input.bindingVersions?.forGroupOwners.some(owner=>owner.elementId===ownerId)??false).toBe(false);
+      expect(input.bindingVersions?.immutableForGroups?.some(plan=>plan.ownerStatementId===ownerId)??false).toBe(false);
+      for (const [result,payload] of [[computed.reference,computed.referencePayload],[computed.rust,computed.rustPayload]] as const) {
+        expect(occurrencePointsFor(fixture,result,template.id).map(({row,point})=>[row.iterationIndex,row.generatedElementId,point]))
+          .toEqual(values.map((x,ordinal)=>[ordinal,`${template.id}@${ownerId}:${ordinal}`,{x,y:0}]));
+        expect(result.errors).toEqual([]);
+        expect(runtimeDiagnosticsFor(fixture,payload)).toEqual([]);
+      }
+      fieldIds.add(bindingId); owners.add(ownerId); nominalIds.add(nominal);
+    }
+    expect([fieldIds.size,owners.size,nominalIds.size]).toEqual([2,2,2]);
+  });
+
+  it("#2496 rejects an escaped Record binder at the authored reference after the loop", () => {
+    const lines = [
+      "nui 1","record Pair(x: number)","const items: Pair[] = [Pair(x: 7)]",
+      "for item in items {","  point Mark = coordinate(x: 43, y: 0)","}","const escaped: Pair = item"
+    ];
+    const source = lines.join("\n");
+    const result = compileFreshCanonicalText(source,{stagedRootScalarReferenceRoles:true});
+    expect(result.status).toBe("fatal");
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({
+      code:"record-reference-not-record",line:7,
+      presentation:{key:"diagnostic.record-reference-not-record",parameters:{name:"item"}},
+      physicalSpan:expect.objectContaining({segments:[{from:source.lastIndexOf("item"),to:source.length}]})
+    }));
   });
 
   describe("#2497 optional-geometry statement-for source", () => {
