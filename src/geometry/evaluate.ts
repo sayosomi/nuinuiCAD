@@ -3589,7 +3589,10 @@ export const evaluateElements = (
                       root.args.length === 2 && root.args[1]?.kind === "geometryReference" &&
                       root.args[1].target?.kind !== "forGroupOccurrence" && root.args[0]?.kind === "geometryReference"
                       ? root.args[0].target : undefined;
-                    const borrowedGeometry = direct && role?.role === "index" && root?.kind === "geometryProperty" &&
+                    const selectedPropertyRoot = localConst.targetPath.length === 0 && root?.kind === "geometryProperty" &&
+                      localConst.rootSpan.start === root.span.start && localConst.rootSpan.end === root.span.end &&
+                      localConst.targetSpan.start === root.span.start && localConst.targetSpan.end === root.span.end;
+                    const borrowedGeometry = direct && (role?.role === "index" || selectedPropertyRoot) && root?.kind === "geometryProperty" &&
                       root.forGroupOccurrenceTemplateElementId !== undefined
                       ? { root, elements: elementsById, proveMappedProperty: (node: TypedScalarExpression) => {
                           const borrowed = root.forGroupOccurrenceIndex;

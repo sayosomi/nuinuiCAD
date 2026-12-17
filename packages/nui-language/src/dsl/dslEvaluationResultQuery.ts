@@ -3105,7 +3105,7 @@ export const queryDslLocalRangeInspectionSite = (
   const valueType = selection?.node.type?.kind;
   if (!selection || !primitive(valueType) || (recipeField && (!hasRecordField || valueType !== "number")) ||
       (geometryField && (!hasGeometryField || valueType !== "number")) ||
-      childProof && selection.path[0]?.role !== "index" ||
+      childProof && !(selection.path.length === 0 ? selection.node === root : selection.path[0]?.role === "index") ||
       literalDistance && (selection.path.length !== 1 || selection.path[0]?.role !== "geometryArgumentIndex" ||
         selection.path[0].index !== 0)) return null;
   const token = projectToken(onName ? statement.nameSpan : selection.tokenSpan);

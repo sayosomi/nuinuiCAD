@@ -2009,13 +2009,16 @@ impl InspectionFrame {
         } else {
             InspectionLane::OrderedLocal
         };
-        let authorized_index = (selector.target_path.first() == Some(&Role::Index)
+        let selected_property_root =
+            selector.target_path.is_empty() && selector.target_span == selector.root_span;
+        let authorized_generated = ((selector.target_path.first() == Some(&Role::Index)
+            || selected_property_root)
             && generated_geometry_property_index(root).is_some())
             || (selector.target_path.as_slice() == [Role::GeometryArgumentIndex { index: 0 }]
                 && literal_generated_distance_index(root).is_some());
         let generated_state = (direct_generated_index
             && selector.mode == InspectionMode::Ordered
-            && authorized_index)
+            && authorized_generated)
             .then_some(state);
         Self::with_address(
             selector.root_span,
@@ -2080,7 +2083,7 @@ impl InspectionFrame {
         let remaining_budget = || node_budget.saturating_sub(provenance_nodes.get());
         let allow_indexed_geometry = allow_optional && budget.is_none();
         // The budgeted caller only passes generated state for a directly
-        // selected borrowed index; no nested geometry carrier is admitted.
+        // selected generated property or borrowed index; no additional carrier is admitted.
         let bounded_borrow = budget.is_some() && generated_state.is_some();
         let mut prove_generated = generated_state
             .filter(|_| allow_optional)
@@ -2096,10 +2099,11 @@ impl InspectionFrame {
         if super::condition_evaluation_trace::node_span(root) != (root_span.start, root_span.end) {
             return None;
         }
-        let borrowed_mapped_index = (bounded_borrow && target_path.first() == Some(&Role::Index))
-            .then(|| generated_geometry_property_index(root))
-            .flatten()
-            .map(|(_, borrowed)| borrowed);
+        let borrowed_mapped_index = (bounded_borrow
+            && (target_path.first() == Some(&Role::Index) || target_path.is_empty()))
+        .then(|| generated_geometry_property_index(root))
+        .flatten()
+        .map(|(_, borrowed)| borrowed);
         let mut mapped_property_count = 0;
         let root_key = identity(root);
         let mut pending = vec![(root, root_span)];

@@ -3434,6 +3434,38 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
     } finally { await rust.dispose(); }
   });
 
+  it("#2159 shows the generated property value when the caret is on length, not on the hash", async () => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const read = "H[0 + 1]#length";
+      const body = suffix(read);
+      const { fixture, run, request, pickers, payload } = setup([...generated, ...body].join("\n"), "en", true, true, true);
+      request.mockImplementation(async input => {
+        const native = await rust.evaluateInput(input);
+        expect(native.localLoopInspectionResult).toEqual(payload(input).localLoopInspectionResult);
+        return native;
+      });
+      fixture.editor.selection.active = { line: generated.length + 1, character: body[1]!.indexOf("#") };
+      await run();
+      expect(request).not.toHaveBeenCalled();
+      fixture.editor.selection.active = { line: generated.length + 1, character: body[1]!.indexOf("length") + 2 };
+      await run();
+      expect(request).toHaveBeenCalledOnce();
+      expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
+        mode: "localRange", selector: { selected: { kind: "const-expression", targetPath: [] } }
+      });
+      const picker = pickers.at(-1)!;
+      expect(picker.items).toMatchObject([0, 1].map(index => ({
+        label: "50", description: "= " + read, detail: "Iteration " + (index + 1) + " (" + index + ")"
+      })));
+      picker.select(1);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("50");
+    } finally { await rust.dispose(); }
+  });
+
   it.each(["cold", "warm"] as const)(
     "#2159 shows a certified mapped property inside a generated index (%s)", async state => {
       const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
