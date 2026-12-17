@@ -3,9 +3,7 @@ import type { DslReferencePickSourceAnchor, SourceLexicalNamespaceIndex } from "
 import type { ModuleOrigin, ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ElementId } from "../types/geometry";
 import {
-  isSemanticGeometryCandidateAllowed,
   sourceReferenceForRuntimeElement,
-  sourceReferenceBaseForProvenMember,
   sourceReferenceForProvenGeneratedPart,
   type CanonicalGeometrySourceReference,
   type ModuleSemanticCandidateContext
@@ -169,11 +167,6 @@ export const sourceReferenceForRuntimeElementAtSourceAnchor = ({
     context,
     proxyElementId
   });
-  if (!isSemanticGeometryCandidateAllowed({
-    candidateElementId: runtimeElementId,
-    targetElementId: proxyElementId,
-    context: proxyContext
-  })) return null;
   const reference = sourceReferenceForRuntimeElement({
     runtimeElementId,
     targetElementId: proxyElementId,
@@ -182,14 +175,11 @@ export const sourceReferenceForRuntimeElementAtSourceAnchor = ({
     occurrenceIndex
   });
   if (!reference) return null;
-  const instanceId = origin.instancePath.at(-1);
   const definition = origin.moduleDefinitionIdentity && context.moduleRuntimeContext
     ? context.moduleRuntimeContext.definitionFor(origin.moduleDefinitionIdentity)
     : context.moduleSemanticAnalysis?.definitionsByStatementId.get(origin.moduleDefinitionStatementId);
   const exported = definition?.exports.find((item) => item.exportedStatementId === origin.sourceStatementId);
-  const lexical = instanceId && lexicalDeclarationPath(namespace, target.statementIndex, instanceId);
-  return lexical && exported ? {
-    ...reference,
-    ...sourceReferenceBaseForProvenMember(lexical.path, exported.name, context.stagedAuthoredMembers)
-  } : null;
+  // Reuse the boundary's exact instance spelling rather than choosing a
+  // second path here. This Source-anchor route still requires a public export.
+  return exported ? reference : null;
 };
