@@ -2708,9 +2708,9 @@ it.each([
   ["multiple Group wrappers", ["nui 1", "for i in range(min: 0, max: 1, step: 1) {",
     "  group Outer {", "    group Inner {", "      if (i > 0) {",
     "        const selected: number = i + 12", "        point P = coordinate(x: selected, y: 0)", "      }", "    }", "  }", "}"]],
-  ["mixed direct and generated Module instances", ["nui 1", "module Mark() {", "  for i in range(min: 0, max: 1, step: 1) {",
+  ["more than one generated Module site in an outer iteration", ["nui 1", "module Mark() {", "  for i in range(min: 0, max: 1, step: 1) {",
     "    const selected: number = i + 12", "    point P = coordinate(x: selected, y: 0)", "  }", "}",
-    "instance One = Mark()", "for j in range(min: 0, max: 1, step: 1) {", "  instance Two = Mark()", "}"]],
+    "instance One = Mark()", "for j in range(min: 0, max: 1, step: 1) {", "  instance Two = Mark()", "  instance Three = Mark()", "}"]],
 ] as const)("#2468 keeps Source closed for an unproven %s frame", async (_lane, lines) => {
   const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", true);
   const line = lines.findIndex(text => text.includes("const selected"));

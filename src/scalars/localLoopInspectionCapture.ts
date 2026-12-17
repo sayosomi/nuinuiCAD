@@ -342,7 +342,9 @@ export const localLoopAncestorIds = (selector: LocalLoopInspectionSelector): rea
 
 /** Checked stack of actual nested invocations. A child receipt is consumed
  * by exactly its parent iteration, never inferred from generated geometry. */
-export const createNestedNumericLoopInspection = (selector: LocalLoopInspectionSelector) => {
+export const createNestedNumericLoopInspection = (
+  selector: LocalLoopInspectionSelector, limits?: Parameters<typeof createLocalLoopInspectionCapture>[2]
+) => {
   const selectedDepth = localLoopAncestorIds(selector).length;
   if (!selectedDepth) return undefined;
   type Path = NonNullable<LocalLoopInspectionRow["path"]>;
@@ -358,6 +360,7 @@ export const createNestedNumericLoopInspection = (selector: LocalLoopInspectionS
   let selectedRoute: Route | undefined;
   const invalidate = () => { valid = false; return undefined; };
   return {
+    spent: () => capture?.spent() ?? {rows:0,nodes:0,rowBytes:0},
     begin(path: Path, route: Route, count: number) {
       const parent = stack.at(-1);
       const branch = path.at(-1);
@@ -369,7 +372,7 @@ export const createNestedNumericLoopInspection = (selector: LocalLoopInspectionS
       if (selected) {
         if (selectedRoute && selectedRoute !== route) return invalidate();
         selectedRoute ??= route;
-        capture ??= createLocalLoopInspectionCapture(selector, { route });
+        capture ??= createLocalLoopInspectionCapture(selector, { route }, limits);
         if (!capture) return invalidate();
       }
       stack.push(active);

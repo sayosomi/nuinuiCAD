@@ -6934,3 +6934,67 @@ it("#2468 D2 retains unequal valid counts and does not treat invalid bounds as a
     }
   } finally { rust.dispose(); }
 });
+
+it.each([false,true])("#2468 D2/D4 direct/generated contiguous terminal segments (generated first=%s)", async generatedFirst => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath:binary});
+  const [{queryDslLocalModuleRangeConstInstances}, {parseModuleLoopInspectionBatchSelector}] = await Promise.all([
+    import("@nuinuicad/nui-language"), import("../src/scalars/localLoopInspectionPayload")
+  ]);
+  try {
+    const direct=["instance First = Sample(tag: 0)"];
+    const generated=["for j in range(min: 1, max: 2, step: 1) {","  instance Generated = Sample(tag: j)","}"];
+    const fixture = fixtureFromSource([
+      "nui 1","module Sample(tag: number) {","  for i in range(min: 0, max: 1, step: 1) {",
+      "    const selected: number = i + tag * 10 + 12","    point P = coordinate(x: selected, y: tag)","  }","}",
+      ...(generatedFirst ? [...generated,...direct] : [...direct,...generated])
+    ].join("\n"),true);
+    const sites = queryDslLocalModuleRangeConstInstances(fixture.compiled!.doc,{line:3,character:12});
+    expect(sites?.map(site=>!!site.ancestor)).toEqual(generatedFirst ? [true,false] : [false,true]);
+    const batch = parseModuleLoopInspectionBatchSelector({kind:"module-instances",instances:sites?.map(localLoopInspectionSelectorFor)});
+    if (!batch) throw new Error("missing exact direct/generated batch");
+    const options = {...optionsFor(fixture),moduleLoopInspectionBatchSelector:batch};
+    const native = (await rust.evaluate(fixture.elements,options)).moduleLoopInspectionBatchResult;
+    expect(native).toEqual(evaluateElementsReferencePayload(fixture.elements,options).moduleLoopInspectionBatchResult);
+    expect(native?.status).toBe("complete");
+    expect(native?.results.flatMap(owner=>owner.rows.map(row=>row.value.value)))
+      .toEqual(generatedFirst?[22,23,32,33,12,13]:[12,13,22,23,32,33]);
+    const descendant = native?.results.find(owner=>owner.selector.ancestor);
+    expect(descendant?.rows.map(row=>row.path?.map(step=>step.ordinal))).toEqual([[0,0],[0,1],[1,0],[1,1]]);
+    const forged = parseModuleLoopInspectionBatchSelector({...batch,instances:batch.instances.map(site=>
+      site.ancestor ? {...site,ancestor:{ownerId:"wrong-outer"}} : site)});
+    if (!forged) throw new Error("the structural validator must leave the exact owner check to the evaluator");
+    const invalidOptions = {...options,moduleLoopInspectionBatchSelector:forged};
+    const rejected = await rust.evaluate(fixture.elements,invalidOptions);
+    expect(rejected).not.toHaveProperty("moduleLoopInspectionBatchResult");
+    expect(evaluateElementsReferencePayload(fixture.elements,invalidOptions)).not.toHaveProperty("moduleLoopInspectionBatchResult");
+  } finally { rust.dispose(); }
+});
+
+it("#2468 D2/D4 applies the same row allowance before capturing a generated segment", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath:binary});
+  const [{queryDslLocalModuleRangeConstInstances}, {parseModuleLoopInspectionBatchSelector}] = await Promise.all([
+    import("@nuinuicad/nui-language"), import("../src/scalars/localLoopInspectionPayload")
+  ]);
+  try {
+    const fixture = fixtureFromSource([
+      "nui 1","module Sample(last: number, tag: number) {","  for i in range(min: 0, max: last, step: 1) {",
+      "    const selected: number = i + tag * 1000 + 12","    point P = coordinate(x: selected,y:tag)","  }","}",
+      "instance First = Sample(last: 500, tag: 0)","for j in range(min: 1, max: 2, step: 1) {",
+      "  instance Generated = Sample(last: 249, tag: j)","}"
+    ].join("\n"),true);
+    const sites = queryDslLocalModuleRangeConstInstances(fixture.compiled!.doc,{line:3,character:12});
+    const batch = parseModuleLoopInspectionBatchSelector({kind:"module-instances",instances:sites?.map(localLoopInspectionSelectorFor)});
+    if (!batch) throw new Error("missing exact mixed batch");
+    const options = {...optionsFor(fixture),moduleLoopInspectionBatchSelector:batch};
+    const native = (await rust.evaluate(fixture.elements,options)).moduleLoopInspectionBatchResult;
+    expect(native).toEqual(evaluateElementsReferencePayload(fixture.elements,options).moduleLoopInspectionBatchResult);
+    expect(native?.status).toBe("truncated");
+    expect(native?.results.map(owner=>owner.rows.length)).toEqual([501,499]);
+    expect(native?.results[1]?.rows.at(-1)).toMatchObject({path:[{ordinal:1,binder:2},{ordinal:248,binder:248}],
+      value:{kind:"number",value:2260}});
+  } finally { rust.dispose(); }
+});

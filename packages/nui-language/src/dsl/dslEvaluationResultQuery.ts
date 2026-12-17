@@ -2020,7 +2020,7 @@ const definitionInstanceMetadata = (
 
 const proveDefinitionInstancePath = (
   compiled: CompiledDslDocument, metadata: ReadonlyMap<string, DefinitionInstanceMetadata>,
-  selected: readonly string[], snapshotCount: number, acceptDirectGeneratedRange: boolean
+  selected: readonly string[], snapshotCount: number, acceptDirectGeneratedRange: boolean, allowMixed = false
 ): ProvenDefinitionInstance | null => {
   const runtime = compiled.moduleRuntimeContext;
   const ids: string[] = [];
@@ -2038,7 +2038,7 @@ const proveDefinitionInstancePath = (
     const boundary = ordinaryModuleBoundary(doc?.sourceLexicalNamespace ?? compiled.sourceLexicalNamespace, instance.statementIndex);
     const caller = boundary?.definitionIndex != null ? sourceIds?.get(boundary.definitionIndex) : null;
     const directGenerated = acceptDirectGeneratedRange && !runtime && depth === 1 && selected.length === 1 &&
-      snapshotCount === 1 && directGeneratedRangeForModuleCall(compiled, instance.statementIndex);
+      (snapshotCount === 1 || allowMixed) && directGeneratedRangeForModuleCall(compiled, instance.statementIndex);
     if ((!boundary && !directGenerated) || sourceStatements[instance.statementIndex]?.kind !== "moduleInstance" ||
         sourceIds?.get(instance.statementIndex) !== instance.statementId ||
         !sameRuntimePath(runtime ? runtime.runtimePathForInstance(prefix.slice(0, -1), instance)
@@ -2281,14 +2281,14 @@ const authoredLocalModuleRangeConst = (
 
 const proveLocalModuleRangeConstForInstance = (
   compiled: CompiledDslDocument, authored: NonNullable<ReturnType<typeof authoredLocalModuleRangeConst>>,
-  instance: ProvenDefinitionInstance, allowNested = false
+  instance: ProvenDefinitionInstance, allowNested = false, allowGenerated = false
 ): DslLocalRangeInspectionSite | null => {
   const { site, initializer, nameSpan, valueType, headerIndex, definition, declarationId, loopId, bindingVersions,
     materialization, savedDocumentId } = authored;
   const moduleInstanceId = instance.ids.at(-1);
   if ((!allowNested && instance.path.length !== 1) || !moduleInstanceId) return null;
   const instanceOrigin = materialization.originByRuntimeElementId.get(moduleInstanceId);
-  const ancestor = !allowNested && instanceOrigin?.kind === "moduleInstance"
+  const ancestor = (!allowNested || allowGenerated) && instance.path.length === 1 && instanceOrigin?.kind === "moduleInstance"
     ? directGeneratedRangeForModuleCall(compiled, instanceOrigin.sourceStatementIndex)
     : null;
   if (ancestor && valueType !== "number") return null;
@@ -2375,13 +2375,14 @@ export const queryDslLocalModuleRangeConstInstances = (
 const orderedModuleRangeConstInstances = (
   compiled: CompiledDslDocument, authored: NonNullable<ReturnType<typeof authoredLocalModuleRangeConst>>
 ): readonly DslLocalRangeInspectionSite[] | null => {
+  const mixed = !authored.savedDocumentId && !compiled.moduleRuntimeContext;
   return orderedProvenModuleSites(compiled, authored.definition, authored.initializer.end - authored.initializer.start + 1,
-    instance => proveLocalModuleRangeConstForInstance(compiled, authored, instance, true));
+    instance => proveLocalModuleRangeConstForInstance(compiled, authored, instance, true, mixed), mixed);
 };
 
 const orderedProvenModuleSites = (
   compiled: CompiledDslDocument, definition: ModuleDefinitionSemantic, unitsPerInstance: number,
-  prove: (instance: ProvenDefinitionInstance) => DslLocalRangeInspectionSite | null
+  prove: (instance: ProvenDefinitionInstance) => DslLocalRangeInspectionSite | null, allowMixed = false
 ): readonly DslLocalRangeInspectionSite[] | null => {
   const census = definitionInstanceMetadata(compiled, definition);
   const scalarPositions = compiled.moduleMaterialization?.scalarExecutionPositionByRuntimeElementId;
@@ -2391,15 +2392,23 @@ const orderedProvenModuleSites = (
   const instances: { range: DslLocalRangeInspectionSite; call: number; exit: number }[] = [];
   const loopIds = new Set<string>();
   const versionIds = new Set<string>();
+  const anchors = new Set<string>();
+  let outerSeen = false;
   for (const path of census.matches) {
-    // Do not treat repetitions of an authored generated call as direct calls.
-    const proven = proveDefinitionInstancePath(compiled, census.metadata, path, census.snapshotCount, false);
+    const proven = proveDefinitionInstancePath(compiled, census.metadata, path, census.snapshotCount, allowMixed, allowMixed);
     const range = proven && prove(proven);
-    if (!range?.moduleInstanceId || range.ancestor || loopIds.has(range.ownerStatementId) ||
+    if (!range?.moduleInstanceId || loopIds.has(range.ownerStatementId) ||
         range.selected.kind === "condition" ||
         range.selected.kind !== "binder" && versionIds.has(range.selected.statementId)) return null;
+    const anchor = range.ancestor?.ownerId ?? range.moduleInstanceId;
+    if (anchors.has(anchor) || range.ancestor && (!allowMixed || outerSeen || range.ancestor.lineage ||
+        range.selected.kind === "binder" || range.selected.valueType !== "number")) return null;
+    anchors.add(anchor);
+    outerSeen ||= !!range.ancestor;
     const owner = compiled.moduleForGroupExecutionOwnerByElementId?.get(range.ownerElementId);
-    const call = scalarPositions.get(range.moduleInstanceId);
+    // A generated target starts at its actual outer scheduler entry, not its inner template slot.
+    // Runtime must prove the outer terminal before beginning the next segment.
+    const call = scalarPositions.get(anchor);
     const loop = scalarPositions.get(range.ownerElementId);
     const exit = owner?.exitSourceOrder;
     if (call === undefined || loop === undefined || exit === undefined ||

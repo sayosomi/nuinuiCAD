@@ -3817,9 +3817,36 @@ fn evaluate_document_input_with_scalar_program(
                 if instance.instance_path.is_empty() || instance.instance_path.len() > 256 {
                     return None;
                 }
+                let generated = if let Some(outer_id) =
+                    member.pointer("/ancestor/ownerId").and_then(Value::as_str)
+                {
+                    let outer = input.elements.get(*elements_by_id.get(outer_id)?)?;
+                    let parent = input.elements.get(*elements_by_id.get(instance_id)?)?;
+                    if instance.instance_path.len() != 1
+                        || element_type(parent) != Some("moduleInstance")
+                        || parent["parentGroupId"].as_str() != Some(outer_id)
+                        || element_type(outer) != Some("forGroup")
+                        || !outer.get("parentGroupId").map_or(true, Value::is_null)
+                        || !outer.get("iterationSource").map_or(true, Value::is_null)
+                        || !versions
+                            .for_group_owners_by_element_id
+                            .contains_key(outer_id)
+                    {
+                        return None;
+                    }
+                    true
+                } else {
+                    false
+                };
                 remaining_parents = remaining_parents.checked_sub(instance.instance_path.len())?;
-                let mut next = Some(instance_id);
-                for depth in (1..=instance.instance_path.len()).rev() {
+                let mut next = (!generated).then_some(instance_id);
+                for depth in (1..=if generated {
+                    0
+                } else {
+                    instance.instance_path.len()
+                })
+                    .rev()
+                {
                     let id = next?;
                     let ancestor = instances.get(id)?;
                     let parent = input.elements.get(*elements_by_id.get(id)?)?;

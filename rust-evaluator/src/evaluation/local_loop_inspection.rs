@@ -1791,13 +1791,18 @@ impl ModuleLoopInspectionBatch {
         let mut shells = Vec::with_capacity(instances.len());
         let mut observed_ids = std::array::from_fn::<_, 7, _>(|_| HashSet::new());
         let mut prior = None;
+        let mut outer_seen = false;
         let first = instances.first()?.get("selected")?;
         for entry in instances {
             let parsed =
                 LocalLoopInspection::parse_selector(entry, true, InspectionLimits::REQUEST_MAX)?;
-            if parsed.module_instance.is_none() || parsed.ancestor.is_some() {
+            if parsed.module_instance.is_none()
+                || (parsed.ancestor.is_some()
+                    && (outer_seen || parsed.generated_module_outer().is_none()))
+            {
                 return None;
             }
+            outer_seen |= parsed.ancestor.is_some();
             let selected = entry.get("selected")?;
             if selected.get("kind")? != first.get("kind")? {
                 return None;
@@ -1851,6 +1856,13 @@ impl ModuleLoopInspectionBatch {
         self.selector["instances"].as_array().into_iter().flatten()
     }
 
+    fn entry_anchor(entry: &Value) -> Option<&str> {
+        entry
+            .pointer("/ancestor/ownerId")
+            .and_then(Value::as_str)
+            .or_else(|| entry["ownerElementId"].as_str())
+    }
+
     pub(super) fn begin(&mut self, loop_id: &str) -> Option<LocalLoopInspection> {
         let index = self.results.len();
         if !self.valid || self.active {
@@ -1858,10 +1870,10 @@ impl ModuleLoopInspectionBatch {
             return None;
         }
         let entry = &self.selector["instances"][index];
-        if entry["ownerElementId"].as_str() != Some(loop_id) {
+        if Self::entry_anchor(entry) != Some(loop_id) {
             if self
                 .members()
-                .any(|member| member["ownerElementId"].as_str() == Some(loop_id))
+                .any(|member| Self::entry_anchor(member) == Some(loop_id))
             {
                 self.valid = false;
             }

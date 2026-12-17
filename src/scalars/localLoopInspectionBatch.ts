@@ -1,5 +1,5 @@
 import {
-  createLocalLoopInspectionCapture, localLoopInspectionResultShellBytes,
+  createLocalLoopInspectionCapture, createNestedNumericLoopInspection, localLoopInspectionResultShellBytes,
   type LocalLoopInspectionResult, type LocalLoopInspectionSelector
 } from "./localLoopInspectionCapture";
 import {
@@ -48,30 +48,45 @@ export const createModuleLoopInspectionBatchCapture = (
   let finished = false;
   let truncated = false;
   const invalidate = () => { valid = false; return undefined; };
+  const enter = (instance: LocalLoopInspectionSelector, nested: boolean) => {
+    const next = proven.instances[results.length];
+    if (!valid || finished || active || !next || !!next.ancestor !== nested ||
+        !sameLocalLoopInspectionSelector(next, instance)) return invalidate();
+    active = true;
+    return {next, remaining:{rows:truncated ? 0 : remainingRows,nodes:remainingNodes,
+      bytes:shells[results.length]!+remainingBytes}};
+  };
+  const append = (next: LocalLoopInspectionSelector, result: LocalLoopInspectionResult | undefined,
+    spent: {rows:number;nodes:number;rowBytes:number}) => {
+    if (!valid || !active || proven.instances[results.length] !== next || !result ||
+        spent.rows > remainingRows || spent.nodes > remainingNodes || spent.rowBytes > remainingBytes) return invalidate();
+    active = false;
+    remainingRows -= spent.rows;
+    remainingNodes -= spent.nodes;
+    remainingBytes -= spent.rowBytes;
+    truncated ||= result.status === "truncated";
+    results.push(result);
+    return result;
+  };
   return {
+    beginNested(instance: LocalLoopInspectionSelector) {
+      const admitted = enter(instance,true);
+      if (!admitted) return undefined;
+      const nested = createNestedNumericLoopInspection(admitted.next,admitted.remaining);
+      return nested ? {nested,retire:(result:LocalLoopInspectionResult | undefined)=>
+        append(admitted.next,result,nested.spent())} : invalidate();
+    },
     begin(instance: LocalLoopInspectionSelector, iterationCount: number) {
-      const next = proven.instances[results.length];
-      if (!valid || finished || active || !next || !sameLocalLoopInspectionSelector(next, instance)) return invalidate();
-      const capture = createLocalLoopInspectionCapture(next, { route: "ordered", iterationCount }, {
-        rows: truncated ? 0 : remainingRows, nodes: remainingNodes, bytes: shells[results.length]! + remainingBytes
-      });
+      const admitted = enter(instance,false);
+      if (!admitted) return undefined;
+      const {next,remaining} = admitted;
+      const capture = createLocalLoopInspectionCapture(next,{route:"ordered",iterationCount},remaining);
       if (!capture) return invalidate();
-      active = true;
       return {
         budgetForNext: capture.budgetForNext,
         retire: capture.retire,
         finish(completion: "complete" | "aborted") {
-          if (!valid || !active || proven.instances[results.length] !== next) return invalidate();
-          const result = capture.finish(completion);
-          if (!result) return invalidate();
-          active = false;
-          const spent = capture.spent();
-          remainingRows -= spent.rows;
-          remainingNodes -= spent.nodes;
-          remainingBytes -= spent.rowBytes;
-          truncated ||= result.status === "truncated";
-          results.push(result);
-          return result;
+          return append(next,capture.finish(completion),capture.spent());
         }
       };
     },

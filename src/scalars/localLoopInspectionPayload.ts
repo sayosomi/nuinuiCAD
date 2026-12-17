@@ -153,13 +153,15 @@ export const parseModuleLoopInspectionBatchSelector = (value: unknown): ModuleLo
   const versions = new Set<string>();
   const bindings = new Set<string>();
   let remaining = maxBytes - bytes({kind: "module-instances", instances: []});
+  let outerSeen = false;
   const result: ModuleLoopSelector[] = [];
   for (const entry of value.instances) {
     const candidate = parseLocalLoopInspectionSelector(entry);
     const selected = candidate?.selected;
     const prior = result.at(-1)?.selected;
     const base = result[0]?.selected;
-    if (!candidate?.moduleInstanceId || candidate.ancestor ||
+    if (!candidate?.moduleInstanceId ||
+        (candidate.ancestor && (outerSeen || candidate.ancestor.lineage)) ||
         !selected || selected.kind === "condition" || !natural(selected.sourceOrder) ||
         owners.has(candidate.ownerStatementId) || elements.has(candidate.ownerElementId) ||
         instances.has(candidate.moduleInstanceId) || scopes.has(candidate.scopeId) ||
@@ -177,6 +179,7 @@ export const parseModuleLoopInspectionBatchSelector = (value: unknown): ModuleLo
           })))) return undefined;
     remaining -= bytes(candidate) + (result.length ? 1 : 0);
     if (remaining < 0) return undefined;
+    outerSeen ||= !!candidate.ancestor;
     owners.add(candidate.ownerStatementId);
     elements.add(candidate.ownerElementId);
     instances.add(candidate.moduleInstanceId);
