@@ -1997,8 +1997,16 @@ type OtherConstructionPointOperand = {
   | { consumerForm: "between-point"; endpoint: "start" | "end" }
 );
 
+type OnLineEndpointOperand = {
+  consumerForm: "onLine-endpoint";
+  endpoint: "start" | "end";
+  derived: SegmentDerivedPointPublication;
+  pointId?: never;
+  occurrence?: never;
+};
+
 export type DslSegmentPointOperandEvaluationResultTarget = DslPointEvaluationResultTarget &
-  (SegmentPointOperand | OtherConstructionPointOperand);
+  (SegmentPointOperand | OtherConstructionPointOperand | OnLineEndpointOperand);
 
 export type DslOrdinaryLineOperandEvaluationResultTarget = DslPointEvaluationResultTarget & {
   consumerForm: "intersection-line" | "onLine-line";
@@ -2230,7 +2238,7 @@ const proveSegmentDerivedPointPublication = (
   compiled: CompiledDslDocument, owner: NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
   index: number, target: Extract<ModuleGeometrySourceTarget, { kind: "sourceGeometry" }>,
   authored: NonNullable<ReturnType<typeof segmentDerivedPointReference>>,
-  name: string, key: "startPoint" | "endPoint", revision: number
+  name: string, key: "startPoint" | "endPoint" | "endpoint", revision: number
 ): SegmentDerivedPointPublication | null => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace || target.category !== "line" || target.geometryKind !== "line" ||
@@ -2247,9 +2255,14 @@ const proveSegmentDerivedPointPublication = (
       source.statement.exported || source.statement.extractPart || source.statement.opensBlock ||
       compiled.sourceElementsByStatementIndex.get(target.statementIndex)?.type !== "line") return null;
   const destination = compiled.sourceElementsByStatementIndex.get(index);
-  const anchor = destination?.type === "line" ? destination[key] : undefined;
-  if (anchor?.mode !== "derived" || anchor.elementId !== source.elementId || anchor.pointKey !== authored.pointKey ||
-      (anchor.stagePath === undefined ? stage !== "final" : anchor.stagePath.length !== 1 || anchor.stagePath[0] !== stage)) return null;
+  if (key === "endpoint") {
+    if (destination?.type !== "lineDivisionPoint" || destination.endpoint.lineId !== source.elementId ||
+        destination.endpoint.endpointKey !== authored.pointKey) return null;
+  } else {
+    const anchor = destination?.type === "line" ? destination[key] : undefined;
+    if (anchor?.mode !== "derived" || anchor.elementId !== source.elementId || anchor.pointKey !== authored.pointKey ||
+        (anchor.stagePath === undefined ? stage !== "final" : anchor.stagePath.length !== 1 || anchor.stagePath[0] !== stage)) return null;
+  }
   const overridden = compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.get(key);
   if (stage === "final") {
     if (overridden !== undefined) return null;
@@ -2338,10 +2351,10 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
       const valueSpan = statement.payloadSpans[endpoint];
       if (attributes.length !== 1 || !attr || !valueSpan ||
           !sameSpan(valueSpan, { start: attr.valueStart, end: attr.valueEnd })) continue;
-      const plainPath = ordinaryOperandPath(attr.value);
-      const derived = !plainPath && form.construction === "segment" ? segmentDerivedPointReference(attr.value) : null;
-      const path = plainPath;
-      if ((!path && !derived) || (form.construction === "onLine" && (path?.absolute || path?.segments.length !== 1))) continue;
+      const path = ordinaryOperandPath(attr.value);
+      const derived = !path && (form.construction === "segment" || form.construction === "onLine")
+        ? segmentDerivedPointReference(attr.value) : null;
+      if ((!path && !derived) || (form.construction === "onLine" && path && (path.absolute || path.segments.length !== 1))) continue;
       const projected = physicalSpanForLogicalRange(map, logical, valueSpan);
       const span = projected?.segments[0];
       if (!span || projected.sourceRevision !== revision || projected.segments.length !== 1 ||
@@ -2377,8 +2390,9 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
   const owner = proveOrdinaryDrawableOwner(compiled, index, form.category, revision, form.construction);
   if (!owner) return null;
   const lineOperand = endpoint === "line1" || endpoint === "line2";
-  const implicitLineStart = form.construction === "onLine" && endpoint === "from";
-  const key = implicitLineStart ? "endpoint" : lineOperand ? (endpoint === "line1" ? "line1Id" : "line2Id")
+  const onLine = form.construction === "onLine" && endpoint === "from";
+  const implicitLineStart = onLine && !authoredDerived;
+  const key = onLine ? "endpoint" : lineOperand ? (endpoint === "line1" ? "line1Id" : "line2Id")
     : endpoint === "start" ? "startPoint" : endpoint === "end" ? "endPoint" : endpoint === "from" ? "fromPoint" : "centerPoint";
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const sites = analysis?.rootGeometryReferencesByStatementId.get(owner.statementId);
@@ -2426,9 +2440,16 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
   if (reference.resolution !== "resolved") return null;
   if (authoredDerived) {
     const { ownerRange } = authoredDerived;
-    if (form.construction !== "segment" || (endpoint !== "start" && endpoint !== "end") || (key !== "startPoint" && key !== "endPoint") ||
-        reference.role !== "derivedPoint" || reference.valueType !== undefined || target?.kind !== "sourceGeometry" ||
+    if (reference.valueType !== undefined || target?.kind !== "sourceGeometry" ||
         !sameSpan(reference.nameSpan, { start: valueSpan.start + ownerRange.start, end: valueSpan.start + ownerRange.end })) return null;
+    if (onLine && key === "endpoint") {
+      if (reference.role !== "lineEndpointReference") return null;
+      const derived = proveSegmentDerivedPointPublication(compiled, owner, index, target, authoredDerived, name, key, revision);
+      return derived ? { elementId: owner.elementId, derived, endpoint: authoredDerived.pointKey, consumerForm: "onLine-endpoint",
+        statementIndex: index, sourceRevision: revision, token, offset } : null;
+    }
+    if (form.construction !== "segment" || (endpoint !== "start" && endpoint !== "end") ||
+        (key !== "startPoint" && key !== "endPoint") || reference.role !== "derivedPoint") return null;
     const derived = proveSegmentDerivedPointPublication(compiled, owner, index, target, authoredDerived, name, key, revision);
     return derived ? { elementId: owner.elementId, derived, endpoint,
       statementIndex: index, sourceRevision: revision, token, offset } : null;

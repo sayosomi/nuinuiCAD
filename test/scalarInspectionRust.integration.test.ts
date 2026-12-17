@@ -8330,7 +8330,7 @@ it("#2200 S10 uses the same default-start line with actual TS and Rust and fails
       expect(fixture.compiled!.diagnostics).toEqual([]);
       const target = queryDslOrdinaryConstructionOperandEvaluationResult(fixture.compiled!.doc,
         { line: 3, character: use.indexOf("from: ") + "from: ".length });
-      if (from === "L#end") expect(target).toBeNull();
+      if (from === "L#end") expect(target).toMatchObject({ consumerForm: "onLine-endpoint" });
       else expect(target).toMatchObject({ consumerForm: "onLine-line" });
       const point = fixture.elements.find(element => element.name === "At")!;
       for (const disabled of [false, true]) {
@@ -8432,6 +8432,56 @@ it("#2200 S12 projects each proven kind for both consumer forms in actual TS and
             expect(terminal.kind).toBe("point");
             const wrongKind = new Map(evaluation.computedGeometry).set(target.lineId, { ...terminal, elementId: target.lineId });
             expect(ordinaryLineOperandEvaluationResultRows({ ...evaluation, computedGeometry: wrongKind }, target)).toBeNull();
+          }
+        }
+      }
+    }
+  } finally { await rust.dispose(); }
+});
+
+it("#2200 S13 reads the exact final, base and prefix line endpoint in actual TS and Rust", async () => {
+  const rows = ["nui 1", "line Base = segment(start: (0, 0), end: (100, 0))",
+    "point Before = onLine(from: Base#start, distance: 20)", "move Base(from: (0, 0), to: (10, 20))",
+    "point After = onLine(from: Base#end, distance: 20)", "reverse Base()"];
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const staged of [false, true]) {
+      const fixture = fixtureFromSource((staged ? rows : rows.slice(0, 3)).join("\r\n"), true);
+      expect(fixture.compiled!.diagnostics).toEqual([]);
+      for (const evaluationLimitIndex of [undefined, 1]) {
+        const options = { ...optionsFor(fixture), evaluationLimitIndex };
+        const results = [evaluateElementsReferencePayload(fixture.elements, options),
+          await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))];
+        for (const payload of results) {
+          const evaluation = evaluationPayloadToResult(payload);
+          for (const [line, stage, x, y, outX] of [
+            [2, staged ? "base" : "final", 0, 0, 20],
+            ...(staged ? [[4, "$prefix:3", 110, 20, 90] as const] : [])
+          ] as const) {
+            const target = queryDslSegmentPointOperandEvaluationResult(fixture.compiled!.doc, {
+              line, character: rows[line]!.indexOf("#")
+            });
+            if (target?.consumerForm !== "onLine-endpoint") throw new Error("expected exact onLine endpoint");
+            expect(target.derived.stagePath).toEqual([stage]);
+            const result = segmentPointOperandEvaluationResultRows(evaluation, target);
+            if (evaluationLimitIndex !== undefined) {
+              expect(result).toBeNull();
+              continue;
+            }
+            expect(evaluation.preMutationGeometry?.get(target.elementId))
+              .toMatchObject({ kind: "point", x: outX, y });
+            expect(result).toEqual([
+              { field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }
+            ]);
+            if (stage === "$prefix:3") {
+              const key = transformationStageKey(target.derived.sourceId, undefined, target.derived.stagePath);
+              const publication = evaluation.transformationStageGeometry?.get(key);
+              if (!publication) throw new Error("expected the exact prefix publication");
+              const layer = new Map(evaluation.transformationStageGeometry).set(key, { ...publication, elementId: "same-coordinates-but-other-line" });
+              expect(segmentPointOperandEvaluationResultRows({ ...evaluation, transformationStageGeometry: layer }, target)).toBeNull();
+            }
           }
         }
       }

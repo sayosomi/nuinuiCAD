@@ -245,11 +245,39 @@ const otherConstructionPointOperandRows = (
     ? drawablePointOperandRows(evaluation, elementId, pointId, input) : null;
 };
 
+const evaluatedSourceEndpoint = (
+  evaluation: EvaluationResult, derived: NonNullable<DslSegmentPointOperandEvaluationResultTarget["derived"]>
+) => {
+  const { sourceId, pointKey, stagePath } = derived;
+  const current = currentDrawable(evaluation, sourceId, ["line"]);
+  if (current?.kind !== "line") return null;
+  const stage = stagePath[0];
+  const publication = stage === "final" ? current
+    : stage === "base" ? evaluation.preMutationGeometry?.get(sourceId)
+    : /^\$prefix:(0|[1-9]\d*)$/.test(stage) ? evaluation.transformationStageGeometry?.get(
+      transformationStageKey(sourceId, undefined, stagePath)
+    ) : undefined;
+  if (publication?.kind !== "line" || publication.elementId !== sourceId) return null;
+  const point = publication[pointKey];
+  return point?.kind === "point" && Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
+};
+
 /** Require the exact consumer slot to have used the same current point. The
  * consumer's later shape is not the value of the selected operand. */
 export const segmentPointOperandEvaluationResultRows = (
   evaluation: EvaluationResult, target: DslSegmentPointOperandEvaluationResultTarget
 ): readonly PointResultRow[] | null => {
+  if (target.consumerForm === "onLine-endpoint") {
+    const { elementId, derived } = target;
+    if (!currentDrawable(evaluation, elementId, ["point"])) return null;
+    const terminal = evaluation.preMutationGeometry?.get(elementId);
+    if (terminal?.kind !== "point" || terminal.elementId !== elementId ||
+        !Number.isFinite(terminal.x) || !Number.isFinite(terminal.y)) return null;
+    // The mandatory exact endpoint was fenced by the compile and its stage
+    // edge. The successful construction is not the source of the coordinates.
+    const point = evaluatedSourceEndpoint(evaluation, derived);
+    return point ? pointRows(point.x, point.y) : null;
+  }
   if (target.consumerForm) return otherConstructionPointOperandRows(evaluation, target);
   const { elementId, endpoint, pointId, occurrence, derived } = target;
   if (!currentEvaluatedDrawable(evaluation, elementId, ["line"])) return null;
@@ -268,25 +296,11 @@ export const segmentPointOperandEvaluationResultRows = (
   }
   if (derived) {
     const { sourceId, pointKey, stagePath } = derived;
-    const current = currentEvaluatedDrawable(evaluation, sourceId, ["line"]);
-    if (current?.kind !== "line" || evaluation.errors.length > maximumErrors ||
-        evaluation.errors.some(error => error.elementId === elementId || error.elementId === sourceId)) return null;
-    const stage = stagePath[0];
-    let publication: ComputedGeometry | undefined;
-    if (stage === "final") {
-      if (inputId !== sourceId || input.elementId !== `${sourceId}:${pointKey}`) return null;
-      publication = current;
-    } else {
-      if (inputId !== null || input.elementId !== `${elementId}:${endpoint}`) return null;
-      if (stage === "base") publication = evaluation.preMutationGeometry?.get(sourceId);
-      else if (/^\$prefix:(0|[1-9]\d*)$/.test(stage)) publication = evaluation.transformationStageGeometry?.get(
-        transformationStageKey(sourceId, undefined, stagePath)
-      );
-    }
-    if (publication?.kind !== "line" || publication.elementId !== sourceId) return null;
-    const point = publication[pointKey];
-    return point?.kind === "point" && Number.isFinite(point.x) && Number.isFinite(point.y) &&
-      point.x === input.x && point.y === input.y ? pointRows(point.x, point.y) : null;
+    if (stagePath[0] === "final" ? (inputId !== sourceId || input.elementId !== `${sourceId}:${pointKey}`)
+      : (inputId !== null || input.elementId !== `${elementId}:${endpoint}`)) return null;
+    if (evaluation.errors.length > maximumErrors || evaluation.errors.some(error => error.elementId === elementId)) return null;
+    const point = evaluatedSourceEndpoint(evaluation, derived);
+    return point && point.x === input.x && point.y === input.y ? pointRows(point.x, point.y) : null;
   }
   if (inputId !== pointId || input.elementId !== pointId) return null;
   return drawablePointOperandRows(evaluation, elementId, pointId, input);

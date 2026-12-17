@@ -2893,7 +2893,7 @@ it("#2200 S9 requires an exact intersection slot and an independent required fin
   expect(read(6, "intersection")).toBeNull();
   expect(read(6, "line1")).toBeNull();
   expect(read(6, "line2")).toBeNull();
-  expect(read(5, "𐐀L")).toBeNull();
+  expect(read(5, "𐐀L")).toMatchObject({ consumerForm: "onLine-endpoint" });
   const graph = doc.typedDependencyGraph!;
   const directByEndpointId = new Map(graph.directByEndpointId);
   const key = `element:${target.elementId}`;
@@ -2929,7 +2929,7 @@ it("#2200 S10 requires the existing invalid endpoint site and its exact bind to 
   }]);
   expect(queryDslOrdinaryConstructionOperandEvaluationResult(doc, {
     line: 5, character: rows[5]!.indexOf("L#")
-  })).toBeNull();
+  })).toMatchObject({ consumerForm: "onLine-endpoint" });
   const graph = doc.typedDependencyGraph!;
   expect(read({ ...doc, typedDependencyGraph: { ...graph, directByEndpointId: new Map() } })).toBeNull();
   const inputs = new Map(doc.geometryInputTargetsByElementId);
@@ -2997,4 +2997,35 @@ it("#2200 S12 admits bare ordinary arc inputs without admitting qualified arcs, 
   expect(read(5, "::G::A")).toBeNull();
   expect(read(6, "A#end")).toBeNull();
   expect(read(8, "from: S")).toBeNull();
+});
+
+it("#2200 S13 requires the exact source-use phase, override and authored endpoint of onLine", () => {
+  const lines = ["nui 1", "line Base = segment(start: (0, 0), end: (100, 0))", "group G {",
+    "  point Before = onLine(from: Base#start, distance: 20)", "  move Base(from: (0, 0), to: (10, 20))",
+    "  point After = onLine(from: Base#end, distance: 20)", "  reverse Base()", "}"];
+  const doc = compiled(lines.join("\r\n"), true);
+  const read = (line: number, input = doc) => queryDslOrdinaryConstructionOperandEvaluationResult(input, {
+    line, character: lines[line]!.indexOf("Base#") + "Base".length
+  });
+  const before = read(3);
+  const after = read(5);
+  expect(before).toMatchObject({ consumerForm: "onLine-endpoint", derived: { pointKey: "start", stagePath: ["base"] } });
+  if (after?.consumerForm !== "onLine-endpoint") throw new Error("missing canonical derived input");
+  expect(after.derived).toMatchObject({ pointKey: "end", stagePath: ["$prefix:4"] });
+  const graph = doc.typedDependencyGraph!;
+  const directByEndpointId = new Map(graph.directByEndpointId);
+  directByEndpointId.delete(`element:${after.elementId}`);
+  expect(read(5, { ...doc, typedDependencyGraph: { ...graph, directByEndpointId } })).toBeNull();
+  const inputs = new Map(doc.geometryInputTargetsByElementId);
+  const bad = new Map(inputs.get(after.elementId));
+  const endpoint = bad.get("endpoint");
+  if (!endpoint || !("kind" in endpoint) || endpoint.kind !== "drawable") throw new Error("expected staged override");
+  bad.set("endpoint", { ...endpoint, stagePath: ["base"] });
+  inputs.set(after.elementId, bad);
+  expect(read(5, { ...doc, geometryInputTargetsByElementId: inputs })).toBeNull();
+  const elements = new Map(doc.sourceElementsByStatementIndex);
+  const destination = elements.get(after.statementIndex);
+  if (destination?.type !== "lineDivisionPoint") throw new Error("expected exact lowered point");
+  elements.set(after.statementIndex, { ...destination, endpoint: { ...destination.endpoint, endpointKey: "start" } });
+  expect(read(5, { ...doc, sourceElementsByStatementIndex: elements })).toBeNull();
 });
