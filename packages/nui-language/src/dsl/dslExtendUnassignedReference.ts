@@ -8,6 +8,8 @@ import { UNASSIGNED_GEOMETRY_REFERENCE_CODE, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN
 import { projectStatementIndexMap } from "./exampleSourceProjection";
 import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
+import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
+import { resolveTransformationStageSelection, transformationPrefixName } from "./transformationRecipes";
 import { buildSourceLexicalNamespaceIndex, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 
 export type ExtendUnassignedPhase = {
@@ -140,29 +142,71 @@ export const projectExtendUnassignedReference = (
         !endpointOwnerIds.has(lookup.declaration.statementId)) return;
     affected.add(lookup.declaration.statementId);
   }
+  const possibleWrites = new Set(affected);
+  possibleWrites.delete(ownerStatementId);
+  const originalIndexes = new Map([...header.indexes].map(([original, projected]) => [projected, original]));
   const consumers = new Map<string, Set<string>>();
+  const baseReaders = new Map<string, Set<string>>();
   for (const edge of header.compiled.typedDependencyGraph!.edges) {
     if (edge.reason) continue;
     const before = header.ids.get(edge.to.statementIndex);
     const after = header.ids.get(edge.from.statementIndex);
-    if (!before || !after) return;
-    const children = consumers.get(before) ?? new Set<string>();
+    const useStatementIndex = originalIndexes.get(edge.from.statementIndex);
+    if (!before || !after || useStatementIndex === undefined) return;
+    if (before === after) continue;
+    // Interpret only genuine non-generated geometry-stage edges. The
+    // production stage resolver distinguishes a read of the base before the
+    // sole possible write from a read of its resulting prefix. Any other
+    // role stays conservatively affected. Downstream of an affected reader,
+    // dependencies propagate regardless of its own statement position.
+    const to = edge.to;
+    const stage = to.kind === "geometry-stage" && !to.occurrenceIndex && to.stagePath.length === 1
+      ? to.stagePath[0] : undefined;
+    const unchangedBase = possibleWrites.has(before) && to.kind === "geometry-stage" &&
+      (stage === "base" || stage === "input" || (stage === "final" && resolveTransformationStageSelection({
+        ownerId: to.ownerId, members: [], recipes: [], useStatementIndex,
+        stageDeclarations: [{ ownerId: to.ownerId, stagePath: [transformationPrefixName(statementIndex)] }]
+      }).stagePath[0] === "base"));
+    const map = unchangedBase ? baseReaders : consumers;
+    const children = map.get(before) ?? new Set<string>();
     children.add(after);
-    consumers.set(before, children);
+    map.set(before, children);
   }
   for (const id of affected) for (const consumer of consumers.get(id) ?? []) affected.add(consumer);
-  // The private header chooser can show real prior endpoints, but never
-  // publish a downstream consumer evaluated as though Extend were absent.
+
+  // Use the unchanged canonical A geometry as a dependency, not as an
+  // available drawing. No source value or enabled flag is substituted.
+  // Its existing presentation-only gate keeps it out of ordinary Canvas,
+  // hit testing, bounds and Copy. The narrow header picker has its own frame.
+  const internalOwners = new Set([...baseReaders].flatMap(([id, readers]) =>
+    [...readers].some(reader => !affected.has(reader)) ? [id] : []));
+  const independentOmitted = new Set([...affected].filter(id => !internalOwners.has(id)));
+  const independent = project(independentOmitted);
+  if (!independent || !sameRetainedEdges(header.compiled.typedDependencyGraph!.edges,
+    independent.compiled.typedDependencyGraph!.edges, header.ids, independent.ids, independentOmitted)) return;
+  const internalElementIds = new Set([...internalOwners].map(id => {
+    const index = independent.compiled.statementMap?.statementIndexByStatementId?.get(id);
+    return index === undefined ? undefined : independent.compiled.statementMap?.elementIdByStatementIndex.get(index);
+  }));
+  if (internalElementIds.has(undefined) || internalElementIds.size !== internalOwners.size) return;
+  const independentDocument = independent.compiled.document!;
+  const internalElements = independentDocument.elements.filter(element => internalElementIds.has(element.id));
+  if (internalElements.length !== internalOwners.size || internalElements.some(element => element.visibleFromScalar ||
+      independent.compiled.propertyBindings?.has(propertyBindingOccurrenceKey(
+        independent.compiled.statementMap!.byElementId.get(element.id)!.statementIndex, "visible")))) return;
+  const independentCandidate = internalElements.length ? {
+    ...independent.compiled,
+    document: { ...independentDocument, elements: independentDocument.elements.map(element => internalElementIds.has(element.id)
+      ? { ...element, visible: false, activity: "hidden" as const } : element) }
+  } : independent.compiled;
+
+  // The private header chooser can show prior endpoints but no downstream
+  // consumers whose authoring state depends on this unfinished stage.
   const headerOmitted = new Set([ownerStatementId]);
-  for (const [index, id] of stableIds) {
-    if (index > statementIndex && affected.has(id)) headerOmitted.add(id);
-  }
+  for (const id of affected) if (!possibleWrites.has(id)) headerOmitted.add(id);
   const headerCandidate = headerOmitted.size === 1 ? header : project(headerOmitted);
   if (!headerCandidate || !sameRetainedEdges(header.compiled.typedDependencyGraph!.edges,
     headerCandidate.compiled.typedDependencyGraph!.edges, header.ids, headerCandidate.ids, headerOmitted)) return;
-  const independent = project(affected);
-  if (!independent || !sameRetainedEdges(header.compiled.typedDependencyGraph!.edges,
-    independent.compiled.typedDependencyGraph!.edges, header.ids, independent.ids, affected)) return;
   const pointOwnerIds = new Set<string>();
   const sourceElements = new Map<number, NonNullable<ReturnType<typeof header.compiled.sourceElementsByStatementIndex.get>>>();
   for (const [original, index] of header.indexes) {
@@ -183,7 +227,7 @@ export const projectExtendUnassignedReference = (
   }
   return {
     statementIndex, stableIds, namespace, sourceElements,
-    draft: { compiled: independent.compiled, excludedStatementIds: affected,
+    draft: { compiled: independentCandidate, excludedStatementIds: affected,
       extendPhase: { ownerStatementId, headerCandidate: headerCandidate.compiled, endpointOwnerIds, pointOwnerIds, slots } }
   };
 };

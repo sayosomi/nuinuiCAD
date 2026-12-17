@@ -343,7 +343,7 @@ export const planVscodeReferencePickSourceEdit = ({
     range: { ...target.range },
     replacement,
     caretNormalizedOffset: target.range.from + replacement.length,
-    ...(isMultilineList || terminalHole ? { preserveWhitespace: true } : {})
+    ...(isMultilineList || terminalHole || extendSlot ? { preserveWhitespace: true } : {})
   };
 };
 
