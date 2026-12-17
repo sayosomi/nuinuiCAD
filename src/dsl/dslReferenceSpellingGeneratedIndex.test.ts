@@ -58,6 +58,7 @@ it.each([["I", "expand", "::I"], ["::I", "shorten", "I"]] as const)(
     expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: replacement });
     expect(input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to)).toBe(text(`${replacement} + 0`));
     expect(query(input.lastIndexOf("0]"))).toEqual({});
+    expect(query(input.lastIndexOf("Mark[") + 1)).toEqual({});
   }
 );
 

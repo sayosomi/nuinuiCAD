@@ -2023,6 +2023,8 @@ export const localGeneratedPropertySpellingSiteAt = (
   if (!result || result.declaration.scopeId !== (localIndex ? useScope : scopeIndex.rootScopeId) ||
       result.declaration.statementId !== checked.statementId || result.declaration.statementIndex !== checked.statementIndex) return null;
   if (classifyDslCaretHit(result.range, caret, source.normalizedSource.length) === "none") {
+    // This additional proof only admits the selected compound-index const.
+    if (compound) return null;
     const receiver = scalarSite(source, compiled, useIndex, caret, initializer);
     return receiver?.node === initializer ? { reference: parsed.reference, range: receiver.span, declaration,
       closedScopeId: loop.id, terminalNamespace: undefined } : null;

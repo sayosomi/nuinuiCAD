@@ -32,7 +32,9 @@ async function observe(source: string, name: string) {
 it.each(["I", "::I"])("evaluates #2117's fixed generated compound index with %s", async alias => {
   const source = [
     "nui 1", "const I: number = 0", "for i in range(min:0,max:1,step:1) {", "  group G {",
-    "    line Mark = segment(start:(0,i),end:(10,i))",
+    // The second candidate is 20mm; choosing the wrong occurrence can no
+    // longer masquerade as a correct spelling for the selected ordinal 0.
+    "    line Mark = segment(start:(0,i),end:(10 + 10 * i,i))",
     `    const Read: number = Mark[${alias} + 0]#length // preserve`,
     "    point Consumer = coordinate(x:Read,y:0)", "  }", "}"
   ].join("\n");
