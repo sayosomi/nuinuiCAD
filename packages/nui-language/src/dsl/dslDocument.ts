@@ -1191,7 +1191,7 @@ export const compileDslDocument = (
       const targets = new Map<number, readonly GraphUnassignedReferenceTarget[]>();
       for (const [index, statement] of authored.statements.entries()) {
         if (statement.kind === "moduleInstance" ? !statement.arguments.some(arg => arg.value === "<?>")
-          : statement.kind !== "element" || !statement.attrs.some(attr => attr.value === "<?>" || attr.structuredReferenceMarkers?.length)) continue;
+          : statement.kind !== "element" || !statement.attrs.some(attr => attr.value.includes("<?>"))) continue;
         const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index);
         if (slots.length) targets.set(index, slots);
       }

@@ -7147,13 +7147,17 @@ describe("VS Code production document lifecycle", () => {
     { scope: "saved-replace", key: "first" },
     { scope: "Nested", key: "second" },
     { scope: "OrdinaryWithSaved", key: "end" },
-    { scope: "IndexedWithSaved", key: "second" },
+    { scope: "IndexedWithSaved", key: "second" }, { scope: "ExampleStructured", key: "end" },
+    { scope: "ExampleStructuredKnot", key: "end" }, { scope: "ExampleStructuredWrong", key: "end" },
+    { scope: "ExampleStructuredMissing", key: "end" }, { scope: "ExampleStructuredNoExample", key: "end" },
     { scope: "LocalCall", key: "second" }, { scope: "ExportedAffected", key: "end" },
     { scope: "Example", key: "start" }, { scope: "Example", key: "end" }
   ] as const)("#2561 S2 $scope Module Pick commits only the selected $key tabstop", async ({ scope, key }) => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2561-s2-")));
     const rootPath = join(directory, "root.nui");
     const libraryPath = join(directory, "library.nui");
+    const structuredExample = scope.startsWith("ExampleStructured");
+    const refusesStructured = scope === "ExampleStructuredWrong" || scope === "ExampleStructuredMissing" || scope === "ExampleStructuredNoExample";
     let sourceText = (scope === "LocalCall" ? [
       "nui 1", "module Part(first: point, second: point) {",
       "  point Mark = between(start: first, end: second, ratio: 0.5)", "  export { Mark }", "}",
@@ -7176,7 +7180,7 @@ describe("VS Code production document lifecycle", () => {
       "  line Guide = segment(start: A, end: B)", "  export { Guide }", "}",
       "example {", "  instance Demo = Parent(dx: 0)", "  instance Sibling = Parent(dx: 40)",
       "  point A = coordinate(x: 120, y: 0)", "}", ""
-    ] : scope !== "Example" && scope !== "ExportedAffected" ? [
+    ] : scope !== "Example" && !structuredExample && scope !== "ExportedAffected" ? [
       "nui 1", 'import "./library.nui" as lib',
       "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 20)",
       "instance Draft = lib::Part(first: <?>, second: <?>)",
@@ -7186,13 +7190,23 @@ describe("VS Code production document lifecycle", () => {
     ] : [
       "nui 1", "module Part(dx: number) {",
       "  point A = coordinate(x: dx, y: 0)", "  point B = coordinate(x: dx + 20, y: 0)",
-      "  line Internal = segment(start: <?>, end: <?>)", "  path Derived = from(source: Internal)",
+      ...(scope === "ExampleStructuredKnot" ? [
+        "  curve Internal = bezier(start: A, end: B, startAngle: 0, endAngle: 0, startLength: 4, endLength: 4,",
+        "    intermediates: [knot(point: <?>, angle: 0, incoming: 3, outgoing: 3), knot(point: <?>, angle: 0, incoming: 3, outgoing: 3)])"
+      ] : structuredExample ? ["  group M {", "    line Internal = polyline(points: [<?>, A, <?>])", "}"]
+        : ["  line Internal = segment(start: <?>, end: <?>)"]),
+      structuredExample && scope !== "ExampleStructuredKnot" ? "  path Derived = from(source: M::Internal)" : "  path Derived = from(source: Internal)",
       "  point Transitive = onLine(from: Derived#start, distance: 4)",
       "  line Guide = segment(start: A, end: B)", "  export { Guide }", "}",
       "module Other(dx: number) {", "  point A = coordinate(x: dx, y: 0)", "}",
       "example {", "  instance Demo = Part(dx: 0)", "  instance Sibling = Part(dx: 40)",
       "  instance Foreign = Other(dx: 80)", "  point A = coordinate(x: 120, y: 0)", "}", ""
     ]).join("\n");
+    if (scope === "ExampleStructuredWrong") sourceText = sourceText
+      .replace("  group M {", "  line Wrong = segment(start: A, end: B)\n  group M {")
+      .replace("[<?>, A, <?>]", "[<?>, Wrong, <?>]");
+    if (scope === "ExampleStructuredMissing") sourceText = sourceText.replace("[<?>, A, <?>]", "[<?>, Missing, <?>]");
+    if (scope === "ExampleStructuredNoExample") sourceText = sourceText.slice(0, sourceText.indexOf("example {"));
     if (scope === "saved-replace") sourceText = sourceText.replace("first: <?>", "first: A");
     if (scope === "ExportedAffected") sourceText = sourceText
       .replace("export { Guide }", "export { Out: Derived, Guide }")
@@ -7213,7 +7227,7 @@ describe("VS Code production document lifecycle", () => {
       doc.languageId = "nui";
       const editor = editorFor(doc);
       const oldText = scope === "saved-replace" ? "A" : "<?>";
-      const from = scope === "IndexedWithSaved" ? sourceText.lastIndexOf("<?>") : sourceText.indexOf(`${key}: ${oldText}`) + key.length + 2;
+      const from = scope === "IndexedWithSaved" || structuredExample ? sourceText.lastIndexOf("<?>") : sourceText.indexOf(`${key}: ${oldText}`) + key.length + 2;
       const to = from + oldText.length;
       const a = doc.positionAt(from), b = doc.positionAt(to);
       Object.assign(editor.selection, { anchor: a, active: b, start: a, end: b, isEmpty: false });
@@ -7246,6 +7260,15 @@ describe("VS Code production document lifecycle", () => {
       };
       const messages = () => canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
       await main({ type: "webviewReady" });
+      if (refusesStructured) {
+        await main({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+        expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, to)).toBeNull();
+        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
+        expect(messages().filter(message => message.type === "referencePickStartRequest")).toEqual([]);
+        expect(edits).toEqual([]);
+        expect(doc.getText()).toBe(sourceText);
+        return;
+      }
       await vi.waitFor(() => expect(messages().some(message => message.type === "multiDocumentGraphPublication" &&
         message.status === "current" && message.canvasRuntime?.evaluationOnly && message.canvasRuntime?.partialEvaluation)).toBe(true));
       if (scope === "OrdinaryWithSaved" || scope === "IndexedWithSaved" || scope === "ExportedAffected") {
@@ -7273,7 +7296,7 @@ describe("VS Code production document lifecycle", () => {
       expect(request.targetProof).toMatchObject({ expectedGeometryInterface: "point", oldText, range: { from, to } });
       const started = request.graphSnapshot!.result;
       const ref = scope === "saved-replace" ? "B" : key === "first" || key === "start" ? "A" : "B";
-      if (scope === "Example" || scope === "Nested" || scope === "ExportedAffected") {
+      if (scope === "Example" || structuredExample || scope === "Nested" || scope === "ExportedAffected") {
         expect(started.candidateReferences.map(candidate => candidate.base).sort()).toEqual(["A", "B", "Guide", "Guide"]);
         expect(request.graphSnapshot!.session.candidates.flatMap(candidate => {
           const geometry = candidate.geometry;
@@ -7295,6 +7318,39 @@ describe("VS Code production document lifecycle", () => {
       await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: ref }]));
       expect(doc.getText()).toBe(sourceText.slice(0, from) + ref + sourceText.slice(to));
       expect(doc.getText().match(/<\?>/g)).toHaveLength(1);
+      if (scope === "ExampleStructured") {
+        const remaining = doc.getText().indexOf("<?>");
+        const left = doc.positionAt(remaining), right = doc.positionAt(remaining + 3);
+        Object.assign(editor.selection, { anchor: left, active: right, start: left, end: right, isEmpty: false });
+        await vi.waitFor(async () => expect(
+          await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, remaining + 3)
+        ).not.toBeNull());
+        await main({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
+        const second = await vi.waitFor(() => {
+          const next = messages().findLast(message => message.type === "referencePickStartRequest");
+          if (!next?.graphSnapshot || next.requestId === request.requestId) throw new Error("No refreshed Example draft");
+          return next.graphSnapshot.result;
+        });
+        await emit(second);
+        await emit({ ...second, status: "confirmed", resultKind: "geometry", references: [{ base: "B" }] });
+        await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: "B" },
+          { from: remaining, to: remaining + 3, text: "B" }]));
+        const full = await vi.waitFor(async () => {
+          const compiled = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+          if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("Completed Example geometry not current");
+          return compiled;
+        });
+        const restored = evaluationPayloadToResult(await rust.evaluate(full.document.elements,
+          buildEvaluationOptions({ compiledDocument: full, evaluationLimitIndex: undefined })));
+        expect(restored.errors).toEqual([]);
+        for (const name of ["Internal", "Derived", "Transitive"]) {
+          const matches = full.document.elements.filter(item => item.name === name);
+          expect(matches).toHaveLength(2);
+          expect(matches.every(item => restored.computedGeometry.has(item.id))).toBe(true);
+        }
+      }
+
     } finally {
       panel?.dispose();
       host.dispose();

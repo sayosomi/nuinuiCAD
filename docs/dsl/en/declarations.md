@@ -125,9 +125,10 @@ not the whole list.
 
 The same marker can be used for required single-geometry arguments in a
 Module call resolved in the same file or through a saved import. It also
-works inside a drawing declaration of a same-file Module viewed through a direct Example
-instance; candidate references belong to that defining Module, not a
-same-named drawing elsewhere in the Example.
+works in the supported single-geometry and structured slots of a same-file
+Module's drawing declaration viewed through a direct Example instance.
+Candidate references belong to that defining Module, not a same-named
+drawing elsewhere in the Example.
 
 A marker means the drawing is incomplete, not that the argument has a default.
 While editing, the Canvas shows only geometry proved independent of the

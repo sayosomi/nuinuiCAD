@@ -70,7 +70,7 @@ const moduleRootCompilationFor = (
   if (!context.valid && !context.isolatedRootTransformCopyDiagnostic &&
       !rootNode.artifact.parsed.statements.some(statement => statement.kind === "moduleInstance"
         ? statement.arguments.some(argument => argument.value === "<?>")
-        : statement.kind === "element" && statement.attrs.some(attribute => attribute.value === "<?>"))) return null;
+        : statement.kind === "element" && statement.attrs.some(attribute => attribute.value.includes("<?>")))) return null;
 
   const knots = identityContext?.previous ? knotIdsForRevision(identityContext.previous, graph.rootSource.normalizedSource, rootNode.artifact.parsed.statements, rootNode.artifact.statementIdByStatementIndex, identityContext.restoreKnotHistory) : null;
   const compiled = compileDslDocument(graph.rootSource.normalizedSource, {
