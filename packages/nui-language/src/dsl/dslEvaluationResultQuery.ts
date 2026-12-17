@@ -2389,11 +2389,12 @@ const orderedProvenModuleSites = (
   if (!census?.matches.length || !scalarPositions ||
       unitsPerInstance * census.matches.length +
         census.matches.reduce((sum,path)=>sum+path.length,0) > maxInspectionNodes) return null;
-  const instances: { range: DslLocalRangeInspectionSite; call: number; exit: number }[] = [];
+  const instances: { range: DslLocalRangeInspectionSite; call: number; memberCall: number; anchor: string; exit: number }[] = [];
   const loopIds = new Set<string>();
   const versionIds = new Set<string>();
   const anchors = new Set<string>();
-  let outerSeen = false;
+  let generatedOuter: string | undefined;
+  let generatedCount = 0;
   for (const path of census.matches) {
     const proven = proveDefinitionInstancePath(compiled, census.metadata, path, census.snapshotCount, allowMixed, allowMixed);
     const range = proven && prove(proven);
@@ -2401,31 +2402,42 @@ const orderedProvenModuleSites = (
         range.selected.kind === "condition" ||
         range.selected.kind !== "binder" && versionIds.has(range.selected.statementId)) return null;
     const anchor = range.ancestor?.ownerId ?? range.moduleInstanceId;
-    if (anchors.has(anchor) || range.ancestor && (!allowMixed || outerSeen || range.ancestor.lineage ||
-        range.selected.kind === "binder" || range.selected.valueType !== "number")) return null;
+    if (range.ancestor) {
+      if (!allowMixed || range.ancestor.lineage || range.selected.kind === "binder" || range.selected.valueType !== "number" ||
+          (generatedOuter !== undefined && generatedOuter !== anchor) || ++generatedCount > 2) return null;
+      generatedOuter = anchor;
+    } else if (anchors.has(anchor) || generatedOuter === anchor) return null;
+    if (range.ancestor && anchors.has(anchor) && generatedCount === 1) return null;
     anchors.add(anchor);
-    outerSeen ||= !!range.ancestor;
     const owner = compiled.moduleForGroupExecutionOwnerByElementId?.get(range.ownerElementId);
     // A generated target starts at its actual outer scheduler entry, not its inner template slot.
     // Runtime must prove the outer terminal before beginning the next segment.
     const call = scalarPositions.get(anchor);
+    const memberCall = scalarPositions.get(range.moduleInstanceId);
     const loop = scalarPositions.get(range.ownerElementId);
     const exit = owner?.exitSourceOrder;
-    if (call === undefined || loop === undefined || exit === undefined ||
-        ![call, loop, exit].every(value => Number.isSafeInteger(value) && value >= 0) ||
-        call >= loop || range.selected.sourceOrder === undefined || range.selected.sourceOrder >= exit ||
+    if (call === undefined || memberCall === undefined || loop === undefined || exit === undefined ||
+        ![call, memberCall, loop, exit].every(value => Number.isSafeInteger(value) && value >= 0) ||
+        call > memberCall || memberCall >= loop || range.selected.sourceOrder === undefined || range.selected.sourceOrder >= exit ||
         (range.selected.kind === "binder" ? loop !== range.selected.sourceOrder : loop >= range.selected.sourceOrder)) return null;
     loopIds.add(range.ownerStatementId);
     if (range.selected.kind !== "binder") versionIds.add(range.selected.statementId);
-    instances.push({ range, call, exit });
+    instances.push({ range, call, memberCall, anchor, exit });
   }
-  instances.sort((a, b) => a.call - b.call);
+  // This admits only the settled variant; distinct roots, arbitrarily many
+  // sites, and an overlapping direct interval still fail closed.
+  if (generatedCount === 2 && instances.length !== 3) return null;
+  instances.sort((a, b) => a.call - b.call || a.memberCall - b.memberCall);
   const first = instances[0]!.range;
   const expected = first.selected;
   if (expected.kind === "condition") return null;
-  if (instances.some(({range, call}, index) => {
+  if (instances.some(({range, call, memberCall, anchor}, index) => {
     const actual = range.selected;
-    if ((index > 0 && instances[index - 1]!.exit > call) ||
+    const prior = instances[index - 1];
+    const nestedSibling = prior !== undefined && prior.anchor === anchor;
+    if ((prior && (nestedSibling
+      ? prior.exit > memberCall || prior.memberCall >= memberCall
+      : prior.exit > call || prior.call >= call)) ||
       !sameToken(range.token, first.token) || range.expression !== first.expression || actual.kind !== expected.kind) return true;
     if (actual.kind === "binder" || expected.kind === "binder") return false;
     return actual.valueType !== expected.valueType ||
