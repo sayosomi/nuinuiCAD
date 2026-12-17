@@ -7045,6 +7045,8 @@ it.each(["before", "after", "equal", "cap", "missing"] as const)(
       expect(parsed.siblingGroup?.terminals).toEqual(mode === "cap"
         ? [{attempted:500,retained:500}, {attempted:250,retained:250}, {attempted:252,retained:250}]
         : [{attempted:2,retained:2}, {attempted:4,retained:4}, {attempted:4,retained:4}]);
+      expect(parsed.siblingGroup?.perOuter).toEqual(mode === "cap"
+        ? [[125,125,126,126],[125,125,126,124]] : [[2,2,2,2],[2,2,2,2]]);
       const ordered = wireProof.orderedModuleLoopBatchRows(parsed);
       const numbers = ordered.map(entry => entry.row.value.value);
       if (mode === "cap") {
@@ -7079,6 +7081,16 @@ it.each(["before", "after", "equal", "cap", "missing"] as const)(
           const wrongCount = structuredClone(parsed);
           Object.assign(wrongCount.siblingGroup!, { outerCount: 3 });
           expect(wireProof.parseModuleLoopInspectionBatchResult(wrongCount)).toBeUndefined();
+          const shorterProof = structuredClone(parsed);
+          Object.assign(shorterProof.results[2]!, { rows: shorterProof.results[2]!.rows.slice(0, -1) });
+          Object.assign(shorterProof.siblingGroup!.terminals[2], { attempted: 3, retained: 3 });
+          Object.assign(shorterProof.siblingGroup!.perOuter[1]!, { 2: 1, 3: 1 });
+          expect(wireProof.parseModuleLoopInspectionBatchResult(shorterProof)).toBeUndefined();
+          const redistributed = structuredClone(parsed);
+          const c = redistributed.results[2]!.rows;
+          Object.assign(c[1]!.path![0]!, { ordinal: 1, binder: 2 });
+          for (const [index, row] of c.slice(1).entries()) Object.assign(row.path![1]!, { ordinal: index });
+          expect(wireProof.parseModuleLoopInspectionBatchResult(redistributed)).toBeUndefined();
           const wrongValues = structuredClone(parsed);
           const sibling = wrongValues.results[2]!.rows[0]!;
           Object.assign(sibling.path![0]!, { binder: 77 });

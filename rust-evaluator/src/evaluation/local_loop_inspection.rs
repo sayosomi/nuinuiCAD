@@ -1752,13 +1752,17 @@ impl LocalLoopInspection {
 }
 
 /// Owns the two checked child collectors for one actual ordered parent.
+const ORDERED_ROOT_RANGE_LIMIT: usize = 1_000;
+
 pub(super) struct SiblingModuleLoopInspection {
     outer_id: String,
     captures: [Option<LocalLoopInspection>; 2],
     remaining: InspectionLimits,
     next_outer: usize,
     next_site: usize,
-    active: Option<(usize, InspectionLimits)>,
+    active: Option<(usize, InspectionLimits, usize)>,
+    counts: [usize; 4],
+    per_outer: Vec<[usize; 4]>,
     valid: bool,
     started: bool,
     truncated: bool,
@@ -1773,6 +1777,7 @@ impl SiblingModuleLoopInspection {
     pub(super) fn begin_outer(&mut self, template: &Value, instance: &Value, count: usize) {
         if !self.valid
             || self.started
+            || count > ORDERED_ROOT_RANGE_LIMIT
             || !self.captures.iter_mut().all(|capture| {
                 capture.as_mut().is_some_and(|capture| {
                     capture.begin(
@@ -1816,7 +1821,7 @@ impl SiblingModuleLoopInspection {
             nodes: capture.limits.nodes.checked_sub(capture.remaining_nodes)?,
             bytes: capture.bytes,
         };
-        self.active = Some((index, before));
+        self.active = Some((index, before, capture.seen));
         capture.limits = InspectionLimits {
             rows: before.rows
                 + if self.truncated {
@@ -1832,7 +1837,7 @@ impl SiblingModuleLoopInspection {
     }
 
     pub(super) fn finish_child(&mut self, capture: LocalLoopInspection) {
-        let Some((index, before)) = self.active.take() else {
+        let Some((index, before, before_attempted)) = self.active.take() else {
             self.valid = false;
             return;
         };
@@ -1868,6 +1873,16 @@ impl SiblingModuleLoopInspection {
             self.valid = false;
             return;
         }
+        let Some(attempted) = capture
+            .seen
+            .checked_sub(before_attempted)
+            .filter(|value| (1..=ORDERED_ROOT_RANGE_LIMIT).contains(value) && rows <= *value)
+        else {
+            self.valid = false;
+            return;
+        };
+        self.counts[2 * index] = attempted;
+        self.counts[2 * index + 1] = rows;
         self.remaining.rows -= rows;
         self.remaining.nodes -= nodes;
         self.remaining.bytes -= bytes;
@@ -1910,6 +1925,7 @@ impl SiblingModuleLoopInspection {
                 return;
             }
         }
+        self.per_outer.push(std::mem::take(&mut self.counts));
         self.next_outer += 1;
         self.next_site = 0;
     }
@@ -2042,12 +2058,19 @@ impl ModuleLoopInspectionBatch {
             let proof_envelope = json!({
                 "siblingGroup": {"outerId":generated_outer?, "outerCount":9_007_199_254_740_991u64,
                     "firstTruncated":{"outerOrdinal":9_007_199_254_740_991u64, "site":1},
-                    "terminals":(0..3).map(|_| json!({"attempted":9_007_199_254_740_991u64,"retained":MAX_ROWS})).collect::<Vec<_>>()
+                    "terminals":(0..3).map(|_| json!({"attempted":9_007_199_254_740_991u64,"retained":MAX_ROWS})).collect::<Vec<_>>(),
+                    "perOuter":[],
                 }
             });
             // Replace the standalone braces with the in-envelope comma.
             let proof_debit = bounded_json_bytes(&proof_envelope, MAX_BYTES)?.checked_sub(1)?;
-            remaining.bytes = remaining.bytes.checked_sub(proof_debit)?;
+            let per_outer = bounded_json_bytes(&json!(([ORDERED_ROOT_RANGE_LIMIT; 4])), MAX_BYTES)?;
+            let per_outer_debit = per_outer
+                .checked_mul(ORDERED_ROOT_RANGE_LIMIT)?
+                .checked_add(ORDERED_ROOT_RANGE_LIMIT - 1)?;
+            remaining.bytes = remaining
+                .bytes
+                .checked_sub(proof_debit.checked_add(per_outer_debit)?)?;
         }
         Some(Self {
             selector: selector.clone(),
@@ -2115,6 +2138,8 @@ impl ModuleLoopInspectionBatch {
             next_outer: 0,
             next_site: 0,
             active: None,
+            counts: [0; 4],
+            per_outer: Vec::new(),
             valid: true,
             started: false,
             truncated: self.truncated,
@@ -2149,6 +2174,7 @@ impl ModuleLoopInspectionBatch {
             "outerId":group.outer_id,"outerCount":group.next_outer,
             "firstTruncated":group.first_truncated.map(|(outer, site)| json!({"outerOrdinal":outer,"site":site})),
             "terminals": terminals,
+            "perOuter": group.per_outer,
         }));
     }
 

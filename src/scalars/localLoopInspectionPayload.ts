@@ -1,4 +1,4 @@
-import type { ModuleLoopInspectionBatchResult, ModuleLoopTerminalCount, SiblingGroupCompletion } from "./localLoopInspectionBatch";
+import type { ModuleLoopInspectionBatchResult, ModuleLoopTerminalCount, SiblingGroupCompletion, SiblingIterationCounts } from "./localLoopInspectionBatch";
 import { localLoopAncestorIds, type LocalLoopInspectionResult, type LocalLoopInspectionSelector } from "./localLoopInspectionCapture";
 import { isScalarInspectionSelector } from "./scalarInspection";
 
@@ -336,7 +336,7 @@ export const parseModuleLoopInspectionBatchResult = (
   if (grouped) {
     const outerId = selector.instances[generated[0]!]!.ancestor!.ownerId;
     const proof = value.siblingGroup;
-    if (!record(proof) || !shape(proof, ["outerId", "outerCount", "firstTruncated", "terminals"]) ||
+    if (!record(proof) || !shape(proof, ["outerId", "outerCount", "firstTruncated", "terminals", "perOuter"]) ||
         // The validated parent is an ordinary numeric range (existing 1,000-iteration ceiling).
         proof.outerId !== outerId || !natural(proof.outerCount) || proof.outerCount > 1_000) return undefined;
     const stop = proof.firstTruncated;
@@ -356,7 +356,16 @@ export const parseModuleLoopInspectionBatchResult = (
     const first = terminal(proof.terminals[1], 1_000 * proof.outerCount);
     const second = terminal(proof.terminals[2], 1_000 * proof.outerCount);
     if (!direct || !first || !second) return undefined;
-    siblingGroup = { outerId, outerCount: proof.outerCount, firstTruncated, terminals: [direct, first, second] };
+    if (!Array.isArray(proof.perOuter) || proof.perOuter.length !== proof.outerCount) return undefined;
+    const perOuter: SiblingIterationCounts[] = [];
+    for (const counts of proof.perOuter) {
+      if (!Array.isArray(counts) || counts.length !== 4) return undefined;
+      const [a, ar, b, br] = counts;
+      if (!natural(a) || a < 1 || a > 1_000 || !natural(ar) || ar > a ||
+          !natural(b) || b < 1 || b > 1_000 || !natural(br) || br > b) return undefined;
+      perOuter.push([a, ar, b, br]);
+    }
+    siblingGroup = { outerId, outerCount: proof.outerCount, firstTruncated, terminals: [direct, first, second], perOuter };
   } else if (Object.hasOwn(value, "siblingGroup")) return undefined;
   let remainingBytes = maxBytes - bytes({...value, results: []}) - (value.results.length - 1);
   let rows = 0, nodes = 0, truncated = false, failed = false, unreached = false;
@@ -383,7 +392,8 @@ export const parseModuleLoopInspectionBatchResult = (
       const receipt = siblingGroup.terminals[index]!;
       if (child.rows.length !== receipt.retained ||
           (child.rows.at(-1)?.ordinal ?? -1) >= receipt.attempted ||
-          (!child.failed && !child.unreached && child.status === "complete" && receipt.attempted !== receipt.retained) ||
+          (!child.failed && !child.unreached && child.status === "complete" &&
+            (receipt.attempted !== receipt.retained || child.rows.reduce((sum, row) => sum + row.nodes, 0) !== child.nodeCount)) ||
           child.status === "truncated" && receipt.attempted === receipt.retained) return undefined;
     }
     const stop = siblingGroup.firstTruncated;
@@ -394,19 +404,28 @@ export const parseModuleLoopInspectionBatchResult = (
         first === 1 && results[0]!.status === "truncated" && (firstResult.rows.length > 0 || secondResult.rows.length > 0)) return undefined;
     const binders = new Map<number, number>();
     for (const [site, child] of [firstResult, secondResult].entries()) {
-      const visited = new Set<number>();
+      const attemptedOffsets: number[] = [];
+      const retained = new Array<number>(siblingGroup.outerCount).fill(0);
+      let attemptedCount = 0, retainedCount = 0;
+      for (const counts of siblingGroup.perOuter) {
+        attemptedOffsets.push(attemptedCount);
+        attemptedCount += counts[site === 0 ? 0 : 2];
+        retainedCount += counts[site === 0 ? 1 : 3];
+      }
+      const receipt = siblingGroup.terminals[site + 1]!;
+      if (attemptedCount !== receipt.attempted || retainedCount !== receipt.retained) return undefined;
       for (const row of child.rows) {
-        const step = row.path![0]!;
+        const [step, inner] = row.path!;
+        const counts = step && siblingGroup.perOuter[step.ordinal];
+        if (!step || !inner || !counts || inner.ordinal >= counts[site === 0 ? 0 : 2] ||
+            row.ordinal !== attemptedOffsets[step.ordinal]! + inner.ordinal) return undefined;
         const old = binders.get(step.ordinal);
-        if (step.ordinal >= siblingGroup.outerCount || old !== undefined && old !== step.binder ||
+        if (old !== undefined && old !== step.binder ||
             stop && (step.ordinal > stop.outerOrdinal || step.ordinal === stop.outerOrdinal && site > stop.site)) return undefined;
         binders.set(step.ordinal, step.binder);
-        visited.add(step.ordinal);
+        retained[step.ordinal] = retained[step.ordinal]! + 1;
       }
-      // The two unconditional child sites each run at least one inner
-      // iteration for every normally completed parent in a complete batch.
-      if (!child.failed && !child.unreached && child.status === "complete" &&
-          visited.size !== siblingGroup.outerCount) return undefined;
+      if (retained.some((count, index) => count !== siblingGroup.perOuter[index]![site === 0 ? 1 : 3])) return undefined;
     }
   }
   if (value.status !== (truncated ? "truncated" : "complete") || value.nodeCount !== nodes ||

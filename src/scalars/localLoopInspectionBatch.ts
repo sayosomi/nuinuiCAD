@@ -14,6 +14,11 @@ const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 const natural = (value: number) => Number.isSafeInteger(value) && value >= 0;
 
 export type ModuleLoopTerminalCount = { attempted: number; retained: number };
+export type SiblingIterationCounts = readonly [
+  firstAttempted: number, firstRetained: number, secondAttempted: number, secondRetained: number
+];
+const outerLimit = 1_000; // The existing ordinary numeric-range safety limit.
+const siblingProofBytes = outerLimit * bytes([outerLimit, outerLimit, outerLimit, outerLimit]) + outerLimit - 1;
 
 export type SiblingGroupCompletion = {
   outerId: string;
@@ -22,6 +27,7 @@ export type SiblingGroupCompletion = {
   firstTruncated: { outerOrdinal: number; site: 0 | 1 } | null;
   /** Actual normal terminal counts in direct, first sibling, second sibling order. */
   terminals: readonly [ModuleLoopTerminalCount, ModuleLoopTerminalCount, ModuleLoopTerminalCount];
+  perOuter: readonly SiblingIterationCounts[];
 };
 
 export type ModuleLoopInspectionBatchResult = {
@@ -54,9 +60,11 @@ export const createModuleLoopInspectionBatchCapture = (
   const envelope = bytes({selector: proven, status:"truncated", unreached:false, failed:false, nodeCount:maxNodes, results:[],
     ...(groupedOuter ? { siblingGroup: { outerId: groupedOuter, outerCount: Number.MAX_SAFE_INTEGER,
       firstTruncated: { outerOrdinal: Number.MAX_SAFE_INTEGER, site: 1 },
-      terminals: Array.from({length:3}, () => ({attempted:Number.MAX_SAFE_INTEGER, retained:maxRows})) } } : {})
+      terminals: Array.from({length:3}, () => ({attempted:Number.MAX_SAFE_INTEGER, retained:maxRows})),
+      perOuter: [] } } : {})
   });
-  let remainingBytes = limits.bytes - envelope - shells.reduce((sum, size) => sum + size, 0) - (shells.length - 1);
+  let remainingBytes = limits.bytes - envelope - shells.reduce((sum, size) => sum + size, 0) - (shells.length - 1)
+    - (groupedOuter ? siblingProofBytes : 0);
   if (remainingBytes < 0) return undefined;
   let remainingRows = limits.rows;
   let remainingNodes = limits.nodes;
@@ -95,11 +103,13 @@ export const createModuleLoopInspectionBatchCapture = (
       const a = proven.instances[index];
       const b = proven.instances[index + 1];
       if (!valid || finished || active || route !== "ordered" ||
-          !a || !b || a.ancestor?.ownerId !== outer || b.ancestor?.ownerId !== outer) return invalidate();
+          outerCount > outerLimit || !a || !b || a.ancestor?.ownerId !== outer || b.ancestor?.ownerId !== outer) return invalidate();
       const proof = createSiblingGeneratedFrameReceipt([a.ownerElementId, b.ownerElementId], outerCount);
       if (!proof) return invalidate();
       active = true;
       let firstTruncated: SiblingGroupCompletion["firstTruncated"] = null;
+      const perOuter: SiblingIterationCounts[] = [];
+      let counts: [number, number, number, number] = [0, 0, 0, 0];
       const members = [a, b].map(selector => ({
         selector, rows: [] as LocalLoopInspectionResult["rows"][number][], status: "complete" as LocalLoopInspectionResult["status"],
         failed: false, unreached: false, nodeCount: 0, observed: 0
@@ -108,12 +118,15 @@ export const createModuleLoopInspectionBatchCapture = (
         parent: {
           budgetForNext: () => undefined,
           retire(ordinal: number, binder: number, witness: Parameters<NonNullable<ReturnType<typeof createLocalLoopInspectionCapture>>["retire"]>[2]) {
-            if (!valid || witness.route !== "ordered" || witness.terminal !== "committed" || !proof.retireOuter(ordinal, binder)) invalidate();
+            if (!valid || witness.route !== "ordered" || witness.terminal !== "committed" || !proof.retireOuter(ordinal, binder)) return invalidate();
+            perOuter.push(counts);
+            counts = [0, 0, 0, 0];
+            return undefined;
           },
           finish(completion: "complete" | "aborted") {
             if (!valid || !active || !proof.finish(completion === "complete")) return invalidate();
             active = false;
-            siblingGroup = { outerId: outer, outerCount, firstTruncated };
+            siblingGroup = { outerId: outer, outerCount, firstTruncated, perOuter };
             siblingsTerminal = [
               { attempted: members[0]!.observed, retained: members[0]!.rows.length },
               { attempted: members[1]!.observed, retained: members[1]!.rows.length }
@@ -150,6 +163,14 @@ export const createModuleLoopInspectionBatchCapture = (
               const result = body.finish(completion);
               if (!valid || !result || !completeChild(true)) return invalidate();
               const spent = body.spent();
+              if (count < 1 || count > outerLimit) return invalidate();
+              if (memberIndex === 0) {
+                counts[0] = count;
+                counts[1] = spent.rows;
+              } else {
+                counts[2] = count;
+                counts[3] = spent.rows;
+              }
               const byteDebit = spent.rowBytes + (spent.rows ? separator : 0);
               if (spent.rows > remainingRows || spent.nodes > remainingNodes || byteDebit > remainingBytes) return invalidate();
               remainingRows -= spent.rows;
