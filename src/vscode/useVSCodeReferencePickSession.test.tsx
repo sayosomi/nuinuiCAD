@@ -1169,3 +1169,70 @@ it("#1601 starts Pick with every layer off and restores an ordinary visible cand
     hook.unmount();
   }
 });
+
+it("#2545 uses a request-only evaluated frame and retires it on a newer graph even at unchanged Source", async () => {
+  const { buildTerminalReferencePickGraph } = await import("../../vscode-extension/src/referencePickTerminalGraph");
+  const { createModuleRuntimeContext } = await import("@nuinuicad/nui-language");
+  const { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor, savedSourceFingerprintFromHost } = await import("@nuinuicad/nui-language/workspace");
+  const { projectVscodeMultiDocumentCanvasRuntime } = await import("./multiDocumentRuntimeTransport");
+  const { projectReferencePickGraphSnapshot } = await import("./referencePickGraphSnapshot");
+  const normalizedSource = [
+    "nui 1", 'import "./piece.nui" as piece', "instance Sample = piece::Part()", "line Edge = segment(start: (0, 0), end: (15, 0))", "point B = coordinate(x: 3, y: 0)",
+    "point Out = tangentOffset(line: , base: B, distance: 3)"
+  ].join("\n");
+  const source = { normalizedSource, sourceRevision: HOST_REVISION };
+  const normalizedSourceOffset = normalizedSource.indexOf("line: ,") + "line: ".length;
+  const originalGraph = await buildMultiDocumentImportGraph({
+    root: { ...source, kind: "root-current", documentId: documentIdFromHost(DOCUMENT_URI) },
+    declarationContributors: [moduleDeclarationContributor],
+    loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+      kind: "dependency-saved", documentId: documentIdFromHost("file:///piece.nui"),
+      savedSourceFingerprint: savedSourceFingerprintFromHost("piece"),
+      normalizedSource: "nui 1\nexport module Part() {\n  point P = coordinate(x: 2, y: 2)\n}"
+    } }) }
+  });
+  const work = (await buildTerminalReferencePickGraph({ originalGraph, normalizedSourceOffset, declarationContributors: [moduleDeclarationContributor] }))!;
+  expect(work).toBeTruthy();
+  const graph = work.candidateGraph;
+  const artifact = graph.nodes.get(graph.rootDocumentId)!.artifact;
+  const compiled = compileDslDocument(graph.rootSource.normalizedSource, {
+    preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+    sourceRevision: graph.rootSource.sourceRevision,
+    moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+  });
+  const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: 9 })!;
+  const request = { type: "referencePickStartRequest" as const, requestId: 2545, documentUri: DOCUMENT_URI,
+    documentVersion: DOCUMENT_VERSION, normalizedSourceOffset,
+    targetProof: referencePickTargetProofFor(normalizedSource, work.target)! };
+  const evaluated = evaluationFor(compiled);
+  const graphSnapshot = projectReferencePickGraphSnapshot({
+    request, evaluation: evaluated, semantic: {
+      sourceDocumentUri: DOCUMENT_URI, rootDocumentId: DOCUMENT_URI, documentVersion: DOCUMENT_VERSION, graphRevision: 9,
+      sourceRevision: HOST_REVISION, sourceText: normalizedSource, compiled: work.compiled
+    }, terminal: { candidate: compiled, runtime, evidence: work.evidence }
+  })!;
+  expect(graphSnapshot?.terminalFrame).toBeDefined();
+  const api = createApi();
+  const localCompile = compile(normalizedSource, CANVAS_REVISION, "local");
+  let graphRevision = 9;
+  const context = (): VscodeReferencePickCurrentContext => ({
+    source: { ...source, sourceRevision: CANVAS_REVISION }, compiled: localCompile,
+    evaluation: evaluated, evaluationIsCurrent: false,
+    terminalGraph: { rootDocumentId: DOCUMENT_URI, graphRevision, sourceRevision: HOST_REVISION, ready: false }
+  });
+  const hook = renderHook(() => useVSCodeReferencePickSession({
+    api, currentContextFor: context,
+    currentReferencePickAuthorityFor: () => ({ documentVersion: DOCUMENT_VERSION, normalizedSource, hostDocumentUri: DOCUMENT_URI })
+  }));
+  // Round-trip through the same plain payload boundary used by the Webview.
+  dispatch(JSON.parse(JSON.stringify({ ...request, graphSnapshot })));
+  expect(resultMessages(api).at(-1)?.status).toBe("started");
+  const frame = hook.result.current.candidateSnapshot;
+  const edge = frame?.terminalRuntime?.elements.find(element => element.name === "Edge");
+  expect(edge).toBeTruthy();
+  expect(frame?.evaluation.computedGeometry.has(edge!.id)).toBe(true);
+  graphRevision = 10;
+  hook.rerender();
+  expect(resultMessages(api).at(-1)?.status).toBe("stale");
+  expect(hook.result.current.candidateSnapshot).toBeNull();
+});

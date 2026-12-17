@@ -1,3 +1,4 @@
+import { buildTerminalReferencePickGraph } from "./referencePickTerminalGraph";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as vscode from "vscode";
 import type { VscodeReferencePickAppliedHandoff } from "./referencePickSourceBridge";
@@ -39,6 +40,7 @@ const mocks = vi.hoisted(() => ({
   documentCloseListeners: [] as Array<(document: TestDocument) => void>,
   multiDocumentHost: null as {
     languageSemanticSnapshotFor: (document: TestDocument) => Promise<unknown>;
+    terminalReferencePickGraphFor?: (document: TestDocument, offset: number) => Promise<unknown>;
     diagnosticsStateFor?: () => unknown;
     onDiagnosticsChanged?: (listener: (uri: string) => void) => { dispose: () => void };
   } | null,
@@ -1389,6 +1391,86 @@ group Outer {
     expect(bridge.start).toHaveBeenCalledTimes(1);
 
     feature.dispose();
+  });
+
+  it("#2545 uses the registered Pick command's graph recovery and rechecks before confirming", async () => {
+    const text = [
+      "nui 1", 'import "./parts.nui" as parts', "instance P = parts::Panel(value: 20)",
+      "line L = segment(start: (0, 0), end: (15, 0))",
+      "point B = coordinate(x: 4, y: 0)", "point Out = tangentOffset(line: , base: B, distance: 3)"
+    ].join("\n");
+    const offset = text.indexOf("line: ,") + "line: ".length;
+    const editor = createEditorForSource(text, offset);
+    const uri = editor.document.uri.toString();
+    mocks.activeTextEditor = editor;
+    mocks.showTextDocument.mockResolvedValue(editor);
+    const session = createLanguageAnalysisSession(text);
+    const { panel } = createPanel();
+    const originalGraph = await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId: documentIdFromHost(uri), sourceRevision: session.getSourceRevision(), normalizedSource: text },
+      loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+        kind: "dependency-saved", documentId: documentIdFromHost("file:///tmp/parts.nui"),
+        normalizedSource: importedCallerLibrarySource, savedSourceFingerprint: savedSourceFingerprintFromHost("parts")
+      } }) },
+      declarationContributors: [moduleDeclarationContributor]
+    });
+    const work = (await buildTerminalReferencePickGraph({
+      originalGraph, normalizedSourceOffset: offset, declarationContributors: [moduleDeclarationContributor]
+    }))!;
+    expect(work).toBeTruthy();
+    const graph = work.candidateGraph;
+    const artifact = graph.nodes.get(graph.rootDocumentId)!.artifact;
+    const candidate = compileDslDocument(graph.rootSource.normalizedSource, {
+      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+      sourceRevision: graph.rootSource.sourceRevision,
+      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+    });
+    const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled: candidate, graphRevision: 9 })!;
+    expect(runtime).toBeTruthy();
+    let current = true;
+    const recover = vi.fn(async () => ({
+      semantic: { sourceDocumentUri: uri, rootDocumentId: uri, documentVersion: editor.document.version,
+        sourceText: text, sourceRevision: originalGraph.rootSource.sourceRevision, graphRevision: 9, compiled: work.compiled },
+      evidence: work.evidence, candidate, runtime, verify: async () => current, isCurrent: () => current, verifyCompletion: async () => current
+    }));
+    mocks.multiDocumentHost = { languageSemanticSnapshotFor: async () => null, terminalReferencePickGraphFor: recover };
+    const bridge = createBridge();
+    let validate: (() => Promise<boolean>) | undefined;
+    mocks.bridgeFactory.mockImplementation(options => {
+      validate = options.validateSemanticSnapshot;
+      bridge.start.mockImplementation(() => {
+        const request = { type: "referencePickStartRequest", requestId: options.requestId,
+          documentUri: uri, documentVersion: editor.document.version, normalizedSourceOffset: offset, targetProof: options.expectedTargetProof };
+        options.postMessage(request);
+        return request;
+      });
+      return bridge;
+    });
+    const evaluate = vi.fn(async () => {
+      if (!candidate.document || !candidate.statementMap || !candidate.majorVersion) throw new Error("Missing candidate");
+      return evaluationResultToPayload(evaluateElementsReference(candidate.document.elements,
+        buildEvaluationOptions({ compiledDocument: { ...candidate, document: candidate.document, statementMap: candidate.statementMap, majorVersion: candidate.majorVersion }, evaluationLimitIndex: candidate.document.evaluationLimitIndex })));
+    });
+    const feature = registerVscodeReferencePickFeature({
+      languageAnalysisSessionFor: () => session, rustTransport: evaluate,
+      ensureCanvas: () => ({ document: editor.document, panel, isAuthoritativeReady: () => true })
+    });
+    try {
+      await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)?.();
+      await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "referencePickStartRequest",
+        graphSnapshot: expect.objectContaining({ terminalFrame: expect.anything(), result: expect.objectContaining({
+          candidateReferences: [expect.objectContaining({ base: "L" })]
+        }) })
+      })));
+      expect(recover).toHaveBeenCalledWith(editor.document, offset);
+      expect(evaluate).toHaveBeenCalledTimes(1);
+      expect(await validate?.()).toBe(true);
+      current = false;
+      expect(await validate?.()).toBe(false);
+    } finally {
+      feature.dispose();
+    }
   });
 
   it("disambiguates duplicate numeric Quick Pick rows in source order and hands off the second range", async () => {

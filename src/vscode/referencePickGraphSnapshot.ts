@@ -1,3 +1,6 @@
+import { evaluationResultToPayload, type EvaluationPayload } from "../geometry/evaluationPayload";
+import { serializeSourceEditingDocument, type SerializedSourceEditingDocument, type VscodeMultiDocumentCanvasRuntimeSnapshot } from "./multiDocumentRuntimeTransport";
+import type { TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { EvaluationResult } from "../types/geometry";
 import { startVscodeReferencePickCanvasSession } from "./referencePickCanvasSession";
 import type { CompiledDslDocument, SourceSnapshot } from "@nuinuicad/nui-language";
@@ -14,6 +17,12 @@ export type VscodeReferencePickGraphSnapshot = {
   source: SourceSnapshot;
   session: Omit<VscodeReferencePickCanvasSession, "request">;
   result: VscodeReferencePickStartedResult;
+  /** Recovery frame scoped to this exact Pick request, never an ordinary Canvas frame. */
+  terminalFrame?: {
+    candidate: SerializedSourceEditingDocument;
+    runtime: VscodeMultiDocumentCanvasRuntimeSnapshot;
+    evaluation: EvaluationPayload;
+  };
 };
 
 export type VscodeReferencePickGraphContext = {
@@ -25,27 +34,47 @@ export type VscodeReferencePickGraphContext = {
 };
 
 /** Consume the existing graph compile and shared candidate/session owner. */
-export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluation }: {
+export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluation, terminal }: {
   request: VscodeReferencePickStartRequest;
   semantic: { sourceDocumentUri: string; rootDocumentId: string; documentVersion: number; graphRevision: number; sourceRevision: number; sourceText: string; compiled: CompiledDslDocument };
   evaluation: EvaluationResult;
+  terminal?: {
+    candidate: CompiledDslDocument;
+    runtime: VscodeMultiDocumentCanvasRuntimeSnapshot;
+    evidence: TerminalGeometryHoleParserEvidence;
+  };
 }): VscodeReferencePickGraphSnapshot | null => {
   if (request.documentUri !== semantic.sourceDocumentUri || request.documentVersion !== semantic.documentVersion ||
     semantic.compiled.spans.sourceMap.source !== semantic.sourceText ||
     semantic.compiled.spans.sourceMap.sourceRevision !== semantic.sourceRevision ||
-    semantic.compiled.statementMap?.sourceRevision !== semantic.sourceRevision ||
-    !semantic.compiled.document || semantic.compiled.diagnostics.some(d => d.severity === "error") ||
-    (semantic.compiled.bindingIssueDiagnostics ?? []).some(d => d.severity === "error")) return null;
+    (!terminal && (semantic.compiled.statementMap?.sourceRevision !== semantic.sourceRevision ||
+      !semantic.compiled.document || semantic.compiled.diagnostics.some(d => d.severity === "error") ||
+      (semantic.compiled.bindingIssueDiagnostics ?? []).some(d => d.severity === "error")))) return null;
+  if (terminal && (request.mode === "browse" || evaluation.errors.length ||
+      terminal.runtime.rootDocumentId !== semantic.rootDocumentId ||
+      terminal.runtime.graphRevision !== semantic.graphRevision ||
+      terminal.runtime.rootSourceRevision !== semantic.sourceRevision + 1)) return null;
   const source = { normalizedSource: semantic.sourceText, sourceRevision: semantic.sourceRevision };
   const started = startVscodeReferencePickCanvasSession({ request, source, compiled: semantic.compiled, evaluation,
-    authoritativeDocumentUri: semantic.sourceDocumentUri, authoritativeDocumentVersion: semantic.documentVersion, evaluationIsCurrent: true });
+    authoritativeDocumentUri: semantic.sourceDocumentUri, authoritativeDocumentVersion: semantic.documentVersion,
+    evaluationIsCurrent: !terminal,
+    ...(terminal ? { requireCandidates: true, candidateSnapshot: {
+      source: { normalizedSource: terminal.candidate.spans.sourceMap.source, sourceRevision: terminal.runtime.rootSourceRevision },
+      compiled: terminal.candidate, evaluation, terminalGraphRoot: terminal.evidence
+    } } : {})
+  });
   if (!started.session || started.result.status !== "started") return null;
   const { request: _request, ...session } = started.session;
   void _request;
-  const snapshot = { ...started.result.snapshot!, graphRevision: semantic.graphRevision };
+  const snapshot = { ...started.result.snapshot!, graphRevision: semantic.graphRevision,
+    ...(terminal ? { sourceRevision: semantic.sourceRevision } : {}) };
+  const candidate = terminal && serializeSourceEditingDocument(terminal.candidate);
+  if (terminal && !candidate) return null;
   return { documentUri: semantic.sourceDocumentUri, rootDocumentId: semantic.rootDocumentId,
     documentVersion: semantic.documentVersion, graphRevision: semantic.graphRevision,
-    source, session: { ...session, snapshot }, result: { ...started.result, snapshot } };
+    source, session: { ...session, snapshot }, result: { ...started.result, snapshot },
+    ...(terminal && candidate ? { terminalFrame: { candidate, runtime: terminal.runtime, evaluation: evaluationResultToPayload(evaluation) } } : {})
+  };
 };
 
 /** The Webview consumes only a request-bound projection of its presented graph. */
@@ -69,6 +98,14 @@ export const referencePickGraphFreshness = (
   if (graph.rootDocumentId !== snapshot.rootDocumentId || graph.graphRevision > snapshot.graphRevision) return "stale";
   if (graph.graphRevision < snapshot.graphRevision) return "defer";
   if (graph.sourceRevision !== snapshot.source.sourceRevision) return "stale";
+  if (snapshot.terminalFrame) {
+    const { candidate, runtime } = snapshot.terminalFrame;
+    return request.mode !== "browse" && snapshot.result.snapshot.origin === "pinned" &&
+      runtime.rootDocumentId === graph.rootDocumentId && runtime.graphRevision === graph.graphRevision &&
+      runtime.rootSourceRevision === graph.sourceRevision + 1 && candidate.sourceRevision === runtime.rootSourceRevision &&
+      candidate.sourceText === normalizedSource.slice(0, request.targetProof?.sourceAnchor.statementRange.from)
+      ? "ready" : "stale";
+  }
   if (graph.failed) return "stale";
   return graph.ready ? "ready" : "defer";
 };

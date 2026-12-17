@@ -1,3 +1,4 @@
+import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole } from "./referencePickTerminalGeometryHole";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
   queryDslReferencePickTarget,
@@ -270,6 +271,8 @@ export const planVscodeReferencePickSourceEdit = ({
     target.syntax === "transformationTarget" && /^as\b/.test(source.normalizedSource.slice(target.range.to))
       ? `${selectedText} ` : selectedText;
   if (replacement === null) return null;
+  if (proveTerminalTangentLineHole(source, compiled, target) && !compiled.statements.some(statement => statement.kind === "import") &&
+      !localTerminalGeometryCompletionIsValid(source, compiled, target, replacement)) return null;
   if (isMultilineList && replacement !== targetProof.oldText) {
     // The isolated list can parse even when the owning statement's physical
     // continuation breaks. Reprove that boundary before any Source mutation.
