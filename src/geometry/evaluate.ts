@@ -2755,6 +2755,7 @@ export const evaluateElements = (
       let iterationValues: readonly number[];
       let iterationValueOverrides: readonly ScalarEvaluation[] | undefined;
       let iterationRecordFieldOverrides: readonly ReadonlyMap<BindingId, ScalarEvaluation>[] | undefined;
+      let readOptionalRecordFields: ((index: number) => ReadonlyMap<BindingId, ScalarEvaluation>) | undefined;
       let iterationGeometryMembersForLoop: readonly (Exclude<GeometryInputTarget, { kind: "collectionIndex" | "collectionValue" | "geometryValueMap" }> | undefined)[] | undefined;
       let optionalGeometryMembersForLoop: import("@nuinuicad/nui-language").OptionalGeometryIterationSource | undefined;
       const hasGeometryMembers = () => iterationGeometryMembersForLoop !== undefined || optionalGeometryMembersForLoop !== undefined;
@@ -2800,7 +2801,21 @@ export const evaluateElements = (
           candidate.valueId === forGroupElement.iterationSourceValueId
         );
         const resolveCollectionRecordField = scalarBindingResolver?.resolveCollectionRecordField;
-        if (collection?.kind === "literal" && resolveCollectionRecordField) {
+        const recordProjection = forGroupElement.iterationRecordProjection;
+        const optionalIds = recordProjection?.optionalMemberValueIds;
+        if (recordProjection && optionalIds && optionalIds.length === length) {
+          readOptionalRecordFields = index => new Map(recordProjection.fields.map(field => {
+            const memberValueId = optionalIds[index];
+            const optionalType = field.type;
+            const result = memberValueId && optionalType.kind === "optional" && optionalType.valueType.kind === "number"
+              ? scalarBindingResolver?.resolveOptionalMember?.({
+                kind: "recordField", collectionValueId: memberValueId, collectionLength: 1,
+                targetSourceOrder: forGroupElement.iterationSourceOrder ?? sourceOrder - 1,
+                field: { ...field, type: optionalType.valueType }
+              }, optionalType, sourceOrder) : undefined;
+            return [field.bindingId, result ?? unavailableScalarBinding()];
+          }));
+        } else if (collection?.kind === "literal" && resolveCollectionRecordField) {
           const recordMembers = iterationValues.map((index) => {
             const member = collection.members[index];
             if (!member || member.kind !== "record") return new Map<BindingId, ScalarEvaluation>();
@@ -3344,6 +3359,7 @@ export const evaluateElements = (
           iterationValues,
           ...(iterationValueOverrides ? { iterationValueOverrides } : {}),
           ...(iterationRecordFieldOverrides ? { iterationRecordFieldOverrides } : {}),
+          ...(readOptionalRecordFields ? { readIterationRecordFields: readOptionalRecordFields } : {}),
           statements,
           ...(localLoopCapture ? {
             ...(localLoopCapture && provenConst && selectedVersion ? {
@@ -3524,9 +3540,9 @@ export const evaluateElements = (
           ancestorOccurrencePath
         });
         const recordFields = iterationRecordFieldOverrides?.[iterationIndex];
-        const numericRecordFields = numericRecordFieldIds && recordFields
+        const numericRecordFields = readOptionalRecordFields?.(iterationIndex) ?? (numericRecordFieldIds && recordFields
           ? new Map([...recordFields].filter(([id]) => numericRecordFieldIds.has(id)))
-          : undefined;
+          : undefined);
         const childAncestorIterationVariables = [...ancestorIterationVariables,
           numericRecordFields?.size ? { ...iterationVariable, numericRecordFields } : iterationVariable
         ];

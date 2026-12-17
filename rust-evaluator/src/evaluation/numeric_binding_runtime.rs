@@ -12,9 +12,9 @@ use super::scalars::inspection::{
 };
 use super::scalars::{
     declared_scalar_expression_type, validate_typed_expression_payload, BuiltinFunctionName,
-    ScalarDocumentBindingResolver, ScalarEvaluation, ScalarEvaluationErrorContext, ScalarType,
-    ScalarValue, TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression,
-    ValidatedBindingVersions,
+    ScalarBinaryOperator, ScalarDocumentBindingResolver, ScalarEvaluation,
+    ScalarEvaluationErrorContext, ScalarType, ScalarValue, TypedBuiltinArgument,
+    TypedScalarCallTarget, TypedScalarExpression, ValidatedBindingVersions,
 };
 use super::types::{
     element_display_name, element_id, element_name, element_type, DependencyError, EvaluationState,
@@ -355,7 +355,17 @@ fn validate_typed_expression_runtime_targets(
                                 "numeric binding typedExpression record iteration field cannot be admitted with an ownerless nested ordered loop",
                             ));
                         }
-                        if field.declared_type != &ScalarType::Number
+                        let optional_direct = matches!(field.declared_type,
+                            ScalarType::Optional { value_type } if value_type.as_ref() == &ScalarType::Number)
+                            && matches!(expression, TypedScalarExpression::Binary {
+                                operator: ScalarBinaryOperator::Coalesce, left, ..
+                            } if std::ptr::eq(left.as_ref(), node))
+                            && elements_by_id
+                                .get(consumer_id)
+                                .and_then(|element| element.get("parentGroupId"))
+                                .and_then(Value::as_str)
+                                == Some(field.owner_id);
+                        if (field.declared_type != &ScalarType::Number && !optional_direct)
                             || r#type.as_ref() != Some(field.declared_type)
                             || local_binding_ids.contains(&binding_id.as_str())
                             || !record_iteration.versions.is_some_and(|versions| {
