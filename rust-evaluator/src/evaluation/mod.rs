@@ -5756,7 +5756,10 @@ fn evaluate_document_input_with_scalar_program(
                     generated_visibility_admissions.as_mut(),
                 );
                 if let Some(batch) = module_loop_inspection_batch.as_mut() {
-                    state.local_loop_inspection = batch.begin(&id);
+                    runtime.sibling_inspection = batch.begin_siblings(&id);
+                    if runtime.sibling_inspection.is_none() {
+                        state.local_loop_inspection = batch.begin(&id);
+                    }
                 }
                 let outcome = runtime
                     .run(
@@ -5773,7 +5776,9 @@ fn evaluate_document_input_with_scalar_program(
                     .expect("validated forGroup scheduler must not mutate an iteration binding");
                 resolver.commit_for_group_environment(&environment);
                 if let Some(batch) = module_loop_inspection_batch.as_mut() {
-                    if let Some(capture) = state.local_loop_inspection.take() {
+                    if let Some(group) = runtime.sibling_inspection.take() {
+                        batch.retire_siblings(group);
+                    } else if let Some(capture) = state.local_loop_inspection.take() {
                         batch.retire(capture);
                     }
                 }

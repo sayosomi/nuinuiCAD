@@ -13,6 +13,7 @@ use crate::evaluation::scalars::{ForGroupExecutionEnvironment, ForGroupExecution
 use crate::evaluation::types::element_name;
 
 pub(super) struct ForGroupExecutionRuntime<'a> {
+    pub(super) sibling_inspection: Option<local_loop_inspection::SiblingModuleLoopInspection>,
     dependency_graph: Option<&'a ConditionalDependencyGraph>,
     branch_selections: &'a HashMap<String, String>,
     original_elements: &'a [Value],
@@ -50,6 +51,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     ) -> Self {
         Self {
+            sibling_inspection: None,
             dependency_graph,
             branch_selections,
             original_elements,
@@ -83,6 +85,20 @@ impl<'a> ForGroupExecutionRuntime<'a> {
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError> {
         let template_for_group_id = element_id(template_for_group)
             .expect("forGroup template must have a validated element id");
+        let mut sibling_child = false;
+        if let Some(group) = self.sibling_inspection.as_mut() {
+            if group.is_outer(&template_for_group_id) {
+                group.begin_outer(
+                    template_for_group,
+                    instance_for_group,
+                    prepared_iterations.iteration_values.len(),
+                );
+            } else if state.local_loop_inspection.is_none() {
+                state.local_loop_inspection =
+                    group.begin_child(&template_for_group_id, ancestor_occurrence_path);
+                sibling_child = state.local_loop_inspection.is_some();
+            }
+        }
         let observing = state.local_loop_inspection.as_mut().map_or(
             local_loop_inspection::Observation::None,
             |request| {
@@ -162,6 +178,14 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     ..
                 } = context.statement
                 else {
+                    if let Some(group) = self
+                        .sibling_inspection
+                        .as_mut()
+                        .filter(|group| group.is_outer(&template_for_group_id))
+                    {
+                        let binder = environment.read_current_binder(context.iteration_binding_id);
+                        group.outer_exit(&context, binder);
+                    }
                     // Snapshot resolved authored input slots before leaving this frame.
                     // The frame identity is the generated loop instance plus its ordinal.
                     if let Some(loop_id) =
@@ -241,6 +265,18 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     observing,
                     matches!(&execution, Ok(ForGroupExecutionRunOutcome::Completed)),
                 );
+            }
+        }
+        if let Some(group) = self.sibling_inspection.as_mut() {
+            if sibling_child {
+                if let Some(capture) = state.local_loop_inspection.take() {
+                    group.finish_child(capture);
+                }
+            } else if group.is_outer(&template_for_group_id) {
+                group.finish_outer(matches!(
+                    &execution,
+                    Ok(ForGroupExecutionRunOutcome::Completed)
+                ));
             }
         }
         execution

@@ -1751,6 +1751,184 @@ impl LocalLoopInspection {
     }
 }
 
+/// Owns the two checked child collectors for one actual ordered parent.
+pub(super) struct SiblingModuleLoopInspection {
+    outer_id: String,
+    captures: [Option<LocalLoopInspection>; 2],
+    remaining: InspectionLimits,
+    next_outer: usize,
+    next_site: usize,
+    active: Option<(usize, InspectionLimits)>,
+    valid: bool,
+    started: bool,
+    truncated: bool,
+}
+
+impl SiblingModuleLoopInspection {
+    pub(super) fn is_outer(&self, id: &str) -> bool {
+        self.outer_id == id
+    }
+
+    pub(super) fn begin_outer(&mut self, template: &Value, instance: &Value, count: usize) {
+        if !self.valid
+            || self.started
+            || !self.captures.iter_mut().all(|capture| {
+                capture.as_mut().is_some_and(|capture| {
+                    capture.begin(
+                        template,
+                        instance,
+                        (&[], &[]),
+                        Route::Ordered,
+                        count,
+                        (false, false),
+                    ) == Observation::Parent
+                })
+            })
+        {
+            self.valid = false;
+        }
+        self.started = true;
+    }
+
+    pub(super) fn begin_child(
+        &mut self,
+        template_id: &str,
+        path: &[super::types::ForGroupGeneratedOccurrenceStep],
+    ) -> Option<LocalLoopInspection> {
+        let index = self.captures.iter().position(|capture| {
+            capture.as_ref().is_some_and(|capture| {
+                capture.selector["ownerElementId"].as_str() == Some(template_id)
+            })
+        })?;
+        if !self.valid
+            || !self.started
+            || self.active.is_some()
+            || index != self.next_site
+            || !matches!(path, [step] if step.template_for_group_id == self.outer_id && step.iteration_index == self.next_outer)
+        {
+            self.valid = false;
+            return None;
+        }
+        let mut capture = self.captures[index].take()?;
+        let before = InspectionLimits {
+            rows: capture.rows.len(),
+            nodes: capture.limits.nodes.checked_sub(capture.remaining_nodes)?,
+            bytes: capture.bytes,
+        };
+        self.active = Some((index, before));
+        capture.limits = InspectionLimits {
+            rows: before.rows
+                + if self.truncated {
+                    0
+                } else {
+                    self.remaining.rows
+                },
+            nodes: before.nodes + self.remaining.nodes,
+            bytes: before.bytes + self.remaining.bytes,
+        };
+        capture.remaining_nodes = self.remaining.nodes;
+        Some(capture)
+    }
+
+    pub(super) fn finish_child(&mut self, capture: LocalLoopInspection) {
+        let Some((index, before)) = self.active.take() else {
+            self.valid = false;
+            return;
+        };
+        let spent = capture
+            .rows
+            .len()
+            .checked_sub(before.rows)
+            .zip(
+                capture
+                    .limits
+                    .nodes
+                    .checked_sub(capture.remaining_nodes)
+                    .and_then(|n| n.checked_sub(before.nodes)),
+            )
+            .zip(capture.bytes.checked_sub(before.bytes));
+        let Some(((rows, nodes), bytes)) = spent else {
+            self.valid = false;
+            return;
+        };
+        if !self.valid
+            || !capture.valid
+            || capture.invocation.is_some()
+            || !capture
+                .ancestor
+                .as_ref()
+                .and_then(|outer| outer.stack.last())
+                .and_then(|parent| parent.receipt)
+                .is_some_and(|step| step.ordinal == self.next_outer)
+            || rows > self.remaining.rows
+            || nodes > self.remaining.nodes
+            || bytes > self.remaining.bytes
+        {
+            self.valid = false;
+            return;
+        }
+        self.remaining.rows -= rows;
+        self.remaining.nodes -= nodes;
+        self.remaining.bytes -= bytes;
+        self.truncated |= capture.truncated;
+        self.captures[index] = Some(capture);
+        self.next_site += 1;
+    }
+
+    pub(super) fn outer_exit<Statement>(
+        &mut self,
+        context: &ForGroupIterationContext<'_, Statement>,
+        actual: Option<super::scalars::LoopRead<&ScalarEvaluation>>,
+    ) {
+        if !self.valid
+            || !self.started
+            || self.active.is_some()
+            || self.next_site != self.captures.len()
+            || self.next_outer != context.iteration_index
+        {
+            self.valid = false;
+            return;
+        }
+        for capture in &mut self.captures {
+            let Some(capture) = capture else {
+                self.valid = false;
+                return;
+            };
+            let actual = actual.as_ref().and_then(|read| match read {
+                super::scalars::LoopRead::Iteration(value) => {
+                    Some(super::scalars::LoopRead::Iteration(*value))
+                }
+                _ => None,
+            });
+            capture.ordered_exit(&self.outer_id, context, actual, None, None, |_| None);
+            if !capture.valid {
+                self.valid = false;
+                return;
+            }
+        }
+        self.next_outer += 1;
+        self.next_site = 0;
+    }
+
+    pub(super) fn finish_outer(&mut self, completed: bool) {
+        if !self.valid || !self.started || self.active.is_some() || self.next_site != 0 {
+            self.valid = false;
+            return;
+        }
+        for capture in &mut self.captures {
+            let Some(capture) = capture else {
+                self.valid = false;
+                return;
+            };
+            capture.finish(Observation::Parent, completed);
+            if !capture.finished {
+                self.valid = false;
+                return;
+            }
+        }
+    }
+}
+
 /// A single observation over multiple direct Module invocations in the
 /// evaluator's actual order. Child decoders and terminal checks stay shared
 /// with ordinary loop inspection, but have no independent budget.
@@ -1791,18 +1969,26 @@ impl ModuleLoopInspectionBatch {
         let mut shells = Vec::with_capacity(instances.len());
         let mut observed_ids = std::array::from_fn::<_, 7, _>(|_| HashSet::new());
         let mut prior = None;
-        let mut outer_seen = false;
+        let mut generated_outer = None;
+        let mut generated_count = 0;
         let first = instances.first()?.get("selected")?;
         for entry in instances {
             let parsed =
                 LocalLoopInspection::parse_selector(entry, true, InspectionLimits::REQUEST_MAX)?;
-            if parsed.module_instance.is_none()
-                || (parsed.ancestor.is_some()
-                    && (outer_seen || parsed.generated_module_outer().is_none()))
-            {
+            if parsed.module_instance.is_none() {
                 return None;
             }
-            outer_seen |= parsed.ancestor.is_some();
+            if parsed.ancestor.is_some() {
+                let outer = entry.pointer("/ancestor/ownerId")?.as_str()?;
+                if generated_outer.is_some_and(|id| id != outer)
+                    || generated_count >= 2
+                    || parsed.generated_module_outer().is_none()
+                {
+                    return None;
+                }
+                generated_outer = Some(outer);
+                generated_count += 1;
+            }
             let selected = entry.get("selected")?;
             if selected.get("kind")? != first.get("kind")? {
                 return None;
@@ -1839,6 +2025,14 @@ impl ModuleLoopInspectionBatch {
             remaining.bytes = remaining.bytes.checked_sub(parsed.bytes)?;
             shells.push(parsed.bytes);
         }
+        if generated_count == 2
+            && (instances.len() != 3
+                || instances[1].get("ancestor").is_none()
+                || first["kind"] == "binder"
+                || first["valueType"] != "number")
+        {
+            return None;
+        }
         Some(Self {
             selector: selector.clone(),
             shells,
@@ -1861,6 +2055,70 @@ impl ModuleLoopInspectionBatch {
             .pointer("/ancestor/ownerId")
             .and_then(Value::as_str)
             .or_else(|| entry["ownerElementId"].as_str())
+    }
+
+    pub(super) fn begin_siblings(&mut self, loop_id: &str) -> Option<SiblingModuleLoopInspection> {
+        let index = self.results.len();
+        let first = self.selector["instances"].get(index)?;
+        let second = self.selector["instances"].get(index + 1)?;
+        if !self.valid
+            || self.active
+            || ![first, second].iter().all(|entry| {
+                entry.pointer("/ancestor/ownerId").and_then(Value::as_str) == Some(loop_id)
+            })
+        {
+            return None;
+        }
+        let make = |entry, index: usize| {
+            LocalLoopInspection::parse_selector(
+                entry,
+                true,
+                InspectionLimits {
+                    rows: if self.truncated {
+                        0
+                    } else {
+                        self.remaining.rows
+                    },
+                    nodes: self.remaining.nodes,
+                    bytes: self.remaining.bytes + self.shells[index],
+                },
+            )
+        };
+        let (Some(a), Some(b)) = (make(first, index), make(second, index + 1)) else {
+            self.valid = false;
+            return None;
+        };
+        self.active = true;
+        Some(SiblingModuleLoopInspection {
+            outer_id: loop_id.into(),
+            captures: [Some(a), Some(b)],
+            remaining: self.remaining,
+            next_outer: 0,
+            next_site: 0,
+            active: None,
+            valid: true,
+            started: false,
+            truncated: self.truncated,
+        })
+    }
+
+    pub(super) fn retire_siblings(&mut self, group: SiblingModuleLoopInspection) {
+        if !self.valid || !self.active || !group.valid || group.active.is_some() {
+            self.valid = false;
+            return;
+        }
+        self.active = false;
+        for capture in group.captures {
+            let Some(result) = capture.and_then(LocalLoopInspection::result) else {
+                self.valid = false;
+                return;
+            };
+            self.failed |= result["failed"] == true;
+            self.unreached |= result["unreached"] == true;
+            self.results.push(result);
+        }
+        self.truncated = group.truncated;
+        self.remaining = group.remaining;
     }
 
     pub(super) fn begin(&mut self, loop_id: &str) -> Option<LocalLoopInspection> {
