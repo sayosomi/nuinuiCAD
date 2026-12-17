@@ -22,7 +22,7 @@ const exactMemberType = (value: unknown): value is MemberType => {
       shape(value.valueType, ["kind"]) && value.valueType.kind === "number";
   }
   if (value.kind === "geometryMember") return shape(value, ["kind", "geometryKind"]) &&
-    (value.geometryKind === "point" || value.geometryKind === "line");
+    (value.geometryKind === "point" || value.geometryKind === "line" || value.geometryKind === "path");
   if (value.kind === "recordField") return shape(value, ["kind", "bindingId", "recordStatementId", "fieldIndex"]) &&
     id(value.bindingId) && id(value.recordStatementId) && natural(value.fieldIndex);
   if (value.kind !== "choice" || !shape(value, ["kind", "options"]) || !Array.isArray(value.options) ||

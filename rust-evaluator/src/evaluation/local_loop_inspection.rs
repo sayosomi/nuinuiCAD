@@ -388,6 +388,7 @@ impl GeometryMemberWitness {
         let geometry_kind = match fields.get("geometryKind")?.as_str()? {
             "point" => "point",
             "line" => "line",
+            "path" => "path",
             _ => return None,
         };
         (fields.len() == 2).then(|| Self {

@@ -110,14 +110,17 @@ const numericInspectionRootReads = (
 export const orderedRecordInspectionRootMatches = (root: TypedScalarExpression | undefined, bindingId: string): boolean =>
   numericInspectionRootReads(root, node => node.kind === "reference" && node.bindingId === bindingId);
 
-const isLoopGeometryProperty = (node: TypedScalarExpression, binderId: string, geometryKind: "point" | "line"): boolean =>
+type LoopGeometryKind = Extract<NonNullable<LocalLoopInspectionSelector["collection"]>["valueType"],
+  { kind: "geometryMember" }>["geometryKind"];
+
+const isLoopGeometryProperty = (node: TypedScalarExpression, binderId: string, geometryKind: LoopGeometryKind): boolean =>
   node.kind === "geometryProperty" && node.geometryValueBinderId === binderId && node.elementId === null &&
   node.geometryValueOccurrence === undefined && node.geometryCollectionPropertyArgument === undefined &&
   node.geometryCarryBindingId === undefined && node.forGroupOccurrenceTemplateElementId === undefined &&
   (geometryKind === "point" ? node.property === "x" || node.property === "y" : node.property === "length");
 
 export const geometryInspectionRootMatches = (root: TypedScalarExpression | undefined, binderId: string,
-  geometryKind: "point" | "line"): boolean =>
+  geometryKind: LoopGeometryKind): boolean =>
   numericInspectionRootReads(root, node => isLoopGeometryProperty(node, binderId, geometryKind), true);
 
 /**
@@ -243,7 +246,7 @@ export const createLocalLoopExpressionProbe = (
   selected: SelectedExpression, route: Route, budget: { nodes: number; bytes: number } | undefined,
   index: { target?: ReachIdentity },
   choiceMember?: { bindingId: string; type: Extract<MemberType, { kind: "choice" }> },
-  geometryMember?: { bindingId: string; geometryKind: "point" | "line" }
+  geometryMember?: { bindingId: string; geometryKind: LoopGeometryKind }
 ) => {
   let nodes = 0;
   let exhausted = !budget;

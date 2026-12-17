@@ -2041,7 +2041,7 @@ export type DslLocalRangeInspectionSite = {
   moduleInstanceId?: string;
   collection?: { valueId: string; valueType: Primitive | { kind: "optional"; valueType: { kind: "number" } } |
     ChoiceScalarType | { kind: "recordField"; bindingId: string; recordStatementId: string; fieldIndex: number } |
-    { kind: "geometryMember"; geometryKind: "point" | "line" } };
+    { kind: "geometryMember"; geometryKind: "point" | "line" | "path" } };
   ancestor?: { ownerId: string; lineage?: readonly string[] };
   sourceRevision: number;
   token: { from: number; to: number };
@@ -2213,8 +2213,14 @@ export const queryDslLocalRangeInspectionSite = (
   const geometryCollection = loop.iterationSourceValueId &&
     (geometrySources?.genericValuesByStatementId.get(loop.iterationSourceValueId) ??
       geometrySources?.valuesByStatementId.get(loop.iterationSourceValueId))?.value;
+  const concretePaths = authoredMemberType?.kind === "path" && loop.iterationSourceValueId
+    ? compiled.moduleGeometryRuntime?.geometryCollectionNodesByValueId?.get(loop.iterationSourceValueId) : undefined;
+  const exactPathLeaf = concretePaths?.kind === "leaf" && concretePaths.targets.length <= maxInspectionNodes &&
+    concretePaths.targets.every(target => target.kind === "drawable" && target.geometryType === "path" &&
+      target.pointKey === undefined && target.stagePath === undefined);
   const geometryWitness = rootSelectedConst && geometryCollection && geometryCollection.kind === "literal" &&
-    (authoredMemberType?.kind === "point" || authoredMemberType?.kind === "line")
+    (authoredMemberType?.kind === "point" || authoredMemberType?.kind === "line" ||
+      authoredMemberType?.kind === "path" && exactPathLeaf)
     ? { kind: "geometryMember" as const, geometryKind: authoredMemberType.kind } : undefined;
   const exactCollectionType: NonNullable<DslLocalRangeInspectionSite["collection"]>["valueType"] | undefined =
     primitive(collectionType) && authoredMemberType?.kind === collectionType ? collectionType

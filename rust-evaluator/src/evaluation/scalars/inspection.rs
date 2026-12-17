@@ -1290,7 +1290,7 @@ pub(crate) fn exact_loop_geometry_property(
         && actual == binder
         && match geometry_kind {
             "point" => matches!(property.as_str(), "x" | "y"),
-            "line" => property == "length",
+            "line" | "path" => property == "length",
             _ => false,
         })
     .then_some(*span)

@@ -2944,6 +2944,37 @@ it("#2468 C1 distinguishes equal Record results without displaying Record member
 it.each([
   { token: "selected", expression: "item#length + 10", labels: ["11", "12"] },
   { token: "length", expression: "item#length", labels: ["1", "2"] }
+])("#2468 C2 displays the concrete Path property ($token) in one native request", async ({ token, expression, labels }) => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const declaration = "  const selected: number = item#length + 10";
+    const { fixture, run, request, pickers } = setup([
+      "nui 1", "line A = segment(start: (0, 0), end: (1, 0))",
+      "line B = segment(start: (0, 0), end: (2, 0))",
+      "path First = from(source: A)", "path Second = from(source: B)",
+      "const entries: path[] = [First, Second]", "for item in entries {", declaration,
+      "  point Result = coordinate(x: selected, y: 0)", "}"
+    ].join("\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    fixture.editor.selection.active = { line: 7, character: declaration.indexOf(token) + 1 };
+    await run();
+    expect(request).toHaveBeenCalledOnce();
+    expect(pickers).toHaveLength(1);
+    const picker = pickers[0]!;
+    expect(picker.items).toMatchObject(labels.map((label, index) =>
+      ({ label, description: "= " + expression, detail: "Iteration " + (index + 1) })));
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    picker.select(1);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(labels[1]);
+  } finally { await rust.dispose(); }
+});
+
+it.each([
+  { token: "selected", expression: "item#length + 10", labels: ["11", "12"] },
+  { token: "length", expression: "item#length", labels: ["1", "2"] }
 ])("#2468 C2 displays the selected Line member result ($token) without geometry data", async ({ token, expression, labels }) => {
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");

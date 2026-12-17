@@ -4611,6 +4611,65 @@ describe("#2468 C1/C2 nonprimitive admission boundaries", () => {
     }
   );
 
+  it("#2468 C2 observes only the concrete Path length in the exact ordered frame", async () => {
+    const lines = ["nui 1", "line A = segment(start: (0, 0), end: (1, 0))",
+      "line B = segment(start: (0, 0), end: (2, 0))", "path First = from(source: A)",
+      "path Second = from(source: B)", "const entries: path[] = [First, Second]", "for item in entries {",
+      "  const selected: number = item#length + 10", "  point P = coordinate(x: selected, y: 0)", "}"];
+    const f = fixtureFromSource(lines.join("\n"), true);
+    const opts = optionsFor(f);
+    const nativeInput = buildRustEvaluationInput(f.elements, opts);
+    expect(f.compiled?.diagnostics).toEqual([]);
+    expect(canUseRustEvaluationForElements(f.elements, opts)).toBe(true);
+    expect(opts.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    const declared = queryDslLocalRangeInspectionSite(f.compiled!.doc, {
+      line: 7, character: lines[7]!.indexOf("selected")
+    });
+    const fragment = queryDslLocalRangeInspectionSite(f.compiled!.doc, {
+      line: 7, character: lines[7]!.indexOf("length") + 1
+    });
+    expect(queryDslLocalRangeInspectionSite(f.compiled!.doc, { line: 6, character: 5 })).toBeNull();
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const baseline = [evaluateElementsReferencePayload(f.elements, opts), await rust.evaluateInput(nativeInput)];
+      for (const [site, kind, values] of [
+        [declared, "const-name", [11, 12]], [fragment, "const-expression", [1, 2]]
+      ] as const) {
+        expect(site).toMatchObject({
+          collection: { valueType: { kind: "geometryMember", geometryKind: "path" } }, selected: { kind }
+        });
+        const selector = localLoopInspectionSelectorFor(site!);
+        const options = { ...opts, localLoopInspectionSelector: selector };
+        const observed = [evaluateElementsReferencePayload(f.elements, options),
+          await rust.evaluateInput(buildRustEvaluationInput(f.elements, options))];
+        for (const [engine, payload] of observed.entries()) {
+          const ordinary = { ...payload };
+          delete ordinary.localLoopInspectionResult;
+          expect(ordinary).toEqual(baseline[engine]);
+          const result = evaluationPayloadToResult(payload).localLoopInspectionResult;
+          expect(result).toMatchObject({ selector, status: "complete", failed: false, unreached: false });
+          expect(result?.rows.map(row => [row.ordinal, row.binder, row.terminal, row.value, Object.hasOwn(row, "member")])).toEqual(
+            values.map((value, ordinal) => [ordinal, ordinal, "committed", { kind: "number", value }, false])
+          );
+        }
+      }
+      const exact = localLoopInspectionSelectorFor(declared!);
+      const forged = { ...opts, localLoopInspectionSelector: { ...exact,
+        collection: { valueId: exact.collection!.valueId, valueType: { kind: "geometryMember" as const, geometryKind: "line" as const } } } };
+      expect(evaluateElementsReferencePayload(f.elements, forged)).toEqual(baseline[0]);
+      expect(await rust.evaluateInput(buildRustEvaluationInput(f.elements, forged))).toEqual(baseline[1]);
+
+      for (const members of ["A, B", "First, B"]) {
+        const mixed = fixtureFromSource(lines.map(line => line.replace("First, Second", members)).join("\n"), true);
+        expect(queryDslLocalRangeInspectionSite(mixed.compiled!.doc, {
+          line: 7, character: lines[7]!.indexOf("selected")
+        })).toBeNull();
+      }
+    } finally { await rust.dispose(); }
+  });
+
   it.each([
     [ "primitive", "const entries: number[] = [1, 2]", "item + 10", [11, 12] ],
     [ "optional", "const entries: number?[] = [1, none, 2]", "(item ?? 0) + 10", [11, 10, 12] ],
