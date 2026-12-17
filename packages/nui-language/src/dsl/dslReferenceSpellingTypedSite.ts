@@ -1937,7 +1937,9 @@ export const localGeneratedPropertySpellingSiteAt = (
       version.initialState.kind === "poisoned" || version.scopeId !== useScope ||
       !initializer.forGroupOccurrenceTemplateElementId || initializer.elementId !== null) return null;
   const index = initializer.forGroupOccurrenceIndex;
-  if (!index || (index.kind !== "numberLiteral" && index.kind !== "reference")) return null;
+  const compound = index?.kind === "binary" && index.operator === "+" &&
+    index.left.kind === "reference" && index.right.kind === "numberLiteral" && index.right.value === 0 ? index : null;
+  if (!index || (index.kind !== "numberLiteral" && index.kind !== "reference" && !compound)) return null;
   const props = site.expression.geometryProperties.filter(property =>
     sameSpan(property.elementNameSpan, initializer.elementNameSpan) &&
     sameSpan(property.propertySpan, initializer.propertySpan) && sameSpan(property.span, initializer.span));
@@ -1970,18 +1972,29 @@ export const localGeneratedPropertySpellingSiteAt = (
       closedScopeId: loop.id, terminalNamespace: undefined } : null;
   }
 
-  // Select the index token independently. The generated template and
-  // the immutable scalar supplying the index are distinct authorities.
+  // Select the root const inside the proven exact shape independently from
+  // the generated receiver and from the unchanged literal/operation.
+  const sourceIndex = target.index.ast;
+  const leaf = index.kind === "reference" ? index : compound?.left;
+  const sourceLeaf = sourceIndex.kind === "reference" ? sourceIndex
+    : compound && sourceIndex.kind === "binary" && sourceIndex.operator === "+" &&
+      sourceIndex.left.kind === "reference" && sourceIndex.right.kind === "numberLiteral" &&
+      sourceIndex.right.value === 0 && sameSpan(sourceIndex.right.span, compound.right.span)
+      ? sourceIndex.left : undefined;
   const indexRead = target.index.references.length === 1 ? target.index.references[0] : undefined;
   const checked = indexRead?.target;
-  if (index.type?.kind !== "number" || !index.bindingId || target.index.type?.kind !== "number" ||
-      target.index.ast.kind !== "reference" || target.index.ast.name !== index.name ||
-      !sameSpan(index.nameSpan, index.span) || !sameSpan(target.index.ast.nameSpan, index.nameSpan) ||
+  if (leaf?.kind !== "reference" || leaf.type?.kind !== "number" || !leaf.bindingId ||
+      target.index.type?.kind !== "number" || !sourceLeaf || sourceLeaf.name !== leaf.name ||
+      !sameSpan(leaf.nameSpan, leaf.span) || !sameSpan(sourceLeaf.nameSpan, leaf.nameSpan) ||
       indexRead?.resolution !== "resolved" || checked?.kind !== "documentBinding" ||
-      checked.bindingId !== index.bindingId || indexRead.name !== index.name ||
-      !sameSpan(indexRead.nameSpan, index.nameSpan)) return null;
+      checked.bindingId !== leaf.bindingId || indexRead.name !== leaf.name ||
+      !sameSpan(indexRead.nameSpan, leaf.nameSpan)) return null;
   const indexVersion = compiled.bindingVersions?.versionsById.get(checked.statementId);
   const localIndex = indexVersion?.scopeId === useScope;
+  if (compound && (localIndex || loop.parentId !== scopeIndex.rootScopeId ||
+      indexVersion?.kind !== "declare" || indexVersion.scopeId !== scopeIndex.rootScopeId ||
+      indexVersion.bindingId !== checked.bindingId || indexVersion.initializer?.kind !== "numberLiteral" ||
+      indexVersion.initializer.value !== 0)) return null;
   if (localIndex || loop.parentId !== scopeIndex.rootScopeId) {
     // The supported exact read is an already-available occurrence zero,
     // not an arbitrary loop-local computed value or a future ordinal.
@@ -1998,12 +2011,12 @@ export const localGeneratedPropertySpellingSiteAt = (
           checked.statementIndex >= useIndex || indexVersion.sourceOrder >= version.sourceOrder) return null;
     }
   }
-  const indexPhysical = exactPhysicalSpan(compiled.spans, use, index.nameSpan);
+  const indexPhysical = exactPhysicalSpan(compiled.spans, use, leaf.nameSpan);
   const indexStart = indexPhysical?.segments.length === 1 ? indexPhysical.segments[0]?.from : undefined;
   const selected = indexStart === undefined ? null : scalarSite(source, compiled, useIndex, indexStart, index);
-  if (selected?.node !== index) return null;
+  if (selected?.node !== leaf) return null;
   const result = resolvedScalarOccurrenceSpellingAt(source, compiled, use, useIndex, caret, {
-    selected, nameSpan: index.nameSpan, sourceExpression: target.index, sourceOrder: version.sourceOrder,
+    selected, nameSpan: leaf.nameSpan, sourceExpression: target.index, sourceOrder: version.sourceOrder,
     resolutionSite: { scopeId: useScope, statementIndex: useIndex },
     ownerSite: { kind: "initializer", bindingId: version.bindingId }
   });
@@ -2439,10 +2452,15 @@ const directModuleCollectionOperandAt = (
   const receiver = ast.receiver;
   const access = ast.postfix[0];
   if (!access || receiver.localArgumentDotSpan || !sameSpan(receiver.span, receiver.nameSpan)) return null;
+  // The approved computed form edits only the receiver. Its same-Group const
+  // and neutral offset still need the existing bounded ordinal proof below.
+  const computedIndexReference = access.kind === "index" && access.index.kind === "binary" &&
+    access.index.operator === "+" && access.index.left.kind === "reference" &&
+    access.index.right.kind === "numberLiteral" && access.index.right.value === 0 ? access.index.left : null;
   const checked = (() => {
     if (access.kind === "index") {
-      if ((access.index.kind !== "numberLiteral" && access.index.kind !== "reference") || expression.geometryProperties.length ||
-          expression.references.length !== (access.index.kind === "reference" ? 2 : 1) ||
+      if ((access.index.kind !== "numberLiteral" && access.index.kind !== "reference" && !computedIndexReference) ||
+          expression.geometryProperties.length || expression.references.length !== (access.index.kind === "numberLiteral" ? 1 : 2) ||
           access.range.start !== receiver.nameSpan.end || access.range.end !== initializer.end) return null;
       const matches = expression.references.filter(read => read.name === receiver.name && sameSpan(read.nameSpan, receiver.nameSpan));
       const occurrence = matches.length === 1 ? matches[0] : undefined;
@@ -2497,8 +2515,9 @@ const directModuleCollectionOperandAt = (
     let indexSite: ReturnType<typeof modulePrimitiveConstReference> = null;
     if (index.kind === "numberLiteral") ordinal = index.value;
     else {
-      if (index.kind !== "reference" || !expression.authoredReferenceRoles) return null;
-      indexSite = modulePrimitiveConstReference(source, compiled, use, useIndex, expression, index, "number", ownerIndex);
+      const indexReference = index.kind === "reference" ? index : computedIndexReference;
+      if (!indexReference || !expression.authoredReferenceRoles) return null;
+      indexSite = modulePrimitiveConstReference(source, compiled, use, useIndex, expression, indexReference, "number", ownerIndex);
       if (!indexSite) return null;
       const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
       const ownerId = map.statementIdByStatementIndex?.get(ownerIndex);
@@ -2514,7 +2533,7 @@ const directModuleCollectionOperandAt = (
       ordinal = indexInitializer.ast.value;
     }
     if (!Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= length) return null;
-    if (indexSite && classifyDslCaretHit(indexSite.range, caret, source.normalizedSource.length) !== "none") return indexSite;
+    if (!computedIndexReference && indexSite && classifyDslCaretHit(indexSite.range, caret, source.normalizedSource.length) !== "none") return indexSite;
   }
   if (classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
   return { reference: parsed.reference, range, declaration, candidateProof: (path: DslReferencePath) => find(path) === declaration };
@@ -3095,7 +3114,7 @@ const moduleRecipeNumericSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number,
   authored: LocalModuleAuthoredRecipe
 ) => {
-  const { use, map, namespace, analysis, ownerIndex, entry, recipe, closedScopeId } = authored;
+  const { use, map, namespace, analysis, ownerIndex, owner, entry, recipe, closedScopeId } = authored;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
   if (!logical) return null;
   const slots = transformationNumericInputs(recipe.operation);
@@ -3109,7 +3128,30 @@ const moduleRecipeNumericSpellingSiteAt = (
     const matches = entry.scalarExpressions.filter(site => site.parameterKey === slot.parameterPath && sameSpan(site.span, range));
     const site = matches.length === 1 ? matches[0] : undefined;
     if (site?.expression.type?.kind !== "number") continue;
-    const numeric = directModulePrimitiveConstOperandAt(source, compiled, use, useIndex, caret, range, site.expression, ownerIndex, true);
+    const guarded = () => {
+      const expr = site.expression;
+      const ast = expr.ast;
+      // Only the authored move coordinate branch is in scope. Keep the
+      // activation parameter and the branch alternative entirely untouched.
+      if (recipe.operation.kind !== "move" || slot.parameterPath !== "endPoint.x" ||
+          !expr.authoredReferenceRoles || ast.kind !== "valueIf" || !sameSpan(ast.span, range) ||
+          ast.condition.kind !== "reference" || ast.condition.localArgumentDotSpan ||
+          ast.thenBranch.kind !== "reference" || ast.elseBranch?.kind !== "numberLiteral" ||
+          expr.references.length !== 2 || expr.geometryProperties.length) return null;
+      const condition = ast.condition;
+      const guards = expr.references.filter(ref => ref.resolution === "resolved" && ref.name === condition.name &&
+        sameSpan(ref.nameSpan, condition.nameSpan) && sameSpan(ref.span, condition.span));
+      const parameter = guards.length === 1 ? guards[0]?.target : undefined;
+      const slotParameter = parameter?.kind === "parameter" ? owner.parameters[parameter.parameterIndex] : undefined;
+      if (parameter?.kind !== "parameter" || parameter.definitionStatementId !== owner.statementId ||
+          (parameter.definitionIdentity && (parameter.definitionIdentity.documentId !== analysis.documentId ||
+            parameter.definitionIdentity.localIdentity !== owner.statementId)) ||
+          slotParameter?.parameterIndex !== parameter.parameterIndex || slotParameter.name !== condition.name ||
+          slotParameter.valueType?.kind !== "boolean") return null;
+      const operand = modulePrimitiveConstReference(source, compiled, use, useIndex, expr, ast.thenBranch, "number", ownerIndex);
+      return operand && classifyDslCaretHit(operand.range, caret, source.normalizedSource.length) !== "none" ? operand : null;
+    };
+    const numeric = directModulePrimitiveConstOperandAt(source, compiled, use, useIndex, caret, range, site.expression, ownerIndex, true) ?? guarded();
     if (numeric) picks.push({ ...numeric, span: numeric.range });
     const measurement = moduleRecipeMeasurementSpellingAt(source, compiled, useIndex, caret, authored, range, site.expression);
     if (measurement) picks.push(measurement);
