@@ -15,6 +15,7 @@ export type ForGroupExecutionPlan<Statement, T = unknown> = {
   /** Optional values for synthetic scalar bindings belonging to a record
    * collection member at each iteration index. */
   iterationRecordFieldOverrides?: readonly ReadonlyMap<string, T>[];
+  readIterationRecordFields?: (index: number) => ReadonlyMap<string, T>;
   generatedStatements: readonly Statement[];
   /** Optional immutable carry commit performed after the complete body has
    * observed one iteration-start snapshot. */
@@ -135,6 +136,7 @@ export const createForGroupExecutionEnvironment = <T>(initialSlots: LoopExecutio
   const run: ForGroupExecutionEnvironment<T>["run"] = (plan, executeStatement) => {
     for (let iterationIndex = 0; iterationIndex < plan.iterationValues.length; iterationIndex += 1) {
       const iterationValue = plan.iterationValues[iterationIndex];
+      const recordFields = plan.readIterationRecordFields?.(iterationIndex) ?? plan.iterationRecordFieldOverrides?.[iterationIndex];
       const active: ActiveFrame<T> = {
         loopScopeId: plan.loopScopeId,
         iterationBindingId: plan.iterationBindingId,
@@ -143,9 +145,7 @@ export const createForGroupExecutionEnvironment = <T>(initialSlots: LoopExecutio
         ...(plan.iterationValueOverrides?.[iterationIndex] !== undefined
           ? { iterationValueOverride: plan.iterationValueOverrides[iterationIndex] }
           : {}),
-        ...(plan.iterationRecordFieldOverrides?.[iterationIndex]
-          ? { iterationRecordFieldOverride: plan.iterationRecordFieldOverrides[iterationIndex] }
-          : {}),
+        ...(recordFields ? { iterationRecordFieldOverride: recordFields } : {}),
         locals: new Map()
       };
       frames.push(active);

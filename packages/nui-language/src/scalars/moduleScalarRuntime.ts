@@ -1434,7 +1434,8 @@ export const lowerExpression = (
   rootInputTarget?: RootNumericInputSlotTargets,
   capturedMatchBinderIds: ReadonlyMap<BindingId, BindingId> = new Map(),
   absentOptionalGeometryParameter?: (target: Extract<ModuleGeometryPropertySourceTarget, { kind: "parameterProperty" }>) => boolean,
-  scalarSourceName?: (bindingId: BindingId) => string | null | undefined
+  scalarSourceName?: (bindingId: BindingId) => string | null | undefined,
+  optionalRecordIterationOwnerId?: ElementId
 ): { expression: TypedScalarExpression; references: InitializerReference[]; hasRootNumericInputSlot?: true;
   unavailableAuthoredGuards?: readonly { start: number; end: number }[];
   unavailableAuthoredProperties?: readonly { start: number; end: number }[];
@@ -1693,6 +1694,7 @@ export const lowerExpression = (
     const memberType = optionalMember.memberType;
     const target = optionalMember.target;
     let optionalTarget: ScalarExpressionResolvedOptionalMemberTarget | null = null;
+    let iterationFieldBinding: Binding | undefined;
     if (memberType && target) {
       if (target.kind === "collectionValueLength" || target.kind === "collectionParameterLength" || target.kind === "deferredModuleCollectionExportLength") {
         optionalTarget = {
@@ -1712,6 +1714,15 @@ export const lowerExpression = (
               : -1
         };
       } else if (target.kind === "recordField" && !target.property && target.type) {
+        if (target.record.kind === "recordValueForBinder" && target.record.statementId === optionalRecordIterationOwnerId &&
+            runtimeAst.kind === "binary" && runtimeAst.operator === "??" &&
+            runtimeAst.left.span.start === optionalMember.span.start && runtimeAst.left.span.end === optionalMember.span.end &&
+            target.valueType.kind === "number" && memberType.kind === "number") {
+          const binding = bindingForTarget(target, optionalMember.member, optionalMember.span.start);
+          const slotType = binding?.declaredType;
+          if (binding?.resolutionMode === "preResolvedOnly" && isDslOptionalValueType(slotType) &&
+              slotType.valueType.kind === "number") iterationFieldBinding = binding;
+        }
         const recordCollection = recordCollectionTargetFor(target);
         if (recordCollection) {
           const fieldPath = recordCollection.fieldPath;
@@ -1761,6 +1772,7 @@ export const lowerExpression = (
       receiverType: optionalMember.receiverType,
       memberType,
       target: optionalTarget,
+      ...(iterationFieldBinding ? { iterationFieldBindingId: iterationFieldBinding.id } : {}),
       ...(provenAbsent ? { provenAbsent: true as const } : {})
     });
   }
@@ -2226,6 +2238,13 @@ export const lowerExpression = (
     optionalMemberReferences
   });
   const lowerGeometryProperties = (node: TypedScalarExpression): { node: TypedScalarExpression; references: InitializerReference[] } => {
+    if (node.kind === "reference" && node.bindingId &&
+        optionalMemberReferences.get(node.span.start)?.iterationFieldBindingId === node.bindingId) {
+      return { node, references: [{
+        fromBindingId: "", occurrenceIndex: 0, name: node.name, span: node.nameSpan,
+        resolution: bindingResolutionFor(catalogBindings.get(node.bindingId), node.name, node.nameSpan.start)
+      }] };
+    }
     if (node.kind === "optionalMember") {
       const optionalMember = semantic.optionalMembers?.find((candidate) => candidate.span.start === node.span.start);
       const resolved = optionalMember ? optionalMemberReferences.get(optionalMember.span.start) : undefined;
@@ -2388,7 +2407,8 @@ export const lowerExpression = (
   ).map(property => property.span);
   const unavailableAuthoredGuards = (semantic.optionalMembers ?? []).filter(guard =>
     guard.authoredOperator && ((!optionalMemberReferences.get(guard.span.start)?.target &&
-      !optionalMemberReferences.get(guard.span.start)?.provenAbsent) ||
+      !optionalMemberReferences.get(guard.span.start)?.provenAbsent &&
+      !optionalMemberReferences.get(guard.span.start)?.iterationFieldBindingId) ||
       checked.diagnostics.some(diagnostic => diagnostic.span.start >= guard.span.start && diagnostic.span.end <= guard.span.end))
   ).map(guard => guard.span);
   const unavailableSourceNames = checked.diagnostics.filter(diagnostic => diagnostic.code === "source-name-unresolved")
@@ -7761,7 +7781,9 @@ export const compileModuleScalarRuntime = ({
         (valueId) => collectionValueIdFor(valueId, null),
         (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,
         undefined,
-        rootInputForStatement(statementIndex)
+        rootInputForStatement(statementIndex),
+        undefined, undefined, undefined,
+        element.parentGroupId
       );
       reportUnavailableAuthoredReads(rootAuthoredReadOwner(statementIndex), lowered);
       // Preserve ordinary drawable lowering unless the canonical document
