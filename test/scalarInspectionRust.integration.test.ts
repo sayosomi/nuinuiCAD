@@ -6768,3 +6768,74 @@ it("#2168 preserves the independent existing ordinary primitive observer", async
     await rust.dispose();
   }
 });
+
+it("#2468 D2 returns exact committed rows for both Module instances in one native request", async () => {
+  const [{queryDslLocalModuleRangeConstInstances}, {parseModuleLoopInspectionBatchSelector}] = await Promise.all([
+    import("../packages/nui-language/src/dsl/dslEvaluationResultQuery"),
+    import("../src/scalars/localLoopInspectionPayload")
+  ]);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath:binary});
+  try {
+    const fixture = fixtureFromSource([
+      "nui 1", "module Sample(tag: number) {", "  for i in range(min: 0, max: 1, step: 1) {",
+      "    const selected: number = i + tag * 10 + 12", "    point P = coordinate(x: selected, y: tag)",
+      "  }", "}", "instance First = Sample(tag: 0)", "instance Second = Sample(tag: 1)"
+    ].join("\n"), true);
+    const owners = queryDslLocalModuleRangeConstInstances(fixture.compiled!.doc, {line:3,character:12});
+    expect(owners).toHaveLength(2);
+    const selector = parseModuleLoopInspectionBatchSelector({
+      kind:"module-instances", instances:owners?.map(localLoopInspectionSelectorFor)
+    });
+    if (!selector) throw new Error("missing exact compiler Module batch");
+    const original = optionsFor(fixture);
+    const options = {...original, moduleLoopInspectionBatchSelector:selector};
+    const ordinary = await rust.evaluate(fixture.elements, original);
+    expect(ordinary.errors).toEqual([]);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    expect(input.inspectionSelector).toEqual({mode:"moduleLoopBatch",selector});
+    const native = await rust.evaluateInput(input);
+    const reference = evaluateElementsReferencePayload(fixture.elements, options);
+    const {moduleLoopInspectionBatchResult: result, ...geometry} = native;
+    expect(geometry).toEqual(ordinary);
+    expect(result).toBeDefined();
+    expect(result).toEqual(reference.moduleLoopInspectionBatchResult);
+    expect(evaluationPayloadToResult(native).moduleLoopInspectionBatchResult).toEqual(result);
+    expect(result?.results.map(owner=>owner.rows.map(row=>[row.ordinal,row.binder,row.terminal,row.value.value])))
+      .toEqual([[[0,0,"committed",12],[1,1,"committed",13]],[[0,0,"committed",22],[1,1,"committed",23]]]);
+    const [first, second] = selector.instances;
+    for (const instances of [[second!, first!], [first!, {...second!, scopeId:"for:forged"}]]) {
+      const invalid = await rust.evaluateInput({...input, inspectionSelector:{mode:"moduleLoopBatch",selector:{...selector,instances}}});
+      expect(invalid).not.toHaveProperty("moduleLoopInspectionBatchResult");
+      expect(invalid).toEqual(ordinary);
+    }
+  } finally { rust.dispose(); }
+});
+
+it("#2468 D2 shares the 1000-row cap across real instance terminals", async () => {
+  const [{queryDslLocalModuleRangeConstInstances}, {parseModuleLoopInspectionBatchSelector}] = await Promise.all([
+    import("../packages/nui-language/src/dsl/dslEvaluationResultQuery"),
+    import("../src/scalars/localLoopInspectionPayload")
+  ]);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath:binary});
+  try {
+    const fixture = fixtureFromSource([
+      "nui 1", "module Sample(tag: number) {", "  for i in range(min: 0, max: 500, step: 1) {",
+      "    const selected: number = i + tag * 1000 + 12", "    point P = coordinate(x: selected, y: tag)",
+      "  }", "}", "instance First = Sample(tag: 0)", "instance Second = Sample(tag: 1)"
+    ].join("\n"), true);
+    const sites = queryDslLocalModuleRangeConstInstances(fixture.compiled!.doc,{line:3,character:12});
+    const batch = parseModuleLoopInspectionBatchSelector({kind:"module-instances",instances:sites?.map(localLoopInspectionSelectorFor)});
+    if (!batch) throw new Error("missing exact compiler Module batch");
+    const options = {...optionsFor(fixture),moduleLoopInspectionBatchSelector:batch};
+    const native = (await rust.evaluate(fixture.elements,options)).moduleLoopInspectionBatchResult;
+    const ref = evaluateElementsReferencePayload(fixture.elements,options).moduleLoopInspectionBatchResult;
+    expect(native).toEqual(ref);
+    expect(native?.status).toBe("truncated");
+    expect(native?.results.map(owner=>owner.rows.length)).toEqual([501,499]);
+    expect(native?.results[1]?.rows.at(-1)).toMatchObject({ordinal:498,value:{kind:"number",value:1510}});
+  } finally { rust.dispose(); }
+});

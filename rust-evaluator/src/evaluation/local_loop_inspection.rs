@@ -1740,3 +1740,167 @@ impl LocalLoopInspection {
         }))
     }
 }
+
+/// A single observation over multiple direct Module invocations in the
+/// evaluator's actual order. Child decoders and terminal checks stay shared
+/// with ordinary loop inspection, but have no independent budget.
+pub(super) struct ModuleLoopInspectionBatch {
+    selector: Value,
+    shells: Vec<usize>,
+    remaining: InspectionLimits,
+    results: Vec<Value>,
+    active: bool,
+    valid: bool,
+    truncated: bool,
+    failed: bool,
+    unreached: bool,
+}
+
+impl ModuleLoopInspectionBatch {
+    pub(super) fn parse(request: &Value, ordered: bool) -> Option<Self> {
+        use std::collections::HashSet;
+        let packet = request.as_object()?;
+        if !ordered || packet.len() != 2 || packet.get("mode")?.as_str()? != "moduleLoopBatch" {
+            return None;
+        }
+        let selector = packet.get("selector")?;
+        let fields = selector.as_object()?;
+        let instances = fields.get("instances")?.as_array()?;
+        if fields.len() != 2
+            || fields.get("kind")?.as_str()? != "module-instances"
+            || !(1..=256).contains(&instances.len())
+        {
+            return None;
+        }
+        bounded_json_bytes(selector, MAX_BYTES)?;
+        let mut remaining = InspectionLimits::REQUEST_MAX;
+        remaining.bytes = remaining.bytes.checked_sub(bounded_json_bytes(
+            &json!({"selector":selector,"status":"truncated","unreached":false,"failed":false,"nodeCount":MAX_NODES,"results":[]}),
+            MAX_BYTES,
+        )?)?.checked_sub(instances.len() - 1)?;
+        let mut shells = Vec::with_capacity(instances.len());
+        let mut observed_ids = std::array::from_fn::<_, 7, _>(|_| HashSet::new());
+        let mut prior = None;
+        let first = instances.first()?.get("selected")?;
+        for entry in instances {
+            let parsed =
+                LocalLoopInspection::parse_selector(entry, true, InspectionLimits::REQUEST_MAX)?;
+            if parsed.module_instance.is_none() || parsed.ancestor.is_some() {
+                return None;
+            }
+            let selected = entry.get("selected")?;
+            for field in ["kind", "valueType", "rootSpan", "targetSpan", "targetPath"] {
+                if selected.get(field)? != first.get(field)? {
+                    return None;
+                }
+            }
+            let source_order = selected["sourceOrder"].as_u64()?;
+            if prior.is_some_and(|old| old >= source_order) {
+                return None;
+            }
+            prior = Some(source_order);
+            for (set, id) in observed_ids.iter_mut().zip([
+                &entry["ownerStatementId"],
+                &entry["ownerElementId"],
+                &entry["scopeId"],
+                &entry["moduleInstanceId"],
+                &entry["iterationBindingId"],
+                &selected["statementId"],
+                &selected["bindingId"],
+            ]) {
+                if !set.insert(id.as_str()?) {
+                    return None;
+                }
+            }
+            remaining.bytes = remaining.bytes.checked_sub(parsed.bytes)?;
+            shells.push(parsed.bytes);
+        }
+        Some(Self {
+            selector: selector.clone(),
+            shells,
+            remaining,
+            results: Vec::new(),
+            active: false,
+            valid: true,
+            truncated: false,
+            failed: false,
+            unreached: false,
+        })
+    }
+
+    pub(super) fn members(&self) -> impl Iterator<Item = &Value> {
+        self.selector["instances"].as_array().into_iter().flatten()
+    }
+
+    pub(super) fn begin(&mut self, loop_id: &str) -> Option<LocalLoopInspection> {
+        let index = self.results.len();
+        if !self.valid || self.active {
+            self.valid = false;
+            return None;
+        }
+        let entry = &self.selector["instances"][index];
+        if entry["ownerElementId"].as_str() != Some(loop_id) {
+            if self
+                .members()
+                .any(|member| member["ownerElementId"].as_str() == Some(loop_id))
+            {
+                self.valid = false;
+            }
+            return None;
+        }
+        let capture = LocalLoopInspection::parse_selector(
+            entry,
+            true,
+            InspectionLimits {
+                rows: if self.truncated {
+                    0
+                } else {
+                    self.remaining.rows
+                },
+                nodes: self.remaining.nodes,
+                bytes: self.remaining.bytes + self.shells[index],
+            },
+        );
+        self.active = capture.is_some();
+        self.valid &= self.active;
+        capture
+    }
+
+    pub(super) fn retire(&mut self, capture: LocalLoopInspection) {
+        let index = self.results.len();
+        let rows = capture.rows.len();
+        let nodes = capture.limits.nodes - capture.remaining_nodes;
+        let bytes = capture.bytes.saturating_sub(self.shells[index]);
+        if !self.active || capture.selector != self.selector["instances"][index] {
+            self.valid = false;
+            return;
+        }
+        self.active = false;
+        let Some(result) = capture.result() else {
+            self.valid = false;
+            return;
+        };
+        if rows > self.remaining.rows
+            || nodes > self.remaining.nodes
+            || bytes > self.remaining.bytes
+        {
+            self.valid = false;
+            return;
+        }
+        self.remaining.rows -= rows;
+        self.remaining.nodes -= nodes;
+        self.remaining.bytes -= bytes;
+        self.truncated |= result["status"] == "truncated";
+        self.failed |= result["failed"] == true;
+        self.unreached |= result["unreached"] == true;
+        self.results.push(result);
+    }
+
+    pub(super) fn result(self) -> Option<Value> {
+        (self.valid && !self.active && self.results.len() == self.shells.len()).then(|| json!({
+            "selector": self.selector, "status": if self.truncated { "truncated" } else { "complete" },
+            "unreached": self.unreached, "failed": self.failed,
+            "nodeCount": MAX_NODES - self.remaining.nodes, "results": self.results
+        }))
+    }
+}

@@ -1,3 +1,4 @@
+import type { ModuleLoopInspectionBatchResult } from "../scalars/localLoopInspectionBatch";
 import type { LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
 import type { ScalarInspectionResult } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
@@ -429,6 +430,7 @@ export type EvaluationResult = {
    */
   inspectionResult?: ScalarInspectionResult;
   localLoopInspectionResult?: LocalLoopInspectionResult;
+  moduleLoopInspectionBatchResult?: ModuleLoopInspectionBatchResult;
   computedScalarBindings?: ReadonlyMap<BindingId, ScalarEvaluation>;
   /** TS-only declaration execution history retained for runtime value projections. */
   computedScalarBindingVersions?: ReadonlyMap<BindingVersionId, BindingVersionRuntimeHistory>;

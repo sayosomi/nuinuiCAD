@@ -123,6 +123,9 @@ export const geometryInspectionRootMatches = (root: TypedScalarExpression | unde
   geometryKind: LoopGeometryKind): boolean =>
   numericInspectionRootReads(root, node => isLoopGeometryProperty(node, binderId, geometryKind), true);
 
+export const localLoopInspectionResultShellBytes = (selector: LocalLoopInspectionSelector) =>
+  bytesOf({ selector, status: "truncated", unreached: false, failed: false, nodeCount: nodeLimit, rows: [] });
+
 /**
  * Collect from a single canonical root range invocation, not from its generated
  * geometry or final binding history. The owner supplies the actual preparation
@@ -143,7 +146,7 @@ export const createLocalLoopInspectionCapture = (
       (prepared.iterationCount === undefined && !selector.ancestor) || (prepared.route === "ordered" && !selector.requiresExecutionOrdering) ||
       bytesOf(selector) > byteLimit) return undefined;
   const rows: LocalLoopInspectionRow[] = [];
-  const shell = bytesOf({ selector, status: "truncated", unreached: false, failed: false, nodeCount: nodeLimit, rows });
+  const shell = localLoopInspectionResultShellBytes(selector);
   if (shell > limits.bytes) return undefined;
   let remainingBytes = limits.bytes - shell;
   const ancestorDepth = localLoopAncestorIds(selector).length;
@@ -165,6 +168,7 @@ export const createLocalLoopInspectionCapture = (
     : selector.selected.valueType;
 
   return {
+    spent: () => ({rows: rows.length, nodes: limits.nodes - remainingNodes, rowBytes: limits.bytes - shell - remainingBytes}),
     /** The observer must not allocate a frame larger than this request budget. */
     budgetForNext: () => valid && !completed && !truncated && rows.length < limits.rows && remainingBytes > 0 && remainingNodes > identityNodes
       ? { nodes: remainingNodes - identityNodes, bytes: remainingBytes } : undefined,

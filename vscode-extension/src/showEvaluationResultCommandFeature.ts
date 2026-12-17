@@ -1,5 +1,6 @@
+import { queryDslLocalModuleRangeConstInstances } from "../../packages/nui-language/src/dsl/dslEvaluationResultQuery";
 import { localLoopInspectionSelectorFor, type LocalLoopInspectionResult, type LocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionCapture";
-import { sameLocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionPayload";
+import { sameLocalLoopInspectionSelector, sameModuleLoopInspectionBatchSelector, parseModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../../src/scalars/localLoopInspectionPayload";
 import * as vscode from "vscode";
 import {
   queryDslConditionEvaluationResult,
@@ -201,6 +202,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
   let flight: {
     captured: Capture; selector?: ScalarInspectionSelector; allowRustFallback: boolean;
     loop?: LocalLoopInspectionSelector;
+    batch?: ModuleLoopInspectionBatchSelector;
     selectedModuleInstanceIds?: readonly string[];
     waiter: () => boolean; joinable: boolean; result: Promise<NuiRuntimeEvaluationSnapshot | undefined>;
   } | undefined;
@@ -243,7 +245,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
   const start = (
     captured: Capture, selector: ScalarInspectionSelector | undefined,
     allowRustFallback: boolean, waiter: () => boolean, selectedModuleInstanceIds?: readonly string[],
-    localLoopInspection?: { caret: { line: number; character: number }; selector: LocalLoopInspectionSelector }
+    localLoopInspection?: { caret: { line: number; character: number }; selector: LocalLoopInspectionSelector },
+    moduleLoopInspection?: {caret: {line: number; character: number}; selector: ModuleLoopInspectionBatchSelector}
   ): NonNullable<typeof flight> => {
     const service = createNuiRuntimeEvaluationService({
       rustProcessOwner,
@@ -275,6 +278,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
         ...(allowRustFallback ? {} : { allowRustFallback: false }),
         ...(selector ? { inspectionSelector: selector } : {}),
         ...(localLoopInspection ? { localLoopInspection } : {}),
+        ...(moduleLoopInspection ? { moduleLoopInspection } : {}),
         ...(selectedModuleInstanceIds ? { selectedModuleInstanceIds } : {})
       });
       if (graph && (!evaluated || !await verify())) {
@@ -292,7 +296,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     });
     const active = {
       captured, selector, allowRustFallback, waiter, joinable: true, result, selectedModuleInstanceIds,
-      loop: localLoopInspection?.selector
+      loop: localLoopInspection?.selector, batch: moduleLoopInspection?.selector
     };
     flight = active;
     return active;
@@ -360,7 +364,11 @@ export const registerVscodeShowEvaluationResultFeature = ({
     };
     const setResults = (rows: readonly SuccessRow[]) => publish({ kind: "success", rows });
     const setReason = (detail: string) => publish({ kind: "reason", detail });
-    const setLoopResults = (result: LocalLoopInspectionResult, expression: string) => {
+    const setLoopResults = (
+      result: Pick<LocalLoopInspectionResult, "rows" | "status" | "failed" | "unreached">,
+      expression: string, memberType?: NonNullable<LocalLoopInspectionSelector["collection"]>["valueType"],
+      instanceNames?: readonly string[]
+    ) => {
       const notices = [
         ...(result.status === "truncated" ? [text.limit] : []),
         ...(result.unreached ? [text.unreached] : []),
@@ -369,21 +377,22 @@ export const registerVscodeShowEvaluationResultFeature = ({
       if (!result.rows.length) return setReason([text.noValue, ...notices].join(" "));
       const warning: ReasonItem | undefined = notices.length ? { label: notices.join(" "), alwaysShow: true } : undefined;
       const visible: ResultItem[] = [];
-      const distinguish = result.rows.length > 1 || result.rows[0]!.ordinal !== 0 || notices.length > 0;
-      const memberType = result.selector.collection?.valueType;
+      const distinguish = instanceNames || result.rows.length > 1 || result.rows[0]!.ordinal !== 0 || notices.length > 0;
       const showOrdinalOnly = typeof memberType === "object" &&
         (memberType.kind === "recordField" || memberType.kind === "geometryMember");
       showNextPage = () => {
         if (!selectionIsCurrent() || !proof || !proofIsCurrent(proof)) return close();
         const first = visible.length;
-        for (const row of result.rows.slice(first, first + 20)) {
+        for (const [pageIndex, row] of result.rows.slice(first, first + 20).entries()) {
+          const instance = instanceNames?.[first + pageIndex];
+          const prefix = instance ? `${instance} · ` : "";
           visible.push(publishableResult({
             ...successRowFor(row.value, { expression }),
             ...(distinguish ? { documentationDetail: row.path
-              ? `${text.iteration} ${row.path.map(step => step.ordinal + 1).join(" / ")} (${row.path.map((step, index, path) => index === path.length - 1 && row.member
+              ? `${prefix}${text.iteration} ${row.path.map(step => step.ordinal + 1).join(" / ")} (${row.path.map((step, index, path) => index === path.length - 1 && row.member
                 ? loopMemberLabel(row.member) : numberText(step.binder)).join(" / ")})`
-              : showOrdinalOnly ? `${text.iteration} ${row.ordinal + 1}`
-                : `${text.iteration} ${row.ordinal + 1} (${row.member
+              : showOrdinalOnly ? `${prefix}${text.iteration} ${row.ordinal + 1}`
+                : `${prefix}${text.iteration} ${row.ordinal + 1} (${row.member
                   ? loopMemberLabel(row.member) : numberText(row.binder)})` } : {})
           }));
         }
@@ -457,7 +466,12 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const directConstruction = graph ? null : queryDslDirectConstructionEvaluationResult(semantic, caret);
     const geometryOffset = namedDrawable?.offset ?? immutable?.offset ?? materialized?.offset ?? directConstruction?.offset;
     const local = graph ? null : queryDslLocalRangeInspectionSite(semantic, caret);
+    const moduleSites = graph || local ? null : queryDslLocalModuleRangeConstInstances(semantic, caret);
+    const batch = moduleSites && parseModuleLoopInspectionBatchSelector({
+      kind:"module-instances", instances:moduleSites.map(localLoopInspectionSelectorFor)
+    }) || undefined;
     const target = local ? { kind: "localRange" as const, value: local }
+      : batch ? {kind:"moduleLoopBatch" as const, expression:moduleSites![0]!.expression}
       : geometryOffset === undefined ? scalarTarget : selectDslEvaluationResultCandidate([
       ...(namedDrawable ? [{ kind: "namedDrawable" as const, value: namedDrawable }] : []),
       ...(immutable ? [{ kind: "immutablePoint" as const, value: immutable }] : []),
@@ -468,13 +482,14 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (!target) return setReason(text.unsupported);
     const geometryTarget = target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction";
     const loop = target.kind === "localRange" ? localLoopInspectionSelectorFor(target.value) : undefined;
-    const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric" && !loop;
-    const selector = geometryTarget || target.kind === "localRange" ? undefined : target.value.selector;
+    const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric" && !loop && !batch;
+    const selector = geometryTarget || target.kind === "localRange" || target.kind === "moduleLoopBatch" ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
 
     while (flight && (!flight.joinable || !sameCapture(flight.captured, proof) ||
       flight.allowRustFallback !== allowRustFallback || !sameScalarInspectionSelector(flight.selector, selector) ||
       !sameLocalLoopInspectionSelector(flight.loop, loop) ||
+      !sameModuleLoopInspectionBatchSelector(flight.batch, batch) ||
       !sameSelectedModuleInstances(flight.selectedModuleInstanceIds, selectedModuleInstanceIds))) {
       await flight.result;
       if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
@@ -485,7 +500,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     }
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     const active = flight ?? start(proof, selector, allowRustFallback, selectionIsCurrent, selectedModuleInstanceIds,
-      loop ? { caret, selector: loop } : undefined);
+      loop ? { caret, selector: loop } : undefined,
+      batch ? { caret, selector: batch } : undefined);
     active.waiter = selectionIsCurrent;
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
@@ -493,7 +509,25 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (target.kind === "localRange") {
       const result = evaluated.evaluation.localLoopInspectionResult;
       return result && sameLocalLoopInspectionSelector(loop, result.selector)
-        ? setLoopResults(result, target.value.expression) : setReason(text.noValue);
+        ? setLoopResults(result, target.value.expression, result.selector.collection?.valueType) : setReason(text.noValue);
+    }
+    if (target.kind === "moduleLoopBatch") {
+      const result = evaluated.evaluation.moduleLoopInspectionBatchResult;
+      if (!result || !sameModuleLoopInspectionBatchSelector(batch, result.selector)) return setReason(text.noValue);
+      const instanceNames: string[] = [];
+      const rows: LocalLoopInspectionResult["rows"][number][] = [];
+      for (const child of result.results) {
+        const runtimeId = child.selector.moduleInstanceId;
+        const origin = runtimeId ? semantic.moduleMaterialization?.originByRuntimeElementId.get(runtimeId) : undefined;
+        const name = origin?.kind === "moduleInstance"
+          ? semantic.moduleSemanticAnalysis?.instancesByStatementId.get(origin.sourceStatementId)?.name : undefined;
+        if (!name) return setReason(text.noValue);
+        for (const row of child.rows) {
+          rows.push(row);
+          instanceNames.push(name);
+        }
+      }
+      return setLoopResults({...result, rows}, target.expression, undefined, instanceNames);
     }
     if (target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction") {
       const rows = target.kind === "namedDrawable"

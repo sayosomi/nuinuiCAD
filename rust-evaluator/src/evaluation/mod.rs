@@ -3788,6 +3788,49 @@ fn evaluate_document_input_with_scalar_program(
                 ))
             .then_some(inspection)
         });
+    let mut module_loop_inspection_batch = input
+        .inspection_selector
+        .as_ref()
+        .filter(|_| input.evaluation_limit_index.is_none())
+        .and_then(|request| {
+            let versions = binding_versions.as_ref()?;
+            let materialization = input.module_materialization.as_ref()?;
+            if materialization.instances.len() > 256 {
+                return None;
+            }
+            let batch = local_loop_inspection::ModuleLoopInspectionBatch::parse(request, true)?;
+            let instances = materialization
+                .instances
+                .iter()
+                .map(|instance| (instance.instance_id.as_str(), instance))
+                .collect::<HashMap<_, _>>();
+            if instances.len() != materialization.instances.len() {
+                return None;
+            }
+            for member in batch.members() {
+                let loop_id = member["ownerElementId"].as_str()?;
+                let instance_id = member["moduleInstanceId"].as_str()?;
+                let instance = instances.get(instance_id)?;
+                let owner = versions.for_group_owners_by_element_id.get(loop_id)?;
+                let element = input.elements.get(*elements_by_id.get(loop_id)?)?;
+                let parent = input.elements.get(*elements_by_id.get(instance_id)?)?;
+                if instance.instance_path.len() != 1
+                    || element_type(parent) != Some("moduleInstance")
+                    || !parent.get("parentGroupId").map_or(true, Value::is_null)
+                    || element_type(element) != Some("forGroup")
+                    || element["parentGroupId"].as_str() != Some(instance_id)
+                    || !owner.module_execution_owner
+                    || member["ownerStatementId"].as_str()
+                        != Some(owner.owner_statement_id.as_str())
+                    || member["scopeId"].as_str() != Some(owner.scope_id.as_str())
+                    || member["iterationBindingId"].as_str()
+                        != Some(owner.iteration_binding_id.as_str())
+                {
+                    return None;
+                }
+            }
+            Some(batch)
+        });
     let mut state = EvaluationState {
         local_loop_inspection,
         effective_style: source_effective_drawing_modifier_runtime,
@@ -5664,6 +5707,9 @@ fn evaluate_document_input_with_scalar_program(
                     &mut condition_inactive_ids,
                     generated_visibility_admissions.as_mut(),
                 );
+                if let Some(batch) = module_loop_inspection_batch.as_mut() {
+                    state.local_loop_inspection = batch.begin(&id);
+                }
                 let outcome = runtime
                     .run(
                         resolver,
@@ -5678,6 +5724,11 @@ fn evaluate_document_input_with_scalar_program(
                     )
                     .expect("validated forGroup scheduler must not mutate an iteration binding");
                 resolver.commit_for_group_environment(&environment);
+                if let Some(batch) = module_loop_inspection_batch.as_mut() {
+                    if let Some(capture) = state.local_loop_inspection.take() {
+                        batch.retire(capture);
+                    }
+                }
                 if outcome == ForGroupExecutionRunOutcome::Stopped {
                     completed_element_ids.insert(id.clone());
                     capture_completed_instances(
@@ -6686,6 +6737,8 @@ fn evaluate_document_input_with_scalar_program(
         computed_scalar_bindings,
         computed_scalar_binding_versions,
         inspection_result,
+        module_loop_inspection_batch_result: module_loop_inspection_batch
+            .and_then(local_loop_inspection::ModuleLoopInspectionBatch::result),
         local_loop_inspection_result: state
             .local_loop_inspection
             .and_then(local_loop_inspection::LocalLoopInspection::result),

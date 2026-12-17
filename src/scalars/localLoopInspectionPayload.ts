@@ -1,3 +1,4 @@
+import type { ModuleLoopInspectionBatchResult } from "./localLoopInspectionBatch";
 import { localLoopAncestorIds, type LocalLoopInspectionResult, type LocalLoopInspectionSelector } from "./localLoopInspectionCapture";
 import { isScalarInspectionSelector } from "./scalarInspection";
 
@@ -138,7 +139,7 @@ export type ModuleLoopInspectionBatchSelector = {
  * runtime owners. The evaluator must still prove each live frame and commit. */
 export const parseModuleLoopInspectionBatchSelector = (value: unknown): ModuleLoopInspectionBatchSelector | undefined => {
   if (!record(value) || !shape(value, ["kind", "instances"]) || value.kind !== "module-instances" ||
-      !Array.isArray(value.instances) || value.instances.length < 2 || value.instances.length > 256) return undefined;
+      !Array.isArray(value.instances) || value.instances.length === 0 || value.instances.length > 256) return undefined;
   const owners = new Set<string>();
   const elements = new Set<string>();
   const instances = new Set<string>();
@@ -294,3 +295,36 @@ export const sameLocalLoopInspectionSelector = (
     a.lexical?.kind === b.lexical?.kind && a.lexical?.ownerId === b.lexical?.ownerId && a.lexical?.scopeId === b.lexical?.scopeId &&
     (a.lexical?.kind !== "if" || b.lexical?.kind === "if" && a.lexical.branch === b.lexical.branch);
 };
+
+export const parseModuleLoopInspectionBatchResult = (value: unknown): ModuleLoopInspectionBatchResult | undefined => {
+  if (!record(value) || !shape(value, ["selector", "status", "unreached", "failed", "nodeCount", "results"]) ||
+      (value.status !== "complete" && value.status !== "truncated") ||
+      typeof value.unreached !== "boolean" || typeof value.failed !== "boolean" ||
+      !natural(value.nodeCount) || value.nodeCount > maxNodes || !Array.isArray(value.results)) return undefined;
+  const selector = parseModuleLoopInspectionBatchSelector(value.selector);
+  if (!selector || value.results.length !== selector.instances.length) return undefined;
+  let remainingBytes = maxBytes - bytes({...value, results: []}) - (value.results.length - 1);
+  let rows = 0, nodes = 0, truncated = false, failed = false, unreached = false;
+  const results: LocalLoopInspectionResult[] = [];
+  for (const [index, entry] of value.results.entries()) {
+    const child = parseLocalLoopInspectionResult(entry);
+    if (!child || !sameLocalLoopInspectionSelector(child.selector, selector.instances[index]) ||
+        (truncated && child.rows.length > 0)) return undefined;
+    remainingBytes -= bytes(child);
+    rows += child.rows.length;
+    nodes += child.nodeCount;
+    if (remainingBytes < 0 || rows > maxRows || nodes > maxNodes) return undefined;
+    truncated ||= child.status === "truncated";
+    failed ||= child.failed;
+    unreached ||= child.unreached;
+    results.push(child);
+  }
+  if (value.status !== (truncated ? "truncated" : "complete") || value.nodeCount !== nodes ||
+      value.failed !== failed || value.unreached !== unreached) return undefined;
+  return {selector, status:value.status, nodeCount:nodes, failed, unreached, results};
+};
+
+export const sameModuleLoopInspectionBatchSelector = (
+  left: ModuleLoopInspectionBatchSelector | undefined, right: ModuleLoopInspectionBatchSelector | undefined
+): boolean => left === right || !!left && !!right && left.instances.length === right.instances.length &&
+  left.instances.every((member, index) => sameLocalLoopInspectionSelector(member, right.instances[index]));

@@ -1,5 +1,5 @@
 import type { LocalLoopInspectionSelector } from "../scalars/localLoopInspectionCapture";
-import { parseLocalLoopInspectionSelector } from "../scalars/localLoopInspectionPayload";
+import { parseLocalLoopInspectionSelector, parseModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../scalars/localLoopInspectionPayload";
 import { isScalarInspectionSelector } from "../scalars/scalarInspection";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import type { CadElement, DrawingModifierDefinition, ElementId } from "../types/geometry";
@@ -35,7 +35,8 @@ const isGeometryInputTargetList = (
 ): target is readonly GeometryInputTarget[] => Array.isArray(target);
 
 export type EvaluateDocumentInput = {
-  inspectionSelector?: ScalarInspectionSelector | { mode: "localRange"; selector: LocalLoopInspectionSelector };
+  inspectionSelector?: ScalarInspectionSelector | { mode: "localRange"; selector: LocalLoopInspectionSelector } |
+    {mode: "moduleLoopBatch"; selector: ModuleLoopInspectionBatchSelector};
   elements: CadElement[];
   evaluationOrder?: readonly ElementId[];
   transformationRecipes?: readonly import("@nuinuicad/nui-language").TransformationRecipe[] | {
@@ -102,10 +103,14 @@ export const buildRustEvaluationInput = (
   const inspection = loop && options.evaluationLimitIndex === undefined &&
     loop.requiresExecutionOrdering === Boolean(mutationPayload)
     ? { mode: "localRange" as const, selector: loop } : undefined;
+  const batch = !options.localLoopInspectionSelector && !options.inspectionSelector &&
+    options.evaluationLimitIndex === undefined && mutationPayload && options.moduleMaterialization
+    ? parseModuleLoopInspectionBatchSelector(options.moduleLoopInspectionBatchSelector) : undefined;
   return {
     elements,
-    ...(inspection ? { inspectionSelector: inspection } :
-      isScalarInspectionSelector(options.inspectionSelector) ? { inspectionSelector: options.inspectionSelector } : {}),
+    ...(inspection ? { inspectionSelector: inspection }
+      : batch ? {inspectionSelector: {mode: "moduleLoopBatch" as const, selector: batch}}
+      : isScalarInspectionSelector(options.inspectionSelector) ? { inspectionSelector: options.inspectionSelector } : {}),
     ...(options.evaluationOrder ? { evaluationOrder: options.evaluationOrder } : {}),
     ...(options.transformationRecipes?.length
       ? {

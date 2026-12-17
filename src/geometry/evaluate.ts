@@ -1,3 +1,5 @@
+import { createModuleLoopInspectionBatchCapture } from "../scalars/localLoopInspectionBatch";
+import type { ModuleLoopInspectionBatchSelector } from "../scalars/localLoopInspectionPayload";
 import { optionalIterationMemberAt } from "./optionalIterationMembers";
 import { readDslLocalLoopCondition } from "@nuinuicad/nui-language";
 import { localLoopAncestorIds, localLoopMemberTypeMatches, localLoopMemberMatches, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, orderedRecordInspectionRootMatches, geometryInspectionRootMatches, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
@@ -124,6 +126,7 @@ export type EvaluateElementsOptions = {
   evaluationLimitIndex?: number;
   inspectionSelector?: ScalarInspectionSelector;
   localLoopInspectionSelector?: LocalLoopInspectionSelector;
+  moduleLoopInspectionBatchSelector?: ModuleLoopInspectionBatchSelector;
   /** Compiler-resolved dependency-first element order. */
   evaluationOrder?: readonly ElementId[];
   /** The complete compiler-owned graph, including conditional activation facts. */
@@ -688,6 +691,13 @@ export const evaluateElements = (
   const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById) : undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;
   const localLoopRequest = options.localLoopInspectionSelector;
+  const batchSelector = !localLoopRequest && !inspectionSelector && options.evaluationLimitIndex === undefined &&
+    options.moduleMaterialization && instanceSnapshots.length <= 256
+    ? options.moduleLoopInspectionBatchSelector : undefined;
+  const batchCapture = batchSelector ? createModuleLoopInspectionBatchCapture(batchSelector) : undefined;
+  const batchByLoop = batchCapture && batchSelector
+    ? new Map(batchSelector.instances.map(member => [member.ownerElementId, member])) : undefined;
+  const batchInstanceSnapshots = batchByLoop ? new Map(instanceSnapshots.map(snapshot => [snapshot.instanceId, snapshot])) : undefined;
   const localLoopAncestors = localLoopRequest?.ancestor ? localLoopAncestorIds(localLoopRequest) : undefined;
   let localLoopInvocations = 0;
   let nestedLoop: ReturnType<typeof createNestedNumericLoopInspection>;
@@ -3165,14 +3175,17 @@ export const evaluateElements = (
       };
       initializeGeometryCarries();
       initializeGeometryCollectionCarries();
-      const localSelection = localLoopRequest?.selected;
+      const batchMember = batchByLoop?.get(sourceForGroup.id);
+      const requestedLoop = batchMember ?? localLoopRequest;
+      const requestedReachIndex = batchMember ? {} : reachIndex;
+      const localSelection = requestedLoop?.selected;
       // This carrier admits only the exact loop declaration from the compiled
       // graph; a same-name value and final document history are not witnesses.
       const localConst = localSelection?.kind === "const-name" || localSelection?.kind === "const-expression"
         ? localSelection : undefined;
-      const moduleInstanceId = localLoopRequest?.moduleInstanceId;
+      const moduleInstanceId = requestedLoop?.moduleInstanceId;
       const generatedModuleOuter = moduleInstanceId && localLoopAncestors?.length === 1 &&
-        !localLoopRequest.collection ? localLoopAncestors[0] : undefined;
+        !requestedLoop.collection ? localLoopAncestors[0] : undefined;
       const outerStep = generatedModuleOuter ? ancestorOccurrencePath[0] : undefined;
       const outerVariable = generatedModuleOuter ? ancestorIterationVariables[0] : undefined;
       const remappedModuleFrame = generatedModuleOuter && outerStep?.templateForGroupId === generatedModuleOuter &&
@@ -3184,16 +3197,19 @@ export const evaluateElements = (
           templateElementId: sourceForGroup.id, iterationIndex: outerStep.iterationIndex }) &&
         element.parentGroupId === forGroupGeneratedElementId({ forGroupId: generatedModuleOuter,
           templateElementId: moduleInstanceId!, iterationIndex: outerStep.iterationIndex });
-      const moduleInspectionOwner = moduleInstanceId && localLoopRequest.ownerElementId === sourceForGroup.id &&
+      const moduleInspectionOwner = moduleInstanceId && requestedLoop.ownerElementId === sourceForGroup.id &&
         sourceForGroup.parentGroupId === moduleInstanceId &&
         (generatedModuleOuter ? remappedModuleFrame : !localLoopAncestors && element.id === sourceForGroup.id &&
           !ancestorOccurrencePath.length && !ancestorIterationVariables.length) &&
-        instanceSnapshots.length === 1 && instanceSnapshots[0]?.instanceId === moduleInstanceId &&
-        instanceSnapshots[0]?.instancePath?.length === 1 &&
+        (batchMember ? batchInstanceSnapshots?.get(moduleInstanceId)?.instancePath?.length === 1 &&
+          !generatedModuleOuter && sourceForGroup.parentGroupId === moduleInstanceId &&
+          elementsById.get(moduleInstanceId)?.parentGroupId == null
+          : instanceSnapshots.length === 1 && instanceSnapshots[0]?.instanceId === moduleInstanceId &&
+            instanceSnapshots[0]?.instancePath?.length === 1) &&
         moduleMutationOwner && mutationOwner === moduleMutationOwner &&
-        moduleMutationOwner.ownerStatementId === localLoopRequest.ownerStatementId &&
-        moduleMutationOwner.scopeId === localLoopRequest.scopeId &&
-        moduleMutationOwner.iterationBindingId === localLoopRequest.iterationBindingId
+        moduleMutationOwner.ownerStatementId === requestedLoop.ownerStatementId &&
+        moduleMutationOwner.scopeId === requestedLoop.scopeId &&
+        moduleMutationOwner.iterationBindingId === requestedLoop.iterationBindingId
         ? moduleMutationOwner : undefined;
       const selectedVersion = localConst ? options.bindingVersions?.versionsById.get(localConst.statementId) : undefined;
       const selectedChain = selectedVersion?.control.ownerChain;
@@ -3221,13 +3237,13 @@ export const evaluateElements = (
             localConst.targetSpan.end === localConst.rootSpan.end));
       const ancestorDepth = localLoopAncestors?.indexOf(sourceForGroup.id) ?? -1;
       const depth = ancestorDepth >= 0 ? ancestorDepth
-        : sourceForGroup.id === localLoopRequest?.ownerElementId ? localLoopAncestors?.length ?? -1 : -1;
-      const selectedCollectionLeaf = Boolean(localLoopRequest?.collection && sourceForGroup.id === localLoopRequest.ownerElementId);
+        : sourceForGroup.id === requestedLoop?.ownerElementId ? localLoopAncestors?.length ?? -1 : -1;
+      const selectedCollectionLeaf = Boolean(requestedLoop?.collection && sourceForGroup.id === requestedLoop.ownerElementId);
       const nestedPath = localLoopAncestors && depth >= 0 && ancestorOccurrencePath.length === depth &&
         ancestorIterationVariables.length === depth &&
         (selectedCollectionLeaf || iterationValueOverrides === undefined && forGroupElement.iterationSource === undefined) &&
         (depth === 0 ? sourceForGroup.parentGroupId == null && element.id === sourceForGroup.id
-          : depth === 1 && generatedModuleOuter && sourceForGroup.id === localLoopRequest?.ownerElementId
+          : depth === 1 && generatedModuleOuter && sourceForGroup.id === requestedLoop?.ownerElementId
             ? Boolean(moduleInspectionOwner)
             : sourceForGroup.parentGroupId === localLoopAncestors[depth - 1] && element.id !== sourceForGroup.id) &&
         ancestorOccurrencePath.every((step, i) => step.templateForGroupId === localLoopAncestors[i] &&
@@ -3235,10 +3251,10 @@ export const evaluateElements = (
           !ancestorIterationVariables[i]?.scalarValueOverride)
         ? ancestorOccurrencePath.map((step, i) => ({ ordinal: step.iterationIndex, binder: ancestorIterationVariables[i]!.value }))
         : undefined;
-      if (nestedPath && depth === 0 && localLoopRequest && ++nestedParentInvocations === 1) {
-        nestedLoop = createNestedNumericLoopInspection(localLoopRequest);
+      if (nestedPath && depth === 0 && requestedLoop && ++nestedParentInvocations === 1) {
+        nestedLoop = createNestedNumericLoopInspection(requestedLoop);
       }
-      const requestedMemberType = localLoopRequest?.collection?.valueType;
+      const requestedMemberType = requestedLoop?.collection?.valueType;
       const geometryWitness = typeof requestedMemberType === "object" && requestedMemberType.kind === "geometryMember"
         ? requestedMemberType : undefined;
       const actualGeometryCollection = geometryWitness && provenConst && localConst?.valueType === "number" &&
@@ -3264,21 +3280,21 @@ export const evaluateElements = (
         projectedField.fieldPath[0]?.fieldIndex === recordFieldWitness.fieldIndex &&
         (iterationRecordFieldOverrides !== undefined || iterationValues.length === 0) &&
         orderedRecordInspectionRootMatches(selectedVersion?.initializer ?? undefined, recordFieldWitness.bindingId);
-      const observeLocalRange = localLoopRequest && (localSelection?.kind === "binder" || !!conditionRequest || provenConst) &&
-        localLoopRequest.ownerElementId === sourceForGroup.id &&
-        localLoopRequest.ownerStatementId === (moduleInspectionOwner?.ownerStatementId ?? sourceForGroup.id) &&
+      const observeLocalRange = requestedLoop && (localSelection?.kind === "binder" || !!conditionRequest || provenConst) &&
+        requestedLoop.ownerElementId === sourceForGroup.id &&
+        requestedLoop.ownerStatementId === (moduleInspectionOwner?.ownerStatementId ?? sourceForGroup.id) &&
         (moduleInstanceId ? !!moduleInspectionOwner && !!provenConst && (!generatedModuleOuter || Boolean(nestedPath))
           : localLoopAncestors ? nestedPath && depth === localLoopAncestors.length
             : sourceForGroup.id === element.id && sourceForGroup.parentGroupId == null) &&
-        localLoopRequest.scopeId === (moduleInspectionOwner?.scopeId ?? `for:${sourceForGroup.id}`) && localLoopRequest.iterationBindingId === iterationBindingId &&
-        localLoopRequest.requiresExecutionOrdering === linearMutationEnabled &&
-        (localLoopRequest.collection
+        requestedLoop.scopeId === (moduleInspectionOwner?.scopeId ?? `for:${sourceForGroup.id}`) && requestedLoop.iterationBindingId === iterationBindingId &&
+        requestedLoop.requiresExecutionOrdering === linearMutationEnabled &&
+        (requestedLoop.collection
           ? forGroupElement.iterationSource !== undefined &&
-            forGroupElement.iterationSourceValueId === localLoopRequest.collection.valueId &&
+            forGroupElement.iterationSourceValueId === requestedLoop.collection.valueId &&
             (geometryWitness ? actualGeometryCollection : recordFieldWitness ? actualRecordField : iterationValueOverrides !== undefined &&
-              localLoopMemberTypeMatches(localLoopRequest.collection.valueType, forGroupElement.iterationElementType))
+              localLoopMemberTypeMatches(requestedLoop.collection.valueType, forGroupElement.iterationElementType))
           : iterationValueOverrides === undefined && forGroupElement.iterationSource === undefined);
-      const selectedMemberType = observeLocalRange ? localLoopRequest?.collection?.valueType : undefined;
+      const selectedMemberType = observeLocalRange ? requestedLoop?.collection?.valueType : undefined;
       const choiceMember = typeof selectedMemberType === "object" && selectedMemberType.kind === "choice"
         ? { bindingId: iterationBindingId, type: selectedMemberType } : undefined;
       const geometrySelection = geometryWitness && actualGeometryCollection
@@ -3292,9 +3308,10 @@ export const evaluateElements = (
           return capture;
         }
         if (!observeLocalRange) return undefined;
+        if (batchMember) return route === "ordered" ? batchCapture?.begin(batchMember, iterationValues.length) : undefined;
         localLoopInspectionResult = undefined;
         if (++localLoopInvocations !== 1) return undefined;
-        const capture = createLocalLoopInspectionCapture(localLoopRequest, { route, iterationCount: iterationValues.length });
+        const capture = createLocalLoopInspectionCapture(requestedLoop, { route, iterationCount: iterationValues.length });
         if (conditionRequest && capture) {
           conditionFrame = { runtimeOwner: element.id, depth: 1, budget: capture.budgetForNext };
         }
@@ -3310,7 +3327,7 @@ export const evaluateElements = (
       };
       type Member = NonNullable<LocalLoopInspectionResult["rows"][number]["member"]>;
       const memberFor = (prepared: ScalarEvaluation | undefined): Member | "failed" | undefined => {
-        const type = selectedCollectionLeaf ? localLoopRequest?.collection?.valueType : undefined;
+        const type = selectedCollectionLeaf ? requestedLoop?.collection?.valueType : undefined;
         if (!type || geometryWitness) return undefined;
         if (!prepared || prepared.status !== "ok" || !localLoopMemberTypeMatches(type, prepared.type) ||
             !localLoopMemberMatches(type, prepared.value)) return "failed";
@@ -3433,7 +3450,7 @@ export const evaluateElements = (
                 ...(localConst?.kind === "const-expression" ? {
                   captureForFrame: () => {
                     const budget = localLoopCapture.budgetForNext();
-                    expressionProbe = reachIndex ? createLocalLoopExpressionProbe(localConst, "ordered", budget, reachIndex, choiceMember, geometrySelection) : undefined;
+                    expressionProbe = requestedReachIndex ? createLocalLoopExpressionProbe(localConst, "ordered", budget, requestedReachIndex, choiceMember, geometrySelection) : undefined;
                     return expressionProbe?.capture;
                   }
                 } : {}),
@@ -3588,7 +3605,9 @@ export const evaluateElements = (
           conditionFrame = undefined;
           conditionReceipt = undefined;
         }
-        if (localLoopCapture && (nestedPath || localLoopInvocations === 1)) {
+        if (batchMember) {
+          localLoopCapture?.finish(completion);
+        } else if (localLoopCapture && (nestedPath || localLoopInvocations === 1)) {
           localLoopInspectionResult = localLoopCapture.finish(completion);
         }
         if (outcome === "stopped") return;
@@ -5034,6 +5053,7 @@ export const evaluateElements = (
     if (geometry) instanceBaseGeometryInSnapshotOrder.set(snapshot.instanceId, geometry);
   }
 
+  const moduleLoopInspectionBatchResult = batchCapture?.finish();
   return {
     computedGeometry,
     mirrorCopyPreviews: resolvedMirrorCopyPreviews,
@@ -5056,6 +5076,7 @@ export const evaluateElements = (
     forGroupGeneratedRows,
     ...(moduleParameterOccurrences.size ? { moduleParameterOccurrences } : {}),
     ...(inspectionResult ? { inspectionResult } : {}),
+    ...(moduleLoopInspectionBatchResult ? { moduleLoopInspectionBatchResult } : {}),
     ...(localLoopInspectionResult && (!localLoopRequest?.ancestor || nestedParentInvocations === 1)
       ? { localLoopInspectionResult } : {}),
     ...(publishedComputedScalarBindings ? { computedScalarBindings: publishedComputedScalarBindings } : {}),
