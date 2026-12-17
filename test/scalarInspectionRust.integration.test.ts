@@ -6771,7 +6771,7 @@ it("#2168 preserves the independent existing ordinary primitive observer", async
 
 it("#2468 D2 returns exact committed rows for both Module instances in one native request", async () => {
   const [{queryDslLocalModuleRangeConstInstances}, {parseModuleLoopInspectionBatchSelector}] = await Promise.all([
-    import("../packages/nui-language/src/dsl/dslEvaluationResultQuery"),
+    import("@nuinuicad/nui-language"),
     import("../src/scalars/localLoopInspectionPayload")
   ]);
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
@@ -6815,7 +6815,7 @@ it("#2468 D2 returns exact committed rows for both Module instances in one nativ
 
 it("#2468 D2 shares the 1000-row cap across real instance terminals", async () => {
   const [{queryDslLocalModuleRangeConstInstances}, {parseModuleLoopInspectionBatchSelector}] = await Promise.all([
-    import("../packages/nui-language/src/dsl/dslEvaluationResultQuery"),
+    import("@nuinuicad/nui-language"),
     import("../src/scalars/localLoopInspectionPayload")
   ]);
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
@@ -6837,5 +6837,100 @@ it("#2468 D2 shares the 1000-row cap across real instance terminals", async () =
     expect(native?.status).toBe("truncated");
     expect(native?.results.map(owner=>owner.rows.length)).toEqual([501,499]);
     expect(native?.results[1]?.rows.at(-1)).toMatchObject({ordinal:498,value:{kind:"number",value:1510}});
+  } finally { rust.dispose(); }
+});
+
+it.each([
+  {type:"boolean", expression:"i > tag", use:["    if (selected) {","      point P = coordinate(x: i, y: tag)","    }"],
+    expected:[[false,true],[false,false]]},
+  {type:"string", expression:'"same"', use:["    text P = label(text: selected, anchor: none, size: 3)"],
+    expected:[["same","same"],["same","same"]]}
+])("#2468 D2 preserves exact required $type values in each live Module instance", async ({type,expression,use,expected}) => {
+  const [{queryDslLocalModuleRangeConstInstances}, {parseModuleLoopInspectionBatchSelector}] = await Promise.all([
+    import("@nuinuicad/nui-language"),
+    import("../src/scalars/localLoopInspectionPayload")
+  ]);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath:binary});
+  try {
+    const fixture = fixtureFromSource([
+      "nui 1", "module Sample(tag: number) {", "  for i in range(min: 0, max: 1, step: 1) {",
+      `    const selected: ${type} = ${expression}`, ...use, "  }", "}",
+      "instance First = Sample(tag: 0)", "instance Second = Sample(tag: 1)"
+    ].join("\n"), true);
+    const sites = queryDslLocalModuleRangeConstInstances(fixture.compiled!.doc,{line:3,character:12});
+    const batch = parseModuleLoopInspectionBatchSelector({kind:"module-instances",instances:sites?.map(localLoopInspectionSelectorFor)});
+    if (!batch) throw new Error("missing compiler Module batch");
+    const options = {...optionsFor(fixture), moduleLoopInspectionBatchSelector:batch};
+    const native = (await rust.evaluate(fixture.elements,options)).moduleLoopInspectionBatchResult;
+    expect(native).toEqual(evaluateElementsReferencePayload(fixture.elements,options).moduleLoopInspectionBatchResult);
+    expect(native?.results.map(owner=>owner.rows.map(row=>row.value.value))).toEqual(expected);
+    expect(native?.results.every(owner=>owner.rows.every(row=>row.value.kind===type && row.terminal==="committed"))).toBe(true);
+  } finally { rust.dispose(); }
+});
+
+it("#2468 D2 reads the Module range binder, not the ordinal, at each exact committed owner", async () => {
+  const [{queryDslLocalModuleRangeConstInstances}, {parseModuleLoopInspectionBatchSelector}] = await Promise.all([
+    import("@nuinuicad/nui-language"),
+    import("../src/scalars/localLoopInspectionPayload")
+  ]);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try {
+    const fixture = fixtureFromSource([
+      "nui 1","module Sample(tag: number) {","  for i in range(min: 5, max: 6, step: 1) {",
+      "    point P = coordinate(x: i, y: tag)","  }","}",
+      "instance First = Sample(tag: 0)","instance Second = Sample(tag: 1)"
+    ].join("\n"), true);
+    const sites = queryDslLocalModuleRangeConstInstances(fixture.compiled!.doc,{line:2,character:6});
+    expect(sites?.map(site=>site.expression)).toEqual(["i","i"]);
+    const batch = parseModuleLoopInspectionBatchSelector({kind:"module-instances",instances:sites?.map(localLoopInspectionSelectorFor)});
+    if (!batch) throw new Error("missing exact compiler binder batch");
+    const options = {...optionsFor(fixture),moduleLoopInspectionBatchSelector:batch};
+    const input = buildRustEvaluationInput(fixture.elements,options);
+    const native = (await rust.evaluateInput(input)).moduleLoopInspectionBatchResult;
+    expect(native).toEqual(evaluateElementsReferencePayload(fixture.elements,options).moduleLoopInspectionBatchResult);
+    expect(native?.results.map(result=>result.rows.map(row=>[row.ordinal,row.binder,row.value.value])))
+      .toEqual([[[0,5,5],[1,6,6]],[[0,5,5],[1,6,6]]]);
+    const [first,second] = batch.instances;
+    const corrupted = await rust.evaluateInput({...input,inspectionSelector:{mode:"moduleLoopBatch",selector:{...batch,
+      instances:[{...first!,selected:{kind:"binder",sourceOrder:0}},second!]
+    }}});
+    expect(corrupted).not.toHaveProperty("moduleLoopInspectionBatchResult");
+  } finally { rust.dispose(); }
+});
+
+it("#2468 D2 retains unequal valid counts and does not treat invalid bounds as an empty terminal", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath:binary});
+  const [{queryDslLocalModuleRangeConstInstances}, {parseModuleLoopInspectionBatchSelector}] = await Promise.all([
+    import("@nuinuicad/nui-language"), import("../src/scalars/localLoopInspectionPayload")
+  ]);
+  try {
+    for (const ends of [[0,1],[1,0],[-1,1],[1,-1],[-1,-1]]) {
+      const fixture = fixtureFromSource([
+        "nui 1","module Sample(last: number) {","  for i in range(min: 0, max: last, step: 1) {",
+        "    const selected: number = i + 12","    point P = coordinate(x: selected,y:0)","  }","}",
+        `instance First = Sample(last: ${ends[0]})`,`instance Second = Sample(last: ${ends[1]})`
+      ].join("\n"),true);
+      const sites = queryDslLocalModuleRangeConstInstances(fixture.compiled!.doc,{line:3,character:12});
+      const batch = parseModuleLoopInspectionBatchSelector({kind:"module-instances",instances:sites?.map(localLoopInspectionSelectorFor)});
+      if (!batch) throw new Error("missing exact compiler Module batch");
+      const options = {...optionsFor(fixture),moduleLoopInspectionBatchSelector:batch};
+      const nativePayload = await rust.evaluate(fixture.elements,options);
+      const native = nativePayload.moduleLoopInspectionBatchResult;
+      expect(native).toEqual(evaluateElementsReferencePayload(fixture.elements,options).moduleLoopInspectionBatchResult);
+      if (ends.some(end=>end<0)) {
+        // A numeric range with reversed bounds failed before a terminal.
+        expect(nativePayload.errors).not.toHaveLength(0);
+        expect(native).toBeUndefined();
+      } else {
+        expect(native).toMatchObject({status:"complete", failed:false, unreached:false});
+        expect(native?.results.map(owner=>owner.rows.map(row=>row.value.value))).toEqual(ends.map(end=>end===0?[12]:[12,13]));
+      }
+    }
   } finally { rust.dispose(); }
 });

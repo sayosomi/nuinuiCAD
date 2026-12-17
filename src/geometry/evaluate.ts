@@ -698,6 +698,30 @@ export const evaluateElements = (
   const batchByLoop = batchCapture && batchSelector
     ? new Map(batchSelector.instances.map(member => [member.ownerElementId, member])) : undefined;
   const batchInstanceSnapshots = batchByLoop ? new Map(instanceSnapshots.map(snapshot => [snapshot.instanceId, snapshot])) : undefined;
+  const trustedModuleBatchParents = batchSelector && batchInstanceSnapshots?.size === instanceSnapshots.length
+    ? new Set<ElementId>() : undefined;
+  if (trustedModuleBatchParents && batchSelector && batchInstanceSnapshots) {
+    let remainingParents = 20_000;
+    for (const selected of batchSelector.instances) {
+      const instance = batchInstanceSnapshots.get(selected.moduleInstanceId);
+      if (!instance?.instancePath?.length || instance.instancePath.length > 256) continue;
+      remainingParents -= instance.instancePath.length;
+      if (remainingParents < 0) {
+        trustedModuleBatchParents.clear();
+        break;
+      }
+      let next: ElementId | null | undefined = instance.instanceId;
+      let valid = true;
+      for (let length = instance.instancePath.length; length > 0; length--) {
+        const parent: CadElement | undefined = next ? elementsById.get(next) : undefined;
+        const path = next ? batchInstanceSnapshots.get(next)?.instancePath : undefined;
+        if (parent?.type !== "moduleInstance" || path?.length !== length ||
+            !path.every((segment,index)=>segment === instance.instancePath?.[index])) { valid = false; break; }
+        next = parent.parentGroupId;
+      }
+      if (valid && next == null) trustedModuleBatchParents.add(instance.instanceId);
+    }
+  }
   const localLoopAncestors = localLoopRequest?.ancestor ? localLoopAncestorIds(localLoopRequest) : undefined;
   let localLoopInvocations = 0;
   let nestedLoop: ReturnType<typeof createNestedNumericLoopInspection>;
@@ -3201,9 +3225,7 @@ export const evaluateElements = (
         sourceForGroup.parentGroupId === moduleInstanceId &&
         (generatedModuleOuter ? remappedModuleFrame : !localLoopAncestors && element.id === sourceForGroup.id &&
           !ancestorOccurrencePath.length && !ancestorIterationVariables.length) &&
-        (batchMember ? batchInstanceSnapshots?.get(moduleInstanceId)?.instancePath?.length === 1 &&
-          !generatedModuleOuter && sourceForGroup.parentGroupId === moduleInstanceId &&
-          elementsById.get(moduleInstanceId)?.parentGroupId == null
+        (batchMember ? !generatedModuleOuter && trustedModuleBatchParents?.has(moduleInstanceId)
           : instanceSnapshots.length === 1 && instanceSnapshots[0]?.instanceId === moduleInstanceId &&
             instanceSnapshots[0]?.instancePath?.length === 1) &&
         moduleMutationOwner && mutationOwner === moduleMutationOwner &&
@@ -3283,7 +3305,10 @@ export const evaluateElements = (
       const observeLocalRange = requestedLoop && (localSelection?.kind === "binder" || !!conditionRequest || provenConst) &&
         requestedLoop.ownerElementId === sourceForGroup.id &&
         requestedLoop.ownerStatementId === (moduleInspectionOwner?.ownerStatementId ?? sourceForGroup.id) &&
-        (moduleInstanceId ? !!moduleInspectionOwner && !!provenConst && (!generatedModuleOuter || Boolean(nestedPath))
+        (moduleInstanceId ? !!moduleInspectionOwner &&
+          (!!provenConst || batchMember && localSelection?.kind === "binder" &&
+            localSelection.sourceOrder === options.moduleMaterialization?.scalarExecutionPositionByRuntimeElementId?.get(sourceForGroup.id)) &&
+          (!generatedModuleOuter || Boolean(nestedPath))
           : localLoopAncestors ? nestedPath && depth === localLoopAncestors.length
             : sourceForGroup.id === element.id && sourceForGroup.parentGroupId == null) &&
         requestedLoop.scopeId === (moduleInspectionOwner?.scopeId ?? `for:${sourceForGroup.id}`) && requestedLoop.iterationBindingId === iterationBindingId &&

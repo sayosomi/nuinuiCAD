@@ -3807,16 +3807,31 @@ fn evaluate_document_input_with_scalar_program(
             if instances.len() != materialization.instances.len() {
                 return None;
             }
+            let mut remaining_parents = 20_000usize;
             for member in batch.members() {
                 let loop_id = member["ownerElementId"].as_str()?;
                 let instance_id = member["moduleInstanceId"].as_str()?;
                 let instance = instances.get(instance_id)?;
                 let owner = versions.for_group_owners_by_element_id.get(loop_id)?;
                 let element = input.elements.get(*elements_by_id.get(loop_id)?)?;
-                let parent = input.elements.get(*elements_by_id.get(instance_id)?)?;
-                if instance.instance_path.len() != 1
-                    || element_type(parent) != Some("moduleInstance")
-                    || !parent.get("parentGroupId").map_or(true, Value::is_null)
+                if instance.instance_path.is_empty() || instance.instance_path.len() > 256 {
+                    return None;
+                }
+                remaining_parents = remaining_parents.checked_sub(instance.instance_path.len())?;
+                let mut next = Some(instance_id);
+                for depth in (1..=instance.instance_path.len()).rev() {
+                    let id = next?;
+                    let ancestor = instances.get(id)?;
+                    let parent = input.elements.get(*elements_by_id.get(id)?)?;
+                    if element_type(parent) != Some("moduleInstance")
+                        || ancestor.instance_path != instance.instance_path[..depth]
+                        || depth == 1 && !parent.get("parentGroupId").map_or(true, Value::is_null)
+                    {
+                        return None;
+                    }
+                    next = parent["parentGroupId"].as_str();
+                }
+                if next.is_some()
                     || element_type(element) != Some("forGroup")
                     || element["parentGroupId"].as_str() != Some(instance_id)
                     || !owner.module_execution_owner
@@ -3825,6 +3840,12 @@ fn evaluate_document_input_with_scalar_program(
                     || member["scopeId"].as_str() != Some(owner.scope_id.as_str())
                     || member["iterationBindingId"].as_str()
                         != Some(owner.iteration_binding_id.as_str())
+                    || (member["selected"]["kind"] == "binder"
+                        && member["selected"]["sourceOrder"].as_u64()
+                            != versions
+                                .element_source_orders
+                                .get(loop_id)
+                                .map(|position| *position as u64))
                 {
                     return None;
                 }

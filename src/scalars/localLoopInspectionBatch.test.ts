@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fixtureFromSource, optionsFor } from "../../test/evaluationParitySupport";
 import { evaluateElements } from "../geometry/evaluate";
-import { queryDslLocalModuleRangeConstInstances } from "../../packages/nui-language/src/dsl/dslEvaluationResultQuery";
+import { queryDslLocalModuleRangeConstInstances } from "@nuinuicad/nui-language";
 import { createModuleLoopInspectionBatchCapture } from "./localLoopInspectionBatch";
 import { localLoopInspectionSelectorFor } from "./localLoopInspectionCapture";
 import { parseModuleLoopInspectionBatchSelector } from "./localLoopInspectionPayload";

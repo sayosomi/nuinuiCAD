@@ -56,8 +56,11 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
     if (!id(value.moduleInstanceId) || value.moduleInstanceId === value.ownerElementId ||
         value.moduleInstanceId === value.ownerStatementId || value.ownerElementId === value.ownerStatementId ||
         !value.requiresExecutionOrdering || Object.hasOwn(value, "collection") ||
-        Object.hasOwn(selected, "lexical") || selected.valueType !== "number" ||
-        (selected.kind !== "const-name" && selected.kind !== "const-expression")) return undefined;
+        Object.hasOwn(selected, "lexical") ||
+        (selected.kind === "binder" ? Object.hasOwn(value, "ancestor") || !natural(selected.sourceOrder)
+          : !valueKinds.some(kind=>kind===selected.valueType) ||
+            (Object.hasOwn(value, "ancestor") && selected.valueType !== "number") ||
+            (selected.kind !== "const-name" && selected.kind !== "const-expression"))) return undefined;
   } else if (value.ownerElementId !== value.ownerStatementId || value.scopeId !== `for:${value.ownerStatementId}` ||
       value.iterationBindingId !== `binding:iteration:${value.ownerStatementId}`) return undefined;
   if (Object.hasOwn(value, "collection")) {
@@ -85,7 +88,8 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
         new Set(ancestor.lineage).size !== ancestor.lineage.length)) return undefined;
   }
   if (selected.kind === "binder") {
-    if (!shape(selected, ["kind"]) || (value.ancestor && value.collection)) return undefined;
+    if (!shape(selected, moduleOwner ? ["kind","sourceOrder"] : ["kind"]) ||
+        (value.ancestor && value.collection)) return undefined;
   } else if (selected.kind === "condition") {
     if (Object.hasOwn(value, "ancestor") !== Object.hasOwn(value, "collection") ||
         !shape(selected, ["kind", "elementId", "valueType", "rootSpan", "targetSpan", "targetPath"]) ||
@@ -127,7 +131,8 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
 
 type ModuleLoopSelector = LocalLoopInspectionSelector & {
   moduleInstanceId: string;
-  selected: Extract<LocalLoopInspectionSelector["selected"], { kind: "const-name" | "const-expression" }>;
+  selected: (Extract<LocalLoopInspectionSelector["selected"], {kind:"binder"}> & {sourceOrder:number}) |
+    Extract<LocalLoopInspectionSelector["selected"], { kind: "const-name" | "const-expression" }>;
 };
 
 export type ModuleLoopInspectionBatchSelector = {
@@ -155,12 +160,14 @@ export const parseModuleLoopInspectionBatchSelector = (value: unknown): ModuleLo
     const prior = result.at(-1)?.selected;
     const base = result[0]?.selected;
     if (!candidate?.moduleInstanceId || candidate.ancestor ||
-        !selected || (selected.kind !== "const-name" && selected.kind !== "const-expression") ||
+        !selected || selected.kind === "condition" || !natural(selected.sourceOrder) ||
         owners.has(candidate.ownerStatementId) || elements.has(candidate.ownerElementId) ||
         instances.has(candidate.moduleInstanceId) || scopes.has(candidate.scopeId) ||
-        binders.has(candidate.iterationBindingId) || versions.has(selected.statementId) || bindings.has(selected.bindingId) ||
+        binders.has(candidate.iterationBindingId) ||
+        (selected.kind !== "binder" && (versions.has(selected.statementId) || bindings.has(selected.bindingId))) ||
         (prior && prior.sourceOrder >= selected.sourceOrder) ||
-        (base && (base.kind !== selected.kind || base.valueType !== selected.valueType ||
+        (base && base.kind !== selected.kind) ||
+        (base && base.kind !== "binder" && selected.kind !== "binder" && (base.valueType !== selected.valueType ||
           base.rootSpan.start !== selected.rootSpan.start || base.rootSpan.end !== selected.rootSpan.end ||
           base.targetSpan.start !== selected.targetSpan.start || base.targetSpan.end !== selected.targetSpan.end ||
           base.targetPath.length !== selected.targetPath.length ||
@@ -175,9 +182,11 @@ export const parseModuleLoopInspectionBatchSelector = (value: unknown): ModuleLo
     instances.add(candidate.moduleInstanceId);
     scopes.add(candidate.scopeId);
     binders.add(candidate.iterationBindingId);
-    versions.add(selected.statementId);
-    bindings.add(selected.bindingId);
-    result.push({...candidate, moduleInstanceId: candidate.moduleInstanceId, selected});
+    if (selected.kind !== "binder") {
+      versions.add(selected.statementId);
+      bindings.add(selected.bindingId);
+    }
+    result.push({...candidate, moduleInstanceId: candidate.moduleInstanceId, selected:{...selected,sourceOrder:selected.sourceOrder}});
   }
   return {kind: "module-instances", instances: result};
 };
@@ -278,7 +287,9 @@ export const sameLocalLoopInspectionSelector = (
       left.selected.kind !== right.selected.kind) return false;
   const a = left.selected;
   const b = right.selected;
-  if (a.kind === "binder" || b.kind === "binder") return a.kind === b.kind;
+  if (a.kind === "binder" || b.kind === "binder") {
+    return a.kind === "binder" && b.kind === "binder" && a.sourceOrder === b.sourceOrder;
+  }
   const sameAddress = a.valueType === b.valueType &&
     a.rootSpan.start === b.rootSpan.start && a.rootSpan.end === b.rootSpan.end &&
     a.targetSpan.start === b.targetSpan.start && a.targetSpan.end === b.targetSpan.end &&

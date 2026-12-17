@@ -9685,7 +9685,7 @@ it("#2468 D3 lists only published exact open caller roots without reading files 
     const candidates = host.publishedScalarInspectionRootsForDependency(asTextDocument(parts));
     expect(candidates?.map(candidate=>candidate.document)).toEqual([a,b]);
     expect(candidates?.every(candidate=>candidate.artifact.source.kind==="dependency-saved" && candidate.isCurrent())).toBe(true);
-    const {queryDslSavedModuleRangeConstInstances} = await import("../../packages/nui-language/src/dsl/dslEvaluationResultQuery");
+    const {queryDslSavedModuleRangeConstInstances} = await import("@nuinuicad/nui-language");
     const [aRoot,bRoot] = candidates!;
     const wanted = {line:3,character:12};
     const forA = queryDslSavedModuleRangeConstInstances(aRoot!.compiled,aRoot!.artifact,wanted);

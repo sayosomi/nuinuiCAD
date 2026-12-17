@@ -1,4 +1,4 @@
-import { isSavedModuleRangeConstCaret, queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances } from "../../packages/nui-language/src/dsl/dslEvaluationResultQuery";
+import { isSavedModuleRangeConstCaret, queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor, type LocalLoopInspectionResult, type LocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionCapture";
 import { sameLocalLoopInspectionSelector, sameModuleLoopInspectionBatchSelector, parseModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../../src/scalars/localLoopInspectionPayload";
 import * as vscode from "vscode";
@@ -21,6 +21,7 @@ import {
   readDslScalarInspectionRows,
   readDslTransformationNumericInspection,
   geometryValueOccurrenceKey,
+  materializedRuntimeElementId,
   type ScalarInspectionSelector,
   type NuiEvaluableDocumentSnapshot,
   type NuiLanguageSession
@@ -428,7 +429,18 @@ export const registerVscodeShowEvaluationResultFeature = ({
           return;
         }
         if (selected === reason) return close();
-        if (selected === more) return showNextPage?.();
+        if (selected === more) {
+          if (!selectedRoot) return showNextPage?.();
+          const captured = proof;
+          const graph = captured?.graphAuthority;
+          if (!captured || !graph) return close();
+          const current = () => selectionIsCurrent() && proofIsCurrent(captured);
+          accepting = true;
+          return atGraphBoundary(async () => {
+            if (!current() || !await graph.verifySaved(current) || !current()) return close();
+            showNextPage?.();
+          }).catch(close).finally(() => { accepting = false; });
+        }
         if (!ready?.has(selected) || selected.copy === undefined) return;
         accepting = true;
         const captured = proof;
@@ -562,13 +574,23 @@ export const registerVscodeShowEvaluationResultFeature = ({
       if (!result || !sameModuleLoopInspectionBatchSelector(batch, result.selector)) return setReason(text.noValue);
       const instanceNames: string[] = [];
       const rows: LocalLoopInspectionResult["rows"][number][] = [];
+      const materialization = semantic.moduleMaterialization;
+      const snapshots = new Map(materialization?.instanceBaseGeometrySnapshots.map(snapshot=>[snapshot.instanceId,snapshot]));
       for (const child of result.results) {
         const runtimeId = child.selector.moduleInstanceId;
-        const origin = runtimeId ? semantic.moduleMaterialization?.originByRuntimeElementId.get(runtimeId) : undefined;
-        const name = origin?.kind === "moduleInstance"
-          ? (semantic.moduleRuntimeContext?.instanceFor(origin.sourceIdentity) ??
-            semantic.moduleSemanticAnalysis?.instancesByStatementId.get(origin.sourceStatementId))?.name : undefined;
-        if (!name) return setReason(text.noValue);
+        const path = runtimeId ? snapshots.get(runtimeId)?.instancePath : undefined;
+        if (!path?.length) return setReason(text.noValue);
+        const names: string[] = [];
+        for (let length=1; length<=path.length; length++) {
+          const id = materializedRuntimeElementId("moduleInstance",path.slice(0,length));
+          const origin = materialization?.originByRuntimeElementId.get(id);
+          const name = origin?.kind === "moduleInstance"
+            ? (semantic.moduleRuntimeContext?.instanceFor(origin.sourceIdentity) ??
+              semantic.moduleSemanticAnalysis?.instancesByStatementId.get(origin.sourceStatementId))?.name : undefined;
+          if (!name) return setReason(text.noValue);
+          names.push(name);
+        }
+        const name = names.join(" / ");
         for (const row of child.rows) {
           rows.push(row);
           instanceNames.push(name);

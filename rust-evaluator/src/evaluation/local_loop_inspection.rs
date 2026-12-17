@@ -158,7 +158,7 @@ impl LocalConstAddress {
             || binding.is_empty()
             || binding.len() > MAX_BYTES
             || (!module && binding.strip_prefix("binding:") != Some(statement))
-            || (module && (m.contains_key("lexical") || m.get("valueType")?.as_str()? != "number"))
+            || (module && m.contains_key("lexical"))
             || (!expression && (!path.is_empty() || m.get("rootSpan")? != m.get("targetSpan")?))
         {
             return None;
@@ -615,11 +615,11 @@ impl LocalLoopInspection {
         if packet.len() != 2 || packet.get("mode")?.as_str()? != "localRange" {
             return None;
         }
-        Self::parse_selector(
-            packet.get("selector")?,
-            ordered_document,
-            InspectionLimits::REQUEST_MAX,
-        )
+        let selector = packet.get("selector")?;
+        if selector.get("moduleInstanceId").is_some() && selector["selected"]["kind"] == "binder" {
+            return None;
+        }
+        Self::parse_selector(selector, ordered_document, InspectionLimits::REQUEST_MAX)
     }
 
     // Keep the exact one-owner decoder available to the batch admission.
@@ -660,10 +660,13 @@ impl LocalLoopInspection {
                 || instance == element
                 || instance == owner
                 || fields.contains_key("collection")
+                || (fields.contains_key("ancestor")
+                    && fields.get("selected")?.get("valueType")?.as_str()? != "number")
                 || !matches!(
                     fields.get("selected")?.get("kind")?.as_str()?,
-                    "const-name" | "const-expression"
+                    "const-name" | "const-expression" | "binder"
                 )
+                || (fields["selected"]["kind"] == "binder" && fields.contains_key("ancestor"))
             {
                 return None;
             }
@@ -717,7 +720,14 @@ impl LocalLoopInspection {
         };
         let selection = fields.get("selected")?;
         let mut address = match selection.get("kind")?.as_str()? {
-            "binder" if selection.as_object()?.len() == 1 => None,
+            "binder"
+                if module_instance.is_some()
+                    && selection.as_object()?.len() == 2
+                    && selection.get("sourceOrder")?.as_u64().is_some() =>
+            {
+                None
+            }
+            "binder" if module_instance.is_none() && selection.as_object()?.len() == 1 => None,
             "condition" => None,
             "const-name" | "const-expression" => Some(LocalConstAddress::parse(
                 selection,
@@ -1789,9 +1799,15 @@ impl ModuleLoopInspectionBatch {
                 return None;
             }
             let selected = entry.get("selected")?;
-            for field in ["kind", "valueType", "rootSpan", "targetSpan", "targetPath"] {
-                if selected.get(field)? != first.get(field)? {
-                    return None;
+            if selected.get("kind")? != first.get("kind")? {
+                return None;
+            }
+            let binder_only = selected["kind"] == "binder";
+            if !binder_only {
+                for field in ["valueType", "rootSpan", "targetSpan", "targetPath"] {
+                    if selected.get(field)? != first.get(field)? {
+                        return None;
+                    }
                 }
             }
             let source_order = selected["sourceOrder"].as_u64()?;
@@ -1808,6 +1824,9 @@ impl ModuleLoopInspectionBatch {
                 &selected["statementId"],
                 &selected["bindingId"],
             ]) {
+                if binder_only && id.is_null() {
+                    continue;
+                }
                 if !set.insert(id.as_str()?) {
                     return None;
                 }

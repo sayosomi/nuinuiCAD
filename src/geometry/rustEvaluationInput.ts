@@ -101,6 +101,7 @@ export const buildRustEvaluationInput = (
     : undefined;
   const loop = parseLocalLoopInspectionSelector(options.localLoopInspectionSelector);
   const inspection = loop && options.evaluationLimitIndex === undefined &&
+    !(loop.moduleInstanceId && loop.selected.kind === "binder") &&
     loop.requiresExecutionOrdering === Boolean(mutationPayload)
     ? { mode: "localRange" as const, selector: loop } : undefined;
   const batch = !options.localLoopInspectionSelector && !options.inspectionSelector &&

@@ -3185,5 +3185,40 @@ it("#2468 D3 explicitly chooses one published caller root for a saved external S
     expect(mocks.clipboard).not.toHaveBeenCalled();
     expect(roots[0]!.verifySaved).toHaveBeenCalledTimes(2);
     expect(roots[1]!.verifySaved).toHaveBeenCalledTimes(2);
+    ctx.pickers[2]!.esc();
+
+    ctx.fixture.editor.selection.active = {line:2,character:6};
+    const bindInB = ctx.run();
+    expect(ctx.pickers[3]!.items.map(item=>item.label)).toEqual(["b.nui"]);
+    expect(ctx.request).toHaveBeenCalledTimes(2);
+    ctx.pickers[3]!.select(0); ctx.pickers[3]!.accept();
+    await bindInB;
+    expect(ctx.pickers[3]!.items.map(item=>[item.label,item.description])).toEqual([["0","= i"],["1","= i"]]);
+    expect(ctx.request).toHaveBeenCalledTimes(3);
+    expect(roots[0]!.verifySaved).toHaveBeenCalledTimes(2);
+  } finally { rust.dispose(); }
+});
+
+it("#2468 D2 distinguishes two nested instances with the same local name in the real picker", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  const ctx = setup([
+    "nui 1","module Sample(tag: number) {","  for i in range(min: 0, max: 1, step: 1) {",
+    "    const selected: number = i + tag * 10 + 12","    point P = coordinate(x: selected,y:tag)","  }","}",
+    "module Wrapper(tag: number) {","  instance Inside = Sample(tag: tag)","}",
+    "instance First = Wrapper(tag: 0)","instance Second = Wrapper(tag: 1)"
+  ].join("\n"),"en",true,true);
+  ctx.request.mockImplementation(wire=>rust.evaluateInput(wire));
+  ctx.fixture.editor.selection.active = {line:3,character:12};
+  try {
+    await ctx.run();
+    expect(ctx.request).toHaveBeenCalledTimes(1);
+    expect(ctx.pickers[0]!.items).toMatchObject([
+      {label:"12",detail:"First / Inside · Iteration 1 (0)"},
+      {label:"13",detail:"First / Inside · Iteration 2 (1)"},
+      {label:"22",detail:"Second / Inside · Iteration 1 (0)"},
+      {label:"23",detail:"Second / Inside · Iteration 2 (1)"}
+    ]);
   } finally { rust.dispose(); }
 });

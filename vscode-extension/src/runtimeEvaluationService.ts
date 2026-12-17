@@ -1,5 +1,5 @@
-import type { MultiDocumentSourceArtifact } from "../../packages/nui-language/src/document/multiDocumentImportGraph";
-import { queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances } from "../../packages/nui-language/src/dsl/dslEvaluationResultQuery";
+import type { MultiDocumentSourceArtifact } from "@nuinuicad/nui-language/workspace";
+import { queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor, type LocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionCapture";
 import { parseLocalLoopInspectionSelector, sameLocalLoopInspectionSelector, parseModuleLoopInspectionBatchSelector, sameModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../../src/scalars/localLoopInspectionPayload";
 import { isCurrentDrawableNumericInspectionSelector, isCurrentDrawableNumericLiteralInspectionSelector, isCurrentTransformationNumericInspectionSelector, materializedRuntimeElementId, queryDslLocalRangeInspectionSite, type ScalarInspectionSelector } from "@nuinuicad/nui-language";

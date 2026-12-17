@@ -2230,7 +2230,7 @@ export type DslLocalRangeInspectionSite = {
   sourceRevision: number;
   token: { from: number; to: number };
   expression: string;
-  selected: { kind: "binder" } | (ScalarInspectionAddress & {
+  selected: { kind: "binder"; sourceOrder?: number } | (ScalarInspectionAddress & {
     kind: "condition"; elementId: string; valueType: Primitive;
   }) | (ScalarInspectionAddress & {
     kind: "const-name" | "const-expression";
@@ -2259,7 +2259,7 @@ const authoredLocalModuleRangeConst = (
       header?.kind !== "element" || header.type !== "forGroup" || header.category !== "for" ||
       !header.opensBlock || header.forSource !== undefined || header.forCarries?.length ||
       declaration?.kind !== "typedDeclaration" || declaration.bindingKind !== "const" ||
-      declaration.enclosing?.statementIndex !== headerIndex || declaration.valueType?.kind !== "number" ||
+      declaration.enclosing?.statementIndex !== headerIndex || !primitive(declaration.valueType?.kind) ||
       !declaration.nameSpan || !declaration.payloadSpans.initializer ||
       logicalStatements.get(declaration.documentRange.from) !== site.logical ||
       !statementMap || !bindingVersions?.requiresExecutionOrdering ||
@@ -2275,22 +2275,23 @@ const authoredLocalModuleRangeConst = (
       statementMap.statementIndexByStatementId?.get(declarationId) !== site.start ||
       statementMap.statementIndexByStatementId?.get(loopId) !== headerIndex) return null;
 
-  return { declaration, initializer: declaration.payloadSpans.initializer, nameSpan: declaration.nameSpan,
+  return { declaration, initializer: declaration.payloadSpans.initializer, nameSpan: declaration.nameSpan, valueType: declaration.valueType!.kind as Primitive,
     site, headerIndex, definition, declarationId, loopId, bindingVersions, materialization, savedDocumentId };
 };
 
 const proveLocalModuleRangeConstForInstance = (
   compiled: CompiledDslDocument, authored: NonNullable<ReturnType<typeof authoredLocalModuleRangeConst>>,
-  instance: ProvenDefinitionInstance
+  instance: ProvenDefinitionInstance, allowNested = false
 ): DslLocalRangeInspectionSite | null => {
-  const { site, initializer, nameSpan, headerIndex, definition, declarationId, loopId, bindingVersions,
+  const { site, initializer, nameSpan, valueType, headerIndex, definition, declarationId, loopId, bindingVersions,
     materialization, savedDocumentId } = authored;
-  const moduleInstanceId = instance.ids[0];
-  if (instance.path.length !== 1 || !moduleInstanceId) return null;
+  const moduleInstanceId = instance.ids.at(-1);
+  if ((!allowNested && instance.path.length !== 1) || !moduleInstanceId) return null;
   const instanceOrigin = materialization.originByRuntimeElementId.get(moduleInstanceId);
-  const ancestor = instanceOrigin?.kind === "moduleInstance"
+  const ancestor = !allowNested && instanceOrigin?.kind === "moduleInstance"
     ? directGeneratedRangeForModuleCall(compiled, instanceOrigin.sourceStatementIndex)
     : null;
+  if (ancestor && valueType !== "number") return null;
   const ownerElementId = materializedRuntimeElementId("moduleBody", [...instance.path, loopId]);
   const origin = materialization.originByRuntimeElementId.get(ownerElementId);
   const owner = compiled.moduleForGroupExecutionOwnerByElementId?.get(ownerElementId);
@@ -2311,21 +2312,22 @@ const proveLocalModuleRangeConstForInstance = (
   const selectedOwner = chain?.at(-1);
   const ancestorOwner = ancestor && chain?.[0];
   if (initializer.end - initializer.start > maxInspectionBytes || versions?.length !== 1 || versions[0] !== statementId || version?.id !== statementId ||
-      version.kind !== "declare" || version.bindingId !== bindingId || version.declaredType.kind !== "number" ||
+      version.kind !== "declare" || version.bindingId !== bindingId || version.declaredType.kind !== valueType ||
       version.scopeId !== owner.scopeId || version.initialState.kind === "poisoned" ||
       chain?.length !== (ancestor ? 2 : 1) || ancestor && (
         ancestorOwner?.kind !== "forGroup" || ancestorOwner.ownerStatementId !== ancestor.ownerId ||
         ancestorOwner.scopeId !== `for:${ancestor.ownerId}`
       ) || selectedOwner?.kind !== "forGroup" ||
       selectedOwner.ownerStatementId !== owner.ownerStatementId || selectedOwner.scopeId !== owner.scopeId ||
-      selectedOwner.iterationBindingId !== owner.iterationBindingId || root?.type?.kind !== "number" ||
+      selectedOwner.iterationBindingId !== owner.iterationBindingId || root?.type?.kind !== valueType ||
       root.span.start < initializer.start || root.span.end > initializer.end) return null;
 
   const { map, logical, local, offset } = site;
   const onName = classifyDslCaretHit(caretSpan(nameSpan), local, logical.logicalText.length) !== "none";
   const selected = onName ? { node: root, tokenSpan: nameSpan, path: [] }
     : selectionForInitializer(compiled, logical.logicalText, initializer, root, local);
-  if (selected?.node.type?.kind !== "number") return null;
+  const selectedType = selected?.node.type?.kind;
+  if (!selected || !primitive(selectedType) || ancestor && selectedType !== "number") return null;
   const physical = physicalSpanForLogicalRange(map, logical, selected.tokenSpan);
   const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
   if (!token || classifyDslCaretHit(token, offset, map.source.length) === "none") return null;
@@ -2334,7 +2336,7 @@ const proveLocalModuleRangeConstForInstance = (
     ...(ancestor ? { ancestor } : {}),
     sourceRevision: map.sourceRevision, token, expression: logical.logicalText.slice(selected.node.span.start, selected.node.span.end),
     selected: { kind: onName ? "const-name" : "const-expression", bindingId, statementId,
-      sourceOrder: version.sourceOrder, valueType: "number", rootSpan: root.span,
+      sourceOrder: version.sourceOrder, valueType: selectedType, rootSpan: root.span,
       targetSpan: selected.node.span, targetPath: selected.path }
   };
 };
@@ -2360,7 +2362,11 @@ export const queryDslLocalModuleRangeConstInstances = (
   const site = locateCaret(compiled, caret);
   if (!site || compiled.moduleRuntimeContext || site.end - site.start !== 1 ||
       compiled.statementMap?.sourceRevision !== site.map.sourceRevision) return null;
-  const loopIndex = compiled.statements[site.start]?.enclosing?.statementIndex;
+  const statement = compiled.statements[site.start];
+  if (statement?.kind === "element" && statement.type === "forGroup") {
+    return orderedModuleRangeBinderInstances(compiled, site);
+  }
+  const loopIndex = statement?.enclosing?.statementIndex;
   if (loopIndex === undefined) return null;
   const authored = authoredLocalModuleRangeConst(compiled, site, loopIndex);
   return authored ? orderedModuleRangeConstInstances(compiled, authored) : null;
@@ -2369,46 +2375,112 @@ export const queryDslLocalModuleRangeConstInstances = (
 const orderedModuleRangeConstInstances = (
   compiled: CompiledDslDocument, authored: NonNullable<ReturnType<typeof authoredLocalModuleRangeConst>>
 ): readonly DslLocalRangeInspectionSite[] | null => {
-  const census = definitionInstanceMetadata(compiled, authored.definition);
-  const scalarPositions = authored.materialization.scalarExecutionPositionByRuntimeElementId;
+  return orderedProvenModuleSites(compiled, authored.definition, authored.initializer.end - authored.initializer.start + 1,
+    instance => proveLocalModuleRangeConstForInstance(compiled, authored, instance, true));
+};
+
+const orderedProvenModuleSites = (
+  compiled: CompiledDslDocument, definition: ModuleDefinitionSemantic, unitsPerInstance: number,
+  prove: (instance: ProvenDefinitionInstance) => DslLocalRangeInspectionSite | null
+): readonly DslLocalRangeInspectionSite[] | null => {
+  const census = definitionInstanceMetadata(compiled, definition);
+  const scalarPositions = compiled.moduleMaterialization?.scalarExecutionPositionByRuntimeElementId;
   if (!census?.matches.length || !scalarPositions ||
-      (authored.initializer.end - authored.initializer.start + 1) * census.matches.length > maxInspectionNodes) return null;
+      unitsPerInstance * census.matches.length +
+        census.matches.reduce((sum,path)=>sum+path.length,0) > maxInspectionNodes) return null;
   const instances: { range: DslLocalRangeInspectionSite; call: number; exit: number }[] = [];
   const loopIds = new Set<string>();
   const versionIds = new Set<string>();
   for (const path of census.matches) {
     // Do not treat repetitions of an authored generated call as direct calls.
     const proven = proveDefinitionInstancePath(compiled, census.metadata, path, census.snapshotCount, false);
-    const range = proven && proveLocalModuleRangeConstForInstance(compiled, authored, proven);
+    const range = proven && prove(proven);
     if (!range?.moduleInstanceId || range.ancestor || loopIds.has(range.ownerStatementId) ||
-        (range.selected.kind !== "const-name" && range.selected.kind !== "const-expression") ||
-        versionIds.has(range.selected.statementId)) return null;
+        range.selected.kind === "condition" ||
+        range.selected.kind !== "binder" && versionIds.has(range.selected.statementId)) return null;
     const owner = compiled.moduleForGroupExecutionOwnerByElementId?.get(range.ownerElementId);
     const call = scalarPositions.get(range.moduleInstanceId);
     const loop = scalarPositions.get(range.ownerElementId);
     const exit = owner?.exitSourceOrder;
     if (call === undefined || loop === undefined || exit === undefined ||
         ![call, loop, exit].every(value => Number.isSafeInteger(value) && value >= 0) ||
-        call >= loop || loop >= range.selected.sourceOrder || range.selected.sourceOrder >= exit) return null;
+        call >= loop || range.selected.sourceOrder === undefined || range.selected.sourceOrder >= exit ||
+        (range.selected.kind === "binder" ? loop !== range.selected.sourceOrder : loop >= range.selected.sourceOrder)) return null;
     loopIds.add(range.ownerStatementId);
-    versionIds.add(range.selected.statementId);
+    if (range.selected.kind !== "binder") versionIds.add(range.selected.statementId);
     instances.push({ range, call, exit });
   }
   instances.sort((a, b) => a.call - b.call);
   const first = instances[0]!.range;
   const expected = first.selected;
-  if (expected.kind !== "const-name" && expected.kind !== "const-expression") return null;
+  if (expected.kind === "condition") return null;
   if (instances.some(({range, call}, index) => {
     const actual = range.selected;
-    return (index > 0 && instances[index - 1]!.exit > call) ||
-      !sameToken(range.token, first.token) || range.expression !== first.expression ||
-      (actual.kind !== "const-name" && actual.kind !== "const-expression") ||
-      actual.kind !== expected.kind || actual.valueType !== expected.valueType ||
+    if ((index > 0 && instances[index - 1]!.exit > call) ||
+      !sameToken(range.token, first.token) || range.expression !== first.expression || actual.kind !== expected.kind) return true;
+    if (actual.kind === "binder" || expected.kind === "binder") return false;
+    return actual.valueType !== expected.valueType ||
       !sameSpan(actual.rootSpan, expected.rootSpan) || !sameSpan(actual.targetSpan, expected.targetSpan) ||
       actual.targetPath.length !== expected.targetPath.length ||
       actual.targetPath.some((step, stepIndex) => !sameInspectionRole(step, expected.targetPath[stepIndex]!));
   })) return null;
   return instances.map(instance => instance.range);
+};
+
+const moduleRangeBinderToken = (
+  namespace: CompiledDslDocument["sourceLexicalNamespace"], loopId: string,
+  site: NonNullable<ReturnType<typeof locateCaret>>
+) => {
+  const scopeId = `for:${loopId}`;
+  const scope = namespace?.scopeIndex.scopes.get(scopeId);
+  const slot = namespace?.scopeIndex.forGroupIterationSlots.get(scopeId);
+  if (scope?.kind !== "forGroup" || scope.openingStatementIndex !== site.start ||
+      slot?.statementIndex !== site.start || slot.valueType?.kind !== "number" || !slot.nameSpan ||
+      site.logical.logicalText.slice(slot.nameSpan.start, slot.nameSpan.end) !== slot.name) return null;
+  const physical = physicalSpanForLogicalRange(site.map, site.logical, slot.nameSpan);
+  const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+  return token && classifyDslCaretHit(token,site.offset,site.map.source.length)!=="none"
+    ? {name:slot.name,token} : null;
+};
+
+const orderedModuleRangeBinderInstances = (
+  compiled: CompiledDslDocument, site: NonNullable<ReturnType<typeof locateCaret>>,
+  saved?: MultiDocumentSourceArtifact
+): readonly DslLocalRangeInspectionSite[] | null => {
+  const statements = saved?.parsed.statements ?? compiled.statements;
+  const ids = saved?.statementIdByStatementIndex ?? compiled.statementMap?.statementIdByStatementIndex;
+  const header = statements[site.start];
+  const definitionIndex = header?.enclosing?.statementIndex;
+  if (definitionIndex === undefined || statements[definitionIndex]?.kind !== "moduleDefinition" ||
+      header?.kind !== "element" || header.type !== "forGroup" || header.category !== "for" ||
+      !header.opensBlock || header.forSource !== undefined || header.forCarries?.length ||
+      !compiled.bindingVersions?.requiresExecutionOrdering) return null;
+  const loopId = ids?.get(site.start);
+  const definitionId = ids?.get(definitionIndex);
+  const definition = definitionId && (saved
+    ? compiled.moduleRuntimeContext?.definitionFor({documentId:saved.source.documentId,localIdentity:definitionId})
+    : compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(definitionId));
+  const materialization = compiled.moduleMaterialization;
+  if (!loopId || !definition || definition.statementIndex !== definitionIndex || !materialization) return null;
+  const projected = moduleRangeBinderToken(saved?.sourceLexicalNamespace ?? compiled.sourceLexicalNamespace, loopId, site);
+  if (!projected) return null;
+  return orderedProvenModuleSites(compiled, definition, 1, instance => {
+    const moduleInstanceId = instance.ids.at(-1);
+    if (!moduleInstanceId) return null;
+    const ownerElementId = materializedRuntimeElementId("moduleBody",[...instance.path,loopId]);
+    const origin = materialization.originByRuntimeElementId.get(ownerElementId);
+    const owner = compiled.moduleForGroupExecutionOwnerByElementId?.get(ownerElementId);
+    const sourceOrder = materialization.scalarExecutionPositionByRuntimeElementId?.get(ownerElementId);
+    if (origin?.kind !== "moduleBody" || origin.sourceStatementId !== loopId || origin.sourceStatementIndex !== site.start ||
+        origin.moduleDefinitionStatementId !== definition.statementId ||
+        !sameRuntimePath(origin.runtimeInstancePath ?? origin.instancePath,instance.path) ||
+        owner?.elementId !== ownerElementId || !owner.iterationBindingId || sourceOrder === undefined ||
+        (saved && (!sameQualifiedIdentity(origin.sourceIdentity,{documentId:saved.source.documentId,localIdentity:loopId}) ||
+          !sameQualifiedIdentity(origin.moduleDefinitionIdentity,definition.identity)))) return null;
+    return {ownerStatementId:owner.ownerStatementId,ownerElementId,scopeId:owner.scopeId,
+      iterationBindingId:owner.iterationBindingId,moduleInstanceId,requiresExecutionOrdering:true,sourceRevision:site.map.sourceRevision,
+      token:projected.token,expression:projected.name,selected:{kind:"binder",sourceOrder}};
+  });
 };
 
 /** Syntax-only preflight for showing the explicit caller-root chooser. */
@@ -2420,10 +2492,15 @@ export const isSavedModuleRangeConstCaret = (
   const site = locateCaretInSource(artifact.parsed.sourceMap, statements, caret);
   if (!site || site.end - site.start !== 1) return false;
   const declaration = statements[site.start];
+  if (declaration?.kind === "element" && declaration.type === "forGroup" && declaration.forSource === undefined &&
+      declaration.enclosing && statements[declaration.enclosing.statementIndex]?.kind === "moduleDefinition") {
+    const loop = artifact.statementIdByStatementIndex.get(site.start);
+    return !!loop && !!moduleRangeBinderToken(artifact.sourceLexicalNamespace,loop,site);
+  }
   const header = declaration?.enclosing && statements[declaration.enclosing.statementIndex];
   const definition = header?.enclosing && statements[header.enclosing.statementIndex];
   const spans = declaration?.kind === "typedDeclaration" && declaration.bindingKind === "const" &&
-    declaration.valueType?.kind === "number" && declaration.nameSpan && declaration.payloadSpans.initializer
+    primitive(declaration.valueType?.kind) && declaration.nameSpan && declaration.payloadSpans.initializer
     ? [declaration.nameSpan, declaration.payloadSpans.initializer] : [];
   return definition?.kind === "moduleDefinition" && header?.kind === "element" &&
     header.category === "for" && header.type === "forGroup" && header.forSource === undefined &&
@@ -2445,8 +2522,13 @@ export const queryDslSavedModuleRangeConstInstances = (
       artifact.parsed.sourceMap.source !== source.normalizedSource ||
       artifact.parsed.sourceMap.sourceRevision !== 0) return null;
   const site = locateCaretInSource(artifact.parsed.sourceMap, artifact.parsed.statements, caret);
-  const loopIndex = site && artifact.parsed.statements[site.start]?.enclosing?.statementIndex;
-  if (!site || site.end - site.start !== 1 || loopIndex == null) return null;
+  if (!site || site.end - site.start !== 1) return null;
+  const statement = artifact.parsed.statements[site.start];
+  if (statement?.kind === "element" && statement.type === "forGroup") {
+    return orderedModuleRangeBinderInstances(compiled,site,artifact);
+  }
+  const loopIndex = statement?.enclosing?.statementIndex;
+  if (loopIndex === undefined) return null;
   const authored = authoredLocalModuleRangeConst(compiled, site, loopIndex, artifact);
   return authored ? orderedModuleRangeConstInstances(compiled, authored) : null;
 };
