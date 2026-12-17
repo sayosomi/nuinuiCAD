@@ -7202,6 +7202,11 @@ describe("VS Code production document lifecycle", () => {
       "example {", "  instance Demo = Part(dx: 0)", "  instance Sibling = Part(dx: 40)",
       "  instance Foreign = Other(dx: 80)", "  point A = coordinate(x: 120, y: 0)", "}", ""
     ]).join("\n");
+    if (scope === "ExampleStructured") sourceText += [
+      "group Product {", "  instance OutputCopy = Part(dx: 80)", "}",
+      "layout Sheet {", "  place Product(at: (0, 0))", "}",
+      "svg Result(layout: Sheet, layers: [default], margin: 0)", ""
+    ].join("\n");
     if (scope === "ExampleStructuredWrong") sourceText = sourceText
       .replace("  group M {", "  line Wrong = segment(start: A, end: B)\n  group M {")
       .replace("[<?>, A, <?>]", "[<?>, Wrong, <?>]");
@@ -7319,7 +7324,8 @@ describe("VS Code production document lifecycle", () => {
       expect(doc.getText()).toBe(sourceText.slice(0, from) + ref + sourceText.slice(to));
       expect(doc.getText().match(/<\?>/g)).toHaveLength(1);
       if (scope === "ExampleStructured") {
-        const remaining = doc.getText().indexOf("<?>");
+        const afterFirst = doc.getText();
+        const remaining = afterFirst.indexOf("<?>");
         const left = doc.positionAt(remaining), right = doc.positionAt(remaining + 3);
         Object.assign(editor.selection, { anchor: left, active: right, start: left, end: right, isEmpty: false });
         await vi.waitFor(async () => expect(
@@ -7346,8 +7352,53 @@ describe("VS Code production document lifecycle", () => {
         expect(restored.errors).toEqual([]);
         for (const name of ["Internal", "Derived", "Transitive"]) {
           const matches = full.document.elements.filter(item => item.name === name);
-          expect(matches).toHaveLength(2);
+          expect(matches).toHaveLength(3);
           expect(matches.every(item => restored.computedGeometry.has(item.id))).toBe(true);
+        }
+
+        const preview = openOutputPreviewPanelFor(editor);
+        const rendered = mountOutputPreviewProducerFor(preview, rawMessageHandlerFor(preview));
+        try {
+          const button = await screen.findByRole("button", { name: "Export SVG" });
+          await waitFor(() => expect(button).toBeEnabled());
+          fireEvent.click(button);
+          await waitFor(() => expect(rendered.rendererMessages.some(message =>
+            message.type === "outputPreviewExportRequest" && message.documentVersion === doc.version)).toBe(true));
+          const emitted = rendered.rendererMessages.find(message => message.type === "outputPreviewExportRequest");
+          expect(emitted?.payload.kind).toBe("svg");
+          // Output only includes the placed Group's real instance, never the
+          // independent preview instances from Example.
+          expect(emitted?.payload.drawables).toMatchObject([
+            { name: "Internal", kind: "polyline", segments: [
+              { start: { x: 100, y: 0 }, end: { x: 80, y: 0 } },
+              { start: { x: 80, y: 0 }, end: { x: 100, y: 0 } }
+            ] },
+            { name: "Derived", kind: "polyline", segments: [
+              { start: { x: 100, y: 0 }, end: { x: 80, y: 0 } },
+              { start: { x: 80, y: 0 }, end: { x: 100, y: 0 } }
+            ] },
+            { name: "Guide", kind: "line", start: { x: 80, y: 0 }, end: { x: 100, y: 0 } }
+          ]);
+
+          await act(async () => {
+            doc.setSourceText(afterFirst);
+            doc.version++;
+            emitDocumentChange(doc, 1);
+          });
+          await waitFor(() => {
+            const availability = rendered.rendererMessages.findLast(message =>
+              message.type === "outputPreviewExportAvailability" && message.documentVersion === doc.version);
+            expect(availability).toMatchObject({ outputKey: null });
+            const current = screen.queryByRole("button", { name: "Export SVG" });
+            if (current) expect(current).toBeDisabled();
+          });
+          expect(doc.getText()).toBe(afterFirst);
+          expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, remaining + 3)).not.toBeNull();
+          expect(rendered.bridgeErrors).toEqual([]);
+        } finally {
+          rendered.mounted.unmount();
+          await Promise.all([...rendered.pending]);
+          preview.dispose();
         }
       }
 
