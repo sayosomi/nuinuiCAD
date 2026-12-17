@@ -242,7 +242,7 @@ export const createCanvasReferenceCopyFeature = ({
       (menuGeneration !== undefined && menuGeneration !== available)) return;
     await start({ proof, id: nextId++, phase: "opening" });
   };
-  const receive = async (message: Exclude<CanvasReferenceCopyFromWebview, { type: "canvasReferenceCopyProof" | "canvasReferenceCopyBatchProof" }>): Promise<void> => {
+  const receive = async (message: Exclude<CanvasReferenceCopyFromWebview, { type: "canvasReferenceCopyProof" | "canvasReferenceCopyBatchProof" | "canvasReferenceCopyStaleCandidates" }>): Promise<void> => {
     if (message.type === "canvasReferenceCopyCancel" && pendingBatch?.id === message.requestId &&
         pendingBatch.generation === message.generation) {
       cancel();

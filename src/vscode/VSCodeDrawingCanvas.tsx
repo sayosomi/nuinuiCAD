@@ -17,6 +17,7 @@ import {
 } from "../model/referencePickCandidates";
 import { canvasReferenceArrayPreviewIsReadable, canvasReferenceCopyPopupFits, sameLiveGeneratedCopyAuthority, useVSCodeCanvasReferenceCopy, type CanvasReferenceCopyPreparation } from "./useVSCodeCanvasReferenceCopy";
 import { VSCodeCanvasReferenceCopyPopup } from "./VSCodeCanvasReferenceCopyPopup";
+import { CanvasOverlapCandidateMenu } from "../components/CanvasOverlapCandidateMenu";
 import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import { canvasImageSourceUrl } from "./canvasImageResources";
 import type { CanvasRefusalDisplayIdentity, VscodeCanvasGraphCommitAuthority, VscodeCanvasImageResources } from "./protocol";
@@ -1401,15 +1402,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       hiddenLayers: typeof copyHiddenLayerIds;
       showPoints: boolean;
     } | null>(null);
-    const staleCopyMember = staleCopySubject !== null && evaluation.computedGeometry.has(staleCopySubject.elementId);
-    const staleCopyPreparation = useMemo<CanvasReferenceCopyPreparation | null>(() => {
-      if (staleCopyFrame && staleCopySubject?.frame === staleCopyFrame &&
-          staleCopySubject.hiddenLayers === copyHiddenLayerIds && staleCopySubject.showPoints === showCanvasPoints &&
-          referenceCopyReady && staleCopyMember && multiDocumentRuntimePresentation &&
+    const prepareStaleCopy = useCallback((id: string): CanvasReferenceCopyPreparation | null => {
+      if (staleCopyFrame && referenceCopyReady && evaluation.computedGeometry.has(id) && multiDocumentRuntimePresentation &&
           documentVersion === staleCopyFrame.documentVersion && hostRootDocumentId === staleCopyFrame.hostDocumentUri &&
           surfaceFeedbackIncarnationId === staleCopyFrame.incarnationId) {
         const runtime = multiDocumentRuntimePresentation;
-        const id = staleCopySubject.elementId;
         const provenance = runtime.sourceOwnership;
         if (provenance?.rootDocumentId !== runtime.rootDocumentId || provenance.graphRevision !== runtime.graphRevision ||
             provenance.rootSourceRevision !== runtime.rootSourceRevision) return null;
@@ -1430,8 +1427,19 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         } };
       }
       return null;
-    }, [documentVersion, copyHiddenLayerIds, hostRootDocumentId, multiDocumentRuntimePresentation, referenceCopyReady,
-      showCanvasPoints, sourceText, staleCopyFrame, staleCopyMember, staleCopySubject, surfaceFeedbackIncarnationId]);
+    }, [documentVersion, copyHiddenLayerIds, evaluation.computedGeometry, hostRootDocumentId, multiDocumentRuntimePresentation,
+      referenceCopyReady, sourceText, staleCopyFrame, surfaceFeedbackIncarnationId]);
+    const staleCopyPreparation = useMemo(() => staleCopySubject && staleCopySubject.frame === staleCopyFrame &&
+      staleCopySubject.hiddenLayers === copyHiddenLayerIds && staleCopySubject.showPoints === showCanvasPoints
+      ? prepareStaleCopy(staleCopySubject.elementId) : null,
+    [copyHiddenLayerIds, prepareStaleCopy, showCanvasPoints, staleCopyFrame, staleCopySubject]);
+    const [staleCopyChoices, setStaleCopyChoices] = useState<{
+      ids: readonly string[]; anchor: { x: number; y: number }; activeIndex: number;
+    } | null>(null);
+    const staleChoiceRound = useRef(0);
+    const staleChoiceIndex = useRef(0);
+    const staleChoicePending = useRef(false);
+    const staleChoiceMenuLive = useRef(false);
     const prepareOrdinaryCopy = useCallback((selectedElementId: string, forBatch = false): CanvasReferenceCopyPreparation | null => {
       if (!postCanvasReferenceCopy || !copySurfaceCurrent || documentVersion === null || !hostRootDocumentId ||
           !surfaceFeedbackIncarnationId || (!forBatch && !copyFrameCurrent)) return null;
@@ -1876,22 +1884,117 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         ui.selectedElementId === null && ui.selectedElementIds.length === 0 && !ui.activePickModeSession &&
         !referencePickActiveRef.current && drawingCanvasRef.current?.isCanvasEmptyCopyReady?.());
     }, [hasEmptyCopyFocus]);
-    const { currentPreparation: currentReferenceCopyPreparation, retire: retireReferenceCopy } = referenceCopy;
+    const { currentPreparation: currentReferenceCopyPreparation, retire: retireReferenceCopy, probeStaleCandidates } = referenceCopy;
     const selectStaleReference = useCallback((elementId: string | null) => {
+      staleChoiceRound.current++;
+      staleChoicePending.current = false;
+      staleChoiceMenuLive.current = false;
+      staleChoiceIndex.current = 0;
       retireReferenceCopy();
+      setStaleCopyChoices(null);
       setStaleCopySubject(elementId === null || !staleCopyFrame ? null : {
         frame: staleCopyFrame, elementId, hiddenLayers: copyHiddenLayerIds, showPoints: showCanvasPoints
       });
     }, [copyHiddenLayerIds, retireReferenceCopy, showCanvasPoints, staleCopyFrame]);
+    const examineStaleReferenceHits = useCallback((ids: readonly string[], anchor: { x: number; y: number }) => {
+      selectStaleReference(ids.length === 1 ? ids[0]! : null);
+      if (!staleCopyFrame || ids.length < 2) return;
+      const candidates = ids.flatMap(id => {
+        const prepared = drawingCanvasRef.current?.isStaleReferenceCopyElementVisible?.(id) ? prepareStaleCopy(id) : null;
+        return prepared ? [prepared] : [];
+      });
+      const round = staleChoiceRound.current;
+      staleChoicePending.current = true;
+      probeStaleCandidates(candidates, eligible => {
+        if (staleChoiceRound.current !== round) return;
+        staleChoicePending.current = false;
+        if (isEditableFocusTarget(document.activeElement) ||
+            !candidates.every(candidate => isCanvasReferenceCopyAuthorityCurrent?.(candidate.identity)) ||
+            !eligible.every(id => drawingCanvasRef.current?.isStaleReferenceCopyElementVisible?.(id))) return;
+        if (eligible.length === 1) selectStaleReference(eligible[0]!);
+        else if (eligible.length > 1) {
+          staleChoiceMenuLive.current = true;
+          setStaleCopyChoices({ ids: eligible, anchor, activeIndex: 0 });
+        }
+      });
+    }, [isCanvasReferenceCopyAuthorityCurrent, prepareStaleCopy, probeStaleCandidates, selectStaleReference, staleCopyFrame]);
     useLayoutEffect(() => {
-      setStaleCopySubject(null);
-      if (!staleCopyFrame) return;
+      if (!staleCopyFrame) {
+        staleChoiceRound.current++;
+        staleChoicePending.current = false;
+        staleChoiceMenuLive.current = false;
+        setStaleCopySubject(null);
+        setStaleCopyChoices(null);
+        return;
+      }
+      selectStaleReference(null);
       const onVisibility = () => {
         if (document.visibilityState === "hidden") selectStaleReference(null);
       };
+      const onBlur = () => { if (staleChoicePending.current) selectStaleReference(null); };
+      const onProbeOutside = (event: Event) => {
+        const viewport = canvasFocusRef.current;
+        if (!staleChoicePending.current || !viewport || !(event.target instanceof Node) || viewport.contains(event.target)) return;
+        selectStaleReference(null);
+      };
       document.addEventListener("visibilitychange", onVisibility);
-      return () => document.removeEventListener("visibilitychange", onVisibility);
-    }, [selectStaleReference, staleCopyFrame]);
+      document.addEventListener("focusin", onProbeOutside);
+      document.addEventListener("pointerdown", onProbeOutside, true);
+      window.addEventListener("blur", onBlur);
+      return () => {
+        document.removeEventListener("visibilitychange", onVisibility);
+        document.removeEventListener("focusin", onProbeOutside);
+        document.removeEventListener("pointerdown", onProbeOutside, true);
+        window.removeEventListener("blur", onBlur);
+      };
+    }, [canvasFocusRef, selectStaleReference, staleCopyFrame, referenceCopyReady, sourceText]);
+    const staleChoicesOpen = staleCopyChoices !== null;
+    useEffect(() => {
+      if (!staleChoicesOpen) return;
+      const outside = (event: Event) => {
+        if (staleChoiceMenuLive.current &&
+            (!(event.target instanceof Element) || !event.target.closest(".canvas-overlap-candidate-menu--stale-reference")))
+          selectStaleReference(null);
+      };
+      const onBlur = () => { if (staleChoiceMenuLive.current) selectStaleReference(null); };
+      document.addEventListener("focusin", outside);
+      document.addEventListener("pointerdown", outside, true);
+      window.addEventListener("blur", onBlur);
+      return () => {
+        document.removeEventListener("focusin", outside);
+        document.removeEventListener("pointerdown", outside, true);
+        window.removeEventListener("blur", onBlur);
+      };
+    }, [selectStaleReference, staleChoicesOpen]);
+    useLayoutEffect(() => {
+      if (!staleChoicesOpen) return;
+      // The measured popup starts hidden; native div autoFocus is not reliable.
+      const frame = window.requestAnimationFrame(() => {
+        if (!staleChoiceMenuLive.current) return;
+        const menu = canvasFocusRef.current?.querySelector<HTMLElement>(".canvas-overlap-candidate-menu--stale-reference");
+        if (menu && window.getComputedStyle(menu).visibility !== "hidden" && window.getComputedStyle(menu).display !== "none")
+          menu.focus({ preventScroll: true });
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }, [canvasFocusRef, staleChoicesOpen]);
+    const activateStaleCopyChoice = useCallback((index: number) => {
+      const id = staleCopyChoices?.ids[index];
+      const prepared = id && prepareStaleCopy(id);
+      const selected = id && prepared && isCanvasReferenceCopyAuthorityCurrent?.(prepared.identity) &&
+        drawingCanvasRef.current?.isStaleReferenceCopyElementVisible?.(id) ? id : null;
+      selectStaleReference(selected);
+      canvasFocusRef.current?.focus({ preventScroll: true });
+    }, [canvasFocusRef, isCanvasReferenceCopyAuthorityCurrent, prepareStaleCopy, selectStaleReference, staleCopyChoices]);
+    const staleCopyChoiceRows = useMemo(() => {
+      if (!staleCopyChoices) return [];
+      const rows = staleCopyChoices.ids.map(id => {
+        const geometry = evaluation.computedGeometry.get(id);
+        return { id, name: geometry?.name ?? null, detail: geometry?.kind ?? "" };
+      });
+      return rows.map((row, index) =>
+        rows.some(other => other.id !== row.id && other.name === row.name && other.detail === row.detail)
+          ? { ...row, detail: `${row.detail} · ${index + 1}` } : row);
+    }, [evaluation.computedGeometry, staleCopyChoices]);
     const staleCopyHighlight = referenceCopy.available?.identity.staleGraph &&
       referenceCopy.available.identity === copyPreparation?.identity
       ? referenceCopy.available.identity.runtimeElementId : null;
@@ -2463,7 +2566,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       } : undefined,
       staleReferenceCopy: staleCanvasPresentation && !canvasModalMode ? {
         highlightedElementId: staleCopyHighlight,
-        onSelect: selectStaleReference
+        onSelect: selectStaleReference,
+        onInspect: examineStaleReferenceHits
       } : undefined,
       publishCanvasContextMenu: ({ kind, pointer, selectionPriorityEligible }) => {
         const viewport = canvasFocusRef.current;
@@ -2799,6 +2903,49 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       ) : undefined,
       renderHostOverlay: (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <>
+          {staleCopyChoices && staleCopyFrame ? (
+            <CanvasOverlapCandidateMenu
+              anchor={staleCopyChoices.anchor}
+              candidates={staleCopyChoiceRows}
+              activeIndex={staleCopyChoices.activeIndex}
+              viewportSize={viewportSize}
+              visibleTopInset={layout.canvasModeChromeHeight}
+              className="canvas-overlap-candidate-menu--stale-reference"
+              idPrefix="stale-reference-copy-candidate"
+              ariaLabel={canvasPresentationAdapter.text("canvas.staleReferenceCopy.candidates",
+                document.documentElement.lang.startsWith("ja") ? "コピーする図形を選択" : "Choose geometry to copy")}
+              autoFocus
+              onFocusViewport={() => {}}
+              onActivate={activateStaleCopyChoice}
+              onOptionPreview={(index, input, active) => {
+                if (input !== "focus" || !active || !staleChoiceMenuLive.current) return;
+                staleChoiceIndex.current = index;
+                setStaleCopyChoices(current => current ? { ...current, activeIndex: index } : null);
+              }}
+              onKeyDown={event => {
+                if (!["ArrowUp", "ArrowDown", "Enter", "Escape"].includes(event.key)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                const focusedOption = event.target instanceof Element ? event.target.closest('[role="option"]') : null;
+                const focusedIndex = focusedOption && event.currentTarget.contains(focusedOption)
+                  ? staleCopyChoices.ids.findIndex(id => focusedOption.id === `stale-reference-copy-candidate-${id}`) : -1;
+                const currentIndex = focusedIndex >= 0 ? focusedIndex : staleChoiceIndex.current;
+                if (event.key === "Escape") {
+                  selectStaleReference(null);
+                  canvasFocusRef.current?.focus({ preventScroll: true });
+                } else if (event.key === "Enter") {
+                  activateStaleCopyChoice(currentIndex);
+                } else {
+                  const offset = event.key === "ArrowUp" ? -1 : 1;
+                  const count = staleCopyChoices.ids.length;
+                  const activeIndex = (currentIndex + offset + count) % count;
+                  if (focusedOption) event.currentTarget.focus({ preventScroll: true });
+                  staleChoiceIndex.current = activeIndex;
+                  setStaleCopyChoices(current => current ? { ...current, activeIndex } : null);
+                }
+              }}
+            />
+          ) : null}
           {staleCopyHighlight || staleCopyRefused ? (
             <div role="status" data-stale-reference-copy-selection={staleCopyHighlight ?? undefined}
               data-stale-reference-copy-refused={staleCopyRefused ? true : undefined} style={{
@@ -2987,7 +3134,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       currentSelectionGeneration,
       staleCopyHighlight,
       staleCopyRefused,
-      selectStaleReference,
+      selectStaleReference, examineStaleReferenceHits, staleCopyChoices, staleCopyChoiceRows, activateStaleCopyChoice, staleCopyFrame,
       copySelectionIsCurrent,
       restoreReferenceCopyFocus,
       coordinatePointConversionSession,

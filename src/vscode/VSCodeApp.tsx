@@ -2848,7 +2848,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         });
         return;
       }
-      if (message.type === "canvasReferenceCopyProofResult" || message.type === "canvasReferenceCopyOpen" ||
+      if (message.type === "canvasReferenceCopyProofResult" || message.type === "canvasReferenceCopyStaleCandidatesResult" ||
+        message.type === "canvasReferenceCopyOpen" ||
         message.type === "canvasReferenceCopyConfirm" || message.type === "canvasReferenceCopyFinish" ||
         message.type === "canvasReferenceCopyCollectBatch") {
         const receive = drawingCanvasRef.current?.receiveCanvasReferenceCopy;

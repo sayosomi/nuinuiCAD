@@ -7615,6 +7615,365 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
+  it.each(["original", "native pointer fallback", "non-overlap", "two proven", "overflow", "pending layer", "pending Source", "pending dependency", "pending recovery"] as const)("#2037 C05 warm retained copy (%s)", async variant => {
+    const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-stale-renderer-")));
+    const rootPath = join(folder, "stage8.nui");
+    const libraryPath = join(folder, "mini_lib.nui");
+    const original = "nui 1\n\nimport \"./mini_lib.nui\" as lib\n\npoint Base = coordinate(x: 0, y: 0)\ninstance N = lib::Marker(origin: Base)\nline Visible = segment(start: Base, end: (80, 0))\nline Probe = segment(start: Visible#start, end: (120, 0))\n";
+    const overflow = variant === "overflow";
+    const pendingScenario = variant.startsWith("pending ");
+    const source = variant === "non-overlap" ? original.replace("(120, 0)", "(120, 40)") :
+      variant === "two proven" || pendingScenario
+        ? original.replace("line Probe", "line Sibling = segment(start: Base, end: (60, 0))\nline Probe")
+        : overflow ? original + Array.from({ length: 23 }, (_, i) =>
+          `line Probe${i + 1} = segment(start: Visible#start, end: (120, 0))\n`).join("") : original;
+    const broken = overflow ? source.replaceAll("Visible#start", "Missing") : source.replace("Visible#start", "Missing");
+    const library = "nui 1\n\nexport module Marker(origin: point) {\n  point Tip = offset(from: origin, dx: 10, dy: 20)\n  export {\n    Tip: Tip,\n  }\n}\n";
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    type TestPoint = { x: number; y: number };
+    const strokes: { from: TestPoint; to: TestPoint; width: number }[] = [];
+    let from: TestPoint | undefined, to: TestPoint | undefined;
+    const restore = [
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500),
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400),
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+        x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+      } as DOMRect),
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({ lineWidth: 0 }, {
+        get: (target, key) => {
+          switch (key) {
+            case "measureText": return (value: string) => ({ width: value.length * 6 });
+            case "beginPath": return () => { from = undefined; to = undefined; };
+            case "moveTo": return (x: number, y: number) => { from = { x, y }; };
+            case "lineTo": return (x: number, y: number) => { to = { x, y }; };
+            case "stroke": return () => { if (from && to) strokes.push({ from, to, width: target.lineWidth }); };
+            default: return Reflect.get(target, key) ?? (() => undefined);
+          }
+        }
+      }) as unknown as CanvasRenderingContext2D)
+    ];
+    const resizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true, writable: true, value: class { observe() {} disconnect() {} }
+    });
+    const previousApi = vscodeWebviewApi();
+    let mounted: ReturnType<typeof render> | undefined;
+    let panel: TestPanel | undefined;
+    const pending = new Set<Promise<void>>();
+    const errors: unknown[] = [];
+    const nativeBoundary = variant === "native pointer fallback" ? document.createElement("div") : undefined;
+    const blockReact = (event: Event) => event.stopImmediatePropagation();
+    if (nativeBoundary) {
+      document.body.append(nativeBoundary);
+      nativeBoundary.addEventListener("pointerdown", blockReact);
+      nativeBoundary.addEventListener("pointerup", blockReact);
+    }
+    try {
+      await writeFile(rootPath, source);
+      await writeFile(libraryPath, library);
+      const doc = documentFor(rootPath, `file://${rootPath}`, source);
+      doc.languageId = "nui";
+      const editor = editorFor(doc);
+      mocks.evaluateRust = rust.evaluateInput;
+      mocks.writeReferenceClipboard.mockClear();
+      setup(false, editor, [doc], undefined, () => { registry.start(); graphHost.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      panel = openPanelFor(editor);
+      const handle = messageHandlerFor(panel);
+      const requests: VscodeToExtensionMessage[] = [];
+      const replies: ExtensionToVscodeMessage[] = [];
+      let holdCandidates = false;
+      let heldCandidates: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyStaleCandidatesResult" }> | undefined;
+      const deliver = (message: ExtensionToVscodeMessage) => {
+        const data = JSON.parse(JSON.stringify(message));
+        queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+      };
+      panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        replies.push(message);
+        if (holdCandidates && message.type === "canvasReferenceCopyStaleCandidatesResult") heldCandidates = message;
+        else deliver(message);
+        return Promise.resolve(true);
+      });
+      const api: VscodeWebviewApi = { postMessage: message => {
+        requests.push(message);
+        const operation = handle(JSON.parse(JSON.stringify(message))).catch(error => { errors.push(error); });
+        pending.add(operation);
+        void operation.then(() => pending.delete(operation));
+      } };
+      setVscodeWebviewApi(api);
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+        "../../src/vscode/VSCodeApp.tsx?issue1743-stale-real-canvas"
+      );
+      mounted = render(createElement(VSCodeApp, { api }), nativeBoundary ? { container: nativeBoundary } : undefined);
+      const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
+      Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+      const changeSource = async (text: string) => act(async () => {
+        doc.version += 1;
+        doc.isDirty = true;
+        doc.setSourceText(text);
+        emitDocumentChange(doc);
+      });
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: doc.version })));
+      await changeSource(broken);
+      await vi.waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
+        type: "rustEvaluationResponse", staleIncarnationId: expect.any(String)
+      })));
+      const oldPublication = replies.findLast(message => message.type === "multiDocumentGraphPublication" &&
+        message.status === "current" && message.canvasRuntime?.staleForCurrent);
+      if (oldPublication?.type !== "multiDocumentGraphPublication" || oldPublication.status !== "current") throw Error("missing stale frame");
+      const oldElements = oldPublication.canvasRuntime!.preparedRustEvaluation.input.elements;
+      const visible = oldElements.find(element => element.name === "Visible")!.id;
+      const tip = oldElements.find(element => element.name === "Tip")!.id;
+      const probe = oldElements.find(element => element.name === "Probe")!.id;
+      const before = useCadUiStore.getState();
+      const requestCount = () => requests.filter(message => message.type === "rustEvaluationRequest").length;
+      const screenPoint = (x: number, y: number) =>
+        worldToScreen({ x, y }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+      const visibleStroke = () => strokes.findLast(stroke =>
+        stroke.from.x === screenPoint(0, 0).x && stroke.from.y === screenPoint(0, 0).y &&
+        stroke.to.x === screenPoint(80, 0).x && stroke.to.y === screenPoint(80, 0).y);
+      await vi.waitFor(() => {
+        const stroke = visibleStroke();
+        if (!stroke) throw Error("missing visible line paint");
+        return stroke.width;
+      });
+      const rustCount = requestCount();
+      const compilerCount = { ...copyCompilerTrace };
+      const click = async (x: number, y: number, dragX = 0) => {
+        const point = screenPoint(x, y);
+        if (nativeBoundary) {
+          // The actual Electron fallback still owns the pointer if propagation
+          // stops before React's delegated listener. Click the rendered Tip
+          // circle so this also preserves the real SVG event target.
+          const hit = x === 10 && y === 20
+            ? [...viewport.querySelectorAll("circle.overlay-draggable-point")].find(circle =>
+                Number(circle.getAttribute("cx")) === point.x && Number(circle.getAttribute("cy")) === point.y)
+            : viewport;
+          if (!hit) throw new Error("Missing the rendered Tip SVG target");
+          await act(async () => {
+            fireEvent.pointerDown(hit, { clientX: point.x, clientY: point.y, pointerId: 1, button: 0, buttons: 1 });
+          });
+          await act(async () => {
+            if (dragX) fireEvent.pointerMove(hit, { clientX: point.x + dragX, clientY: point.y, pointerId: 1, button: 0, buttons: 1 });
+            fireEvent.pointerUp(hit, { clientX: point.x + dragX, clientY: point.y, pointerId: 1, button: 0, buttons: 0 });
+          });
+        } else await act(async () => {
+          fireEvent.pointerDown(viewport, { clientX: point.x, clientY: point.y, pointerId: 1, button: 0, buttons: 1 });
+          if (dragX) fireEvent.pointerMove(viewport, { clientX: point.x + dragX, clientY: point.y, pointerId: 1, button: 0, buttons: 1 });
+          fireEvent.pointerUp(viewport, { clientX: point.x + dragX, clientY: point.y, pointerId: 1, button: 0, buttons: 0 });
+        });
+        return point;
+      };
+      const cue = () => mounted!.container.querySelector("[data-stale-reference-copy-selection]");
+      const assertSelection = async (id: string, phase: string) => {
+        await vi.waitFor(() => expect(cue()?.getAttribute("data-stale-reference-copy-selection"), phase).toBe(id));
+        expect(cue()?.textContent).toMatch(/Unverified/i);
+        expect(useCadUiStore.getState().selectedElementIds).toEqual(before.selectedElementIds);
+        expect(latestContextValueFor("nuinuiCAD.canvasCanExplainMissingDefinition")).toBe(false);
+      };
+      const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
+      const open = async (context?: object) => act(async () => { await (context ? command(context) : command()); });
+      const chooseReference = async (identity: string, label: "start" | "Body") => {
+        const popup = await screen.findByRole("tree", { name: "Copy Reference" });
+        const item = await findCopyReferenceLeaf(popup, identity, label);
+        await act(async () => { fireEvent.click(item); });
+        await vi.waitFor(() => expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull());
+      };
+      const optionsMenu = () => screen.queryByRole("listbox", { name: "Choose geometry to copy" });
+      const candidateRequests = () => requests.filter(m => m.type === "canvasReferenceCopyStaleCandidates");
+      const candidateReplies = () => replies.filter(m => m.type === "canvasReferenceCopyStaleCandidatesResult");
+      await click(10, 20);
+      await assertSelection(tip, "unobstructed imported point");
+      await open();
+      await chooseReference("N.Tip", "Body");
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("N.Tip");
+      mocks.writeReferenceClipboard.mockClear();
+
+      await click(100, variant === "non-overlap" ? 100 / 3 : 0);
+      if (overflow) await vi.waitFor(() => expect(candidateReplies().at(-1)?.eligibleIds).toEqual([]));
+      else await vi.waitFor(() => expect(replies.findLast(m => m.type === "canvasReferenceCopyProofResult"))
+        .toMatchObject({ leaves: [] }));
+      expect(cue()).toBeNull();
+      expect(optionsMenu()).toBeNull();
+      await open();
+      expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+
+      if (pendingScenario) {
+        holdCandidates = true;
+        await click(40, 0);
+        await vi.waitFor(() => expect(heldCandidates?.eligibleIds).toHaveLength(2));
+        const late = heldCandidates!;
+        let expectedSource = broken;
+        if (variant === "pending layer") {
+          await act(async () => useCadUiStore.getState().toggleCanvasLayerVisibility(DEFAULT_SOURCE_LAYER_ID));
+        } else if (variant === "pending Source") {
+          expectedSource = broken + "\n// replaced stale authority";
+          await changeSource(expectedSource);
+        } else if (variant === "pending recovery") {
+          expectedSource = source;
+          await changeSource(source);
+          await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+            type: "canvasFrameDrawn", documentVersion: doc.version
+          })));
+        } else {
+          const publicationOffset = replies.length;
+          await writeFile(libraryPath, library.replace("dy: 20", "dy: 21"));
+          await act(async () => {
+            const watcher = mocks.savedFileWatchers[0]?.change;
+            if (!watcher) throw Error("missing real saved dependency watcher");
+            watcher(testUri(`file://${libraryPath}`, libraryPath, "file"));
+          });
+          await vi.waitFor(() => expect(replies.slice(publicationOffset).some(message =>
+            message.type === "multiDocumentGraphPublication" && (message.status !== "current" ||
+              message.graph.revision > oldPublication.graph.revision))).toBe(true));
+        }
+        holdCandidates = false;
+        await act(async () => { deliver(late); });
+        expect(optionsMenu()).toBeNull();
+        expect(cue()).toBeNull();
+        await open();
+        expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+        expect(doc.getText()).toBe(expectedSource);
+        expect(errors).toEqual([]);
+        return;
+      }
+      if (variant === "two proven") {
+        const sibling = oldElements.find(element => element.name === "Sibling")!.id;
+        holdCandidates = true;
+        await click(40, 0);
+        await vi.waitFor(() => expect(heldCandidates?.eligibleIds).toEqual([sibling, visible]));
+        const request = candidateRequests().at(-1)!;
+        expect(request.identities.map(member => member.runtimeElementId)).toEqual([probe, sibling, visible]);
+        const repliesBeforeForgery = candidateReplies().length;
+        await act(async () => {
+          // A replay cannot refresh usable eligibility, and malformed requests
+          // cannot reserve a newer generation or supply another frame's member.
+          await handle(request);
+          await handle({ ...request, generation: request.generation + 100, incarnationId: "wrong-incarnation" });
+          await handle({ ...request, generation: request.generation + 100,
+            identities: request.identities.map((identity, index) => ({
+              ...identity, generation: request.generation + 100,
+              staleGraph: { ...identity.staleGraph!, oldSourceRevision: identity.staleGraph!.oldSourceRevision + index }
+            })) });
+        });
+        expect(candidateReplies()).toHaveLength(repliesBeforeForgery);
+        expect(cue()).toBeNull();
+        expect(optionsMenu()).toBeNull();
+        await open();
+        expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+        const held = heldCandidates!;
+        await act(async () => {
+          deliver({ ...held, generation: held.generation + 1 });
+          deliver({ ...held, incarnationId: "wrong-incarnation" });
+        });
+        expect(optionsMenu()).toBeNull();
+        await act(async () => { fireEvent.keyDown(viewport, { key: "Escape" }); });
+        await act(async () => { deliver(held); });
+        expect(optionsMenu()).toBeNull();
+        expect(cue()).toBeNull();
+
+        heldCandidates = undefined;
+        await click(40, 0);
+        await vi.waitFor(() => expect(heldCandidates).toBeDefined());
+        await act(async () => { deliver({ ...heldCandidates!, eligibleIds: ["unrequested"] }); });
+        expect(optionsMenu()).toBeNull();
+        const canceled = heldCandidates!;
+        await click(-60, 50);
+        holdCandidates = false;
+        await act(async () => { deliver(canceled); });
+        expect(optionsMenu()).toBeNull();
+        expect(cue()).toBeNull();
+
+        await click(40, 0);
+        const menu = await screen.findByRole("listbox", { name: "Choose geometry to copy" });
+        expect(within(menu).getAllByRole("option").map(row => row.querySelector("strong")?.textContent))
+          .toEqual(["Sibling", "Visible"]);
+        expect(cue()).toBeNull();
+        await open();
+        expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+        await act(async () => { fireEvent.keyDown(menu, { key: "Escape" }); });
+        expect(optionsMenu()).toBeNull();
+        expect(cue()).toBeNull();
+
+        await click(40, 0);
+        const keyboardMenu = await screen.findByRole("listbox", { name: "Choose geometry to copy" });
+        await vi.waitFor(() => expect(document.activeElement).toBe(keyboardMenu));
+        await act(async () => {
+          fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+          fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+        });
+        await assertSelection(visible, "keyboard confirmed Visible");
+        expect(optionsMenu()).toBeNull();
+        await open();
+        await chooseReference("Visible", "start");
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible#start");
+        mocks.writeReferenceClipboard.mockClear();
+
+        await click(40, 0);
+        const tabMenu = await screen.findByRole("listbox", { name: "Choose geometry to copy" });
+        const secondOption = within(tabMenu).getByRole("option", { name: /Visible/ });
+        await vi.waitFor(() => expect(document.activeElement).toBe(tabMenu));
+        // jsdom cannot perform native Tab traversal; focus its second actual
+        // button, then deliver Enter to that active element independently.
+        await act(async () => { secondOption.focus(); });
+        expect(document.activeElement).toBe(secondOption);
+        await act(async () => { fireEvent.keyDown(document.activeElement!, { key: "Enter" }); });
+        await assertSelection(visible, "focused second option confirmed Visible");
+        await open();
+        await chooseReference("Visible", "start");
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible#start");
+        mocks.writeReferenceClipboard.mockClear();
+
+        await click(40, 0);
+        const mouseMenu = await screen.findByRole("listbox", { name: "Choose geometry to copy" });
+        await act(async () => { fireEvent.click(within(mouseMenu).getByRole("option", { name: /Sibling/ })); });
+        await assertSelection(sibling, "mouse confirmed Sibling");
+        await open();
+        await chooseReference("Sibling", "start");
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Sibling#start");
+      } else {
+        await click(40, 0);
+        await assertSelection(visible, "only proven overlapping geometry selects directly");
+        if (overflow) {
+          expect(candidateRequests().slice(-2).map(request => request.identities.length)).toEqual([24, 1]);
+          expect(candidateReplies().slice(-2).map(reply => reply.eligibleIds)).toEqual([[], [visible]]);
+        } else if (variant === "original" || nativeBoundary) {
+          expect(candidateRequests().at(-1)?.identities.map(member => member.runtimeElementId)).toEqual([probe, visible]);
+          expect(candidateReplies().at(-1)?.eligibleIds).toEqual([visible]);
+        } else expect(candidateRequests()).toEqual([]);
+        expect(optionsMenu()).toBeNull();
+        await open();
+        await chooseReference("Visible", "start");
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible#start");
+      }
+
+      expect(requestCount()).toBe(rustCount);
+      expect(copyCompilerTrace).toEqual(compilerCount);
+      expect(doc.getText()).toBe(broken);
+      expect(errors).toEqual([]);
+      expect(useCadUiStore.getState().selectedElementIds).toEqual(before.selectedElementIds);
+      expect(requests.some(message => message.type === "canvasCommit" || message.type === "canvasHistoryRequest")).toBe(false);
+    } finally {
+      mounted?.unmount();
+      nativeBoundary?.remove();
+      setVscodeWebviewApi(previousApi);
+      panel?.dispose();
+      graphHost.dispose();
+      rust.dispose();
+      await Promise.allSettled(pending);
+      restore.forEach(spy => spy.mockRestore());
+      if (resizeObserver) Object.defineProperty(globalThis, "ResizeObserver", resizeObserver);
+      else Reflect.deleteProperty(globalThis, "ResizeObserver");
+      await rm(folder, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it.each((["point", "line", "path"] as const).flatMap(kind => ([false, true] as const).map(pub => ({ kind, pub }))))("#2562 independent Webview IDs copy a definition-scoped $kind (public $pub) from the current import-free Example", async ({ kind, pub }) => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2540-local-")));
     const rootPath = join(directory, "root.nui");
