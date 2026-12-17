@@ -34,6 +34,32 @@ const geometryBase = [
   "arc Curve = arc(center: A, radius: 10, start: 0, end: 90, direction: @counterclockwise)"
 ];
 
+describe("range-source completion", () => {
+  it("completes the value-for source without replacing the binder or body", () => {
+    const source = ["nui 1", "const values: number[] = for i in ra { i * 10 }"].join("\n");
+    const result = queryAt(source, "in ra");
+    const range = result?.replacementRange;
+    expect(range && source.slice(range.from, range.to)).toBe("ra");
+    const candidate = result?.candidates.find(item => item.label.startsWith("range(min:"));
+    expect(candidate).toBeDefined();
+    const completed = source.slice(0, range!.from) +
+      dslCompletionInsertionTextFor(candidate!, result!.category, range!, source) + source.slice(range!.to);
+    expect(completed).toBe("nui 1\nconst values: number[] = for i in range(min: 0, max: 0, step: 1) { i * 10 }");
+    expect(compile(completed).diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  });
+
+  it("does not propose a range for records, plain bindings or an existing call", () => {
+    for (const line of [
+      "const values: Item[] = for i in ra { i }",
+      "const value: number = ra",
+      "const values: number[] = for i in range(min: 0, max: 0, step: 1) { i }"
+    ]) {
+      const source = ["nui 1", "record Item(n: number)", line].join("\n");
+      expect(labels(queryAt(source, "ra")).every(label => !label.startsWith("range(min:"))).toBe(true);
+    }
+  });
+});
+
 describe("geometry array expected-type completion", () => {
   it("filters inline members by point/line/path interface", () => {
     const strict = [...geometryBase, "const strict: line[] = []"].join("\n");

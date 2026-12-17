@@ -49,7 +49,7 @@ import { typedGeometryPropertyCompletionContextAt } from "./dslTypedGeometryProp
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { parseNameWithModifiers } from "./dslCallParser";
 import { parseDslTypedDeclarationStatement, scanDslTypedDeclarationHeader } from "./dslDeclarationParser";
-import { isDslGeometryValueType } from "./dslValueTypes";
+import { dslRequiredValueTypeOf, isDslGeometryValueType, isDslScalarValueType } from "./dslValueTypes";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 
 export type DslCompletionContext =
@@ -156,6 +156,20 @@ const recoverableTemplateHole = (code: string, text: DslSpan, open: DslSpan, pos
   const quoted = scanScalarLiteral(code, { start: operandStart, end: text.end });
   const quoteEnd = quoted.kind === "string" ? quoted.span.end - 1 : null;
   return { start: open.start, end: quoteEnd !== null && pos <= quoteEnd ? quoteEnd : text.end };
+};
+
+const valueForRangeSourceCompletionAt = (code: string, pos: number): DslCompletionContext => {
+  if (!/\bin\s+r(?:a(?:n(?:g(?:e)?)?)?)?$/.test(code.slice(0, pos))) return null;
+  const { statement } = parseDslTypedDeclarationStatement(code);
+  const initializer = statement?.payloadSpans.initializer;
+  const type = dslRequiredValueTypeOf(statement?.valueType);
+  if (statement?.bindingKind !== "const" || !initializer || pos < initializer.start ||
+      type?.kind !== "array" || !isDslScalarValueType(type.elementType)) return null;
+
+  // Recover only an unfinished source token, not an existing reference or call.
+  const prefix = /^for\s+(\S+)\s+in\s+(r|ra|ran|rang|range)$/.exec(code.slice(initializer.start, pos));
+  if (!prefix || !isAuthoredDslName(prefix[1]!) || !/^\s*(?:\{|$)/.test(code.slice(pos))) return null;
+  return { kind: "keyword", from: pos - prefix[2]!.length, to: pos, options: ["range(min: 0, max: 0, step: 1)"] };
 };
 
 /**
@@ -744,6 +758,8 @@ export const dslCompletionContextAt = (
     )
   ))) return null;
   const code = lexedLine.code;
+  const rangeSource = valueForRangeSourceCompletionAt(code, pos);
+  if (rangeSource) return rangeSource;
   const publicLayer = publicLayerContextAt(code, pos);
   if (publicLayer) return publicLayer;
   let numericOptions = numericLiteralOptionCompletionContextAt(code, pos);
