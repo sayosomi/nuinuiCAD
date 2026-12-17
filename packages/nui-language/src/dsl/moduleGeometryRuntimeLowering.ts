@@ -45,6 +45,7 @@ export type RuntimeGeometryCollectionNode =
   | {
       kind: "geometryValueMap";
       sourceValueId: string;
+      scalarSource?: true;
       sourceStatementId: string;
       instancePath: readonly string[];
       binderId: string;

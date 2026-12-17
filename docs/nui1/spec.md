@@ -2657,6 +2657,27 @@ declared element type, and the body is checked by the existing scalar
 expression rules against that result element type. Choice result literals use
 `@option` and must match the declared result choice identity and order.
 
+A value-producing `for` can also take the numeric source
+`range(min: ..., max: ..., step: ...)`. All three named operands are required
+and are evaluated in the surrounding scope, before the immutable numeric
+binder is introduced. The sequence uses the statement loop's ascending,
+bounded enumeration: the first member is `min`; each successive member adds
+`step`, with `max` included only when reached. The operands must be finite,
+`step` must be positive, `max` must not be below `min`, and the sequence is
+limited to 1000 members. The result can be a scalar or choice collection, or
+`point[]`, `line[]`, or `path[]`. It cannot construct nominal record
+collections. This source form is not a standalone range expression.
+
+```text
+const points: point[] = for i in range(min: 0, max: 4, step: 2) {
+  coordinate(x: i * 10, y: 1)
+}
+line span = segment(start: points[0], end: points[2])
+```
+
+The line consumes only the first and third point; the range's middle body
+is not evaluated. Reading the collection length does not evaluate any member.
+
 Value-producing collection `for` does not filter, fold, scan, carry, mutate,
 or accumulate state. Nested arrays are not introduced. Collection-valued `if` and exhaustive choice `match` select exactly one branch or arm lazily before `.length` or indexing delegates to the existing collection runtime; branches may have different cardinalities and unselected dependencies are not evaluated. The value model uses
 this same pure, lazy, one-result-per-input collection shape for geometry

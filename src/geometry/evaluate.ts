@@ -1107,7 +1107,21 @@ export const evaluateElements = (
       executionPosition: target.executionPosition,
       construction: target.program
     };
-    withGeometryBinder(target.binderId, target.source, () => evaluateGeometryValueEntry(entry, schedulerSourceOrder, skipLinearAdvance));
+    if (target.source.kind === "rangeNumber") {
+      const previousLookup = activeGeometryValueBindingLookup;
+      const fallback = geometryValueBindingLookup();
+      const value = target.source.value;
+      activeGeometryValueBindingLookup = id => id === target.binderId
+        ? { status: "ok", type: { kind: "number" }, value: { kind: "number", value } }
+        : fallback(id);
+      try {
+        evaluateGeometryValueEntry(entry, schedulerSourceOrder, skipLinearAdvance);
+      } finally {
+        activeGeometryValueBindingLookup = previousLookup;
+      }
+    } else {
+      withGeometryBinder(target.binderId, target.source, () => evaluateGeometryValueEntry(entry, schedulerSourceOrder, skipLinearAdvance));
+    }
     return {
       kind: "geometryValue",
       occurrence: target.occurrence,
@@ -1147,6 +1161,7 @@ export const evaluateElements = (
           scalarBindingResolver.resolveOptionalMember!(target, type, evaluationSourceOrder)
       } : {})
     });
+    let collectionRangeIssue: string | undefined;
     const materializeCollectionNode = (
       node: import("../types/geometry").GeometryInputCollectionNode,
       seen: ReadonlySet<string> = new Set()
@@ -1171,12 +1186,10 @@ export const evaluateElements = (
             return computedGeometryValues.has(geometryValueOccurrenceKey(mapped.occurrence)) ? mapped : undefined;
           }
         };
-        const sourceNode = node.source.kind === "node"
-          ? node.source.node
-          : geometryCollectionNodesByValueId.get(node.source.valueId);
-        const length = sourceNode
-          ? geometryCollectionLengthForNode(sourceNode, scalarEnvironmentFor, collectionResolvers.resolveSourceCollectionNode)
-          : undefined;
+        const length = geometryCollectionLengthForNode(
+          node, scalarEnvironmentFor, collectionResolvers.resolveSourceCollectionNode, undefined,
+          issueCode => { collectionRangeIssue = issueCode; }
+        );
         if (length === undefined || !Number.isInteger(length) || length < 0) return null;
         const members: GeometryInputTarget[] = [];
         for (let index = 0; index < length; index += 1) {
@@ -1198,7 +1211,12 @@ export const evaluateElements = (
       }
       if (node.kind === "coalesce") {
         const left = materializeCollectionNode(node.leftBranch, seen);
-        return left ?? materializeCollectionNode(node.rightBranch, seen);
+        if (left) return left;
+        if (collectionRangeIssue !== undefined) return null;
+        const leftLength = geometryCollectionLengthForNode(node.leftBranch, scalarEnvironmentFor,
+          valueId => geometryCollectionNodesByValueId.get(valueId), seen, code => { collectionRangeIssue = code; });
+        if (collectionRangeIssue !== undefined || leftLength !== undefined) return null;
+        return materializeCollectionNode(node.rightBranch, seen);
       }
       const scrutinee = evaluateTypedExpression(node.scrutinee, scalarEnvironmentFor(node.sourceOrder));
       if (scrutinee.status !== "ok") return null;
@@ -1284,7 +1302,9 @@ export const evaluateElements = (
         return materializeGeometryValueMapTarget(target);
       }
       if (target.kind === "collectionValue") {
+        collectionRangeIssue = undefined;
         const selected = materializeCollectionNode(target.value);
+        if (!selected && collectionRangeIssue) invalid(target, collectionRangeIssue);
         if (!selected || selected.some((candidate) => candidate.kind === "collectionIndex" || candidate.kind === "collectionValue")) return null;
         return {
           kind: "collectionValue",
@@ -1344,7 +1364,9 @@ export const evaluateElements = (
         ? geometryCollectionNodesByValueId.get(target.collectionValueId)
         : undefined);
       if (collectionNode && containsDeferredGeometryValueMap(collectionNode)) {
+        let rangeSourceIssue: string | undefined;
         const collectionResolvers = {
+          onRangeSourceError: (issueCode: string) => { rangeSourceIssue = issueCode; },
           resolveSourceCollectionNode: (valueId: string) => geometryCollectionNodesByValueId.get(valueId),
           materializeGeometryValueMap: (mapTarget: Extract<GeometryInputTarget, { kind: "geometryValueMap" }>) => {
             // Selection remains valid when this mapped occurrence records a
@@ -1359,7 +1381,7 @@ export const evaluateElements = (
           collectionResolvers
         );
         if (!selected) {
-          invalid(target, "evaluation-collection-index-invalid");
+          invalid(target, rangeSourceIssue ?? "evaluation-collection-index-invalid");
           return null;
         }
         const mapped = selected.kind === "geometryValueMap"
@@ -2956,6 +2978,23 @@ export const evaluateElements = (
         }
         if (node.kind === "geometryValueMap") {
           if (node.source.kind === "node") return node;
+          if (node.source.kind === "scalar") {
+            const source = node.source;
+            // A forwarded snapshot keeps its original occurrence generation.
+            if (source.capturedMembers) return node;
+            const length = scalarBindingResolver?.resolveCollectionLength?.(source.valueId, node.executionPosition);
+            if (length === undefined || !Number.isInteger(length) || length < 0 || length > 1000) return undefined;
+            const members: number[] = [];
+            for (let index = 0; index < length; index++) {
+              const result = scalarBindingResolver?.resolveCollectionIndex?.(
+                source.valueId, index, { kind: "number" }, length, node.executionPosition, node.executionPosition
+              );
+              if (result?.status !== "ok" || result.value.kind !== "number" || !Number.isFinite(result.value.value)) return undefined;
+              members.push(result.value.value);
+            }
+            return { ...node, source: { ...source, capturedMembers: members },
+              ...(runtimeGeneration === undefined ? {} : { runtimeGeneration }) };
+          }
           if (seen.has(node.source.valueId)) return undefined;
           const sourceNode = nodes.get(node.source.valueId);
           if (!sourceNode) return undefined;

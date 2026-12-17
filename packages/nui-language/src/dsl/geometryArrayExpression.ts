@@ -1,4 +1,5 @@
 import { getBuiltinConstantDefinition } from "../scalars/builtinConstants";
+import { parseDslValueForRangeCall, type DslValueForRange } from "./dslCallParser";
 import type { DslSpan } from "./dslTypes";
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import { parseScalarExpression } from "../scalars/expressionParser";
@@ -38,6 +39,7 @@ export type GeometryArrayExpression =
       binderSpan: DslSpan;
       sourceText: string;
       sourceSpan: DslSpan;
+      rangeSource?: DslValueForRange;
       bodySpan: DslSpan;
     }
   | {
@@ -458,11 +460,18 @@ const parseValueFor = (source: string, span: DslSpan): GeometryArrayExpressionPa
   }
   cursor += 2;
   while (cursor < span.end && whitespace.test(source[cursor]!)) cursor += 1;
-  const open = firstUnquotedBrace(source, cursor, span.end);
+  const range = parseDslValueForRangeCall(source, { start: cursor, end: span.end });
+  if (range && !range.range) return {
+    expression: null,
+    diagnostics: range.diagnostics.map(diagnostic => ({
+      ...diagnostic, code: diagnostic.code ?? "geometry-array-value-for-invalid"
+    }))
+  };
+  const open = firstUnquotedBrace(source, range?.end ?? cursor, span.end);
   if (open < 0) return { expression: null, diagnostics: [{ code: "geometry-array-value-for-invalid", message: "value-for body の `{` がありません。", span: { start: span.end, end: span.end } }] };
   const sourceSpan = trimSpan(source, cursor, open);
-  const sourceReference = parseDslSourceReference(source.slice(sourceSpan.start, sourceSpan.end));
-  if (sourceReference.kind !== "valid") {
+  if (range ? sourceSpan.end !== range.end :
+      parseDslSourceReference(source.slice(sourceSpan.start, sourceSpan.end)).kind !== "valid") {
     return { expression: null, diagnostics: [{ code: "geometry-array-value-for-invalid", message: "value-for の source には whole-value collection reference が必要です。", span: sourceSpan }] };
   }
   const close = matchingBraceClose(source, open, span.end);
@@ -477,6 +486,7 @@ const parseValueFor = (source: string, span: DslSpan): GeometryArrayExpressionPa
       binderSpan,
       sourceText: source.slice(sourceSpan.start, sourceSpan.end),
       sourceSpan,
+      ...(range?.range ? { rangeSource: range.range } : {}),
       bodySpan: trimSpan(source, open + 1, close)
     },
     diagnostics: []

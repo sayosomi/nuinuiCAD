@@ -121,7 +121,7 @@ const referencesRustSupportedLineTargetValue = (
   }
   if (target.kind === "geometryValueMap") {
     return (target.geometryType === "line" || target.geometryType === "path") &&
-      referencesRustSupportedLineTargetValue(target.source, elementsById);
+      (target.source.kind === "rangeNumber" || referencesRustSupportedLineTargetValue(target.source, elementsById));
   }
   if (target.kind === "drawable") {
     return (target.geometryType === "line" || target.geometryType === "path") &&
@@ -195,7 +195,7 @@ const referencesRustSupportedPointTargetValue = (
   if (target.kind === "geometryCarry") return target.geometryType === "point";
   if (target.kind === "geometryValueMap") {
     return target.geometryType === "point" &&
-      referencesRustSupportedPointTargetValue(target.source, elementsById);
+      (target.source.kind === "rangeNumber" || referencesRustSupportedPointTargetValue(target.source, elementsById));
   }
   if (target.kind === "drawable") {
     if (target.geometryType !== "point") return false;
