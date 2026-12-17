@@ -879,12 +879,16 @@ impl ScalarMutationResolver<'_> {
                         .fields
                         .iter()
                         .map(|(binding_id, field)| {
-                            let value = self.resolve_record_field_with_bindings(
-                                &projection.source_value_id,
-                                context.iteration_value,
+                            let index = if projection.optional_member_value_ids.is_some() {
+                                context.iteration_index as f64
+                            } else {
+                                context.iteration_value
+                            };
+                            let value = self.resolve_iteration_record_field(
+                                projection,
+                                index,
                                 field,
                                 state,
-                                &mut HashSet::new(),
                                 bindings,
                                 Some(snapshots),
                             );

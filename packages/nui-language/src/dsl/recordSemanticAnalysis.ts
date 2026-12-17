@@ -22,6 +22,9 @@ export const documentRecordTypeIdentity = (documentId: string, statementId: stri
   `record-type:${encodeIdentityTuple([documentId, statementId])}`;
 export type RecordValueIdentity = string;
 
+export const inlineRecordCollectionMemberId = (owner: string, literalOrdinal: number, index: number): string =>
+  `record-array-member:${encodeIdentityTuple([owner, String(literalOrdinal), String(index)])}`;
+
 export type RecordFieldIdentity = {
   recordStatementId: RecordTypeIdentity;
   fieldIndex: number;
@@ -1131,7 +1134,7 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
             moduleParameterTypeByDefinitionAndIndex, statement, statementIndex, initializer: member.text, initializerSpan: member.span,
             expectedTypeReference: typeReference, diagnostics });
           if (!leaf.constructor) continue;
-          const statementId = `record-array-member:${encodeIdentityTuple([owner, String(ordinal), String(index)])}`;
+          const statementId = inlineRecordCollectionMemberId(owner, ordinal, index);
           valuesByStatementId.set(statementId, { statementId, statementIndex, name: `${statement.name}[${index}]`, typeReference,
             typeIdentity: typeReference.typeIdentity, constructor: leaf.constructor, reference: null,
             valueExpression: { kind: "constructor", span: member.span, constructor: leaf.constructor, valueType: recordType },
