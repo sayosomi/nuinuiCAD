@@ -1584,6 +1584,36 @@ it.each([
   } finally { await rust.dispose(); }
 });
 
+it("#2200 S8 resolves deep and explicit-root names in the registered Rust command", async () => {
+  const lines = ["nui 1", "group Outer {", "  group 中 {", "    point 𐐀P = coordinate(x: 4, y: 6)", "  }", "}",
+    "line Root = segment(start: Outer::中::𐐀P, end: (0, 0))", "group Room {", "  group Outer {", "    group 中 {",
+    "      point 𐐀P = coordinate(x: 8, y: 9)", "    }", "  }",
+    "  line Local = segment(start: Outer::中::𐐀P, end: (0, 0))",
+    "  line Absolute = segment(start: (0, 0), end: ::Outer::中::𐐀P)", "}"];
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    for (const [line, name, x, y] of [[6, "Outer::中::𐐀P", "4", "6"], [13, "Outer::中::𐐀P", "8", "9"],
+      [14, "::Outer::中::𐐀P", "4", "6"]] as const) {
+      const start = lines[line]!.indexOf(name);
+      for (const offset of [0, name.indexOf("::") + 1, name.indexOf("𐐀") + 1, name.length]) {
+        fixture.editor.selection.active = { line, character: start + offset };
+        await run();
+        const picker = pickers.at(-1);
+        expect(picker?.items.map(item => item.label)).toEqual([`(${x}, ${y})`, x, y]);
+        picker!.select(0);
+        picker!.accept();
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(`(${x}, ${y})`);
+      }
+    }
+    expect(request).toHaveBeenCalledTimes(12);
+    expect(request.mock.calls.every(([input]) => input.inspectionSelector === undefined)).toBe(true);
+  } finally { await rust.dispose(); }
+});
+
 it("#2200 localizes result rows and forbids fallback, cancelled, or stale copy", async () => {
   const line = "line L = segment(start: (0, 0), end: Operand)";
   const source = ["nui 1", "point Operand = coordinate(x: 4, y: 6)", line].join("\n");

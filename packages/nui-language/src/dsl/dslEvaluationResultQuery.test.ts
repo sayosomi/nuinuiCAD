@@ -2602,7 +2602,6 @@ describe("#2200 ordinary segment point-operand admission", () => {
   });
 
   it.each([
-    ["group G {\n  group H {\n    point Local = coordinate(x: 4, y: 6)\n  }\n}", "G::H::Local", "segment"],
     ["group G {\n  line Other = segment(start: (4, 6), end: (7, 8))\n}", "G::Other#start", "segment"],
   ])("does not treat unsupported reference %s as an ordinary anchor", (extra, operand, construction) => {
     const line = `line L = ${construction}(start: ${operand}, end: (0, 0))`;
@@ -2640,7 +2639,7 @@ describe("#2200 S2 exact qualified ordinary point-operand admission", () => {
     ["unresolved", ["group G {", "  point Other = coordinate(x: 4, y: 6)", "}"], "G::P"],
     ["ambiguous group", ["group G {", "  point P = coordinate(x: 4, y: 6)", "}",
       "group G {", "  point P = coordinate(x: 10, y: 20)", "}"], "G::P"],
-    ["absolute", ["group G {", "  point P = coordinate(x: 4, y: 6)", "}"], "::G::P"],
+    ["root-qualified bare point outside this slice", ["point P = coordinate(x: 4, y: 6)"], "::P"],
     ["quoted qualifier", ['group "G" {', "  point P = coordinate(x: 4, y: 6)", "}"], '"G"::P'],
     ["different operand role", ["group G {", "  line L = segment(start: (0, 0), end: (4, 6))", "}"], "G::L#end"]
   ] as const)("fails closed for %s", (_name, declarations, target) => {
@@ -2839,4 +2838,43 @@ it("#2200 S7 requires the selected mandatory point edge independently of other o
   const isolated = { ...doc, typedDependencyGraph: { ...graph, directByEndpointId: edges } };
   expect(queryDslSegmentPointOperandEvaluationResult(isolated, at("Origin"))).toBeNull();
   expect(queryDslSegmentPointOperandEvaluationResult(isolated, at("Twin"))).toEqual(end);
+});
+
+it("#2200 S8 distinguishes same-coordinate deep lexical and root paths by exact identity", () => {
+  const rows = ["nui 1", "group Outer {", "  group 中 {", "    point P = coordinate(x: 4, y: 6)", "  }", "}",
+    "group Room {", "  group Outer {", "    group 中 {", "      point P = coordinate(x: 4, y: 6)", "    }", "  }",
+    "  line Use = segment(start: Outer::中::P, end: ::Outer::中::P   )", "}"];
+  const doc = compiled(rows.join("\r\n"), true);
+  const line = 12;
+  const spelling = "::Outer::中::P";
+  const read = (character: number, input = doc) => queryDslSegmentPointOperandEvaluationResult(input, { line, character });
+  const column = rows[line]!.indexOf(spelling);
+  const terminal = read(column)!;
+  const lexical = read(rows[line]!.indexOf("Outer"))!;
+  const offset = rows.slice(0, line).join("\n").length + 1 + column;
+  expect(lexical.pointId).not.toBe(terminal.pointId);
+  expect(terminal).toMatchObject({ endpoint: "end", token: { from: offset, to: offset + spelling.length } });
+  expect(read(column - 1)).toBeNull();
+  expect(read(column + spelling.length + 1)).toBeNull();
+  const elements = new Map(doc.sourceElementsByStatementIndex);
+  const destination = elements.get(terminal.statementIndex);
+  if (destination?.type !== "line" || destination.endPoint.mode !== "reference" || !lexical.pointId) {
+    throw new Error("Expected directly resolved inputs");
+  }
+  elements.set(terminal.statementIndex, { ...destination, endPoint: { ...destination.endPoint, pointId: lexical.pointId } });
+  expect(read(column, { ...doc, sourceElementsByStatementIndex: elements })).toBeNull();
+  expect(read(rows[line]!.indexOf("Outer"), { ...doc, sourceElementsByStatementIndex: elements })).toEqual(lexical);
+});
+
+it.each([
+  [["group Outer {", "  group Inner {", "    point P = coordinate(x: 4, y: 6)", "  }",
+    "  group Inner {", "    point P = coordinate(x: 4, y: 6)", "  }", "}"],
+  "line Use = segment(start: Outer::Inner::P, end: (0, 0))"],
+  [["group Outer {", "  group Inner {", "    point P = coordinate(x: 4, y: 6)", "  }", "}"],
+  "point Use = offset(from: ::Outer::Inner::P, dx: 1, dy: 1)"],
+] as const)("#2200 S8 fails closed on an ambiguous Group or a different recipe %#", (prefix, line) => {
+  const doc = compileDslDocument(["nui 1", ...prefix, line].join("\n"));
+  expect(queryDslSegmentPointOperandEvaluationResult(doc, {
+    line: prefix.length + 1, character: line.indexOf("Outer")
+  })).toBeNull();
 });

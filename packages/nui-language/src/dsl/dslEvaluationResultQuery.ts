@@ -11,7 +11,7 @@ import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { getParameterValue } from "../parameters/parameterAccess";
 import type { CadElement, GeometryValueOccurrence } from "../model/cadDocumentTypes";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
-import { resolveSourceLexicalDeclaration, resolveSourceLexicalPathFromDeclaration, sourceDeclarationsInNamespace,
+import { resolveSourceLexicalDeclaration, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace,
   sourceNamespaceScopeIdForDeclaration } from "./sourceLexicalNamespaceIndex";
 import { parseDslAuthoredEndpointReference, readDslReferencePath } from "./dslReferenceTokens";
 import { parseDslCallStatement } from "./dslCallParser";
@@ -2011,16 +2011,18 @@ const pointOperandConstructions = [
 ] as const;
 
 
-type SegmentPointReferencePath = readonly [string] | readonly [string, string];
+const ordinaryPointReferenceName = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 
-const segmentPointReferencePath = (source: string): SegmentPointReferencePath | null => {
-  const bareName = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
-  if (bareName.test(source)) return [source];
-  if (!source.includes("::")) return null;
+const segmentPointReferencePath = (source: string) => {
   const path = readDslReferencePath(source);
-  return path.kind === "valid" && !path.path.absolute && path.end === source.length &&
-    path.path.segments.length === 2 && path.path.segments.every(part => bareName.test(part)) &&
-    path.path.segments.join("::") === source ? [path.path.segments[0], path.path.segments[1]] : null;
+  if (path.kind !== "valid" || path.end !== source.length) return null;
+  const { absolute, segments } = path.path;
+  // The published segment witness resolves prefixes independently. Bound that
+  // traversal to the existing inspection budget, including its repeated prefixes.
+  if (segments.length ** 2 > maxInspectionNodes || (absolute && segments.length === 1) ||
+      !segments.every(part => ordinaryPointReferenceName.test(part)) ||
+      `${absolute ? "::" : ""}${segments.join("::")}` !== source) return null;
+  return path.path;
 };
 
 const proveSegmentPointConstOccurrence = (
@@ -2126,12 +2128,11 @@ const proveSegmentPointConstOccurrence = (
   const visited = new Set([target.statementId]);
   let author = statement;
   while (--remaining >= 0) {
-    const path = segmentPointReferencePath(reference.source);
     const referent = reference.target;
     const logical = compiled.spans.logicalStatementByRangeFrom.get(author.documentRange.from);
     const projected = logical && physicalSpanForLogicalRange(compiled.spans.sourceMap, logical, reference.span);
     const span = projected?.segments[0];
-    if (path?.length !== 1 || reference.role !== "pointReference" || reference.expectedGeometryKind !== "point" ||
+    if (!ordinaryPointReferenceName.test(reference.source) || reference.role !== "pointReference" || reference.expectedGeometryKind !== "point" ||
         reference.resolution !== "resolved" || reference.coordinate !== null ||
         !reference.nameSpan || !sameSpan(reference.nameSpan, reference.span) ||
         !span || projected.sourceRevision !== revision || projected.segments.length !== 1 ||
@@ -2193,8 +2194,8 @@ const segmentDerivedPointReference = (source: string) => {
       parsed.postfix?.length !== 1 || parsed.fullRange.start !== 0 || parsed.fullRange.end !== source.length ||
       !(parsed.property === "start" || parsed.property === "end") ||
       source !== `${parsed.pathText}#${parsed.property}`) return null;
-  const path = segmentPointReferencePath(parsed.pathText);
-  return path?.length === 1 ? { path, pointKey: parsed.property, ownerRange: parsed.pathRange } as const : null;
+  return ordinaryPointReferenceName.test(parsed.pathText)
+    ? { name: parsed.pathText, pointKey: parsed.property, ownerRange: parsed.pathRange } as const : null;
 };
 
 const proveSegmentDerivedPointPublication = (
@@ -2209,7 +2210,7 @@ const proveSegmentDerivedPointPublication = (
   const stage = target.stagePath[0]!;
   const prefix = /^\$prefix:(0|[1-9]\d*)$/.exec(stage);
   if (stage !== "final" && stage !== "base" && (!prefix || Number(prefix[1]) >= index)) return null;
-  const lookup = resolveSourceLexicalDeclaration(namespace, index, authored.path[0]);
+  const lookup = resolveSourceLexicalDeclaration(namespace, index, authored.name);
   if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
       lookup.declaration.statementIndex !== target.statementIndex || lookup.declaration.statementId !== target.statementId ||
       lookup.declaration.statement !== compiled.statements[target.statementIndex]) return null;
@@ -2253,7 +2254,7 @@ export const queryDslSegmentPointOperandEvaluationResult = (
       logical.range.sourceRevision !== revision) return null;
   const hits: Array<{
     index: number; span: DslPointEvaluationResultTarget["token"]; valueSpan: DslSpan;
-    endpoint: "start" | "end" | "center" | "from"; name: string; path: SegmentPointReferencePath;
+    endpoint: "start" | "end" | "center" | "from"; name: string; path: ReturnType<typeof segmentPointReferencePath>;
     derived: ReturnType<typeof segmentDerivedPointReference>;
     form: typeof pointOperandConstructions[number];
   }> = [];
@@ -2273,8 +2274,8 @@ export const queryDslSegmentPointOperandEvaluationResult = (
           !sameSpan(valueSpan, { start: attr.valueStart, end: attr.valueEnd })) continue;
       const plainPath = segmentPointReferencePath(attr.value);
       const derived = !plainPath && form.construction === "segment" ? segmentDerivedPointReference(attr.value) : null;
-      const path = plainPath ?? derived?.path;
-      if (!path || (form.construction !== "segment" && path.length !== 1)) continue;
+      const path = plainPath;
+      if ((!path && !derived) || (form.construction !== "segment" && (path?.absolute || path?.segments.length !== 1))) continue;
       const projected = physicalSpanForLogicalRange(map, logical, valueSpan);
       const span = projected?.segments[0];
       if (!span || projected.sourceRevision !== revision || projected.segments.length !== 1 ||
@@ -2329,10 +2330,10 @@ export const queryDslSegmentPointOperandEvaluationResult = (
     return derived ? { elementId: owner.elementId, derived, endpoint,
       statementIndex: index, sourceRevision: revision, token, offset } : null;
   }
-  if (reference.role !== "pointReference" || !sameSpan(reference.nameSpan, valueSpan)) return null;
+  if (!path || reference.role !== "pointReference" || !sameSpan(reference.nameSpan, valueSpan)) return null;
   if (target?.kind === "geometryValue") {
     if (form.construction !== "segment" || (endpoint !== "start" && endpoint !== "end") || (key !== "startPoint" && key !== "endPoint") ||
-        path.length !== 1 || reference.valueType?.kind !== "point") return null;
+        (path.absolute || path.segments.length !== 1) || reference.valueType?.kind !== "point") return null;
     const occurrence = proveSegmentPointConstOccurrence(compiled, owner, index, target, name, key, revision);
     return occurrence ? { elementId: owner.elementId, occurrence, endpoint,
       statementIndex: index, sourceRevision: revision, token, offset } : null;
@@ -2341,24 +2342,24 @@ export const queryDslSegmentPointOperandEvaluationResult = (
       target.category !== "point" || target.geometryKind !== "point" || target.pointKey !== undefined ||
       target.stagePath?.length !== 1 || target.stagePath[0] !== "final") return null;
   const declaration = compiled.statements[target.statementIndex];
-  const first = resolveSourceLexicalDeclaration(namespace, index, path[0]);
-  let lookup = first;
-  if (path.length === 2) {
-    if (first.kind !== "resolved" || first.declaration.kind !== "group") return null;
-    const group = first.declaration;
+  const { lookup, segments } = resolveSourceLexicalPathSegments(namespace, index, path, { authoredRolePath: true });
+  if (lookup.kind !== "resolved" || segments.length !== path.segments.length ||
+      segments.at(-1) !== lookup.declaration ||
+      (path.absolute && segments[0]!.scopeId !== rootScope.id)) return null;
+  for (let part = 0; part < segments.length - 1; part++) {
+    const group = segments[part]!;
+    if (group.kind !== "group") return null;
     const opener = compiled.statements[group.statementIndex];
     const childId = sourceNamespaceScopeIdForDeclaration(group);
     const child = childId ? scopeIndex.scopes.get(childId) : undefined;
+    const member = segments[part + 1]!;
     if (opener?.kind !== "group" || opener !== group.statement || !opener.opensBlock ||
         opener.sourceRevision !== revision || !child || child.id !== childId || child.kind !== "group" ||
         child.parentId !== group.scopeId || child.openingStatementIndex !== group.statementIndex ||
         compiled.statementMap?.statementIdByStatementIndex?.get(group.statementIndex) !== group.statementId ||
-        provenOrdinaryScope(compiled, group.statementIndex, revision) !== group.scopeId ||
-        declaration?.enclosing?.statementIndex !== group.statementIndex ||
-        scopeIndex.scopeOfStatement.get(target.statementIndex) !== childId) return null;
-    const resolved = resolveSourceLexicalPathFromDeclaration(namespace, group, [path[1]], { authoredRolePath: true });
-    if (resolved.kind !== "resolved" || resolved.declaration.scopeId !== childId) return null;
-    lookup = resolved;
+        scopeIndex.scopeOfStatement.get(group.statementIndex) !== group.scopeId ||
+        member.statement.enclosing?.statementIndex !== group.statementIndex || member.scopeId !== childId ||
+        scopeIndex.scopeOfStatement.get(member.statementIndex) !== childId) return null;
   }
   if (declaration?.kind !== "element" || declaration.exported || declaration.extractPart || declaration.opensBlock ||
       lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" || lookup.declaration.statement !== declaration ||
