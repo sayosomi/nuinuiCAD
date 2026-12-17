@@ -1213,6 +1213,7 @@ export const registerVscodeReferencePickFeature = ({
         ? { initialNumericPropertyDraft: current.initialNumericPropertyDraft }
         : {}),
       ...(current.expectedTargetProof ? { expectedTargetProof: current.expectedTargetProof } : {}),
+      ...(terminalGraph ? { terminalGraphRoot: terminalGraph.evidence } : {}),
       ...(graphSemantic ? {
         semanticSnapshot: graphSemantic,
         validateSemanticSnapshot: async () => {

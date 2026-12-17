@@ -1,4 +1,4 @@
-import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole } from "./referencePickTerminalGeometryHole";
+import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
   queryDslReferencePickTarget,
@@ -188,7 +188,8 @@ export const planVscodeReferencePickSourceEdit = ({
   references,
   allowedCandidateReferences,
   numericProperty,
-  allowedNumericCandidates
+  allowedNumericCandidates,
+  terminalGraphRoot
 }: {
   source: SourceSnapshot;
   compiled: CompiledDslDocument;
@@ -198,6 +199,7 @@ export const planVscodeReferencePickSourceEdit = ({
   allowedCandidateReferences: readonly CanonicalGeometrySourceReference[];
   numericProperty?: VscodeReferencePickNumericPropertyDraft;
   allowedNumericCandidates?: readonly VscodeReferencePickNumericCandidate[];
+  terminalGraphRoot?: TerminalGeometryHoleParserEvidence;
 }): VscodeReferencePickSourceEditPlan | null => {
   const target = queryDslReferencePickTarget({
     source,
@@ -271,7 +273,9 @@ export const planVscodeReferencePickSourceEdit = ({
     target.syntax === "transformationTarget" && /^as\b/.test(source.normalizedSource.slice(target.range.to))
       ? `${selectedText} ` : selectedText;
   if (replacement === null) return null;
-  if (proveTerminalTangentLineHole(source, compiled, target) && !compiled.statements.some(statement => statement.kind === "import") &&
+  const terminalHole = proveTerminalTangentLineHole(source, compiled, target, terminalGraphRoot);
+  if (terminalGraphRoot && !terminalHole) return null;
+  if (terminalHole && !terminalGraphRoot && !compiled.statements.some(statement => statement.kind === "import") &&
       !localTerminalGeometryCompletionIsValid(source, compiled, target, replacement)) return null;
   if (isMultilineList && replacement !== targetProof.oldText) {
     // The isolated list can parse even when the owning statement's physical
@@ -287,7 +291,7 @@ export const planVscodeReferencePickSourceEdit = ({
     range: { ...target.range },
     replacement,
     caretNormalizedOffset: target.range.from + replacement.length,
-    ...(isMultilineList ? { preserveWhitespace: true } : {})
+    ...(isMultilineList || terminalHole ? { preserveWhitespace: true } : {})
   };
 };
 

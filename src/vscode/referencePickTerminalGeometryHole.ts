@@ -74,5 +74,7 @@ export const localTerminalGeometryCompletionIsValid = (
   const ids = new Set(completed.document.elements.map(element => element.id));
   if (!ids.has(owner.baseLineId)) return false;
   const base = owner.basePoint;
-  return base.mode === "coordinate" || (base.mode === "reference" ? ids.has(base.pointId) : ids.has(base.elementId));
+  return base.mode === "coordinate" ||
+    (base.mode === "reference" && ids.has(base.pointId)) ||
+    (base.mode === "derived" && ids.has(base.elementId));
 };

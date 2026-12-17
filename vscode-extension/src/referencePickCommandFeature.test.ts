@@ -1,3 +1,10 @@
+import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
+import { evaluationPayloadToResult } from "../../src/geometry/evaluationPayload";
+import { prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
+import { projectIncompleteReferencePickCandidate } from "../../src/vscode/referencePickCandidateProjection";
+import { startVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
+import type { VscodeReferencePickStartRequest } from "../../src/vscode/referencePickProtocol";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildTerminalReferencePickGraph } from "./referencePickTerminalGraph";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as vscode from "vscode";
@@ -13,6 +20,7 @@ import {
   moduleDeclarationContributor,
   savedSourceFingerprintFromHost,
   type DependencySavedSourceSnapshot,
+  type MultiDocumentImportGraph,
   type RootCurrentSourceSnapshot
 } from "@nuinuicad/nui-language/workspace";
 import { createLanguageAnalysisSession, currentCompiledSemanticSnapshotFor } from "./languageAnalysisSession";
@@ -1393,83 +1401,163 @@ group Outer {
     feature.dispose();
   });
 
-  it("#2545 uses the registered Pick command's graph recovery and rechecks before confirming", async () => {
+  it.each([false, true])("#2545 registered Pick writes one native edit and undoes it (imported=%s)", async (imported) => {
     const text = [
-      "nui 1", 'import "./parts.nui" as parts', "instance P = parts::Panel(value: 20)",
-      "line L = segment(start: (0, 0), end: (15, 0))",
+      "nui 1", ...(imported ? ['import "./parts.nui" as parts', "instance P = parts::Panel(value: 20)"] : []),
+      "line L = segment(start: (0, 0), end: (15, 0))", "path Path = from(source: L)",
       "point B = coordinate(x: 4, y: 0)", "point Out = tangentOffset(line: , base: B, distance: 3)"
     ].join("\n");
     const offset = text.indexOf("line: ,") + "line: ".length;
-    const editor = createEditorForSource(text, offset);
-    const uri = editor.document.uri.toString();
+    let value = text;
+    const document = pickDocumentFor(() => value);
+    document.positionAt = position => selectionAt(value, position).active;
+    const editor = editorForDocument(document, offset);
+    const uri = document.uri.toString();
+    const history: string[] = [];
+    const edit = vi.fn<vscode.TextEditor["edit"]>(async (apply, options) => {
+      expect(options).toEqual({ undoStopBefore: true, undoStopAfter: true });
+      const replace = vi.fn((range: vscode.Range, replacement: string) => {
+        history.push(value);
+        value = value.slice(0, document.offsetAt(range.start)) + replacement + value.slice(document.offsetAt(range.end));
+        document.version += 1;
+      });
+      apply({ replace } as unknown as vscode.TextEditorEdit);
+      expect(replace).toHaveBeenCalledTimes(1);
+      return true;
+    });
+    editor.edit = edit;
+    const undo = () => {
+      const oldValue = history.pop();
+      if (oldValue === undefined) return false;
+      value = oldValue;
+      document.version += 1;
+      return true;
+    };
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
-    const session = createLanguageAnalysisSession(text);
-    const { panel } = createPanel();
-    const originalGraph = await buildMultiDocumentImportGraph({
-      root: { kind: "root-current", documentId: documentIdFromHost(uri), sourceRevision: session.getSourceRevision(), normalizedSource: text },
+    const language = createLanguageAnalysisSession(text);
+    const { panel, webviewListeners } = createPanel();
+    let dependenciesUnchanged = true;
+    const graphFor = (normalizedSource: string, sourceRevision: number) => buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId: documentIdFromHost(uri), sourceRevision, normalizedSource },
       loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
         kind: "dependency-saved", documentId: documentIdFromHost("file:///tmp/parts.nui"),
         normalizedSource: importedCallerLibrarySource, savedSourceFingerprint: savedSourceFingerprintFromHost("parts")
       } }) },
       declarationContributors: [moduleDeclarationContributor]
     });
-    const work = (await buildTerminalReferencePickGraph({
-      originalGraph, normalizedSourceOffset: offset, declarationContributors: [moduleDeclarationContributor]
-    }))!;
-    expect(work).toBeTruthy();
-    const graph = work.candidateGraph;
-    const artifact = graph.nodes.get(graph.rootDocumentId)!.artifact;
-    const candidate = compileDslDocument(graph.rootSource.normalizedSource, {
-      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
-      sourceRevision: graph.rootSource.sourceRevision,
-      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
-    });
-    const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled: candidate, graphRevision: 9 })!;
-    expect(runtime).toBeTruthy();
-    let current = true;
-    const recover = vi.fn(async () => ({
-      semantic: { sourceDocumentUri: uri, rootDocumentId: uri, documentVersion: editor.document.version,
-        sourceText: text, sourceRevision: originalGraph.rootSource.sourceRevision, graphRevision: 9, compiled: work.compiled },
-      evidence: work.evidence, candidate, runtime, verify: async () => current, isCurrent: () => current, verifyCompletion: async () => current
-    }));
-    mocks.multiDocumentHost = { languageSemanticSnapshotFor: async () => null, terminalReferencePickGraphFor: recover };
-    const bridge = createBridge();
-    let validate: (() => Promise<boolean>) | undefined;
-    mocks.bridgeFactory.mockImplementation(options => {
-      validate = options.validateSemanticSnapshot;
-      bridge.start.mockImplementation(() => {
-        const request = { type: "referencePickStartRequest", requestId: options.requestId,
-          documentUri: uri, documentVersion: editor.document.version, normalizedSourceOffset: offset, targetProof: options.expectedTargetProof };
-        options.postMessage(request);
-        return request;
+    const compileGraph = (graph: MultiDocumentImportGraph<unknown>) => {
+      const artifact = graph.nodes.get(graph.rootDocumentId)!.artifact;
+      return compileDslDocument(graph.rootSource.normalizedSource, {
+        preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+        sourceRevision: graph.rootSource.sourceRevision,
+        moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
       });
-      return bridge;
+    };
+    const preparedFor = (compiled: nuiLanguage.CompiledDslDocument) => {
+      if (!isLastGoodDslDocument(compiled)) throw new Error("Expected valid Source");
+      return prepareRustEvaluation(compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex }));
+    };
+    const rust = createRustStdioParityClient(process.cwd());
+    const recover = vi.fn(async () => {
+      const sourceRevision = language.getSourceRevision();
+      const originalGraph = await graphFor(text, sourceRevision);
+      const work = (await buildTerminalReferencePickGraph({ originalGraph, normalizedSourceOffset: offset,
+        declarationContributors: [moduleDeclarationContributor] }))!;
+      expect(work).toBeTruthy();
+      const candidate = compileGraph(work.candidateGraph);
+      const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph: work.candidateGraph, compiled: candidate, graphRevision: 9 })!;
+      expect(runtime).toBeTruthy();
+      return {
+        semantic: { sourceDocumentUri: uri, rootDocumentId: uri, documentVersion: document.version,
+          sourceText: text, sourceRevision, graphRevision: 9, compiled: work.compiled },
+        evidence: work.evidence, candidate, runtime, verify: async () => dependenciesUnchanged,
+        isCurrent: () => dependenciesUnchanged,
+        verifyCompletion: async (replacement: string) => {
+          if (!dependenciesUnchanged) return false;
+          const completed = await work.complete(replacement);
+          if (!completed) return false;
+          const prepared = preparedFor(compileGraph(completed));
+          return prepared.rustEligible && (await rust.evaluateInput(prepared.input)).errors.length === 0;
+        }
+      };
     });
-    const evaluate = vi.fn(async () => {
-      if (!candidate.document || !candidate.statementMap || !candidate.majorVersion) throw new Error("Missing candidate");
-      return evaluationResultToPayload(evaluateElementsReference(candidate.document.elements,
-        buildEvaluationOptions({ compiledDocument: { ...candidate, document: candidate.document, statementMap: candidate.statementMap, majorVersion: candidate.majorVersion }, evaluationLimitIndex: candidate.document.evaluationLimitIndex })));
-    });
+    mocks.multiDocumentHost = imported ? { languageSemanticSnapshotFor: async () => null, terminalReferencePickGraphFor: recover } : null;
+    const bridgeFactory = (await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge")).createVscodeReferencePickSourceBridge;
+    mocks.bridgeFactory.mockImplementation(bridgeFactory);
     const feature = registerVscodeReferencePickFeature({
-      languageAnalysisSessionFor: () => session, rustTransport: evaluate,
-      ensureCanvas: () => ({ document: editor.document, panel, isAuthoritativeReady: () => true })
+      languageAnalysisSessionFor: () => language, rustTransport: input => rust.evaluateInput(input),
+      ensureCanvas: () => ({ document, panel, isAuthoritativeReady: () => true })
     });
-    try {
+    const emit = async (message: unknown) => {
+      for (const listener of [...webviewListeners]) listener(message);
+      await flush();
+    };
+    const start = async () => {
+      panel.webview.postMessage.mockClear();
+      panel.reveal.mockClear();
       await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)?.();
-      await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-        type: "referencePickStartRequest",
-        graphSnapshot: expect.objectContaining({ terminalFrame: expect.anything(), result: expect.objectContaining({
-          candidateReferences: [expect.objectContaining({ base: "L" })]
-        }) })
-      })));
-      expect(recover).toHaveBeenCalledWith(editor.document, offset);
-      expect(evaluate).toHaveBeenCalledTimes(1);
-      expect(await validate?.()).toBe(true);
-      current = false;
-      expect(await validate?.()).toBe(false);
+      await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "referencePickStartRequest" })));
+      const request = panel.webview.postMessage.mock.calls.find(([item]) => item.type === "referencePickStartRequest")![0] as VscodeReferencePickStartRequest;
+      let result = request.graphSnapshot?.result;
+      if (!result) {
+        const source = { normalizedSource: text, sourceRevision: language.getSourceRevision() };
+        const compiled = currentCompiledSemanticSnapshotFor(language, source)!.compiled;
+        const projected = projectIncompleteReferencePickCandidate({ source, compiled, request })!;
+        expect(projected).toBeTruthy();
+        const input = preparedFor(projected);
+        const evaluation = evaluationPayloadToResult(await rust.evaluateInput(input.input));
+        const local = startVscodeReferencePickCanvasSession({
+          request, source, compiled, evaluation, authoritativeDocumentUri: uri, authoritativeDocumentVersion: document.version,
+          evaluationIsCurrent: false, candidateSnapshot: {
+            source: { normalizedSource: projected.spans.sourceMap.source, sourceRevision: projected.spans.sourceMap.sourceRevision },
+            compiled: projected, evaluation
+          }
+        }).result;
+        if (local.status !== "started") throw new Error("Registered local Pick did not start");
+        result = local;
+      }
+      expect(result.candidateReferences.map(reference => reference.base).sort()).toEqual(["L", "Path"]);
+      await emit(result);
+      await vi.waitFor(() => expect(panel.reveal).toHaveBeenCalledWith(2, false));
+      return result;
+    };
+    try {
+      const canceled = await start();
+      await emit({ ...canceled, status: "canceled" });
+      expect(document.getText()).toBe(text);
+      expect(edit).not.toHaveBeenCalled();
+      if (imported) {
+        const stale = await start();
+        dependenciesUnchanged = false;
+        await emit({ ...stale, status: "confirmed", resultKind: "geometry", references: [{ base: "L" }] });
+        await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "referencePickCancelRequest" })));
+        expect(document.getText()).toBe(text);
+        expect(edit).not.toHaveBeenCalled();
+        dependenciesUnchanged = true;
+      }
+      const started = await start();
+      const candidateName = imported ? "Path" : "L";
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: candidateName }] });
+      const completed = text.replace("line: ,", `line: ${candidateName},`);
+      await vi.waitFor(() => expect(document.getText()).toBe(completed));
+      expect(edit).toHaveBeenCalledTimes(1);
+      const compiled = imported ? compileGraph(await graphFor(completed, language.getSourceRevision() + 1)) : compileDslDocument(completed);
+      const input = preparedFor(compiled);
+      expect(input.rustEligible).toBe(true);
+      const evaluated = evaluationPayloadToResult(await rust.evaluateInput(input.input));
+      expect(evaluated.errors).toEqual([]);
+      const out = compiled.document?.elements.find(element => element.name === "Out");
+      expect(out && evaluated.computedGeometry.has(out.id)).toBe(true);
+      expect(undo()).toBe(true);
+      expect(document.getText()).toBe(text);
+      expect(undo()).toBe(false);
+      if (imported) expect(recover).toHaveBeenCalledWith(document, offset);
     } finally {
+      dependenciesUnchanged = false;
       feature.dispose();
+      rust.dispose();
     }
   });
 
