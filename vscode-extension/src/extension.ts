@@ -12,7 +12,7 @@ import {
 import { indexGeneratedCanvasSelection, type GeneratedCanvasSelectionIndex } from "../../src/model/generatedCanvasSelection";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
-import { validCanvasReferenceCopyGeneratedIdentity, type CanvasReferenceCopyBatchMember, type CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
+import { MAX_STALE_REFERENCE_COPY_CANDIDATES, validCanvasReferenceCopyGeneratedIdentity, type CanvasReferenceCopyBatchMember, type CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../../src/geometry/canvasDrawingBounds";
 import { proveStaleCanvasReference, type StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
 import { referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence, referencePickIdentityForSelectedElement } from "../../src/model/referencePickCandidates";
@@ -5364,7 +5364,8 @@ export const activate = (
         await applyCanvasHistory(session, message);
         return;
       }
-      if (message.type === "canvasReferenceCopyProof" || message.type === "canvasReferenceCopyBatchProof") {
+      if (message.type === "canvasReferenceCopyProof" || message.type === "canvasReferenceCopyBatchProof" ||
+          message.type === "canvasReferenceCopyStaleCandidates") {
         if (benchmarkConfig || !session.referenceCopy ||
           !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
         if (message.type === "canvasReferenceCopyProof" && !message.identity) {
@@ -5493,6 +5494,40 @@ export const activate = (
           }
           return { identity, leaves, privateModule, displayName, unsupported };
         };
+        if (message.type === "canvasReferenceCopyStaleCandidates") {
+          if (!session.referenceCopy.canPublish(message.generation) || typeof message.normalizedSource !== "string" ||
+              !Array.isArray(message.identities) ||
+              message.identities.length === 0 || message.identities.length > MAX_STALE_REFERENCE_COPY_CANDIDATES) return;
+          const first = message.identities[0]?.staleGraph;
+          const seen = new Set<string>();
+          if (!first || !message.identities.every(identity => {
+            const stale = identity?.staleGraph;
+            if (!stale || identity.incarnationId !== message.incarnationId ||
+                identity.generation !== message.generation || identity.graph !== undefined ||
+                identity.generated !== undefined || identity.localGraph !== undefined ||
+                identity.batchSelectionGeneration !== undefined || typeof identity.runtimeElementId !== "string" ||
+                !identity.runtimeElementId || seen.has(identity.runtimeElementId) ||
+                typeof stale.sourceDocumentId !== "string" || typeof stale.sourceStatementId !== "string" ||
+                !Array.isArray(stale.instancePath) || !stale.instancePath.every((part: unknown) => typeof part === "string") ||
+                stale.incarnationId !== first.incarnationId || stale.hostDocumentUri !== first.hostDocumentUri ||
+                stale.documentVersion !== first.documentVersion || stale.evaluationRequestId !== first.evaluationRequestId ||
+                stale.oldGraphRevision !== first.oldGraphRevision || stale.oldSourceRevision !== first.oldSourceRevision ||
+                stale.currentGraphRevision !== first.currentGraphRevision || stale.currentSourceRevision !== first.currentSourceRevision) return false;
+            seen.add(identity.runtimeElementId);
+            return true;
+          })) return;
+          // Reserve the generation and invalidate earlier native availability.
+          // The probe cannot retain a proof, copy leaf, or command authority.
+          session.referenceCopy.publish(message.generation, null, []);
+          const eligibleIds = message.identities.flatMap(identity =>
+            prepare({ identity: { ...identity, normalizedSource: message.normalizedSource } }, false).leaves.length
+              ? [identity.runtimeElementId] : []);
+          void panel.webview.postMessage({
+            type: "canvasReferenceCopyStaleCandidatesResult", generation: message.generation,
+            incarnationId: message.incarnationId, eligibleIds
+          } satisfies ExtensionToVscodeMessage);
+          return;
+        }
         if (message.type === "canvasReferenceCopyBatchProof") {
           const selection = ordinaryDefinitionObservation(session)?.nativeSelection;
           if (!Array.isArray(message.members) || !session.referenceCopy.canReceiveBatch(message.requestId,
