@@ -184,14 +184,24 @@ export const pointEvaluationResultRows = (
 /** Require the exact consumer slot to have used the same current point. The
  * consumer's later shape is not the value of the selected operand. */
 export const segmentPointOperandEvaluationResultRows = (
-  evaluation: EvaluationResult, { elementId, pointId, endpoint }: DslSegmentPointOperandEvaluationResultTarget
+  evaluation: EvaluationResult, target: DslSegmentPointOperandEvaluationResultTarget
 ): readonly PointResultRow[] | null => {
+  const { elementId, endpoint, pointId, occurrence } = target;
   if (!currentEvaluatedDrawable(evaluation, elementId, ["line"])) return null;
   const constructed = evaluation.preMutationGeometry?.get(elementId);
   if (constructed?.elementId !== elementId || constructed.kind !== "line") return null;
   const inputId = endpoint === "start" ? constructed.startPointId : constructed.endPointId;
   const input = constructed[endpoint];
-  if (inputId !== pointId || input?.kind !== "point" || input.elementId !== pointId) return null;
+  if (input?.kind !== "point") return null;
+  if (occurrence) {
+    // The synthetic endpoint fences the successful consumer slot; the exact
+    // immutable identity was proved by the compiler's operand override.
+    if (inputId !== null || input.elementId !== `${elementId}:${endpoint}` ||
+        evaluation.errors.length > maximumErrors || evaluation.errors.some(error => error.elementId === elementId)) return null;
+    const point = currentImmutablePoint(evaluation, occurrence);
+    return point && point.x === input.x && point.y === input.y ? pointRows(point.x, point.y) : null;
+  }
+  if (inputId !== pointId || input.elementId !== pointId) return null;
   const point = currentEvaluatedDrawable(evaluation, pointId, ["point"]);
   if (evaluation.errors.length > maximumErrors ||
       evaluation.errors.some(error => error.elementId === elementId || error.elementId === pointId)) return null;
@@ -203,9 +213,7 @@ const isExactRootOccurrence = (occurrence: GeometryValueOccurrence, sourceStatem
   occurrence.sourceStatementId === sourceStatementId && occurrence.instancePath.length === 0 &&
   occurrence.mappedMemberIndex === undefined && occurrence.runtimeGeneration === undefined;
 
-export const immutablePointEvaluationResultRows = (
-  evaluation: EvaluationResult, occurrence: GeometryValueOccurrence
-): readonly PointResultRow[] | null => {
+const currentImmutablePoint = (evaluation: EvaluationResult, occurrence: GeometryValueOccurrence) => {
   const id = occurrence.sourceStatementId;
   if (!id || !isExactRootOccurrence(occurrence, id)) return null;
   const entry = evaluation.computedGeometryValues?.get(geometryValueOccurrenceKey(occurrence));
@@ -213,7 +221,14 @@ export const immutablePointEvaluationResultRows = (
       !Number.isFinite(entry.value.x) || !Number.isFinite(entry.value.y)) return null;
   const errors = evaluation.geometryValueErrors;
   if (errors && (errors.length > maximumErrors || errors.some(error => isExactRootOccurrence(error.occurrence, id)))) return null;
-  return pointRows(entry.value.x, entry.value.y);
+  return entry.value;
+};
+
+export const immutablePointEvaluationResultRows = (
+  evaluation: EvaluationResult, occurrence: GeometryValueOccurrence
+): readonly PointResultRow[] | null => {
+  const point = currentImmutablePoint(evaluation, occurrence);
+  return point ? pointRows(point.x, point.y) : null;
 };
 
 /** The selected use is available only after its exact consumer ran.

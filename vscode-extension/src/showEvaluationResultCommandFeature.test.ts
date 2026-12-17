@@ -1408,6 +1408,54 @@ it("#2200 S2 reads a whole qualified Group point reference through the registere
   } finally { await rust.dispose(); }
 });
 
+it("#2200 S3 reads the exact root const operand through the registered command", async () => {
+  const lines = ["nui 1", "point P = coordinate(x: 4, y: 6)", "const Alias: point = P",
+    "const Twin: point = coordinate(x: 4, y: 6)",
+    "line StartUse = segment(start: Alias, end: (0, 0))",
+    "line EndUse = segment(start: (0, 0), end: Twin)"];
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "ja", true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    for (const [line, name, field, value] of [[4, "Alias", 0, "(4, 6)"], [5, "Twin", 2, "6"]] as const) {
+      const character = lines[line]!.indexOf(name);
+      for (const offset of [0, 2, name.length]) {
+        fixture.editor.selection.active = { line, character: character + offset };
+        await run();
+        const picker = pickers.at(-1)!;
+        expect(picker.items.map(item => [item.label, item.description])).toEqual([
+          ["(4, 6)", "= 座標"], ["4", "= x"], ["6", "= y"]
+        ]);
+        picker.select(field);
+        picker.accept();
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+      }
+    }
+    expect(request).toHaveBeenCalledTimes(6);
+    expect(request.mock.calls.every(([input]) => input.inspectionSelector === undefined)).toBe(true);
+    fixture.editor.selection.active = { line: 4, character: lines[4]!.indexOf("Alias") - 1 };
+    await run();
+    expect(request).toHaveBeenCalledTimes(6);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(6);
+    fixture.editor.selection.active = { line: 4, character: lines[4]!.indexOf("Alias") };
+    request.mockRejectedValueOnce(new Error("Rust unavailable"));
+    await run();
+    expect(pickers.at(-1)?.items.map(row => row.label)).toEqual(["閉じる"]);
+    for (const invalidate of [() => pickers.at(-1)!.esc(), () => { fixture.doc.version++; }]) {
+      await run();
+      const picker = pickers.at(-1)!;
+      expect(picker.items).toHaveLength(3);
+      picker.select(0);
+      invalidate();
+      picker.accept();
+    }
+    expect(request).toHaveBeenCalledTimes(9);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(6);
+  } finally { await rust.dispose(); }
+});
+
 it("#2200 localizes result rows and forbids fallback, cancelled, or stale copy", async () => {
   const line = "line L = segment(start: (0, 0), end: Operand)";
   const source = ["nui 1", "point Operand = coordinate(x: 4, y: 6)", line].join("\n");

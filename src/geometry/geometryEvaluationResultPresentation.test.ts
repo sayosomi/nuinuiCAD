@@ -362,3 +362,41 @@ describe("#2200 operand projection", () => {
       expect(segmentPointOperandEvaluationResultRows(fixture.evaluation, target)).toBeNull();
     });
 });
+
+it("#2200 S3 requires both the synthetic reached slot and exact immutable publication", () => {
+  const occurrence = { sourceStatementId: "alias", instancePath: [] };
+  const other = { sourceStatementId: "same coordinates but distinct declaration", instancePath: [] };
+  const key = geometryValueOccurrenceKey(occurrence);
+  const value = { kind: "point", x: 4, y: 6 } as const;
+  const target = { elementId: "L", occurrence, endpoint: "end" as const,
+    statementIndex: 2, sourceRevision: 1, token: { from: 40, to: 45 }, offset: 42 };
+  const terminal: ComputedLine = { kind: "line", elementId: "L", name: "L",
+    start: { ...point, elementId: "L:start", x: 0, y: 0 }, end: { ...point, ...value, elementId: "L:end" },
+    startPointId: null, endPointId: null, length: 7.21, startAngleDeg: null, endAngleDeg: null,
+    startTangentAngleDeg: null, endTangentAngleDeg: null };
+  const evaluation: EvaluationResult = {
+    ...published(), evaluatedElementIds: new Set(["L"]), effectiveEnabledElementIds: new Set(["L"]),
+    computedGeometry: new Map([["L", { ...terminal, end: { ...terminal.end, x: 300 } }]]),
+    preMutationGeometry: new Map([["L", terminal]]),
+    computedGeometryValues: new Map([[key, { occurrence, value }]]),
+    geometryValueErrors: [{ occurrence: other, message: "unrelated" }]
+  };
+  const read = segmentPointOperandEvaluationResultRows;
+  expect(read(evaluation, target)).toEqual([
+    { field: "coordinates", value: [4, 6] }, { field: "x", value: 4 }, { field: "y", value: 6 }
+  ]);
+  expect(read({ ...evaluation, evaluatedElementIds: new Set() }, target)).toBeNull();
+  expect(read({ ...evaluation, conditionInactiveElementIds: new Set(["L"]) }, target)).toBeNull();
+  expect(read({ ...evaluation, preMutationGeometry: new Map([["L", {
+    ...terminal, end: { ...terminal.end, elementId: "L:start" }
+  }]]) }, target)).toBeNull();
+  expect(read({ ...evaluation, geometryValueErrors: [{ occurrence, message: "selected" }] }, target)).toBeNull();
+  for (const corrupt of [
+    { occurrence: other, value },
+    { occurrence: { ...occurrence, instancePath: ["stale instance"] }, value },
+    { occurrence, value: { ...value, x: Infinity } },
+    { occurrence, value: { ...value, x: 8 } }
+  ]) {
+    expect(read({ ...evaluation, computedGeometryValues: new Map([[key, corrupt]]) }, target)).toBeNull();
+  }
+});

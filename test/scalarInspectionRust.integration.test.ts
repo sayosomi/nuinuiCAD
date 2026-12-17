@@ -8055,3 +8055,53 @@ it("#2200 S2 proves equal-value qualified endpoints are distinct current publica
     }
   } finally { await rust.dispose(); }
 });
+
+it("#2200 S3 reads only actual reached immutable root point slots on TS and Rust", async () => {
+  const rows = ["nui 1","point P = coordinate(x: 4, y: 6)","const Alias: point = P",
+    "const Twin: point = coordinate(x: 4, y: 6)","line UA = segment(start: Alias, end: (0, 0))",
+    "line UB = segment(start: (0, 0), end: Twin)","line Off = segment(start: Alias, end: (0, 0), enabled: false)",
+    "const Zero: number = 0", "line Fail = segment(start: Alias, end: (1 / Zero, 0))"];
+  const fixture = fixtureFromSource(rows.join("\r\n"), true);
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const doc = fixture.compiled!.doc;
+  const cases = ([[4, "Alias", "start"], [5, "Twin", "end"], [6, "Alias", "start"], [8, "Alias", "start"]] as const)
+    .map(([line, token, endpoint]) => {
+      const target = queryDslSegmentPointOperandEvaluationResult(doc, { line, character: rows[line]!.indexOf(token) });
+      expect(target?.occurrence).toBeDefined();
+      expect(target?.endpoint).toBe(endpoint);
+      expect(doc.geometryInputTargetsByElementId?.get(target!.elementId)?.get(`${endpoint}Point`))
+        .toMatchObject({ kind: "geometryValue", occurrence: target!.occurrence, sourceText: token });
+      return { target: target!, endpoint };
+    });
+  const a = cases[0]!.target.occurrence!, b = cases[1]!.target.occurrence!;
+  expect(a.sourceStatementId).not.toBe(b.sourceStatementId);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const limit of [undefined, 0]) {
+      const options = { ...optionsFor(fixture), evaluationLimitIndex: limit };
+      expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+      const payloads = [evaluateElementsReferencePayload(fixture.elements, options),
+        await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))];
+      for (const payload of payloads) {
+        const result = evaluationPayloadToResult(payload);
+        // A pure const publication alone cannot prove the limited consumer executed.
+        expect(result.computedGeometryValues?.get(geometryValueOccurrenceKey(b))).toMatchObject({ occurrence: b, value: { x: 4, y: 6 } });
+        if (limit === undefined) {
+          expect(result.computedGeometryValues?.get(geometryValueOccurrenceKey(a))).toMatchObject({ occurrence: a, value: { x: 4, y: 6 } });
+          expect(result.errors.some(error => error.elementId === cases[3]!.target.elementId)).toBe(true);
+        }
+        for (const [i, { target, endpoint }] of cases.entries()) {
+          const reached = limit === undefined && i < 2;
+          if (reached) expect(result.preMutationGeometry?.get(target.elementId)).toMatchObject({
+            [`${endpoint}PointId`]: null, [endpoint]: { elementId: `${target.elementId}:${endpoint}`, x: 4, y: 6 }
+          });
+          expect(segmentPointOperandEvaluationResultRows(result, target)).toEqual(reached ? [
+            { field: "coordinates", value: [4, 6] }, { field: "x", value: 4 }, { field: "y", value: 6 }
+          ] : null);
+        }
+      }
+    }
+  } finally { await rust.dispose(); }
+});

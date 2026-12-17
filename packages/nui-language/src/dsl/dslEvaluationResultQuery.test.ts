@@ -2602,7 +2602,6 @@ describe("#2200 ordinary segment point-operand admission", () => {
   });
 
   it.each([
-    ["const Q: point = P", "Q", "segment"],
     ["group G {\n  group H {\n    point Local = coordinate(x: 4, y: 6)\n  }\n}", "G::H::Local", "segment"],
     ["line Other = segment(start: (4, 6), end: (7, 8))", "Other#start", "segment"],
   ])("does not treat unsupported reference %s as an ordinary anchor", (extra, operand, construction) => {
@@ -2650,5 +2649,49 @@ describe("#2200 S2 exact qualified ordinary point-operand admission", () => {
     expect(queryDslSegmentPointOperandEvaluationResult(source, {
       line: declarations.length + 1, character: use.indexOf(target)
     })).toBeNull();
+  });
+});
+
+describe("#2200 S3 immutable root segment-operand admission", () => {
+  it("requires the selected authored const ID in the slot override and canonical consumer edge", () => {
+    const lines = ["nui 1", "point P = coordinate(x: 4, y: 6)", "const Alias: point = P",
+      "const Twin: point = coordinate(x: 4, y: 6)", "line Use = segment(start: Alias, end: Twin)"];
+    const doc = compiled(lines.join("\r\n"), true);
+    const caret = { line: 4, character: lines[4]!.indexOf("Alias") + 2 };
+    const target = queryDslSegmentPointOperandEvaluationResult(doc, caret);
+    const twin = queryDslSegmentPointOperandEvaluationResult(doc, { line: 4, character: lines[4]!.indexOf("Twin") });
+    const aliasIndex = 2; // authored Source statement, including the version statement
+    expect(target?.occurrence?.sourceStatementId).toBe(doc.statementMap!.statementIdByStatementIndex!.get(aliasIndex));
+    expect(twin?.occurrence?.sourceStatementId).not.toBe(target?.occurrence?.sourceStatementId);
+    const id = target!.elementId;
+    const original = doc.geometryInputTargetsByElementId!.get(id)!;
+    const other = original.get("endPoint");
+    if (!other || !("kind" in other) || other.kind !== "geometryValue") throw new Error("missing independent const slot");
+    const swapped = new Map(doc.geometryInputTargetsByElementId);
+    swapped.set(id, new Map(original).set("startPoint", { ...other, sourceText: "Alias" }));
+    expect(queryDslSegmentPointOperandEvaluationResult({ ...doc, geometryInputTargetsByElementId: swapped }, caret)).toBeNull();
+    const graph = doc.typedDependencyGraph!;
+    const edges = new Map(graph.directByEndpointId);
+    edges.delete(`element:${id}`);
+    expect(queryDslSegmentPointOperandEvaluationResult({
+      ...doc, typedDependencyGraph: { ...graph, directByEndpointId: edges }
+    }, caret)).toBeNull();
+  });
+
+  it.each([
+    [["point P = coordinate(x: 4, y: 6)", "const Alias: point = P", "group G {",
+      "  line Use = segment(start: Alias, end: (0, 0))", "}"], 4, "Alias"],
+    [["group G {", "  const Alias: point = coordinate(x: 4, y: 6)",
+      "  line Use = segment(start: Alias, end: (0, 0))", "}"], 3, "Alias"],
+    [["group G {", "  const Alias: point = coordinate(x: 4, y: 6)", "}",
+      "line Use = segment(start: G::Alias, end: (0, 0))"], 4, "G::Alias"],
+    [["point P = coordinate(x: 4, y: 6)", "const A: point = P", "const Alias: point = A",
+      "line Use = segment(start: Alias, end: (0, 0))"], 4, "Alias"],
+    [["const Alias: point? = coordinate(x: 4, y: 6)", "line Use = segment(start: Alias, end: (0, 0))"], 2, "Alias"]
+  ] as const)("does not expand immutable scope beyond the single required root use (fixture %#)", (body, line, name) => {
+    const rows = ["nui 1", ...body];
+    const session = createNuiLanguageSession(rows.join("\n"), { stagedRootScalarReferenceRoles: true });
+    const doc = session.runtimeEvaluationSnapshot()?.compiled ?? compileDslDocument(rows.join("\n"));
+    expect(queryDslSegmentPointOperandEvaluationResult(doc, { line, character: rows[line]!.indexOf(name) })).toBeNull();
   });
 });
