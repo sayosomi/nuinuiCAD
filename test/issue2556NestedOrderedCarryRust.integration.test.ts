@@ -55,8 +55,44 @@ describe("#2556 generic outer dispatch to the canonical nested ordered owner", (
     const input = buildRustEvaluationInput(fixture.elements, options);
     const results = [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(input)]
       .map(payload => evaluationPayloadToResult(payload));
-    return { fixture, results };
+    return { fixture, input, results };
   };
+
+  it.each(["range", "shadowed range", "line", "path"] as const)("reads a concrete generic %s ancestor in an admitted ordered drawable", async kind => {
+    const shadowed = kind === "shadowed range";
+    const rangeParent = kind === "range" || shadowed;
+    const parent = rangeParent ? [outer] : [
+      "line Short = segment(start: (0, 0), end: (3, 0))",
+      "line Long = segment(start: (0, 1), end: (4, 1))",
+      `const Parents: ${kind}[] = [Short, Long]`,
+      "for outer in Parents {"
+    ];
+    const ordinate = rangeParent ? "outer" : "outer#length";
+    const innerBinder = shadowed ? "outer" : "item";
+    const { fixture, input, results } = await evaluateBoth(["nui 1", ...parent,
+      `  ${nestedRange.replace("for item", `for ${innerBinder}`)} carry last: number = 1 {`,
+      `    point Incoming = coordinate(x: last, y: ${ordinate})`, `    next last = last + ${innerBinder}`, "  }",
+      `  point Final = coordinate(x: last, y: ${ordinate})`, "}"]);
+    const loops = fixture.elements.filter(element => element.type === "forGroup");
+    expect(loops).toHaveLength(2);
+    expect(input.bindingVersions?.forGroupOwners.map(owner => owner.elementId)).toEqual([loops[1]!.id]);
+    for (const result of results) {
+      expect(result.errors).toEqual([]);
+      for (const [name, expected] of [["Incoming", [[1, 6, 12], [1, 6, 12]]],
+        ["Final", [[19], [19]]]] as const) {
+        const template = fixture.elements.find(element => element.name === name)!;
+        const rows = result.forGroupGeneratedRows?.filter(row => row.templateElementId === template.id) ?? [];
+        expect(new Set(rows.map(row => row.generatedElementId)).size).toBe(rows.length);
+        expect(rows.map(row => {
+          const point = result.computedGeometry.get(row.generatedElementId);
+          return { path: row.occurrencePath.map(step => step.iterationIndex), point };
+        })).toEqual(expected.flatMap((values, parent) => values.map((x, child) => ({
+          path: name === "Incoming" ? [parent, child] : [parent],
+          point: expect.objectContaining({ kind: "point", x, y: shadowed && name === "Incoming" ? child + 5 : parent + 3 })
+        }))));
+      }
+    }
+  });
 
   it.each(["line", "path"] as const)("retains %s binder identity and advances both genuine carry kinds", async type => {
     const { fixture, results } = await evaluateBoth(["nui 1",

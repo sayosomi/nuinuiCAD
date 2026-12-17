@@ -452,6 +452,11 @@ impl<'a> GenericForGroupRuntime<'a> {
                     self.conditional_group_states,
                     self.condition_inactive_ids,
                     self.visibility_admissions.as_deref_mut(),
+                )
+                .with_generic_ancestor_bindings(
+                    ancestor_iteration_variables,
+                    ancestor_iteration_binding_ids,
+                    ancestor_iteration_value_overrides,
                 );
                 runtime
                     .run(
