@@ -18,6 +18,7 @@ import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationE
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, pointEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
+import "./moduleLoopMaterializationCensusCases";
 
 it("#1943 observes the actual Rust move for compound input and a carrier-relative coordinate", async () => {
   const provided = inject("rustStdioParityBinaryPath" as never) as unknown;

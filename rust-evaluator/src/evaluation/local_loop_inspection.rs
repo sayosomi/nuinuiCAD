@@ -27,7 +27,7 @@ pub(super) fn requested_const_binding(request: &Value) -> Option<&str> {
     selected["bindingId"].as_str()
 }
 
-fn bounded_json_bytes(value: &Value, max: usize) -> Option<usize> {
+pub(super) fn bounded_json_bytes(value: &Value, max: usize) -> Option<usize> {
     struct Counter {
         bytes: usize,
         max: usize,

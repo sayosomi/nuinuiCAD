@@ -1,3 +1,4 @@
+import { moduleLoopMaterializationCensus, type ModuleLoopMaterializationCensus } from "./moduleLoopMaterializationCensus";
 import type { LocalLoopInspectionSelector } from "../scalars/localLoopInspectionCapture";
 import { parseLocalLoopInspectionSelector, parseModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../scalars/localLoopInspectionPayload";
 import { isScalarInspectionSelector } from "../scalars/scalarInspection";
@@ -74,6 +75,7 @@ export type EvaluateDocumentInput = {
   moduleMaterialization?: {
     instances: readonly ModuleMaterialization["instanceBaseGeometrySnapshots"][number][];
     extractFailureIsolation?: EvaluateElementsOptions["extractFailureIsolation"];
+    loopInspectionCensus?: ModuleLoopMaterializationCensus;
     parameterOccurrenceRequests?: EvaluateElementsOptions["moduleParameterOccurrenceRequests"];
   };
 };
@@ -107,10 +109,12 @@ export const buildRustEvaluationInput = (
   const batch = !options.localLoopInspectionSelector && !options.inspectionSelector &&
     options.evaluationLimitIndex === undefined && mutationPayload && options.moduleMaterialization
     ? parseModuleLoopInspectionBatchSelector(options.moduleLoopInspectionBatchSelector) : undefined;
+  const loopInspectionCensus = batch && options.moduleMaterialization &&
+    moduleLoopMaterializationCensus(options.moduleMaterialization, batch);
   return {
     elements,
     ...(inspection ? { inspectionSelector: inspection }
-      : batch ? {inspectionSelector: {mode: "moduleLoopBatch" as const, selector: batch}}
+      : batch && loopInspectionCensus ? {inspectionSelector: {mode: "moduleLoopBatch" as const, selector: batch}}
       : isScalarInspectionSelector(options.inspectionSelector) ? { inspectionSelector: options.inspectionSelector } : {}),
     ...(options.evaluationOrder ? { evaluationOrder: options.evaluationOrder } : {}),
     ...(options.transformationRecipes?.length
@@ -177,6 +181,7 @@ export const buildRustEvaluationInput = (
     ...(options.textPropertyBindingEntries?.length ? { textPropertyBindings: options.textPropertyBindingEntries } : {}),
     ...(options.moduleMaterialization?.instanceBaseGeometrySnapshots.length || options.moduleParameterOccurrenceRequests?.length
       ? { moduleMaterialization: { instances: options.moduleMaterialization?.instanceBaseGeometrySnapshots ?? [],
+          ...(loopInspectionCensus ? { loopInspectionCensus } : {}),
           ...(options.moduleParameterOccurrenceRequests?.length ? {
             parameterOccurrenceRequests: options.moduleParameterOccurrenceRequests.map(({ target, ...request }) => ({
               ...request, target: rustGeometryInputTarget(target) as typeof target

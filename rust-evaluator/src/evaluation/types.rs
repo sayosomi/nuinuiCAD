@@ -228,9 +228,33 @@ pub struct EvaluationInput {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ModuleMaterializationInput {
     pub(crate) instances: Vec<ModuleMaterializationSnapshotInput>,
+    // Deserialized only when admitting a requested Module loop batch.
+    pub(crate) loop_inspection_census: Option<Value>,
     pub(crate) extract_failure_isolation: Option<ExtractFailureIsolation>,
     #[serde(default)]
     pub(crate) parameter_occurrence_requests: Vec<ModuleParameterOccurrenceRequest>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ModuleLoopCensusDefinition {
+    pub(crate) document_id: Option<String>,
+    pub(crate) statement_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ModuleLoopCensusInstance {
+    pub(crate) instance_id: ElementId,
+    pub(crate) definition: ModuleLoopCensusDefinition,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ModuleLoopMaterializationCensus {
+    pub(crate) definition: ModuleLoopCensusDefinition,
+    pub(crate) loop_statement_id: String,
+    pub(crate) instances: Vec<ModuleLoopCensusInstance>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

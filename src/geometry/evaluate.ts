@@ -1,3 +1,5 @@
+import { parseModuleLoopInspectionBatchSelector } from "../scalars/localLoopInspectionPayload";
+import { moduleLoopMaterializationCensus } from "./moduleLoopMaterializationCensus";
 import { createModuleLoopInspectionBatchCapture } from "../scalars/localLoopInspectionBatch";
 import type { ModuleLoopInspectionBatchSelector } from "../scalars/localLoopInspectionPayload";
 import { optionalIterationMemberAt } from "./optionalIterationMembers";
@@ -691,9 +693,11 @@ export const evaluateElements = (
   const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById) : undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;
   const localLoopRequest = options.localLoopInspectionSelector;
-  const batchSelector = !localLoopRequest && !inspectionSelector && options.evaluationLimitIndex === undefined &&
+  const requestedBatch = !localLoopRequest && !inspectionSelector && options.evaluationLimitIndex === undefined &&
     options.moduleMaterialization && instanceSnapshots.length <= 256
-    ? options.moduleLoopInspectionBatchSelector : undefined;
+    ? parseModuleLoopInspectionBatchSelector(options.moduleLoopInspectionBatchSelector) : undefined;
+  const batchSelector = requestedBatch && options.moduleMaterialization &&
+    moduleLoopMaterializationCensus(options.moduleMaterialization, requestedBatch) ? requestedBatch : undefined;
   const batchCapture = batchSelector ? createModuleLoopInspectionBatchCapture(batchSelector) : undefined;
   const generatedBatchMembers = batchSelector?.instances.filter(member => member.ancestor);
   const siblingBatchOuter = generatedBatchMembers?.length === 2 ? generatedBatchMembers[0]?.ancestor?.ownerId : undefined;

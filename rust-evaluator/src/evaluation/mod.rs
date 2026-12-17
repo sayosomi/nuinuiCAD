@@ -134,6 +134,7 @@ mod types;
 
 use std::collections::{HashMap, HashSet};
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use activity::{
@@ -144,8 +145,9 @@ use bezier_evaluator::evaluate_bezier_curve;
 use bezier_feature_point_evaluator::{evaluate_bezier_bulge_point, evaluate_bezier_extreme_point};
 use common_tangent_evaluator::evaluate_common_tangent_line;
 use conditional_dependency_runtime::{
-    branch_for_controller_value, decode_conditional_dependency_graph, geometry_value_endpoint_id,
-    local_module_binding_prefix, ConditionalDependencyGraph, DependencyScheduledBindingReadiness,
+    branch_for_controller_value, decode_conditional_dependency_graph, encode_identity_tuple,
+    geometry_value_endpoint_id, local_module_binding_prefix, ConditionalDependencyGraph,
+    DependencyScheduledBindingReadiness,
 };
 use control_boolean_runtime::{
     evaluate_scalar_expression_with_document_resolver, resolve_conditional_group_condition,
@@ -216,6 +218,7 @@ use types::{
     element_display_name, element_id, element_type, insert_geometry, DependencyError,
     EffectiveDrawingModifierStroke, ElementId, EvaluationState, EvaluationWarning,
     GeometryInputTarget, GeometryMutationExecution, GeometryValueOccurrence,
+    ModuleLoopMaterializationCensus,
 };
 pub use types::{EvaluationCommandError, EvaluationInput, EvaluationPayload};
 
@@ -3807,10 +3810,62 @@ fn evaluate_document_input_with_scalar_program(
             if instances.len() != materialization.instances.len() {
                 return None;
             }
+            let proof = materialization.loop_inspection_census.as_ref()?;
+            let budget = 1_048_576usize;
+            let selector_bytes =
+                local_loop_inspection::bounded_json_bytes(request.get("selector")?, budget)?;
+            local_loop_inspection::bounded_json_bytes(proof, budget.checked_sub(selector_bytes)?)?;
+            if proof.get("instances")?.as_array()?.len() != instances.len() {
+                return None;
+            }
+            let proof = ModuleLoopMaterializationCensus::deserialize(proof).ok()?;
+            if proof.definition.statement_id.is_empty() || proof.loop_statement_id.is_empty() {
+                return None;
+            }
+            // Compiler provenance supplies the authored definition for every actual
+            // snapshot. Reconstruct the requested loop's canonical owners here;
+            // the selector is not evidence about completeness or relatedness.
+            let mut seen = HashSet::new();
+            let mut expected = HashMap::new();
+            let mut remaining_owner_bytes = selector_bytes;
+            let mut remaining_paths = 20_000usize;
+            for entry in &proof.instances {
+                let id = entry.instance_id.as_str();
+                let path = &instances.get(id)?.instance_path;
+                if !seen.insert(id)
+                    || entry.definition.statement_id.is_empty()
+                    || path.is_empty()
+                    || path.len() > 256
+                {
+                    return None;
+                }
+                remaining_paths = remaining_paths.checked_sub(path.len())?;
+                if entry.definition != proof.definition {
+                    continue;
+                }
+                // Even malformed identities cannot cause unbounded scratch
+                // construction by repeating a long authored statement ID.
+                remaining_owner_bytes =
+                    remaining_owner_bytes.checked_sub(proof.loop_statement_id.len())?;
+                for segment in path {
+                    remaining_owner_bytes = remaining_owner_bytes.checked_sub(segment.len())?;
+                }
+                let parts = std::iter::once("moduleBody".to_owned())
+                    .chain(path.iter().cloned())
+                    .chain(std::iter::once(proof.loop_statement_id.clone()))
+                    .collect::<Vec<_>>();
+                expected.insert(
+                    id,
+                    format!("module-runtime:{}", encode_identity_tuple(&parts)),
+                );
+            }
             let mut remaining_parents = 20_000usize;
             for member in batch.members() {
                 let loop_id = member["ownerElementId"].as_str()?;
                 let instance_id = member["moduleInstanceId"].as_str()?;
+                if expected.remove(instance_id)?.as_str() != loop_id {
+                    return None;
+                }
                 let instance = instances.get(instance_id)?;
                 let owner = versions.for_group_owners_by_element_id.get(loop_id)?;
                 let element = input.elements.get(*elements_by_id.get(loop_id)?)?;
@@ -3877,7 +3932,7 @@ fn evaluate_document_input_with_scalar_program(
                     return None;
                 }
             }
-            Some(batch)
+            expected.is_empty().then_some(batch)
         });
     let mut state = EvaluationState {
         local_loop_inspection,
