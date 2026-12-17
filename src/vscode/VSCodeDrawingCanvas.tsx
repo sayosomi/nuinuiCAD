@@ -9,7 +9,7 @@ import { isPrivateModuleReferenceOrigin } from "../model/moduleSemanticCandidate
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
 import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds, evaluationWithCanvasPresentationVisibility } from "../geometry/canvasDrawingBounds";
-import { canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
+import { canvasExampleCopyOccurrenceFor, hostCanvasExampleCopyOccurrenceFor, type CanvasExampleCopyOccurrence, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
 import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 import {
   generatedCanvasReferenceName, generatedCanvasReferenceRoots,
@@ -207,6 +207,7 @@ type VSCodeDrawingCanvasProps = {
   verifiedLocalFrameGraphAssociation?: {
     normalizedSource: string;
     graphIdentity: VscodeCanvasFeedbackGraphIdentity;
+    localExampleCopyOccurrences?: readonly CanvasExampleCopyOccurrence[];
   } | null;
   hostRootDocumentId?: string | null;
   hostDocumentEpoch?: number;
@@ -1477,18 +1478,24 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         compiled: local.compiled, evaluation: local.evaluation, selectedElementId,
         canvasEligibleElementIds: eligibleIds, stagedAuthoredMembers: authoredRoles
       }), authoredRoles);
-      const localPrivateModule = localLeaves.length === 0 && isPrivateModuleReferenceOrigin(selectedElementId, {
+      const localExample = !forBatch && !localLeaves.length
+        ? hostCanvasExampleCopyOccurrenceFor(local.compiled, selectedElementId,
+          verifiedLocalFrameGraphAssociation?.localExampleCopyOccurrences ?? [])
+        : null;
+      // While the Host publication is pending, an own-Example part is
+      // unproven, not private outside its owner. Never advertise that refusal.
+      const waitingForExample = !localExample && !forBatch && !localLeaves.length &&
+        canvasExampleCopyOccurrenceFor(local.compiled, selectedElementId) !== null;
+      const localPrivateModule = !localExample && !waitingForExample && localLeaves.length === 0 && isPrivateModuleReferenceOrigin(selectedElementId, {
         moduleMaterialization: local.compiled.moduleMaterialization,
         moduleSemanticAnalysis: local.compiled.moduleSemanticAnalysis,
         moduleRuntimeContext: local.compiled.moduleRuntimeContext
       });
-      // An exported Example part may have no ordinary reference from the
-      // document root. Send identity only; the Host proves the scoped leaf.
-      const localDefinitionScopeEligible = !forBatch && !localLeaves.length && !localPrivateModule &&
-        canvasModuleDefinitionReferenceCopyLeaf(local.compiled, selectedElementId) !== null;
-      return localLeaves.length || localPrivateModule || localDefinitionScopeEligible || forBatch ? { hiddenLayerIds: copyHiddenLayerIds,
-        ...(localPrivateModule ? { localPrivateModule: true } : {}), identity: {
+      return localLeaves.length || localPrivateModule || localExample || forBatch ? { hiddenLayerIds: copyHiddenLayerIds,
+        ...(localPrivateModule ? { localPrivateModule: true } : {}),
+        ...(localExample ? { presentationElementId: selectedElementId } : {}), identity: {
         ...identity,
+        ...(localExample ? { runtimeElementId: localExample.runtimeElementId, localExample: true } : {}),
         ...(hasFeedbackGraphIdentity && verifiedLocalFrameGraphAssociation ? { localGraph: {
           graphRevision: verifiedLocalFrameGraphAssociation.graphIdentity.graphRevision,
           sourceRevision: verifiedLocalFrameGraphAssociation.graphIdentity.sourceRevision
@@ -1724,7 +1731,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         referencePickActiveRef.current || !isCanvasReferenceCopyAuthorityCurrent?.(prepared.identity)) return false;
       const ui = useCadUiStore.getState();
       const state = useCadDocumentStore.getState();
-      const selected = prepared.identity.runtimeElementId;
+      const selected = prepared.presentationElementId ?? prepared.identity.runtimeElementId;
       if (ui.activePickModeSession || !shallow(ui.hiddenCanvasLayerIds, prepared.hiddenLayerIds) || state.previewElements !== null) return false;
       if (prepared.batch) {
         const ordered = orderedCanvasSelection(ui)?.canvasMembers ??
@@ -2000,7 +2007,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         const eligibilityChanged = members.some(member => !member.identity.staleGraph && (
           member.generatedVisibilityToken
             ? next.generatedCanvasSelectionEligibility?.get(member.identity.runtimeElementId)?.visibilityToken !== member.generatedVisibilityToken
-            : next.canvasSelectionEligibleElementIds?.has(member.identity.runtimeElementId) !== true
+            : next.canvasSelectionEligibleElementIds?.has(member.presentationElementId ?? member.identity.runtimeElementId) !== true
         ));
         const selectionChanged = next.selectedElementId !== previous.selectedElementId ||
           !shallow(next.selectedElementIds, previous.selectedElementIds) || next.selectionSubject !== previous.selectionSubject;
@@ -2863,10 +2870,10 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           key={referenceCopy.popup!.id}
           viewportSize={viewportSize}
           visibleTopInset={layout.canvasModeChromeHeight}
-          selectionAnchor={layout.referenceCopyAnchorFor?.(referenceCopy.popup!.proof.identity.runtimeElementId)}
+          selectionAnchor={layout.referenceCopyAnchorFor?.(referenceCopy.popup!.proof.presentationElementId ?? referenceCopy.popup!.proof.identity.runtimeElementId)}
           focusRef={canvasFocusRef}
           restoreFocus={restoreReferenceCopyFocus}
-          elementId={referenceCopy.popup!.proof.identity.runtimeElementId}
+          elementId={referenceCopy.popup!.proof.presentationElementId ?? referenceCopy.popup!.proof.identity.runtimeElementId}
           leaves={referenceCopy.popup!.proof.leaves}
           batchPreview={referenceCopy.popup!.batchPresentation?.kind === "preview" ? referenceCopy.popup!.batchPresentation : undefined}
           label={document.documentElement.lang.startsWith("ja") ? "参照をコピー" : "Copy Reference"}

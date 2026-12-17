@@ -1,3 +1,4 @@
+import type { CanvasExampleCopyOccurrence } from "./canvasReferenceCopy";
 import type { MultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot, type DslDiagnosticPresentation } from "@nuinuicad/nui-language";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
@@ -84,6 +85,7 @@ export type VscodeMultiDocumentGraphPublication = (
       type: "multiDocumentGraphPublication";
       documentVersion: number;
       status: "current";
+      localExampleCopyOccurrences?: readonly CanvasExampleCopyOccurrence[];
       /** Canonical Host identity supplied independently from the graph root. */
       hostDocumentUri?: string;
       graph: VscodeMultiDocumentGraphSnapshot;

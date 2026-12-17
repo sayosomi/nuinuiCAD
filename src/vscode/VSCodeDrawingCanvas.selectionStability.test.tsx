@@ -1,3 +1,4 @@
+import { canvasExampleCopyOccurrenceFor } from "./canvasReferenceCopy";
 /// <reference types="node" />
 
 import { readFileSync } from "node:fs";
@@ -1773,8 +1774,9 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
   });
 
   it.each([
-    { pub: false, imported: false }, { pub: true, imported: false }, { pub: true, imported: true }
-  ])("#2562 confirmed Example overlap publishes owner proof (public $pub; saved import $imported)", async ({ pub, imported }) => {
+    { pub: false, imported: false, pending: false }, { pub: true, imported: false, pending: false },
+    { pub: true, imported: true, pending: false }, { pub: false, imported: false, pending: true }
+  ])("#2562 confirmed Example overlap owner proof (public $pub; saved import $imported; pending $pending)", async ({ pub, imported, pending }) => {
     const uri = "file:///root.nui";
     const rootId = documentIdFromHost(uri);
     const sourceRevision = 17;
@@ -1828,6 +1830,13 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     const ordinary = elements.find(element => element.name === "Subject" && element.id !== owned?.id);
     if (!owned || !ordinary) throw new Error("Missing overlapping same-name authored and materialized points");
     expect(evaluation.computedGeometry.get(owned.id)).toMatchObject({ kind: "point", x: 3, y: 4 });
+    const localGraphIdentity = { hostDocumentUri: uri, graphRevision, sourceRevision };
+    const hostCompiled = !imported ? compileDslDocument(source, { sourceRevision, stagedRootScalarReferenceRoles: true }) : null;
+    const hostOwned = hostCompiled?.document?.elements.find(element => element.name === "Subject" &&
+      hostCompiled.moduleMaterialization?.originByRuntimeElementId.get(element.id)?.kind === "moduleBody");
+    const hostOwner = hostOwned && hostCompiled && canvasExampleCopyOccurrenceFor(hostCompiled, hostOwned.id);
+    if (!imported && (!hostOwner || hostOwner.runtimeElementId === owned.id)) throw new Error("Missing independent Host occurrence");
+    const copyId = hostOwner?.runtimeElementId ?? owned.id;
     const post = vi.fn<(message: CanvasReferenceCopyFromWebview) => void>();
     const canvasRef = createRef<VSCodeDrawingCanvasHandle>();
     const view = render(<VSCodeDrawingCanvas
@@ -1837,7 +1846,9 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
       canvasFocusRef={createRef<HTMLDivElement>()}
       documentVersion={5}
       hostRootDocumentId={uri}
-      feedbackGraphIdentity={imported ? { hostDocumentUri: uri, graphRevision, sourceRevision } : null}
+      feedbackGraphIdentity={localGraphIdentity}
+      verifiedLocalFrameGraphAssociation={hostOwner ? { normalizedSource: source, graphIdentity: localGraphIdentity,
+        localExampleCopyOccurrences: pending ? [] : [hostOwner] } : null}
       multiDocumentRuntimePresentation={presentation}
       canvasReferenceCopyEvaluationRequestId={imported ? requestId : null}
       surfaceFeedbackIncarnationId="canvas-incarnation"
@@ -1859,16 +1870,25 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     fireEvent.keyDown(ownedRow!, { key: "Enter" });
     expect(viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")).toBeNull();
     expect(useCadUiStore.getState().selectedElementId).toBe(owned.id);
-    await waitFor(() => expect(selectedCopyProofFor(post.mock.calls, owned.id)?.identity).toMatchObject({
-      runtimeElementId: owned.id, documentVersion: 5, incarnationId: "canvas-incarnation", normalizedSource: source,
+    if (pending) {
+      fireEvent.contextMenu(viewport, { button: 2, clientX: hit.x, clientY: hit.y });
+      expect(post.mock.calls.some(([message]) => message.type === "canvasReferenceCopyProof" && message.identity)).toBe(false);
+      expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")["nuinuiCAD.canvasCanCopyReference"]).not.toBe(true);
+      return;
+    }
+    await waitFor(() => expect(selectedCopyProofFor(post.mock.calls, copyId)?.identity).toMatchObject({
+      runtimeElementId: copyId, documentVersion: 5, incarnationId: "canvas-incarnation", normalizedSource: source,
       ...(imported ? { graph: {
         rootDocumentId: rootId, graphRevision, sourceRevision, evaluationRequestId: requestId,
         sourceDocumentId: rootId,
         sourceStatementId: compiled.moduleMaterialization?.originByRuntimeElementId.get(owned.id)?.sourceStatementId
-      } } : {})
+      } } : { localExample: true, localGraph: { graphRevision, sourceRevision } })
     }));
-    const proof = selectedCopyProofFor(post.mock.calls, owned.id)!;
-    expect(proof.localLeaves ?? []).toEqual([]); // no ordinary public candidate
+    const proof = selectedCopyProofFor(post.mock.calls, copyId)!;
+    expect(proof.localLeaves ?? []).toEqual([]);
+    expect(proof.localPrivateModule).toBeUndefined();
+    expect(post.mock.calls.some(([message]) => message.type === "canvasReferenceCopyProof" &&
+      message.identity?.runtimeElementId === owned.id)).toBe(imported);
     const reference = { base: "box::Subject" };
     const leaf = {
       key: "Face:Subject", optionKey: "geometry", kind: "geometry", reference,

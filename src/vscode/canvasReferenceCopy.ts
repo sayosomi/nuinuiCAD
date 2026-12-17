@@ -125,6 +125,53 @@ export const canvasModuleDefinitionReferenceCopyLeaf = (
   };
 };
 
+/** Host-published correspondence across independently compiled exact Source. */
+export type CanvasExampleCopyOccurrence = {
+  declarationIndex: number;
+  instanceIndex: number;
+  definitionIndex: number;
+  runtimeElementId: string;
+};
+
+export const canvasExampleCopyOccurrenceFor = (
+  compiled: CompiledDslDocument, runtimeElementId: string, expectedGraphRoot?: string
+): CanvasExampleCopyOccurrence | null => {
+  const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
+  const ids = compiled.statementMap?.statementIndexByStatementId;
+  const namespace = compiled.sourceLexicalNamespace;
+  const root = compiled.moduleRuntimeContext?.rootDocumentId ?? null;
+  if (!ids || !namespace || origin?.kind !== "moduleBody" || origin.instancePath.length !== 1 ||
+      (expectedGraphRoot !== undefined && root !== expectedGraphRoot) ||
+      (origin.sourceDocumentId ?? null) !== root ||
+      (origin.moduleDefinitionIdentity?.documentId ?? origin.moduleDefinitionDocumentId ?? null) !== root) return null;
+  const instanceIndex = ids.get(origin.instancePath[0]!);
+  const definitionIndex = ids.get(origin.moduleDefinitionStatementId);
+  if (instanceIndex === undefined || definitionIndex === undefined ||
+      compiled.statements[instanceIndex]?.kind !== "moduleInstance" ||
+      compiled.statements[definitionIndex]?.kind !== "moduleDefinition") return null;
+  const scopes = namespace.scopeIndex;
+  const example = scopes.scopeOfStatement.get(instanceIndex);
+  if (!example || scopes.scopes.get(example)?.kind !== "example" ||
+      scopes.scopeOfStatement.get(definitionIndex) !== scopes.rootScopeId) return null;
+  const declaration = compiled.statements[origin.sourceStatementIndex];
+  if (declaration?.kind !== "element" || declaration.extractPart ||
+      !moduleGeometryInterfaceTypeOfElement(declaration)) return null;
+  let owner = scopes.scopeOfStatement.get(origin.sourceStatementIndex);
+  while (owner && scopes.scopes.get(owner)?.kind === "group") owner = scopes.scopes.get(owner)?.parentId ?? undefined;
+  if (owner !== `module:${origin.moduleDefinitionStatementId}`) return null;
+  return { declarationIndex: origin.sourceStatementIndex, instanceIndex, definitionIndex, runtimeElementId };
+};
+
+export const hostCanvasExampleCopyOccurrenceFor = (
+  compiled: CompiledDslDocument, runtimeElementId: string, publication: readonly CanvasExampleCopyOccurrence[]
+): CanvasExampleCopyOccurrence | null => {
+  const local = canvasExampleCopyOccurrenceFor(compiled, runtimeElementId);
+  if (!local) return null;
+  const matching = publication.filter(occurrence => occurrence.declarationIndex === local.declarationIndex &&
+    occurrence.instanceIndex === local.instanceIndex && occurrence.definitionIndex === local.definitionIndex);
+  return matching.length === 1 ? matching[0]! : null;
+};
+
 /** Body copy currently uses the existing drawable reference candidate families. */
 export const canvasReferenceCopyBodyGeometrySupported = (geometry: ComputedGeometry): boolean =>
   geometry.kind === "point" || geometry.kind === "line" || geometry.kind === "arcLine" ||
