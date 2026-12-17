@@ -248,18 +248,27 @@ pub(crate) fn continue_builtin_call<'a>(
     }
 }
 
-pub(crate) fn evaluate_geometry_builtin_call(
+pub(crate) fn evaluate_geometry_builtin_call<'node>(
     name: BuiltinFunctionName,
     r#type: ScalarType,
-    arguments: &[TypedBuiltinArgument],
+    arguments: &'node [TypedBuiltinArgument],
     dynamic_endpoint_targets: &[Option<GeometryBuiltinRuntimeTarget>],
     environment: &(impl ScalarEvaluationEnvironment + ?Sized),
+    mut observer: Option<&mut super::expression_evaluator::ExpressionObserver<'node, '_>>,
 ) -> ScalarEvaluation {
     match validate_geometry_builtin_arguments_with_dynamic_targets(
         name,
         arguments,
         dynamic_endpoint_targets,
-        |target| environment.lookup_geometry_builtin_target(target),
+        |target, authored| {
+            if let (Some(index), Some(observer)) =
+                (authored.for_group_index.as_deref(), observer.as_deref_mut())
+            {
+                environment.lookup_geometry_builtin_target_observed(target, index, observer)
+            } else {
+                environment.lookup_geometry_builtin_target(target)
+            }
+        },
     ) {
         Ok(runtime_targets) => {
             if name == BuiltinFunctionName::LineAngle {

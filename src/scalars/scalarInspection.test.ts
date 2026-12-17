@@ -636,3 +636,91 @@ it("#2148 flat literal keys are closed and cannot address an unrelated owner", (
   }
   expect(isScalarInspectionSelector({ ...literal, parameterKey: "dx" })).toBe(false);
 });
+
+it("#2159 discards provisional generated indices on deferral and commits the original replay", () => {
+  const lines = ["nui 1", "point Anchor = coordinate(x: 0, y: 0)",
+    "for i in range(min: 0, max: 1, step: 1) {",
+    "  point P = coordinate(x: i * 20, y: 0)", "}",
+    "const answer: number = distance(P[1], Anchor)"];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  const compiled = fixture.compiled!.doc;
+  const selection = queryDslEvaluationResult(compiled, { line: 5, character: lines[5]!.indexOf("[") + 1 });
+  if (selection?.selector?.mode !== "ordered") throw new Error("missing real generated argument selector");
+  const root = compiled.bindingVersions?.versionsById.get(selection.owner.versionId)?.initializer;
+  const argument = root?.kind === "call" ? root.args[0] : undefined;
+  const target = argument?.kind === "geometryReference" ? argument.target : undefined;
+  if (target?.kind !== "forGroupOccurrence" || !target.index || !root) throw new Error("missing borrowed index");
+  const borrowed = target.index;
+  const frame = inspection.createScalarInspectionCapture(selection.selector,
+    new Map(fixture.elements.map(element => [element.id, element]))).frame(selection.selector, root);
+  if (!frame?.generatedTargetLookup) throw new Error("missing selected occurrence frame");
+  const number = (value: number) => ({ status: "ok", type: { kind: "number" }, value: { kind: "number", value } } as const);
+  for (const deferred of ["binding", "geometry"]) {
+    const demand = new Error(deferred);
+    expect(() => frame.generatedTargetLookup!(target, observe => {
+      observe?.(borrowed, number(99));
+      throw demand;
+    })).toThrowError(demand);
+  }
+  frame.generatedTargetLookup(target, observe => {
+    observe?.(borrowed, number(1));
+    return { kind: "point", x: 20, y: 0 };
+  });
+  frame.observe(root, number(20));
+  expect(frame.finish(number(20))).toMatchObject({ status: "ok", ownerRoot: { kind: "number", value: 20 },
+    nodes: [{ path: [], span: borrowed.span, value: { kind: "number", value: 1 } }] });
+});
+
+it("#2159 charges generated-template proof before the indexed child", () => {
+  const line = "const answer: number = H[1]#length";
+  const f = fixtureFromSource([
+    "nui 1", "for i in range(min: 0, max: 1, step: 1) {",
+    "  line H = segment(start: (0, i * 10), end: (10 + 10 * i, i * 10))", "}", line
+  ].join("\n"), true);
+  const doc = f.compiled!.doc;
+  const selection = queryDslEvaluationResult(doc, { line: 4, character: line.indexOf("[") + 1 });
+  if (selection?.selector?.mode !== "ordered") throw new Error("missing generated property selector");
+  const root = doc.bindingVersions?.versionsById.get(selection.owner.versionId)?.initializer;
+  if (!root || root.kind !== "geometryProperty") throw new Error("missing actual property");
+  const elements = new Map(f.elements.map(element => [element.id, element]));
+  // The property and the index are two AST nodes. The authored template and
+  // its owning loop are two more lookups, not an independent allowance.
+  for (const [nodes, allowed] of [[3, false], [4, true], [5, true]] as const) {
+    const onNode = vi.fn(), onExhausted = vi.fn();
+    const capture = inspection.createScalarInspectionCapture(selection.selector, elements, {
+      nodes, bytes: 1_048_576, borrowedGeometryRoot: root, onNode, onExhausted
+    });
+    expect(Boolean(capture.frame(selection.selector, root))).toBe(allowed);
+    expect(onNode).toHaveBeenCalledTimes(Math.min(4, nodes));
+    expect(onExhausted).toHaveBeenCalledTimes(allowed ? 0 : 1);
+  }
+});
+
+it("#2159 does not restart the escaped-carry proof allowance for a second operand", () => {
+  const line = "const answer: number = Edge#length + Edge#length";
+  const f = fixtureFromSource([
+    "nui 1", "line Seed = segment(start: (0, 0), end: (10, 0))",
+    "line Next = segment(start: (0, 0), end: (20, 0))",
+    "const ticks: number[] = [1]",
+    "for i in ticks carry Edge: path = Seed {", "  next Edge = Next", "}", line
+  ].join("\n"), true);
+  const doc = f.compiled!.doc;
+  const selection = queryDslEvaluationResult(doc, { line: 7, character: line.indexOf("length") });
+  if (selection?.selector?.mode !== "ordered") throw new Error("missing escaped carry selector");
+  const root = doc.bindingVersions?.versionsById.get(selection.owner.versionId)?.initializer;
+  if (root?.kind !== "binary") throw new Error("missing actual two-operand scalar root");
+  const selector = selection.selector;
+  const verify = (work: number) => {
+    let charged = 0;
+    const capture = inspection.createScalarInspectionCapture(selector, undefined, undefined, (_id, _order, charge) => {
+      for (let i = 0; i < work; i++) {
+        if (!charge()) return false;
+        charged++;
+      }
+      return true;
+    });
+    return [Boolean(capture.frame(selector, root)), charged];
+  };
+  expect(verify(9_998)).toEqual([true, 19_996]);
+  expect(verify(9_999)).toEqual([false, 19_997]);
+});

@@ -690,7 +690,31 @@ export const evaluateElements = (
     );
   };
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
-  const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById) : undefined;
+  const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById, undefined,
+    inspectionSelector.mode === "ordered" ? (bindingId, consumerOrder, charge) => {
+      if (!charge()) return false;
+      const value = geometryCarryValues.get(bindingId);
+      if (!value || value.kind === "unavailable") return false;
+      let matched = false;
+      for (const plan of options.bindingVersions?.immutableForGroups?.values() ?? []) {
+        if (!charge()) return false;
+        for (const carry of plan.geometryCarries ?? []) {
+          if (!charge()) return false;
+          if (carry.bindingId !== bindingId) continue;
+          if (matched || !plan.executionOwner || plan.executionOwner.exitSourceOrder > consumerOrder) return false;
+          let ownerCount = 0;
+          // Charge the same canonical census in both engines, not the
+          // engine-dependent position of a matching map entry.
+          for (const owner of options.forGroupMutationOwnerByElementId?.values() ?? []) {
+            if (!charge()) return false;
+            if (owner.ownerStatementId === plan.ownerStatementId && owner.exitSourceOrder <= consumerOrder) ownerCount++;
+          }
+          if (ownerCount !== 1) return false;
+          matched = true;
+        }
+      }
+      return matched;
+    } : undefined) : undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;
   const localLoopRequest = options.localLoopInspectionSelector;
   const requestedBatch = !localLoopRequest && !inspectionSelector && options.evaluationLimitIndex === undefined &&
@@ -3557,7 +3581,38 @@ export const evaluateElements = (
                 ...(localConst?.kind === "const-expression" ? {
                   captureForFrame: () => {
                     const budget = localLoopCapture.budgetForNext();
-                    expressionProbe = requestedReachIndex ? createLocalLoopExpressionProbe(localConst, "ordered", budget, requestedReachIndex, choiceMember, geometrySelection) : undefined;
+                    const root = selectedVersion.initializer;
+                    const direct = !localLoopAncestors && !localLoopRequest?.collection && !lexical;
+                    const role = localConst.targetPath[0];
+                    const literalTarget = direct && role?.role === "geometryArgumentIndex" && role.index === 0 &&
+                      localConst.targetPath.length === 1 && root?.kind === "call" && root.name === "distance" &&
+                      root.args.length === 2 && root.args[1]?.kind === "geometryReference" &&
+                      root.args[1].target?.kind !== "forGroupOccurrence" && root.args[0]?.kind === "geometryReference"
+                      ? root.args[0].target : undefined;
+                    const selectedPropertyRoot = localConst.targetPath.length === 0 && root?.kind === "geometryProperty" &&
+                      localConst.rootSpan.start === root.span.start && localConst.rootSpan.end === root.span.end &&
+                      localConst.targetSpan.start === root.span.start && localConst.targetSpan.end === root.span.end;
+                    const borrowedGeometry = direct && (role?.role === "index" || selectedPropertyRoot) && root?.kind === "geometryProperty" &&
+                      root.forGroupOccurrenceTemplateElementId !== undefined
+                      ? { root, elements: elementsById, proveMappedProperty: (node: TypedScalarExpression) => {
+                          const borrowed = root.forGroupOccurrenceIndex;
+                          if (!borrowed || node.kind !== "geometryProperty" ||
+                              node.span.start < borrowed.span.start || node.span.end > borrowed.span.end) return false;
+                          const indexed = node.geometryCollectionPropertyArgument?.target;
+                          if (indexed?.kind !== "geometryCollectionIndex" || indexed.index?.kind !== "numberLiteral" ||
+                              !Number.isSafeInteger(indexed.index.value) || indexed.index.value < 0) return false;
+                          const collection = geometryCollectionNodesByValueId.get(indexed.collectionValueId);
+                          const member = collection?.kind === "leaf" ? collection.targets[indexed.index.value] : undefined;
+                          return member?.kind === "geometryValueMap" &&
+                            member.occurrence.sourceStatementId === indexed.collectionValueId &&
+                            member.occurrence.instancePath.length === 0 &&
+                            member.occurrence.mappedMemberIndex === indexed.index.value &&
+                            member.occurrence.runtimeGeneration === undefined;
+                        } }
+                      : root && literalTarget?.kind === "forGroupOccurrence" && literalTarget.index?.kind === "numberLiteral" &&
+                          Number.isSafeInteger(literalTarget.index.value) && literalTarget.index.value >= 0
+                        ? { root, elements: elementsById, literalTarget } : undefined;
+                    expressionProbe = requestedReachIndex ? createLocalLoopExpressionProbe(localConst, "ordered", budget, requestedReachIndex, choiceMember, geometrySelection, borrowedGeometry) : undefined;
                     return expressionProbe?.capture;
                   }
                 } : {}),

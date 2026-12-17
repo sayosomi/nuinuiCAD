@@ -6,7 +6,10 @@ use super::types::{
     ScalarExpressionResolvedOptionalMemberTarget, ScalarSpan, ScalarType, ScalarValue,
     TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression,
 };
-use crate::evaluation::types::{element_type, EvaluationState, GeometryValueOccurrence};
+use crate::evaluation::types::{
+    element_type, EvaluationState, GeometryInputCollectionNode, GeometryInputTarget,
+    GeometryValueOccurrence,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::Cell;
@@ -691,7 +694,7 @@ impl InspectionSelector {
         // Resolve the exact source path before allowing an absent trace edge to
         // mean unreachable. No condition expression is evaluated here.
         fn child_for(node: &Node, role: Role) -> Option<&Node> {
-            shape(node, false, true, true, false, false)?
+            shape(node, false, true, true, false, false, false, None, false)?
                 .2
                 .into_iter()
                 .find(|(step, _)| *step == role)
@@ -890,13 +893,69 @@ fn ordinary_point_key(point_key: Option<&str>) -> bool {
     matches!(point_key, None | Some("start" | "end" | "center"))
 }
 
+fn generated_geometry_target_index(
+    target: &ScalarExpressionResolvedGeometryTarget,
+) -> Option<(&str, &Node)> {
+    let template = target.for_group_template_element_id.as_deref()?;
+    let index = target.for_group_index.as_deref()?;
+    (!template.is_empty()
+        && template == target.statement_id
+        && ordinary_order(target.for_group_target_source_order?)
+        && target.geometry_value_occurrence.is_none()
+        && target.geometry_value_binder_id.is_none()
+        && super::expression_evaluator::static_expression_type(index) == Some(ScalarType::Number))
+    .then_some((template, index))
+}
+
+fn literal_generated_distance_index(root: &Node) -> Option<&Node> {
+    let Node::Call {
+        args,
+        target: TypedScalarCallTarget::Builtin(BuiltinFunctionName::Distance),
+        ..
+    } = root
+    else {
+        return None;
+    };
+    let [TypedBuiltinArgument::GeometryReference {
+        target: Some(selected),
+        ..
+    }, TypedBuiltinArgument::GeometryReference {
+        target: Some(anchor),
+        ..
+    }] = args.as_slice()
+    else {
+        return None;
+    };
+    let (_, index) = generated_geometry_target_index(selected)?;
+    (ordinary_geometry_target(anchor)
+        && matches!(index,
+        Node::NumberLiteral { value, r#type: ScalarType::Number, .. }
+            if value.fract() == 0.0 && *value >= 0.0 && *value <= MAX_SAFE_INTEGER as f64))
+    .then_some(index)
+}
+
 // Geometry operands remain opaque; successful evaluation of the call is the
 // only source of the result. The compiler's argument order remains unchanged.
 fn ordinary_geometry_call(
     name: BuiltinFunctionName,
     args: &[TypedBuiltinArgument],
     allow_indexed: bool,
+    allow_carry: bool,
+    allow_generated: bool,
 ) -> bool {
+    let target_proved_shape = |target: &ScalarExpressionResolvedGeometryTarget| {
+        ordinary_geometry_target(target)
+            || allow_generated && generated_geometry_target_index(target).is_some()
+            || allow_carry
+                && target.geometry_value_binder_id.as_ref() == Some(&target.statement_id)
+                && !target.statement_id.is_empty()
+                && ordinary_order(target.statement_index)
+                && target.geometry_value_occurrence.is_none()
+                && target.for_group_template_element_id.is_none()
+                && target.for_group_target_source_order.is_none()
+                && target.for_group_index.is_none()
+                && target.stage_path.is_none()
+    };
     name.is_geometry()
         && name.argument_signatures().iter().any(|signature| {
             signature.len() == args.len()
@@ -941,7 +1000,7 @@ fn ordinary_geometry_call(
                             },
                         ) => {
                             expected_geometry_type == expected
-                                && ordinary_geometry_target(target)
+                                && target_proved_shape(target)
                                 && (target.geometry_type == *expected
                                     || *expected == GeometryInterfaceType::Path
                                         && target.geometry_type == GeometryInterfaceType::Line)
@@ -956,7 +1015,7 @@ fn ordinary_geometry_call(
                                 ..
                             },
                         ) => {
-                            ordinary_geometry_target(target)
+                            target_proved_shape(target)
                                 && target.geometry_type == GeometryInterfaceType::Path
                                 && target.point_key.is_none()
                         }
@@ -1085,8 +1144,141 @@ fn indexed_geometry_property_index(node: &Node) -> Option<&Node> {
     .then_some(index.as_ref())
 }
 
-fn geometry_provenance(node: &Node, prove_drawable: &mut impl FnMut(&str) -> bool) -> bool {
+fn proved_mapped_member_in_borrowed_index(
+    node: &Node,
+    borrowed: &Node,
+    state: &EvaluationState,
+) -> bool {
+    let (start, end) = super::condition_evaluation_trace::node_span(node);
+    let (borrowed_start, borrowed_end) = super::condition_evaluation_trace::node_span(borrowed);
+    if start < borrowed_start || end > borrowed_end {
+        return false;
+    }
+    let Some(Node::NumberLiteral { value, .. }) = indexed_geometry_property_index(node) else {
+        return false;
+    };
+    if !ordinary_order(*value) || value.fract() != 0.0 || *value > MAX_SAFE_INTEGER as f64 {
+        return false;
+    }
+    let Node::GeometryProperty {
+        geometry_collection_property_argument: Some(argument),
+        ..
+    } = node
+    else {
+        return false;
+    };
+    let TypedBuiltinArgument::GeometryCollectionArgument {
+        collection_value_id,
+        ..
+    } = argument.as_ref()
+    else {
+        return false;
+    };
+    let Some(GeometryInputCollectionNode::Leaf { targets }) = state
+        .geometry_collection_nodes
+        .get(collection_value_id)
+        .map(|node| node.as_ref())
+    else {
+        return false;
+    };
+    matches!(
+        targets.get(*value as usize),
+        Some(GeometryInputTarget::GeometryValueMap { occurrence, .. })
+            if occurrence.source_statement_id == *collection_value_id &&
+                occurrence.instance_path.is_empty() &&
+                occurrence.mapped_member_index == Some(*value as usize) &&
+                occurrence.runtime_generation.is_none()
+    )
+}
+
+fn generated_geometry_property_index(node: &Node) -> Option<(&str, &Node)> {
+    let Node::GeometryProperty {
+        element_id,
+        r#type: ScalarType::Number,
+        for_group_template_element_id: Some(template),
+        for_group_index: Some(index),
+        target_source_order,
+        for_group_target_source_order,
+        collection_value_id: None,
+        collection_length: None,
+        geometry_value_occurrence: None,
+        geometry_value_binder_id: None,
+        geometry_collection_property_argument: None,
+        geometry_collection_point_key: None,
+        geometry_collection_declared_member_type: None,
+        stage_path,
+        property,
+        ..
+    } = node
+    else {
+        return None;
+    };
+    (element_id.is_empty()
+        && !template.is_empty()
+        && !property.starts_with("binding:")
+        && ordinary_order(for_group_target_source_order.unwrap_or(*target_source_order))
+        && ordinary_stage(stage_path.as_deref())
+        && super::expression_evaluator::static_expression_type(index) == Some(ScalarType::Number))
+    .then_some((template.as_str(), index.as_ref()))
+}
+
+fn generated_template_provenance<'a>(
+    state: &'a EvaluationState,
+    charge: impl Fn() -> bool + 'a,
+) -> impl FnMut(&str) -> bool + 'a {
+    let mut checked = HashMap::new();
+    move |id| {
+        if let Some(&allowed) = checked.get(id) {
+            return allowed;
+        }
+        let lookup = |key| {
+            state
+                .elements_by_id
+                .get(key)
+                .and_then(|index| state.elements.get(*index))
+        };
+        if !charge() {
+            return false;
+        }
+        let mut element = lookup(id);
+        let mut valid = element.and_then(element_type).is_some_and(|ty| {
+            !matches!(
+                ty,
+                "moduleInstance" | "forGroup" | "conditionalGroup" | "group"
+            )
+        });
+        let mut saw_loop = false;
+        while valid {
+            let Some(parent) = element.and_then(|value| value.get("parentGroupId")) else {
+                break;
+            };
+            if parent.is_null() {
+                break;
+            }
+            if !charge() {
+                return false;
+            }
+            element = parent.as_str().and_then(lookup);
+            let kind = element.and_then(element_type);
+            saw_loop |= kind == Some("forGroup");
+            valid = matches!(kind, Some("forGroup" | "group"));
+        }
+        checked.insert(id.to_owned(), valid && saw_loop);
+        valid && saw_loop
+    }
+}
+
+fn geometry_provenance(
+    node: &Node,
+    prove_drawable: &mut impl FnMut(&str) -> bool,
+    prove_carry: Option<&dyn Fn(&str) -> bool>,
+    mut prove_generated: Option<&mut dyn FnMut(&str) -> bool>,
+) -> bool {
     match node {
+        Node::GeometryProperty {
+            geometry_value_binder_id: Some(binding),
+            ..
+        } => prove_carry.is_some_and(|prove| prove(binding)),
         Node::GeometryProperty {
             element_id,
             geometry_value_occurrence: None,
@@ -1100,7 +1292,17 @@ fn geometry_provenance(node: &Node, prove_drawable: &mut impl FnMut(&str) -> boo
             | TypedBuiltinArgument::GeometryEndpoint {
                 target: Some(target),
                 ..
-            } if target.geometry_value_occurrence.is_none() => prove_drawable(&target.statement_id),
+            } if target.geometry_value_occurrence.is_none() => {
+                if let Some((template, _)) = generated_geometry_target_index(target) {
+                    prove_generated
+                        .as_deref_mut()
+                        .is_some_and(|prove| prove(template))
+                } else if let Some(binding) = target.geometry_value_binder_id.as_deref() {
+                    prove_carry.is_some_and(|prove| prove(binding))
+                } else {
+                    prove_drawable(&target.statement_id)
+                }
+            }
             _ => true,
         }),
         _ => true,
@@ -1296,14 +1498,18 @@ pub(crate) fn exact_loop_geometry_property(
     .then_some(*span)
 }
 
-fn shape(
-    node: &Node,
+#[allow(clippy::too_many_arguments)] // Closed lane flags and independently proved borrowed child.
+fn shape<'node>(
+    node: &'node Node,
     ordinary_numeric: bool,
     allow_collection: bool,
     allow_optional: bool,
     allow_indexed_geometry: bool,
     allow_indexed_property: bool,
-) -> Option<NodeShape<'_>> {
+    allow_carry: bool,
+    generated_index: Option<&'node Node>,
+    allow_generated: bool,
+) -> Option<NodeShape<'node>> {
     use TypedScalarExpression::*;
     let (span, ty, children): (_, _, Vec<_>) = match node {
         NumberLiteral { span, r#type, .. }
@@ -1393,6 +1599,9 @@ fn shape(
             (span, ty, vec![(Role::Index, index.as_ref())])
         }
         GeometryProperty {
+            span, r#type: ty, ..
+        } if generated_index.is_some() => (span, ty, vec![(Role::Index, generated_index?)]),
+        GeometryProperty {
             span,
             r#type: ty,
             geometry_collection_property_argument: Some(_),
@@ -1405,6 +1614,28 @@ fn shape(
         GeometryProperty {
             span, r#type: ty, ..
         } if allow_collection && collection_length_node(node) => (span, ty, vec![]),
+        GeometryProperty {
+            span,
+            element_id,
+            r#type: ty @ ScalarType::Number,
+            geometry_value_binder_id: Some(binding),
+            geometry_value_occurrence: None,
+            collection_value_id: None,
+            for_group_template_element_id: None,
+            for_group_index: None,
+            geometry_collection_property_argument: None,
+            stage_path: None,
+            geometry_value_point_key,
+            target_source_order,
+            ..
+        } if allow_carry
+            && element_id.is_empty()
+            && !binding.is_empty()
+            && ordinary_order(*target_source_order)
+            && ordinary_point_key(geometry_value_point_key.as_deref()) =>
+        {
+            (span, ty, vec![])
+        }
         GeometryProperty {
             span,
             element_id,
@@ -1478,12 +1709,31 @@ fn shape(
             r#type: Some(ty),
             ..
         } if args.len() < MAX_NODES => {
+            let allow_generated = allow_generated
+                && !args.iter().any(|argument| match argument {
+                    TypedBuiltinArgument::GeometryCollectionArgument { .. } => true,
+                    TypedBuiltinArgument::GeometryReference {
+                        target: Some(target),
+                        ..
+                    }
+                    | TypedBuiltinArgument::GeometryEndpoint {
+                        target: Some(target),
+                        ..
+                    } => target.geometry_value_binder_id.is_some(),
+                    _ => false,
+                });
             if args
                 .iter()
                 .any(|arg| !matches!(arg, TypedBuiltinArgument::Scalar { .. }))
                 && (!ordinary_numeric
                     || *ty != ScalarType::Number
-                    || !ordinary_geometry_call(*name, args, allow_indexed_geometry))
+                    || !ordinary_geometry_call(
+                        *name,
+                        args,
+                        allow_indexed_geometry,
+                        allow_carry,
+                        allow_generated,
+                    ))
             {
                 return None;
             }
@@ -1497,6 +1747,18 @@ fn shape(
                         index: expression, ..
                     } if allow_indexed_geometry => {
                         children.push((Role::GeometryArgumentIndex { index }, expression.as_ref()))
+                    }
+                    TypedBuiltinArgument::GeometryReference {
+                        target: Some(target),
+                        ..
+                    }
+                    | TypedBuiltinArgument::GeometryEndpoint {
+                        target: Some(target),
+                        ..
+                    } if allow_generated => {
+                        if let Some((_, expression)) = generated_geometry_target_index(target) {
+                            children.push((Role::GeometryArgumentIndex { index }, expression));
+                        }
                     }
                     _ => {}
                 }
@@ -1572,6 +1834,8 @@ struct NodeProof {
     value: Option<ScalarValue>,
 }
 
+type CarryProvenanceProof<'a> = dyn Fn(&str, &dyn Fn() -> bool) -> bool + 'a;
+
 pub(crate) struct InspectionFrame {
     root: usize,
     target: usize,
@@ -1579,12 +1843,15 @@ pub(crate) struct InspectionFrame {
     control_witnesses: HashMap<usize, Option<ControlWitness>>,
     enclosing_optional: Vec<(usize, usize, usize)>,
     retained: usize,
+    provenance_nodes: usize,
     rejected: bool,
     byte_limit: usize,
     exhausted: bool,
     loop_occurrence: bool,
+    borrowed_loop_index: bool,
     strict_choice_member: bool,
     reach_only: bool,
+    budget_before_target_proof: bool,
     loop_target_observed: Option<bool>,
 }
 
@@ -1592,6 +1859,7 @@ pub(crate) struct OccurrenceBudget<'a> {
     pub(crate) nodes: usize,
     pub(crate) bytes: usize,
     pub(crate) exhausted: Cell<bool>,
+    pub(crate) attempted_nodes: Cell<usize>,
     pub(crate) choice_member: Option<(&'a str, &'a ScalarType)>,
     pub(crate) geometry_member: Option<(&'a str, &'a str)>,
 }
@@ -1618,13 +1886,45 @@ impl InspectionFrame {
         root: &Node,
         state: &EvaluationState,
     ) -> Option<Self> {
-        Self::with_drawable_proof(selector, root, drawable_provenance(state))
+        Self::with_declaration_proofs(
+            selector,
+            root,
+            drawable_provenance(state),
+            None,
+            Some(state),
+        )
     }
 
+    #[cfg(test)]
     pub(super) fn with_drawable_proof(
         selector: &InspectionSelector,
         root: &Node,
         prove_drawable: impl FnMut(&str) -> bool,
+    ) -> Option<Self> {
+        Self::with_declaration_proofs(selector, root, prove_drawable, None, None)
+    }
+
+    pub(super) fn with_escaped_carry_proof(
+        selector: &InspectionSelector,
+        root: &Node,
+        state: &EvaluationState,
+        prove_carry: &CarryProvenanceProof<'_>,
+    ) -> Option<Self> {
+        Self::with_declaration_proofs(
+            selector,
+            root,
+            drawable_provenance(state),
+            Some(prove_carry),
+            Some(state),
+        )
+    }
+
+    fn with_declaration_proofs(
+        selector: &InspectionSelector,
+        root: &Node,
+        prove_drawable: impl FnMut(&str) -> bool,
+        prove_carry: Option<&CarryProvenanceProof<'_>>,
+        generated_state: Option<&EvaluationState>,
     ) -> Option<Self> {
         let lane = if selector.mode == InspectionMode::Ordinary {
             InspectionLane::Ordinary
@@ -1644,6 +1944,8 @@ impl InspectionFrame {
             selector.target_span,
             root,
             prove_drawable,
+            prove_carry,
+            generated_state,
             lane,
             MAX_NODES,
             None,
@@ -1666,6 +1968,8 @@ impl InspectionFrame {
             selector.target_span,
             root,
             drawable_provenance(state),
+            None,
+            None,
             InspectionLane::Drawable,
             MAX_NODES,
             None,
@@ -1685,6 +1989,8 @@ impl InspectionFrame {
             selector.target_span,
             root,
             |_| false,
+            None,
+            None,
             InspectionLane::Transformation,
             MAX_NODES.checked_sub(selector.targets.len())?,
             None,
@@ -1696,18 +2002,32 @@ impl InspectionFrame {
         root: &Node,
         state: &EvaluationState,
         budget: &OccurrenceBudget<'_>,
+        direct_generated_index: bool,
     ) -> Option<Self> {
         let lane = if selector.mode == InspectionMode::Ordinary {
             InspectionLane::Ordinary
         } else {
             InspectionLane::OrderedLocal
         };
+        let selected_property_root =
+            selector.target_path.is_empty() && selector.target_span == selector.root_span;
+        let authorized_generated = ((selector.target_path.first() == Some(&Role::Index)
+            || selected_property_root)
+            && generated_geometry_property_index(root).is_some())
+            || (selector.target_path.as_slice() == [Role::GeometryArgumentIndex { index: 0 }]
+                && literal_generated_distance_index(root).is_some());
+        let generated_state = (direct_generated_index
+            && selector.mode == InspectionMode::Ordered
+            && authorized_generated)
+            .then_some(state);
         Self::with_address(
             selector.root_span,
             &selector.target_path,
             selector.target_span,
             root,
             drawable_provenance(state),
+            None,
+            generated_state,
             lane,
             budget.nodes,
             Some(budget),
@@ -1721,6 +2041,8 @@ impl InspectionFrame {
         target_span: Span,
         root: &Node,
         mut prove_drawable: impl FnMut(&str) -> bool,
+        prove_carry: Option<&CarryProvenanceProof<'_>>,
+        generated_state: Option<&EvaluationState>,
         lane: InspectionLane,
         node_budget: usize,
         budget: Option<&OccurrenceBudget<'_>>,
@@ -1729,7 +2051,43 @@ impl InspectionFrame {
         let allow_collection =
             matches!(lane, InspectionLane::Ordered | InspectionLane::OrderedLocal);
         let allow_optional = matches!(lane, InspectionLane::OrderedLocal);
+        let provenance_nodes = Cell::new(0usize);
+        let occurrence_work = budget.filter(|_| generated_state.is_some());
+        let charge_occurrence_work = || {
+            if let Some(work) = occurrence_work {
+                work.attempted_nodes.set(work.attempted_nodes.get() + 1);
+            }
+        };
+        let proof_allowance = Cell::new(0usize);
+        let limit_exceeded = || {
+            if let Some(limit) = budget {
+                limit.exhausted.set(true);
+            }
+        };
+        let charge_proof = || {
+            let Some(remains) = proof_allowance.get().checked_sub(1) else {
+                limit_exceeded();
+                return false;
+            };
+            proof_allowance.set(remains);
+            provenance_nodes.set(provenance_nodes.get() + 1);
+            charge_occurrence_work();
+            true
+        };
+        let bound_carry = prove_carry
+            .filter(|_| allow_optional && budget.is_none())
+            .map(|prove| move |id: &str| prove(id, &charge_proof));
+        let prove_carry = bound_carry
+            .as_ref()
+            .map(|prove| prove as &dyn Fn(&str) -> bool);
+        let remaining_budget = || node_budget.saturating_sub(provenance_nodes.get());
         let allow_indexed_geometry = allow_optional && budget.is_none();
+        // The budgeted caller only passes generated state for a directly
+        // selected generated property or borrowed index; no additional carrier is admitted.
+        let bounded_borrow = budget.is_some() && generated_state.is_some();
+        let mut prove_generated = generated_state
+            .filter(|_| allow_optional)
+            .map(|state| generated_template_provenance(state, charge_proof));
         let allow_indexed_property = budget.is_none()
             && matches!(
                 lane,
@@ -1738,14 +2096,15 @@ impl InspectionFrame {
         let ordinary_numeric =
             super::expression_evaluator::static_expression_type(root) == Some(ScalarType::Number);
         let byte_limit = budget.map_or(MAX_BYTES, |limit| limit.bytes);
-        let limit_exceeded = || {
-            if let Some(limit) = budget {
-                limit.exhausted.set(true);
-            }
-        };
         if super::condition_evaluation_trace::node_span(root) != (root_span.start, root_span.end) {
             return None;
         }
+        let borrowed_mapped_index = (bounded_borrow
+            && (target_path.first() == Some(&Role::Index) || target_path.is_empty()))
+        .then(|| generated_geometry_property_index(root))
+        .flatten()
+        .map(|(_, borrowed)| borrowed);
+        let mut mapped_property_count = 0;
         let root_key = identity(root);
         let mut pending = vec![(root, root_span)];
         let mut nodes = HashMap::new();
@@ -1753,17 +2112,34 @@ impl InspectionFrame {
         let mut optional_nodes = HashMap::new();
         let mut static_bytes = 0usize;
         while let Some((node, parent)) = pending.pop() {
+            // Proof lookups share the limit with indexed AST nodes and
+            // witnesses. Reserve the current node before the lookup.
+            let occupied = nodes.len() + control_witnesses.len() + pending.len();
+            if occupied >= remaining_budget() {
+                limit_exceeded();
+                return None;
+            }
+            proof_allowance.set(remaining_budget() - occupied - 1);
+            charge_occurrence_work();
             if budget.is_some()
                 && match node {
                     Node::Call { args, .. } => args.len(),
                     Node::ValueMatch { arms, .. } => arms.len(),
                     _ => 0,
-                } >= node_budget
+                } >= remaining_budget()
                     .saturating_sub(nodes.len() + control_witnesses.len() + pending.len())
             {
                 limit_exceeded();
                 return None;
             }
+            let generated_here = !bounded_borrow || std::ptr::eq(node, root);
+            let generated_index = prove_generated
+                .as_mut()
+                .filter(|_| generated_here)
+                .and_then(|prove| {
+                    let (template, index) = generated_geometry_property_index(node)?;
+                    prove(template).then_some(index)
+                });
             let choice_comparison =
                 budget
                     .and_then(|budget| budget.choice_member)
@@ -1773,6 +2149,18 @@ impl InspectionFrame {
             let geometry_property = budget.and_then(|budget| budget.geometry_member).and_then(
                 |(binder, geometry_kind)| exact_loop_geometry_property(node, binder, geometry_kind),
             );
+            let borrowed_mapped_property =
+                borrowed_mapped_index
+                    .zip(generated_state)
+                    .is_some_and(|(index, state)| {
+                        proved_mapped_member_in_borrowed_index(node, index, state)
+                    });
+            if borrowed_mapped_property {
+                mapped_property_count += 1;
+                if mapped_property_count > 1 {
+                    return None;
+                }
+            }
             let (span, ty, children) = if let Some((span, _)) = choice_comparison {
                 (span, Primitive::Boolean, Vec::new())
             } else if let Some(span) = geometry_property {
@@ -1784,7 +2172,10 @@ impl InspectionFrame {
                     allow_collection,
                     allow_optional,
                     allow_indexed_geometry,
-                    allow_indexed_property,
+                    allow_indexed_property || borrowed_mapped_property,
+                    prove_carry.is_some(),
+                    generated_index,
+                    generated_here && prove_generated.is_some(),
                 )?
             };
             let prohibited_transform_node = matches!(lane, InspectionLane::Transformation)
@@ -1801,13 +2192,24 @@ impl InspectionFrame {
                 || !(!ordinary_numeric
                     || geometry_property.is_some()
                     || allow_collection && collection_length_node(node)
-                    || allow_indexed_property && indexed_geometry_property_index(node).is_some()
-                    || geometry_provenance(node, &mut prove_drawable))
+                    || generated_index.is_some()
+                    || (allow_indexed_property || borrowed_mapped_property)
+                        && indexed_geometry_property_index(node).is_some()
+                    || geometry_provenance(
+                        node,
+                        &mut prove_drawable,
+                        prove_carry,
+                        prove_generated
+                            .as_mut()
+                            .filter(|_| generated_here)
+                            .map(|prove| prove as &mut dyn FnMut(&str) -> bool),
+                    ))
                 || control_witnesses.contains_key(&identity(node))
             {
                 return None;
             }
-            if nodes.len() + control_witnesses.len() + pending.len() + children.len() >= node_budget
+            if nodes.len() + control_witnesses.len() + pending.len() + children.len()
+                >= remaining_budget()
             {
                 limit_exceeded();
                 return None;
@@ -1819,10 +2221,13 @@ impl InspectionFrame {
             pending.extend(children.into_iter().map(|(_, child)| (child, span)));
             if let Some((_, witnesses)) = choice_comparison {
                 for witness in witnesses {
-                    if nodes.len() + control_witnesses.len() + pending.len() + 1 >= node_budget {
+                    if nodes.len() + control_witnesses.len() + pending.len() + 1
+                        >= remaining_budget()
+                    {
                         limit_exceeded();
                         return None;
                     }
+                    charge_occurrence_work();
                     let key = identity(witness);
                     if nodes.contains_key(&key) || control_witnesses.insert(key, None).is_some() {
                         return None;
@@ -1867,11 +2272,13 @@ impl InspectionFrame {
                     _ => return None,
                 };
                 if budget.is_some()
-                    && nodes.len() + control_witnesses.len() + pending.len() + 1 >= node_budget
+                    && nodes.len() + control_witnesses.len() + pending.len() + 1
+                        >= remaining_budget()
                 {
                     limit_exceeded();
                     return None;
                 }
+                charge_occurrence_work();
                 if !span.contains(witness_span)
                     || nodes.contains_key(&witness)
                     || control_witnesses.insert(witness, None).is_some()
@@ -1938,12 +2345,15 @@ impl InspectionFrame {
             control_witnesses,
             enclosing_optional,
             retained: static_bytes,
+            provenance_nodes: provenance_nodes.get(),
             rejected: false,
             byte_limit,
             exhausted: false,
             loop_occurrence: budget.is_some(),
+            borrowed_loop_index: bounded_borrow,
             strict_choice_member: budget.is_some_and(|budget| budget.choice_member.is_some()),
             reach_only: false,
+            budget_before_target_proof: false,
             loop_target_observed: None,
         })
     }
@@ -1952,20 +2362,32 @@ impl InspectionFrame {
         (self.root, self.target)
     }
 
-    pub(crate) fn for_loop_reach_only(root: &Node, known: (usize, usize)) -> Option<Self> {
-        (identity(root) == known.0).then(|| Self {
-            root: known.0,
-            target: known.1,
+    pub(crate) fn for_loop_reach_only(
+        root: &Node,
+        known: Option<(usize, usize)>,
+        attempted_nodes: usize,
+    ) -> Option<Self> {
+        let root_key = identity(root);
+        if known.is_some_and(|(known_root, _)| root_key != known_root) {
+            return None;
+        }
+        Some(Self {
+            root: root_key,
+            target: known.map_or(0, |known| known.1),
             nodes: HashMap::new(),
             control_witnesses: HashMap::new(),
             enclosing_optional: Vec::new(),
             retained: 0,
+            provenance_nodes: attempted_nodes,
             rejected: false,
             byte_limit: 0,
             exhausted: false,
             loop_occurrence: true,
+            borrowed_loop_index: generated_geometry_property_index(root).is_some()
+                || literal_generated_distance_index(root).is_some(),
             strict_choice_member: false,
             reach_only: true,
+            budget_before_target_proof: known.is_none(),
             loop_target_observed: None,
         })
     }
@@ -2041,15 +2463,49 @@ impl InspectionFrame {
         self.rejected = store().is_none();
     }
 
+    /// A generated lookup may hold provisional observations until the
+    /// existing resume point commits. Count those against this frame, not a
+    /// second per-request budget.
+    pub(super) fn remaining_observation_budget(&self) -> (usize, usize) {
+        if self.rejected || self.exhausted || self.reach_only {
+            return (0, 0);
+        }
+        let unfilled = self
+            .nodes
+            .values()
+            .filter(|proof| proof.value.is_none())
+            .count()
+            + self
+                .control_witnesses
+                .values()
+                .filter(|witness| witness.is_none())
+                .count();
+        (unfilled, self.byte_limit.saturating_sub(self.retained))
+    }
+
+    pub(super) fn borrowed_loop_index_target(&self) -> Option<usize> {
+        self.borrowed_loop_index.then_some(self.target)
+    }
+
+    pub(super) fn observe_borrowed_loop_reach(&mut self, succeeded: bool, overflow: bool) {
+        if self.borrowed_loop_index {
+            self.loop_target_observed = Some(succeeded);
+            self.exhausted |= overflow;
+        }
+    }
+
     pub(crate) fn is_loop_occurrence(&self) -> bool {
         self.loop_occurrence
     }
 
     pub(crate) fn occurrence_nodes(&self) -> usize {
-        self.nodes.len() + self.control_witnesses.len()
+        self.nodes.len() + self.control_witnesses.len() + self.provenance_nodes
     }
 
     pub(crate) fn occurrence_value(&self, published: &ScalarEvaluation) -> OccurrenceValue {
+        if self.budget_before_target_proof {
+            return OccurrenceValue::Budget;
+        }
         if self.reach_only || self.exhausted {
             return match self.loop_target_observed {
                 Some(true) => OccurrenceValue::Budget,

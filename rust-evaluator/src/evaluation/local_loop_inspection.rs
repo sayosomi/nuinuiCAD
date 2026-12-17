@@ -1351,7 +1351,7 @@ impl LocalLoopInspection {
         let bytes = self.limits.bytes.saturating_sub(self.bytes);
         let nodes = self.remaining_nodes.saturating_sub(self.identity_nodes());
         let reach_only = || match self.reach_identity.get() {
-            Some(known) => InspectionFrame::for_loop_reach_only(root, known)
+            Some(known) => InspectionFrame::for_loop_reach_only(root, Some(known), 0)
                 .map_or(LocalProbe::Unproven, LocalProbe::Frame),
             None => LocalProbe::Budget,
         };
@@ -1362,6 +1362,7 @@ impl LocalLoopInspection {
             nodes,
             bytes,
             exhausted: std::cell::Cell::new(false),
+            attempted_nodes: std::cell::Cell::new(0),
             geometry_member: self
                 .geometry_witness()
                 .map(|witness| (witness.binder_id.as_str(), witness.geometry_kind)),
@@ -1373,10 +1374,28 @@ impl LocalLoopInspection {
                 }
             }),
         };
-        match InspectionFrame::for_loop_occurrence(&address.selector, root, state, &budget) {
+        let direct_generated_index = self.ordered_document
+            && self.ancestor.is_none()
+            && self.collection.is_none()
+            && address.lexical.is_none();
+        match InspectionFrame::for_loop_occurrence(
+            &address.selector,
+            root,
+            state,
+            &budget,
+            direct_generated_index,
+        ) {
             Some(frame) => {
                 self.reach_identity.set(Some(frame.loop_target_identity()));
                 LocalProbe::Frame(frame)
+            }
+            None if budget.exhausted.get() && budget.attempted_nodes.get() > 0 => {
+                InspectionFrame::for_loop_reach_only(
+                    root,
+                    self.reach_identity.get(),
+                    budget.attempted_nodes.get(),
+                )
+                .map_or(LocalProbe::Unproven, LocalProbe::Frame)
             }
             None if budget.exhausted.get() => reach_only(),
             None => LocalProbe::Unproven,
