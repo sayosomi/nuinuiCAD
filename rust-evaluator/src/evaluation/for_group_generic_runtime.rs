@@ -134,10 +134,7 @@ impl<'a> GenericForGroupRuntime<'a> {
         let previous_geometry_binder = state.geometry_value_binders.remove(&iteration_binding_id);
         let ancestor_record_field_count = self.record_fields.len();
         for (iteration_index, variable_value) in iteration_values.iter().copied().enumerate() {
-            if let Some(member) = geometry_members
-                .get_mut(iteration_index)
-                .and_then(Option::take)
-            {
+            if let Some(member) = geometry_members.take_target(iteration_index) {
                 state
                     .geometry_value_binders
                     .insert(iteration_binding_id.clone(), member);

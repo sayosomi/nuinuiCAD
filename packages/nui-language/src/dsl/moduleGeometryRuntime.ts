@@ -81,12 +81,23 @@ export type ModuleGeometryBuiltinRuntimeTarget =
       stagePath?: readonly string[];
     };
 
+/** Statement-for transport only. Never consumed as an ordinary geometry leaf. */
+export type OptionalGeometryIterationSource = {
+  geometryType: "point" | "line" | "path";
+  members: readonly (
+    | { kind: "some"; target: Extract<GeometryInputTarget, { kind: "drawable" | "geometryValue" | "coordinate" }> }
+    | { kind: "none" }
+    | { kind: "unavailable" }
+  )[];
+};
+
 export type ModuleGeometryRuntimeCompilation = {
   diagnostics: readonly DslDiagnostic[];
   resolversByRuntimeElementId: ReadonlyMap<ElementId, DslGeometryResolverOverrides>;
   geometryInputTargetsByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>;
   geometryInputTargetSourcesByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, RuntimeGeometryInputTarget | readonly RuntimeGeometryInputTarget[]>>;
   geometryCollectionNodesByValueId?: ReadonlyMap<string, GeometryInputCollectionNode>;
+  optionalGeometryIterationSources?: ReadonlyMap<string, OptionalGeometryIterationSource>;
   parameterBindingsByDrawableId?: ReadonlyMap<ElementId, readonly ModuleDrawableParameterBinding[]>;
   parameterOccurrenceSources?: readonly ModuleParameterOccurrence<ForGroupOccurrenceInputTargetSource>[];
   parameterOccurrenceRequests?: readonly ModuleParameterOccurrenceRequest[];

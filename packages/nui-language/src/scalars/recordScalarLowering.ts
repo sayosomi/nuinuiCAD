@@ -352,7 +352,7 @@ export const recordScalarDeclarationVersionIdFor = (
   ...fieldIdentityTuple(field)
 ])}`;
 
-const recordScalarDeclarationVersionIdForPath = (statementId: string, path: readonly RecordFieldIdentity[]) =>
+export const recordScalarDeclarationVersionIdForPath = (statementId: string, path: readonly RecordFieldIdentity[]) =>
   path.length === 1 ? recordScalarDeclarationVersionIdFor(statementId, path[0]!)
     : `record-field-declaration-path:${encodeIdentityTuple([statementId, ...path.flatMap(field => [field.recordStatementId, String(field.fieldIndex)])])}`;
 const syntheticRecordField = (

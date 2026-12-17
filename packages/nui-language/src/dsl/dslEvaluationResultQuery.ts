@@ -1,7 +1,7 @@
 import { proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
 import { materializedRuntimeElementId, type ModuleOrigin } from "./moduleMaterialization";
 import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
-import type { ModuleDefinitionSemantic, ModuleInstanceSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
+import type { ModuleDefinitionSemantic, ModuleInstanceSemantic, ModuleRecordConstructorFieldSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
 import { projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVersionIdFor,
   moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
@@ -11,6 +11,7 @@ import type { CadElement, GeometryValueOccurrence } from "../model/cadDocumentTy
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { resolveSourceLexicalDeclaration, sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
 import { parseDslCallStatement } from "./dslCallParser";
+import { readableRecordFields, type RecordFieldIdentity, type RecordFieldSemantic } from "./recordSemanticAnalysis";
 import { resolveTransformationStageSelection, transformationPrefixName } from "./transformationRecipes";
 import { attributeValueSpan, transformationNumericInputs } from "../scalars/numericBindingCompiler";
 import { coordinateComponent } from "./dslParameterSpanScanner";
@@ -20,7 +21,8 @@ import { argNameForParameter, isGeometryDeclarationCategory } from "./dslConstru
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { indexedRecordValueCollectionIdFor, recordFieldCollectionValueIdFor, recordValueCollectionIdFor,
-  recordScalarBindingIdFor, recordScalarDeclarationVersionIdFor } from "../scalars/recordScalarLowering";
+  recordScalarBindingIdFor, recordScalarDeclarationVersionIdFor,
+  recordScalarBindingIdForPath, recordScalarDeclarationVersionIdForPath } from "../scalars/recordScalarLowering";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { tokenizeScalarExpression, type ScalarExpressionToken } from "../scalars/expressionTokenizer";
 import { getBuiltinFunctionDefinition, isScalarBuiltinParameterType } from "../scalars/builtinFunctions";
@@ -814,14 +816,20 @@ type RecordFieldReadProof = {
   receiverSpan: DslSpan;
   propertySpan: DslSpan;
 };
-type RecordFieldReadProofFor = (node: Extract<TypedScalarExpression, { kind: "reference" }>) => RecordFieldReadProof | undefined;
-type RecordFieldTokenProofFor = (node: Extract<TypedScalarExpression, { kind: "reference" }>) =>
-  Omit<RecordFieldReadProof, "binding"> | undefined;
+type InspectionWorkCharge = (amount: number) => boolean;
+type RecordFieldReadProofFor = (
+  node: Extract<TypedScalarExpression, { kind: "reference" }>,
+  tokens?: readonly ScalarExpressionToken[]
+) => RecordFieldReadProof | undefined;
+type RecordFieldTokenProofFor = (
+  node: Extract<TypedScalarExpression, { kind: "reference" }>,
+  tokens?: readonly ScalarExpressionToken[]
+) => Omit<RecordFieldReadProof, "binding"> | undefined;
 
-/** Local authored direct required-field reads use the compiler's actual occurrence edge
+/** Local authored required-field reads use the compiler's actual occurrence edge
  * and the existing synthetic field producer; neither is inferred from a dotted name. */
 const sourceRecordFieldReadProof = (
-  compiled: CompiledDslDocument, owner: BindingProof, initializer: DslSpan, logicalText: string
+  compiled: CompiledDslDocument, owner: BindingProof, initializer: DslSpan, spend: InspectionWorkCharge
 ): RecordFieldReadProofFor | undefined => {
   if (compiled.moduleRuntimeContext || !compiled.bindingVersions?.requiresExecutionOrdering) return undefined;
   const namespace = compiled.sourceLexicalNamespace;
@@ -829,19 +837,21 @@ const sourceRecordFieldReadProof = (
   const analysis = compiled.bindingAnalysis;
   const map = compiled.statementMap;
   const versions = compiled.bindingVersions;
-  const site = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)
-    ?.rootScalarExpressionsByStatementId.get(owner.statementId);
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const site = semantic?.rootScalarExpressionsByStatementId.get(owner.statementId);
   const properties = site?.expression.geometryProperties;
   const edges = analysis?.graph.edgesByFromBindingId.get(owner.bindingId);
-  if (!namespace || !records || !analysis || !map || !site || site.parameterKey !== null ||
-      !sameSpan(site.span, initializer) || !properties?.length || properties.length > maxInspectionNodes ||
-      !edges || edges.length > maxInspectionNodes) return undefined;
+  if (!namespace || !records || !analysis || !map || !semantic || !site || site.parameterKey !== null ||
+      !sameSpan(site.span, initializer) || !properties?.length || !edges || !spend(properties.length)) return undefined;
   const spanKey = (span: DslSpan) => `${span.start}:${span.end}`;
   const sites = new Map<string, (typeof properties)[number] | null>();
+  let hasRecord = false;
   for (const property of properties) {
     const key = spanKey(property.span);
     sites.set(key, sites.has(key) ? null : property);
+    if (property.target?.kind === "recordField" && property.target.record.kind === "recordValue") hasRecord = true;
   }
+  if (!hasRecord || !spend(edges.length)) return undefined;
   const edgeCount = new Map<string, number>();
   for (const edge of edges) {
     if (!edge.reference.span || edge.reference.lazy || edge.reference.resolution.kind !== "resolved" ||
@@ -850,50 +860,143 @@ const sourceRecordFieldReadProof = (
     edgeCount.set(key, (edgeCount.get(key) ?? 0) + 1);
   }
   const memo = new WeakMap<Extract<TypedScalarExpression, { kind: "reference" }>, RecordFieldReadProof | null>();
-  const prove: RecordFieldReadProofFor = node => {
+  const localScope = (id: string | undefined) => {
+    if (id === undefined) return false;
+    for (let scopeId: string | null = id; scopeId !== null;) {
+      const scope = namespace.scopeIndex.scopes.get(scopeId);
+      if (!scope || !spend(1) || (scope.kind !== "root" && scope.kind !== "group")) return false;
+      scopeId = scope.parentId;
+    }
+    return true;
+  };
+  const sameField = (left: RecordFieldIdentity, right: RecordFieldIdentity) =>
+    left.recordStatementId === right.recordStatementId && left.fieldIndex === right.fieldIndex;
+  type Constructor = Extract<ModuleRecordValueExpressionSemantic, { kind: "constructor" }>["constructor"];
+  const argumentsByConstructor = new WeakMap<Constructor, ReadonlyMap<number, ModuleRecordConstructorFieldSemantic | null>>();
+  const indexConstructor = (constructor: Constructor) => {
+    const existing = argumentsByConstructor.get(constructor);
+    if (existing) return existing;
+    if (!spend(constructor.fields.length)) return undefined;
+    const indexed = new Map<number, ModuleRecordConstructorFieldSemantic | null>();
+    for (const argument of constructor.fields) {
+      if (argument.field.recordStatementId !== constructor.targetTypeIdentity) continue;
+      const index = argument.field.fieldIndex;
+      indexed.set(index, indexed.has(index) ? null : argument);
+    }
+    argumentsByConstructor.set(constructor, indexed);
+    return indexed;
+  };
+  const definitions = new Map<string, ReadonlyMap<number, RecordFieldSemantic | null>>();
+  const fieldFor = (field: RecordFieldIdentity): RecordFieldSemantic | undefined => {
+    const identity = field.recordStatementId;
+    let byIndex = definitions.get(identity);
+    if (!byIndex) {
+      const definition = records.definitionsByStatementId.get(identity);
+      if (!definition || definition.statementId !== identity ||
+          map.statementIdByStatementIndex?.get(definition.statementIndex) !== identity ||
+          map.statementIndexByStatementId?.get(identity) !== definition.statementIndex ||
+          compiled.statements[definition.statementIndex]?.kind !== "recordDefinition" ||
+          !spend(definition.fields.length + (definition.computedFields?.length ?? 0))) return undefined;
+      const indexed = new Map<number, RecordFieldSemantic | null>();
+      for (const declared of readableRecordFields(definition)) {
+        if (declared.identity.recordStatementId !== identity || declared.fieldIndex !== declared.identity.fieldIndex) return undefined;
+        indexed.set(declared.fieldIndex, indexed.has(declared.fieldIndex) ? null : declared);
+      }
+      byIndex = indexed;
+      definitions.set(identity, indexed);
+    }
+    return byIndex.get(field.fieldIndex) ?? undefined;
+  };
+  const valueFor = (id: string, index: number, nominal: string) => {
+    const record = records.valuesByStatementId.get(id);
+    const runtime = semantic.rootRecordValuesByStatementId.get(id);
+    const statement = compiled.statements[index];
+    if (!record || records.valuesByStatementIndex.get(index) !== record || record.statementId !== id ||
+        record.statementIndex !== index || record.typeIdentity !== nominal || record.inlineCollectionMember ||
+        record.typeReference.resolution !== "resolved" || record.typeReference.typeIdentity !== nominal ||
+        map.statementIdByStatementIndex?.get(index) !== id || map.statementIndexByStatementId?.get(id) !== index ||
+        runtime?.value.statementId !== id || runtime.value.typeIdentity !== nominal ||
+        runtime.target?.kind !== "recordValue" || runtime.target.identity ||
+        runtime.target.statementId !== id || runtime.target.statementIndex !== index || runtime.target.typeIdentity !== nominal ||
+        statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" || statement.valueType?.kind !== "record" ||
+        !localScope(namespace.scopeIndex.scopeOfStatement.get(index))) return undefined;
+    return { record, runtime, statement };
+  };
+  const terminalValueFor = (statementId: string, statementIndex: number, nominal: string) => {
+    const visited = new Set<string>();
+    let value = valueFor(statementId, statementIndex, nominal);
+    while (value?.runtime.valueExpression?.kind === "reference") {
+      if (!spend(1) || visited.has(statementId) || !value.record.reference) return undefined;
+      visited.add(statementId);
+      const { reference } = value.runtime.valueExpression;
+      const next = reference.target;
+      if (reference.resolution !== "resolved" || next?.kind !== "recordValue" || next.identity ||
+          next.typeIdentity !== nominal) return undefined;
+      statementId = next.statementId;
+      statementIndex = next.statementIndex;
+      value = valueFor(statementId, statementIndex, nominal);
+    }
+    if (!value || value.record.reference) return undefined;
+    return { ...value, statementId, statementIndex };
+  };
+  const prove: RecordFieldReadProofFor = (node, tokens) => {
     const property = sites.get(spanKey(node.span));
     const target = property?.target;
     if (!property || property.resolution !== "resolved" || target?.kind !== "recordField" ||
-        target.record.kind !== "recordValue" || target.collectionIndex !== undefined || target.collectionFieldPath ||
-        target.property || (target.fieldPath?.length ?? 0) > 1 || !sameSpan(node.span, node.nameSpan) ||
-        !sameSpan(node.span, property.span) || node.type?.kind !== target.type?.kind ||
-        !primitive(target.valueType.kind) || target.valueType.kind !== target.type?.kind ||
-        property.property !== target.fieldName || node.name !== `${property.geometryName}.${property.property}` ||
+        target.record.kind !== "recordValue" || target.record.identity || target.collectionIndex !== undefined || target.collectionFieldPath ||
+        target.property || !sameSpan(node.span, node.nameSpan) || !sameSpan(node.span, property.span) ||
+        node.type?.kind !== target.type?.kind || !primitive(target.valueType.kind) || target.valueType.kind !== target.type?.kind ||
+        node.name !== `${property.geometryName}.${property.property}` ||
         property.elementNameSpan.start !== node.span.start || property.propertySpan.end !== node.span.end ||
-        logicalText.slice(property.elementNameSpan.start, property.elementNameSpan.end) !== property.geometryName ||
-        logicalText.slice(property.propertySpan.start, property.propertySpan.end) !== property.property ||
-        logicalText.slice(property.elementNameSpan.end, property.propertySpan.start).trim() !== ".") return undefined;
+        !tokens) return undefined;
     const type = target.valueType.kind;
-    const { statementId, statementIndex, typeIdentity } = target.record;
-    const record = records.valuesByStatementId.get(statementId);
-    const definition = records.definitionsByStatementId.get(typeIdentity);
-    const sameField = (field: typeof target.field) => field.recordStatementId === typeIdentity &&
-      target.field.recordStatementId === typeIdentity && field.fieldIndex === target.field.fieldIndex;
-    if (!record || records.valuesByStatementIndex.get(statementIndex) !== record || record.statementId !== statementId ||
-        record.statementIndex !== statementIndex || record.typeIdentity !== typeIdentity || !definition ||
-        map.statementIdByStatementIndex?.get(statementIndex) !== statementId ||
-        map.statementIndexByStatementId?.get(statementId) !== statementIndex ||
-        map.statementIdByStatementIndex?.get(definition.statementIndex) !== typeIdentity ||
-        map.statementIndexByStatementId?.get(typeIdentity) !== definition.statementIndex ||
-        compiled.statements[definition.statementIndex]?.kind !== "recordDefinition" ||
-        record.inlineCollectionMember || record.reference || record.typeReference.resolution !== "resolved" ||
-        record.typeReference.typeIdentity !== typeIdentity || !record.constructor ||
-        record.constructor.targetTypeIdentity !== typeIdentity ||
-        (target.fieldPath?.[0] && !sameField(target.fieldPath[0])) ||
-        definition.fields.length > maxInspectionNodes || record.constructor.fields.length > maxInspectionNodes) return undefined;
-    const fields = definition.fields.filter(field => sameField(field.identity));
-    const argumentsForField = record.constructor.fields.filter(field => sameField(field.field));
-    const declared = fields[0];
-    const explicit = argumentsForField[0];
-    const statement = compiled.statements[statementIndex];
-    if (fields.length !== 1 || declared?.name !== target.fieldName || declared.type.kind !== type ||
-        argumentsForField.length !== 1 || !explicit || explicit.defaultOrigin ||
-        explicit.fieldName !== target.fieldName || explicit.expectedType.kind !== type ||
-        statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" ||
-        !statement.payloadSpans.initializer || explicit.valueSpan.start < statement.payloadSpans.initializer.start ||
-        explicit.valueSpan.end > statement.payloadSpans.initializer.end) return undefined;
-    const bindingId = recordScalarBindingIdFor(statementId, target.field);
-    const versionId = recordScalarDeclarationVersionIdFor(statementId, target.field);
+    const path = target.fieldPath ?? [target.field];
+    if (!path.length || !sameField(path[path.length - 1]!, target.field) || !spend(path.length)) return undefined;
+    // Prove the whole authored path against the already-tokenized initializer.
+    // No substring reparse and no independent scan of each component.
+    const lexeme = lowerBound(tokens.length, index => spanOf(tokens[index]!).start < node.span.start);
+    const receiver = tokens[lexeme];
+    if (!receiver) return undefined;
+    const partAt = (index: number): { name: string; span: DslSpan; markerStart: number } | undefined => {
+      if (receiver.kind === "geometryProperty") {
+        return index === 0 && path.length === 1 && receiver.elementName === property.geometryName &&
+          sameSpan(receiver.span, node.span) && sameSpan(receiver.elementNameSpan, property.elementNameSpan)
+          ? { name: receiver.property, span: receiver.propertySpan, markerStart: receiver.elementNameSpan.end } : undefined;
+      }
+      const token = tokens[lexeme + index + 1];
+      return receiver.kind === "reference" && receiver.name === property.geometryName &&
+        sameSpan(receiver.nameSpan, property.elementNameSpan) && sameSpan(receiver.span, property.elementNameSpan) &&
+        token?.kind === "rolePostfixProperty" && token.role === "member" && !token.optional
+        ? { name: token.property, span: token.propertySpan, markerStart: token.operatorSpan.start } : undefined;
+    };
+    let nominal = target.record.typeIdentity;
+    const declaredPath: RecordFieldSemantic[] = [];
+    let previousEnd = property.elementNameSpan.end;
+    let leafSpan: DslSpan | undefined;
+    for (const [index, part] of path.entries()) {
+      const segment = partAt(index);
+      const field = part.recordStatementId === nominal ? fieldFor(part) : undefined;
+      if (!segment || !field || field.name !== segment.name || segment.markerStart < previousEnd ||
+          (index === 0 && segment.span.start !== property.propertySpan.start)) return undefined;
+      previousEnd = segment.span.end;
+      leafSpan = segment.span;
+      if (index === path.length - 1) {
+        if (field.type.kind !== type || field.name !== target.fieldName) return undefined;
+      } else {
+        if (field.type.kind !== "record" || !field.type.identity) return undefined;
+        nominal = field.type.identity;
+      }
+      declaredPath.push(field);
+    }
+    if (!leafSpan || leafSpan.end !== property.propertySpan.end ||
+        declaredPath.map(field => field.name).join(".") !== property.property) return undefined;
+    const value = terminalValueFor(target.record.statementId, target.record.statementIndex, target.record.typeIdentity);
+    if (!value) return undefined;
+    const { statementId, statementIndex } = value;
+    const terminal = value.runtime.valueExpression;
+    if (!terminal || (terminal.kind !== "constructor" && terminal.kind !== "if" && terminal.kind !== "match")) return undefined;
+    const bindingId = recordScalarBindingIdForPath(statementId, path);
+    const versionId = recordScalarDeclarationVersionIdForPath(statementId, path);
     const binding = analysis.catalog.bindingsById.get(bindingId);
     if (node.bindingId !== bindingId || edgeCount.get(JSON.stringify([spanKey(node.span), bindingId])) !== 1 ||
         binding?.kind !== "typed" || binding.id !== bindingId || binding.mutability !== "const" ||
@@ -901,22 +1004,69 @@ const sourceRecordFieldReadProof = (
         binding.statementIndex !== statementIndex || binding.declaredType?.kind !== type ||
         binding.declarationVersionId !== versionId ||
         binding.effectiveScopeId !== namespace.scopeIndex.scopeOfStatement.get(statementIndex)) return undefined;
-    for (let scopeId: string | null = binding.effectiveScopeId; scopeId !== null;) {
-      const scope = analysis.catalog.scopeIndex.scopes.get(scopeId);
-      if (!scope || (scope.kind !== "root" && scope.kind !== "group")) return undefined;
-      scopeId = scope.parentId;
-    }
     const ids = versions.versionIdsByBindingId.get(bindingId);
     const version = ids?.length === 1 && ids[0] === versionId ? versions.versionsById.get(versionId) : undefined;
     if (version?.id !== versionId || version.bindingId !== bindingId || version.kind !== "declare" ||
         version.control.kind !== "linear" || version.control.ownerChain.length !== 0 ||
         version.initialState.kind === "poisoned" || version.declaredType.kind !== type ||
-        version.initializer?.type?.kind !== type || !sameSpan(version.initializer.span, explicit.valueSpan)) return undefined;
+        version.initializer?.type?.kind !== type) return undefined;
+    const last = declaredPath.at(-1)!;
+    if (terminal.kind === "constructor") {
+      let constructor = terminal.constructor;
+      for (const [index, declared] of declaredPath.entries()) {
+        if (constructor.targetTypeIdentity !== declared.identity.recordStatementId) return undefined;
+        const indexed = indexConstructor(constructor);
+        if (!indexed) return undefined;
+        const argument = indexed.get(declared.fieldIndex);
+        if (argument === null || (argument && (argument.fieldName !== declared.name ||
+            argument.expectedType.kind !== declared.type.kind))) return undefined;
+        if (index !== declaredPath.length - 1) {
+          const nested = argument?.valueExpression;
+          if (nested?.kind !== "record") return undefined;
+          if (nested.expression?.kind === "constructor") {
+            constructor = nested.expression.constructor;
+            continue;
+          }
+          if (nested.expression?.kind !== "reference" || !argument || argument.defaultOrigin ||
+              declared.type.kind !== "record" || !declared.type.identity) return undefined;
+          const link = nested.expression.reference;
+          const target = link.target;
+          if (link.resolution !== "resolved" || target?.kind !== "recordValue" || target.identity ||
+              target.typeIdentity !== declared.type.identity) return undefined;
+          const inner = terminalValueFor(target.statementId, target.statementIndex, target.typeIdentity);
+          if (!inner || !spend(path.length - index - 1)) return undefined;
+          const suffix = path.slice(index + 1);
+          const innerBindingId = recordScalarBindingIdForPath(inner.statementId, suffix);
+          const innerVersionId = recordScalarDeclarationVersionIdForPath(inner.statementId, suffix);
+          const innerBinding = analysis.catalog.bindingsById.get(innerBindingId);
+          const innerIds = versions.versionIdsByBindingId.get(innerBindingId);
+          const innerVersion = versions.versionsById.get(innerVersionId);
+          // The existing lowerer projects an aliased member via a typed
+          // reference. Check that real outer initializer, not the name of
+          // the source record and not a second evaluation of the field.
+          if (version.initializer.kind !== "reference" || version.initializer.bindingId !== innerBindingId ||
+              !sameSpan(version.initializer.span, argument.valueSpan) ||
+              innerBinding?.kind !== "typed" || innerBinding.statementIndex !== inner.statementIndex ||
+              innerBinding.resolutionMode !== "preResolvedOnly" || innerBinding.declarationVersionId !== innerVersionId ||
+              innerIds?.length !== 1 || innerIds[0] !== innerVersionId ||
+              innerVersion?.id !== innerVersionId || innerVersion.bindingId !== innerBindingId ||
+              innerVersion.kind !== "declare" || innerVersion.declaredType.kind !== type ||
+              innerVersion.initialState.kind === "poisoned" || innerVersion.initializer?.type?.kind !== type) return undefined;
+          break;
+        }
+        if ("source" in declared) {
+          if (argument) return undefined;
+        } else if (!argument || argument.defaultOrigin) {
+          if (!declared.defaultInitializer) return undefined;
+        } else if (!sameSpan(version.initializer.span, argument.valueSpan)) return undefined;
+      }
+    } else if (!("source" in last) && (terminal.kind === "if" ? version.initializer.kind !== "valueIf" :
+        version.initializer.kind !== "valueMatch")) return undefined;
     return { binding: { bindingId, versionId, statementId: versionId, type }, receiver: property.geometryName,
-      property: property.property, receiverSpan: property.elementNameSpan, propertySpan: property.propertySpan };
+      property: last.name, receiverSpan: property.elementNameSpan, propertySpan: leafSpan };
   };
-  return node => {
-    if (!memo.has(node)) memo.set(node, prove(node) ?? null);
+  return (node, tokens) => {
+    if (!memo.has(node) && tokens) memo.set(node, prove(node, tokens) ?? null);
     return memo.get(node) ?? undefined;
   };
 };
@@ -930,7 +1080,8 @@ const selectionForInitializer = (
   recordFieldAt?: RecordFieldTokenProofFor,
   nodeBudget = maxInspectionNodes,
   isLoopChoiceComparison?: (node: TypedScalarExpression) => boolean,
-  isLoopGeometryProperty?: (node: TypedScalarExpression) => boolean
+  isLoopGeometryProperty?: (node: TypedScalarExpression) => boolean,
+  charge?: InspectionWorkCharge
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
   const length = logicalText.length;
   const local = typeof selection === "number" ? selection : selection.caret;
@@ -938,6 +1089,12 @@ const selectionForInitializer = (
   if (classifyDslCaretHit(caretSpan(labelSpan ?? initializer), local, length) === "none" ||
       initializer.end - initializer.start > maxInspectionBytes || root.span.start < initializer.start ||
       root.span.end > initializer.end) return null;
+  // Reserve lexical work before scanning. Each emitted token must advance
+  // through at least one source code unit (including each fused postfix
+  // segment). The complete source width conservatively includes whitespace
+  // and bounded literal/reference lookahead. Leave ordinary queries on their
+  // existing byte- and node-bounded path.
+  if (charge && !charge(initializer.end - initializer.start)) return null;
   const { tokens, error } = tokenizeScalarExpression(logicalText, initializer, { rolePostfix: authoredReferenceRoles(compiled) });
   if (error) return null;
   // At most the exact terminal token and the adjacent inside token can own
@@ -959,6 +1116,7 @@ const selectionForInitializer = (
       bracketPairs = new Map();
       const open: number[] = [];
       // Only the already byte-bounded initializer is visited, once.
+      if (charge && !charge(tokens.length)) return null;
       for (let i = 0; i < tokens.length; i++) {
         if (tokens[i]?.kind === "leftBracket") open.push(i);
         else if (tokens[i]?.kind === "rightBracket") {
@@ -996,7 +1154,7 @@ const selectionForInitializer = (
   while (stack.length) {
     const visit = stack.pop()!;
     const { node } = visit;
-    if (visited.size >= nodeBudget || visited.has(node) ||
+    if (visited.size >= nodeBudget || visited.has(node) || (charge && !charge(1 + relevantTokens.length)) ||
         node.span.start < root.span.start || node.span.start >= node.span.end || node.span.end > root.span.end) return null;
     visited.add(node);
     if (staticDrawableOnly && !isStaticDrawableNumericInspectionNode(node) || admitsNode && !admitsNode(node)) return null;
@@ -1017,8 +1175,8 @@ const selectionForInitializer = (
       let span: DslSpan | undefined;
       if (node.kind === "numberLiteral" || node.kind === "booleanLiteral" || node.kind === "stringLiteral") {
         if (token.kind === "literal" && sameSpan(token.literal.span, node.span)) span = node.span;
-      } else if (node.kind === "reference" && recordFieldAt?.(node)) {
-        const field = recordFieldAt(node)!;
+      } else if (node.kind === "reference" && recordFieldAt?.(node, tokens)) {
+        const field = recordFieldAt(node, tokens)!;
         if ((token.kind === "geometryProperty" && token.elementName === field.receiver &&
             token.property === field.property && sameSpan(token.span, node.span) &&
             sameSpan(token.elementNameSpan, field.receiverSpan) && sameSpan(token.propertySpan, field.propertySpan)) ||
@@ -1090,6 +1248,7 @@ const selectionForInitializer = (
       }
     }
   }
+  if (charge && !charge(0)) return null;
   // A constructor label selects the root only after the same bounded
   // tokenization and whole-initializer admission as an expression token.
   if (labelSpan) return { node: root, tokenSpan: labelSpan, path: [] };
@@ -2517,9 +2676,12 @@ export const queryDslEvaluationResult = (
         moduleReferenceAt(node)?.resolution === "resolved");
     };
     const optional = sourceOptionalInspectionProof(compiled, owner.proof.statementId);
-    const proveRecordField = sourceRecordFieldReadProof(compiled, owner.proof, initializer, logical.logicalText);
-    const recordFieldAt: RecordFieldReadProofFor | undefined = proveRecordField ? node => {
-      const field = proveRecordField(node);
+    let recordWork = maxInspectionNodes;
+    const chargeRecordWork: InspectionWorkCharge = amount => (recordWork -= amount) >= 0;
+    const proveRecordField = sourceRecordFieldReadProof(compiled, owner.proof, initializer, chargeRecordWork);
+    if (recordWork < 0) return null;
+    const recordFieldAt: RecordFieldReadProofFor | undefined = proveRecordField ? (node, tokens) => {
+      const field = proveRecordField(node, tokens);
       if (field) requiresPublicBinding = true;
       return field;
     } : undefined;
@@ -2531,7 +2693,8 @@ export const queryDslEvaluationResult = (
         if (!optional(node)) return false;
         requiresPublicBinding = true;
         return true;
-      } : undefined, recordFieldAt);
+      } : undefined, recordFieldAt, maxInspectionNodes, undefined, undefined,
+      recordWork < maxInspectionNodes ? chargeRecordWork : undefined);
     if (!selected) return null;
     if (selected.node.kind === "reference") {
       const site = moduleReferenceAt(selected.node);
