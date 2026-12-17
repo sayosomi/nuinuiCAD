@@ -2000,8 +2000,8 @@ type OtherConstructionPointOperand = {
 export type DslSegmentPointOperandEvaluationResultTarget = DslPointEvaluationResultTarget &
   (SegmentPointOperand | OtherConstructionPointOperand);
 
-export type DslIntersectionLineOperandEvaluationResultTarget = DslPointEvaluationResultTarget & {
-  consumerForm: "intersection-line";
+export type DslOrdinaryLineOperandEvaluationResultTarget = DslPointEvaluationResultTarget & {
+  consumerForm: "intersection-line" | "onLine-line";
   lineId: string;
 };
 
@@ -2014,6 +2014,7 @@ const ordinaryOperandConstructions = [
   { category: "point", construction: "polar", type: "polarOffsetPoint", slots: ["from"] },
   { category: "point", construction: "between", type: "divisionPoint", slots: ["start", "end"] },
   { category: "point", construction: "intersection", type: "intersectionPoint", slots: ["line1", "line2"] },
+  { category: "point", construction: "onLine", type: "lineDivisionPoint", slots: ["from"] },
 ] as const;
 
 
@@ -2261,7 +2262,7 @@ const hasRequiredFinalOperand = (compiled: CompiledDslDocument, consumerId: stri
 /** Select a supported ordinary construction operand through its exact authored slot. */
 export const queryDslOrdinaryConstructionOperandEvaluationResult = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
-): DslSegmentPointOperandEvaluationResultTarget | DslIntersectionLineOperandEvaluationResultTarget | null => {
+): DslSegmentPointOperandEvaluationResultTarget | DslOrdinaryLineOperandEvaluationResultTarget | null => {
   if (compiled.moduleRuntimeContext) return null;
   const located = locateCaret(compiled, caret);
   if (!located) return null;
@@ -2328,7 +2329,8 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
   const owner = proveOrdinaryDrawableOwner(compiled, index, form.category, revision, form.construction);
   if (!owner) return null;
   const lineOperand = endpoint === "line1" || endpoint === "line2";
-  const key = lineOperand ? (endpoint === "line1" ? "line1Id" : "line2Id")
+  const implicitLineStart = form.construction === "onLine" && endpoint === "from";
+  const key = implicitLineStart ? "endpoint" : lineOperand ? (endpoint === "line1" ? "line1Id" : "line2Id")
     : endpoint === "start" ? "startPoint" : endpoint === "end" ? "endPoint" : endpoint === "from" ? "fromPoint" : "centerPoint";
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const sites = analysis?.rootGeometryReferencesByStatementId.get(owner.statementId);
@@ -2337,32 +2339,41 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
   const site = matched[0];
   const reference = site?.reference;
   const target = reference?.target;
-  if (matched.length !== 1 || !site || site.runtimeOnly || !reference || reference.resolution !== "resolved" ||
+  if (matched.length !== 1 || !site || site.runtimeOnly || !reference ||
       reference.source !== name || reference.expectedGeometryKind !== (lineOperand ? "line" : "point") ||
       reference.coordinate !== null || !reference.nameSpan ||
       !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan)) return null;
-  if (lineOperand) {
-    if (form.construction !== "intersection" || !path || path.absolute || path.segments.length !== 1 ||
-        reference.role !== "lineReference" || reference.valueType !== undefined ||
-        !sameSpan(reference.nameSpan, valueSpan) || target?.kind !== "sourceGeometry" ||
-        target.category !== "line" || target.geometryKind !== "line" || target.pointKey !== undefined ||
-        target.stagePath?.length !== 1 || target.stagePath[0] !== "final") return null;
+  if (lineOperand || implicitLineStart) {
+    if (!path || path.absolute || path.segments.length !== 1 || reference.valueType !== undefined ||
+        !sameSpan(reference.nameSpan, valueSpan)) return null;
+    // The source semantic site requires explicit endpoints. Bare onLine
+    // additionally has an existing default-start lowering; it is not a
+    // generally resolved Source endpoint and must prove that specific slot.
+    if (implicitLineStart ? (reference.role !== "lineEndpointReference" || reference.resolution !== "invalid" || target !== null)
+      : (form.construction !== "intersection" || reference.role !== "lineReference" || reference.resolution !== "resolved" ||
+        target?.kind !== "sourceGeometry" || target.category !== "line" || target.geometryKind !== "line" ||
+        target.pointKey !== undefined || target.stagePath?.length !== 1 || target.stagePath[0] !== "final")) return null;
     const lookup = resolveSourceLexicalDeclaration(namespace, index, name);
-    const declaration = compiled.statements[target.statementIndex];
-    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" || lookup.declaration.statement !== declaration ||
-        lookup.declaration.statementIndex !== target.statementIndex || lookup.declaration.statementId !== target.statementId ||
-        declaration?.kind !== "element" || declaration.exported || declaration.extractPart || declaration.opensBlock) return null;
-    const line = proveOrdinaryDrawableOwner(compiled, target.statementIndex, "line", revision, declaration.construction);
-    const source = compiled.sourceElementsByStatementIndex.get(target.statementIndex);
+    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry") return null;
+    const { statementIndex: sourceIndex, statementId, statement: declaration } = lookup.declaration;
+    if (compiled.statements[sourceIndex] !== declaration ||
+        (target?.kind === "sourceGeometry" && (target.statementIndex !== sourceIndex || target.statementId !== statementId)) ||
+        declaration.kind !== "element" || declaration.exported || declaration.extractPart || declaration.opensBlock) return null;
+    const line = proveOrdinaryDrawableOwner(compiled, sourceIndex, "line", revision, declaration.construction);
+    const source = compiled.sourceElementsByStatementIndex.get(sourceIndex);
     const destination = compiled.sourceElementsByStatementIndex.get(index);
-    if (!line || line.statementId !== target.statementId || source?.type !== "line" ||
-        destination?.type !== "intersectionPoint" ||
-        (endpoint === "line1" ? destination.line1Id : destination.line2Id) !== line.elementId ||
-        compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.has(key) ||
-        !hasRequiredFinalOperand(compiled, owner.elementId, index, line.elementId, target.statementIndex)) return null;
-    return { elementId: owner.elementId, lineId: line.elementId, consumerForm: "intersection-line",
+    const inputs = compiled.geometryInputTargetsByElementId?.get(owner.elementId);
+    if (!line || line.statementId !== statementId || source?.type !== "line" ||
+        !hasRequiredFinalOperand(compiled, owner.elementId, index, line.elementId, sourceIndex)) return null;
+    if (implicitLineStart ? (destination?.type !== "lineDivisionPoint" || destination.endpoint.endpointKey !== "start" ||
+        destination.endpoint.lineId !== line.elementId || !!inputs?.size)
+      : (destination?.type !== "intersectionPoint" ||
+        (endpoint === "line1" ? destination.line1Id : destination.line2Id) !== line.elementId || inputs?.has(key))) return null;
+    return { elementId: owner.elementId, lineId: line.elementId,
+      consumerForm: implicitLineStart ? "onLine-line" : "intersection-line",
       statementIndex: index, sourceRevision: revision, token, offset };
   }
+  if (reference.resolution !== "resolved") return null;
   if (authoredDerived) {
     const { ownerRange } = authoredDerived;
     if (form.construction !== "segment" || (endpoint !== "start" && endpoint !== "end") || (key !== "startPoint" && key !== "endPoint") ||
@@ -2445,7 +2456,7 @@ export const queryDslSegmentPointOperandEvaluationResult = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
 ): DslSegmentPointOperandEvaluationResultTarget | null => {
   const result = queryDslOrdinaryConstructionOperandEvaluationResult(compiled, caret);
-  return result?.consumerForm === "intersection-line" ? null : result;
+  return result && "lineId" in result ? null : result;
 };
 
 /** Apply authored precedence to every competing result, including exact ties. */

@@ -27,7 +27,7 @@ import {
   type NuiEvaluableDocumentSnapshot,
   type NuiLanguageSession
 } from "@nuinuicad/nui-language";
-import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, geometryLengthKindFor, immutablePointEvaluationResultRows, intersectionLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, segmentPointOperandEvaluationResultRows, type DrawableResultRow, type GeometryLengthKind } from "../../src/geometry/geometryEvaluationResultPresentation";
+import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, geometryLengthKindFor, immutablePointEvaluationResultRows, ordinaryLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, segmentPointOperandEvaluationResultRows, type DrawableResultRow, type GeometryLengthKind } from "../../src/geometry/geometryEvaluationResultPresentation";
 import { sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import { nativeCreateQuickPick } from "./nativeQuickInput";
 import { createNuiRuntimeEvaluationService, sameSelectedModuleInstances, type NuiRuntimeEvaluationServiceDependencies,
@@ -640,8 +640,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
           : target.kind === "directConstruction"
             ? directConstructionEvaluationResultRows(evaluated.evaluation, target.value)
             : target.kind === "ordinaryOperand"
-              ? target.value.consumerForm === "intersection-line"
-                ? intersectionLineOperandEvaluationResultRows(evaluated.evaluation, target.value)
+              ? "lineId" in target.value
+                ? ordinaryLineOperandEvaluationResultRows(evaluated.evaluation, target.value)
                 : segmentPointOperandEvaluationResultRows(evaluated.evaluation, target.value)
               : "source" in target.value
                 ? materializedLinearOperandEvaluationResultRows(evaluated.evaluation, target.value)

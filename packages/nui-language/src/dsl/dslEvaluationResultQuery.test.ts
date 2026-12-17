@@ -2882,7 +2882,7 @@ it.each([
 it("#2200 S9 requires an exact intersection slot and an independent required final line edge", () => {
   const rows = ["nui 1", "group G {", "  line 𐐀L = segment(start: (0, 0), end: (100, 0))",
     "  line Twin = segment(start: (0, 0), end: (100, 0))", "  line V = segment(start: (70, -10), end: (70, 10))",
-    "  point At = onLine(from: 𐐀L, distance: 20)", "  point Cross = intersection(line1: 𐐀L, line2: V)", "}"];
+    "  point At = onLine(from: 𐐀L#end, distance: 20)", "  point Cross = intersection(line1: 𐐀L, line2: V)", "}"];
   const doc = compiled(rows.join("\r\n"), true);
   const read = (line: number, name: string, input = doc) =>
     queryDslOrdinaryConstructionOperandEvaluationResult(input, { line, character: rows[line]!.indexOf(name) });
@@ -2911,4 +2911,43 @@ it("#2200 S9 requires an exact intersection slot and an independent required fin
   if (cross?.type !== "intersectionPoint" || !twin) throw new Error("expected the canonical intersection and alternate");
   elements.set(target.statementIndex, { ...cross, line1Id: twin.id });
   expect(read(6, "𐐀L", { ...doc, sourceElementsByStatementIndex: elements })).toBeNull();
+});
+
+it("#2200 S10 requires the existing invalid endpoint site and its exact bind to the default-start line slot", () => {
+  const rows = ["nui 1", "group G {", "  line Twin = segment(start: (0, 0), end: (100, 0))",
+    "  line L = segment(start: (0, 0), end: (100, 0))", "  point At = onLine(from: L, distance: 20)",
+    "  point Explicit = onLine(from: L#end, distance: 20)", "}"];
+  const doc = compiled(rows.join("\r\n"), true);
+  const caret = { line: 4, character: rows[4]!.indexOf("L,") };
+  const read = (input = doc) => queryDslOrdinaryConstructionOperandEvaluationResult(input, caret);
+  const target = read();
+  if (target?.consumerForm !== "onLine-line") throw new Error("expected the canonical implicit-start line operand");
+  const sourceIndex = doc.statements.findIndex(statement => statement.name === "L");
+  expect(target.lineId).toBe(doc.statementMap!.elementIdByStatementIndex.get(sourceIndex));
+  const ownerId = doc.statementMap!.statementIdByStatementIndex!.get(target.statementIndex)!;
+  const analysis = doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis;
+  expect(analysis?.rootGeometryReferencesByStatementId.get(ownerId)).toMatchObject([{
+    parameterKey: "endpoint", reference: { source: "L", resolution: "invalid", target: null }
+  }]);
+  expect(queryDslOrdinaryConstructionOperandEvaluationResult(doc, {
+    line: 5, character: rows[5]!.indexOf("L#")
+  })).toBeNull();
+  const graph = doc.typedDependencyGraph!;
+  expect(read({ ...doc, typedDependencyGraph: { ...graph, directByEndpointId: new Map() } })).toBeNull();
+  const inputs = new Map(doc.geometryInputTargetsByElementId);
+  inputs.set(target.elementId, new Map([["endpoint", {
+    kind: "drawable", elementId: target.lineId, geometryType: "line", stagePath: ["base"], sourceText: "L"
+  }]]));
+  expect(read({ ...doc, geometryInputTargetsByElementId: inputs })).toBeNull();
+  const elements = new Map(doc.sourceElementsByStatementIndex);
+  const destination = elements.get(target.statementIndex);
+  const twin = [...elements.values()].find(element => element.name === "Twin");
+  if (destination?.type !== "lineDivisionPoint" || !twin) throw new Error("expected lowered endpoint and same-value alternate");
+  for (const endpoint of [
+    { ...destination.endpoint, lineId: twin.id },
+    { ...destination.endpoint, endpointKey: "end" as const }
+  ]) {
+    elements.set(target.statementIndex, { ...destination, endpoint });
+    expect(read({ ...doc, sourceElementsByStatementIndex: elements })).toBeNull();
+  }
 });

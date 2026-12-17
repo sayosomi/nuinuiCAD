@@ -16,7 +16,7 @@ import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import { computedReferencePathValue } from "../src/geometry/numericExpressionsRuntime";
 import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
-import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, intersectionLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, pointEvaluationResultRows, segmentPointOperandEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
+import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, ordinaryLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, pointEvaluationResultRows, segmentPointOperandEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 import "./moduleLoopMaterializationCensusCases";
 
@@ -8299,7 +8299,7 @@ it("#2200 S9 reads the two ordinary line operands only after successful real TS 
             { line: 3, character: use.indexOf(name) });
           if (target?.consumerForm !== "intersection-line") throw new Error("missing exact line operand");
           const terminal = evaluation.preMutationGeometry?.get(target.elementId);
-          const rows = intersectionLineOperandEvaluationResultRows(evaluation, target);
+          const rows = ordinaryLineOperandEvaluationResultRows(evaluation, target);
           if (disabled) {
             expect(terminal).toBeUndefined();
             expect(rows).toBeNull();
@@ -8307,9 +8307,47 @@ it("#2200 S9 reads the two ordinary line operands only after successful real TS 
             expect(terminal).toMatchObject({ elementId: target.elementId, kind: "point", x: 70, y: 0 });
             expect(rows?.[0]).toEqual({ field: "length", lengthKind: "line", value: length });
             const input = evaluation.computedGeometry.get(target.lineId)!;
-            expect(intersectionLineOperandEvaluationResultRows({ ...evaluation,
+            expect(ordinaryLineOperandEvaluationResultRows({ ...evaluation,
               computedGeometry: new Map(evaluation.computedGeometry).set(target.lineId, { ...input, elementId: "twin" })
             }, target)).toBeNull();
+          }
+        }
+      }
+    }
+  } finally { await rust.dispose(); }
+});
+
+it("#2200 S10 uses the same default-start line with actual TS and Rust and fails when that line cannot evaluate", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const from of ["L", "L#end"] as const) {
+      const use = `point At = onLine(from: ${from}, distance: 20)`;
+      const source = ["nui 1", "line Twin = segment(start: (0, 0), end: (100, 0))",
+        "line L = segment(start: (0, 0), end: (100, 0))", use];
+      const fixture = fixtureFromSource(source.join("\r\n"), true);
+      expect(fixture.compiled!.diagnostics).toEqual([]);
+      const target = queryDslOrdinaryConstructionOperandEvaluationResult(fixture.compiled!.doc,
+        { line: 3, character: use.indexOf("from: ") + "from: ".length });
+      if (from === "L#end") expect(target).toBeNull();
+      else expect(target).toMatchObject({ consumerForm: "onLine-line" });
+      const point = fixture.elements.find(element => element.name === "At")!;
+      for (const disabled of [false, true]) {
+        const options = optionsFor(fixture);
+        const elements = disabled ? fixture.elements.map(element => element.name === "L"
+          ? { ...element, enabled: false, activity: "disabled" as const } : element) : fixture.elements;
+        const results = [evaluateElementsReferencePayload(elements, options),
+          await rust.evaluateInput(buildRustEvaluationInput(elements, options))];
+        for (const payload of results) {
+          const evaluation = evaluationPayloadToResult(payload);
+          const terminal = evaluation.preMutationGeometry?.get(point.id);
+          if (disabled) expect(terminal).toBeUndefined();
+          else expect(terminal).toMatchObject({ kind: "point", x: from === "L" ? 20 : 80, y: 0 });
+          if (target?.consumerForm === "onLine-line") {
+            const rows = ordinaryLineOperandEvaluationResultRows(evaluation, target);
+            if (disabled) expect(rows).toBeNull();
+            else expect(rows?.[0]).toEqual({ field: "length", value: 100, lengthKind: "line" });
           }
         }
       }

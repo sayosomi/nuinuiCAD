@@ -1,4 +1,4 @@
-import type { DslDirectConstructionEvaluationResultTarget, DslIntersectionLineOperandEvaluationResultTarget, DslMaterializedLinearOperandEvaluationResultTarget, DslMaterializedPointOperandEvaluationResultTarget, DslSegmentPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
+import type { DslDirectConstructionEvaluationResultTarget, DslOrdinaryLineOperandEvaluationResultTarget, DslMaterializedLinearOperandEvaluationResultTarget, DslMaterializedPointOperandEvaluationResultTarget, DslSegmentPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
 import { geometryValueOccurrenceKey, transformationStageKey, type GeometryValueOccurrence, type DslDrawableEvaluationPublicationKind } from "@nuinuicad/nui-language";
 import { computedReferencePathValue } from "./numericExpressionsRuntime";
 import type { ComputedGeometry, ComputedGeometryValueArcLine, ComputedGeometryValuePolyline, EvaluationResult } from "./evaluationTypes";
@@ -189,8 +189,8 @@ const drawablePointOperandRows = (evaluation: EvaluationResult, elementId: strin
     point.x === input.x && point.y === input.y ? pointRows(point.x, point.y) : null;
 };
 
-export const intersectionLineOperandEvaluationResultRows = (
-  evaluation: EvaluationResult, target: DslIntersectionLineOperandEvaluationResultTarget
+export const ordinaryLineOperandEvaluationResultRows = (
+  evaluation: EvaluationResult, target: DslOrdinaryLineOperandEvaluationResultTarget
 ): readonly DrawableResultRow[] | null => {
   const { elementId, lineId } = target;
   if (!currentDrawable(evaluation, elementId, ["point"])) return null;

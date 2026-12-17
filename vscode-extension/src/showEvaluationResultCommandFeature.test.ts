@@ -1642,6 +1642,30 @@ it.each([
   }
 );
 
+it("#2200 S10 shows the line, not the constructed point, for bare onLine through the Rust command", async () => {
+  const lines = ["nui 1", "line Equal = segment(start: (0, 0), end: (100, 0))",
+    "line 𐐀L = segment(start: (0, 0), end: (100, 0))", "point At = onLine(from: 𐐀L, distance: 20)"];
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    const start = lines[3]!.indexOf("𐐀L");
+    for (const offset of [0, 1, "𐐀L".length]) {
+      fixture.editor.selection.active = { line: 3, character: start + offset };
+      await run();
+      const picker = pickers.at(-1);
+      expect(picker?.items.map(item => item.label).slice(0, 3)).toEqual(["100 mm", "(0, 0)", "(100, 0)"]);
+      picker!.select(0);
+      picker!.accept();
+      expect(mocks.clipboard).toHaveBeenLastCalledWith("100");
+    }
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request.mock.calls.every(([input]) => input.inspectionSelector === undefined)).toBe(true);
+  } finally { await rust.dispose(); }
+});
+
 it("#2200 localizes result rows and forbids fallback, cancelled, or stale copy", async () => {
   const line = "line L = segment(start: (0, 0), end: Operand)";
   const source = ["nui 1", "point Operand = coordinate(x: 4, y: 6)", line].join("\n");
