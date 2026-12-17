@@ -113,6 +113,8 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
   function pickerFor() {
     const hide = mocks.event<void>();
     const accept = mocks.event<void>();
+    const changeValue = mocks.event<string>();
+    let value = "";
     type ObservedItem = { label: string; description?: string; detail?: string; copy?: string; alwaysShow?: boolean };
     let published: readonly ObservedItem[] = [];
     const picker = {
@@ -123,13 +125,15 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
         expect(picker.busy).toBe(true);
         expect(picker.placeholder).toMatch(/^(?!= ).+/u);
       }),
+      get value() { return value; },
+      set value(next: string) { value = next; changeValue.emit(next); },
       get items() { return published; },
       set items(items: readonly ObservedItem[]) {
         for (const item of items) {
           if (item.copy !== undefined) {
             // Copy-bearing rows identify success independently of their description.
             expect(typeof item.copy).toBe("string");
-            expect(item.description).toMatch(/^= (?![= ]).+/u);
+            expect(item.description).toMatch(item.alwaysShow ? /^.+ = (?![= ]).+/u : /^= (?![= ]).+/u);
             if (!allowDocumentedDetail) expect(item.detail).toBeUndefined();
           } else if (allowAuxiliary && item.alwaysShow || publishedRootsForDependency && item.detail) {
             expect(item.description).toBeUndefined();
@@ -142,7 +146,7 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
         published = items;
       },
       selectedItems: [] as readonly vscode.QuickPickItem[], activeItems: [] as readonly vscode.QuickPickItem[],
-      onDidHide: hide.subscribe, onDidAccept: accept.subscribe,
+      onDidHide: hide.subscribe, onDidAccept: accept.subscribe, onDidChangeValue: changeValue.subscribe,
       esc: () => hide.emit(), accept: () => accept.emit(),
       select(this: { selectedItems: readonly vscode.QuickPickItem[]; items: readonly vscode.QuickPickItem[] }, index: number) {
         this.selectedItems = this.items.slice(index, index + 1);
@@ -3173,7 +3177,18 @@ it("#2468 D3 explicitly chooses one published caller root for a saved external S
     expect(roots[0]!.verifySaved).toHaveBeenCalledTimes(2);
     expect(roots[1]!.verifySaved).not.toHaveBeenCalled();
     expect(ctx.authority.mock.calls.map(([document])=>document)).toEqual([roots[0]!.candidate.document]);
-    ctx.pickers[1]!.esc();
+    const selectedPicker = ctx.pickers[1]!;
+    selectedPicker.value = "Item1";
+    expect(selectedPicker.items.map(item => item.description)).toEqual([
+      "22 = i + tag * 10 + 12", "23 = i + tag * 10 + 12"
+    ]);
+    selectedPicker.value = "";
+    expect(selectedPicker.items.map(item => item.label)).toEqual(["12", "13", "22", "23"]);
+    expect(ctx.request).toHaveBeenCalledTimes(1);
+    expect(roots[0]!.verifySaved).toHaveBeenCalledTimes(2);
+    expect(roots[1]!.verifySaved).not.toHaveBeenCalled();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    selectedPicker.esc();
 
     candidates = [roots[1]!.candidate];
     const chooseB = ctx.run();
@@ -3221,6 +3236,16 @@ it("#2468 D2 distinguishes two nested instances with the same local name in the 
       {label:"22",detail:"Second / Inside · Iteration 1 (0)"},
       {label:"23",detail:"Second / Inside · Iteration 2 (1)"}
     ]);
+    const picker = ctx.pickers[0]!;
+    const ordinary = picker.items;
+    picker.value = "First";
+    expect(picker.items).toBe(ordinary); // Ancestor names do not override native value search.
+    picker.value = "First / Inside";
+    expect(picker.items).toBe(ordinary);
+    picker.value = "Inside";
+    expect(picker.items.map(item => [item.label, item.detail])).toEqual(
+      ordinary.map(item => ["Inside", item.detail]));
+    expect(ctx.request).toHaveBeenCalledOnce();
   } finally { rust.dispose(); }
 });
 
@@ -3259,4 +3284,86 @@ it.each(["current", "stale"])("#2468 registered Source groups sibling sites in a
     else await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("132"));
     expect(ctx.request).toHaveBeenCalledOnce();
   } finally { rust.dispose(); }
+});
+
+it.each(["current", "stale input", "stale page"])(
+  "#2522 searches all retained rows by exact leaf name in one registered Source picker (%s)", async state => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const expression = 'if (i == 1) { "B literal" } else { tag }';
+  const ctx = setup([
+    "nui 1", "module Sample(tag: string) {", "  for i in range(min: 0, max: 21, step: 1) {",
+    `    const selected: string = ${expression}`,
+    "    text Label = label(anchor: (0, 0), text: selected)",
+    "  }", "}",
+    'instance A = Sample(tag: "B")', 'instance B = Sample(tag: "100")',
+    'instance BB = Sample(tag: "B")', 'instance 後ろ = Sample(tag: "和")'
+  ].join("\n"), "en", true, true, true);
+  ctx.request.mockImplementation(input => rust.evaluateInput(input));
+  ctx.fixture.editor.selection.active = { line: 3, character: 12 };
+  try {
+    await ctx.run();
+    const picker = ctx.pickers[0]!;
+    const ordinaryFirstPage = picker.items;
+    expect(ctx.request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({ mode: "moduleLoopBatch" });
+    expect(ordinaryFirstPage.slice(0, 20).every(item => item.detail?.startsWith("A · "))).toBe(true);
+    expect(ordinaryFirstPage[0]).toMatchObject({ label: '"B"', description: `= ${expression}` });
+    expect(ordinaryFirstPage[20]?.label).toBe("More…");
+    picker.value = "b";
+    expect(picker.items).toBe(ordinaryFirstPage);
+    picker.value = "100";
+    expect(picker.items).toBe(ordinaryFirstPage);
+
+    if (state === "stale input") {
+      ctx.fixture.generation++;
+      picker.value = " B ";
+      expect(picker.dispose).toHaveBeenCalledOnce();
+      expect(picker.items).toBe(ordinaryFirstPage);
+      expect(ctx.request).toHaveBeenCalledOnce();
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+      return;
+    }
+    picker.value = " B ";
+    expect(picker.items.slice(0, 20).map(item => item.detail)).toEqual(Array.from({ length: 20 },
+      (_, index) => `B · Iteration ${index + 1} (${index})`));
+    expect(picker.items.slice(0, 20).every(item => item.label === "B" && item.alwaysShow)).toBe(true);
+    expect(picker.items[0]).toMatchObject({ description: `"100" = ${expression}`, copy: "100" });
+    expect(picker.items[1]).toMatchObject({ description: `"B literal" = ${expression}`, copy: "B literal" });
+    const oldB = picker.items[1]!;
+    expect(picker.items[20]?.label).toBe("More…");
+    if (state === "stale page") ctx.fixture.generation++;
+    picker.select(20);
+    picker.accept();
+    if (state === "stale page") {
+      expect(picker.dispose).toHaveBeenCalledOnce();
+      expect(picker.items).toHaveLength(21);
+      expect(ctx.request).toHaveBeenCalledOnce();
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+      return;
+    }
+    expect(ctx.pickers).toHaveLength(1);
+    expect(picker.value).toBe(" B ");
+    expect(picker.items).toHaveLength(22);
+    expect(picker.activeItems).toEqual([picker.items[20]]);
+    expect(picker.items[21]?.detail).toBe("B · Iteration 22 (21)");
+
+    picker.value = "BB";
+    expect(picker.items).toHaveLength(21);
+    expect(picker.items[0]).toMatchObject({ label: "BB", detail: "BB · Iteration 1 (0)" });
+    picker.selectedItems = [oldB];
+    picker.accept();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    picker.value = "後ろ";
+    expect(picker.items[0]).toMatchObject({ label: "後ろ", copy: "和", detail: "後ろ · Iteration 1 (0)" });
+    picker.value = "";
+    expect(picker.items).toEqual(ordinaryFirstPage);
+    expect(ctx.request).toHaveBeenCalledOnce();
+
+    picker.value = "B";
+    picker.select(1);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("B literal");
+    expect(ctx.request).toHaveBeenCalledOnce();
+  } finally { await rust.dispose(); }
 });

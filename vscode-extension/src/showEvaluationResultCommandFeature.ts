@@ -70,6 +70,7 @@ const sameCapture = (a: Capture, b: Capture) =>
 type ResultItem = vscode.QuickPickItem & { copy: string };
 type ReasonItem = vscode.QuickPickItem & { copy?: never };
 type Item = ResultItem | ReasonItem;
+type LoopInstance = { leafName: string; displayPath: string };
 
 // Success producers never construct native picker items or add a prefix.
 type SuccessRow = { valueLabel: string; explanation: string; rawCopy: string; documentationDetail?: string };
@@ -379,7 +380,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const setLoopResults = (
       result: Pick<LocalLoopInspectionResult, "rows" | "status" | "failed" | "unreached">,
       expression: string, memberType?: NonNullable<LocalLoopInspectionSelector["collection"]>["valueType"],
-      instanceNames?: readonly string[]
+      instances?: readonly LoopInstance[]
     ) => {
       const notices = [
         ...(result.status === "truncated" ? [text.limit] : []),
@@ -388,34 +389,64 @@ export const registerVscodeShowEvaluationResultFeature = ({
       ];
       if (!result.rows.length) return setReason([text.noValue, ...notices].join(" "));
       const warning: ReasonItem | undefined = notices.length ? { label: notices.join(" "), alwaysShow: true } : undefined;
-      const visible: ResultItem[] = [];
-      const distinguish = instanceNames || result.rows.length > 1 || result.rows[0]!.ordinal !== 0 || notices.length > 0;
+      let visible: ResultItem[] = [];
+      let nameFilter: string | undefined;
+      const allRowIndexes = result.rows.map((_, index) => index);
+      let rowIndexes = allRowIndexes;
+      const rowsByLeaf = new Map<string, number[]>();
+      instances?.forEach(({ leafName }, index) => {
+        const indexes = rowsByLeaf.get(leafName);
+        if (indexes) indexes.push(index);
+        else rowsByLeaf.set(leafName, [index]);
+      });
+      const distinguish = instances || result.rows.length > 1 || result.rows[0]!.ordinal !== 0 || notices.length > 0;
       const showOrdinalOnly = typeof memberType === "object" &&
         (memberType.kind === "recordField" || memberType.kind === "geometryMember");
-      showNextPage = () => {
-        if (!selectionIsCurrent() || !proof || !proofIsCurrent(proof)) return close();
+      const isCurrent = () => selectionIsCurrent() && !!proof && proofIsCurrent(proof);
+      const publishNextPage = () => {
         const first = visible.length;
-        for (const [pageIndex, row] of result.rows.slice(first, first + 20).entries()) {
-          const instance = instanceNames?.[first + pageIndex];
-          const prefix = instance ? `${instance} · ` : "";
-          visible.push(publishableResult({
-            ...successRowFor(row.value, { expression }),
+        for (const index of rowIndexes.slice(first, first + 20)) {
+          const row = result.rows[index]!;
+          const instance = instances?.[index];
+          const prefix = instance ? `${instance.displayPath} · ` : "";
+          const success = successRowFor(row.value, { expression });
+          const item = publishableResult({
+            ...success,
             ...(distinguish ? { documentationDetail: row.path
               ? `${prefix}${text.iteration} ${row.path.map(step => step.ordinal + 1).join(" / ")} (${row.path.map((step, index, path) => index === path.length - 1 && row.member
                 ? loopMemberLabel(row.member) : numberText(step.binder)).join(" / ")})`
               : showOrdinalOnly ? `${prefix}${text.iteration} ${row.ordinal + 1}`
                 : `${prefix}${text.iteration} ${row.ordinal + 1} (${row.member
                   ? loopMemberLabel(row.member) : numberText(row.binder)})` } : {})
-          }));
+          });
+          // Equal labels prevent native fuzzy ranking from moving a matching value ahead
+          // of earlier iterations. Copy still carries only the underlying raw value.
+          visible.push(nameFilter === undefined ? item : {
+            ...item, label: displayText(nameFilter), description: `${item.label} ${item.description}`, alwaysShow: true
+          });
         }
-        more = visible.length < result.rows.length ? { label: text.more, alwaysShow: true } : undefined;
+        more = visible.length < rowIndexes.length ? { label: text.more, alwaysShow: true } : undefined;
         ready = new Set(visible);
         picker.busy = false;
         picker.placeholder = undefined;
         picker.items = [...visible, ...(more ? [more] : []), ...(warning ? [warning] : [])];
         picker.activeItems = visible.slice(first, first + 1);
       };
-      showNextPage();
+      showNextPage = () => isCurrent() ? publishNextPage() : close();
+      if (!instances) return showNextPage();
+      const applyNameFilter = (input: string, initial = false) => {
+        if (!isCurrent()) return close();
+        const query = input.trim();
+        const matching = rowsByLeaf.get(query);
+        const nextName = matching ? query : undefined;
+        if (!initial && query && nextName === nameFilter) return;
+        nameFilter = nextName;
+        rowIndexes = matching ?? allRowIndexes;
+        visible = [];
+        publishNextPage();
+      };
+      listeners.push(picker.onDidChangeValue(input => applyNameFilter(input)));
+      applyNameFilter(picker.value, true);
     };
     listeners.push(
       picker.onDidHide(close),
@@ -438,7 +469,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
           accepting = true;
           return atGraphBoundary(async () => {
             if (!current() || !await graph.verifySaved(current) || !current()) return close();
-            showNextPage?.();
+            if (selected === more) showNextPage?.();
           }).catch(close).finally(() => { accepting = false; });
         }
         if (!ready?.has(selected) || selected.copy === undefined) return;
@@ -572,7 +603,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (target.kind === "moduleLoopBatch") {
       const result = evaluated.evaluation.moduleLoopInspectionBatchResult;
       if (!result || !sameModuleLoopInspectionBatchSelector(batch, result.selector)) return setReason(text.noValue);
-      const instanceNamesByChild: string[] = [];
+      const instancesByChild: LoopInstance[] = [];
       const materialization = semantic.moduleMaterialization;
       const snapshots = new Map(materialization?.instanceBaseGeometrySnapshots.map(snapshot=>[snapshot.instanceId,snapshot]));
       for (const child of result.results) {
@@ -589,11 +620,11 @@ export const registerVscodeShowEvaluationResultFeature = ({
           if (!name) return setReason(text.noValue);
           names.push(name);
         }
-        instanceNamesByChild.push(names.join(" / "));
+        instancesByChild.push({ leafName: names.at(-1)!, displayPath: names.join(" / ") });
       }
       const ordered = orderedModuleLoopBatchRows(result);
       return setLoopResults({...result, rows: ordered.map(entry => entry.row)}, target.expression,
-        undefined, ordered.map(entry => instanceNamesByChild[entry.childIndex]!));
+        undefined, ordered.map(entry => instancesByChild[entry.childIndex]!));
     }
     if (target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction") {
       const rows = target.kind === "namedDrawable"
