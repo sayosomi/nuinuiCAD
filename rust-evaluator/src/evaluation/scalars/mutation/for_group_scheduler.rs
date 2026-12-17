@@ -1597,6 +1597,45 @@ fn capture_geometry_collection_node(
             runtime_generation: existing_generation,
         } => {
             let (captured_source, captured_generation) = match source {
+                GeometryInputCollectionSource::Scalar {
+                    value_id,
+                    captured_members,
+                } => {
+                    if let Some(members) = captured_members {
+                        (
+                            GeometryInputCollectionSource::Scalar {
+                                value_id: value_id.clone(),
+                                captured_members: Some(members.clone()),
+                            },
+                            *existing_generation,
+                        )
+                    } else {
+                        let length = resolver
+                            .resolve_collection_length(value_id, state, &mut HashSet::new())
+                            .filter(|length| {
+                                (0.0..=1000.0).contains(length) && length.fract() == 0.0
+                            })? as usize;
+                        let members = (0..length)
+                            .map(|index| {
+                                crate::evaluation::line_geometry_input::range_map_source_member(
+                                    value_id,
+                                    None,
+                                    index,
+                                    *execution_position,
+                                    resolver,
+                                    state,
+                                )
+                            })
+                            .collect::<Option<Vec<_>>>()?;
+                        (
+                            GeometryInputCollectionSource::Scalar {
+                                value_id: value_id.clone(),
+                                captured_members: Some(std::sync::Arc::from(members)),
+                            },
+                            runtime_generation.or(*existing_generation),
+                        )
+                    }
+                }
                 GeometryInputCollectionSource::Value(value_id) => {
                     if !seen_value_ids.insert(value_id.clone()) {
                         return None;
@@ -1613,17 +1652,20 @@ fn capture_geometry_collection_node(
                     });
                     seen_value_ids.remove(value_id);
                     (
-                        std::sync::Arc::new(captured?),
+                        GeometryInputCollectionSource::Node(std::sync::Arc::new(captured?)),
                         runtime_generation.or(*existing_generation),
                     )
                 }
                 // A Node source is already an immutable, captured generation.
                 // Re-labeling it at the new carry commit can make two carries
                 // that share one map expression reuse the same occurrence ID.
-                GeometryInputCollectionSource::Node(node) => (node.clone(), *existing_generation),
+                GeometryInputCollectionSource::Node(node) => (
+                    GeometryInputCollectionSource::Node(node.clone()),
+                    *existing_generation,
+                ),
             };
             Some(GeometryInputCollectionNode::GeometryValueMap {
-                source: GeometryInputCollectionSource::Node(captured_source),
+                source: captured_source,
                 source_statement_id: source_statement_id.clone(),
                 instance_path: instance_path.clone(),
                 binder_id: binder_id.clone(),
@@ -1736,6 +1778,13 @@ fn clone_geometry_collection_node(
             runtime_generation,
         } => Some(GeometryInputCollectionNode::GeometryValueMap {
             source: match source {
+                GeometryInputCollectionSource::Scalar {
+                    value_id,
+                    captured_members,
+                } => GeometryInputCollectionSource::Scalar {
+                    value_id: value_id.clone(),
+                    captured_members: captured_members.clone(),
+                },
                 GeometryInputCollectionSource::Value(value_id) => {
                     GeometryInputCollectionSource::Value(value_id.clone())
                 }
@@ -1760,6 +1809,7 @@ fn clone_geometry_collection_node(
 
 fn clone_geometry_input_target(target: &GeometryInputTarget) -> Option<GeometryInputTarget> {
     match target {
+        GeometryInputTarget::RangeNumber(value) => Some(GeometryInputTarget::RangeNumber(*value)),
         GeometryInputTarget::Drawable {
             element_id,
             geometry_type,

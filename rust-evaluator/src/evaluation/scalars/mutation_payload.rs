@@ -198,6 +198,7 @@ fn geometry_input_target_type(
     target: &GeometryInputTarget,
 ) -> Option<super::types::GeometryInterfaceType> {
     let (geometry_type, point_key) = match target {
+        GeometryInputTarget::RangeNumber(_) => return None,
         GeometryInputTarget::Drawable {
             geometry_type,
             point_key,

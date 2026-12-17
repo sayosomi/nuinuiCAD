@@ -1135,6 +1135,23 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
         return { kind: "resolved", targetValueId: target.statementId, type: target.type, valueType: target.declaredValueType };
       },
       resolveValueFor: (valueFor) => {
+        if (valueFor.rangeSource) {
+          const binderId = `geometry-value-for-binder:${semantic.statementId}`;
+          return { kind: "resolved", value: {
+            kind: "map",
+            type: semantic.type,
+            sourceValueId: valueForRangeSourceId(binderId),
+            rangeSource: valueFor.rangeSource,
+            sourceElementType: "number",
+            resultElementType: semantic.type.elementType,
+            binderId,
+            binder: valueFor.binder,
+            binderSpan: valueFor.binderSpan,
+            sourceSpan: valueFor.sourceSpan,
+            bodySpan: valueFor.bodySpan,
+            sourceOrder: statementIndex
+          } };
+        }
         const authored = authoredWholeCollectionSource(statementIndex, valueFor.sourceText);
         const sourcePath = authored?.reference.path ?? referencePath(valueFor.sourceText);
         if (!sourcePath || sourcePath.segments.length === 0) {

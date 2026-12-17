@@ -5891,14 +5891,34 @@ export const compileModuleScalarRuntime = ({
       moduleCollectionValues.push({ valueId, kind: "literal", members });
     };
     const geometryCardinalityValue = (
-      value: import("../dsl/geometryArraySemantics").GeometryArraySemanticValue<import("../dsl/geometryArraySemanticAnalysis").GeometryArraySourceTarget>
+      value: import("../dsl/geometryArraySemantics").GeometryArraySemanticValue<import("../dsl/geometryArraySemanticAnalysis").GeometryArraySourceTarget>,
+      context: InstanceContext | null,
+      statementIndex: number
     ): import("../dsl/geometryArraySemantics").DslArraySemanticValue<import("../dsl/geometryArraySemanticAnalysis").GenericArraySourceTarget> => {
       const valueType = { kind: "array" as const, elementType: { kind: value.type.elementType } };
       if (value.kind === "literal") return { kind: "literal", valueType, members: value.members.map(member => ({ ...member, elementType: valueType.elementType })) };
-      if (value.kind === "map") return { kind: "alias", valueType, targetValueId: value.sourceValueId, sourceSpan: value.sourceSpan };
-      if (value.kind === "if") return { ...value, valueType, thenValue: geometryCardinalityValue(value.thenValue), elseValue: geometryCardinalityValue(value.elseValue) };
-      if (value.kind === "match") return { ...value, valueType, arms: value.arms.map(arm => ({ ...arm, value: geometryCardinalityValue(arm.value) })) };
-      if (value.kind === "coalesce") return { ...value, valueType, left: geometryCardinalityValue(value.left), right: geometryCardinalityValue(value.right) };
+      if (value.kind === "map") {
+        const bounds = value.rangeSource ? value.rangeBounds : undefined;
+        const sourceValueId = bounds && context
+          ? valueForRangeSourceId(moduleCollectionBinderIdFor(context.path, value.binderId))
+          : value.sourceValueId;
+        if (bounds) {
+          const valueId = collectionValueIdFor(sourceValueId, context);
+          if (!moduleCollectionValues.some(entry => entry.valueId === valueId)) {
+            moduleCollectionValues.push({
+              kind: "range", valueId,
+              min: lowerCollectionScalar(bounds.min, context ?? undefined),
+              max: lowerCollectionScalar(bounds.max, context ?? undefined),
+              step: lowerCollectionScalar(bounds.step, context ?? undefined),
+              sourceOrder: executionPositionForValue(context?.path ?? [], statementIndex)
+            });
+          }
+        }
+        return { kind: "alias", valueType, targetValueId: sourceValueId, sourceSpan: value.sourceSpan };
+      }
+      if (value.kind === "if") return { ...value, valueType, thenValue: geometryCardinalityValue(value.thenValue, context, statementIndex), elseValue: geometryCardinalityValue(value.elseValue, context, statementIndex) };
+      if (value.kind === "match") return { ...value, valueType, arms: value.arms.map(arm => ({ ...arm, value: geometryCardinalityValue(arm.value, context, statementIndex) })) };
+      if (value.kind === "coalesce") return { ...value, valueType, left: geometryCardinalityValue(value.left, context, statementIndex), right: geometryCardinalityValue(value.right, context, statementIndex) };
       return { ...value, valueType };
     };
     const registeredGeometryCardinalityIds = new Set(moduleCollectionValues.map(value => value.valueId));
@@ -5908,7 +5928,7 @@ export const compileModuleScalarRuntime = ({
         const id = collectionValueIdFor(value.statementId, context);
         if (registeredGeometryCardinalityIds.has(id)) continue;
         registeredGeometryCardinalityIds.add(id);
-        const cardinality = geometryCardinalityValue(value.value);
+        const cardinality = geometryCardinalityValue(value.value, context, value.statementIndex);
         if (context && analysis) appendConditional(cardinality, id, context, analysis, value.statementIndex);
         else appendRootConditional(cardinality, id, value.statementIndex);
       }
@@ -7591,6 +7611,15 @@ export const compileModuleScalarRuntime = ({
     } : undefined;
 
   const rootBindingForTarget = (target: ModuleScalarSourceTarget, statementIndex: number): Binding | undefined => {
+    if (target.kind === "valueForBinder") {
+      const scopeId = baseScopeIndex.scopeOfStatement.get(target.statementIndex) ?? baseScopeIndex.rootScopeId;
+      return {
+        id: target.binderId, kind: "typed", name: target.name, nameSpan: null,
+        statementIndex: target.statementIndex, effectiveScopeId: scopeId, visibility: { kind: "typed", scopeId },
+        mutability: "readonly", declaredType: target.sourceElementType, rank: Number.MAX_SAFE_INTEGER,
+        resolutionMode: "preResolvedOnly"
+      };
+    }
     if (target.kind === "documentBinding") return bindingsById.get(runtimeBindingIdForDocumentTarget(target));
     if (target.kind === "recordField") {
       const record = target.record;
@@ -7826,12 +7855,14 @@ export const compileModuleScalarRuntime = ({
       return {
         kind: "geometryValueMap",
         source: {
-          kind: "value",
-          valueId: collectionValueIdFor(node.sourceValueId, context ?? null)
+          kind: node.scalarSource ? "scalar" : "value",
+          valueId: node.scalarSource && context
+            ? valueForRangeSourceId(moduleCollectionBinderIdFor(context.path, node.binderId))
+            : collectionValueIdFor(node.sourceValueId, context ?? null)
         },
         sourceStatementId: node.sourceStatementId,
         instancePath: node.instancePath,
-        binderId: node.binderId,
+        binderId: node.scalarSource && context ? moduleCollectionBinderIdFor(context.path, node.binderId) : node.binderId,
         geometryType: node.geometryType,
         declaredInterfaceType: node.declaredInterfaceType,
         program,
@@ -9160,7 +9191,7 @@ export const compileModuleScalarRuntime = ({
       return {
         ...target,
         program: lazyGeometryValuePrograms.get(geometryValueOccurrenceKey(target.occurrence)) ?? target.program,
-        source: replaceLazyGeometryMapPrograms(target.source as GeometryInputTarget) as Exclude<GeometryInputTarget, { kind: "collectionIndex" | "geometryValueMap" }>
+        source: target.source.kind === "rangeNumber" ? target.source : replaceLazyGeometryMapPrograms(target.source as GeometryInputTarget) as Exclude<GeometryInputTarget, { kind: "collectionIndex" | "geometryValueMap" }>
       };
     }
     const replaceCollectionNode = (node: GeometryInputCollectionNode): GeometryInputCollectionNode => {

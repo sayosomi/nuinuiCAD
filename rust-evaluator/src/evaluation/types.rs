@@ -46,6 +46,10 @@ pub(crate) enum GeometryInputCollectionNode {
 
 #[derive(Debug)]
 pub(crate) enum GeometryInputCollectionSource {
+    Scalar {
+        value_id: String,
+        captured_members: Option<Arc<[f64]>>,
+    },
     Value(String),
     Node(Arc<GeometryInputCollectionNode>),
 }
@@ -65,6 +69,7 @@ pub(crate) struct GeometryValueOccurrence {
 
 #[derive(Debug)]
 pub(crate) enum GeometryInputTarget {
+    RangeNumber(f64),
     Drawable {
         element_id: ElementId,
         geometry_type: String,

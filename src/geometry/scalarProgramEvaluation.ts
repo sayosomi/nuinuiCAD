@@ -500,6 +500,8 @@ export const geometryCollectionLengthForNode = (
       : undefined;
   }
   if (node.kind === "geometryValueMap") {
+    if (node.source.kind === "scalar") return node.source.capturedMembers?.length ??
+      environmentFor(node.executionPosition).lookupCollectionLength?.(node.source.valueId);
     if (node.source.kind === "node") {
       return geometryCollectionLengthForNode(node.source.node, environmentFor, resolveSourceCollectionNode, seen);
     }
@@ -565,6 +567,26 @@ export const resolveGeometryCollectionMemberForNode = (
       : undefined;
   }
   if (node.kind === "geometryValueMap") {
+    const scalarSource = node.source.kind === "scalar" ? node.source : undefined;
+    if (scalarSource) {
+      if (!Number.isSafeInteger(index) || index < 0) return undefined;
+      const member = scalarSource.capturedMembers
+        ? scalarSource.capturedMembers[index]
+        : (() => {
+          const result = environmentFor(node.executionPosition).lookupCollectionIndex?.(
+            scalarSource.valueId, index, { kind: "number" }, null, node.executionPosition
+          );
+          return result?.status === "ok" && result.value.kind === "number" ? result.value.value : undefined;
+        })();
+      if (member === undefined || !Number.isFinite(member)) return undefined;
+      return {
+        kind: "geometryValueMap", binderId: node.binderId,
+        occurrence: { sourceStatementId: node.sourceStatementId, instancePath: node.instancePath, mappedMemberIndex: index,
+          ...(node.runtimeGeneration === undefined ? {} : { runtimeGeneration: node.runtimeGeneration }) },
+        geometryType: node.geometryType, source: { kind: "rangeNumber", value: member },
+        program: node.program, executionPosition: node.executionPosition, declaredInterfaceType: node.declaredInterfaceType
+      };
+    }
     const sourceNode = node.source.kind === "node"
       ? node.source.node
       : seen.has(node.source.valueId)

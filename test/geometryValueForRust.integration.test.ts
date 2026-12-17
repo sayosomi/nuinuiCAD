@@ -1,3 +1,4 @@
+import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { describe, expect, inject, it } from "vitest";
 import {
   evaluateWithRustOptions,
@@ -19,6 +20,55 @@ const evaluateWithProvidedRust = (
 };
 
 describe("geometry collection value-for Rust evaluation", () => {
+  it("evaluates only the selected numbers as typed binders for geometry range maps", () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const i: number = 0",
+      "const points: point[] = for i in range(min: i, max: 4, step: 2) { coordinate(x: 40 / (i - 2), y: 1) }",
+      "line Selected = segment(start: points[0], end: points[2])"
+    ].join("\n"));
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    expect(fixture.elements.map(element => element.name)).toEqual(["Selected"]);
+    const options = optionsFor(fixture);
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      evaluateWithProvidedRust(process.cwd(), fixture.elements, options)
+    ]) {
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.find(geometry => geometry.name === "Selected")).toMatchObject({
+        kind: "line", start: { x: -20, y: 1 }, end: { x: 20, y: 1 }
+      });
+      expect(payload.computedGeometryValues?.map(entry => entry.occurrence.mappedMemberIndex).sort()).toEqual([0, 2]);
+      expect(payload.computedGeometryValues?.every(entry => !entry.value.elementId && !entry.value.name)).toBe(true);
+    }
+  });
+
+
+  it("keeps two Module instances on their own range bounds and binder IDs", () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module Points(lo: number, hi: number) {",
+      "  const points: point[] = for i in range(min: lo, max: hi, step: 2) { coordinate(x: i, y: 1) }",
+      "  export { points: points }",
+      "}",
+      "instance near = Points(lo: 1, hi: 3)",
+      "instance far = Points(lo: 7, hi: 11)",
+      "line Selected = segment(start: near.points[1], end: far.points[2])"
+    ].join("\n"), true);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      evaluateWithProvidedRust(process.cwd(), fixture.elements, options)
+    ]) {
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.find(geometry => geometry.name === "Selected")).toMatchObject({
+        kind: "line", start: { x: 3, y: 1 }, end: { x: 11, y: 1 }
+      });
+      expect(new Set(payload.computedGeometryValues?.map(entry => entry.occurrence.instancePath.join("/"))).size).toBe(2);
+    }
+  });
+
   it("preserves coordinate-backed map members through the Rust evaluation boundary", () => {
     const fixture = fixtureFromSource([
       "nui 1",

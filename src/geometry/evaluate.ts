@@ -1107,7 +1107,21 @@ export const evaluateElements = (
       executionPosition: target.executionPosition,
       construction: target.program
     };
-    withGeometryBinder(target.binderId, target.source, () => evaluateGeometryValueEntry(entry, schedulerSourceOrder, skipLinearAdvance));
+    if (target.source.kind === "rangeNumber") {
+      const previousLookup = activeGeometryValueBindingLookup;
+      const fallback = geometryValueBindingLookup();
+      const value = target.source.value;
+      activeGeometryValueBindingLookup = id => id === target.binderId
+        ? { status: "ok", type: { kind: "number" }, value: { kind: "number", value } }
+        : fallback(id);
+      try {
+        evaluateGeometryValueEntry(entry, schedulerSourceOrder, skipLinearAdvance);
+      } finally {
+        activeGeometryValueBindingLookup = previousLookup;
+      }
+    } else {
+      withGeometryBinder(target.binderId, target.source, () => evaluateGeometryValueEntry(entry, schedulerSourceOrder, skipLinearAdvance));
+    }
     return {
       kind: "geometryValue",
       occurrence: target.occurrence,
@@ -1171,12 +1185,7 @@ export const evaluateElements = (
             return computedGeometryValues.has(geometryValueOccurrenceKey(mapped.occurrence)) ? mapped : undefined;
           }
         };
-        const sourceNode = node.source.kind === "node"
-          ? node.source.node
-          : geometryCollectionNodesByValueId.get(node.source.valueId);
-        const length = sourceNode
-          ? geometryCollectionLengthForNode(sourceNode, scalarEnvironmentFor, collectionResolvers.resolveSourceCollectionNode)
-          : undefined;
+        const length = geometryCollectionLengthForNode(node, scalarEnvironmentFor, collectionResolvers.resolveSourceCollectionNode);
         if (length === undefined || !Number.isInteger(length) || length < 0) return null;
         const members: GeometryInputTarget[] = [];
         for (let index = 0; index < length; index += 1) {
@@ -2956,6 +2965,23 @@ export const evaluateElements = (
         }
         if (node.kind === "geometryValueMap") {
           if (node.source.kind === "node") return node;
+          if (node.source.kind === "scalar") {
+            const source = node.source;
+            // A forwarded snapshot keeps its original occurrence generation.
+            if (source.capturedMembers) return node;
+            const length = scalarBindingResolver?.resolveCollectionLength?.(source.valueId, node.executionPosition);
+            if (length === undefined || !Number.isInteger(length) || length < 0 || length > 1000) return undefined;
+            const members: number[] = [];
+            for (let index = 0; index < length; index++) {
+              const result = scalarBindingResolver?.resolveCollectionIndex?.(
+                source.valueId, index, { kind: "number" }, length, node.executionPosition, node.executionPosition
+              );
+              if (result?.status !== "ok" || result.value.kind !== "number" || !Number.isFinite(result.value.value)) return undefined;
+              members.push(result.value.value);
+            }
+            return { ...node, source: { ...source, capturedMembers: members },
+              ...(runtimeGeneration === undefined ? {} : { runtimeGeneration }) };
+          }
           if (seen.has(node.source.valueId)) return undefined;
           const sourceNode = nodes.get(node.source.valueId);
           if (!sourceNode) return undefined;

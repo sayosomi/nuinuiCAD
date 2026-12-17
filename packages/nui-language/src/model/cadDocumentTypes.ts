@@ -244,6 +244,7 @@ export type GeometryValueOccurrence = {
 };
 
 export type GeometryInputCollectionSource =
+  | { kind: "scalar"; valueId: string; capturedMembers?: readonly number[] }
   | { kind: "value"; valueId: string }
   | { kind: "node"; node: GeometryInputCollectionNode };
 
@@ -303,7 +304,7 @@ export type GeometryInputTarget =
       geometryType: "point" | "line" | "path";
       pointKey?: string;
       stagePath?: readonly string[];
-      source: Exclude<GeometryInputTarget, { kind: "collectionIndex" | "geometryValueMap" }>;
+      source: Exclude<GeometryInputTarget, { kind: "collectionIndex" | "geometryValueMap" }> | { kind: "rangeNumber"; value: number };
       program: import("../dsl/moduleGeometryValueProgram").GeometryValueProgramNode;
       executionPosition: number;
       declaredInterfaceType: "point" | "line" | "path";

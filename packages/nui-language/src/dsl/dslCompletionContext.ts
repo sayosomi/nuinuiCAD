@@ -164,7 +164,7 @@ const valueForRangeSourceCompletionAt = (code: string, pos: number): DslCompleti
   const initializer = statement?.payloadSpans.initializer;
   const type = dslRequiredValueTypeOf(statement?.valueType);
   if (statement?.bindingKind !== "const" || !initializer || pos < initializer.start ||
-      type?.kind !== "array" || !isDslScalarValueType(type.elementType)) return null;
+      type?.kind !== "array" || !isDslScalarValueType(type.elementType) && !isDslGeometryValueType(type.elementType)) return null;
 
   // Recover only an unfinished source token, not an existing reference or call.
   const prefix = /^for\s+(\S+)\s+in\s+(r|ra|ran|rang|range)$/.exec(code.slice(initializer.start, pos));

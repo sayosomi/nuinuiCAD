@@ -14,6 +14,33 @@ pub(crate) type GeometryInputTargets =
 
 const PENDING_GEOMETRY_MAP_BINDER_ID: &str = "pending-geometry-map-binder";
 
+pub(crate) fn range_map_source_member(
+    value_id: &str,
+    captured_members: Option<&[f64]>,
+    index: usize,
+    execution_position: f64,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    state: &EvaluationState,
+) -> Option<f64> {
+    if let Some(members) = captured_members {
+        return members.get(index).copied();
+    }
+    match resolver.resolve_collection_index(
+        value_id,
+        index as f64,
+        &ScalarType::Number,
+        None,
+        execution_position,
+        state,
+    ) {
+        ScalarEvaluation::Ok {
+            value: ScalarValue::Number(value),
+            ..
+        } if value.is_finite() => Some(value),
+        _ => None,
+    }
+}
+
 pub(crate) fn geometry_collection_match_arm_label(
     evaluation: ScalarEvaluation,
 ) -> Result<String, String> {
@@ -150,6 +177,9 @@ fn resolve_geometry_collection_endpoint_node_member(
                 .get(index)
                 .ok_or_else(|| "evaluation-collection-index-invalid".to_owned())?;
             match target {
+                GeometryInputTarget::RangeNumber(_) => {
+                    Err("evaluation-collection-index-invalid".to_owned())
+                }
                 GeometryInputTarget::Drawable {
                     element_id,
                     geometry_type,
@@ -222,6 +252,20 @@ fn resolve_geometry_collection_endpoint_node_member(
             runtime_generation,
         } => {
             let source_node = match source {
+                super::types::GeometryInputCollectionSource::Scalar {
+                    value_id,
+                    captured_members,
+                } => GeometryInputTarget::RangeNumber(
+                    range_map_source_member(
+                        value_id,
+                        captured_members.as_deref(),
+                        index,
+                        *execution_position,
+                        resolver,
+                        state,
+                    )
+                    .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())?,
+                ),
                 super::types::GeometryInputCollectionSource::Value(value_id) => {
                     if !seen_value_ids.insert(value_id.clone()) {
                         return Err("evaluation-collection-index-unavailable".to_owned());
@@ -370,6 +414,9 @@ fn resolve_geometry_collection_node_member(
                 .get(index)
                 .ok_or_else(|| "evaluation-collection-index-invalid".to_owned())?;
             match target {
+                GeometryInputTarget::RangeNumber(_) => {
+                    Err("evaluation-collection-index-invalid".to_owned())
+                }
                 GeometryInputTarget::Drawable {
                     element_id,
                     geometry_type,
@@ -454,31 +501,50 @@ fn resolve_geometry_collection_node_member(
             execution_position,
             runtime_generation,
         } => {
-            let source_node = match source {
-                super::types::GeometryInputCollectionSource::Value(value_id) => {
-                    if !seen_value_ids.insert(value_id.clone()) {
-                        return Err("evaluation-collection-index-unavailable".to_owned());
+            let mut source_target = if let super::types::GeometryInputCollectionSource::Scalar {
+                value_id,
+                captured_members,
+            } = source
+            {
+                GeometryInputTarget::RangeNumber(
+                    range_map_source_member(
+                        value_id,
+                        captured_members.as_deref(),
+                        index,
+                        *execution_position,
+                        resolver,
+                        state,
+                    )
+                    .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())?,
+                )
+            } else {
+                let source_node = match source {
+                    super::types::GeometryInputCollectionSource::Scalar { .. } => unreachable!(),
+                    super::types::GeometryInputCollectionSource::Value(value_id) => {
+                        if !seen_value_ids.insert(value_id.clone()) {
+                            return Err("evaluation-collection-index-unavailable".to_owned());
+                        }
+                        state
+                            .geometry_collection_nodes
+                            .get(value_id)
+                            .cloned()
+                            .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())?
                     }
-                    state
-                        .geometry_collection_nodes
-                        .get(value_id)
-                        .cloned()
-                        .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())?
+                    super::types::GeometryInputCollectionSource::Node(node) => node.clone(),
+                };
+                let source_target = resolve_geometry_collection_node_member(
+                    source_node.as_ref(),
+                    index,
+                    resolver,
+                    state,
+                    current_source_order,
+                    seen_value_ids,
+                );
+                if let super::types::GeometryInputCollectionSource::Value(value_id) = source {
+                    seen_value_ids.remove(value_id);
                 }
-                super::types::GeometryInputCollectionSource::Node(node) => node.clone(),
+                source_target?
             };
-            let source_target = resolve_geometry_collection_node_member(
-                source_node.as_ref(),
-                index,
-                resolver,
-                state,
-                current_source_order,
-                seen_value_ids,
-            );
-            if let super::types::GeometryInputCollectionSource::Value(value_id) = source {
-                seen_value_ids.remove(value_id);
-            }
-            let mut source_target = source_target?;
             if matches!(source_target, GeometryInputTarget::GeometryValueMap { .. }) {
                 let mut materialized = materialize_target(
                     &source_target,
@@ -722,6 +788,19 @@ fn decode_collection_source(
         .as_object()
         .ok_or_else(|| invalid(format!("{context} must be an object")))?;
     match non_empty_string(object, "kind", context)?.as_str() {
+        "scalar" => {
+            reject_unexpected_fields(object, &["kind", "valueId", "capturedMembers"], context)?;
+            let captured_members = object.get("capturedMembers").map(|raw| {
+                raw.as_array().filter(|members| members.len() <= 1000)
+                    .and_then(|members| members.iter().map(|member| member.as_f64().filter(|value| value.is_finite())).collect::<Option<Vec<_>>>())
+                    .map(std::sync::Arc::from)
+                    .ok_or_else(|| invalid(format!("{context}.capturedMembers must contain at most 1000 finite numbers")))
+            }).transpose()?;
+            Ok(super::types::GeometryInputCollectionSource::Scalar {
+                value_id: non_empty_string(object, "valueId", context)?,
+                captured_members,
+            })
+        }
         "value" => {
             reject_unexpected_fields(object, &["kind", "valueId"], context)?;
             Ok(super::types::GeometryInputCollectionSource::Value(
@@ -740,7 +819,9 @@ fn decode_collection_source(
                 std::sync::Arc::new(node),
             ))
         }
-        _ => Err(invalid(format!("{context}.kind must be value or node"))),
+        _ => Err(invalid(format!(
+            "{context}.kind must be value, scalar, or node"
+        ))),
     }
 }
 
@@ -1194,12 +1275,24 @@ pub(crate) fn decode_target(
                 .and_then(Value::as_f64)
                 .filter(|value| value.is_finite())
                 .ok_or_else(|| invalid(format!("{context}.executionPosition must be finite")))?;
-            let source = decode_target(
-                object
-                    .get("source")
-                    .ok_or_else(|| invalid(format!("{context}.source is required")))?,
-                &format!("{context}.source"),
-            )?;
+            let source_wire = object
+                .get("source")
+                .ok_or_else(|| invalid(format!("{context}.source is required")))?;
+            let source = if let Some(number) = source_wire
+                .as_object()
+                .filter(|object| object.get("kind").and_then(Value::as_str) == Some("rangeNumber"))
+            {
+                reject_unexpected_fields(number, &["kind", "value"], &format!("{context}.source"))?;
+                GeometryInputTarget::RangeNumber(
+                    number
+                        .get("value")
+                        .and_then(Value::as_f64)
+                        .filter(|value| value.is_finite())
+                        .ok_or_else(|| invalid(format!("{context}.source.value must be finite")))?,
+                )
+            } else {
+                decode_target(source_wire, &format!("{context}.source"))?
+            };
             if matches!(
                 source,
                 GeometryInputTarget::CollectionIndex { .. }
@@ -1626,22 +1719,12 @@ fn materialize_collection_node_with_seen(
             seen_value_ids.remove(collection_value_id);
             result
         }
-        GeometryInputCollectionNode::GeometryValueMap { source, .. } => {
+        GeometryInputCollectionNode::GeometryValueMap { .. } => {
             let Some(resolver) = resolver else {
                 return Err("evaluation-binding-unavailable".to_owned());
             };
-            let source_node = match source {
-                super::types::GeometryInputCollectionSource::Value(value_id) => state
-                    .geometry_collection_nodes
-                    .get(value_id)
-                    .cloned()
-                    .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())?,
-                super::types::GeometryInputCollectionSource::Node(node) => node.clone(),
-            };
             let length = super::scalar_expression_runtime::lookup_geometry_collection_node_length(
-                source_node.as_ref(),
-                resolver,
-                state,
+                node, resolver, state,
             )
             .filter(|length| length.is_finite() && *length >= 0.0 && length.fract() == 0.0)
             .and_then(|length| usize::try_from(length as u64).ok())
@@ -1792,6 +1875,7 @@ fn clone_static_geometry_input_target(
     target: &GeometryInputTarget,
 ) -> Result<GeometryInputTarget, String> {
     match target {
+        GeometryInputTarget::RangeNumber(value) => Ok(GeometryInputTarget::RangeNumber(*value)),
         GeometryInputTarget::Drawable {
             element_id,
             geometry_type,
@@ -1909,6 +1993,32 @@ fn materialize_target(
             let Some(resolver) = resolver else {
                 return Err("evaluation-binding-unavailable".to_owned());
             };
+            if let GeometryInputTarget::RangeNumber(value) = source.as_ref() {
+                let previous = state
+                    .geometry_value_binders
+                    .insert(binder_id.clone(), GeometryInputTarget::RangeNumber(*value));
+                super::geometry_value_runtime::evaluate_geometry_value_program_parts(
+                    &occurrence.source_statement_id,
+                    declared_interface_type,
+                    occurrence,
+                    *execution_position,
+                    program,
+                    resolver,
+                    state,
+                );
+                state.geometry_value_binders.remove(binder_id);
+                if let Some(previous) = previous {
+                    state
+                        .geometry_value_binders
+                        .insert(binder_id.clone(), previous);
+                }
+                return Ok(vec![GeometryInputTarget::GeometryValue {
+                    occurrence: occurrence.clone(),
+                    geometry_type: geometry_type.clone(),
+                    point_key: point_key.clone(),
+                    stage_path: None,
+                }]);
+            }
             let synthetic_coordinate = match source.as_ref() {
                 GeometryInputTarget::Coordinate { anchor } => anchor
                     .get("x")
@@ -2336,6 +2446,7 @@ pub(crate) fn resolve_geometry_input_target(
     target: &GeometryInputTarget,
 ) -> Option<Value> {
     match target {
+        GeometryInputTarget::RangeNumber(_) => None,
         GeometryInputTarget::Drawable {
             element_id,
             point_key,
@@ -2381,6 +2492,7 @@ fn project_geometry_input_point(
 
 fn geometry_for_target(state: &EvaluationState, target: &GeometryInputTarget) -> Option<Value> {
     match target {
+        GeometryInputTarget::RangeNumber(_) => None,
         GeometryInputTarget::Drawable { geometry_type, .. }
             if geometry_type != "line" && geometry_type != "path" =>
         {

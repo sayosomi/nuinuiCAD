@@ -48,6 +48,11 @@ describe("range-source completion", () => {
     expect(compile(completed).diagnostics.filter(item => item.severity === "error")).toEqual([]);
   });
 
+  it("uses the same source completion for geometry collection results", () => {
+    const source = "nui 1\nconst points: point[] = for i in ran { coordinate(x: i, y: 0) }";
+    expect(labels(queryAt(source, "in ran"))).toContain("range(min: 0, max: 0, step: 1)");
+  });
+
   it("does not propose a range for records, plain bindings or an existing call", () => {
     for (const line of [
       "const values: Item[] = for i in ra { i }",

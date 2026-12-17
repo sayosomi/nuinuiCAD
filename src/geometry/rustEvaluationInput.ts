@@ -24,7 +24,7 @@ const rustGeometryInputTarget = (target: GeometryInputTarget): GeometryInputTarg
   if (withoutSourceText.kind === "geometryValueMap") {
     return {
       ...withoutSourceText,
-      source: rustGeometryInputTarget(withoutSourceText.source)
+      source: withoutSourceText.source.kind === "rangeNumber" ? withoutSourceText.source : rustGeometryInputTarget(withoutSourceText.source)
     } as GeometryInputTarget;
   }
   return withoutSourceText as GeometryInputTarget;

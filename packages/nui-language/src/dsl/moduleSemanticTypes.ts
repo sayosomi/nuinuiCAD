@@ -1204,7 +1204,8 @@ export type ModuleDefinitionSemantic = {
     statementId: StatementIdentity;
     statementIndex: number;
     binderId: BindingId;
-    sourceElementType: ModuleGeometryInterfaceType;
+    sourceElementType: ModuleGeometryInterfaceType | "number";
+    rangeBounds?: { min: ModuleScalarExpressionSemantic; max: ModuleScalarExpressionSemantic; step: ModuleScalarExpressionSemantic };
     resultElementType: ModuleGeometryInterfaceType;
     body: ModuleGeometryValueExpressionSemantic;
   }[];

@@ -329,6 +329,17 @@ fn geometry_collection_length_for_node(
             ..
         } => lookup_geometry_collection_optional_length(state, resolver, collection_value_id, seen),
         GeometryInputCollectionNode::GeometryValueMap { source, .. } => match source {
+            super::types::GeometryInputCollectionSource::Scalar {
+                value_id,
+                captured_members,
+            } => captured_members
+                .as_ref()
+                .map(|values| values.len() as f64)
+                .or_else(|| {
+                    resolver.resolve_collection_length(value_id, state, &mut HashSet::new())
+                })
+                .map(GeometryCollectionLengthLookup::Present)
+                .unwrap_or(GeometryCollectionLengthLookup::Unavailable),
             super::types::GeometryInputCollectionSource::Value(value_id) => {
                 lookup_geometry_collection_optional_length(state, resolver, value_id, seen)
             }
@@ -651,6 +662,7 @@ pub(crate) fn lookup_geometry_value_binder_property(
         return unavailable_geometry_property(property_type);
     };
     match source {
+        GeometryInputTarget::RangeNumber(_) => unavailable_geometry_property(property_type),
         GeometryInputTarget::Drawable { element_id, .. } => lookup_geometry_property(
             state,
             element_id,
@@ -1178,6 +1190,7 @@ fn optional_geometry_target_present(
             return Ok(false);
         };
         return match source {
+            GeometryInputTarget::RangeNumber(_) => Ok(false),
             GeometryInputTarget::Drawable { element_id, .. } => {
                 let mut bound = target.clone();
                 bound.geometry_value_binder_id = None;
@@ -1235,6 +1248,14 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
         self.resolver.defer_geometry_materialization(demand);
     }
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
+        if let Some(GeometryInputTarget::RangeNumber(value)) =
+            self.state.geometry_value_binders.get(binding_id)
+        {
+            return ScalarEvaluation::Ok {
+                r#type: ScalarType::Number,
+                value: ScalarValue::Number(*value),
+            };
+        }
         self.resolver.resolve_binding(binding_id, self.state)
     }
 
