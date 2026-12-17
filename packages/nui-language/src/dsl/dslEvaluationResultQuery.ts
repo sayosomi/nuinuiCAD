@@ -2018,10 +2018,20 @@ export const queryDslSegmentPointOperandEvaluationResult = (
   const hit = selectDslCaretTarget(hits, offset, map.source.length);
   if (!hit) return null;
   const namespace = compiled.sourceLexicalNamespace;
-  // Imports are root declarations. Use the existing bounded root inventory,
-  // never the document-wide statement or reference inventories.
-  const root = namespace?.declarationsByScope.get(namespace.scopeIndex.rootScopeId);
-  if (!namespace || !root || root.length > maxInspectionNodes || root.some(item => item.kind === "import")) return null;
+  if (!namespace) return null;
+  // Legal imports are owned by the file root or its direct example. Use only
+  // those existing declaration buckets, not a document/occurrence scan.
+  const { scopeIndex, declarationsByScope } = namespace;
+  let remaining = maxInspectionNodes - scopeIndex.scopes.size;
+  const importFreeScope = (id: string) => {
+    const declarations = declarationsByScope.get(id) ?? [];
+    remaining -= declarations.length;
+    return remaining >= 0 && !declarations.some(item => item.kind === "import");
+  };
+  if (!scopeIndex.scopes.has(scopeIndex.rootScopeId) || !importFreeScope(scopeIndex.rootScopeId)) return null;
+  for (const scope of scopeIndex.scopes.values()) {
+    if (scope.kind === "example" && scope.parentId === scopeIndex.rootScopeId && !importFreeScope(scope.id)) return null;
+  }
   const { index, endpoint, name, valueSpan, span: token } = hit;
   const owner = proveOrdinaryDrawableOwner(compiled, index, "line", revision, "segment");
   if (!owner) return null;

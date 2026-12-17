@@ -2589,6 +2589,18 @@ describe("#2200 ordinary segment point-operand admission", () => {
     expect(at(1, 6)).toBeNull();
   });
 
+  it("fails closed on both legal import scopes but keeps root operands in import-free files with an example", () => {
+    const lines = ["nui 1", "point P = coordinate(x: 4, y: 6)", "line L = segment(start: P, end: (0, 0))"];
+    const operand = { line: 2, character: lines[2]!.indexOf("start: ") + "start: ".length };
+    const rootImport = compileDslDocument([lines[0], 'import "./parts.nui" as lib', ...lines.slice(1)].join("\n"));
+    const exampleImport = compileDslDocument([...lines, "example {", '  import "./parts.nui" as lib', "}"].join("\n"));
+    const importFree = compileDslDocument([...lines, "example {", "  point Q = coordinate(x: 1, y: 2)", "}"].join("\n"));
+    for (const doc of [rootImport, exampleImport, importFree]) expect(doc.diagnostics).toEqual([]);
+    expect(queryDslSegmentPointOperandEvaluationResult(rootImport, { ...operand, line: 3 })).toBeNull();
+    expect(queryDslSegmentPointOperandEvaluationResult(exampleImport, operand)).toBeNull();
+    expect(queryDslSegmentPointOperandEvaluationResult(importFree, operand)).not.toBeNull();
+  });
+
   it.each([
     ["const Q: point = P", "Q", "segment"],
     ["group G {\n  point Local = coordinate(x: 4, y: 6)\n}", "G::Local", "segment"],
