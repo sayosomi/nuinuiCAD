@@ -98,7 +98,8 @@ import {
   recordValueCollectionIdFor
 } from "../scalars/recordScalarLowering";
 import {
-  UNASSIGNED_GEOMETRY_REFERENCE_CODE, unassignedReferenceBindingInput
+  UNASSIGNED_GEOMETRY_REFERENCE_CODE, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN,
+  transformCopyUnassignedSlotsFor, unassignedReferenceBindingInput
 } from "./dslUnassignedReference";
 import {
   isUnassignedReferenceBindingDiagnostic, projectUnassignedReferenceDraft,
@@ -1181,17 +1182,24 @@ export const compileDslDocument = (
   const authored = options.preparsed ?? parseDslSnapshot(
     { normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 }, options.stagedRootScalarReferenceRoles
   );
+  const transformCopyMarkers = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) ? authored.statements.flatMap((statement, statementIndex) =>
+    statement.kind === "extract" && statement.declaration === "transformCopy"
+      ? transformCopyUnassignedSlotsFor(authored, statementIndex).map(slot => ({ slot, statementIndex, line: statement.line }))
+      : []
+  ) : [];
   const graphDraftContext = options.moduleRuntimeContext;
   if (options.sourcePurpose !== "formal-output" && graphDraftContext &&
-      (!graphDraftContext.valid || authored.unassignedReferenceStatementIndexes?.length) &&
-      !graphDraftContext.isolatedRootTransformCopyDiagnostic) {
+      (!graphDraftContext.valid || authored.unassignedReferenceStatementIndexes?.length || transformCopyMarkers.length) &&
+      (!graphDraftContext.isolatedRootTransformCopyDiagnostic || transformCopyMarkers.length)) {
+    const transformCopyOwners = new Set(transformCopyMarkers.map(marker => marker.statementIndex));
     const root = graphDraftContext.documentFor(graphDraftContext.rootDocumentId);
     if (root?.source.kind === "root-current" && root.source.normalizedSource === normalized &&
         root.source.sourceRevision === authored.sourceRevision && root.statements === authored.statements) {
       const targets = new Map<number, readonly GraphUnassignedReferenceTarget[]>();
       for (const [index, statement] of authored.statements.entries()) {
-        if (statement.kind === "moduleInstance" ? !statement.arguments.some(arg => arg.value === "<?>")
-          : statement.kind !== "element" || !statement.attrs.some(attr => attr.value.includes("<?>"))) continue;
+        if (statement.kind === "moduleInstance" ? !statement.arguments.some(arg => arg.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)
+          : statement.kind === "extract" ? !transformCopyOwners.has(index)
+            : statement.kind !== "element" || !statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) continue;
         const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index);
         if (slots.length) targets.set(index, slots);
       }
@@ -7062,6 +7070,12 @@ export const compileDslDocument = (
     ) ?? entry.executionPosition
   }));
   const finalDiagnostics = [
+    ...transformCopyMarkers.map(({ slot, statementIndex, line }) => ({
+      severity: "error" as const, code: UNASSIGNED_GEOMETRY_REFERENCE_CODE,
+      message: `引数「${slot.label}」の参照が未指定です。`, line, column: 1, statementIndex,
+      logicalSpan: slot.logicalSpan, physicalSpan: slot.physicalSpan, exactSpanOnly: true as const,
+      presentation: { key: `diagnostic.${UNASSIGNED_GEOMETRY_REFERENCE_CODE}`, parameters: { parameter: slot.label } }
+    })),
     ...(propertyBindingCompilation ? [...allDiagnostics, ...propertyBindingCompilation.diagnostics] : allDiagnostics),
     ...(numericBindingCompilation ? numericBindingCompilation.diagnostics : []),
     ...(conditionalGroupConditionCompilation ? conditionalGroupConditionCompilation.diagnostics : []),

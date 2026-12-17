@@ -26085,3 +26085,261 @@ describe("#2565 registered Move to Another Group", () => {
   });
 
 });
+
+describe("#2570 S2a registered transformCopy slot command (contract fixture)", () => {
+  const complete = [
+    "nui 1", 'import "./lib.nui" as lib',
+    "line A = segment(start: (0,0), end: (10,0))",
+    "line B = segment(start: (10,-10), end: (10,10))",
+    "point From = coordinate(x:0, y:0)", "point To = coordinate(x:15,y:0)",
+    "transformCopy Copy(", "  startPoint: From,", "  endPoint: To,",
+    "  parts: [", "    Top: A,", "    Bottom: B,", "  ],", ")",
+    "point AfterCopy = offset(from: Copy.Top#end, dx:0, dy:0)",
+    "point Kept = coordinate(x:4,y:44)", "instance Neighbor = lib::Mark()", ""
+  ].join("\n");
+  const holes = complete.replace("startPoint: From", "startPoint: <?>").replace("endPoint: To", "endPoint: <?>")
+    .replace("Top: A", "Top: <?>").replace("Bottom: B", "Bottom: <?>");
+  const library = "nui 1\nexport module Mark() {\n point Fixed = coordinate(x: 31,y:41)\n}\n";
+  const setupNative = async <R>(raw: string, key: string, value: string, action: (input: {
+    run: NonNullable<ReturnType<typeof commandHandlerFor>>;
+    replies: () => ExtensionToVscodeMessage[];
+    proof: { from: number; to: number };
+    doc: TestDocument; editor: TestEditor;
+    emit: (data: unknown) => Promise<void>;
+    patches: {from: number; to: number; text: string}[];
+    host: ReturnType<typeof createVscodeModuleMultiDocumentHost>;
+    rust: ReturnType<typeof createRustStdioParityClient>;
+    acknowledge: () => Promise<unknown>;
+  }) => Promise<R>) => {
+    const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2a-")));
+    const root = join(dir, "root.nui"), lib = join(dir, "lib.nui");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(root, raw);
+      await writeFile(lib, library);
+      const doc = documentFor(root, `file://${root}`, raw);
+      doc.languageId = "nui";
+      const editor = editorFor(doc);
+      const from = raw.indexOf(`${key}: ${value}`) + key.length + 2;
+      const to = from + value.length;
+      const anchor = doc.positionAt(from), active = doc.positionAt(to);
+      Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
+      editor.selections = [editor.selection];
+      mocks.evaluateRust = rust.evaluateInput;
+      setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      mocks.showTextDocument.mockResolvedValue(editor);
+      const patches: {from: number; to: number; text: string}[] = [];
+      mocks.executeCommand.mockImplementation(async (name, args) => {
+        if (name !== "editor.action.insertSnippet") return undefined;
+        expect(args.ranges).toHaveLength(1);
+        const range = args.ranges[0];
+        const edit = { from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text: args.snippet as string };
+        patches.push(edit);
+        doc.setSourceText(doc.getText().slice(0, edit.from) + edit.text + doc.getText().slice(edit.to));
+        doc.version++;
+        emitDocumentChange(doc);
+        return true;
+      });
+      const canvas = panel = openPanelFor(editor);
+      canvas.webview.postMessage.mockResolvedValue(true);
+      const receive = messageHandlerFor(canvas);
+      const listeners = new Set<(message: unknown) => unknown>();
+      canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      });
+      const emit = async (data: unknown) => {
+        for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(data)));
+      };
+      const replies = () => canvas.webview.postMessage.mock.calls.map(([msg]) => msg as ExtensionToVscodeMessage);
+      await receive({ type: "webviewReady" });
+      await vi.waitFor(() => {
+        const s = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+        expect(s.status).toBe("current");
+      });
+      await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+      const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
+      if (!run) throw Error("Reference Pick was not registered");
+      return await action({ run, replies, proof: { from, to }, doc, editor, emit, patches, host, rust,
+        acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
+      });
+    } finally {
+      panel?.dispose(); host.dispose(); registry.dispose(); await rust.dispose();
+      await rm(dir, {recursive:true,force:true});
+    }
+  };
+
+  it.each([["startPoint","From","To","point"],["Bottom","B","A","path"]] as const)(
+    "complete saved graph: registered Pick precisely replaces %s", async (key,old,chosen,type) => {
+      await setupNative(complete,key,old,async ({run,replies,proof,doc,emit,patches})=>{
+        await run();
+        const request=await vi.waitFor(()=>{
+          const msg=replies().findLast(p=>p.type==="referencePickStartRequest");
+          if (!msg?.graphSnapshot) throw Error("expected production graph-backed Pick: "+JSON.stringify(mocks.showErrorMessage.mock.calls));
+          return msg;
+        });
+        expect(request.targetProof).toMatchObject({range:proof,oldText:old,expectedGeometryInterface:type,multiplicity:"single"});
+        const started=request.graphSnapshot!.result;
+        expect(started.candidateReferences).toContainEqual({base:chosen});
+        await emit(started);
+        await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:chosen}]});
+        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:chosen}]));
+        expect(doc.getText()).toBe(complete.slice(0,proof.from)+chosen+complete.slice(proof.to));
+      });
+    }
+  );
+
+  it("negative: duplicate named part plus hole cannot be made a current explicit draft",async()=>{
+    const broken=holes.replace("Bottom: <?>","Top: <?>");
+    await setupNative(broken,"Top","<?>",async({run,replies,doc,proof,host,patches})=>{
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to)).toBeNull();
+      await run();
+      expect(replies().filter(m=>m.type==="referencePickStartRequest").every(m=>!m.graphSnapshot)).toBe(true);
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(broken);
+    });
+  });
+
+  it.each([
+    ["missing linear source", "Bottom: Missing"],
+    ["wrong geometry type", "Bottom: From"],
+    ["unassigned scalar", "Bottom: B"]
+  ] as const)("does not hide an unrelated error on the same %s copy", async (name, bottom) => {
+    const invalid = holes.replace("Bottom: <?>", bottom)
+      .replace("endPoint: <?>,", name === "unassigned scalar" ? "endPoint: To, scale: <?>," : "endPoint: To,");
+    await setupNative(invalid, "Top", "<?>", async ({ run, replies, doc, proof, host, patches }) => {
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
+      await run();
+      expect(replies().filter(message => message.type === "referencePickStartRequest").every(message => !message.graphSnapshot)).toBe(true);
+      expect(doc.getText()).toBe(invalid);
+      expect(patches).toEqual([]);
+    });
+  });
+
+  it("a started request cannot rewrite the old ordinal after independent named-part reorder", async () => {
+    await setupNative(complete,"Bottom","B",async({run,replies,doc,emit,patches})=>{
+      await run();
+      const request=await vi.waitFor(()=>{
+        const msg=replies().findLast(p=>p.type==="referencePickStartRequest");
+        if (!msg?.graphSnapshot) throw Error("expected production graph-backed Pick");
+        return msg;
+      });
+      const started=request.graphSnapshot!.result;
+      expect(started.candidateReferences).toContainEqual({base:"A"});
+      await emit(started);
+      const reordered=complete.replace("    Top: A,\n    Bottom: B,","    Bottom: B,\n    Top: A,");
+      doc.setSourceText(reordered);
+      doc.version++;
+      emitDocumentChange(doc);
+      await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:"A"}]});
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(reordered);
+    });
+  });
+
+  it("repairs just the requested Bottom slot before other holes, without dropping any authored part",async()=>{
+    await setupNative(holes,"Bottom","<?>",async({run,replies,doc,proof,emit,patches})=>{
+      await run();
+      const request=await vi.waitFor(()=>{
+        const msg=replies().findLast(p=>p.type==="referencePickStartRequest");
+        if (!msg?.graphSnapshot) throw Error("MISSING CURRENT EXPLICIT TRANSFORMCOPY GRAPH DRAFT");
+        return msg;
+      },{timeout:500});
+      expect(request.targetProof).toMatchObject({range:proof,oldText:"<?>",expectedGeometryInterface:"path",multiplicity:"single"});
+      const started=request.graphSnapshot!.result;
+      expect(started.candidateReferences).toContainEqual({base:"B"});
+      expect(started.candidateReferences.map(r=>r.base)).not.toContain("Copy");
+      await emit(started);
+      await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:"B"}]});
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"B"}]));
+      expect(doc.getText()).toBe(holes.slice(0,proof.from)+"B"+holes.slice(proof.to));
+      expect([...doc.getText().matchAll(/<\?>/g)]).toHaveLength(3);
+      expect(doc.getText()).toContain("parts: [\n    Top: <?>,\n    Bottom: B,");
+    });
+  });
+  it("keeps a same-named copy and generated part in a different Group", async () => {
+    const shadow = holes + [
+      "group Elsewhere {",
+      "  transformCopy Copy(startPoint: From, endPoint: To, parts: [Top: A, Bottom: B])",
+      "}",
+      "point OtherAfter = offset(from: Elsewhere::Copy.Top#end, dx: 0, dy: 0)", ""
+    ].join("\n");
+    await setupNative(shadow, "Top", "<?>", async ({ doc, proof, host, rust }) => {
+      const current = await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to);
+      const projected = current?.compiled.unassignedReferenceDraft?.compiled;
+      if (!projected || !isLastGoodDslDocument(projected)) throw new Error("No draft beside a homonymous independent copy");
+      const elements = projected.document.elements;
+      expect(elements.filter(item => item.name === "Top")).toHaveLength(1);
+      expect(elements.filter(item => item.name === "Bottom")).toHaveLength(1);
+      expect(elements.some(item => item.name === "AfterCopy")).toBe(false);
+      const other = elements.find(item => item.name === "OtherAfter");
+      if (!other) throw new Error("The independent copy consumer was lost");
+      const result = evaluationPayloadToResult(await rust.evaluate(elements,
+        buildEvaluationOptions({ compiledDocument: projected, evaluationLimitIndex: undefined })));
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(other.id)).toMatchObject({ kind: "point", x: 25, y: 0 });
+    });
+  });
+
+  it.each([
+    { title: "saved dependency, parts before points", imported: true, order: ["Bottom", "Top", "endPoint", "startPoint"] },
+    { title: "ordinary file, points before parts", imported: false, order: ["startPoint", "endPoint", "Top", "Bottom"] }
+  ] as const)("fills every slot independently: $title", async ({imported, order}) => {
+    const initial = imported ? holes : holes.replace('import "./lib.nui" as lib\n', "").replace("instance Neighbor = lib::Mark()\n", "");
+    const selections = { startPoint: "From", endPoint: "To", Top: "A", Bottom: "B" };
+    await setupNative(initial, order[0], "<?>", async ({run, replies, doc, editor, emit, patches, host, rust, acknowledge}) => {
+      let authored = initial;
+      let lastRequestId: number | undefined;
+      for (const [index, key] of order.entries()) {
+        const from = doc.getText().indexOf(`${key}: <?>`) + key.length + 2;
+        const to = from + 3;
+        const anchor = doc.positionAt(from), active = doc.positionAt(to);
+        Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
+        const snapshot = await vi.waitFor(async () => {
+          const current = await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, to);
+          if (!current) throw new Error(`No current projection for ${key}`);
+          return current;
+        });
+        const projected = snapshot.compiled.unassignedReferenceDraft?.compiled;
+        expect(projected?.document?.elements.map(element => element.name)).toContain("Kept");
+        for (const omitted of ["Top", "Bottom", "AfterCopy"]) {
+          expect(projected?.document?.elements.some(element => element.name === omitted)).toBe(false);
+        }
+        await acknowledge();
+        await run();
+        const request = await vi.waitFor(() => {
+          const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
+          if (!message?.graphSnapshot || message.requestId === lastRequestId) throw new Error(`No started Pick for ${key}`);
+          return message;
+        });
+        lastRequestId = request.requestId;
+        expect(request.targetProof).toMatchObject({ range: { from, to }, oldText: "<?>" });
+        const started = request.graphSnapshot!.result;
+        const selected = selections[key];
+        expect(started.candidateReferences).toContainEqual({ base: selected });
+        await emit(started);
+        await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: selected }] });
+        await vi.waitFor(() => expect(patches[index]).toEqual({ from, to, text: selected }));
+        authored = authored.slice(0, from) + selected + authored.slice(to);
+        expect(doc.getText()).toBe(authored);
+        expect(doc.getText().match(/<\?>/g)?.length ?? 0).toBe(order.length - index - 1);
+      }
+      const done = await vi.waitFor(async () => {
+        const compiled = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("No current completed copy");
+        return compiled;
+      });
+      const result = evaluationPayloadToResult(await rust.evaluate(done.document.elements,
+        buildEvaluationOptions({ compiledDocument: done, evaluationLimitIndex: undefined })));
+      expect(result.errors).toEqual([]);
+      const after = done.document.elements.find(element => element.name === "AfterCopy");
+      expect(after?.id).toBeDefined();
+      expect(result.computedGeometry.get(after!.id)).toMatchObject({ kind: "point", x: 25, y: 0 });
+    });
+  });
+
+});

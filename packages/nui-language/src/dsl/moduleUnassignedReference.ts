@@ -1,7 +1,7 @@
 import type { DslModuleArgument, DslStatement, DslStructuredReferenceMarker, ParseDslResult } from "./dslTypes";
 import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "./moduleRuntimeContext";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
-import { structuredReferenceMarkersFor, unassignedReferenceForOrdinaryArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslUnassignedReference";
+import { structuredReferenceMarkersFor, transformCopyUnassignedSlotsFor, unassignedReferenceForOrdinaryArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslUnassignedReference";
 
 export type GraphUnassignedReferenceTarget = {
   label: string;
@@ -10,7 +10,7 @@ export type GraphUnassignedReferenceTarget = {
   geometryInterface: "point" | "line" | "path";
   role: "geometry" | "endpoint";
   range: { from: number; to: number };
-  structuredSlot?: { index: number; field?: "point" };
+  structuredSlot?: { index: number; field?: "point" | "source"; name?: string };
   exampleInstanceIds?: readonly string[];
 };
 
@@ -169,11 +169,23 @@ const resolveOrdinaryGraphUnassignedReferences = (
   });
 };
 
+const resolveTransformCopyUnassignedReferences = (
+  authored: ParseDslResult, context: ModuleRuntimeContext, index: number
+): GraphUnassignedReferenceTarget[] => {
+  const root = context.documentFor(context.rootDocumentId);
+  if (!root || root.source !== context.graph.rootSource || !context.graph.valid || context.analysis.graph !== context.graph ||
+      context.graph.rootSource.sourceRevision !== authored.sourceRevision ||
+      context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed.sourceMap !== authored.sourceMap ||
+      root.statements[index] !== authored.statements[index] || !root.statementIdByStatementIndex.has(index)) return [];
+  return transformCopyUnassignedSlotsFor(authored, index);
+};
+
 export const resolveGraphUnassignedReferences = (
   authored: ParseDslResult, context: ModuleRuntimeContext, index: number
 ): GraphUnassignedReferenceTarget[] => {
   switch (authored.statements[index]?.kind) {
     case "moduleInstance": return resolveModuleUnassignedArguments(authored, context, index);
+    case "extract": return resolveTransformCopyUnassignedReferences(authored, context, index);
     case "element": return (authored.statements[index] as Extract<DslStatement, { kind: "element" }>).attrs.some(attr => attr.unassignedReference || attr.structuredReferenceMarkers?.length)
       ? resolveOrdinaryGraphUnassignedReferences(authored, context, index)
       : resolveExampleModuleUnassignedReferences(authored, context, index);

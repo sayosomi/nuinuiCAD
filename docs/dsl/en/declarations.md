@@ -121,7 +121,10 @@ A marker can also occupy one item of a named geometry-reference list, as in
 `line Edge = polyline(points: [<?>, Corner, <?>])`. In a Bézier construction,
 it can occupy the `point` field of a `knot` while its numeric fields remain
 ordinary values. Reference Pick from a marker replaces only that item or field,
-not the whole list.
+not the whole list. In an ordinary `transformCopy` declaration, a marker can
+stand for `startPoint`, `endPoint`, or the value of a named part, not the
+part's name. The copy's generated parts and their consumers wait until all
+marked references have been filled.
 
 The same marker can be used for required single-geometry arguments in a
 Module call resolved in the same file or through a saved import. It also

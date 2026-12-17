@@ -49,16 +49,38 @@ export const projectGraphUnassignedReferenceDraft = (
       root.source.sourceRevision !== authored.sourceRevision) return;
   const oldIds = root.statementIdByStatementIndex;
   const seeds = new Set<string>();
+  const copySeeds = new Set<number>();
+  const copyMembers = new Set<string>();
   const markerRanges: { from: number; to: number }[] = [];
   for (const [index, statement] of authored.statements.entries()) {
-    if (statement.kind !== "moduleInstance" && statement.kind !== "element") continue;
+    if (statement.kind !== "moduleInstance" && statement.kind !== "element" && statement.kind !== "extract") continue;
     const markers = resolveGraphUnassignedReferences(authored, context, index);
     if (markers.length) {
       const id = oldIds.get(index);
       if (!id) return;
       seeds.add(id);
+      if (statement.kind === "extract" && statement.declaration === "transformCopy") copySeeds.add(index);
       markerRanges.push(...markers.map(marker => marker.range));
     }
+  }
+  const copyMemberOrdinals = new Map<number, Set<number>>();
+  for (const [index, statement] of authored.statements.entries()) {
+    if (statement.kind !== "element" || statement.extractPart?.declaration !== "transformCopy" ||
+        !copySeeds.has(statement.extractPart.declarationIndex)) continue;
+    const { declarationIndex, partIndex } = statement.extractPart;
+    const owner = authored.statements[declarationIndex];
+    const id = oldIds.get(index);
+    const ordinals = copyMemberOrdinals.get(declarationIndex) ?? new Set<number>();
+    if (!id || owner?.kind !== "extract" || owner.parts[partIndex]?.name !== statement.name ||
+        ordinals.has(partIndex) || copyMembers.has(id)) return;
+    ordinals.add(partIndex);
+    copyMemberOrdinals.set(declarationIndex, ordinals);
+    copyMembers.add(id);
+    seeds.add(id);
+  }
+  for (const index of copySeeds) {
+    const owner = authored.statements[index];
+    if (owner?.kind !== "extract" || copyMemberOrdinals.get(index)?.size !== owner.parts.length) return;
   }
   if (!seeds.size || authored.unassignedReferenceStatementIndexes?.some(index => {
     const id = oldIds.get(index);
@@ -104,7 +126,8 @@ export const projectGraphUnassignedReferenceDraft = (
     const index = indexById.get(id);
     const statement = index === undefined ? undefined : authored.statements[index];
     if (!statement || statement.opensBlock || (statement.kind !== "moduleInstance" &&
-      !((statement.kind === "element" && !statement.exported && !statement.extractPart) ||
+      !((statement.kind === "element" && !statement.exported && (!statement.extractPart || copyMembers.has(id))) ||
+        (statement.kind === "extract" && index !== undefined && copySeeds.has(index)) ||
         (statement.kind === "typedDeclaration" && !statement.exported)))) return;
   }
   const retained = projectUnassignedAuthoredStatements(authored, oldIds, excluded);
