@@ -1548,7 +1548,12 @@ group Outer {
       expect(input.rustEligible).toBe(true);
       const evaluated = evaluationPayloadToResult(await rust.evaluateInput(input.input));
       expect(evaluated.errors).toEqual([]);
+      // The path intentionally wraps L, so computed geometry alone cannot
+      // distinguish the intended declaration from an incorrectly rebound L.
+      const selectedDeclarations = compiled.document?.elements.filter(element => element.name === candidateName) ?? [];
+      expect(selectedDeclarations).toHaveLength(1);
       const out = compiled.document?.elements.find(element => element.name === "Out");
+      expect(out).toMatchObject({ type: "lineTangentOffsetPoint", baseLineId: selectedDeclarations[0]!.id });
       expect(out && evaluated.computedGeometry.has(out.id)).toBe(true);
       expect(undo()).toBe(true);
       expect(document.getText()).toBe(text);
