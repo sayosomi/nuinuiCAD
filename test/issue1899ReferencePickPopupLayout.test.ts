@@ -220,6 +220,7 @@ const productionStatusRibbonPositions = {
 };
 const selected = [];
 const selectedProperties = [];
+const ordinaryCanvasZoomCalls = [];
 const canceled = [];
 const canvasSelections = [];
 const canvasHistoryEvents = [];
@@ -253,7 +254,7 @@ const hostAdapter = {
   focusSourceEditor: noop,
   getCurrentCanonicalDocument: () => ({ elements, sourceRevision: 1, compiledDocumentRevision: 0, sourceText: "", docText: "" }),
   panCanvasViewport: noop,
-  zoomCanvasViewportAt: noop,
+  zoomCanvasViewportAt: (factor) => ordinaryCanvasZoomCalls.push(factor),
   selectElement: (...args) => canvasSelections.push(args),
   getCanvasSelectionSnapshot: () => isRealOrdinary()
     ? ordinarySelection
@@ -558,6 +559,7 @@ window.issue1899Fixture = {
   pointerHoverEvents,
   selected,
   selectedProperties,
+  ordinaryCanvasZoomCalls,
   canceled,
   canvasSelections,
   canvasHistoryEvents,
@@ -766,6 +768,7 @@ type Issue1899FixtureApi = {
   }[];
   selected: unknown[];
   selectedProperties: string[];
+  ordinaryCanvasZoomCalls: number[];
   canceled: number[];
   canvasSelections: unknown[];
   canvasHistoryEvents: unknown[];
@@ -2450,6 +2453,12 @@ describe("Issue #1899 actual-browser popup layout", () => {
   it("#1834 ordinary candidate rows stay in a resized split and scroll to the last row", async () => {
     const { payload } = ordinaryBrowserFixture(18);
     const { page, pageErrors } = await mountCanvas();
+    const passiveWheelWarnings: string[] = [];
+    page.on("console", (message) => {
+      if (message.text().includes("Unable to preventDefault inside passive event listener")) {
+        passiveWheelWarnings.push(message.text());
+      }
+    });
     try {
       await page.evaluate(payload => {
         window.issue1899Fixture.installLegalFixture(payload);
@@ -2486,9 +2495,19 @@ describe("Issue #1899 actual-browser popup layout", () => {
       for (const gap of [bounds.left, bounds.top, bounds.right, bounds.bottom]) expect(gap).toBeGreaterThanOrEqual(0);
       expect(bounds.neighbor).toBe("neighbor-pane");
       expect(bounds.scroll).toBeGreaterThan(0);
+      // Real wheel observation isolates the first boundary: React's passive
+      // handler alone does not cancel the browser default.
+      await popup.evaluate(el => {
+        el.addEventListener("wheel", (event) => {
+          const wheel = event as WheelEvent;
+          (el as HTMLElement).dataset.wheelOutcome = `${wheel.cancelable}:${wheel.defaultPrevented}`;
+        }, { passive: true });
+      });
+      const first = popup.getByRole("option").first();
       await popup.hover();
       // Ordinary overlap cycles one option per wheel gesture; backwards from the first wraps to the last.
       await page.mouse.wheel(0, -120);
+      await expect.poll(() => popup.getAttribute("data-wheel-outcome")).toBe("true:true");
       const last = popup.getByRole("option").last();
       await expect.poll(() => last.getAttribute("aria-selected")).toBe("true");
       await expect.poll(() => last.evaluate(el => {
@@ -2500,9 +2519,35 @@ describe("Issue #1899 actual-browser popup layout", () => {
           frontInLayers: Boolean(front?.closest(".canvas-layer-panel"))
         };
       })).toMatchObject({ fullyInList: true, hit: true });
+      await page.evaluate(() => {
+        const neighbor = document.getElementById("neighbor-pane")!;
+        neighbor.style.overflowY = "auto";
+        const content = document.createElement("div");
+        content.style.height = "1000px";
+        neighbor.append(content);
+      });
+      await page.mouse.move(356, 110);
+      await page.mouse.wheel(0, 120);
+      await expect.poll(() => page.locator("#neighbor-pane").evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+      expect(await page.locator(".canvas-viewport").evaluate(el => el.scrollTop)).toBe(0);
+      expect(await page.evaluate(() => document.scrollingElement?.scrollTop)).toBe(0);
+      expect(await last.getAttribute("aria-selected")).toBe("true");
+      await popup.hover();
+      await page.mouse.wheel(0, 120);
+      await expect.poll(() => first.getAttribute("aria-selected")).toBe("true");
+      await expect.poll(() => popup.evaluate(el => el.scrollTop)).toBe(0);
+      await popup.dispatchEvent("wheel", { bubbles: true, cancelable: false, deltaY: -120 });
+      expect(await popup.getAttribute("data-wheel-outcome")).toBe("false:false");
+      expect(await first.getAttribute("aria-selected")).toBe("true");
+      expect(passiveWheelWarnings).toEqual([]);
+      expect(await page.evaluate(() => window.issue1899Fixture.ordinaryCanvasZoomCalls)).toEqual([]);
       await page.keyboard.press("Escape");
       await popup.waitFor({ state: "detached" });
       expect(await page.evaluate(() => window.issue1899Fixture.canvasHistoryEvents)).toEqual([]);
+      // After dismissal, a Canvas wheel still reaches its zoom owner.
+      await page.mouse.move(206, 135);
+      await page.mouse.wheel(0, 120);
+      await expect.poll(() => page.evaluate(() => window.issue1899Fixture.ordinaryCanvasZoomCalls.length)).toBe(1);
       expect(pageErrors).toEqual([]);
     } finally {
       await page.close();
