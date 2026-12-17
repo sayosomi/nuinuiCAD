@@ -8105,3 +8105,52 @@ it("#2200 S3 reads only actual reached immutable root point slots on TS and Rust
     }
   } finally { await rust.dispose(); }
 });
+
+it("#2200 S4 reads direct final, base, and exact authored prefix endpoints on both engines", async () => {
+  const lines = ["nui 1", "point P = coordinate(x: 4, y: 6)", "line Base = segment(start: P, end: (5, 7))",
+    "line Before = segment(start: Base#start, end: (0, 0))", "move Base(from: (0, 0), to: (10, 20))",
+    "line After = segment(start: (0, 0), end: Base#end)", "reverse Base()"];
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const staged of [false, true]) {
+      const source = staged ? lines : lines.slice(0, 4);
+      const fixture = fixtureFromSource(source.join("\r\n"), true), doc = fixture.compiled!.doc;
+      expect(fixture.compiled!.diagnostics).toEqual([]);
+      const cases = staged ? [[3, "Base#start", "start", 4, 6, "base"], [5, "Base#end", "end", 15, 27, "$prefix:4"]] as const
+        : [[3, "Base#start", "start", 4, 6, "final"]] as const;
+      const opts = optionsFor(fixture);
+      expect(canUseRustEvaluationForElements(fixture.elements, opts)).toBe(true);
+      const results = [evaluateElementsReferencePayload(fixture.elements, opts),
+        await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, opts))].map(payload => evaluationPayloadToResult(payload));
+      for (const [line, token, endpoint, x, y, stage] of cases) {
+        const target = queryDslSegmentPointOperandEvaluationResult(doc, { line, character: source[line]!.indexOf(token) + 4 });
+        const sourceId = fixture.elements.find(element => element.name === "Base")!.id;
+        expect(target).toMatchObject({ endpoint, derived: { sourceId, pointKey: endpoint, stagePath: [stage] } });
+        for (const result of results) {
+          expect(result.errors).toEqual([]);
+          expect(result.preMutationGeometry?.get(target!.elementId)).toMatchObject({
+            [`${endpoint}PointId`]: staged ? null : sourceId,
+            [endpoint]: { elementId: `${staged ? target!.elementId : sourceId}:${endpoint}`, x, y }
+          });
+          if (staged) expect(result.computedGeometry.get(sourceId)).toMatchObject({
+            start: { x: 15, y: 27 }, end: { x: 14, y: 26 }
+          });
+          expect(segmentPointOperandEvaluationResultRows(result, target!)).toEqual([
+            { field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }
+          ]);
+          expect(segmentPointOperandEvaluationResultRows({ ...result, evaluatedElementIds: new Set([sourceId]) }, target!)).toBeNull();
+          if (stage === "base") expect(segmentPointOperandEvaluationResultRows({
+            ...result, preMutationGeometry: new Map([...result.preMutationGeometry!].filter(([id]) => id !== sourceId))
+          }, target!)).toBeNull();
+          if (stage.startsWith("$prefix:")) {
+            const publication = new Map(result.transformationStageGeometry);
+            publication.set(transformationStageKey(sourceId, undefined, [stage]), result.computedGeometry.get(sourceId)!);
+            expect(segmentPointOperandEvaluationResultRows({ ...result, transformationStageGeometry: publication }, target!)).toBeNull();
+          }
+        }
+      }
+    }
+  } finally { await rust.dispose(); }
+});

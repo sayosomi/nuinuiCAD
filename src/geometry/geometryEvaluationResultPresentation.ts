@@ -186,7 +186,7 @@ export const pointEvaluationResultRows = (
 export const segmentPointOperandEvaluationResultRows = (
   evaluation: EvaluationResult, target: DslSegmentPointOperandEvaluationResultTarget
 ): readonly PointResultRow[] | null => {
-  const { elementId, endpoint, pointId, occurrence } = target;
+  const { elementId, endpoint, pointId, occurrence, derived } = target;
   if (!currentEvaluatedDrawable(evaluation, elementId, ["line"])) return null;
   const constructed = evaluation.preMutationGeometry?.get(elementId);
   if (constructed?.elementId !== elementId || constructed.kind !== "line") return null;
@@ -200,6 +200,28 @@ export const segmentPointOperandEvaluationResultRows = (
         evaluation.errors.length > maximumErrors || evaluation.errors.some(error => error.elementId === elementId)) return null;
     const point = currentImmutablePoint(evaluation, occurrence);
     return point && point.x === input.x && point.y === input.y ? pointRows(point.x, point.y) : null;
+  }
+  if (derived) {
+    const { sourceId, pointKey, stagePath } = derived;
+    const current = currentEvaluatedDrawable(evaluation, sourceId, ["line"]);
+    if (current?.kind !== "line" || evaluation.errors.length > maximumErrors ||
+        evaluation.errors.some(error => error.elementId === elementId || error.elementId === sourceId)) return null;
+    const stage = stagePath[0];
+    let publication: ComputedGeometry | undefined;
+    if (stage === "final") {
+      if (inputId !== sourceId || input.elementId !== `${sourceId}:${pointKey}`) return null;
+      publication = current;
+    } else {
+      if (inputId !== null || input.elementId !== `${elementId}:${endpoint}`) return null;
+      if (stage === "base") publication = evaluation.preMutationGeometry?.get(sourceId);
+      else if (/^\$prefix:(0|[1-9]\d*)$/.test(stage)) publication = evaluation.transformationStageGeometry?.get(
+        transformationStageKey(sourceId, undefined, stagePath)
+      );
+    }
+    if (publication?.kind !== "line" || publication.elementId !== sourceId) return null;
+    const point = publication[pointKey];
+    return point?.kind === "point" && Number.isFinite(point.x) && Number.isFinite(point.y) &&
+      point.x === input.x && point.y === input.y ? pointRows(point.x, point.y) : null;
   }
   if (inputId !== pointId || input.elementId !== pointId) return null;
   const point = currentEvaluatedDrawable(evaluation, pointId, ["point"]);

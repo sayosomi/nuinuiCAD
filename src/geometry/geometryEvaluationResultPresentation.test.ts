@@ -400,3 +400,30 @@ it("#2200 S3 requires both the synthetic reached slot and exact immutable public
     expect(read({ ...evaluation, computedGeometryValues: new Map([[key, corrupt]]) }, target)).toBeNull();
   }
 });
+
+it("#2200 S4 rejects equal-coordinate stage publications or consumer slots with the wrong identity", () => {
+  const endpoint = { ...point, elementId: "use:start", x: 4, y: 6 };
+  const use: ComputedLine = { kind: "line", name: "Use", elementId: "use", start: endpoint, end: point,
+    startPointId: null, endPointId: null, length: 7.21, startAngleDeg: null, endAngleDeg: null,
+    startTangentAngleDeg: null, endTangentAngleDeg: null };
+  const source: ComputedLine = { ...use, elementId: "owner", name: "Base" };
+  const stagePath = ["$prefix:2"] as const;
+  const target = { elementId: "use", derived: { sourceId: "owner", pointKey: "start" as const, stagePath },
+    endpoint: "start" as const, sourceRevision: 1, statementIndex: 3, token: { from: 50, to: 60 }, offset: 54 };
+  const key = transformationStageKey("owner", undefined, stagePath);
+  const result: EvaluationResult = { ...published(),
+    computedGeometry: new Map([["use", use], ["owner", { ...source, start: { ...source.start, x: 99 } }]]),
+    preMutationGeometry: new Map([["use", use]]),
+    transformationStageGeometry: new Map([[key, source]]),
+    evaluatedElementIds: new Set(["use", "owner"]), effectiveEnabledElementIds: new Set(["use", "owner"])
+  };
+  const read = segmentPointOperandEvaluationResultRows;
+  expect(read(result, target)).toEqual([
+    { field: "coordinates", value: [4, 6] }, { field: "x", value: 4 }, { field: "y", value: 6 }
+  ]);
+  expect(read({ ...result, transformationStageGeometry: new Map([[key, { ...source, elementId: "twin" }]]) }, target)).toBeNull();
+  expect(read({ ...result, transformationStageGeometry: new Map([[key, { ...point, elementId: "owner" }]]) }, target)).toBeNull();
+  expect(read({ ...result, preMutationGeometry: new Map([["use", {
+    ...use, start: { ...endpoint, elementId: "parallel:start" }
+  }]]) }, target)).toBeNull();
+});

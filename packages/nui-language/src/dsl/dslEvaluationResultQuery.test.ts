@@ -2603,7 +2603,7 @@ describe("#2200 ordinary segment point-operand admission", () => {
 
   it.each([
     ["group G {\n  group H {\n    point Local = coordinate(x: 4, y: 6)\n  }\n}", "G::H::Local", "segment"],
-    ["line Other = segment(start: (4, 6), end: (7, 8))", "Other#start", "segment"],
+    ["group G {\n  line Other = segment(start: (4, 6), end: (7, 8))\n}", "G::Other#start", "segment"],
   ])("does not treat unsupported reference %s as an ordinary anchor", (extra, operand, construction) => {
     const line = `line L = ${construction}(start: ${operand}, end: (0, 0))`;
     const lines = ["nui 1", "point P = coordinate(x: 4, y: 6)", extra, line].join("\n").split("\n");
@@ -2693,5 +2693,47 @@ describe("#2200 S3 immutable root segment-operand admission", () => {
     const session = createNuiLanguageSession(rows.join("\n"), { stagedRootScalarReferenceRoles: true });
     const doc = session.runtimeEvaluationSnapshot()?.compiled ?? compileDslDocument(rows.join("\n"));
     expect(queryDslSegmentPointOperandEvaluationResult(doc, { line, character: rows[line]!.indexOf(name) })).toBeNull();
+  });
+});
+
+describe("#2200 S4 exact ordinary derived endpoint admission", () => {
+  it("projects one entire derived spelling, with independent owner-only span and exact stage edge", () => {
+    const lines = ["nui 1", "group G {", "  line 𐐀Base = segment(start: (4, 6), end: (5, 7))",
+      "  move 𐐀Base(from: (0, 0), to: (10, 20))",
+      "  line Read = segment(", "    start: (0, 0),", "    end: 𐐀Base#end  , // 𐐀Base#end", "  )", "}"];
+    const doc = compiled(lines.join("\r\n"), true);
+    const line = 6, token = "𐐀Base#end", column = lines[line]!.indexOf(token);
+    const from = lines.slice(0, line).join("\n").length + 1 + column;
+    const read = (character: number) => queryDslSegmentPointOperandEvaluationResult(doc, { line, character });
+    const target = read(column)!;
+    expect(target).toMatchObject({ endpoint: "end", token: { from, to: from + token.length },
+      derived: { pointKey: "end", stagePath: ["$prefix:3"] } });
+    for (const relative of [0, 2, token.indexOf("#"), token.indexOf("#") + 1, token.length]) expect(read(column + relative)?.token).toEqual(target.token);
+    for (const character of [column - 1, column + token.length + 1, lines[line]!.lastIndexOf(token), 5]) expect(read(character)).toBeNull();
+    const graph = doc.typedDependencyGraph!;
+    const direct = new Map(graph.directByEndpointId);
+    direct.delete(`element:${target.elementId}`);
+    expect(queryDslSegmentPointOperandEvaluationResult({
+      ...doc, typedDependencyGraph: { ...graph, directByEndpointId: direct }
+    }, { line, character: column })).toBeNull();
+    const inputs = new Map(doc.geometryInputTargetsByElementId);
+    const original = inputs.get(target.elementId)!;
+    const endpoint = original.get("endPoint");
+    if (!endpoint || !("kind" in endpoint) || endpoint.kind !== "drawable") throw new Error("missing exact stage slot");
+    inputs.set(target.elementId, new Map(original).set("endPoint", { ...endpoint, stagePath: ["base"] }));
+    expect(queryDslSegmentPointOperandEvaluationResult({
+      ...doc, geometryInputTargetsByElementId: inputs
+    }, { line, character: column })).toBeNull();
+  });
+
+  it.each([
+    [["group G {", "  line Base = segment(start: (4, 6), end: (5, 7))", "}"], "G::Base#start"],
+    [["line Base = segment(start: (4, 6), end: (5, 7))"], "::Base#start"],
+    [["line Base = segment(start: (4, 6), end: (5, 7))"], "Base#start#x"],
+    [["line Base = segment(start: (4, 6), end: (5, 7))", "const Saved: line = Base"], "Saved#start"]
+  ] as const)("keeps other endpoint forms out of scope (fixture %#)", (declarations, operand) => {
+    const line = `line Use = segment(start: ${operand}, end: (0, 0))`;
+    const doc = compileDslDocument(["nui 1", ...declarations, line].join("\n"));
+    expect(queryDslSegmentPointOperandEvaluationResult(doc, { line: declarations.length + 1, character: line.indexOf(operand) })).toBeNull();
   });
 });

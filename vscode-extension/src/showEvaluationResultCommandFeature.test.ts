@@ -1456,6 +1456,41 @@ it("#2200 S3 reads the exact root const operand through the registered command",
   } finally { await rust.dispose(); }
 });
 
+it("#2200 S4 shows the exact authored source-use endpoint before later mutations", async () => {
+  const lines = ["nui 1", "line Base = segment(start: (4, 6), end: (5, 7))",
+    "line Before = segment(start: Base#start, end: (0, 0))",
+    "move Base(from: (0, 0), to: (10, 20))",
+    "line After = segment(start: (0, 0), end: Base#end)",
+    "reverse Base()"];
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    for (const [line, token, x, y] of [[2, "Base#start", "4", "6"], [4, "Base#end", "15", "27"]] as const) {
+      const begin = lines[line]!.indexOf(token);
+      for (const offset of [0, 4, 5, token.length]) {
+        fixture.editor.selection.active = { line, character: begin + offset };
+        await run();
+        const picker = pickers.at(-1)!;
+        expect(picker.items.map(item => [item.label, item.description])).toEqual([
+          [`(${x}, ${y})`, "= Coordinates"], [x, "= x"], [y, "= y"]
+        ]);
+        picker.select(0);
+        picker.accept();
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(`(${x}, ${y})`);
+      }
+    }
+    expect(request).toHaveBeenCalledTimes(8);
+    expect(request.mock.calls.every(([input]) => input.inspectionSelector === undefined)).toBe(true);
+    fixture.editor.selection.active = { line: 4, character: lines[4]!.indexOf("Base#end") - 1 };
+    await run();
+    expect(request).toHaveBeenCalledTimes(8);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(8);
+  } finally { await rust.dispose(); }
+});
+
 it("#2200 localizes result rows and forbids fallback, cancelled, or stale copy", async () => {
   const line = "line L = segment(start: (0, 0), end: Operand)";
   const source = ["nui 1", "point Operand = coordinate(x: 4, y: 6)", line].join("\n");

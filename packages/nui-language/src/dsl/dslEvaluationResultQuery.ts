@@ -13,10 +13,10 @@ import type { CadElement, GeometryValueOccurrence } from "../model/cadDocumentTy
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { resolveSourceLexicalDeclaration, resolveSourceLexicalPathFromDeclaration, sourceDeclarationsInNamespace,
   sourceNamespaceScopeIdForDeclaration } from "./sourceLexicalNamespaceIndex";
-import { readDslReferencePath } from "./dslReferenceTokens";
+import { parseDslAuthoredEndpointReference, readDslReferencePath } from "./dslReferenceTokens";
 import { parseDslCallStatement } from "./dslCallParser";
 import { readableRecordFields, type RecordFieldIdentity, type RecordFieldSemantic } from "./recordSemanticAnalysis";
-import { resolveTransformationStageSelection, transformationPrefixName } from "./transformationRecipes";
+import { resolveTransformationStageSelection, transformationPrefixName, transformationStageKey } from "./transformationRecipes";
 import { attributeValueSpan, transformationNumericInputs } from "../scalars/numericBindingCompiler";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { isNumericExpression } from "../geometry/numericExpressions";
@@ -1973,11 +1973,18 @@ export const queryDslDirectConstructionEvaluationResult = (
   } : null;
 };
 
+type SegmentDerivedPointPublication = {
+  sourceId: string;
+  pointKey: "start" | "end";
+  stagePath: readonly [string];
+};
+
 export type DslSegmentPointOperandEvaluationResultTarget = DslPointEvaluationResultTarget & {
   endpoint: "start" | "end";
 } & (
-  | { pointId: string; occurrence?: never }
-  | { occurrence: GeometryValueOccurrence; pointId?: never }
+  | { pointId: string; occurrence?: never; derived?: never }
+  | { occurrence: GeometryValueOccurrence; pointId?: never; derived?: never }
+  | { derived: SegmentDerivedPointPublication; occurrence?: never; pointId?: never }
 );
 
 type SegmentPointReferencePath = readonly [string] | readonly [string, string];
@@ -2068,6 +2075,59 @@ const proveSegmentPointConstOccurrence = (
   return occurrence;
 };
 
+const segmentDerivedPointReference = (source: string) => {
+  if (!source.includes("#")) return null;
+  const parsed = parseDslAuthoredEndpointReference(source);
+  if (!parsed || parsed.source !== source || parsed.path.absolute || parsed.path.segments.length !== 1 ||
+      parsed.postfix?.length !== 1 || parsed.fullRange.start !== 0 || parsed.fullRange.end !== source.length ||
+      !(parsed.property === "start" || parsed.property === "end") ||
+      source !== `${parsed.pathText}#${parsed.property}`) return null;
+  const path = segmentPointReferencePath(parsed.pathText);
+  return path?.length === 1 ? { path, pointKey: parsed.property, ownerRange: parsed.pathRange } as const : null;
+};
+
+const proveSegmentDerivedPointPublication = (
+  compiled: CompiledDslDocument, owner: NonNullable<ReturnType<typeof proveOrdinaryDrawableOwner>>,
+  index: number, target: Extract<ModuleGeometrySourceTarget, { kind: "sourceGeometry" }>,
+  authored: NonNullable<ReturnType<typeof segmentDerivedPointReference>>,
+  name: string, key: "startPoint" | "endPoint", revision: number
+): SegmentDerivedPointPublication | null => {
+  const namespace = compiled.sourceLexicalNamespace;
+  if (!namespace || target.category !== "line" || target.geometryKind !== "line" ||
+      target.pointKey !== authored.pointKey || target.stagePath?.length !== 1) return null;
+  const stage = target.stagePath[0]!;
+  const prefix = /^\$prefix:(0|[1-9]\d*)$/.exec(stage);
+  if (stage !== "final" && stage !== "base" && (!prefix || Number(prefix[1]) >= index)) return null;
+  const lookup = resolveSourceLexicalDeclaration(namespace, index, authored.path[0]);
+  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
+      lookup.declaration.statementIndex !== target.statementIndex || lookup.declaration.statementId !== target.statementId ||
+      lookup.declaration.statement !== compiled.statements[target.statementIndex]) return null;
+  const source = proveOrdinaryDrawableOwner(compiled, target.statementIndex, "line", revision, "segment");
+  if (!source || source.statementId !== target.statementId || source.elementId === owner.elementId ||
+      source.statement.exported || source.statement.extractPart || source.statement.opensBlock ||
+      compiled.sourceElementsByStatementIndex.get(target.statementIndex)?.type !== "line") return null;
+  const destination = compiled.sourceElementsByStatementIndex.get(index);
+  const anchor = destination?.type === "line" ? destination[key] : undefined;
+  if (anchor?.mode !== "derived" || anchor.elementId !== source.elementId || anchor.pointKey !== authored.pointKey ||
+      (anchor.stagePath === undefined ? stage !== "final" : anchor.stagePath.length !== 1 || anchor.stagePath[0] !== stage)) return null;
+  const overridden = compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.get(key);
+  if (stage === "final") {
+    if (overridden !== undefined) return null;
+  } else if (!overridden || !("kind" in overridden) || overridden.kind !== "drawable" ||
+      overridden.elementId !== source.elementId || overridden.geometryType !== "line" ||
+      overridden.pointKey !== authored.pointKey || overridden.sourceText !== name ||
+      overridden.stagePath?.length !== 1 || overridden.stagePath[0] !== stage) return null;
+  const stageKey = transformationStageKey(source.elementId, undefined, [stage]);
+  const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`element:${owner.elementId}`);
+  if (!edges || edges.length > maxInspectionNodes ||
+      !edges.some(edge => edge.kind === "geometry" && edge.requiredness === "required" && !edge.activation &&
+        edge.from.kind === "element" && edge.from.id === owner.elementId && edge.from.statementIndex === index &&
+        edge.to.kind === "geometry-stage" && edge.to.id === stageKey && edge.to.ownerId === source.elementId &&
+        edge.to.statementIndex === target.statementIndex && edge.to.occurrenceIndex === undefined &&
+        edge.to.stagePath.length === 1 && edge.to.stagePath[0] === stage)) return null;
+  return { sourceId: source.elementId, pointKey: authored.pointKey, stagePath: [stage] };
+};
+
 /** Admit only an authored segment point operand with an exact local
  * drawable-final or root immutable point publication. */
 export const queryDslSegmentPointOperandEvaluationResult = (
@@ -2083,6 +2143,7 @@ export const queryDslSegmentPointOperandEvaluationResult = (
   const hits: Array<{
     index: number; span: DslPointEvaluationResultTarget["token"]; valueSpan: DslSpan;
     endpoint: "start" | "end"; name: string; path: SegmentPointReferencePath;
+    derived: ReturnType<typeof segmentDerivedPointReference>;
   }> = [];
   for (let index = start; index < end; index++) {
     const statement = compiled.statements[index];
@@ -2096,7 +2157,9 @@ export const queryDslSegmentPointOperandEvaluationResult = (
       const valueSpan = statement.payloadSpans[endpoint];
       if (attributes.length !== 1 || !attr || !valueSpan ||
           !sameSpan(valueSpan, { start: attr.valueStart, end: attr.valueEnd })) continue;
-      const path = segmentPointReferencePath(attr.value);
+      const plainPath = segmentPointReferencePath(attr.value);
+      const derived = plainPath ? null : segmentDerivedPointReference(attr.value);
+      const path = plainPath ?? derived?.path;
       if (!path) continue;
       const projected = physicalSpanForLogicalRange(map, logical, valueSpan);
       const span = projected?.segments[0];
@@ -2105,7 +2168,7 @@ export const queryDslSegmentPointOperandEvaluationResult = (
       const recorded = [attr.physicalSpan, statement.payloadPhysicalSpans?.[endpoint]];
       if (recorded.some(physical => physical?.sourceRevision !== revision || physical.segments.length !== 1 ||
           physical.segments[0]?.from !== span.from || physical.segments[0]?.to !== span.to)) continue;
-      hits.push({ index, span, valueSpan, endpoint, name: attr.value, path });
+      hits.push({ index, span, valueSpan, endpoint, name: attr.value, path, derived });
     }
   }
   const hit = selectDslCaretTarget(hits, offset, map.source.length);
@@ -2129,7 +2192,7 @@ export const queryDslSegmentPointOperandEvaluationResult = (
     if (!child || child.id !== childId || child.parentId !== rootScope.id) return null;
     if (child.kind === "example" && !importFreeScope(childId)) return null;
   }
-  const { index, endpoint, name, path, valueSpan, span: token } = hit;
+  const { index, endpoint, name, path, derived: authoredDerived, valueSpan, span: token } = hit;
   const owner = proveOrdinaryDrawableOwner(compiled, index, "line", revision, "segment");
   if (!owner) return null;
   const key = endpoint === "start" ? "startPoint" : "endPoint";
@@ -2141,9 +2204,17 @@ export const queryDslSegmentPointOperandEvaluationResult = (
   const reference = site?.reference;
   const target = reference?.target;
   if (matched.length !== 1 || !site || site.runtimeOnly || !reference || reference.resolution !== "resolved" ||
-      reference.role !== "pointReference" || reference.source !== name || reference.expectedGeometryKind !== "point" ||
-      reference.coordinate !== null || !reference.nameSpan ||
-      !sameSpan(reference.nameSpan, valueSpan) || !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan)) return null;
+      reference.source !== name || reference.expectedGeometryKind !== "point" || reference.coordinate !== null ||
+      !reference.nameSpan || !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan)) return null;
+  if (authoredDerived) {
+    const { ownerRange } = authoredDerived;
+    if (reference.role !== "derivedPoint" || reference.valueType !== undefined || target?.kind !== "sourceGeometry" ||
+        !sameSpan(reference.nameSpan, { start: valueSpan.start + ownerRange.start, end: valueSpan.start + ownerRange.end })) return null;
+    const derived = proveSegmentDerivedPointPublication(compiled, owner, index, target, authoredDerived, name, key, revision);
+    return derived ? { elementId: owner.elementId, derived, endpoint,
+      statementIndex: index, sourceRevision: revision, token, offset } : null;
+  }
+  if (reference.role !== "pointReference" || !sameSpan(reference.nameSpan, valueSpan)) return null;
   if (target?.kind === "geometryValue") {
     if (path.length !== 1 || reference.valueType?.kind !== "point") return null;
     const occurrence = proveSegmentPointConstOccurrence(compiled, owner, index, target, name, key, revision);
