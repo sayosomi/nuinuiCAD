@@ -24,7 +24,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, inject, it, vi, type Mock } from "vitest";
-import { AutomationDocument, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { AutomationDocument, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   compileDslDocument,
   createModuleRuntimeContext,
@@ -32,6 +32,7 @@ import {
   isDslOutputPreviewRevealSourceTargetStructurallyAvailable,
   queryDslOutputPreviewRevealSourceTarget,
   queryDslEvaluationResult,
+  queryDslDefinition,
   readDslEvaluationResult,
   sourceOwnerForRuntimeElementId,
   type CompiledDslDocument
@@ -7104,6 +7105,37 @@ describe("VS Code production document lifecycle", () => {
         await handle({ ...confirmed, type: "canvasReferenceCopyConfirmed", leafKey });
         await handle({ ...confirmed, type: "canvasReferenceCopyConfirmed", leafKey });
         expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("box::Hidden");
+        const clipboardText = mocks.writeReferenceClipboard.mock.calls[0]![0];
+        const pasted = source.replace("}\nexample {",
+          `  point Copied = offset(from: ${clipboardText}, dx: 0, dy: 0)\n}\nexample {`);
+        const rootId = documentIdFromHost(hostDocumentUri);
+        const afterRevision = sourceRevision + 1;
+        const pastedGraph = await buildMultiDocumentImportGraph({
+          root: { kind: "root-current", documentId: rootId, normalizedSource: pasted, sourceRevision: afterRevision },
+          stagedAuthoredEndpoint: true, declarationContributors: [moduleDeclarationContributor],
+          loader: { loadSavedDependency: async (_owner, path) => path === "./pick_group_lib.nui"
+            ? { status: "loaded", snapshot: { kind: "dependency-saved",
+                documentId: documentIdFromHost(vscode.Uri.file(libraryPath).toString()),
+                savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:fixture-copy-roundtrip"),
+                normalizedSource: (await readFile(libraryPath)).toString("utf8") } }
+            : { status: "failed", reason: "missing" } }
+        });
+        const rootNode = pastedGraph.nodes.get(rootId);
+        if (!rootNode || !pastedGraph.valid) throw new Error("Missing actual pasted Source graph");
+        const pastedAnalysis = analyzeMultiDocumentModuleSemantics(pastedGraph, { stagedRootScalarReferenceRoles: true });
+        const pastedCompile = compileDslDocument(pasted, {
+          preparsed: rootNode.artifact.parsed, assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
+          sourceRevision: afterRevision, stagedRootScalarReferenceRoles: true,
+          moduleRuntimeContext: createModuleRuntimeContext(pastedGraph, pastedAnalysis)
+        });
+        expect(pastedCompile.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+        const definitionOffset = pasted.indexOf("point Hidden =") + "point ".length;
+        expect(queryDslDefinition({
+          source: { normalizedSource: pasted, sourceRevision: afterRevision },
+          position: pasted.indexOf(clipboardText) + "box::".length + 1,
+          semantic: { sourceRevision: afterRevision, compiled: pastedCompile }
+        })?.declarationRange).toEqual({ from: definitionOffset, to: definitionOffset + "Hidden".length });
+
         const stale = await start();
         await handle({ ...stale, type: "canvasReferenceCopyLeaf", leafKey });
         await writeFile(libraryPath, library.replace("end: (10, y)", "end: (12, y)"));
@@ -7189,12 +7221,14 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it("#2540 copies a definition-scoped line from the current import-free Example", async () => {
+  it.each(["point", "line", "path"] as const)("#2540 copies and recompiles a definition-scoped %s from the current import-free Example", async kind => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2540-local-")));
     const rootPath = join(directory, "root.nui");
     const source = [
       "nui 1", "module Face() {", "  group box {",
-      "    line Border = segment(start: (0, 0), end: (10, 0))",
+      ...(kind === "path" ? ["    line Guide = segment(start: (0, 0), end: (10, 0))"] : []),
+      `    ${kind} Subject = ${kind === "point" ? "coordinate(x: 3, y: 4)" :
+        kind === "line" ? "segment(start: (0, 0), end: (10, 0))" : "from(source: Guide)"}`,
       "  }", "}", "example {", "  instance Preview = Face()", "}", ""
     ].join("\n");
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
@@ -7218,7 +7252,7 @@ describe("VS Code production document lifecycle", () => {
         return session;
       });
       const compiled = currentCompiledSemanticSnapshotFor(language)?.compiled;
-      const runtime = compiled?.document?.elements.find(element => element.name === "Border");
+      const runtime = compiled?.document?.elements.find(element => element.name === "Subject");
       if (!runtime) throw new Error("Missing exact local compiler geometry");
       const identity = {
         generation: 1, incarnationId: canvas.incarnationId!, documentVersion: document.version,
@@ -7228,7 +7262,7 @@ describe("VS Code production document lifecycle", () => {
         identity, localPrivateModule: true, localLeaves: [] });
       const proof = messages().reverse().find(message => message.type === "canvasReferenceCopyProofResult");
       if (proof?.type !== "canvasReferenceCopyProofResult") throw new Error("Missing import-free definition proof");
-      expect(proof.leaves).toEqual([expect.objectContaining({ sourceText: "box::Border", moduleDefinitionScope: "Face" })]);
+      expect(proof.leaves).toEqual([expect.objectContaining({ sourceText: "box::Subject", moduleDefinitionScope: "Face" })]);
       mocks.writeReferenceClipboard.mockClear();
       await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
       const open = messages().reverse().find(message => message.type === "canvasReferenceCopyOpen");
@@ -7236,8 +7270,21 @@ describe("VS Code production document lifecycle", () => {
       const leafKey = proof.leaves[0]!.key;
       await handle({ ...open, type: "canvasReferenceCopyLeaf", leafKey });
       await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey });
-      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("box::Border");
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("box::Subject");
       expect(document.getText()).toBe(source);
+      const clipboardText = mocks.writeReferenceClipboard.mock.calls[0]![0];
+      const use = kind === "point" ? `point Copied = offset(from: ${clipboardText}, dx: 0, dy: 0)` :
+        `${kind} Copied = from(source: ${clipboardText})`;
+      const pasted = source.replace("}\nexample {", `  ${use}\n}\nexample {`);
+      const after = compileFreshCanonicalText(pasted, true).doc;
+      expect(after.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      const sourceRevision = after.spans.sourceMap.sourceRevision;
+      const expectedDefinition = pasted.indexOf(`${kind} Subject =`) + kind.length + 1;
+      expect(queryDslDefinition({
+        source: { normalizedSource: pasted, sourceRevision },
+        position: pasted.indexOf(clipboardText) + "box::".length + 1,
+        semantic: { sourceRevision, compiled: after }
+      })?.declarationRange).toEqual({ from: expectedDefinition, to: expectedDefinition + "Subject".length });
     } finally {
       panel?.dispose();
       registry.dispose();
