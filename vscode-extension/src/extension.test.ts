@@ -25228,3 +25228,249 @@ it.each([
     finally { await rm(folder, { recursive: true, force: true }); }
   }
 }, 15_000);
+
+describe("#2565 registered Move to Another Group", () => {
+  const savedLibrary = "nui 1\nexport module Other() {\n point L = coordinate(x: 1, y: 2)\n}\n";
+  const curve = "  curve C = bezier(start: Shift.Part#start, end: Shift.Part#end, startAngle: Shift.Part#startAngleDeg, endAngle: Shift.Part#endAngleDeg, startLength: 5, endLength: 5)";
+  const source = [
+    "nui 1", 'import "./lib.nui" as lib', "module Face() {",
+    "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 80, y: 0)",
+    "  point X = coordinate(x: 0, y: 20)", "  line Base = segment(start: A, end: B)",
+    "  transformCopy Shift(startPoint: A, endPoint: X, parts: [Part: Base])",
+    "  group Closed {", "    point Marker = coordinate(x: 1, y: 20)", "  }", curve,
+    "  line Cross = segment(start: (40, 1), end: (40, 40))",
+    "  point Hit = intersection(line1: C, line2: Cross)", "  extract E(source: C, parts: [Whole: start..end])", "}",
+    "module Other() {", "  group Closed {", "    line C = segment(start: (10,5), end: (15,7))", "  }", "}",
+    "example {", "  instance One = Face()", "  instance Two = Face()", "  instance Neighbor = lib::Other()", "}", ""
+  ].join("\n");
+
+  const inRegisteredHost = async (run: (p: { doc: TestDocument; editor: TestEditor; libPath: string;
+    command: NonNullable<ReturnType<typeof commandHandlerFor>>;
+    host: NonNullable<ReturnType<typeof import("./multiDocumentHost").activeVscodeMultiDocumentHost>>;
+    }) => Promise<void>, text = source, withImport = true) => {
+    const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2565-reg-"));
+    const path = join(folder, "root.nui"), libPath = join(folder, "lib.nui");
+    const doc = documentFor(path, `file://${path}`, text);
+    doc.languageId = "nui";
+    const native = doc as unknown as vscode.TextDocument;
+    const editor = editorFor(doc);
+    const at = doc.positionAt(text.indexOf(curve.trimStart()) + "curve ".length);
+    editor.selection = { start: at, end: at, anchor: at, active: at, isEmpty: true } as TestEditor["selection"];
+    editor.selections = [editor.selection];
+    let context: ReturnType<typeof setup> | undefined;
+    try {
+      await writeFile(path, text);
+      await writeFile(libPath, savedLibrary);
+      context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+      const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+      const owner = withImport ? "multi-document" : "local";
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+        status: "current", owner, documentVersion: doc.version
+      }));
+      const snapshot = await host.languageSemanticSnapshotFor(native);
+      const state = host.diagnosticsStateFor(native);
+      if (state.status !== "current" || state.owner !== owner || !snapshot)
+        throw new Error("Expected a production graph-backed compiler snapshot");
+      if (state.owner === "multi-document") {
+        expect(snapshot.compiled).toBe(state.snapshot.compiled);
+        expect(state.snapshot.graph.valid).toBe(true);
+        expect(state.snapshot.graph.nodes.size).toBe(2);
+        expect(await host.isSavedGraphSnapshotCurrent(native, state.snapshot)).toBe(true);
+      } else {
+        expect(snapshot.compiled.moduleRuntimeContext?.graph.valid).toBe(true);
+        expect(snapshot.compiled.moduleRuntimeContext?.graph.nodes.size).toBe(1);
+      }
+      const compiled = snapshot.compiled;
+      const index = compiled.statements.findIndex(st => st.kind === "element" && st.name === "C" && st.type === "bezierCurve");
+      const authoredId = compiled.statementMap!.statementIdByStatementIndex!.get(index)!;
+      expect(authoredId).toBeTruthy();
+      expect(compiled.moduleMaterialization?.originByRuntimeElementId.size).toBeGreaterThan(0);
+      expect([...compiled.moduleMaterialization!.originByRuntimeElementId.values()]
+        .filter(origin => origin.kind === "moduleBody" && origin.sourceStatementId === authoredId)).toHaveLength(2);
+      const command = commandHandlerFor("nuinuiCAD.moveElementToGroup");
+      expect(command).toBeDefined();
+      await run({doc, editor, libPath, command: command!, host});
+    } finally {
+      try { for (const entry of context?.subscriptions ?? []) entry.dispose(); }
+      finally { await rm(folder, { recursive: true, force: true }); }
+    }
+  };
+
+  it("permits one exact same-Module edit on a clean saved graph", async () => {
+    await inRegisteredHost(async ({doc, editor, libPath, command, host}) => {
+      const native = doc as unknown as vscode.TextDocument;
+      const capture = async () => {
+        await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+          status: "current", owner: "multi-document", documentVersion: doc.version
+        }));
+        const snapshot = await host.languageSemanticSnapshotFor(native);
+        if (!snapshot || !isLastGoodDslDocument(snapshot.compiled)) throw Error("Expected current materialized document");
+        return snapshot.compiled;
+      };
+      const rust = createRustStdioParityClient(process.cwd(), {
+        prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+      });
+      const project = async (compiled: Awaited<ReturnType<typeof capture>>) => {
+        const document = compiled.document!;
+        const options = buildEvaluationOptions({compiledDocument: compiled, evaluationLimitIndex: document.evaluationLimitIndex});
+        const input = prepareRustEvaluation(document.elements, options);
+        expect(input.rustEligible).toBe(true);
+        const ts = evaluateElementsReference(document.elements, options);
+        const nativeEvaluation = await evaluatePreparedRust(input, rust.evaluateInput);
+        const targetIds = document.elements.filter(el => ["C", "Hit", "Whole"].includes(el.name?.split("::").at(-1) ?? ""))
+          .filter(el => compiled.moduleMaterialization?.originByRuntimeElementId.get(el.id)?.kind === "moduleBody")
+          .map(el => el.id);
+        expect(targetIds).toHaveLength(6);
+        const rows = (result: typeof ts) => targetIds.map(id => {
+          const geometry = result.computedGeometry.get(id);
+          expect(geometry).toBeDefined();
+          return [id, geometry];
+        });
+        return {
+          declaration: compiled.statementMap?.statementIdByStatementIndex?.get(compiled.statements.findIndex(
+            st => st.kind === "element" && st.name === "C" && st.type === "bezierCurve")),
+          order: compiled.moduleMaterialization?.executionStatements.map(entry => [entry.runtimeElementId, entry.sourceStatementId]),
+          ts: rows(ts), rust: rows(nativeEvaluation)
+        };
+      };
+      try {
+        const baseline = await project(await capture());
+        mocks.showQuickPick.mockImplementation(async (rows: readonly { label: string }[]) => {
+          expect(rows).toHaveLength(1);
+          expect(rows[0]!.label.split(" › ").at(-1)).toBe("Closed");
+          return rows[0]!;
+        });
+        await command();
+        expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+        expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+        expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {undoStopBefore:true, undoStopAfter:true});
+        let applied = doc.getText();
+        const changes = editor.editBuilder.replace.mock.calls.map(([range, replacement]) =>
+          [doc.offsetAt(range.start), doc.offsetAt(range.end), replacement] as const);
+        expect(changes.length).toBeGreaterThan(0);
+        for (const [start, end, replacement] of changes.sort((a,b)=>b[0]-a[0]))
+          applied = applied.slice(0,start) + replacement + applied.slice(end);
+        expect(applied).toBe(source
+          .replace("  }\n"+curve, "  "+curve+"\n  }")
+          .replace("intersection(line1: C,", "intersection(line1: Closed::C,")
+          .replace("extract E(source: C,", "extract E(source: Closed::C,"));
+        expect(await readFile(libPath, "utf8")).toBe(savedLibrary);
+        // Deliver the transaction as a document change, then drive the same
+        // exact authored bytes through Host history events in both directions.
+        for (const [bytes, reason] of [[applied, undefined], [source, 1], [applied, 2]] as const) {
+          doc.setSourceText(bytes);
+          doc.version += 1;
+          doc.isDirty = true;
+          emitDocumentChange(doc, reason);
+          expect(await project(await capture())).toEqual(baseline);
+        }
+      } finally {
+        rust.dispose();
+      }
+    });
+  });
+  it("admits an exact same-Module move when the whole Source is local", async () => {
+    const local = source.replace('import "./lib.nui" as lib\n', "").replace("  instance Neighbor = lib::Other()\n", "");
+    await inRegisteredHost(async ({editor, command}) => {
+      mocks.showQuickPick.mockImplementation(async (rows: readonly { label: string }[]) => rows[0]);
+      await command();
+      expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+      expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    }, local, false);
+  });
+
+  it("moves the same authored drawable back to its Module body, not the file root", async () => {
+    const grouped = source.replace("  }\n" + curve, "  " + curve + "\n  }")
+      .replace("intersection(line1: C,", "intersection(line1: Closed::C,")
+      .replace("extract E(source: C,", "extract E(source: Closed::C,");
+    await inRegisteredHost(async ({doc, editor, command}) => {
+      mocks.showQuickPick.mockImplementation(async (rows: readonly { label: string }[]) => {
+        expect(rows.map(row => row.label)).toEqual(["Module body (outside groups)"]);
+        return rows[0];
+      });
+      await command();
+      expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+      expect(editor.edit).toHaveBeenCalledTimes(1);
+      let applied = grouped;
+      const updates = editor.editBuilder.replace.mock.calls.map(([range, text]) =>
+        [doc.offsetAt(range.start), doc.offsetAt(range.end), text] as const).sort((a, b) => b[0] - a[0]);
+      for (const [start, end, text] of updates) applied = applied.slice(0, start) + text + applied.slice(end);
+      // A surviving qualified reference is respelled only as needed. The
+      // atomic inverse reconstitutes the original authored Source.
+      expect(applied).toBe(source);
+    }, grouped);
+  });
+
+  it("protected saved graph detects changed bytes without a root edit or watcher notification", async () => {
+    await inRegisteredHost(async ({doc, libPath, host}) => {
+      const native = doc as unknown as vscode.TextDocument;
+      const state = host.diagnosticsStateFor(native);
+      if (state.status !== "current" || state.owner !== "multi-document")
+        throw new Error("Expected current graph ownership");
+      const version = doc.version;
+      await writeFile(libPath, savedLibrary.replace("x: 1", "x: 7"));
+      expect(await host.isSavedGraphSnapshotCurrent(native, state.snapshot)).toBe(false);
+      expect(doc.version).toBe(version);
+      expect(doc.getText()).toBe(source);
+    });
+  });
+
+  it("refuses when a saved dependency changes while the destination picker is open", async () => {
+    await inRegisteredHost(async ({doc, editor, libPath, command}) => {
+      mocks.showQuickPick.mockImplementation(async (rows: readonly { label: string }[]) => {
+        await writeFile(libPath, savedLibrary.replace("x: 1", "x: 7"));
+        return rows.find(row => row.label.split(" › ").at(-1) === "Closed");
+      });
+      await command();
+      expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(doc.getText()).toBe(source);
+      expect(mocks.showWarningMessage).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it.each([["A", true], ["B", false]] as const)(
+    "preserves the authored Style winner, not just the current equal width (%s)",
+    async (innerStyle, allowed) => {
+      const text = source.replace("  group Closed {", [
+        "  style A {", "    width: 2px,", "  }", "  style B {", "    width: 2px,", "  }",
+        "  group Outer [A] {", `  group Closed [${innerStyle}] {`
+      ].join("\n")).replace(curve, curve + "\n  }")
+        .replace("intersection(line1: C,", "intersection(line1: Outer::C,")
+        .replace("extract E(source: C,", "extract E(source: Outer::C,");
+      await inRegisteredHost(async ({doc, editor, command}) => {
+        mocks.showQuickPick.mockImplementation(async (rows: readonly { label: string }[]) =>
+          rows.find(row => row.label === "Outer › Closed"));
+        await command();
+        expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+        if (allowed) {
+          expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+          expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+        } else {
+          expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
+            "nuinuiCAD: The move could not preserve visibility, enabled state, or an explicit Style or Layer. Nothing was changed."
+          );
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(doc.getText()).toBe(text);
+        }
+      }, text);
+    }
+  );
+
+  it.each([
+    ["same destination name", source.replace("    point Marker", "    point C = coordinate(x: 2, y: 25)\n    point Marker"),
+      "The destination already has a declaration with this name."],
+    ["different runtime order", source.replace("  }\n" + curve + "\n", "  }\n    point New = coordinate(x: 2, y: 25)\n" + curve + "\n"),
+      "The move could not preserve the Module instances or their execution order."]
+  ])("does not edit a saved graph with %s", async (_label, text, message) => {
+    await inRegisteredHost(async ({doc, editor, command}) => {
+      mocks.showQuickPick.mockImplementation(async (rows: readonly { label: string }[]) => rows[0]);
+      await command();
+      expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(doc.getText()).toBe(text);
+      expect(mocks.showWarningMessage).toHaveBeenCalledWith(`nuinuiCAD: ${message} Nothing was changed.`);
+    }, text);
+  });
+
+});

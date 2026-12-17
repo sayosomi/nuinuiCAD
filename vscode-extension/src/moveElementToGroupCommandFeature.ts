@@ -26,6 +26,9 @@ type MoveElementToGroupHost = {
   languageAnalysisSessionFor: (document: vscode.TextDocument) => NuiLanguageAnalysisSession;
   displayLanguageFor: () => string;
   apply?: typeof applySourceLineSplices;
+  readModuleAuthority?: (document: vscode.TextDocument) => Promise<{
+    compiled: CompiledDslDocument; sourceRevision: number; isCurrent: () => boolean; verify: () => Promise<boolean>;
+  } | null>;
 };
 
 const layerFor = (compiled: CompiledDslDocument, elementId: string) => {
@@ -40,7 +43,8 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
   activeSourceEditor,
   languageAnalysisSessionFor,
   displayLanguageFor,
-  apply = applySourceLineSplices
+  apply = applySourceLineSplices,
+  readModuleAuthority
 }: MoveElementToGroupHost): vscode.Disposable => {
   let running = false;
   return vscode.commands.registerCommand(VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID, async () => {
@@ -62,20 +66,32 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
       const caret = normalizedOffsetFromRaw(raw, document.offsetAt(editor.selection.active));
       const session = languageAnalysisSessionFor(document);
       if (session.getSource() !== raw) session.replaceSource(raw);
-      const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision: session.getSourceRevision() };
-      const compiled = currentCompiledSemanticSnapshotFor(session, source)?.compiled;
+      const localRevision = session.getSourceRevision();
+      let source = { normalizedSource: normalizedSourceFor(raw), sourceRevision: localRevision };
+      let compiled = currentCompiledSemanticSnapshotFor(session, source)?.compiled;
+      let target = compiled && queryMoveElementSource(source, compiled, caret);
+      const moduleAuthority = !target && readModuleAuthority ? await readModuleAuthority(document) : null;
+      if (moduleAuthority) {
+        source = { ...source, sourceRevision: moduleAuthority.sourceRevision };
+        compiled = moduleAuthority.compiled;
+        const moduleTarget = queryMoveElementSource(source, compiled, caret);
+        target = moduleTarget?.module ? moduleTarget : undefined;
+      }
       const current = () => activeSourceEditor() === editor && isWritableNuiSourceEditor(editor) &&
         editor.document === document && document.uri.toString() === uri && !document.isClosed &&
-        document.version === version && document.getText() === raw && session.getSourceRevision() === source.sourceRevision &&
-        session.getSource() === raw && currentCompiledSemanticSnapshotFor(session, source)?.compiled === compiled;
-      const target = compiled && queryMoveElementSource(source, compiled, caret);
+        document.version === version && document.getText() === raw && session.getSourceRevision() === localRevision &&
+        session.getSource() === raw && (moduleAuthority ? moduleAuthority.isCurrent()
+          : currentCompiledSemanticSnapshotFor(session, source)?.compiled === compiled);
+      if (!current()) return stale();
       if (!compiled || !target) {
         warn("No editable ordinary drawable declaration was proven at the caret.", "カーソル位置で移動できる通常の図形宣言を確認できませんでした。");
         return;
       }
       const choices = queryMoveElementDestinations(compiled, target).map(destination => ({
         destination,
-        label: destination.path.length ? destination.path.join(" › ") : ja ? "ルート（グループ外）" : "Root (outside groups)"
+        label: destination.path.length ? destination.path.join(" › ")
+          : destination.moduleBody ? (ja ? "Module本体（グループ外）" : "Module body (outside groups)")
+          : ja ? "ルート（グループ外）" : "Root (outside groups)"
       }));
       if (!choices.length) {
         warn("There is no other ordinary group in this file.", "このファイルに別の移動先グループはありません。");
@@ -85,7 +101,7 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         placeHolder: ja ? "移動先のグループを選ぶ" : "Choose the destination group"
       });
       if (!picked) return;
-      if (!choices.includes(picked) || !current()) return stale();
+      if (!choices.includes(picked) || !current() || (moduleAuthority && !await moduleAuthority.verify()) || !current()) return stale();
       let refusal: MoveElementRefusal | undefined;
       const plan = planMoveElementReferenceProof(source, compiled, target, picked.destination.id, reason => { refusal = reason; });
       if (!plan) {
@@ -95,6 +111,7 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
           "source-boundary": ["The declaration could not be moved as a single Source block.", "宣言をひとつのSourceブロックとして移動できません。"],
           reference: ["A reference could not be kept bound to its original declaration.", "参照先を元の宣言のまま維持できません。"],
           "drawing-gate": ["The move could not preserve visibility, enabled state, or an explicit Style or Layer.", "表示・有効状態、または明示したStyle・Layerを維持できません。"],
+          "module-execution": ["The move could not preserve the Module instances or their execution order.", "Moduleのインスタンス、またはその実行順を維持できませんでした。"],
           "dependent-operation": ["A dependent operation could not be preserved.", "依存する処理を移動後も維持できません。"],
           diagnostic: ["An affected Source site has a diagnostic, or an existing diagnostic would change.", "影響範囲に診断があるか、移動すると既存の診断が変わります。"]
         };
@@ -102,13 +119,21 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         warn(`${en} Nothing was changed.`, `${jp} 変更はありません。`);
         return;
       }
-      const layerBefore = layerFor(compiled, target.elementId);
-      const layerAfter = layerFor(plan.candidate, target.elementId);
-      if (!layerBefore || !layerAfter) {
+      const runtimeIds = target.runtimeElementIds ?? [target.elementId];
+      const layersBefore = runtimeIds.map(id => layerFor(compiled!, id));
+      const layersAfter = runtimeIds.map(id => layerFor(plan.candidate, id));
+      const differing = layersBefore.flatMap((before, index) => {
+        const after = layersAfter[index];
+        return before && after && before.layerIdentity !== after.layerIdentity ? [{ before, after }] : [];
+      });
+      const first = differing[0];
+      if (!layersBefore.every(Boolean) || !layersAfter.every(Boolean) || differing.some(pair =>
+          pair.before.layerIdentity !== first?.before.layerIdentity || pair.after.layerIdentity !== first?.after.layerIdentity)) {
         warn("The effective Layer could not be verified. Nothing was changed.", "適用されるレイヤーを確認できませんでした。変更はありません。");
         return;
       }
-      if (layerBefore.layerIdentity !== layerAfter.layerIdentity) {
+      if (first) {
+        const { before: layerBefore, after: layerAfter } = first;
         const proceed = ja ? "移動する" : "Move";
         const answer = await vscode.window.showWarningMessage(
           ja ? `移動するとレイヤーが「${layerBefore.layerName}」から「${layerAfter.layerName}」に変わります。`
@@ -117,7 +142,7 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         );
         if (answer !== proceed) return;
       }
-      if (!current()) return stale();
+      if (!current() || (moduleAuthority && !await moduleAuthority.verify()) || !current()) return stale();
       const expected = applyLineSplices(raw, plan.splices);
       if (normalizedSourceFor(expected) !== plan.candidateSource.normalizedSource) return stale();
       if (!(await apply(editor, version, raw, plan.splices, expected))) return stale();
