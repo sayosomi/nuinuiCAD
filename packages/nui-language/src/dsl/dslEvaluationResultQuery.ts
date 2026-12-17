@@ -3,7 +3,7 @@ import type { MultiDocumentSourceArtifact } from "../document/multiDocumentImpor
 import { proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
 import { materializedRuntimeElementId, type ModuleOrigin } from "./moduleMaterialization";
 import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
-import type { ModuleDefinitionSemantic, ModuleInstanceSemantic, ModuleRecordConstructorFieldSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
+import type { ModuleDefinitionSemantic, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleRecordConstructorFieldSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
 import { projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVersionIdFor,
   moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
