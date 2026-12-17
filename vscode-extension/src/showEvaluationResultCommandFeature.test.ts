@@ -3405,7 +3405,8 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
     if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     try {
-      const prelude = [...generated,
+      const prelude = ["nui 1", "for i in range(min: 0, max: 1, step: 1) {",
+        "  line H = segment(start: (0, i * 10), end: (10 + 20 * i, i * 10))", "}",
         "const seeds: point[] = [(1, 2), (3, 4)]",
         "const mapped: point[] = for item in seeds { coordinate(x: item#x + 10, y: item#y) }"];
       const read = "H[0 * mapped[1]#x + 1]#length";
@@ -3430,7 +3431,7 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
       await run();
       expect(request).toHaveBeenCalledOnce();
       expect(pickers.at(-1)?.items).toMatchObject([0, 1].map(index => ({
-        label: "50", description: "= " + read, detail: "Iteration " + (index + 1) + " (" + index + ")"
+        label: "30", description: "= " + read, detail: "Iteration " + (index + 1) + " (" + index + ")"
       })));
     } finally { await rust.dispose(); }
   });
