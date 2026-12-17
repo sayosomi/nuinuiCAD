@@ -2985,43 +2985,58 @@ export const compileDslDocument = (
         }));
       })
     : [];
-  const iterationRecordPropertyResolver = sourceLexicalNamespace && stableStatementIdByIndex
-      ? ({ statementIndex, node }: { statementIndex: number; node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }> }) => {
-        const path = parseDslReferenceToken(node.elementName);
-        if (path.absolute || path.segments.length !== 1) return null;
-        const startScope = sourceLexicalNamespace!.scopeIndex.scopeOfStatement.get(statementIndex);
-        const slot = startScope
-          ? scopeChain(sourceLexicalNamespace!.scopeIndex, startScope)
-              .map((scopeId) => sourceLexicalNamespace!.scopeIndex.forGroupIterationSlots.get(scopeId))
-              .find((candidate) => candidate?.name === path.segments[0] && candidate.statementIndex < statementIndex)
-          : undefined;
-        if (!slot) return null;
-        const statementId = stableStatementIdByIndex!.get(slot.statementIndex);
-        if (!statementId) return null;
-        const lookup = { statementId, valueType: slot.valueType };
-        const valueType = lookup.valueType;
-        if (!valueType || valueType.kind !== "record") return null;
-        let currentType: DslValueType = valueType;
-        const fieldPath: import("./recordSemanticAnalysis").RecordFieldIdentity[] = [];
-        for (const part of node.property.split(".")) {
-          if (currentType.kind !== "record") return null;
-          const definition: import("./recordSemanticAnalysis").RecordDefinitionSemantic | undefined = recordDefinitionForValueType(currentType, slot.statementIndex);
-          const field: import("./recordSemanticAnalysis").RecordFieldSemantic | null = definition
-            ? definition.fields.find((candidate) => candidate.name === part) ?? null
-            : null;
-          if (!field) return null;
-          fieldPath.push(field.identity);
-          currentType = field.type;
-        }
-        const type = scalarTypeOfDslValueType(currentType);
-        if (!type) return null;
-        const bindingId = moduleRecordCollectionBinderFieldIdForPath([], `binding:iteration:${lookup.statementId}`, fieldPath);
-        return {
-          resolution: { kind: "resolvedType" as const, bindingId, type },
-          dependency: { bindingId, name: `${node.elementName}.${node.property}`, span: node.span }
-        };
-      }
-    : undefined;
+  const iterationRecordField = (statementIndex: number, receiver: string, property: string, aliasOnly = false) => {
+    if (!sourceLexicalNamespace || !stableStatementIdByIndex) return null;
+    const path = parseDslReferenceToken(receiver);
+    if (path.absolute || path.segments.length !== 1) return null;
+    const startScope = sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(statementIndex);
+    if (!startScope) return null;
+    const lookup = resolveModuleLexicalDeclaration({
+      sourceNamespace: sourceLexicalNamespace, stableStatementIdByIndex
+    }, statementIndex, path.segments[0]!);
+    const alias = lookup.kind === "resolved" && lookup.declaration.kind === "recordValue"
+      ? sourceLexicalNamespace.recordSemanticAnalysis?.valuesByStatementId.get(lookup.declaration.statementId)
+      : undefined;
+    const aliasOwner = alias?.reference?.iterationStatementId;
+    if (!aliasOwner && aliasOnly) return null;
+    const slot = scopeChain(sourceLexicalNamespace.scopeIndex, startScope)
+      .map(scopeId => sourceLexicalNamespace.scopeIndex.forGroupIterationSlots.get(scopeId))
+      .find(candidate => candidate && candidate.statementIndex < statementIndex && (aliasOwner
+        ? stableStatementIdByIndex.get(candidate.statementIndex) === aliasOwner : candidate.name === path.segments[0]));
+    const iterationId = slot && stableStatementIdByIndex.get(slot.statementIndex);
+    const valueType = aliasOwner ? alias?.declaredValueType : slot?.valueType;
+    if (!slot || !iterationId || valueType?.kind !== "record") return null;
+    let currentType: DslValueType = valueType;
+    const fieldPath: import("./recordSemanticAnalysis").RecordFieldIdentity[] = [];
+    for (const part of property.split(".")) {
+      if (currentType.kind !== "record") return null;
+      const definition: import("./recordSemanticAnalysis").RecordDefinitionSemantic | undefined =
+        recordDefinitionForValueType(currentType, slot.statementIndex);
+      const field: import("./recordSemanticAnalysis").RecordFieldSemantic | undefined = definition?.fields.find(candidate => candidate.name === part);
+      if (!field) return null;
+      fieldPath.push(field.identity);
+      currentType = field.type;
+    }
+    const type = scalarTypeOfDslValueType(currentType);
+    return type ? {
+      bindingId: moduleRecordCollectionBinderFieldIdForPath([], `binding:iteration:${iterationId}`, fieldPath), type
+    } : null;
+  };
+  const iterationRecordAliasBindingResolver: SourceNamespaceBindingResolver = (name, statementIndex) => {
+    const dot = name.indexOf(".");
+    if (dot <= 0 || dot === name.length - 1) return null;
+    const field = iterationRecordField(statementIndex, name.slice(0, dot), name.slice(dot + 1), true);
+    return field ? { kind: "resolved", bindingId: field.bindingId, declarationKind: "recordValue" } : null;
+  };
+  const iterationRecordPropertyResolver = ({ statementIndex, node }: {
+    statementIndex: number; node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>
+  }) => {
+    const field = iterationRecordField(statementIndex, node.elementName, node.property);
+    return field ? {
+      resolution: { kind: "resolvedType" as const, bindingId: field.bindingId, type: field.type },
+      dependency: { bindingId: field.bindingId, name: `${node.elementName}.${node.property}`, span: node.span }
+    } : null;
+  };
 
   // Value-for collection shape is owned by the collection semantic pass, but
   // its scalar body belongs to the established typed-declaration analyzer.
@@ -3849,6 +3864,7 @@ export const compileDslDocument = (
         additionalBindingResolver: (name, statementIndex, scopeId) =>
           numericConstructionInputs?.resolver(name, statementIndex, scopeId)
           ?? immutableCarryCompilation?.resolver(name, statementIndex, scopeId)
+          ?? iterationRecordAliasBindingResolver(name, statementIndex, scopeId)
           ?? null,
         additionalInitializers: [
           ...rootValueForBodyInitializers,
@@ -4353,7 +4369,9 @@ export const compileDslDocument = (
         return [...site?.expression.references ?? [], ...drawableReferences ?? [], ...mappedScalarReferencesByStatementIndex.get(statementIndex) ?? []]
           .filter(ref => ref.authoredMember && (ref.resolution === "resolved" || ref.blockedAuthoredMember));
       };
-      const additionalBindingResolver: SourceNamespaceBindingResolver = (name, statementIndex) => {
+      const additionalBindingResolver: SourceNamespaceBindingResolver = (name, statementIndex, scopeId) => {
+        const alias = iterationRecordAliasBindingResolver(name, statementIndex, scopeId);
+        if (alias) return alias;
         const reference = authoredScalarReferences(statementIndex).find(ref => ref.name === name);
         if (reference?.blockedAuthoredMember) return {
           kind: "blocked", declarationKind: "moduleInstance", ...reference.blockedAuthoredMember

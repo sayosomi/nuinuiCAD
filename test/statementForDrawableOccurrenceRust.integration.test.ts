@@ -1,10 +1,11 @@
+import { moduleRecordCollectionBinderFieldIdForPath } from "@nuinuicad/nui-language";
 import * as optionalIterationMembers from "../src/geometry/optionalIterationMembers";
 import { renderHook, waitFor } from "@testing-library/react";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { emptyDocument, geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
-import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
+import { compileCanonicalText, compileFreshCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import type { GeometryInputTarget } from "../src/types/geometry";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../src/geometry/canvasDrawingBounds";
 import { indexGeneratedCanvasSelection } from "../src/model/generatedCanvasSelection";
@@ -355,6 +356,289 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "instance One = Scan(items: [(1, 2)])"
     ].join("\n");
     expect(() => fixtureFromSource(source, true)).toThrow("module-undefined-geometry-reference");
+  });
+
+  it.each(["generic", "ordered"] as const)("#2496 preserves a required Record alias in the real %s loop", async route => {
+    const ordered = route === "ordered";
+    const fixture = fixtureFromSource([
+      "nui 1", "record Pair(x: number, label: string)",
+      'const items: Pair[] = [Pair(x: 7, label: "one"), Pair(x: 23, label: "two")]',
+      ordered ? "for item in items carry marker: number = 0 {" : "for item in items {",
+      "  const typed: Pair = item",
+      "  point Mark = coordinate(x: typed.x, y: 0)",
+      ...(ordered ? ["  next marker = marker + 1"] : []),
+      "}",
+      ...(ordered ? ["point Count = coordinate(x: marker, y: 0)"] : [])
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const mark = elementNamed(fixture, "Mark");
+    const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+    const loop = input.elements.find(element => element.id === mark.parentGroupId && element.type === "forGroup");
+    const ids = fixture.compiled?.doc.statementMap.statementIdByStatementIndex;
+    const nominal = ids?.get(1);
+    const items = ids?.get(2);
+    if (!loop || loop.type !== "forGroup" || !nominal || !items) throw new Error("missing exact record loop");
+    const fieldPath = [{ recordStatementId: nominal, fieldIndex: 0 }];
+    const fieldId = moduleRecordCollectionBinderFieldIdForPath([], `binding:iteration:${loop.id}`, fieldPath);
+    expect(loop.iterationSourceValueId).toBe(items);
+    expect(loop.iterationElementValueType).toEqual({ kind: "record", identity: nominal, name: "Pair" });
+    expect(loop.iterationRecordProjection?.typeIdentity).toBe(nominal);
+    expect(loop.iterationRecordProjection?.fields).toContainEqual({
+      ...fieldPath[0], fieldPath, bindingId: fieldId, type: { kind: "number" }
+    });
+    const x = input.scalarExpressionPayload?.numericBindings
+      .find(binding => binding.elementId === mark.id && binding.parameterKey === "x");
+    expect(x?.typedExpression).toMatchObject({ kind: "reference", bindingId: fieldId, type: { kind: "number" } });
+    const owner = input.bindingVersions?.forGroupOwners.find(candidate => candidate.elementId === loop.id);
+    const plan = input.bindingVersions?.immutableForGroups?.find(candidate => candidate.ownerStatementId === loop.id);
+    if (ordered) {
+      expect(owner?.iterationBindingId).toBe(`binding:iteration:${loop.id}`);
+      expect(plan?.carries).toHaveLength(1);
+    } else {
+      expect(owner).toBeUndefined();
+      expect(plan).toBeUndefined();
+    }
+    const { reference, rust, referencePayload, rustPayload } = await evaluateBoth(fixture);
+    for (const [result, payload] of [[reference, referencePayload], [rust, rustPayload]] as const) {
+      expect(occurrencePointsFor(fixture, result, mark.id).map(({ row, point }) =>
+        [row.iterationIndex, row.generatedElementId, point])).toEqual([7, 23].map((value, index) =>
+          [index, `${mark.id}@${loop.id}:${index}`, { x: value, y: 0 }]));
+      if (ordered) expect(geometryFor(fixture, result, "Count")).toMatchObject({ kind: "point", x: 2, y: 0 });
+      expect(result.errors).toEqual([]);
+      expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["[Pair(x: 7), none]", [43, 43]],
+    ["[none, Pair(x: 7)]", [43, 43]],
+    ["[]", []]
+  ] as const)("#2496 retains an optional alias without changing iteration %s", async (members, expected) => {
+    const fixture = fixtureFromSource([
+      "nui 1", "record Pair(x: number)",
+      `const items: Pair?[] = ${members}`,
+      "for item in items {", "  const typed: Pair? = item",
+      "  point Mark = coordinate(x: 43, y: 0)", "}"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const doc = fixture.compiled!.doc;
+    const ids = doc.statementMap.statementIdByStatementIndex!;
+    const nominal = ids.get(1);
+    const loopId = ids.get(3);
+    expect(nominal).toBeDefined();
+    expect(loopId).toBeDefined();
+    const alias = doc.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementIndex.get(4);
+    expect(alias?.typeIdentity).toBe(nominal);
+    expect(alias?.reference).toMatchObject({
+      iterationStatementId: loopId,
+      valueType: { kind: "optional", valueType: { kind: "record", identity: nominal } }
+    });
+    const { reference, rust, referencePayload, rustPayload } = await evaluateBoth(fixture);
+    const template = elementNamed(fixture, "Mark").id;
+    for (const [result, payload] of [[reference, referencePayload], [rust, rustPayload]] as const) {
+      expect(occurrencePointsFor(fixture, result, template).map(({ row, point }) =>
+        [row.iterationIndex, point])).toEqual(expected.map((x, index) => [index, { x, y: 0 }]));
+      expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+    }
+  });
+
+  const optionalAliasMembers = [
+    { items: "[Pair(x: 7), none]", expected: [7, 83] },
+    { items: "[none, Pair(x: 7)]", expected: [83, 7] },
+    { items: "[Pair(x: 0), none]", expected: [0, 83] },
+    { items: "[Pair(x: 7), Pair(x: 7)]", expected: [7, 7] },
+    { items: "[]", expected: [] }
+  ];
+  const optionalAliasCases = optionalAliasMembers.flatMap(test => [false, true].map(ordered => ({ ...test, ordered })));
+  it.each(optionalAliasCases)("#2496 reads the active optional Record alias $items (ordered=$ordered)", async ({ items, expected, ordered }) => {
+    const fixture = fixtureFromSource([
+      "nui 1", "record Pair(x: number)", `const items: Pair?[] = ${items}`,
+      ordered ? "for item in items carry count: number = 0 {" : "for item in items {",
+      "  const typed: Pair? = item", "  point Mark = coordinate(x: typed?.x ?? 83, y: 0)",
+      ...(ordered ? ["  next count = count + 1"] : []), "}"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const mark = elementNamed(fixture, "Mark");
+    const options = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    const loop = wire.elements.find(element => element.id === mark.parentGroupId);
+    const recordId = fixture.compiled!.doc.statementMap.statementIdByStatementIndex?.get(1);
+    const alias = fixture.compiled!.doc.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementIndex.get(4);
+    if (!loop || !recordId || !alias || !wire.bindingVersions) throw new Error("missing authored alias/loop proof");
+    const fieldPath = [{ recordStatementId: recordId, fieldIndex: 0 }];
+    const bindingId = moduleRecordCollectionBinderFieldIdForPath([], `binding:iteration:${loop.id}`, fieldPath);
+    expect(alias.reference).toMatchObject({
+      iterationStatementId: loop.id, targetTypeIdentity: recordId,
+      valueType: { kind: "optional", valueType: { kind: "record", identity: recordId } }
+    });
+    expect(wire.bindingVersions.forGroupOwners.some(owner => owner.elementId === loop.id)).toBe(ordered);
+    expect(wire.bindingVersions.immutableForGroups?.some(owner => owner.ownerStatementId === loop.id) ?? false).toBe(ordered);
+    expect(wire.bindingVersions.versions.some(version => version.bindingId === bindingId)).toBe(false);
+    const aliasValueId = `record-value:${JSON.stringify([[], alias.statementId])}`;
+    expect(wire.bindingVersions.collectionValues?.some(value =>
+      value.kind === "recordField" && value.sourceValueId === aliasValueId)).toBe(false);
+    expect(loop.iterationRecordProjection).toMatchObject({
+      typeIdentity: recordId,
+      fields: [{ ...fieldPath[0], bindingId, fieldPath, type: { kind: "optional", valueType: { kind: "number" } } }]
+    });
+    expect(loop.iterationRecordProjection?.optionalMemberValueIds?.length).toBe(expected.length);
+    expect(wire.scalarExpressionPayload?.numericBindings.find(entry => entry.elementId === mark.id)?.typedExpression)
+      .toMatchObject({ kind: "binary", operator: "??", left: { kind: "reference", bindingId } });
+    const { reference, rust } = await evaluateBoth(fixture);
+    for (const result of [reference, rust]) {
+      expect(result.errors).toEqual([]);
+      expect(result.computedScalarBindings?.has(bindingId) ?? false).toBe(false);
+      expect(occurrencePointsFor(fixture, result, mark.id).map(({ row, point }) => [row.occurrencePath, point]))
+        .toEqual(expected.map((x, iterationIndex) => [[{ templateForGroupId: loop.id, iterationIndex }], { x, y: 0 }]));
+      if (ordered) expect(scalarNumberFor(fixture, result, "count")).toMatchObject({
+        status: "ok", value: { kind: "number", value: expected.length }
+      });
+    }
+  });
+
+  it.each([false, true])("#2496 gates fallback on explicit none and preserves evaluation failures (ordered=%s)", async ordered => {
+    const fixture = fixtureFromSource([
+      "nui 1", "record Pair(x: number)",
+      "const items: Pair?[] = [Pair(x: 7), none, Pair(x: 1 / 0)]",
+      ordered ? "for item in items carry count: number = 0 {" : "for item in items {",
+      "  const typed: Pair? = item", "  point RequiredFallback = coordinate(x: typed?.x ?? 83, y: 0)",
+      "  point BadFallback = coordinate(x: typed?.x ?? 2 / 0, y: 1)",
+      ...(ordered ? ["  next count = count + 1"] : []), "}"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    const { reference, rust } = await evaluateBoth(fixture);
+    for (const result of [reference, rust]) {
+      for (const [name, expected] of [["RequiredFallback", [7, 83, null]], ["BadFallback", [7, null, null]]] as const) {
+        const mark = elementNamed(fixture, name);
+        const rows = result.forGroupGeneratedRows.filter(row => row.templateElementId === mark.id);
+        expect(rows.map(row => {
+          const geometry = result.computedGeometry.get(row.generatedElementId);
+          return [row.iterationIndex, geometry?.kind === "point" ? geometry.x : null];
+        })).toEqual(expected.map((x, index) => [index, x]));
+      }
+      expect(result.errors).toHaveLength(3);
+    }
+  });
+
+  it("#2496 does not borrow a sibling's nominal field or follow an alias chain", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1", "record Pair(x: number)", "record Other(x: number)",
+      "const pairs: Pair?[] = [Pair(x: 7), none]", "const others: Other?[] = [none, Other(x: 31)]",
+      "for item in pairs {", "  const typed: Pair? = item",
+      "  const chained: Pair? = typed",
+      "  point Left = coordinate(x: typed?.x ?? 83, y: 0)",
+      "  point Chain = coordinate(x: chained?.x ?? 83, y: 1)", "}",
+      "for item in others {", "  const typed: Other? = item",
+      "  point Right = coordinate(x: typed?.x ?? 47, y: 0)", "}"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    const { reference, rust } = await evaluateBoth(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+    const left = elementNamed(fixture, "Left");
+    const right = elementNamed(fixture, "Right");
+    const chain = elementNamed(fixture, "Chain");
+    const expressionFor = (elementId: string, input = wire) =>
+      input.scalarExpressionPayload?.numericBindings.find(entry => entry.elementId === elementId)?.typedExpression;
+    const leftRead = expressionFor(left.id);
+    const rightRead = expressionFor(right.id);
+    const chainRead = expressionFor(chain.id);
+    const leftOwner = wire.elements.find(element => element.id === left.parentGroupId)?.iterationRecordProjection;
+    const rightOwner = wire.elements.find(element => element.id === right.parentGroupId)?.iterationRecordProjection;
+    expect(leftOwner?.typeIdentity).not.toBe(rightOwner?.typeIdentity);
+    expect(leftOwner?.fields[0]?.bindingId).not.toBe(rightOwner?.fields[0]?.bindingId);
+    expect(leftRead).toMatchObject({ kind: "binary", left: { kind: "reference", bindingId: leftOwner?.fields[0]?.bindingId } });
+    expect(rightRead).toMatchObject({ kind: "binary", left: { kind: "reference", bindingId: rightOwner?.fields[0]?.bindingId } });
+    expect(chainRead).toMatchObject({ kind: "binary", left: { kind: "optionalMember" } });
+    for (const result of [reference, rust]) {
+      expect(occurrencePointsFor(fixture, result, left.id).map(({ point }) => point.x)).toEqual([7, 83]);
+      expect(occurrencePointsFor(fixture, result, right.id).map(({ point }) => point.x)).toEqual([47, 31]);
+      expect(result.errors.map(error => error.elementId)).toEqual([
+        `${chain.id}@${chain.parentGroupId}:0`, `${chain.id}@${chain.parentGroupId}:1`
+      ]);
+    }
+  });
+
+  it("#2496 rejects wrong nominal identity, implicit unwrap, and a shadowing non-record binder", () => {
+    const compile = (declarations: string[], loop: string, alias: string) => () => fixtureFromSource([
+      "nui 1", "record Pair(x: number)", ...declarations,
+      loop, `  const typed: ${alias}`, "  point Mark = coordinate(x: 43, y: 0)", "}"
+    ].join("\n"), true);
+    expect(compile(["record Other(x: number)", "const items: Pair[] = [Pair(x: 7)]"],
+      "for item in items {", "Other = item")).toThrow("record-nominal-type-mismatch");
+    expect(compile(["const items: Pair?[] = [none]"], "for item in items {",
+      "Pair = item")).toThrow("record-reference-not-record");
+    expect(compile(["const item: Pair = Pair(x: 7)", "const items: number[] = [3]"],
+      "for item in items {", "Pair = item")).toThrow("record-reference-not-record");
+  });
+
+  it.each([false,true])("#2496 keeps structurally equal sibling Record loops nominally separate (renamed=%s)", async renamed => {
+    const second = renamed ? "otherItem" : "item";
+    const secondAlias = renamed ? "otherTyped" : "typed";
+    const fixture = fixtureFromSource([
+      "nui 1","record Pair(x: number)","record Other(x: number)",
+      "const pairs: Pair[] = [Pair(x: 7), Pair(x: 23)]",
+      "const others: Other[] = [Other(x: 31), Other(x: 47)]",
+      "for item in pairs {","  const typed: Pair = item","  point First = coordinate(x: typed.x, y: 0)","}",
+      `for ${second} in others {`,`  const ${secondAlias}: Other = ${second}`,
+      `  point Second = coordinate(x: ${secondAlias}.x, y: 0)`,"}"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const doc = fixture.compiled!.doc;
+    const ids = doc.statementMap.statementIdByStatementIndex!;
+    const aliases = doc.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementIndex;
+    const input = buildRustEvaluationInput(fixture.elements,optionsFor(fixture));
+    const computed = await evaluateBoth(fixture);
+    const fieldIds = new Set<string>(), owners = new Set<string>(), nominalIds = new Set<string>();
+    for (const [templateName,typeName,typeIndex,sourceIndex,loopIndex,aliasIndex,values] of [
+      ["First","Pair",1,3,5,6,[7,23]], ["Second","Other",2,4,9,10,[31,47]]
+    ] as const) {
+      const nominal = ids.get(typeIndex), ownerId = ids.get(loopIndex), sourceId = ids.get(sourceIndex);
+      const template = elementNamed(fixture,templateName);
+      const loop = input.elements.find(element=>element.id===template.parentGroupId && element.type==="forGroup");
+      if (!nominal || !ownerId || !sourceId || !loop) throw new Error("missing one of the exact declarations");
+      expect(loop.id).toBe(ownerId);
+      expect(loop.iterationSourceValueId).toBe(sourceId);
+      expect(loop.iterationElementValueType).toEqual({kind:"record",identity:nominal,name:typeName});
+      const alias = aliases?.get(aliasIndex);
+      expect(alias?.typeIdentity).toBe(nominal);
+      expect(alias?.reference).toMatchObject({iterationStatementId:ownerId,valueType:{kind:"record",identity:nominal}});
+      const fieldPath = [{recordStatementId:nominal,fieldIndex:0}];
+      const bindingId = moduleRecordCollectionBinderFieldIdForPath([], `binding:iteration:${ownerId}`,fieldPath);
+      expect(loop.iterationRecordProjection?.fields).toContainEqual({
+        ...fieldPath[0],fieldPath,bindingId,type:{kind:"number"}
+      });
+      expect(input.scalarExpressionPayload?.numericBindings.find(binding=>binding.elementId===template.id && binding.parameterKey==="x")?.typedExpression)
+        .toMatchObject({kind:"reference",bindingId,type:{kind:"number"}});
+      expect(input.bindingVersions?.forGroupOwners.some(owner=>owner.elementId===ownerId)??false).toBe(false);
+      expect(input.bindingVersions?.immutableForGroups?.some(plan=>plan.ownerStatementId===ownerId)??false).toBe(false);
+      for (const [result,payload] of [[computed.reference,computed.referencePayload],[computed.rust,computed.rustPayload]] as const) {
+        expect(occurrencePointsFor(fixture,result,template.id).map(({row,point})=>[row.iterationIndex,row.generatedElementId,point]))
+          .toEqual(values.map((x,ordinal)=>[ordinal,`${template.id}@${ownerId}:${ordinal}`,{x,y:0}]));
+        expect(result.errors).toEqual([]);
+        expect(runtimeDiagnosticsFor(fixture,payload)).toEqual([]);
+      }
+      fieldIds.add(bindingId); owners.add(ownerId); nominalIds.add(nominal);
+    }
+    expect([fieldIds.size,owners.size,nominalIds.size]).toEqual([2,2,2]);
+  });
+
+  it("#2496 rejects an escaped Record binder at the authored reference after the loop", () => {
+    const lines = [
+      "nui 1","record Pair(x: number)","const items: Pair[] = [Pair(x: 7)]",
+      "for item in items {","  point Mark = coordinate(x: 43, y: 0)","}","const escaped: Pair = item"
+    ];
+    const source = lines.join("\n");
+    const result = compileFreshCanonicalText(source,{stagedRootScalarReferenceRoles:true});
+    expect(result.status).toBe("fatal");
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({
+      code:"record-reference-not-record",line:7,
+      presentation:{key:"diagnostic.record-reference-not-record",parameters:{name:"item"}},
+      physicalSpan:expect.objectContaining({segments:[{from:source.lastIndexOf("item"),to:source.length}]})
+    }));
   });
 
   describe("#2497 optional-geometry statement-for source", () => {

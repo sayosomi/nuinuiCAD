@@ -106,6 +106,7 @@ export type RecordValueReferenceSemantic = {
   span: DslSpan;
   targetTypeIdentity: RecordTypeIdentity | null;
   deferredAuthoredModuleExport?: true;
+  iterationStatementId?: string;
   valueType?: DslValueType;
   /** Alias proven non-optional inside its owning some arm. */
   optionalMatchBinder?: true;
@@ -231,6 +232,10 @@ export type RecordSemanticAnalysisInput = {
   statements: readonly DslStatement[];
   stableStatementIdByIndex: ReadonlyMap<number, string>;
   resolveDeclaration: (statementIndex: number, name: string) => SourceLexicalLookupWithExternal;
+  resolveIterationRecordSource?: (statementIndex: number, name: string) =>
+    | { kind: "record"; statementId: string; sourceStatementIndex: number; valueType: DslValueType }
+    | { kind: "notRecord" }
+    | null;
   resolveAuthoredInstanceStatementIndex?: (statementIndex: number, receiver: string) => number | null;
   identityForDefinition?: (statementId: string) => string;
   externalDefinitions?: ReadonlyMap<string, RecordDefinitionSemantic>;
@@ -660,6 +665,30 @@ const analyzeRecordValueLeaf = ({
       return { constructor: null, reference: null, collectionIndex: null };
     }
     const name = parsedReference.reference.pathText;
+    const iteration = input.resolveIterationRecordSource?.(statementIndex, name);
+    if (iteration?.kind === "notRecord") {
+      diagnostics.push(diagnostic(statement, span, "record-reference-not-record", `参照「${name}」は record 型の iteration binder ではありません。`, { name }));
+      return { constructor: null, reference: null, collectionIndex: null };
+    }
+    if (iteration?.kind === "record") {
+      const nominal = nominalRecordTypeOfDslValueType(dslRequiredValueTypeOf(iteration.valueType));
+      const source = statements[iteration.sourceStatementIndex];
+      const nominalRef = nominal && source?.kind === "typedDeclaration" ? resolveRecordType(
+        input, definitionsByStatementIndex, source, iteration.sourceStatementIndex, nominal,
+        source.payloadSpans.type ?? span, diagnostics
+      ) : null;
+      const targetTypeIdentity = nominalRef?.typeIdentity ?? null;
+      if (isDslOptionalValueType(iteration.valueType) && !isDslOptionalValueType(statement.valueType)) {
+        diagnostics.push(diagnostic(statement, span, "record-reference-not-record", `optional record 参照「${name}」を必須 record へ暗黙変換できません。`, { name }));
+      }
+      if (targetTypeIdentity && expectedTypeReference.typeIdentity && targetTypeIdentity !== expectedTypeReference.typeIdentity) {
+        diagnostics.push(diagnostic(statement, span, "record-nominal-type-mismatch", `参照「${name}」の nominal record 型は宣言された型「${expectedTypeReference.sourceName}」と一致しません。`, { name, expected: expectedTypeReference.sourceName }));
+      }
+      return { constructor: null, collectionIndex: null, reference: {
+        name, span, targetTypeIdentity, iterationStatementId: iteration.statementId,
+        valueType: targetTypeIdentity ? dslValueTypeWithRecordIdentity(iteration.valueType, targetTypeIdentity) : iteration.valueType
+      } };
+    }
     let targetTypeIdentity: RecordTypeIdentity | null = null;
     let targetValueType: DslValueType | undefined;
     const absolute = parsedReference.reference.path.absolute;
