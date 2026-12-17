@@ -3286,7 +3286,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (event.button === 0 && selectStaleReference) {
       staleReferenceClick.current = null;
       if (!canvasReferenceCopyReady || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
-          !canvasPointerBoundaryFallbackShouldRun(event.nativeEvent)) {
+          !canvasPointerBoundaryFallbackShouldRun(event.nativeEvent ?? event as unknown as Event)) {
         if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "rejected", eventType: "pointerdown", pointerId: event.pointerId,
           condition: "stale-reference-click-guard-rejected" });
         return;

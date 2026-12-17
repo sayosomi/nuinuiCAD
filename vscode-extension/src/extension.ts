@@ -5508,7 +5508,7 @@ export const activate = (
                 identity.batchSelectionGeneration !== undefined || typeof identity.runtimeElementId !== "string" ||
                 !identity.runtimeElementId || seen.has(identity.runtimeElementId) ||
                 typeof stale.sourceDocumentId !== "string" || typeof stale.sourceStatementId !== "string" ||
-                !Array.isArray(stale.instancePath) || !stale.instancePath.every(part => typeof part === "string") ||
+                !Array.isArray(stale.instancePath) || !stale.instancePath.every((part: unknown) => typeof part === "string") ||
                 stale.incarnationId !== first.incarnationId || stale.hostDocumentUri !== first.hostDocumentUri ||
                 stale.documentVersion !== first.documentVersion || stale.evaluationRequestId !== first.evaluationRequestId ||
                 stale.oldGraphRevision !== first.oldGraphRevision || stale.oldSourceRevision !== first.oldSourceRevision ||

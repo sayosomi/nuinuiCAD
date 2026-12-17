@@ -7614,7 +7614,7 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it.each(["original", "non-overlap", "two proven", "overflow", "pending layer", "pending Source", "pending dependency", "pending recovery"] as const)("#2037 C05 warm retained copy (%s)", async variant => {
+  it.each(["original", "native pointer fallback", "non-overlap", "two proven", "overflow", "pending layer", "pending Source", "pending dependency", "pending recovery"] as const)("#2037 C05 warm retained copy (%s)", async variant => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-stale-renderer-")));
     const rootPath = join(folder, "stage8.nui");
     const libraryPath = join(folder, "mini_lib.nui");
@@ -7664,6 +7664,13 @@ describe("VS Code production document lifecycle", () => {
     let panel: TestPanel | undefined;
     const pending = new Set<Promise<void>>();
     const errors: unknown[] = [];
+    const nativeBoundary = variant === "native pointer fallback" ? document.createElement("div") : undefined;
+    const blockReact = (event: Event) => event.stopImmediatePropagation();
+    if (nativeBoundary) {
+      document.body.append(nativeBoundary);
+      nativeBoundary.addEventListener("pointerdown", blockReact);
+      nativeBoundary.addEventListener("pointerup", blockReact);
+    }
     try {
       await writeFile(rootPath, source);
       await writeFile(libraryPath, library);
@@ -7702,7 +7709,7 @@ describe("VS Code production document lifecycle", () => {
       const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
         "../../src/vscode/VSCodeApp.tsx?issue1743-stale-real-canvas"
       );
-      mounted = render(createElement(VSCodeApp, { api }));
+      mounted = render(createElement(VSCodeApp, { api }), nativeBoundary ? { container: nativeBoundary } : undefined);
       const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
       Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
       const changeSource = async (text: string) => act(async () => {
@@ -7739,7 +7746,23 @@ describe("VS Code production document lifecycle", () => {
       const compilerCount = { ...copyCompilerTrace };
       const click = async (x: number, y: number, dragX = 0) => {
         const point = screenPoint(x, y);
-        await act(async () => {
+        if (nativeBoundary) {
+          // The actual Electron fallback still owns the pointer if propagation
+          // stops before React's delegated listener. Click the rendered Tip
+          // circle so this also preserves the real SVG event target.
+          const hit = x === 10 && y === 20
+            ? [...viewport.querySelectorAll("circle.overlay-draggable-point")].find(circle =>
+                Number(circle.getAttribute("cx")) === point.x && Number(circle.getAttribute("cy")) === point.y)
+            : viewport;
+          if (!hit) throw new Error("Missing the rendered Tip SVG target");
+          await act(async () => {
+            fireEvent.pointerDown(hit, { clientX: point.x, clientY: point.y, pointerId: 1, button: 0, buttons: 1 });
+          });
+          await act(async () => {
+            if (dragX) fireEvent.pointerMove(hit, { clientX: point.x + dragX, clientY: point.y, pointerId: 1, button: 0, buttons: 1 });
+            fireEvent.pointerUp(hit, { clientX: point.x + dragX, clientY: point.y, pointerId: 1, button: 0, buttons: 0 });
+          });
+        } else await act(async () => {
           fireEvent.pointerDown(viewport, { clientX: point.x, clientY: point.y, pointerId: 1, button: 0, buttons: 1 });
           if (dragX) fireEvent.pointerMove(viewport, { clientX: point.x + dragX, clientY: point.y, pointerId: 1, button: 0, buttons: 1 });
           fireEvent.pointerUp(viewport, { clientX: point.x + dragX, clientY: point.y, pointerId: 1, button: 0, buttons: 0 });
@@ -7919,7 +7942,7 @@ describe("VS Code production document lifecycle", () => {
         if (overflow) {
           expect(candidateRequests().slice(-2).map(request => request.identities.length)).toEqual([24, 1]);
           expect(candidateReplies().slice(-2).map(reply => reply.eligibleIds)).toEqual([[], [visible]]);
-        } else if (variant === "original") {
+        } else if (variant === "original" || nativeBoundary) {
           expect(candidateRequests().at(-1)?.identities.map(member => member.runtimeElementId)).toEqual([probe, visible]);
           expect(candidateReplies().at(-1)?.eligibleIds).toEqual([visible]);
         } else expect(candidateRequests()).toEqual([]);
@@ -7937,6 +7960,7 @@ describe("VS Code production document lifecycle", () => {
       expect(requests.some(message => message.type === "canvasCommit" || message.type === "canvasHistoryRequest")).toBe(false);
     } finally {
       mounted?.unmount();
+      nativeBoundary?.remove();
       setVscodeWebviewApi(previousApi);
       panel?.dispose();
       graphHost.dispose();
