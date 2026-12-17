@@ -6800,6 +6800,15 @@ export const compileDslDocument = (
       };
     });
   }
+  if (bindingVersions && moduleScalarCompilation?.moduleRequiredRecordCallerAuthority.length) {
+    bindingVersions.moduleRequiredRecordCallerAuthority = moduleScalarCompilation.moduleRequiredRecordCallerAuthority;
+  }
+  if (bindingVersions && moduleScalarCompilation?.moduleOptionalRecordCallerAuthority.length) {
+    bindingVersions.moduleOptionalRecordCallerAuthority = moduleScalarCompilation.moduleOptionalRecordCallerAuthority;
+  }
+  if (bindingVersions && moduleScalarCompilation?.moduleRecordIterationAuthority.length) {
+    bindingVersions.moduleRecordIterationAuthority = moduleScalarCompilation.moduleRecordIterationAuthority;
+  }
   if (bindingVersions && optionalRecordOwners.length) {
     bindingVersions.optionalRecordIterationAuthority = {
       owners: optionalRecordOwners,

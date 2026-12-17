@@ -2609,7 +2609,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     ownerIndex: number | null,
     base: string,
     span: DslSpan,
-    authoredExport?: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>
+    authoredExport?: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>,
+    directNumericIterationField?: string,
+    directOptionalIterationField = false
   ): RecordSourceLookup {
     if (!recordAnalysis) return { kind: "notRecord" };
     const matchBinding = [...activeRecordMatchBindings].reverse().find(binding => binding.name === base);
@@ -2687,7 +2689,33 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : { kind: "blocked", resolution: "invalid" };
     }
     if (lookup.kind === "iteration") {
-      const valueType = dslRequiredValueTypeOf(lookup.valueType);
+      let iterationType = lookup.valueType;
+      if (!iterationType && directNumericIterationField && ownerIndex !== null) {
+        const loop = statements[lookup.statementIndex];
+        const consumer = statements[statementIndex];
+        const source = loop?.kind === "element" && loop.type === "forGroup" && loop.forSource
+          ? parseDslSourceReference(loop.forSource) : null;
+        if (loop?.enclosing?.statementIndex === ownerIndex && consumer?.enclosing?.statementIndex === lookup.statementIndex &&
+            source?.kind === "valid" && !source.reference.path.absolute && source.reference.path.segments.length === 1 &&
+            source.reference.occurrenceIndex === null && source.reference.property === null) {
+          const parameter = resolveModuleLexicalPath(lookup.statementIndex, ownerIndex, source.reference.path);
+          const collection = parameter.kind === "parameter" && parameter.definition.statementIndex === ownerIndex
+            ? parameter.parameter.parameter.valueType : null;
+          const element = collection?.kind === "array" ? collection.elementType : null;
+          const member = directOptionalIterationField && isDslOptionalValueType(element) ? element.valueType : element;
+          if (member?.kind === "record" && directOptionalIterationField === isDslOptionalValueType(element)) {
+            const named = member.identity ? null : resolveSourceLexicalPath(sourceNamespace, lookup.statementIndex, parseDslReferenceToken(member.name));
+            const nominal = recordDefinitionFor(member.identity ?? null) ??
+              (named?.kind === "resolved" && named.declaration.kind === "recordDefinition"
+                ? recordAnalysis.definitionsByStatementIndex.get(named.declaration.statementIndex) : undefined);
+            if (nominal?.fields.some(field => field.name === directNumericIterationField && field.type.kind === "number")) {
+              const nominalType = { ...member, identity: nominal.statementId };
+              iterationType = directOptionalIterationField ? { kind: "optional", valueType: nominalType } : nominalType;
+            }
+          }
+        }
+      }
+      const valueType = dslRequiredValueTypeOf(iterationType);
       if (!isDslRecordValueType(valueType)) return { kind: "notRecord" };
       const typeLookup = valueType.identity ? null : resolveSourceLexicalPath(sourceNamespace, statementIndex, parseDslReferenceToken(valueType.name));
       const definition = recordDefinitionFor(valueType.identity ?? null) ?? (typeLookup?.kind === "resolved" && typeLookup.declaration.kind === "recordDefinition"
@@ -2704,7 +2732,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               typeIdentity: definition.statementId
             },
             typeIdentity: definition.statementId,
-            valueType: lookup.valueType,
+            valueType: iterationType,
             definition
           }
         : { kind: "blocked", resolution: "invalid" };
@@ -5858,7 +5886,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         }
       }
     }
-    const record = recordSourceLookup(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
+    const memberMarker = input.logicalTextByStatementIndex?.get(statementIndex)?.slice(
+      reference.elementNameSpan.end, reference.propertySpan.start
+    );
+    const optionalIterationField = memberMarker === "?." && reference.allowOptionalTraversal === true;
+    const directNumericIterationField = ((memberMarker === "." && !reference.allowOptionalTraversal) || optionalIterationField) && reference.property &&
+      !reference.property.includes(".") && reference.occurrenceIndex == null ? reference.property : undefined;
+    const record = recordSourceLookup(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan, undefined, directNumericIterationField, optionalIterationField);
     if (record.kind === "record") {
       const fieldTarget = recordFieldTargetFor(record, reference);
       if (!fieldTarget) {
@@ -6312,7 +6346,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
     }
     const valueTypeForName = (name: string, span: DslSpan): DslValueType | null => {
-      const record = recordSourceLookup(lookupIndex, ownerIndex, name, span);
+      const directOptional = reference.receiver.kind === "reference" && reference.authoredOperator?.role === "member" &&
+        !reference.member.includes(".");
+      const record = recordSourceLookup(lookupIndex, ownerIndex, name, span, undefined,
+        directOptional ? reference.member : undefined, directOptional);
       if (record.kind === "record") {
         const recordTarget = record.target;
         if (recordTarget.kind === "recordValueForBinder" && record.valueType) {
