@@ -2148,6 +2148,18 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       rejectedGraphPresentation, sourceText, staleCanvasPresentation, suppressUnverifiedGeometry, waitingForReleaseHost,
       releaseTargetIsFormal, invalidatedReleaseEvaluation]);
 
+    const formalReleasedPoint = useCallback((receipt: CanvasDragReleaseReceipt, originalId: ElementId) => {
+      const release = canvasDragReleaseHostStatus;
+      if (!releasePresentationAvailable || !releaseTargetIsFormal || !release ||
+          receipt.operationId === null || release.operationId !== receipt.operationId ||
+          receipt.documentEpoch !== hostDocumentEpoch || receipt.sourceRevision !== currentSourceRevision ||
+          receipt.sourceText !== sourceText || release.target?.elementId !== originalId ||
+          formalTargetIndex === undefined || !formalTargetId ||
+          evaluation.computedGeometry.get(formalTargetId)?.kind !== "point") return undefined;
+      return formalTargetId;
+    }, [canvasDragReleaseHostStatus, currentSourceRevision, evaluation, formalTargetId, formalTargetIndex,
+      hostDocumentEpoch, releasePresentationAvailable, releaseTargetIsFormal, sourceText]);
+
     const onDiscardReleasedDrag = useCallback((receipt: CanvasDragReleaseReceipt) => {
       if (receipt.operationId !== null) onDiscardGeometryRelease?.(receipt.operationId);
     }, [onDiscardGeometryRelease]);
@@ -2980,6 +2992,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           retainedImageSourceUrl={graphFramePinned ? canvasPresentation.resolveImageSourceUrl : undefined}
           renderDragProjection
           canRenderReleasedDrag={canRenderReleasedDrag}
+          formalReleasedPoint={formalReleasedPoint}
           onDiscardReleasedDrag={onDiscardReleasedDrag}
           cancelHostDragPreview={multiDocumentRuntimePresentation ? cancelHostDragPreview : undefined}
           nativePointerBoundaryFallback
