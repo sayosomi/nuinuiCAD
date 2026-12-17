@@ -2398,7 +2398,7 @@ pub(crate) fn evaluate_geometry_value_coalesce_left_at_path(
     else {
         return None;
     };
-    if optional_point_binder_reference(left).is_some() {
+    if optional_geometry_binder_reference(left).is_some() {
         // Loop-owned presence must not be committed by the document controller.
         return None;
     }
@@ -2416,13 +2416,11 @@ pub(crate) fn evaluate_geometry_value_coalesce_left_at_path(
     )
 }
 
-fn optional_point_binder_reference(node: &GeometryValueConstruction) -> Option<&str> {
+fn optional_geometry_binder_reference(node: &GeometryValueConstruction) -> Option<&str> {
     match node {
         GeometryValueConstruction::Reference {
             target: GeometryValueProgramTarget::Resolved(target),
-        } if target.geometry_type == super::scalars::GeometryInterfaceType::Point => {
-            target.geometry_value_binder_id.as_deref()
-        }
+        } => target.geometry_value_binder_id.as_deref(),
         _ => None,
     }
 }
@@ -2475,7 +2473,7 @@ fn evaluate_geometry_value_node(
                 .insert(entry.occurrence.clone(), value);
         }
         GeometryValueConstruction::Coalesce { left, right } => {
-            if let Some(binder_id) = optional_point_binder_reference(left) {
+            if let Some(binder_id) = optional_geometry_binder_reference(left) {
                 let branch = if state.explicit_none_geometry_binders.contains(binder_id) {
                     right
                 } else {

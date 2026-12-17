@@ -909,6 +909,113 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     }));
   });
 
+  describe("#2538 root optional whole geometry coalesce", () => {
+    it.each(["line", "path"] as const)("uses the live %s or the explicit-none fallback in each frame", async type => {
+      const cases = [
+        { label: "forward", members: "[A, none, B]", points: [[7, 1], [83, 89], [13, 2]] },
+        { label: "reverse", members: "[B, none, A]", points: [[13, 2], [83, 89], [7, 1]] },
+        { label: "empty", members: "[]", points: [] }
+      ] as const;
+      for (const [index, { label, members, points }] of cases.entries()) {
+        const fixture = fixtureFromSource([
+          "nui 1",
+          ...[["A", 7, 1], ["B", 13, 2], ["Fallback", 83, 89]].flatMap(([name, x, y]) => [
+            `line ${type === "line" ? name : `${name}Segment`} = segment(start: (0, ${y}), end: (${x}, ${y}))`,
+            ...(type === "path" ? [`path ${name} = from(source: ${name}Segment)`] : [])
+          ]),
+          `const spare: ${type} = Fallback`,
+          `const items: ${type}?[] = ${members}`,
+          `for item in items${index === 1 ? " carry count: number = 0" : ""} {`,
+          `  const selected: ${type} = item ?? spare`,
+          "  point Mark = offset(from: selected#end, dx: 0, dy: 0)",
+          ...(index === 1 ? ["  next count = count + 1"] : []),
+          "}",
+          `const staticOptional: ${type}? = A`,
+          `const staticPicked: ${type} = staticOptional ?? spare`,
+          "point Static = offset(from: staticPicked#end, dx: 0, dy: 0)",
+          `const required: ${type}[] = [B]`,
+          "for item in required {",
+          `  const requiredPicked: ${type} = item`,
+          "  point RequiredMark = offset(from: requiredPicked#end, dx: 0, dy: 0)",
+          "}"
+        ].join("\n"), true);
+        expectCompiledWithoutErrors(fixture);
+        expect(isRustEligibleFixture(fixture), label).toBe(true);
+        const { reference, rust } = await evaluateBoth(fixture);
+        for (const result of [reference, rust]) {
+          const rows = occurrencePointsFor(fixture, result, elementNamed(fixture, "Mark").id);
+          expect(rows.map(({ row, point }) => [row.iterationIndex, point]), label)
+            .toEqual(points.map(([x, y], iteration) => [iteration, { x, y }]));
+          expect(geometryFor(fixture, result, "Static"), label).toMatchObject({ kind: "point", x: 7, y: 1 });
+          expect(occurrencePointsFor(fixture, result, elementNamed(fixture, "RequiredMark").id)
+            .map(({ row, point }) => [row.iterationIndex, point]), label).toEqual([[0, { x: 13, y: 2 }]]);
+          expect(result.errors, label).toEqual([]);
+          expect(result.geometryValueErrors, label).toEqual([]);
+        }
+      }
+    });
+    it.each(["line", "path"] as const)("does not evaluate a failing %s fallback for a present member", async type => {
+      const fixture = fixtureFromSource([
+        "nui 1",
+        `line ${type === "line" ? "A" : "ASegment"} = segment(start: (0, 1), end: (7, 1))`,
+        ...(type === "path" ? ["path A = from(source: ASegment)"] : []),
+        `const items: ${type}?[] = [A]`,
+        "for item in items {",
+        `  const selected: ${type} = item ?? (if ((1 / 0) == 0) { A } else { A })`,
+        "  point Mark = offset(from: selected#end, dx: 0, dy: 0)",
+        "}"
+      ].join("\n"), true);
+      expectCompiledWithoutErrors(fixture);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const { reference, rust } = await evaluateBoth(fixture);
+      for (const result of [reference, rust]) {
+        expect(occurrencePointsFor(fixture, result, elementNamed(fixture, "Mark").id)
+          .map(({ row, point }) => [row.iterationIndex, point])).toEqual([[0, { x: 7, y: 1 }]]);
+        expect(result.errors).toEqual([]);
+        expect(result.geometryValueErrors).toEqual([]);
+      }
+    });
+
+    it.each(["line", "path"] as const)("keeps unavailable %s distinct from none and defers fallback", async type => {
+      const fixture = fixtureFromSource([
+        "nui 1",
+        `line ${type === "line" ? "A" : "ASegment"} = segment(start: (0, 1), end: (7, 1))`,
+        `line ${type === "line" ? "Backup" : "BackupSegment"} = segment(start: (0, 89), end: (83, 89))`,
+        ...(type === "path" ? ["path A = from(source: ASegment)", "path Backup = from(source: BackupSegment)"] : []),
+        `const spare: ${type} = Backup`,
+        `const unavailable: ${type}? = none`,
+        "group Left {",
+        `  const entries: ${type}?[] = [unavailable, none, A]`,
+        "  for item in entries {",
+        `    const selected: ${type} = item ?? spare`,
+        "    point LeftMark = offset(from: selected#end, dx: 0, dy: 0)",
+        "  }", "}",
+        "group Right {",
+        `  const entries: ${type}?[] = [A, none]`,
+        "  for item in entries {",
+        `    const selected: ${type} = item ?? (if ((1 / 0) == 0) { spare } else { A })`,
+        "    point RightMark = offset(from: selected#end, dx: 0, dy: 0)",
+        "  }", "}"
+      ].join("\n"), true);
+      expectCompiledWithoutErrors(fixture);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const { reference, rust } = await evaluateBoth(fixture);
+      for (const result of [reference, rust]) {
+        const pointsFor = (name: string) => {
+          const mark = elementNamed(fixture, name);
+          return result.forGroupGeneratedRows.filter(row => row.templateElementId === mark.id).map(row => {
+            const geometry = result.computedGeometry.get(row.generatedElementId);
+            expect(geometry === undefined || geometry.kind === "point").toBe(true);
+            return [row.iterationIndex, geometry?.kind === "point" ? [geometry.x, geometry.y] : null];
+          });
+        };
+        expect(pointsFor("LeftMark")).toEqual([[0, null], [1, [83, 89]], [2, [7, 1]]]);
+        expect(pointsFor("RightMark")).toEqual([[0, [7, 1]], [1, null]]);
+        expect(result.geometryValueErrors.length + result.errors.length).toBeGreaterThan(0);
+      }
+    });
+  });
+
   describe("#2497 optional-geometry statement-for source", () => {
     it.each([
       [false, "[A, none]", 2], [false, "[none, A]", 2], [false, "[]", 0],

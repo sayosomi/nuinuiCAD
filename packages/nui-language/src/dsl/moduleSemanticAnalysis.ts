@@ -3881,12 +3881,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return semantic(null, "undefined", null, derivedRole);
     }
     if (lookup.kind === "iteration") {
-      const optionalPointCoalesceLeft = options.requireOptional === true && !pointKey &&
-        lookup.valueType?.kind === "optional" && lookup.valueType.valueType.kind === "point" &&
-        options.expectedValueType?.kind === "optional" && options.expectedValueType.valueType.kind === "point";
+      const optionalElementType = lookup.valueType?.kind === "optional" ? lookup.valueType.valueType.kind : null;
+      const optionalWholeCoalesceLeft = options.requireOptional === true && !pointKey &&
+        options.expectedValueType?.kind === "optional" &&
+        options.expectedValueType.valueType.kind === optionalElementType &&
+        (optionalElementType === "point" ||
+          (ownerIndex === null && (optionalElementType === "line" || optionalElementType === "path")));
       const actualInterfaceType = lookup.valueType && isDslGeometryValueType(lookup.valueType)
         ? lookup.valueType.kind
-        : optionalPointCoalesceLeft ? "point" : null;
+        : optionalWholeCoalesceLeft ? optionalElementType : null;
       const expectedInterfaceType = options.expectedInterfaceType ?? (expected === "point" ? "point" : "path");
       const compatible = actualInterfaceType !== null && isModuleGeometryInterfaceAssignable(actualInterfaceType, expectedInterfaceType);
       if (compatible) {
