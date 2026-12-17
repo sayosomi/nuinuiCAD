@@ -69,6 +69,29 @@ describe("geometry collection value-for Rust evaluation", () => {
     }
   });
 
+  it.each(["line", "path"] as const)("feeds demanded %s range members to the existing path-list consumer", (type) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      `const parts: ${type}[] = for i in range(min: 0, max: 2, step: 1) { segment(start: (0, i * 10), end: (10, i * 10)) }`,
+      "line Selected = offset(sources: [parts[2]], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      evaluateWithProvidedRust(process.cwd(), fixture.elements, options)
+    ]) {
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.find(geometry => geometry.name === "Selected")).toMatchObject({ kind: "offsetLine" });
+      expect(payload.computedGeometryValues).toHaveLength(1);
+      expect(payload.computedGeometryValues?.[0]?.occurrence.mappedMemberIndex).toBe(2);
+      expect(payload.computedGeometryValues?.[0]?.value).toMatchObject({
+        kind: "line", start: { x: 0, y: 20 }, end: { x: 10, y: 20 }
+      });
+    }
+  });
+
   it("preserves coordinate-backed map members through the Rust evaluation boundary", () => {
     const fixture = fixtureFromSource([
       "nui 1",

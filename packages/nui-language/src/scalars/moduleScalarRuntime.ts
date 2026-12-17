@@ -8038,13 +8038,17 @@ export const compileModuleScalarRuntime = ({
     if (members.length !== source.members.length) return null;
     const value = source.value ? lowerCollectionNode(source.value) : null;
     if (source.value && !value) return null;
+    const targetOrder = executionPositionForValue(context?.path ?? [], source.target.targetSourceOrder);
+    // Before the first executable event the source-only position is
+    // clamped to zero. Keep a proven preceding range strictly before
+    // event zero, otherwise the native forward-reference guard rejects it.
+    const precedesFirstEvent = !context && value?.kind === "geometryValueMap" &&
+      value.source.kind === "scalar" && targetOrder === 0 && !eventOrderByStatementIndex.has(source.target.targetSourceOrder);
     return {
       kind: "collectionIndex",
       collectionValueId: collectionValueIdFor(source.target.collectionValueId, context ?? null),
       collectionLength: source.target.collectionLength ?? (source.value || members.length === 0 ? null : members.length),
-      targetSourceOrder: context
-        ? executionPositionForValue(context.path, source.target.targetSourceOrder)
-        : executionPositionForValue([], source.target.targetSourceOrder),
+      targetSourceOrder: precedesFirstEvent ? -0.5 : targetOrder,
       index: loweredIndex.expression,
       members: source.value ? [] : members,
       ...(value ? { value } : {})
