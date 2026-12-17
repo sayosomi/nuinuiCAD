@@ -1119,6 +1119,37 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
     }
   });
 
+  it.each([
+    ["[Pair(x: 7), none]", [7, 83]],
+    ["[none, Pair(x: 7)]", [83, 7]],
+    ["[none, none]", [83, 83]],
+    ["[Pair(x: 0), Pair(x: 23)]", [0, 23]],
+    ["[]", []]
+  ] as const)("#2511 reads optional fields from the actual iteration member %s", async (items, expected) => {
+    const fixture = fixtureFromSource([
+      "nui 1", "record Pair(x: number)",
+      `const items: Pair?[] = ${items}`, "for item in items {",
+      "  point Mark = coordinate(x: item?.x ?? 83, y: 0)", "}"
+    ].join("\n"), true);
+    expect(fixture.compiled?.doc.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const loop = fixture.elements.find(element => element.type === "forGroup");
+    const mark = fixture.elements.find(element => element.name === "Mark");
+    if (!loop || !mark) throw new Error("missing live iteration consumer");
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rustStdio!.evaluate(fixture.elements, options)
+    ]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(result.forGroupGeneratedRows.filter(row => row.templateElementId === mark.id)
+        .map(row => [row.iterationIndex, result.computedGeometry.get(row.generatedElementId)])).toEqual(
+        expected.map((x, index) => [index, expect.objectContaining({ kind: "point", x, y: 0 })])
+      );
+    }
+  });
+
   it("#2145 distinguishes present false, empty text and one optional field from absent receivers", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
