@@ -2103,6 +2103,24 @@ struct ForGroupExecutionEvaluationEnvironment<'a, 'b> {
     locals: Option<&'b HashMap<String, ScalarEvaluation>>,
 }
 
+impl ForGroupExecutionEvaluationEnvironment<'_, '_> {
+    // Both generated-target lookups evaluate the typed ordinal again. The
+    // ordinal must see the same frame and locals as direct scalar reads.
+    fn with_frame_index_resolver<R>(
+        &self,
+        lookup: impl FnOnce(&dyn ScalarDocumentBindingResolver) -> R,
+    ) -> R {
+        let iteration = self.resolver.for_group_binding_resolver(self.environment);
+        match &self.locals {
+            Some(local_bindings) => lookup(&ForGroupExecutionBindingResolverWithLocals {
+                resolver: &iteration,
+                local_bindings,
+            }),
+            None => lookup(&iteration),
+        }
+    }
+}
+
 impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, '_> {
     fn has_deferred_binding(&self) -> bool {
         self.resolver.has_geometry_materialization_demand()
@@ -2282,35 +2300,23 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
         target_source_order: f64,
         property_type: &ScalarType,
     ) -> ScalarEvaluation {
-        // The shared lookup evaluates the typed index again. Supply the same
-        // local/iteration bindings that a direct scalar read uses.
-        let iteration = self.resolver.for_group_binding_resolver(self.environment);
-        let with_locals =
-            self.locals.map(
-                |local_bindings| ForGroupExecutionBindingResolverWithLocals {
-                    resolver: &iteration,
-                    local_bindings,
+        self.with_frame_index_resolver(|index_resolver| {
+            lookup_for_group_geometry_property(
+                self.state,
+                index_resolver,
+                ForGroupGeometryPropertyRequest {
+                    current_element_ids: None,
+                    template_element_id,
+                    index,
+                    point_key,
+                    stage_path,
+                    property,
+                    target_source_order,
+                    current_source_order: Some(self.source_order as f64),
+                    property_type,
                 },
-            );
-        let index_resolver: &dyn ScalarDocumentBindingResolver = match &with_locals {
-            Some(resolver) => resolver,
-            None => &iteration,
-        };
-        lookup_for_group_geometry_property(
-            self.state,
-            index_resolver,
-            ForGroupGeometryPropertyRequest {
-                current_element_ids: None,
-                template_element_id,
-                index,
-                point_key,
-                stage_path,
-                property,
-                target_source_order,
-                current_source_order: Some(self.source_order as f64),
-                property_type,
-            },
-        )
+            )
+        })
     }
 
     fn lookup_geometry_builtin_target(
@@ -2320,11 +2326,18 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
         super::super::geometry_builtin_runtime::GeometryBuiltinRuntimeTarget,
         super::super::geometry_builtin_runtime::GeometryBuiltinRuntimeError,
     > {
-        resolve_for_group_geometry_builtin_target(
-            self.state,
-            self.resolver,
-            self.source_order as f64,
-            target,
-        )
+        let lookup = |index_resolver: &dyn ScalarDocumentBindingResolver| {
+            resolve_for_group_geometry_builtin_target(
+                self.state,
+                index_resolver,
+                self.source_order as f64,
+                target,
+            )
+        };
+        if target.for_group_template_element_id.is_some() && target.for_group_index.is_some() {
+            self.with_frame_index_resolver(lookup)
+        } else {
+            lookup(self.resolver)
+        }
     }
 }
