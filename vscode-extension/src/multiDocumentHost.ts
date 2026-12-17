@@ -1540,7 +1540,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   /** Read the exact compiled graph which published this local Canvas occurrence.
    * Local diagnostics ownership does not mean the installed graph is absent. */
   localExampleReferenceCopyLeafFor(
-    document: vscode.TextDocument, authority: VscodeCanvasGraphCommitAuthority, runtimeElementId: string
+    document: vscode.TextDocument,
+    authority: { rootDocumentId: string; graphRevision: number; sourceRevision: number },
+    runtimeElementId: string
   ) {
     const current = this.captureReferenceSpellingPublication(document, document.getText());
     const documentId = this.diagnosticRootIdByDocument.get(document);
