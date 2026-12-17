@@ -197,6 +197,17 @@ export type ModuleGeometrySourceTarget =
       stagePath?: readonly string[];
     }
   | (ModuleParameterSlot & { kind: "parameter"; geometryKind: "point" | "line"; pointKey?: string; stagePath?: readonly string[] })
+  | (ModuleParameterSlot & {
+      kind: "instanceViewMember";
+      exportName: string;
+      receiverSpan: DslSpan;
+      memberSpan: DslSpan;
+      producerDefinitionStatementId: StatementIdentity;
+      producerDocumentId?: DocumentId;
+      sourceSlot: ModuleSourceExportEntry;
+      pointKey?: string;
+      stagePath?: readonly string[];
+    })
   | {
       /** Immutable geometry binder owned by a geometry collection map. It is
        * resolved once by the Module semantic pass and never re-looked up by
@@ -342,6 +353,7 @@ export type ModuleParentReferenceSemantic = {
 
 export type ModuleGeometryPropertySourceTarget =
   | ModuleRecordFieldSourceTarget
+  | { kind: "instanceViewMemberProperty"; member: Extract<ModuleGeometrySourceTarget, { kind: "instanceViewMember" }>; property: string }
   | {
       /** Source-only owner and the instance-local scalar slot for its authored argument. */
       kind: "constructionInputScalarSlot";
@@ -927,6 +939,10 @@ export type ResolvedModuleParameter = {
   name: string;
   type: DslModuleParameterType | null;
   valueType: DslValueType | null;
+  instanceViewType?: {
+    definitionStatementId: StatementIdentity;
+    definitionIdentity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
+  };
   recordTypeIdentity: RecordTypeIdentity | null;
   optional: boolean;
   required: boolean;
@@ -936,6 +952,13 @@ export type ResolvedModuleParameter = {
 };
 
 export type ModuleArgumentSemantic =
+  | {
+      /** Compiler-only binding. Only requested member aliases enter evaluation. */
+      kind: "instanceView";
+      instanceStatementId: StatementIdentity;
+      instanceStatementIndex: number;
+      instanceIdentity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
+    }
   | { kind: "scalar"; expression: ModuleScalarExpressionSemantic }
   | { kind: "geometry"; reference: ModuleGeometryReferenceSemantic }
   | { kind: "record"; reference: ModuleRecordReferenceSemantic }

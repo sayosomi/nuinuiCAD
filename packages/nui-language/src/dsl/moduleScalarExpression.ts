@@ -232,7 +232,8 @@ const geometryPropertyMetadataFor = (
   if (target.kind === "recordField" || target.kind === "constructionInputScalarSlot") {
     throw new Error("moduleScalarExpression: scalar slots are lowered as scalar references");
   }
-  return { elementId: target.definitionStatementId, property: target.property, targetSourceOrder: -1, type };
+  return { elementId: target.kind === "instanceViewMemberProperty" ? target.member.definitionStatementId : target.definitionStatementId,
+    property: target.property, targetSourceOrder: -1, type };
 };
 
 const isBuiltinGeometryParameterType = (
@@ -939,7 +940,7 @@ const typecheckGeometryTarget = (
       ...(pointKey ? { pointKey } : {})
     };
   }
-  if (target.kind === "parameter") {
+  if (target.kind === "parameter" || target.kind === "instanceViewMember") {
     return {
       statementId: target.definitionStatementId,
       statementIndex: -1,
@@ -1039,6 +1040,7 @@ const typecheckGeometryTarget = (
     };
   }
   if (target.kind === "collectionIndex") return null;
+  if (target.kind !== "deferredModuleExport") return null;
   return {
     statementId: target.instanceStatementId,
     statementIndex: target.instanceStatementIndex,
