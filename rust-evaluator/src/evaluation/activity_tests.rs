@@ -72,7 +72,6 @@ fn module_instance_is_an_activity_container_and_a_geometry_noop() {
         scalar_program: None,
         binding_versions: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -128,7 +127,6 @@ fn normal_evaluation_skips_disabled_geometry() {
         scalar_program: None,
         binding_versions: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -170,7 +168,6 @@ fn enabled_geometry_reports_a_disabled_dependency_as_unavailable() {
         scalar_program: None,
         binding_versions: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -301,7 +298,7 @@ fn generated_rows_receive_the_template_stroke_without_id_parsing() {
         elements: vec![
             json!({
                 "id": "loop", "name": "Loop", "type": "forGroup", "activity": "visible",
-                "modifierNames": ["Guide"], "variableName": "i", "min": 0, "max": 1, "step": 1, "showGenerated": true
+                "modifierNames": ["Guide"], "variableName": "i", "min": 0, "max": 1, "step": 1
             }),
             json!({
                 "id": "point", "name": "Point", "type": "freePoint", "activity": "visible",
@@ -316,7 +313,6 @@ fn generated_rows_receive_the_template_stroke_without_id_parsing() {
         scalar_program: None,
         binding_versions: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -361,7 +357,6 @@ fn drawing_modifier_activity_uses_compiled_definitions_for_evaluation() {
         scalar_program: None,
         binding_versions: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -419,7 +414,6 @@ fn directly_disabled_dependency_reports_evaluation_off() {
         scalar_program: None,
         binding_versions: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,

@@ -39,6 +39,24 @@ const source = [
 ].join("\n");
 
 describe("geometry array language queries", () => {
+  it("renames a numeric geometry range binder without capturing its outer bound", () => {
+    const source = [
+      "nui 1",
+      "const i: number = 0",
+      "const points: point[] = for i in range(min: i, max: 4, step: 1) { coordinate(x: i * 10, y: 0) }"
+    ].join("\n");
+    const input = { source: sourceSnapshot(source), semantic: semantic(source, true) };
+    const outer = source.indexOf("const i") + "const ".length;
+    const declaration = source.indexOf("for i") + "for ".length;
+    const bound = source.indexOf("min: i") + "min: ".length;
+    const body = source.indexOf("x: i") + "x: ".length;
+    expect(queryDslDefinition({ ...input, position: body })?.declarationRange.from).toBe(declaration);
+    expect(queryDslDefinition({ ...input, position: bound })?.declarationRange.from).toBe(outer);
+    const plan = planDslRenameEdits(input, body, "member");
+    expect(plan?.edits.map(edit => edit.from)).toEqual([declaration, body]);
+  });
+
+
   it("uses the existing Definition/References index for named array aliases", () => {
     const compiled = compile(source);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);

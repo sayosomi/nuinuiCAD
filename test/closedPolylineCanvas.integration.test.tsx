@@ -107,8 +107,8 @@ module Sample() {
 group Figure {
   line Back = segment(start: (10, 0), end: (20, 0))
   instance A = Sample()
-  for i in range(min: 0, max: 1, step: 1, showGenerated: true) {
-    for j in range(min: 0, max: 1, step: 1, showGenerated: true) {
+  for i in range(min: 0, max: 1, step: 1) {
+    for j in range(min: 0, max: 1, step: 1) {
       line Generated = segment(start: (10, 2+2*i+j), end: (20, 2+2*i+j))
     }
   }
@@ -219,7 +219,7 @@ svg PrintIt(layout: L, layers: [default], margin: 0)`, true);
       "curve Return = bezier(start: (0, 10), end: (0, 0), startAngle: 230, startLength: 2, endAngle: 270, endLength: 2)",
       "line Joined[Paint] = join(paths: [Floor, ArcSide, Return], closed: true)",
       "transformCopy Copies[Paint](startPoint: (10, 20), endPoint: (40, 20), parts: [Patch: Base])",
-      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for i in range(min: 0, max: 1, step: 1) {",
       "  line Generated[Paint] = polyline(points: [(60 + 20*i, 0), (70 + 20*i, 0), (70 + 20*i, 10)], closed: true)",
       "}",
       "line Reflected = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",

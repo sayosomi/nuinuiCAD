@@ -220,6 +220,7 @@ const productionStatusRibbonPositions = {
 };
 const selected = [];
 const selectedProperties = [];
+const ordinaryCanvasZoomCalls = [];
 const canceled = [];
 const canvasSelections = [];
 const canvasHistoryEvents = [];
@@ -253,7 +254,7 @@ const hostAdapter = {
   focusSourceEditor: noop,
   getCurrentCanonicalDocument: () => ({ elements, sourceRevision: 1, compiledDocumentRevision: 0, sourceText: "", docText: "" }),
   panCanvasViewport: noop,
-  zoomCanvasViewportAt: noop,
+  zoomCanvasViewportAt: (factor) => ordinaryCanvasZoomCalls.push(factor),
   selectElement: (...args) => canvasSelections.push(args),
   getCanvasSelectionSnapshot: () => isRealOrdinary()
     ? ordinarySelection
@@ -359,7 +360,7 @@ const hostAdapter = {
         onChoose: (key) => { selected.push(key); dismiss(); }
       });
     }
-    if (activeScenario === "cancelled" || isRealOrdinary()) return null;
+    if (activeScenario === "cancelled" || activeScenario === "conversion" || isRealOrdinary()) return null;
     if (activeScenario === "ordinaryOverlap") return h(CanvasCandidateMenus, {
       measurementCandidateMenu: null,
       pointPickCandidateMenu: null,
@@ -468,9 +469,10 @@ const hostAdapter = {
     })
   )
 };
+let conversionHost = {};
 const render = () => root.render(h(DrawingCanvas, {
   evaluation: activeEvaluation, canvasFocusRef,
-  hostAdapter: { ...hostAdapter, ...(isRealOrdinary() ? ordinarySelection : {}), canvasReferenceCopyPopupOpen: activeScenario === "referenceCopy" || activeScenario === "referenceCopyAuthored" }
+  hostAdapter: { ...hostAdapter, ...(isRealOrdinary() ? ordinarySelection : {}), ...(activeScenario === "conversion" ? conversionHost : {}), canvasReferenceCopyPopupOpen: activeScenario === "referenceCopy" || activeScenario === "referenceCopyAuthored" }
 }));
 render();
 window.issue1899Fixture = {
@@ -524,10 +526,40 @@ window.issue1899Fixture = {
       candidateElementIds: session.candidates.map(candidate => candidate.elementId)
     };
   },
+  installConversion: (payload) => {
+    activeScenario = "conversion";
+    activeElements = payload.elements;
+    activeEvaluation = {
+      ...emptyEvaluationResult(activeElements),
+      computedGeometry: new Map(payload.geometry),
+      evaluatedElementIds: new Set(activeElements.map(({ id }) => id)),
+      effectiveVisibleElementIds: new Set(activeElements.map(({ id }) => id)),
+      effectiveEnabledElementIds: new Set(activeElements.map(({ id }) => id))
+    };
+    const targetElementId = activeElements.find(element => element.name === "Target").id;
+    conversionHost = {
+      elements: activeElements, canonicalElements: activeElements, showCanvasPoints: true,
+      activePointPickTarget: { elementId: targetElementId, parameterKey: "base" },
+      activePickModeSession: {
+        kind: "point", targetElementId, targetParameterKey: "base", selectionCardinality: "single", draft: []
+      },
+      conversionPointPickRequestId: 2087,
+      pickModeCandidates: activeElements.filter(element => element.id !== targetElementId).map(({ id, name }) => ({
+        elementId: id,
+        options: [{ kind: "point", label: name, anchor: { mode: "reference", pointId: id } }]
+      })),
+      applyPickedPoint: (action) => selected.push(action),
+      zoomCanvasViewportAt: () => selectedProperties.push("unexpected-zoom")
+    };
+    selected.length = 0;
+    selectedProperties.length = 0;
+    render();
+  },
   clearPointerHoverEvents: () => { pointerHoverEvents.length = 0; },
   pointerHoverEvents,
   selected,
   selectedProperties,
+  ordinaryCanvasZoomCalls,
   canceled,
   canvasSelections,
   canvasHistoryEvents,
@@ -548,7 +580,7 @@ group Back {
   line Seam = segment(start: B, end: C)
 }
 arc Arch = arc(center: (45, 20), radius: 14, start: 10, end: 170, direction: @counterclockwise)
-for i in range(min: 0, max: 2, step: 1, showGenerated: true) {
+for i in range(min: 0, max: 2, step: 1) {
   line Mark = segment(start: (120, -105), end: (140, -105))
 }
 line Probe = offset(sources: [Front::Seam], distance: 3, side: @left, closed: false, suppressTrimWarnings: false)
@@ -727,6 +759,7 @@ type Issue1899FixtureApi = {
     documentVersion: number;
     candidateElementIds: string[];
   };
+  installConversion: (payload: { elements: unknown[]; geometry: [string, unknown][] }) => void;
   clearPointerHoverEvents: () => void;
   pointerHoverEvents: {
     requestId: number;
@@ -735,6 +768,7 @@ type Issue1899FixtureApi = {
   }[];
   selected: unknown[];
   selectedProperties: string[];
+  ordinaryCanvasZoomCalls: number[];
   canceled: number[];
   canvasSelections: unknown[];
   canvasHistoryEvents: unknown[];
@@ -1473,6 +1507,76 @@ describe("Issue #1899 actual-browser popup layout", () => {
       .toContain("Front::Seam");
     expect(fixture.browseSession.target).toBeNull();
   });
+
+  it("#2087 bounds and scrolls the conversion overlap popup in the real narrow Canvas", async () => {
+    const source = ["nui 1", "point Target = coordinate(x: 0, y: 0)",
+      ...Array.from({ length: 16 }, (_, index) =>
+        "point Base" + index + "WithAnIntentionallyLongLegiblePatternPointName = coordinate(x: 96, y: -12)")].join("\n");
+    const compiled = compileFreshCanonicalText(source);
+    if (compiled.status === "fatal") throw new Error("bad conversion fixture");
+    expect(compiled.diagnostics).toEqual([]);
+    const elements = compiled.doc.document.elements;
+    const evaluation = evaluateElements(elements, buildEvaluationOptions({ compiledDocument: compiled.doc, evaluationLimitIndex: compiled.doc.document.evaluationLimitIndex }));
+    expect(evaluation.errors).toEqual([]);
+    const { page } = await mountCanvas(272, 200);
+    try {
+      await page.evaluate(payload => {
+        window.issue1899Fixture.setViewport({ panX: 0, panY: 0, zoom: 1 });
+        window.issue1899Fixture.setChromeHeight(48);
+        window.issue1899Fixture.installConversion(payload);
+      }, { elements, geometry: [...evaluation.computedGeometry] });
+      await waitForChromeMeasurementToMatchDom(page);
+      const viewport = page.locator(".canvas-viewport");
+      await viewport.click({ position: { x: 232, y: 112 } });
+      const popup = page.locator(".conversion-point-candidate-menu");
+      await popup.waitFor({ state: "visible" });
+      expect(await popup.getByRole("option").count()).toBe(16);
+      const metrics = await popup.evaluate(element => {
+        const bounds = element.getBoundingClientRect();
+        const shell = element.closest(".canvas-viewport")!.getBoundingClientRect();
+        const chrome = element.closest(".canvas-viewport")!.querySelector(".canvas-mode-chrome")!.getBoundingClientRect();
+        return { left: bounds.left - shell.left, right: shell.right - bounds.right,
+          top: bounds.top - chrome.bottom, bottom: shell.bottom - bounds.bottom,
+          scrollHeight: element.scrollHeight, height: element.clientHeight };
+      });
+      expect(metrics.left).toBeGreaterThanOrEqual(7);
+      expect(metrics.right).toBeGreaterThanOrEqual(7);
+      expect(metrics.top).toBeGreaterThanOrEqual(7);
+      expect(metrics.bottom).toBeGreaterThanOrEqual(7);
+      expect(metrics.scrollHeight).toBeGreaterThan(metrics.height);
+      const active = await popup.getAttribute("aria-activedescendant");
+      const box = await popup.boundingBox();
+      if (!box) throw new Error("missing measured popup box");
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.wheel(0, 108);
+      await page.waitForFunction(() =>
+        (document.querySelector(".conversion-point-candidate-menu")?.scrollTop ?? 0) > 0);
+      expect(await popup.getAttribute("aria-activedescendant")).toBe(active);
+      expect(await page.evaluate(() => window.issue1899Fixture.selectedProperties)).toEqual([]);
+      const last = popup.getByRole("option").last();
+      const lastName = (await last.locator("strong").textContent())?.trim();
+      const lastElement = elements.find(element => element.name === lastName);
+      expect(lastElement).toBeDefined();
+      await last.click();
+      await popup.waitFor({ state: "hidden" });
+      expect(await viewport.evaluate(element => element === document.activeElement)).toBe(true);
+      expect(await page.evaluate(() => window.issue1899Fixture.selected)).toEqual([
+        expect.objectContaining({ pickedPointCandidateElementId: lastElement!.id,
+          pickedPointAnchor: { mode: "reference", pointId: lastElement!.id } })
+      ]);
+    } catch (error) {
+      const state = await page.locator(".canvas-viewport").evaluate(element => ({
+        className: element.className,
+        modeHeight: element.querySelector<HTMLElement>(".canvas-drawing-layer")?.dataset.canvasModeCropHeight,
+        hits: [...element.querySelectorAll(".overlay-point-pick-candidate, .overlay-draggable-point")].slice(0, 4)
+          .map(hit => hit.outerHTML),
+        popup: element.querySelector(".conversion-point-candidate-menu")?.outerHTML.slice(0, 400)
+      }));
+      throw new Error(JSON.stringify(state), { cause: error });
+    } finally {
+      await page.close();
+    }
+  }, 20_000);
 
   it("tracks the production Pick bar's natural wrapping height while a candidate popup is open", async () => {
     const fixture = compileCombinedFixture();
@@ -2349,6 +2453,12 @@ describe("Issue #1899 actual-browser popup layout", () => {
   it("#1834 ordinary candidate rows stay in a resized split and scroll to the last row", async () => {
     const { payload } = ordinaryBrowserFixture(18);
     const { page, pageErrors } = await mountCanvas();
+    const passiveWheelWarnings: string[] = [];
+    page.on("console", (message) => {
+      if (message.text().includes("Unable to preventDefault inside passive event listener")) {
+        passiveWheelWarnings.push(message.text());
+      }
+    });
     try {
       await page.evaluate(payload => {
         window.issue1899Fixture.installLegalFixture(payload);
@@ -2385,9 +2495,19 @@ describe("Issue #1899 actual-browser popup layout", () => {
       for (const gap of [bounds.left, bounds.top, bounds.right, bounds.bottom]) expect(gap).toBeGreaterThanOrEqual(0);
       expect(bounds.neighbor).toBe("neighbor-pane");
       expect(bounds.scroll).toBeGreaterThan(0);
+      // Real wheel observation isolates the first boundary: React's passive
+      // handler alone does not cancel the browser default.
+      await popup.evaluate(el => {
+        el.addEventListener("wheel", (event) => {
+          const wheel = event as WheelEvent;
+          (el as HTMLElement).dataset.wheelOutcome = `${wheel.cancelable}:${wheel.defaultPrevented}`;
+        }, { passive: true });
+      });
+      const first = popup.getByRole("option").first();
       await popup.hover();
       // Ordinary overlap cycles one option per wheel gesture; backwards from the first wraps to the last.
       await page.mouse.wheel(0, -120);
+      await expect.poll(() => popup.getAttribute("data-wheel-outcome")).toBe("true:true");
       const last = popup.getByRole("option").last();
       await expect.poll(() => last.getAttribute("aria-selected")).toBe("true");
       await expect.poll(() => last.evaluate(el => {
@@ -2399,9 +2519,35 @@ describe("Issue #1899 actual-browser popup layout", () => {
           frontInLayers: Boolean(front?.closest(".canvas-layer-panel"))
         };
       })).toMatchObject({ fullyInList: true, hit: true });
+      await page.evaluate(() => {
+        const neighbor = document.getElementById("neighbor-pane")!;
+        neighbor.style.overflowY = "auto";
+        const content = document.createElement("div");
+        content.style.height = "1000px";
+        neighbor.append(content);
+      });
+      await page.mouse.move(356, 110);
+      await page.mouse.wheel(0, 120);
+      await expect.poll(() => page.locator("#neighbor-pane").evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+      expect(await page.locator(".canvas-viewport").evaluate(el => el.scrollTop)).toBe(0);
+      expect(await page.evaluate(() => document.scrollingElement?.scrollTop)).toBe(0);
+      expect(await last.getAttribute("aria-selected")).toBe("true");
+      await popup.hover();
+      await page.mouse.wheel(0, 120);
+      await expect.poll(() => first.getAttribute("aria-selected")).toBe("true");
+      await expect.poll(() => popup.evaluate(el => el.scrollTop)).toBe(0);
+      await popup.dispatchEvent("wheel", { bubbles: true, cancelable: false, deltaY: -120 });
+      expect(await popup.getAttribute("data-wheel-outcome")).toBe("false:false");
+      expect(await first.getAttribute("aria-selected")).toBe("true");
+      expect(passiveWheelWarnings).toEqual([]);
+      expect(await page.evaluate(() => window.issue1899Fixture.ordinaryCanvasZoomCalls)).toEqual([]);
       await page.keyboard.press("Escape");
       await popup.waitFor({ state: "detached" });
       expect(await page.evaluate(() => window.issue1899Fixture.canvasHistoryEvents)).toEqual([]);
+      // After dismissal, a Canvas wheel still reaches its zoom owner.
+      await page.mouse.move(206, 135);
+      await page.mouse.wheel(0, 120);
+      await expect.poll(() => page.evaluate(() => window.issue1899Fixture.ordinaryCanvasZoomCalls.length)).toBe(1);
       expect(pageErrors).toEqual([]);
     } finally {
       await page.close();

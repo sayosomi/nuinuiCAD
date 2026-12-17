@@ -164,15 +164,42 @@ it.each([true, false])("uses the exact Module operand even when literal activati
   }
 });
 
-it("does not borrow literal-guard proof for a caller-supplied condition", () => {
-  const input = [
+it.each([false, true])("spells only the selected branch operand under an exact caller guard (instances=%s)", instantiate => {
+  const fixture = (operand: string) => [
     "nui 1", "module Piece(gate: boolean) {", "  group Band {",
     "    const dx: number = 3", "    line Edge = segment(start:(0,0),end:(12,0))",
-    "    move Edge(from:(0,0),to:(if (gate) { dx } else { 40 },0))", "  }", "}"
+    `    move Edge(from:(0,0),to:(if (gate) { ${operand} } else { 40 },0)) // keep`, "  }", "}",
+    ...(instantiate ? ["instance Left = Piece(gate:true)", "instance Right = Piece(gate:false)"] : [])
   ].join("\n");
-  const { compiled, query } = compile(input);
-  expect(compiled.diagnostics).toEqual([]);
-  expect(query(input.lastIndexOf("dx") + 1)).toEqual({});
+  for (const [name, direction, replacement] of [
+    ["dx", "expand", "Band::dx"], ["Band::dx", "shorten", "dx"]
+  ] as const) {
+    const input = fixture(name);
+    const start = input.lastIndexOf(name);
+    const { compiled, query } = compile(input);
+    for (const candidate of [compiled, compile(fixture(replacement)).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      expect(candidate.moduleSemanticAnalysis?.instances).toHaveLength(instantiate ? 2 : 0);
+      const entry = candidate.moduleSemanticAnalysis?.definitionsByStatementId.get("r-mod-n:1")?.bodyStatements
+        .find(statement => statement.statementIndex === 5);
+      const slot = entry?.scalarExpressions.find(expression => expression.parameterKey === "endPoint.x");
+      expect(slot?.expression.references).toMatchObject([
+        { target: { kind: "parameter", definitionStatementId: "r-mod-n:1", parameterIndex: 0 } },
+        { target: { kind: "moduleLocal", statementId: "r-mod-n:3" } }
+      ]);
+      expect(slot?.expression.ast).toMatchObject({
+        kind: "valueIf", condition: { kind: "reference", name: "gate" },
+        thenBranch: { kind: "reference" }, elseBranch: { kind: "numberLiteral", value: 40 }
+      });
+      expect(candidate.sourceTransformationSpelling?.recipesByStatementIndex.get(5))
+        .toMatchObject({ sourceStatementId: "r-mod-n:5", stageName: "$prefix:5", targets: [{ ownerId: "r-mod-n:4" }] });
+    }
+    const edit = query(start + 1)[direction];
+    expect(edit).toEqual({ from: start, to: start + name.length, expectedText: name, newText: replacement });
+    expect(input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to)).toBe(fixture(replacement));
+    expect(query(input.lastIndexOf("gate)"))).toEqual({});
+    expect(query(input.indexOf("{ 40 }") + 2)).toEqual({});
+  }
 });
 
 it.each([

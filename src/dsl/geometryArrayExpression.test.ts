@@ -70,6 +70,50 @@ describe("geometry array expression parser", () => {
     expect(choiceLiteral.expression).toMatchObject({ kind: "literal", members: [{ text: "@for" }] });
   });
 
+  it("#2373 preserves the authored range source, binder and body spans", () => {
+    const source = [
+      "for i in range(",
+      "  step: stepSize, max: bound + 1,",
+      "  min: i",
+      ") { i * 10 }",
+    ].join("\n");
+    const result = parseGeometryArrayExpression(source);
+    expect(result.diagnostics).toEqual([]);
+    const expression = result.expression;
+    expect(expression?.kind).toBe("valueFor");
+    if (expression?.kind !== "valueFor") throw new Error("expected a range-backed value-for");
+    expect(source.slice(expression.binderSpan.start, expression.binderSpan.end)).toBe("i");
+    expect(source.slice(expression.sourceSpan.start, expression.sourceSpan.end))
+      .toBe(source.slice(source.indexOf("range"), source.indexOf(" {")));
+    expect(source.slice(expression.bodySpan.start, expression.bodySpan.end).trim()).toBe("i * 10");
+    for (const [key, text] of [["min", "i"], ["max", "bound + 1"], ["step", "stepSize"]] as const) {
+      const bound = expression.rangeSource?.[key];
+      expect(bound?.text).toBe(text);
+      expect(source.slice(bound!.span.start, bound!.span.end)).toBe(text);
+    }
+  });
+
+  it.each([
+    ["min: 0, max: 2", "missing-construction-argument"],
+    ["min: 0, max: 2, step: 1, min: 1", "construction-argument-duplicate"],
+    ["min: 0, max: 2, step: 1, showGenerated: true", "unknown-construction-argument"],
+    ["min: 0, max: 2, step: 1, visible: true", "unknown-construction-argument"],
+    ["0, max: 2, step: 1", "construction-positional-argument-not-accepted"],
+  ])("#2373 diagnoses invalid range arguments: %s", (args, code) => {
+    const result = parseGeometryArrayExpression(`for i in range(${args}) { i }`);
+    expect(result.expression).toBeNull();
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code }));
+  });
+
+  it("#2373 does not turn the existing name range into a reserved collection", () => {
+    const result = parseGeometryArrayExpression("for i in range { i }");
+    expect(result.diagnostics).toEqual([]);
+    expect(result.expression).toMatchObject({ kind: "valueFor", sourceText: "range" });
+    expect(result.expression).not.toHaveProperty("rangeSource");
+    expect(parseGeometryArrayExpression("for i in range(min: 0, max: 2, step: 1 { i }").diagnostics)
+      .toContainEqual(expect.objectContaining({ code: "unclosed-range-call" }));
+  });
+
   it("uses the shared Unicode identifier grammar for astral match labels and binders", () => {
     const label = "𐐀";
     const match = parseGeometryArrayExpression(`match side { @${label} => points }`);

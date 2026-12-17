@@ -12,12 +12,61 @@ use super::types::{
     element_display_name, element_id, element_name, element_type,
     element_type_without_own_drawable_geometry, DependencyError, ElementId, EvaluationState,
     ForGroupGeneratedOccurrenceStep, ForGroupGeneratedRow, GeometryInputTarget,
+    OptionalGeometryIterationMember,
 };
 
 pub(crate) struct PreparedForGroupIterations {
     pub(crate) iteration_values: Vec<f64>,
     pub(crate) iteration_value_overrides: Vec<Option<ScalarEvaluation>>,
-    pub(crate) geometry_members: Vec<Option<GeometryInputTarget>>,
+    pub(crate) geometry_members: PreparedGeometryMembers,
+}
+
+pub(crate) enum PreparedGeometryMembers {
+    Ordinary(Vec<Option<GeometryInputTarget>>),
+    Optional(Vec<OptionalGeometryIterationMember>),
+}
+
+#[cfg(test)]
+thread_local! {
+    static OBSERVED_OPTIONAL_GEOMETRY_INSTALLS: std::cell::RefCell<Option<Vec<(usize, String)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+impl PreparedGeometryMembers {
+    pub(crate) fn is_explicit_none(&self, index: usize) -> bool {
+        matches!(self, Self::Optional(members)
+            if matches!(members.get(index), Some(OptionalGeometryIterationMember::None)))
+    }
+
+    pub(crate) fn take_target(&mut self, index: usize) -> Option<GeometryInputTarget> {
+        match self {
+            Self::Ordinary(members) => members.get_mut(index).and_then(Option::take),
+            Self::Optional(members) => {
+                let member = members.get_mut(index)?;
+                #[cfg(test)]
+                OBSERVED_OPTIONAL_GEOMETRY_INSTALLS.with_borrow_mut(|trace| {
+                    if let Some(trace) = trace {
+                        let observed = match member {
+                            OptionalGeometryIterationMember::Some(target) => {
+                                match target.as_ref() {
+                                    GeometryInputTarget::Drawable { element_id, .. } => {
+                                        element_id.clone()
+                                    }
+                                    _ => "some".to_owned(),
+                                }
+                            }
+                            OptionalGeometryIterationMember::None => "none".to_owned(),
+                            OptionalGeometryIterationMember::Unavailable => {
+                                "unavailable".to_owned()
+                            }
+                        };
+                        trace.push((index, observed));
+                    }
+                });
+                member.take_target()
+            }
+        }
+    }
 }
 
 /// Selects one of the two compiled statement-for sources and prepares the
@@ -43,9 +92,11 @@ pub(crate) fn prepare_for_group_iterations(
         return for_group_loop_values(element, local_variables, state).map(|iteration_values| {
             PreparedForGroupIterations {
                 iteration_value_overrides: vec![None; iteration_values.len()],
-                geometry_members: std::iter::repeat_with(|| None)
-                    .take(iteration_values.len())
-                    .collect(),
+                geometry_members: PreparedGeometryMembers::Ordinary(
+                    std::iter::repeat_with(|| None)
+                        .take(iteration_values.len())
+                        .collect(),
+                ),
                 iteration_values,
             }
         });
@@ -63,10 +114,47 @@ pub(crate) fn prepare_for_group_iterations(
         .get("iterationSourceValueId")
         .and_then(Value::as_str)
         .zip(element.get("iterationElementValueType"));
-    let Some((collection_value_id, _element_value_type)) = collection_source else {
+    let Some((collection_value_id, element_value_type)) = collection_source else {
         push_collection_iteration_source_error(element, source_id, source_name, state);
         return None;
     };
+    if let Some(source) = state
+        .optional_geometry_iteration_sources
+        .get(collection_value_id)
+    {
+        let expected = element_value_type
+            .get("valueType")
+            .and_then(|value| value.get("kind"))
+            .and_then(Value::as_str);
+        if element_value_type.get("kind").and_then(Value::as_str) != Some("optional")
+            || expected != Some(source.geometry_type.as_str())
+            || element.get("iterationElementType").is_some()
+        {
+            push_collection_iteration_source_error(element, source_id, source_name, state);
+            return None;
+        }
+        let geometry_members = source
+            .members
+            .iter()
+            .map(|member| match member {
+                OptionalGeometryIterationMember::Some(target) => {
+                    super::line_geometry_input::clone_selected_geometry_target(target, state)
+                        .map(|target| OptionalGeometryIterationMember::Some(Box::new(target)))
+                        .unwrap_or(OptionalGeometryIterationMember::Unavailable)
+                }
+                OptionalGeometryIterationMember::None => OptionalGeometryIterationMember::None,
+                OptionalGeometryIterationMember::Unavailable => {
+                    OptionalGeometryIterationMember::Unavailable
+                }
+            })
+            .collect::<Vec<_>>();
+        let length = geometry_members.len();
+        return Some(PreparedForGroupIterations {
+            iteration_values: (0..length).map(|index| index as f64).collect(),
+            iteration_value_overrides: vec![None; length],
+            geometry_members: PreparedGeometryMembers::Optional(geometry_members),
+        });
+    }
     let Some(resolver) = resolver else {
         push_collection_iteration_source_error(element, source_id, source_name, state);
         return None;
@@ -112,9 +200,11 @@ pub(crate) fn prepare_for_group_iterations(
         return Some(PreparedForGroupIterations {
             iteration_values,
             iteration_value_overrides,
-            geometry_members: std::iter::repeat_with(|| None)
-                .take(length as usize)
-                .collect(),
+            geometry_members: PreparedGeometryMembers::Ordinary(
+                std::iter::repeat_with(|| None)
+                    .take(length as usize)
+                    .collect(),
+            ),
         });
     }
 
@@ -145,7 +235,7 @@ pub(crate) fn prepare_for_group_iterations(
             .collect()
     };
     Some(PreparedForGroupIterations {
-        geometry_members,
+        geometry_members: PreparedGeometryMembers::Ordinary(geometry_members),
         iteration_value_overrides: vec![None; iteration_values.len()],
         iteration_values,
     })
@@ -390,6 +480,55 @@ impl ScalarDocumentBindingResolver for IterationScalarBindingResolver<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AscendingRangeError {
+    NonFiniteMin,
+    NonFiniteMax,
+    NonFiniteStep,
+    MinGreaterThanMax,
+    NonPositiveStep,
+    IterationLimit,
+}
+
+/// The single numeric range rule for statement-for and value-for. The caller
+/// supplies resolved numbers from its own lexical/evaluation frame.
+pub(crate) fn ascending_range_values(
+    min: f64,
+    max: f64,
+    step: f64,
+) -> Result<Vec<f64>, AscendingRangeError> {
+    if !min.is_finite() {
+        return Err(AscendingRangeError::NonFiniteMin);
+    }
+    if !max.is_finite() {
+        return Err(AscendingRangeError::NonFiniteMax);
+    }
+    if !step.is_finite() {
+        return Err(AscendingRangeError::NonFiniteStep);
+    }
+    if min > max {
+        return Err(AscendingRangeError::MinGreaterThanMax);
+    }
+    if step <= 0.0 {
+        return Err(AscendingRangeError::NonPositiveStep);
+    }
+    let mut values = Vec::new();
+    for iteration_index in 0..=1000 {
+        let value = min + iteration_index as f64 * step;
+        if !matches!(
+            value.partial_cmp(&max),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        ) {
+            break;
+        }
+        values.push(value);
+        if values.len() > 1000 {
+            return Err(AscendingRangeError::IterationLimit);
+        }
+    }
+    Ok(values)
+}
+
 /// Reads and validates a forGroup element's min/max/step. Shared by the
 /// mutation-scheduler and generic forGroup runtimes - this has no
 /// resolver/environment dependency, so the same validation applies
@@ -421,91 +560,44 @@ pub(crate) fn for_group_loop_values(
         &local_variables.1,
     );
     let (min, max, step) = min.zip(max).zip(step).map(|((a, b), c)| (a, b, c))?;
-    let error = |message: String, state: &mut EvaluationState| {
-        state.errors.push(DependencyError {
-            code: None,
-            element_id: element_id(element).unwrap_or_default(),
-            element_name: element_name(element),
-            missing_dependency_id: element_id(element).unwrap_or_default(),
-            missing_dependency_name: Some(element_name(element).into()),
-            message,
-        });
-    };
-    if !min.is_finite() {
-        error(
-            format!(
-                "{} の min は有限の値にしてください。",
-                element_name(element)
-            ),
-            state,
-        );
-        return None;
-    }
-    if !max.is_finite() {
-        error(
-            format!(
-                "{} の max は有限の値にしてください。",
-                element_name(element)
-            ),
-            state,
-        );
-        return None;
-    }
-    if !step.is_finite() {
-        error(
-            format!(
-                "{} の step は有限の値にしてください。",
-                element_name(element)
-            ),
-            state,
-        );
-        return None;
-    }
-    if min > max {
-        error(
-            format!(
-                "{} の min は max 以下にしてください。",
-                element_name(element)
-            ),
-            state,
-        );
-        return None;
-    }
-    if step <= 0.0 {
-        error(
-            format!(
-                "{} の step は0より大きい値にしてください。",
-                element_name(element)
-            ),
-            state,
-        );
-        return None;
-    }
-    let mut values = Vec::new();
-    for iteration_index in 0..=1000 {
-        let value = min + iteration_index as f64 * step;
-        if !matches!(
-            value.partial_cmp(&max),
-            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
-        ) {
-            return Some(values);
-        }
-        values.push(value);
-        if values.len() > 1000 {
-            error(
-                format!(
-                    "{} の範囲は1000回以下にしてください。",
-                    element_name(element)
-                ),
-                state,
-            );
-            return None;
+    match ascending_range_values(min, max, step) {
+        Ok(values) => Some(values),
+        Err(reason) => {
+            let name = element_name(element);
+            let message = match reason {
+                AscendingRangeError::NonFiniteMin => {
+                    format!("{name} の min は有限の値にしてください。")
+                }
+                AscendingRangeError::NonFiniteMax => {
+                    format!("{name} の max は有限の値にしてください。")
+                }
+                AscendingRangeError::NonFiniteStep => {
+                    format!("{name} の step は有限の値にしてください。")
+                }
+                AscendingRangeError::MinGreaterThanMax => {
+                    format!("{name} の min は max 以下にしてください。")
+                }
+                AscendingRangeError::NonPositiveStep => {
+                    format!("{name} の step は0より大きい値にしてください。")
+                }
+                AscendingRangeError::IterationLimit => {
+                    format!("{name} の範囲は1000回以下にしてください。")
+                }
+            };
+            state.errors.push(DependencyError {
+                code: None,
+                element_id: element_id(element).unwrap_or_default(),
+                element_name: name,
+                missing_dependency_id: element_id(element).unwrap_or_default(),
+                missing_dependency_name: Some(element_name(element).into()),
+                message,
+            });
+            None
         }
     }
-    Some(values)
 }
 
-fn generated_for_element_id(
+pub(super) fn generated_for_element_id(
     for_group_id: &str,
     template_element_id: &str,
     iteration_index: usize,
@@ -872,6 +964,8 @@ mod tests {
             transformation_dependency_plans: None,
             geometry_input_targets: HashMap::new(),
             geometry_collection_nodes: HashMap::new(),
+            optional_geometry_iteration_sources: Default::default(),
+            explicit_none_geometry_binders: std::collections::HashSet::new(),
             geometry_value_binders: HashMap::new(),
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
@@ -898,6 +992,113 @@ mod tests {
         }
     }
 
+    #[test]
+    fn prepares_exact_optional_geometry_members_without_losing_absence_or_ordinals() {
+        use super::super::line_geometry_input::decode_geometry_collection_nodes;
+        use super::{
+            prepare_for_group_iterations, OptionalGeometryIterationMember, PreparedGeometryMembers,
+        };
+        use crate::evaluation::types::GeometryInputTarget;
+        let element = json!({
+            "id": "loop", "type": "forGroup", "iterationSource": "items",
+            "iterationSourceValueId": "source",
+            "iterationElementValueType": { "kind": "optional", "valueType": { "kind": "point" } }
+        });
+        let payload = json!([{"collectionValueId":"source", "optionalIterationSource":{
+            "geometryType":"point","members":[
+                {"kind":"some","target":{"kind":"drawable","geometryType":"point","elementId":"first"}},
+                {"kind":"none"}, {"kind":"unavailable"},
+                {"kind":"some","target":{"kind":"drawable","geometryType":"point","elementId":"last"}}
+            ]
+        }}]);
+        let (_, sources) = decode_geometry_collection_nodes(Some(&payload)).unwrap();
+        let mut state = state_for(element.clone());
+        state.optional_geometry_iteration_sources = sources;
+        let prepared = prepare_for_group_iterations(
+            &element,
+            &(HashMap::new(), HashMap::new()),
+            None,
+            None,
+            &mut state,
+        )
+        .unwrap();
+        assert_eq!(prepared.iteration_values, vec![0.0, 1.0, 2.0, 3.0]);
+        let PreparedGeometryMembers::Optional(members) = &prepared.geometry_members else {
+            panic!("optional frame must preserve tags");
+        };
+        let labels: Vec<_> = members
+            .iter()
+            .map(|member| match member {
+                OptionalGeometryIterationMember::Some(target) => match target.as_ref() {
+                    GeometryInputTarget::Drawable { element_id, .. } => element_id.as_str(),
+                    _ => panic!("wire supplied exact drawable identities"),
+                },
+                OptionalGeometryIterationMember::None => "none",
+                OptionalGeometryIterationMember::Unavailable => "unavailable",
+            })
+            .collect();
+        assert_eq!(labels, ["first", "none", "unavailable", "last"]);
+        assert!(state.errors.is_empty());
+        state.optional_geometry_iteration_sources.clear();
+        assert!(prepare_for_group_iterations(
+            &element,
+            &(HashMap::new(), HashMap::new()),
+            None,
+            None,
+            &mut state
+        )
+        .is_none());
+        assert_eq!(state.errors[0].missing_dependency_id, "source");
+    }
+
+    #[test]
+    fn optional_geometry_tags_reach_live_generic_and_ordered_binder_installs() {
+        use super::OBSERVED_OPTIONAL_GEOMETRY_INSTALLS;
+        use crate::evaluation::evaluate_document;
+        // Stdio inputs captured from the actual compiler, with one explicit
+        // unavailable injection at the prepared-member boundary per case.
+        let wires: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../test/fixtures/issue-2497/optional-frame-wires.json"
+        ))
+        .unwrap();
+        for (ordered, mut wire) in wires.into_iter().enumerate() {
+            assert_eq!(wire.get("bindingVersions").is_some(), ordered == 1);
+            let entries = wire["geometryCollectionNodes"].as_array_mut().unwrap();
+            let source = entries
+                .iter_mut()
+                .find(|entry| entry.get("optionalIterationSource").is_some())
+                .unwrap();
+            let members = source["optionalIterationSource"]["members"]
+                .as_array_mut()
+                .unwrap();
+            let first = members[0]["target"]["elementId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let last = members[3]["target"]["elementId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert_ne!(first, last);
+            members[2] = json!({"kind":"unavailable"});
+            OBSERVED_OPTIONAL_GEOMETRY_INSTALLS.with_borrow_mut(|trace| *trace = Some(Vec::new()));
+            let evaluated = evaluate_document(serde_json::from_value(wire).unwrap());
+            let observed =
+                OBSERVED_OPTIONAL_GEOMETRY_INSTALLS.with_borrow_mut(|trace| trace.take().unwrap());
+            let result = evaluated.expect("compiled fixture must be an actual runnable evaluation");
+            assert!(result.errors.is_empty());
+            assert_eq!(
+                observed,
+                vec![
+                    (0, first),
+                    (1, "none".to_owned()),
+                    (2, "unavailable".to_owned()),
+                    (3, last)
+                ]
+            );
+        }
+    }
+
     fn range_element(min: f64, max: f64, step: f64) -> Value {
         json!({
             "id": "loop",
@@ -907,8 +1108,7 @@ mod tests {
             "variableName": "i",
             "min": min,
             "max": max,
-            "step": step,
-            "showGenerated": false
+            "step": step
         })
     }
 

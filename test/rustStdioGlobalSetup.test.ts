@@ -18,6 +18,7 @@ const migratedTargetFiles = [
   targetFile("test/issue1649ConstExtend.integration.test.ts"),
   targetFile("test/issue1410HighOrderLineAngleRust.integration.test.ts"),
   targetFile("test/moduleCollectionCarryRust.integration.test.ts"),
+  targetFile("test/moduleOptionalPointIterationRust.integration.test.ts"),
   targetFile("test/issue1412LineAngleInteractionRust.integration.test.ts"),
   targetFile("test/issue1415ScalarMetamorphicRust.integration.test.ts"),
   targetFile("test/issue1417ControlFlowMetamorphicRust.integration.test.ts"),

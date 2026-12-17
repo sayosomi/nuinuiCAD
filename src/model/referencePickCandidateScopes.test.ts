@@ -506,14 +506,12 @@ describe("generated Module parameter Pick in both evaluators", () => {
           .toEqual([0, 1, 2]);
         expect(generatedIds.map(id => evaluation.effectiveVisibleElementIds?.has(id) ?? false), engine)
           .toEqual(presentation === "visible-generated" ? [true, true, true] : [false, false, false]);
-        const forGroupId = rows[0]?.forGroupId;
-        expect(forGroupId && evaluation.forGroupEffectiveShowGeneratedIds?.has(forGroupId) === true, engine)
-          .toBe(presentation === "visible-generated");
-        if (presentation === "visible-generated") {
-          const use = elements.find(element => element.name === "Use");
-          expect(use, engine).toBeDefined();
-          expect(use && evaluation.computedGeometry.get(use.id), engine).toMatchObject({ start: { y: 3 } });
-        }
+        // An authored parameter keeps its exact selected occurrence even
+        // when ordinary visibility legitimately excludes it from Canvas Pick.
+        expect([...(evaluation.moduleParameterOccurrences?.values() ?? [])], engine).toContain(generatedIds[2]);
+        const use = elements.find(element => element.name === "Use");
+        expect(use, engine).toBeDefined();
+        expect(use && evaluation.computedGeometry.get(use.id), engine).toMatchObject({ start: { y: 3 } });
       }
     }
   };
@@ -604,9 +602,9 @@ describe("generated Module parameter Pick in both evaluators", () => {
     }
   });
 
-  it("retains the hidden generated-row control when showGenerated is false", async () => {
-    const source = generatedInputFixture.replace("showGenerated: true", "showGenerated: false");
-    await assertPicks(source, [[], [], [{ base: "input" }]], undefined, "hidden-generated");
+  it("preserves a hidden generated argument without offering it in Canvas Pick", async () => {
+    const source = generatedInputFixture.replace("end: (20, i)", "end: (20, i), visible: false");
+    await assertPicks(source, [[], [], []], undefined, "hidden-generated");
   });
 
   it("distinguishes nested instances with different parameter bindings", async () => {

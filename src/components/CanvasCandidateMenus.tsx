@@ -22,9 +22,18 @@ import type { CanvasPresentation } from "./canvasPresentation";
 type CanvasCandidateMenusProps = {
   measurementCandidateMenu: MeasurementCandidateMenu | null;
   pointPickCandidateMenu: PointPickCandidateMenu | null;
+  conversionPointMenu?: {
+    anchor: { x: number; y: number };
+    rows: { id: string; name: string; detail: string }[];
+    activeIndex: number;
+    visibleTopInset: number;
+    onActivate: (index: number) => void;
+    onPreview: (index: number, input: "pointer" | "focus", active: boolean) => void;
+  } | null;
   linePickCandidateMenu: LinePickCandidateMenu | null;
   overlapCandidateSession: CanvasOverlapCandidateSession | null;
   overlapElements?: CadElement[];
+  draggablePointIds?: ReadonlySet<string>;
   overlapPopupViewport?: HTMLDivElement | null;
   hoverIdentityCandidatePopup: CanvasHoverIdentityPopup | null;
   viewportSize: ViewportSize;
@@ -59,9 +68,11 @@ const overlapGroupPathFor = (elementId: string, context: ElementNameContext | nu
 export const CanvasCandidateMenus = ({
   measurementCandidateMenu,
   pointPickCandidateMenu,
+  conversionPointMenu,
   linePickCandidateMenu,
   overlapCandidateSession,
   overlapElements,
+  draggablePointIds,
   overlapPopupViewport,
   hoverIdentityCandidatePopup,
   viewportSize,
@@ -92,7 +103,11 @@ export const CanvasCandidateMenus = ({
           : 0;
         const detail = bezierHandle
           ? presentation?.text(`canvas.draggableHandle.${bezierHandle.role}`, bezierHandle.role) ?? bezierHandle.role
-          : kind;
+          : kind === "point" && draggablePointIds
+            ? draggablePointIds.has(elementId)
+              ? presentation?.text("canvas.draggablePoint.available", "ドラッグ可") ?? "ドラッグ可"
+              : presentation?.text("canvas.draggablePoint.unavailable", "ドラッグ不可") ?? "ドラッグ不可"
+            : kind;
         return { id: bezierHandle?.id ?? elementId, name, detail: knot > 0 ? `${detail} ${knot}` : detail,
           groupPath: overlapGroupPathFor(elementId, overlapNameContext) };
       })}
@@ -104,6 +119,23 @@ export const CanvasCandidateMenus = ({
       unnamedLabel={presentation?.text("canvas.candidate.unnamed", "(unnamed)") ?? "(unnamed)"}
       onFocusViewport={onFocusCanvas}
       onActivate={onActivateOverlapCandidate}
+    />
+  ) : null;
+
+  const conversionMenu = conversionPointMenu ? (
+    <CanvasOverlapCandidateMenu
+      anchor={conversionPointMenu.anchor}
+      candidates={conversionPointMenu.rows}
+      activeIndex={conversionPointMenu.activeIndex}
+      viewportSize={viewportSize}
+      visibleTopInset={conversionPointMenu.visibleTopInset}
+      idPrefix="conversion-point-candidate"
+      className="reference-pick-candidate-menu conversion-point-candidate-menu"
+      referencePickAffordance
+      ariaLabel={presentation?.text("canvas.candidate.point", "点選択候補") ?? "点選択候補"}
+      onFocusViewport={onFocusCanvas}
+      onActivate={conversionPointMenu.onActivate}
+      onOptionPreview={conversionPointMenu.onPreview}
     />
   ) : null;
 
@@ -133,7 +165,8 @@ export const CanvasCandidateMenus = ({
         ))}
       </div>
     ) : null}
-    {pointPickCandidateMenu ? (
+    {conversionMenu && overlapPopupViewport ? createPortal(conversionMenu, overlapPopupViewport) : conversionMenu}
+    {!conversionMenu && pointPickCandidateMenu ? (
       <div
         className="measurement-candidate-menu"
         style={popupStyle(pointPickCandidateMenu.screen, { width: 180, height: 220 })}

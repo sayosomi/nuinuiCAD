@@ -280,8 +280,7 @@ const graphForGroupImageFixture = () => {
     variableName: name === "Outer" ? "i" : "j",
     min: 0,
     max: 0,
-    step: 1,
-    showGenerated: true
+    step: 1
   });
   const importedOrigin = (sourceDocumentId: string): CanvasModuleOrigin => ({
     kind: "moduleBody",

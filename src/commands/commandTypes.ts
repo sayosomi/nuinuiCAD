@@ -58,7 +58,6 @@ export type CommandId =
   | "deleteElseBranchFromSelectedConditionalGroup"
   | "addForGroup"
   | "wrapSelectedElementsInForGroup"
-  | "toggleSelectedForGroupGenerated"
   | "ungroupSelectedGroup"
   | "toggleGroupExpanded"
   | "indentSelectedElements"

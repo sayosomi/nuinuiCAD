@@ -97,8 +97,7 @@ export const createCadElement = (
         variableName: "i",
         min: 0,
         max: 2,
-        step: 1,
-        showGenerated: false
+        step: 1
       };
     }
     case "moduleInstance": {

@@ -50,7 +50,7 @@ import type {
   CanonicalGeometrySourceReference,
   ModuleSemanticCandidateContext
 } from "./moduleSemanticCandidateBoundary";
-import { isAuthoredDirectPointKey, sourceReferenceBaseForProvenMember, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
+import { isAuthoredDirectPointKey, sourceReferenceForProvenGeneratedPart, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
 import { sourceReferenceForRuntimeElementAtSourceAnchor } from "./sourceAnchoredModuleSemanticCandidate";
 import { pickCandidateGeometries, elementsByIdForPickCandidateGeometries, type PickCandidateGeometry } from "./pickCandidateGeometry";
 
@@ -343,20 +343,9 @@ const ordinarySourceReference = (
   if (!declaration || declaration.kind !== "geometry") return null;
 
   const useIndex = context.target?.sourceAnchor.statementIndex ?? 0;
-  const referenceForResolvedPath = (path: DslReferencePath): CanonicalGeometrySourceReference => {
-    const part = declaration.statement.kind === "element" ? declaration.statement.extractPart : undefined;
-    if (context.stagedAuthoredMembers && part && path.segments.length > 1) {
-      const receiver = { absolute: path.absolute, segments: path.segments.slice(0, -1) };
-      const head = resolveSourceLexicalPath(context.namespace, useIndex, receiver);
-      if (head.kind === "resolved" && head.declaration.statementIndex === part.declarationIndex) {
-        const found = resolveSourceGeneratedPart(context.namespace, head.declaration, declaration.name);
-        if (found.kind === "resolved" && found.declaration.statementId === declaration.statementId) {
-          return sourceReferenceBaseForProvenMember(receiver, declaration.name, true);
-        }
-      }
-    }
-    return { base: formatDslReferencePath(path) };
-  };
+  const referenceForResolvedPath = (path: DslReferencePath): CanonicalGeometrySourceReference =>
+    (context.stagedAuthoredMembers ? sourceReferenceForProvenGeneratedPart(context.namespace, useIndex, path, declaration) : null) ??
+    { base: formatDslReferencePath(path) };
 
   const candidates = [
     [declaration.name],

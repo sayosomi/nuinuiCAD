@@ -786,11 +786,13 @@ impl ScalarMutationResolver<'_> {
                             && match &version.kind {
                                 ValidatedBindingVersionKind::Declare {
                                     initializer: Some(root),
-                                } => address.matches(
-                                    version.source_order,
-                                    &version.declared_type,
-                                    root,
-                                ),
+                                } => {
+                                    address.matches(
+                                        version.source_order,
+                                        &version.declared_type,
+                                        root,
+                                    ) && request.matches_ordered_const_root(root)
+                                }
                                 _ => false,
                             }
                     });
@@ -852,25 +854,39 @@ impl ScalarMutationResolver<'_> {
             .clone();
         let mut geometry_members = geometry_members;
         let mut active_geometry_iteration = None;
-        let mut previous_geometry_binder: Option<(String, Option<GeometryInputTarget>)> = None;
+        let mut previous_geometry_binder: Option<(String, Option<GeometryInputTarget>, bool)> =
+            None;
         let outcome = environment.run(&plan, |environment, context| {
             if active_geometry_iteration != Some(context.iteration_index) {
-                if let Some((binding_id, previous)) = previous_geometry_binder.take() {
+                if let Some((binding_id, previous, previous_none)) = previous_geometry_binder.take()
+                {
                     state.geometry_value_binders.remove(&binding_id);
+                    state.explicit_none_geometry_binders.remove(&binding_id);
+                    if previous_none {
+                        state
+                            .explicit_none_geometry_binders
+                            .insert(binding_id.clone());
+                    }
                     if let Some(previous) = previous {
                         state.geometry_value_binders.insert(binding_id, previous);
                     }
                 }
                 let previous = state.geometry_value_binders.remove(&geometry_binding_id);
-                if let Some(member) = geometry_members
-                    .get_mut(context.iteration_index)
-                    .and_then(Option::take)
-                {
+                let previous_none = state
+                    .explicit_none_geometry_binders
+                    .remove(&geometry_binding_id);
+                if geometry_members.is_explicit_none(context.iteration_index) {
+                    state
+                        .explicit_none_geometry_binders
+                        .insert(geometry_binding_id.clone());
+                }
+                if let Some(member) = geometry_members.take_target(context.iteration_index) {
                     state
                         .geometry_value_binders
                         .insert(geometry_binding_id.clone(), member);
                 }
-                previous_geometry_binder = Some((geometry_binding_id.clone(), previous));
+                previous_geometry_binder =
+                    Some((geometry_binding_id.clone(), previous, previous_none));
                 active_geometry_iteration = Some(context.iteration_index);
             }
             if active_iteration != Some(context.iteration_index) {
@@ -880,12 +896,16 @@ impl ScalarMutationResolver<'_> {
                         .fields
                         .iter()
                         .map(|(binding_id, field)| {
-                            let value = self.resolve_record_field_with_bindings(
-                                &projection.source_value_id,
-                                context.iteration_value,
+                            let index = if projection.optional_member_value_ids.is_some() {
+                                context.iteration_index as f64
+                            } else {
+                                context.iteration_value
+                            };
+                            let value = self.resolve_iteration_record_field(
+                                projection,
+                                index,
                                 field,
                                 state,
-                                &mut HashSet::new(),
                                 bindings,
                                 Some(snapshots),
                             );
@@ -980,18 +1000,29 @@ impl ScalarMutationResolver<'_> {
                     state,
                 )?;
                 if let Some(request) = state.local_loop_inspection.as_mut() {
+                    let projected_field = request
+                        .record_field_binding()
+                        .and_then(|id| environment.read_current_record_field(id));
                     request.ordered_exit(
                         &owner.owner_statement_id,
                         &context,
                         environment.read_current_binder(&plan.iteration_binding_id),
+                        projected_field,
+                        state.geometry_value_binders.get(&plan.iteration_binding_id),
                         |id| environment.read_current_local(id),
                     );
                 }
             }
             execute_statement(self, environment, context, state)
         });
-        if let Some((binding_id, previous)) = previous_geometry_binder.take() {
+        if let Some((binding_id, previous, previous_none)) = previous_geometry_binder.take() {
             state.geometry_value_binders.remove(&binding_id);
+            state.explicit_none_geometry_binders.remove(&binding_id);
+            if previous_none {
+                state
+                    .explicit_none_geometry_binders
+                    .insert(binding_id.clone());
+            }
             if let Some(previous) = previous {
                 state.geometry_value_binders.insert(binding_id, previous);
             }
@@ -1597,6 +1628,46 @@ fn capture_geometry_collection_node(
             runtime_generation: existing_generation,
         } => {
             let (captured_source, captured_generation) = match source {
+                GeometryInputCollectionSource::Scalar {
+                    value_id,
+                    captured_members,
+                } => {
+                    if let Some(members) = captured_members {
+                        (
+                            GeometryInputCollectionSource::Scalar {
+                                value_id: value_id.clone(),
+                                captured_members: Some(members.clone()),
+                            },
+                            *existing_generation,
+                        )
+                    } else {
+                        let length = resolver
+                            .resolve_collection_length(value_id, state, &mut HashSet::new())
+                            .filter(|length| {
+                                (0.0..=1000.0).contains(length) && length.fract() == 0.0
+                            })? as usize;
+                        let members = (0..length)
+                            .map(|index| {
+                                crate::evaluation::line_geometry_input::range_map_source_member(
+                                    value_id,
+                                    None,
+                                    index,
+                                    *execution_position,
+                                    resolver,
+                                    state,
+                                )
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                            .ok()?;
+                        (
+                            GeometryInputCollectionSource::Scalar {
+                                value_id: value_id.clone(),
+                                captured_members: Some(std::sync::Arc::from(members)),
+                            },
+                            runtime_generation.or(*existing_generation),
+                        )
+                    }
+                }
                 GeometryInputCollectionSource::Value(value_id) => {
                     if !seen_value_ids.insert(value_id.clone()) {
                         return None;
@@ -1613,17 +1684,20 @@ fn capture_geometry_collection_node(
                     });
                     seen_value_ids.remove(value_id);
                     (
-                        std::sync::Arc::new(captured?),
+                        GeometryInputCollectionSource::Node(std::sync::Arc::new(captured?)),
                         runtime_generation.or(*existing_generation),
                     )
                 }
                 // A Node source is already an immutable, captured generation.
                 // Re-labeling it at the new carry commit can make two carries
                 // that share one map expression reuse the same occurrence ID.
-                GeometryInputCollectionSource::Node(node) => (node.clone(), *existing_generation),
+                GeometryInputCollectionSource::Node(node) => (
+                    GeometryInputCollectionSource::Node(node.clone()),
+                    *existing_generation,
+                ),
             };
             Some(GeometryInputCollectionNode::GeometryValueMap {
-                source: GeometryInputCollectionSource::Node(captured_source),
+                source: captured_source,
                 source_statement_id: source_statement_id.clone(),
                 instance_path: instance_path.clone(),
                 binder_id: binder_id.clone(),
@@ -1736,6 +1810,13 @@ fn clone_geometry_collection_node(
             runtime_generation,
         } => Some(GeometryInputCollectionNode::GeometryValueMap {
             source: match source {
+                GeometryInputCollectionSource::Scalar {
+                    value_id,
+                    captured_members,
+                } => GeometryInputCollectionSource::Scalar {
+                    value_id: value_id.clone(),
+                    captured_members: captured_members.clone(),
+                },
                 GeometryInputCollectionSource::Value(value_id) => {
                     GeometryInputCollectionSource::Value(value_id.clone())
                 }
@@ -1760,6 +1841,7 @@ fn clone_geometry_collection_node(
 
 fn clone_geometry_input_target(target: &GeometryInputTarget) -> Option<GeometryInputTarget> {
     match target {
+        GeometryInputTarget::RangeNumber(value) => Some(GeometryInputTarget::RangeNumber(*value)),
         GeometryInputTarget::Drawable {
             element_id,
             geometry_type,
@@ -2044,6 +2126,24 @@ struct ForGroupExecutionEvaluationEnvironment<'a, 'b> {
     locals: Option<&'b HashMap<String, ScalarEvaluation>>,
 }
 
+impl ForGroupExecutionEvaluationEnvironment<'_, '_> {
+    // Both generated-target lookups evaluate the typed ordinal again. The
+    // ordinal must see the same frame and locals as direct scalar reads.
+    fn with_frame_index_resolver<R>(
+        &self,
+        lookup: impl FnOnce(&dyn ScalarDocumentBindingResolver) -> R,
+    ) -> R {
+        let iteration = self.resolver.for_group_binding_resolver(self.environment);
+        match &self.locals {
+            Some(local_bindings) => lookup(&ForGroupExecutionBindingResolverWithLocals {
+                resolver: &iteration,
+                local_bindings,
+            }),
+            None => lookup(&iteration),
+        }
+    }
+}
+
 impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, '_> {
     fn has_deferred_binding(&self) -> bool {
         self.resolver.has_geometry_materialization_demand()
@@ -2223,35 +2323,23 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
         target_source_order: f64,
         property_type: &ScalarType,
     ) -> ScalarEvaluation {
-        // The shared lookup evaluates the typed index again. Supply the same
-        // local/iteration bindings that a direct scalar read uses.
-        let iteration = self.resolver.for_group_binding_resolver(self.environment);
-        let with_locals =
-            self.locals.map(
-                |local_bindings| ForGroupExecutionBindingResolverWithLocals {
-                    resolver: &iteration,
-                    local_bindings,
+        self.with_frame_index_resolver(|index_resolver| {
+            lookup_for_group_geometry_property(
+                self.state,
+                index_resolver,
+                ForGroupGeometryPropertyRequest {
+                    current_element_ids: None,
+                    template_element_id,
+                    index,
+                    point_key,
+                    stage_path,
+                    property,
+                    target_source_order,
+                    current_source_order: Some(self.source_order as f64),
+                    property_type,
                 },
-            );
-        let index_resolver: &dyn ScalarDocumentBindingResolver = match &with_locals {
-            Some(resolver) => resolver,
-            None => &iteration,
-        };
-        lookup_for_group_geometry_property(
-            self.state,
-            index_resolver,
-            ForGroupGeometryPropertyRequest {
-                current_element_ids: None,
-                template_element_id,
-                index,
-                point_key,
-                stage_path,
-                property,
-                target_source_order,
-                current_source_order: Some(self.source_order as f64),
-                property_type,
-            },
-        )
+            )
+        })
     }
 
     fn lookup_geometry_builtin_target(
@@ -2261,11 +2349,18 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
         super::super::geometry_builtin_runtime::GeometryBuiltinRuntimeTarget,
         super::super::geometry_builtin_runtime::GeometryBuiltinRuntimeError,
     > {
-        resolve_for_group_geometry_builtin_target(
-            self.state,
-            self.resolver,
-            self.source_order as f64,
-            target,
-        )
+        let lookup = |index_resolver: &dyn ScalarDocumentBindingResolver| {
+            resolve_for_group_geometry_builtin_target(
+                self.state,
+                index_resolver,
+                self.source_order as f64,
+                target,
+            )
+        };
+        if target.for_group_template_element_id.is_some() && target.for_group_index.is_some() {
+            self.with_frame_index_resolver(lookup)
+        } else {
+            lookup(self.resolver)
+        }
     }
 }

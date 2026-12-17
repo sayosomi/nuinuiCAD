@@ -1,5 +1,7 @@
+import type { MultiDocumentSourceArtifact } from "@nuinuicad/nui-language/workspace";
+import { queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor, type LocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionCapture";
-import { parseLocalLoopInspectionSelector, sameLocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionPayload";
+import { parseLocalLoopInspectionSelector, sameLocalLoopInspectionSelector, parseModuleLoopInspectionBatchSelector, sameModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../../src/scalars/localLoopInspectionPayload";
 import { isCurrentDrawableNumericInspectionSelector, isCurrentDrawableNumericLiteralInspectionSelector, isCurrentTransformationNumericInspectionSelector, materializedRuntimeElementId, queryDslLocalRangeInspectionSite, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { isScalarInspectionSelector, sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -50,6 +52,8 @@ export type NuiRuntimeEvaluationRequest = {
   graphAuthority?: VscodeGraphScalarEvaluationAuthority;
   inspectionSelector?: ScalarInspectionSelector;
   localLoopInspection?: { caret: { line: number; character: number }; selector: LocalLoopInspectionSelector };
+  moduleLoopInspection?: {caret: {line: number; character: number}; selector: ModuleLoopInspectionBatchSelector;
+    external?: {artifact: MultiDocumentSourceArtifact; isCurrent: () => boolean} };
   selectedModuleInstanceIds?: readonly string[];
   allowRustFallback?: boolean;
   isCancelled?: () => boolean;
@@ -66,6 +70,7 @@ type CapturedDocument = {
   session: NuiLanguageSession;
   inspectionSelector?: ScalarInspectionSelector;
   localLoopInspectionSelector?: LocalLoopInspectionSelector;
+  moduleLoopInspectionBatchSelector?: ModuleLoopInspectionBatchSelector;
   selectedModuleInstanceIds?: readonly string[];
   allowRustFallback: boolean;
 };
@@ -102,7 +107,8 @@ const sameCapturedDocument = (left: CapturedDocument, right: CapturedDocument): 
   left.allowRustFallback === right.allowRustFallback &&
   sameSelectedModuleInstances(left.selectedModuleInstanceIds, right.selectedModuleInstanceIds) &&
   sameScalarInspectionSelector(left.inspectionSelector, right.inspectionSelector) &&
-  sameLocalLoopInspectionSelector(left.localLoopInspectionSelector, right.localLoopInspectionSelector);
+  sameLocalLoopInspectionSelector(left.localLoopInspectionSelector, right.localLoopInspectionSelector) &&
+  sameModuleLoopInspectionBatchSelector(left.moduleLoopInspectionBatchSelector, right.moduleLoopInspectionBatchSelector);
 
 const mustFailClosedAfterRustError = (
   scalarProgram: ReturnType<typeof buildEvaluationOptions>["scalarProgram"],
@@ -202,6 +208,22 @@ export class NuiRuntimeEvaluationService {
       if (!site || !sameLocalLoopInspectionSelector(selector, localLoopInspectionSelectorFor(site))) return undefined;
       localLoopInspectionSelector = selector;
     }
+    const batchRequest = request.moduleLoopInspection;
+    let moduleLoopInspectionBatchSelector: ModuleLoopInspectionBatchSelector | undefined;
+    if (batchRequest) {
+      const external = batchRequest.external;
+      if (Boolean(graph) !== Boolean(external) || (external && !external.isCurrent()) ||
+          loopRequest || request.inspectionSelector || request.selectedModuleInstanceIds) return undefined;
+      const selector = parseModuleLoopInspectionBatchSelector(batchRequest.selector);
+      const sites = selector && (external
+        ? queryDslSavedModuleRangeConstInstances(compiled, external.artifact, batchRequest.caret)
+        : queryDslLocalModuleRangeConstInstances(compiled, batchRequest.caret));
+      const expected = sites && parseModuleLoopInspectionBatchSelector({
+        kind:"module-instances", instances:sites.map(localLoopInspectionSelectorFor)
+      });
+      if (!selector || !expected || !sameModuleLoopInspectionBatchSelector(selector, expected)) return undefined;
+      moduleLoopInspectionBatchSelector = selector;
+    }
     const selected = request.selectedModuleInstanceIds;
     if (selected !== undefined) {
       if (!request.inspectionSelector || request.inspectionSelector.ownerKind !== undefined ||
@@ -258,6 +280,7 @@ export class NuiRuntimeEvaluationService {
       allowRustFallback: !graph && request.allowRustFallback !== false,
       ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {}),
       ...(localLoopInspectionSelector ? { localLoopInspectionSelector } : {}),
+      ...(moduleLoopInspectionBatchSelector ? {moduleLoopInspectionBatchSelector} : {}),
       ...(selected ? { selectedModuleInstanceIds: [...selected] } : {})
     };
   }
@@ -285,7 +308,9 @@ export class NuiRuntimeEvaluationService {
     });
     const selector = captured.inspectionSelector;
     const loop = captured.localLoopInspectionSelector;
+    const batch = captured.moduleLoopInspectionBatchSelector;
     const options = loop ? { ...baseOptions, localLoopInspectionSelector: loop }
+      : batch ? {...baseOptions, moduleLoopInspectionBatchSelector:batch}
       : selector ? { ...baseOptions, inspectionSelector: selector } : baseOptions;
     // Typed drawable inspection still requires its compiler-produced program.
     if (selector?.ownerKind === "drawableNumeric" && !options.scalarProgram) return undefined;
@@ -297,6 +322,7 @@ export class NuiRuntimeEvaluationService {
     const accepts = (evaluation: EvaluationResult) => (!selector ||
       sameScalarInspectionSelector(selector, evaluation.inspectionResult?.selector)) &&
       (!loop || sameLocalLoopInspectionSelector(loop, evaluation.localLoopInspectionResult?.selector)) &&
+      (!batch || sameModuleLoopInspectionBatchSelector(batch, evaluation.moduleLoopInspectionBatchResult?.selector)) &&
       (!selected || selected.every(id => evaluation.instanceBaseGeometry?.has(id) &&
         evaluation.evaluatedElementIds?.has(id) && evaluation.effectiveEnabledElementIds?.has(id) &&
         !evaluation.conditionInactiveElementIds?.has(id)));
@@ -322,9 +348,10 @@ export class NuiRuntimeEvaluationService {
           compiledTransformations.numericBindings !== options.transformationNumericBindingEntries) return undefined;
     }
     const wire = prepared.input.inspectionSelector;
-    if (selector && ((!transformation && selector.mode !== mode) || wire?.mode === "localRange" ||
+    if (selector && ((!transformation && selector.mode !== mode) || wire?.mode === "localRange" || wire?.mode === "moduleLoopBatch" ||
         !sameScalarInspectionSelector(selector, wire))) return undefined;
     if (loop && (wire?.mode !== "localRange" || !sameLocalLoopInspectionSelector(loop, wire.selector))) return undefined;
+    if (batch && (wire?.mode !== "moduleLoopBatch" || !sameModuleLoopInspectionBatchSelector(batch, wire.selector))) return undefined;
     const transport: RustEvaluationTransport = async (input) =>
       this.dependencies.rustProcessOwner.get().request(input) as Promise<EvaluationPayload>;
 
@@ -343,7 +370,7 @@ export class NuiRuntimeEvaluationService {
       // failures may use the TypeScript reference path, while scalar-program
       // or scalar-output failures must fail closed rather than inventing
       // current runtime values.
-      if (!captured.allowRustFallback || selector || loop || mustFailClosedAfterRustError(options.scalarProgram, error)) return undefined;
+      if (!captured.allowRustFallback || selector || loop || batch || mustFailClosedAfterRustError(options.scalarProgram, error)) return undefined;
       return {
         evaluation: evaluateElementsReference(elements, options),
         source: "fallback",

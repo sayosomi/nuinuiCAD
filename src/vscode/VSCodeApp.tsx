@@ -9,6 +9,7 @@ import type {
 } from "./protocol";
 import { createVscodeSurfaceFeedbackIncarnationId, type VscodeCanvasFrameIdentity } from "./surfaceFeedbackProtocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { evaluateElementsWithEngine } from "../geometry/evaluationEngineRouting";
 import type { EvaluateDocumentInput } from "../geometry/rustEvaluationInput";
@@ -296,7 +297,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const previewActive = useCadDocumentStore((state) => state.previewElements !== null);
   const observationSelectionSubject = useCadUiStore((state) => state.selectionSubject);
   const observationReadOnlyElementIds = useCadUiStore(state => state.canvasReadOnlyElementIds);
-  const observationSelectedElementIds = useCadUiStore((state) => state.selectedElementIds);
+  const observationSelectedElementIds = useCadUiStore(useShallow((state) => state.selectedElementIds));
   const canvasSelectionEligibleElementIds = useCadUiStore((state) => state.canvasSelectionEligibleElementIds);
   const commandErrorEvent = useCadUiStore((state) => state.commandErrorEvent);
   const lastPublishedCommandErrorEventIdRef = useRef<number | null>(null);

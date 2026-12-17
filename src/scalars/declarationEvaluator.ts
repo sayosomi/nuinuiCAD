@@ -38,7 +38,7 @@ import {
   type GeometryCollectionEndpointLookupResult,
   type ScalarEvaluationEnvironment
 } from "./expressionEvaluator";
-import type { ScalarProgram, ScalarProgramStatement } from "@nuinuicad/nui-language";
+import { ascendingRangeValues, type ScalarProgram, type ScalarProgramCollection, type ScalarProgramStatement } from "@nuinuicad/nui-language";
 import type { ScalarEvaluation } from "@nuinuicad/nui-language";
 import { scalarValueMatchesType, type ScalarExpressionType, type ScalarType } from "@nuinuicad/nui-language";
 import { isScalarExpressionTypeAssignable, scalarExpressionTypesEqual } from "@nuinuicad/nui-language";
@@ -236,6 +236,28 @@ export const createScalarProgramCollectionResolver = (
     return { kind: "selected", valueId: arm.valueId, localBindings: bindings };
   };
 
+  const rangeFor = (
+    collection: Extract<ScalarProgramCollection, { kind: "range" }>,
+    localBindings: CollectionLocalBindings,
+    collectionCarrySnapshots?: ReadonlyMap<string, ScalarProgramCollectionSnapshot>
+  ): number[] | Extract<ScalarEvaluation, { status: "error" }> => {
+    const numberType = { kind: "number" } as const;
+    const environment = environmentFor(collection.sourceOrder, localBindings, collectionCarrySnapshots);
+    const bounds: number[] = [];
+    for (const expression of [collection.min, collection.max, collection.step]) {
+      const resolved = evaluateTypedExpression(expression, environment);
+      if (resolved.status === "error") return resolved;
+      if (resolved.value.kind !== "number") return {
+        status: "error", type: numberType, issueCode: "evaluation-runtime-value-type-mismatch"
+      };
+      bounds.push(resolved.value.value);
+    }
+    const range = ascendingRangeValues(bounds[0]!, bounds[1]!, bounds[2]!);
+    return "values" in range ? range.values : {
+      status: "error", type: numberType, issueCode: `evaluation-range-${range.error}`
+    };
+  };
+
   const presentFor = (
     collectionValueId: string,
     sourceOrder: number,
@@ -255,6 +277,10 @@ export const createScalarProgramCollectionResolver = (
     const nextSeen = new Set([...seen, key]);
     if (collection.kind === "none") return false;
     if (collection.kind === "literal") return true;
+    if (collection.kind === "range") {
+      const range = rangeFor(collection, localBindings, collectionCarrySnapshots);
+      return Array.isArray(range) ? true : range;
+    }
     if (collection.kind === "alias" || collection.kind === "map" || collection.kind === "recordMap" || collection.kind === "recordField") {
       return presentFor(collection.kind === "alias" ? collection.targetValueId : collection.sourceValueId, sourceOrder, nextSeen, localBindings, collectionCarrySnapshots);
     }
@@ -294,6 +320,10 @@ export const createScalarProgramCollectionResolver = (
     const nextSeen = new Set([...seen, key]);
     if (collection.kind === "none") return undefined;
     if (collection.kind === "literal") return collection.members.length;
+    if (collection.kind === "range") {
+      const range = rangeFor(collection, localBindings, collectionCarrySnapshots);
+      return Array.isArray(range) ? range.length : range;
+    }
     if (collection.kind === "alias" || collection.kind === "map" || collection.kind === "recordMap" || collection.kind === "recordField") {
       return lengthFor(collection.kind === "alias" ? collection.targetValueId : collection.sourceValueId, sourceOrder, nextSeen, localBindings, collectionCarrySnapshots);
     }
@@ -572,6 +602,15 @@ export const createScalarProgramCollectionResolver = (
     }
     if (collection.kind === "recordField") {
       return recordFieldFor(collection.sourceValueId, index, collection.field, sourceOrder, nextSeen, localBindings, collectionCarrySnapshots);
+    }
+    if (collection.kind === "range") {
+      if (elementType.kind !== "number") return runtimeMismatch(elementType);
+      const range = rangeFor(collection, localBindings, collectionCarrySnapshots);
+      if (!Array.isArray(range)) return resultError(range, elementType);
+      const value = range[index];
+      return value === undefined
+        ? { status: "error", type: elementType, issueCode: "evaluation-collection-index-invalid" }
+        : { status: "ok", type: elementType, value: { kind: "number", value } };
     }
     if (collection.kind === "recordMap") {
       return { status: "error", type: elementType, issueCode: "evaluation-runtime-value-type-mismatch" };

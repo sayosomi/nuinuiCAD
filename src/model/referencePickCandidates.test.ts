@@ -152,7 +152,7 @@ describe("#1761 selected reference candidates", () => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
-      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for i in range(min: 0, max: 1, step: 1) {",
       "  point Mark = coordinate(x: i * 20, y: 10)",
       "}"
     ].join("\n");

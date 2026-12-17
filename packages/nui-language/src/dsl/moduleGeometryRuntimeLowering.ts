@@ -45,6 +45,7 @@ export type RuntimeGeometryCollectionNode =
   | {
       kind: "geometryValueMap";
       sourceValueId: string;
+      scalarSource?: true;
       sourceStatementId: string;
       instancePath: readonly string[];
       binderId: string;
@@ -114,6 +115,7 @@ export type InstanceContext = {
   instance: import("./moduleSemanticTypes").ModuleInstanceSemantic;
   definition: ModuleDefinitionSemantic;
   aliases: ReadonlyMap<number, GeometryAlias>;
+  siblingPathForViewArgument?: (binding: Extract<import("./moduleSemanticTypes").ModuleArgumentSemantic, { kind: "instanceView" }>) => readonly string[] | undefined;
 };
 
 export type ExportEntry = {
@@ -636,6 +638,21 @@ export const sourceAliasForTarget = (
       context.instanceStatementId === statementId &&
       (documentId === undefined || context.instanceDocumentId === documentId)
     );
+  if (target.kind === "instanceViewMember") {
+    for (let index = currentPath.length; index > 0; index -= 1) {
+      const parameterOwner = contextsByPath.get(pathKey(currentPath.slice(0, index)));
+      if (!parameterOwner || parameterOwner.definitionStatementId !== target.definitionStatementId ||
+          (target.definitionIdentity && target.definitionIdentity.documentId !== parameterOwner.definitionDocumentId)) continue;
+      const binding = parameterOwner.instance.parameterBindings.find(candidate => candidate.parameterIndex === target.parameterIndex)?.value;
+      if (binding?.kind !== "instanceView") return undefined;
+      const producerPath = parameterOwner.siblingPathForViewArgument?.(binding);
+      const entry = producerPath && exportsByPath.get(pathKey(producerPath))?.get(target.exportName);
+      if (!entry || entry.exported.sourceSlot?.blockStatementId !== target.sourceSlot.blockStatementId ||
+          entry.exported.sourceSlot.entryIndex !== target.sourceSlot.entryIndex) return undefined;
+      return lowerAliasWithPointKey(lowerAliasWithStagePath(entry.alias, target.stagePath), target.pointKey);
+    }
+    return undefined;
+  }
   if (target.kind === "parameter") {
     for (let index = currentPath.length; index >= 0; index -= 1) {
       const context = contextsByPath.get(pathKey(currentPath.slice(0, index)));
@@ -661,9 +678,32 @@ export const sourceAliasForTarget = (
   }
   if (target.kind === "geometryValue") {
     if (target.backingTarget && target.backingTarget.kind !== "collectionIndex") {
-      const alias = sourceAliasForTarget(target.backingTarget, currentPath, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
-      if (!alias) return undefined;
-      if (alias.kind !== "collectionIndex") return lowerAliasWithPointKey(lowerAliasWithStagePath(alias, target.stagePath), target.pointKey);
+      const backing = target.backingTarget;
+      const alias = sourceAliasForTarget(backing, currentPath, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
+      if (alias && alias.kind !== "collectionIndex") {
+        return lowerAliasWithPointKey(lowerAliasWithStagePath(alias, target.stagePath), target.pointKey);
+      }
+      if (!alias) {
+        // A statement-for binder is not a statically materialized geometry.
+        // Its local typed alias is evaluated by the existing per-iteration
+        // geometry-value program in this exact instance, so keep its occurrence.
+        const context = contextsByPath.get(pathKey(currentPath));
+        if (!context || backing.kind !== "geometryValueForBinder" ||
+            backing.binderId !== `binding:iteration:${backing.statementId}` ||
+            context.definitionStatementId !== target.ownerModuleDefinitionStatementId ||
+            (target.identity && context.definitionDocumentId !== target.identity.documentId) ||
+            !isModuleGeometryInterfaceAssignable(backing.sourceElementType, target.declaredInterfaceType) ||
+            !context.definition.localGeometryValues.some(value => !value.exported &&
+              value.statementId === target.statementId && value.statementIndex === target.statementIndex &&
+              isDslGeometryValueType(value.declaredValueType) &&
+              value.declaredInterfaceType === target.declaredInterfaceType &&
+              value.backingTarget?.kind === "geometryValueForBinder" &&
+              value.backingTarget.binderId === backing.binderId &&
+              value.backingTarget.statementId === backing.statementId &&
+              value.backingTarget.statementIndex === backing.statementIndex) ||
+            !context.definition.bodyStatements.some(body => body.statementKind === "element" &&
+              body.statementId === backing.statementId && body.statementIndex === backing.statementIndex)) return undefined;
+      }
     }
     const alias: GeometryAlias = {
       kind: "value",

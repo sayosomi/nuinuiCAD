@@ -578,7 +578,7 @@ const checkNode = (
               target.reference.pointKey === guarded.endpoint.name && target.reference.property === guarded.endpoint.axis) ||
               ("elementId" in target.reference && target.reference.property === `${guarded.endpoint.name}Point.${guarded.endpoint.axis}`)) &&
             (!guarded.recordGeometry || ("property" in target.reference && target.reference.property === guarded.recordGeometry.property))
-          : (isDslRecordValueType(value) && target?.kind === "recordField") ||
+          : (isDslRecordValueType(value) && (target?.kind === "recordField" || optional?.iterationFieldBindingId !== undefined)) ||
             (isDslArrayValueType(value) && target?.kind === "collectionLength" && guarded.access.member === "length");
         if (admitted || optional?.pendingRuntimeTarget === true ||
             (guarded.role === "geometry" && isDslGeometryValueType(value) && optional?.provenAbsent === true)) {
@@ -724,6 +724,12 @@ const checkNode = (
         });
       }
       const type = receiverIsOptional ? optionalResultType(resolved?.memberType ?? null) : null;
+      if (resolved?.iterationFieldBindingId && type && isDslOptionalValueType(type)) {
+        return {
+          kind: "reference", span: node.span, nameSpan: node.memberSpan, name: node.member,
+          bindingId: resolved.iterationFieldBindingId, type
+        };
+      }
       if (resolved?.provenAbsent && type && isDslOptionalValueType(type)) {
         return { kind: "noneLiteral", span: node.span, type };
       }

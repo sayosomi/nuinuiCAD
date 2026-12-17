@@ -191,8 +191,10 @@ export const createCanvasReferenceCopyFeature = ({
     try {
       const identities = request.proof.batch?.identities ?? [request.proof.identity];
       const validated = new Set<string>();
+      const definitionScoped = !request.proof.batch &&
+        [...request.proof.leaves.values()].some(leaf => leaf.moduleDefinitionScope);
       for (const identity of identities) {
-        const graphBound = identity.graph || identity.staleGraph || (identity.generated && identity.localGraph);
+        const graphBound = identity.graph || identity.staleGraph || ((identity.generated || definitionScoped) && identity.localGraph);
         if (graphBound) {
           const key = JSON.stringify([identity.hostDocumentUri, identity.documentVersion,
             "rootDocumentId" in graphBound ? graphBound.rootDocumentId : null,
@@ -269,7 +271,8 @@ export const createCanvasReferenceCopyFeature = ({
     const leaf = request.proof.leaves.get(message.leafKey);
     const batch = request.proof.batch;
     if (!leaf && !batch) return;
-    if (batch || request.proof.identity.staleGraph) {
+    if (batch || request.proof.identity.staleGraph ||
+        (leaf?.moduleDefinitionScope && (request.proof.identity.graph || request.proof.identity.localGraph))) {
       // A replay of Confirmed cannot bypass the final asynchronous saved-source
       // fence, and a rejected stale proof may not reach the OS clipboard.
       request.phase = "finalizing";

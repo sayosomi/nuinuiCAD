@@ -25,7 +25,7 @@ import type {
   CanvasOverlayText,
   PointPickCandidate
 } from "./DrawingCanvasTypes";
-import type { ScreenPoint } from "./DrawingCanvasHitTest";
+import { POINT_HIT_RADIUS_PX, type ScreenPoint } from "./DrawingCanvasHitTest";
 import { canvasDirectionArrowGeometryForPath } from "./canvasDirectionArrow";
 import { LabelTextRuns } from "./LabelTextRuns";
 
@@ -52,6 +52,7 @@ type CanvasOverlayProps = {
   selectedBezierHandles: BezierHandleOverlay[];
   draggablePointIds?: ReadonlySet<ElementId>;
   draggableHandleIds?: ReadonlySet<string>;
+  confirmedDraggablePointId?: ElementId;
   highlightedDragIdentity?: { elementId: ElementId; handleId?: string; bezierHandle?: BezierHandleOverlay } | null;
   overlayPointPickCandidates: PointPickCandidate[];
   selectedElementIdSet: Set<ElementId>;
@@ -106,6 +107,7 @@ export const CanvasOverlay = ({
   selectedBezierHandles,
   draggablePointIds,
   draggableHandleIds,
+  confirmedDraggablePointId,
   highlightedDragIdentity,
   overlayPointPickCandidates,
   selectedElementIdSet,
@@ -236,6 +238,13 @@ export const CanvasOverlay = ({
       {candidate.name}
     </text>
   );
+  const selectedFixedPoint = draggablePointIds?.size && selectedElementId !== null &&
+    !draggablePointIds.has(selectedElementId)
+    ? overlayPoints.find(({ point }) => point.elementId === selectedElementId)?.screen
+    : undefined;
+  const confirmedDragPoint = confirmedDraggablePointId && draggablePointIds?.has(confirmedDraggablePointId)
+    ? overlayPoints.find(({ point }) => point.elementId === confirmedDraggablePointId)?.screen
+    : undefined;
   const primaryIdentity = selectedElementId === null ? undefined : identityCandidatesById.get(selectedElementId);
   if (primaryIdentity) identityCandidatesById.delete(primaryIdentity.elementId);
   const previewIdentityLabels = geometryNamesEnabled ? mirrorCopyPreviewLabels.map((label) => (
@@ -412,9 +421,10 @@ export const CanvasOverlay = ({
       const highlighted = highlightedDragIdentity?.elementId === point.elementId &&
         !highlightedDragIdentity.bezierHandle && !highlightedDragIdentity.handleId;
       const shouldShowPoint = showCanvasPoints || draggable || isSelected || isPointPickActive || isPickSelected;
+      const ringOccludedByFixedSelection = selectedFixedPoint?.x === screen.x && selectedFixedPoint?.y === screen.y;
       return (
         <g key={point.elementId}>
-          {draggable ? <circle cx={screen.x} cy={screen.y} r={highlighted ? 12 : 9}
+          {draggable && !ringOccludedByFixedSelection ? <circle cx={screen.x} cy={screen.y} r={highlighted ? 13 : 10.5}
             className="overlay-draggable-target-ring" data-draggable-point={point.elementId}
             data-drag-target-highlighted={highlighted ? "true" : undefined} /> : null}
           {shouldShowPoint ? (
@@ -433,7 +443,7 @@ export const CanvasOverlay = ({
                 r={isPrimarySelected ? 3.5 : isSelected ? 3.25 : 6}
                 className={`overlay-draggable-point ${
                   isSelected ? "overlay-selected-point" : ""
-                }`}
+                }${draggablePointIds && !draggable ? " overlay-fixed-point" : ""}`}
               />
               {isSelected && isPickSelected ? (
                 <circle
@@ -450,6 +460,11 @@ export const CanvasOverlay = ({
         </g>
       );
     })}
+    {/* Cursor ownership follows the confirmed hit; still dispatch through the viewport. */}
+    {confirmedDragPoint ? (
+      <circle cx={confirmedDragPoint.x} cy={confirmedDragPoint.y} r={POINT_HIT_RADIUS_PX}
+        className="overlay-draggable-point" fill="transparent" data-confirmed-drag-cursor={confirmedDraggablePointId} />
+    ) : null}
     {identityLabels}
     {isPointPickActive
       ? overlayPointPickCandidates.map((candidate, index) => (

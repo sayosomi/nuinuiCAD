@@ -13,6 +13,7 @@ use crate::evaluation::scalars::{ForGroupExecutionEnvironment, ForGroupExecution
 use crate::evaluation::types::element_name;
 
 pub(super) struct ForGroupExecutionRuntime<'a> {
+    pub(super) sibling_inspection: Option<local_loop_inspection::SiblingModuleLoopInspection>,
     dependency_graph: Option<&'a ConditionalDependencyGraph>,
     branch_selections: &'a HashMap<String, String>,
     original_elements: &'a [Value],
@@ -20,7 +21,6 @@ pub(super) struct ForGroupExecutionRuntime<'a> {
     base_effective_enabled_ids: &'a HashSet<ElementId>,
     entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedPropertyBinding>>,
     numeric_entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedNumericBinding>>,
-    show_generated_by_element_id: &'a HashMap<ElementId, ValidatedPropertyBinding>,
     condition_by_element_id: &'a HashMap<ElementId, TypedScalarExpression>,
     text_templates_by_element_id: &'a HashMap<ElementId, ValidatedTextTemplate>,
     effective_visible_element_ids: &'a mut Vec<ElementId>,
@@ -28,7 +28,6 @@ pub(super) struct ForGroupExecutionRuntime<'a> {
     effective_enabled_order: &'a mut Vec<ElementId>,
     conditional_group_states: &'a mut HashMap<ElementId, Option<&'static str>>,
     condition_inactive_ids: &'a mut HashSet<ElementId>,
-    for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
     visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
 }
 
@@ -42,7 +41,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         base_effective_enabled_ids: &'a HashSet<ElementId>,
         entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedPropertyBinding>>,
         numeric_entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedNumericBinding>>,
-        show_generated_by_element_id: &'a HashMap<ElementId, ValidatedPropertyBinding>,
         condition_by_element_id: &'a HashMap<ElementId, TypedScalarExpression>,
         text_templates_by_element_id: &'a HashMap<ElementId, ValidatedTextTemplate>,
         effective_visible_element_ids: &'a mut Vec<ElementId>,
@@ -50,10 +48,10 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         effective_enabled_order: &'a mut Vec<ElementId>,
         conditional_group_states: &'a mut HashMap<ElementId, Option<&'static str>>,
         condition_inactive_ids: &'a mut HashSet<ElementId>,
-        for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
         visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     ) -> Self {
         Self {
+            sibling_inspection: None,
             dependency_graph,
             branch_selections,
             original_elements,
@@ -61,7 +59,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             base_effective_enabled_ids,
             entries_by_element_id,
             numeric_entries_by_element_id,
-            show_generated_by_element_id,
             condition_by_element_id,
             text_templates_by_element_id,
             effective_visible_element_ids,
@@ -69,7 +66,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             effective_enabled_order,
             conditional_group_states,
             condition_inactive_ids,
-            for_group_effective_show_generated_ids,
             visibility_admissions,
         }
     }
@@ -82,7 +78,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         template_for_group: &Value,
         instance_for_group: &Value,
         prepared_iterations: PreparedForGroupIterations,
-        show_generated: bool,
         ancestor_iteration_variables: &[Value],
         ancestor_element_id_map: &HashMap<ElementId, ElementId>,
         ancestor_occurrence_path: &[types::ForGroupGeneratedOccurrenceStep],
@@ -90,6 +85,20 @@ impl<'a> ForGroupExecutionRuntime<'a> {
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError> {
         let template_for_group_id = element_id(template_for_group)
             .expect("forGroup template must have a validated element id");
+        let mut sibling_child = false;
+        if let Some(group) = self.sibling_inspection.as_mut() {
+            if group.is_outer(&template_for_group_id) {
+                group.begin_outer(
+                    template_for_group,
+                    instance_for_group,
+                    prepared_iterations.iteration_values.len(),
+                );
+            } else if state.local_loop_inspection.is_none() {
+                state.local_loop_inspection =
+                    group.begin_child(&template_for_group_id, ancestor_occurrence_path);
+                sibling_child = state.local_loop_inspection.is_some();
+            }
+        }
         let observing = state.local_loop_inspection.as_mut().map_or(
             local_loop_inspection::Observation::None,
             |request| {
@@ -99,10 +108,21 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     (ancestor_occurrence_path, ancestor_iteration_variables),
                     local_loop_inspection::Route::Ordered,
                     prepared_iterations.iteration_values.len(),
-                    prepared_iterations
-                        .iteration_value_overrides
-                        .iter()
-                        .any(Option::is_some),
+                    (
+                        prepared_iterations
+                            .iteration_value_overrides
+                            .iter()
+                            .any(Option::is_some),
+                        template_for_group["iterationSourceValueId"]
+                            .as_str()
+                            .and_then(|id| state.geometry_collection_nodes.get(id))
+                            .is_some_and(|node| {
+                                matches!(
+                                    node.as_ref(),
+                                    types::GeometryInputCollectionNode::Leaf { .. }
+                                )
+                            }),
+                    ),
                 )
             },
         );
@@ -158,6 +178,14 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     ..
                 } = context.statement
                 else {
+                    if let Some(group) = self
+                        .sibling_inspection
+                        .as_mut()
+                        .filter(|group| group.is_outer(&template_for_group_id))
+                    {
+                        let binder = environment.read_current_binder(context.iteration_binding_id);
+                        group.outer_exit(&context, binder);
+                    }
                     // Snapshot resolved authored input slots before leaving this frame.
                     // The frame identity is the generated loop instance plus its ordinal.
                     if let Some(loop_id) =
@@ -208,7 +236,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     template_element_id,
                     &generated,
                     &rows,
-                    show_generated,
                     instance_is_visible,
                     loop_id.as_deref(),
                     ancestor_iteration_variables,
@@ -240,6 +267,18 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 );
             }
         }
+        if let Some(group) = self.sibling_inspection.as_mut() {
+            if sibling_child {
+                if let Some(capture) = state.local_loop_inspection.take() {
+                    group.finish_child(capture);
+                }
+            } else if group.is_outer(&template_for_group_id) {
+                group.finish_outer(matches!(
+                    &execution,
+                    Ok(ForGroupExecutionRunOutcome::Completed)
+                ));
+            }
+        }
         execution
     }
 
@@ -251,7 +290,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         template_element_id: &str,
         generated: &[(Value, ElementId)],
         rows: &[types::ForGroupGeneratedRow],
-        show_generated: bool,
         instance_is_visible: bool,
         loop_id: Option<&str>,
         ancestor_iteration_variables: &[Value],
@@ -277,21 +315,14 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         let Some(generated_id) = element_id(&generated_element) else {
             return Ok(ForGroupExecutionRunOutcome::Completed);
         };
-        if show_generated {
-            if let (Some(admissions), Some(loop_id)) =
-                (self.visibility_admissions.as_mut(), loop_id)
-            {
-                admissions.push(GeneratedVisibilityAdmission {
-                    id: generated_id.clone(),
-                    loop_id: loop_id.to_owned(),
-                    template_id: template_id.clone(),
-                });
-            }
+        if let (Some(admissions), Some(loop_id)) = (self.visibility_admissions.as_mut(), loop_id) {
+            admissions.push(GeneratedVisibilityAdmission {
+                id: generated_id.clone(),
+                loop_id: loop_id.to_owned(),
+                template_id: template_id.clone(),
+            });
         }
-        if show_generated
-            && instance_is_visible
-            && self.effective_visible_element_ids.contains(&template_id)
-        {
+        if instance_is_visible && self.effective_visible_element_ids.contains(&template_id) {
             self.effective_visible_element_ids
                 .push(generated_id.clone());
         }
@@ -380,13 +411,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             ) else {
                 return Ok(ForGroupExecutionRunOutcome::Completed);
             };
-            let nested_show_generated = self.record_effective_show_generated(
-                &generated_element,
-                &template_id,
-                resolver,
-                environment,
-                state,
-            );
             let mut child_ancestor_iteration_variables = ancestor_iteration_variables.to_vec();
             child_ancestor_iteration_variables.push(current_iteration_variable.clone());
             return self.run(
@@ -395,7 +419,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 template_for_group,
                 &generated_element,
                 nested_prepared_iterations,
-                nested_show_generated,
                 &child_ancestor_iteration_variables,
                 ancestor_element_id_map,
                 current_occurrence_path,
@@ -479,38 +502,5 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             resolver.register_conditional_result(&template_id, branch);
         }
         Ok(ForGroupExecutionRunOutcome::Completed)
-    }
-
-    fn record_effective_show_generated(
-        &mut self,
-        instance_for_group: &Value,
-        template_for_group_id: &str,
-        resolver: &ScalarMutationResolver<'_>,
-        environment: &ForGroupExecutionEnvironment<scalars::ScalarEvaluation>,
-        state: &EvaluationState,
-    ) -> bool {
-        let literal = instance_for_group
-            .get("showGenerated")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let loop_binding_resolver = resolver.for_group_binding_resolver(environment);
-        let effective = self
-            .show_generated_by_element_id
-            .get(template_for_group_id)
-            .map(|entry| {
-                resolve_for_group_effective_show_generated(
-                    Some(entry),
-                    literal,
-                    &loop_binding_resolver,
-                    state,
-                )
-            })
-            .unwrap_or(literal);
-        if effective {
-            if let Some(id) = element_id(instance_for_group) {
-                self.for_group_effective_show_generated_ids.push(id);
-            }
-        }
-        effective
     }
 }
