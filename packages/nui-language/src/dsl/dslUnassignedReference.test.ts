@@ -124,6 +124,26 @@ describe("#2570 typed structured reference occurrences", () => {
     );
   });
 
+  it("preserves exact marked ordinals across a real format-and-reopen cycle", async () => {
+    const { queryDslFormatting } = await import("./dslFormattingQuery");
+    const { compileDslDocument } = await import("./dslDocument");
+    const source = top + "line W=polyline(points:[<?>,A,<?>])\n";
+    const format = (normalizedSource: string) =>
+      [...queryDslFormatting({ normalizedSource, options: { insertSpaces: true, tabSize: 2 } })].reverse()
+        .reduce((text, edit) => text.slice(0, edit.range.from) + edit.newText + text.slice(edit.range.to), normalizedSource);
+    const formatted = format(source);
+    expect(formatted).not.toBe(source);
+    expect(format(formatted)).toBe(formatted);
+    const reopened = compileDslDocument(formatted, { sourceRevision: 17 });
+    expect(reopened.unassignedReferenceDraft).toBeDefined();
+    expect(reopened.statements.flatMap(statement =>
+      statement.attrs.flatMap(attribute => attribute.structuredReferenceMarkers?.map(marker => marker.index) ?? [])))
+      .toEqual([0, 2]);
+    const output = compileDslDocument(formatted, { sourceRevision: 18, sourcePurpose: "formal-output" });
+    expect(output.document).toBeNull();
+    expect(output.unassignedReferenceDraft).toBeUndefined();
+  });
+
   it.each([
     ["line W = polyline(points: [<?>, L, <?>])", "module-geometry-type-mismatch"],
     ["line W = polyline(points: [<?>, Unknown, <?>])", "module-undefined-geometry-reference"],
