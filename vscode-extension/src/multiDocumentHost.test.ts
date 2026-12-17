@@ -9652,21 +9652,22 @@ it("#2131 native Definition and References use the direct import file identity",
 
 it("#2468 D3 registers the command against published caller roots and rechecks real saved bytes", async () => {
   const folder = mkdtempSync(join(realpathSync(tmpdir()), "nui-2468-d3-"));
-  const library = "nui 1\nexport module Mark(tag: number) {\n  for i in range(min: 0, max: 11, step: 1) {\n    const selected: number = i + tag * 10 + 12\n    point P = coordinate(x: selected, y: tag)\n  }\n}";
+  const library = "nui 1\nexport module Mark(tag: number, stop: number) {\n  for i in range(min: 0, max: stop, step: 1) {\n    const selected: number = i + tag * 10 + 12\n    point P = coordinate(x: selected, y: tag)\n  }\n}";
   const extra = "nui 1\nexport module Extra() {\n  point Origin = coordinate(x: 0, y: 0)\n}";
   for (const [name, contents] of [["parts",library],["a-only",extra],["b-only",extra]]) {
     const path = join(folder, name + ".nui");
     writeFileSync(path, contents!);
     mocks.files.set(path, encoder.encode(contents!));
   }
-  const parts = documentFor(join(folder,"parts.nui"),library);
+  let partsText = library;
+  const parts = documentFor(join(folder, "parts.nui"), () => partsText);
   const a = documentFor(join(folder,"a.nui"),[
     "nui 1",'import "./parts.nui" as lib','import "./a-only.nui" as extra',
-    "instance First = lib::Mark(tag: 0)","instance Second = lib::Mark(tag: 1)"
+    "instance First = lib::Mark(tag: 0, stop: 11)","instance Second = lib::Mark(tag: 1, stop: 11)"
   ].join("\n"));
   const b = documentFor(join(folder,"b.nui"),[
     "nui 1",'import "./parts.nui" as lib','import "./b-only.nui" as extra',
-    "instance Third = lib::Mark(tag: 2)"
+    "instance Third = lib::Mark(tag: 2, stop: 1)"
   ].join("\n"));
   const unrelated = documentFor(join(folder,"unrelated.nui"),"nui 1\nconst Other: number = 12");
   const pretendRoot = documentFor(join(folder,"never-published.nui"),a.getText());
@@ -9813,6 +9814,22 @@ it("#2468 D3 registers the command against published caller roots and rechecks r
       expect(request).toHaveBeenCalledOnce();
       mocks.clipboard.mockClear();
 
+      // The exact same Source caret binds to B only when B is explicitly selected.
+      writeFileSync(bOnly, extra);
+      reads.mockClear();
+      const chosenB = open();
+      await chosenB.picker.choose(1);
+      await chosenB.completion;
+      expect(chosenB.picker.items.map(item => [item.label, item.copy])).toEqual([["32", "32"], ["33", "33"]]);
+      expect(authority.mock.calls).toEqual([[a], [b]]);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(reads.mock.calls.map(([path]) => path).sort()).toEqual([partsPath, bOnly, partsPath, bOnly].sort());
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+      chosenB.picker.esc();
+      reads.mockClear();
+      authority.mockClear();
+      request.mockClear();
+
       const beforeCopy = open();
       await beforeCopy.picker.choose(0);
       await beforeCopy.completion;
@@ -9822,7 +9839,7 @@ it("#2468 D3 registers the command against published caller roots and rechecks r
       await beforeCopy.picker.choose(0);
       expect(beforeCopy.picker.hide).toHaveBeenCalledOnce();
       expect(mocks.clipboard).not.toHaveBeenCalled();
-      expect(request).toHaveBeenCalledTimes(2);
+      expect(request).toHaveBeenCalledOnce();
       writeFileSync(aOnly, extra);
 
       const beforeMore = open();
@@ -9834,7 +9851,7 @@ it("#2468 D3 registers the command against published caller roots and rechecks r
       expect(beforeMore.picker.hide).toHaveBeenCalledOnce();
       expect(beforeMore.picker.publications).toHaveLength(publicationsBeforeMore);
       expect(mocks.clipboard).not.toHaveBeenCalled();
-      expect(request).toHaveBeenCalledTimes(3);
+      expect(request).toHaveBeenCalledTimes(2);
       writeFileSync(aOnly, extra);
 
       invalidateAfterEvaluation = true;
@@ -9853,16 +9870,30 @@ it("#2468 D3 registers the command against published caller roots and rechecks r
       expect(bRoot!.isCurrent()).toBe(false);
       await overlappingChoice.picker.choose(1);
       await overlappingChoice.completion;
-      expect(authority.mock.calls).toEqual([[a], [a], [a], [a]]);
-      expect(request).toHaveBeenCalledTimes(4);
+      expect(authority.mock.calls).toEqual([[a], [a], [a]]);
+      expect(request).toHaveBeenCalledTimes(3);
       expect(mocks.clipboard).not.toHaveBeenCalled();
       expect(reads.mock.calls.some(([path]) => path === bOnly)).toBe(false);
+
+      writeFileSync(aOnly, extra);
+      const beforeEdit = run();
+      const editedPicker = pickers.at(-1)!;
+      expect(editedPicker.items.map(item => item.label)).toEqual(["a.nui"]);
+      partsText = library.replace("tag * 10", "tag * 11");
+      parts.version++;
+      parts.isDirty = true;
+      for (const change of mocks.changeListeners) change({ document: parts });
+      await editedPicker.choose(0);
+      await beforeEdit;
+      expect(editedPicker.hide).toHaveBeenCalledOnce();
+      expect(authority.mock.calls).toEqual([[a], [a], [a]]);
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(mocks.clipboard).not.toHaveBeenCalled();
     } finally {
       feature.dispose();
       rust.dispose();
       reads.mockRestore();
     }
-    parts.isDirty = true;
     expect(candidates?.every(candidate=>!candidate.isCurrent())).toBe(true);
     expect(host.publishedScalarInspectionRootsForDependency(asTextDocument(parts))).toBeNull();
   } finally {
