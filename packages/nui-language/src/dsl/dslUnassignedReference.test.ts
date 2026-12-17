@@ -144,15 +144,36 @@ describe("#2570 typed structured reference occurrences", () => {
     expect(output.unassignedReferenceDraft).toBeUndefined();
   });
 
+  it("retains ordinary and nominally typed linear siblings of a marked item", async () => {
+    const { compileDslDocument } = await import("./dslDocument");
+    const { parseDslSnapshot } = await import("./dslParser");
+    const normalizedSource = top + [
+      "path P = from(source: L)",
+      "const LineAlias: line = L",
+      "const PathAlias: path = P",
+      "line W = join(paths: [<?>, L, P, LineAlias, PathAlias, <?>])"
+    ].join("\n");
+    const sourceRevision = 11;
+    const parsed = parseDslSnapshot({ normalizedSource, sourceRevision }, true);
+    const compiled = compileDslDocument(normalizedSource, { preparsed: parsed, sourceRevision,
+      assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `fixture:${index}`])) });
+    expect(compiled.unassignedReferenceDraft).toBeDefined();
+    expect(compiled.diagnostics.map(item => item.code)).toEqual([
+      "unassigned-geometry-reference", "unassigned-geometry-reference"
+    ]);
+  });
+
   it.each([
     ["line W = polyline(points: [<?>, L, <?>])", "module-geometry-type-mismatch"],
     ["line W = polyline(points: [<?>, Unknown, <?>])", "module-undefined-geometry-reference"],
+    ["line W = join(paths: [<?>, Missing, L])", "module-undefined-geometry-reference"],
+    ["line W = offset(sources: [<?>, A, L], distance: 2, side: @left)", "geometry-reference-type-mismatch"],
     ["curve W = bezier(start: A, end: B, startAngle: 0, endAngle: 0, startLength: 3, endLength: 3, intermediates: [knot(point: <?>, angle: true, incoming: 2, outgoing: 2)])",
       "module-scalar-type-mismatch"]
   ])("does not mistake a different invalid input for a permitted hole: %s", async (line, code) => {
     const { compileDslDocument } = await import("./dslDocument");
     const compiled = compileDslDocument(top + line);
     expect(compiled.unassignedReferenceDraft).toBeUndefined();
-    expect(compiled.diagnostics.map(item => item.code)).toContain(code);
+    expect(compiled.diagnostics.map(item => item.code), JSON.stringify(compiled.diagnostics.map(item => item.code))).toContain(code);
   });
 });

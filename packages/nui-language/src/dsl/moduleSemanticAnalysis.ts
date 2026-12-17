@@ -8417,17 +8417,20 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         sites.push({ parameterKey: `intermediates:${index}:point`, span, reference });
       }
     }
-    // The ordinary point-list runtime accepts legacy point anchors. In a
-    // structured draft prove each retained item with the same typed point
-    // resolver as a point Pick, without filling or evaluating any marker.
+    // In a structured draft, untouched items must still bind to their
+    // authored types. The ordinary runtime's permissive missing-list warning
+    // isn't sufficient to admit a partial proof or a subsequent Pick edit.
     for (const attr of statement.attrs) {
       const markers = attr.structuredReferenceMarkers;
-      if (!markers?.length || markers.some(marker => marker.field || marker.geometryInterface !== "point") || !rootSource) continue;
+      const expectedInterfaceType = markers?.[0]?.geometryInterface;
+      if (!expectedInterfaceType || markers?.some(marker => marker.field || marker.geometryInterface !== expectedInterfaceType) ||
+          !markers || !rootSource) continue;
       const holes = new Map(markers.map(marker => [marker.span.start, marker.span.end]));
+      const point = expectedInterfaceType === "point";
       for (const span of splitDslTopLevelSpans(rootSource, { start: attr.valueStart + 1, end: attr.valueEnd - 1 }, ",")) {
         if (span.start === span.end || holes.get(span.start) === span.end) continue;
-        resolveGeometry(statementIndex, null, rootSource.slice(span.start, span.end), span, "point", {
-          expectedInterfaceType: "point", allowCoordinate: true, role: "pointReference",
+        resolveGeometry(statementIndex, null, rootSource.slice(span.start, span.end), span, point ? "point" : "line", {
+          expectedInterfaceType, allowCoordinate: point, role: point ? "pointReference" : "lineReference",
           scalarResolver: reference => resolveSourceScalar(statementIndex, null, reference.name, null, reference.span),
           geometryPropertyResolver: reference => resolveGeometryProperty(statementIndex, null, reference)
         });

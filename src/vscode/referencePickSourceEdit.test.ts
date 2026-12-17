@@ -563,3 +563,33 @@ it("#2320 preserves a proved indexed collection seed that is not a published bar
   expect(plan?.range).toEqual(proof.range);
   expect(plan?.replacement).toBe(list);
 });
+
+it("#2570 a visible marker without current draft authority cannot be filled", () => {
+  const top = "nui 1\npoint A = coordinate(x: 0, y: 0)\n";
+  const withAllow = (allow: string) => top + `const Allow: ${allow}\n` +
+    "line Work = polyline(points: [A, (9,9), <?>], enabled: Allow)\n";
+  for (const [source, expected] of [
+    [withAllow("boolean = true"), true], [withAllow('string = "no"'), false]
+  ] as const) {
+    const { compiled, position, proof } = fixture(source, "<?>", 1, true);
+    const reference = { base: "A" };
+    expect(Boolean(compiled.unassignedReferenceDraft), JSON.stringify(compiled.diagnostics)).toBe(expected);
+    if (!expected) expect(compiled.diagnostics.map(item => item.code)).toContain("property-binding-type-mismatch");
+    const plan = planVscodeReferencePickSourceEdit({
+      source: { normalizedSource: source, sourceRevision: REVISION },
+      compiled, normalizedSourceOffset: position, targetProof: proof,
+      references: [reference], allowedCandidateReferences: [reference]
+    });
+    expect(Boolean(plan)).toBe(expected);
+    if (!expected) {
+      // A current parser target alone is not a publication receipt, even
+      // when the current diagnostic list has not presented the marker yet.
+      expect(planVscodeReferencePickSourceEdit({
+        source: { normalizedSource: source, sourceRevision: REVISION },
+        compiled: { ...compiled, diagnostics: compiled.diagnostics.filter(item => item.code !== "unassigned-geometry-reference") },
+        normalizedSourceOffset: position, targetProof: proof,
+        references: [reference], allowedCandidateReferences: [reference]
+      })).toBeNull();
+    }
+  }
+});

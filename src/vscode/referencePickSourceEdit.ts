@@ -250,6 +250,12 @@ export const planVscodeReferencePickSourceEdit = ({
     }
   });
   if (!targetProof || !target || !referencePickTargetMatchesProof(source.normalizedSource, target, targetProof)) return null;
+  if (targetProof.oldText === "<?>" && (!compiled.unassignedReferenceDraft ||
+      !compiled.diagnostics.some(item => item.code === "unassigned-geometry-reference" &&
+        item.physicalSpan?.sourceRevision === source.sourceRevision &&
+        item.physicalSpan.segments.length === 1 &&
+        item.physicalSpan.segments[0]?.from === target.range.from &&
+        item.physicalSpan.segments[0]?.to === target.range.to))) return null;
   const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   if (target.role === "numericPropertyBase") {
     if (

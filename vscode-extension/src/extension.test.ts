@@ -7045,16 +7045,27 @@ describe("VS Code production document lifecycle", () => {
       await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const session = registry.peek(doc as unknown as vscode.TextDocument);
       if (!session) throw new Error("No exact current Source session");
-      const source = { normalizedSource: sourceText, sourceRevision: session.getSourceRevision() };
-      const compiled = currentCompiledSemanticSnapshotFor(session)?.compiled;
-      if (!compiled || compiled.spans.sourceMap.sourceRevision !== source.sourceRevision ||
-          compiled.spans.sourceMap.source !== source.normalizedSource) throw new Error("No current authoring proof");
-      const start = async () => {
+      const currentSnapshot = () => {
+        const source = { normalizedSource: doc.getText(), sourceRevision: session.getSourceRevision() };
+        const compiled = currentCompiledSemanticSnapshotFor(session)?.compiled;
+        if (!compiled || compiled.spans.sourceMap.sourceRevision !== source.sourceRevision ||
+            compiled.spans.sourceMap.source !== source.normalizedSource) throw new Error("No current authoring proof");
+        return { source, compiled };
+      };
+      const select = (start: number, end: number) => {
+        const anchor = doc.positionAt(start);
+        const active = doc.positionAt(end);
+        Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: start === end });
+      };
+      const start = async (from: number, to: number) => {
+        select(from, to);
+        await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+        const { source, compiled } = currentSnapshot();
         const before = messages().length;
         await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
         const request = await vi.waitFor(() => {
           const result = messages().slice(before).find(message => message.type === "referencePickStartRequest");
-          if (!result) throw new Error("No registered Reference Pick start request");
+          if (!result) throw new Error(`No registered Reference Pick start request for document version ${doc.version} at ${from}\n${JSON.stringify(mocks.showWarningMessage.mock.calls.slice(-3))}`);
           return result;
         });
         expect(request.normalizedSourceOffset).toBe(from);
@@ -7073,17 +7084,56 @@ describe("VS Code production document lifecycle", () => {
         await emit(started.result);
         return started.result;
       };
-      const canceled = await start();
+      const canceled = await start(from, to);
       await emit({ ...canceled, status: "canceled" });
       expect(edits).toEqual([]);
       expect(doc.getText()).toBe(sourceText);
-      const started = await start();
       const ref = pointInput ? "Mid" : "Seed";
-      expect(started.candidateReferences).toContainEqual({ base: ref });
-      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: ref }] });
+      const invalid = await start(from, to);
+      expect(invalid.candidateReferences).toContainEqual({ base: ref });
+      await emit({ ...invalid, status: "confirmed", resultKind: "geometry", references: [{ base: ref }],
+        documentUri: "file:///tmp/wrong-2570.nui" });
+      expect(edits).toEqual([]);
+      const started = await start(from, to);
+      const confirm = { ...started, status: "confirmed", resultKind: "geometry", references: [{ base: ref }] };
+      await emit(confirm);
       await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: ref }]));
-      expect(doc.getText()).toBe(sourceText.slice(0, from) + ref + sourceText.slice(to));
+      const afterFirst = sourceText.slice(0, from) + ref + sourceText.slice(to);
+      expect(doc.getText()).toBe(afterFirst);
       expect(doc.getText().match(/<\?>/g)).toHaveLength(1);
+      if (key === "knot") {
+        const finalFrom = afterFirst.indexOf("<?>");
+        const finalTo = finalFrom + 3;
+        await vi.waitFor(() => expect(currentSnapshot().compiled.unassignedReferenceDraft).toBeDefined());
+        const second = await start(finalFrom, finalTo);
+        await emit(confirm); // Same URI, but this result belongs to an earlier edit/version.
+        expect(edits).toHaveLength(1);
+        const lastRef = "A";
+        expect(second.candidateReferences).toContainEqual({ base: lastRef });
+        await emit({ ...second, status: "confirmed", resultKind: "geometry", references: [{ base: lastRef }] });
+        await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: ref }, { from: finalFrom, to: finalTo, text: lastRef }]));
+        expect(doc.getText()).toBe(afterFirst.slice(0, finalFrom) + lastRef + afterFirst.slice(finalTo));
+        const final = await vi.waitFor(() => {
+          const { compiled } = currentSnapshot();
+          if (!compiled.document) throw new Error("Completed Work and its consumers did not return");
+          return compiled;
+        });
+        const restored = evaluationPayloadToResult(await rust.evaluate(final.document!.elements,
+          buildEvaluationOptions({ compiledDocument: final, evaluationLimitIndex: undefined })));
+        expect(restored.errors).toEqual([]);
+        for (const name of ["Work", "After", "Free"]) {
+          const element = final.document!.elements.find(item => item.name === name);
+          expect(element?.id).toBeDefined();
+          expect(restored.computedGeometry.has(element!.id)).toBe(true);
+        }
+        // Exercise the registered document-change pipeline for VS Code Undo.
+        // Each registered command above produced one editor snippet/range.
+        doc.setSourceText(afterFirst);
+        doc.version++;
+        emitDocumentChange(doc, 1); // vscode.TextDocumentChangeReason.Undo
+        await vi.waitFor(() => expect(currentSnapshot().compiled.unassignedReferenceDraft).toBeDefined());
+        expect(doc.getText()).toBe(afterFirst);
+      }
     } finally {
       panel?.dispose();
       registry.dispose();
