@@ -9,6 +9,7 @@ export type GraphUnassignedReferenceTarget = {
   geometryInterface: "point" | "line" | "path";
   role: "geometry" | "endpoint";
   range: { from: number; to: number };
+  structuredSlot?: { index: number; field?: "point" };
   exampleInstanceIds?: readonly string[];
 };
 
@@ -136,6 +137,15 @@ const resolveOrdinaryGraphUnassignedReferences = (
       context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed.sourceMap !== authored.sourceMap ||
       statement?.kind !== "element" || root.statements[index] !== statement) return [];
   return statement.attrs.flatMap(attribute => {
+    if (attribute.structuredReferenceMarkers?.length) return attribute.structuredReferenceMarkers.flatMap(marker => {
+      const physicalSpan = marker.physicalSpan;
+      const range = physicalSpan.segments[0];
+      if (physicalSpan.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
+          !range || authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
+      return [{ label: attribute.key, logicalSpan: marker.span,
+        physicalSpan, geometryInterface: marker.geometryInterface, role: "geometry" as const, range,
+        structuredSlot: { index: marker.index, field: marker.field } }];
+    });
     const marker = attribute.unassignedReference;
     const physicalSpan = attribute.physicalSpan;
     const range = physicalSpan?.segments[0];
@@ -151,7 +161,7 @@ export const resolveGraphUnassignedReferences = (
 ): GraphUnassignedReferenceTarget[] => {
   switch (authored.statements[index]?.kind) {
     case "moduleInstance": return resolveModuleUnassignedArguments(authored, context, index);
-    case "element": return (authored.statements[index] as Extract<DslStatement, { kind: "element" }>).attrs.some(attr => attr.unassignedReference)
+    case "element": return (authored.statements[index] as Extract<DslStatement, { kind: "element" }>).attrs.some(attr => attr.unassignedReference || attr.structuredReferenceMarkers?.length)
       ? resolveOrdinaryGraphUnassignedReferences(authored, context, index)
       : resolveExampleModuleUnassignedReferences(authored, context, index);
     default: return [];

@@ -201,7 +201,17 @@ const unassignedDraftReplacementIsValid = (
       assignedElementIds: compiled.statementMap?.elementIdByStatementIndex }
   );
   const remaining = before.length - replaced.length;
+  const shift = replacement.length - (range.to - range.from);
+  const signature = (doc: CompiledDslDocument, diagnostics: typeof before, beforeEdit: boolean) =>
+    diagnostics.map(item => [item.statementIndex === undefined ? undefined :
+      doc.statementMap?.statementIdByStatementIndex?.get(item.statementIndex),
+      item.physicalSpan?.segments.map(segment => {
+        const delta = beforeEdit && segment.from >= range.to ? shift : 0;
+        return [segment.from + delta, segment.to + delta];
+      })]);
   return markers(result).length === remaining &&
+    JSON.stringify(signature(compiled, before.filter(item => !replaced.includes(item)), true)) ===
+      JSON.stringify(signature(result, markers(result), false)) &&
     ![...result.diagnostics, ...result.bindingIssueDiagnostics ?? []].some(
       item => item.severity === "error" && item.code !== "unassigned-geometry-reference") &&
     Boolean(remaining ? result.unassignedReferenceDraft : result.document);
@@ -240,6 +250,12 @@ export const planVscodeReferencePickSourceEdit = ({
     }
   });
   if (!targetProof || !target || !referencePickTargetMatchesProof(source.normalizedSource, target, targetProof)) return null;
+  if (targetProof.oldText === "<?>" && (!compiled.unassignedReferenceDraft ||
+      !compiled.diagnostics.some(item => item.code === "unassigned-geometry-reference" &&
+        item.physicalSpan?.sourceRevision === source.sourceRevision &&
+        item.physicalSpan.segments.length === 1 &&
+        item.physicalSpan.segments[0]?.from === target.range.from &&
+        item.physicalSpan.segments[0]?.to === target.range.to))) return null;
   const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   if (target.role === "numericPropertyBase") {
     if (

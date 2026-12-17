@@ -160,6 +160,7 @@ type NumericOperandTarget = {
 
 type ReferencePickTargetCandidate = {
   target: DslReferencePickTarget;
+  exactStructuredMarker?: true;
   /** The syntactic region that identifies this target during broad activation. */
   region: DslReferencePickRange;
 };
@@ -870,7 +871,7 @@ const targetCandidateAt = (
       if (range && range.from === marker.range.from && range.to === marker.range.to) {
         return { target: targetFromExpectation(anchor, {
           expectedGeometryInterface: marker.geometryInterface, role: marker.role, multiplicity: "single"
-        }, range), region: range };
+        }, range), region: range, ...(marker.structuredSlot ? { exactStructuredMarker: true } : {}) };
       }
     }
   }
@@ -902,6 +903,17 @@ const targetCandidateAt = (
   if (authored?.kind === "element") {
     // VS Code snippet tabstops may select the whole token, with the active
     // end exactly on the next comma or closing parenthesis.
+    for (const attr of authored.attrs) {
+      const marker = attr.structuredReferenceMarkers?.find(leaf =>
+        exact.logicalPosition >= leaf.span.start && exact.logicalPosition <= leaf.span.end);
+      if (!marker || marker.physicalSpan.sourceRevision !== source.sourceRevision) continue;
+      const range = physicalRangeForLogical(exact, marker.span, position);
+      if (range && marker.physicalSpan.segments.length === 1 &&
+          marker.physicalSpan.segments[0]?.from === range.from && marker.physicalSpan.segments[0]?.to === range.to)
+        return { target: targetFromExpectation(anchor, {
+          expectedGeometryInterface: marker.geometryInterface, role: "geometry", multiplicity: "single"
+        }, range), region: range, exactStructuredMarker: true };
+    }
     const marker = authored.attrs.find(attr => attr.unassignedReference &&
       exact.logicalPosition >= attr.valueStart && exact.logicalPosition <= attr.valueEnd);
     if (marker?.unassignedReference) {
@@ -1077,6 +1089,10 @@ const targetResolutionForCandidates = (
   exactCandidate: ReferencePickTargetCandidate | null,
   candidates: readonly ReferencePickTargetCandidate[]
 ): DslReferencePickTargetResolution => {
+  // The exact indexed marker is a different authored edit from the old
+  // whole-list picker. Let it win only while the cursor is on its token.
+  if (exactCandidate?.exactStructuredMarker)
+    return { kind: "target", target: targetWithActivation(exactCandidate, exactCandidate.region) };
   if (candidates.length === 0) return { kind: "none" };
 
   const containingOrEmpty = candidates.filter((candidate) => {

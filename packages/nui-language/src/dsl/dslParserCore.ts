@@ -71,7 +71,7 @@ import {
   parseModifierWidthValue
 } from "./dslModifierAuthoring";
 import { dslStatementKeywords } from "./dslStatementKeywords";
-import { UNASSIGNED_GEOMETRY_REFERENCE_TOKEN, unassignedReferenceForOrdinaryArgument } from "./dslUnassignedReference";
+import { UNASSIGNED_GEOMETRY_REFERENCE_TOKEN, structuredReferenceMarkersFor, unassignedReferenceForOrdinaryArgument } from "./dslUnassignedReference";
 
 export { dslStatementKeywordCompletions, dslStatementKeywords } from "./dslStatementKeywords";
 
@@ -1191,7 +1191,10 @@ export const blockFrameKind = (statement: DslStatement): BlockFrame["kind"] | nu
   return null;
 };
 
-const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnostic[]) => {
+const applyBlockStructure = (
+  statements: DslStatement[], diagnostics: DslDiagnostic[],
+  sourceMap: ReturnType<typeof createLogicalStatementSourceMap>, logicalByRange: ReadonlyMap<number, LogicalStatement>
+) => {
   const stack: BlockFrame[] = [];
   let hasExample = false;
   const modulesWithExportBlock = new Set<number>();
@@ -1254,14 +1257,16 @@ const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnos
         diagnostics.push(diagnostic(statement.line, "example 内ではこの文を使用できません。", "example-invalid-statement"));
       }
     }
-    if (statement.kind === "element" && statement.attrs.some(attr => attr.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) &&
+    if (statement.kind === "element" && statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) &&
         stack.every(frame => frame.kind === "group")) {
+      const logical = logicalByRange.get(statement.documentRange.from);
       let marked = false;
       for (const attr of statement.attrs) {
         const reference = unassignedReferenceForOrdinaryArgument(statement, attr);
-        if (!reference) continue;
-        attr.unassignedReference = reference;
-        marked = true;
+        if (reference) { attr.unassignedReference = reference; marked = true; }
+        if (!logical) continue;
+        const markers = structuredReferenceMarkersFor(statement, attr, span => physicalSpanForLogicalRange(sourceMap, logical, span));
+        if (markers) { attr.structuredReferenceMarkers = markers; marked = true; }
       }
       if (marked) unassignedReferenceStatementIndexes.push(index);
     }
@@ -1772,7 +1777,7 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     }
     statements.splice(0, statements.length, ...projected);
   }
-  const unassignedReferenceStatementIndexes = applyBlockStructure(statements, diagnostics);
+  const unassignedReferenceStatementIndexes = applyBlockStructure(statements, diagnostics, sourceMap, logicalStatementByRangeFrom);
   for (const statement of statements) if (statement.kind === "element" && statement.extractPart) {
     statement.enclosing = { statementIndex: statement.extractPart.declarationIndex, branch: "then" };
   }

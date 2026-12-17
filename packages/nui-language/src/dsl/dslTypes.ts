@@ -103,6 +103,14 @@ export type DslSpan = {
   end: number;
 };
 
+export type DslStructuredReferenceMarker = {
+  index: number;
+  field?: "point";
+  geometryInterface: "point" | "line" | "path";
+  span: DslSpan;
+  physicalSpan: DslPhysicalSpan;
+};
+
 export type DslAttribute = {
   key: string;
   value: string;
@@ -112,6 +120,10 @@ export type DslAttribute = {
   physicalSpan?: DslPhysicalSpan;
   /** Set only when `value` is empty - see `ScannedArg.rawValueSpan` (dslArgScanner.ts). */
   rawValueSpan?: DslSpan;
+  /** Exact marker leaves of an authored list or knot argument. */
+  structuredReferenceMarkers?: readonly DslStructuredReferenceMarker[];
+  /** Internal binding of an excluded authoring owner, never a formal value. */
+  omitStructuredReferenceMarkersInBinding?: true;
   /** Authored whole-argument draft marker. Its Source text/value span is unchanged. */
   unassignedReference?: {
     kind: "unassignedReference";

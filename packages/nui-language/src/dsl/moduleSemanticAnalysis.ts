@@ -44,7 +44,7 @@ import {
 import { moduleCallEdges, moduleRecursionCycles } from "./moduleCallGraph";
 import { analyzeModuleBody } from "./moduleBodySemantic";
 import { parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
-import { coordinateComponent } from "./dslParameterSpanScanner";
+import { coordinateComponent, splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
 import { projectAuthoredOrdinaryMember, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleRecordFieldExpressionFor, recordDefaultKeyFor, recordValueCollectionIdFor, indexedRecordValueCollectionIdFor, recordFieldContentsCollectionValueIdFor } from "../scalars/recordScalarLowering";
@@ -8406,13 +8406,34 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const outer = statement.payloadSpans.intermediates;
       if (source && outer) for (const [index, knot] of knotSpans(source, outer).entries()) {
         const span = knotField(source, knot, 0);
-        if (!span) continue;
+        if (!span || statement.attrs.some(attr => attr.omitStructuredReferenceMarkersInBinding &&
+          attr.structuredReferenceMarkers?.some(marker => marker.field === "point" && marker.span.start === span.start &&
+            marker.span.end === span.end))) continue;
         const reference = resolveGeometry(statementIndex, null, source.slice(span.start, span.end), span, "point", {
           expectedInterfaceType: "point", allowCoordinate: true, role: "pointReference",
           scalarResolver: reference => resolveSourceScalar(statementIndex, null, reference.name, null, reference.span),
           geometryPropertyResolver: reference => resolveGeometryProperty(statementIndex, null, reference)
         });
         sites.push({ parameterKey: `intermediates:${index}:point`, span, reference });
+      }
+    }
+    // In a structured draft, untouched items must still bind to their
+    // authored types. The ordinary runtime's permissive missing-list warning
+    // isn't sufficient to admit a partial proof or a subsequent Pick edit.
+    for (const attr of statement.attrs) {
+      const markers = attr.structuredReferenceMarkers;
+      const expectedInterfaceType = markers?.[0]?.geometryInterface;
+      if (!expectedInterfaceType || markers?.some(marker => marker.field || marker.geometryInterface !== expectedInterfaceType) ||
+          !markers || !rootSource) continue;
+      const holes = new Map(markers.map(marker => [marker.span.start, marker.span.end]));
+      const point = expectedInterfaceType === "point";
+      for (const span of splitDslTopLevelSpans(rootSource, { start: attr.valueStart + 1, end: attr.valueEnd - 1 }, ",")) {
+        if (span.start === span.end || holes.get(span.start) === span.end) continue;
+        resolveGeometry(statementIndex, null, rootSource.slice(span.start, span.end), span, point ? "point" : "line", {
+          expectedInterfaceType, allowCoordinate: point, role: point ? "pointReference" : "lineReferenceList",
+          scalarResolver: reference => resolveSourceScalar(statementIndex, null, reference.name, null, reference.span),
+          geometryPropertyResolver: reference => resolveGeometryProperty(statementIndex, null, reference)
+        });
       }
     }
     for (const arg of spec.args) {

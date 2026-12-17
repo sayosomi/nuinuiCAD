@@ -95,3 +95,99 @@ it("#2561 never publishes an incomplete formal output or an unproved authoring d
   expect(unproved.unassignedReferenceDraft).toBeUndefined();
   expect(unproved.diagnostics.some(item => item.code === "missing-attribute-value")).toBe(true);
 });
+
+describe("#2570 typed structured reference occurrences", () => {
+  const top = fixture + [
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 30, y: 0)",
+    "line L = segment(start: A, end: B)"
+  ].join("\n") + "\n";
+
+  it("retains authored ordinal, exact CRLF leaves and same-text comment isolation", () => {
+    const text = (top + [
+      "group G {",
+      "  // <?> is not a slot.",
+      "  line W = polyline(points: [",
+      "    <?>, A,",
+      "    <?>,",
+      "  ])",
+      "}"
+    ].join("\n")).replace(/\n/g, "\r\n");
+    const markers = parseDsl(text).statements.flatMap(statement =>
+      statement.attrs.flatMap(attribute => attribute.structuredReferenceMarkers ?? []));
+    expect(markers.map(marker => marker.index)).toEqual([0, 2]);
+    const normalized = text.replace(/\r\n/g, "\n");
+    expect(markers.map(marker => marker.physicalSpan.segments.map(span => normalized.slice(span.from, span.to))))
+      .toEqual([[token], [token]]);
+    expect(markers.map(marker => marker.physicalSpan.segments[0]?.from)).toEqual(
+      [...normalized.matchAll(/<\?>/g)].slice(1).map(match => match.index)
+    );
+  });
+
+  it("preserves exact marked ordinals across a real format-and-reopen cycle", async () => {
+    const { queryDslFormatting } = await import("./dslFormattingQuery");
+    const { compileDslDocument } = await import("./dslDocument");
+    const source = top + "line W=polyline(points:[<?>,A,<?>])\n";
+    const format = (normalizedSource: string) =>
+      [...queryDslFormatting({ normalizedSource, options: { insertSpaces: true, tabSize: 2 } })].reverse()
+        .reduce((text, edit) => text.slice(0, edit.range.from) + edit.newText + text.slice(edit.range.to), normalizedSource);
+    const formatted = format(source);
+    expect(formatted).not.toBe(source);
+    expect(format(formatted)).toBe(formatted);
+    const reopened = compileDslDocument(formatted, { sourceRevision: 17 });
+    expect(reopened.unassignedReferenceDraft).toBeDefined();
+    expect(reopened.statements.flatMap(statement =>
+      statement.attrs.flatMap(attribute => attribute.structuredReferenceMarkers?.map(marker => marker.index) ?? [])))
+      .toEqual([0, 2]);
+    const output = compileDslDocument(formatted, { sourceRevision: 18, sourcePurpose: "formal-output" });
+    expect(output.document).toBeNull();
+    expect(output.unassignedReferenceDraft).toBeUndefined();
+  });
+
+  it("retains ordinary and nominally typed linear siblings of a marked item", async () => {
+    const { compileDslDocument } = await import("./dslDocument");
+    const { parseDslSnapshot } = await import("./dslParser");
+    const normalizedSource = top + [
+      "path P = from(source: L)",
+      "const LineAlias: line = L",
+      "const PathAlias: path = P",
+      "line W = join(paths: [<?>, L, P, LineAlias, PathAlias, <?>])"
+    ].join("\n");
+    const sourceRevision = 11;
+    const parsed = parseDslSnapshot({ normalizedSource, sourceRevision }, true);
+    const compiled = compileDslDocument(normalizedSource, { preparsed: parsed, sourceRevision,
+      assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `fixture:${index}`])) });
+    expect(compiled.unassignedReferenceDraft).toBeDefined();
+    expect(compiled.diagnostics.map(item => item.code)).toEqual([
+      "unassigned-geometry-reference", "unassigned-geometry-reference"
+    ]);
+  });
+
+  it("allows an existing ordinary Group selector alongside a marked mirrorCopy item", async () => {
+    const { compileDslDocument } = await import("./dslDocument");
+    const source = top + [
+      "point Axis = coordinate(x: 0, y: 40)",
+      "group Half {",
+      "  line Child = segment(start: A, end: B)",
+      "}",
+      "line W = mirrorCopy(axis1: A, axis2: Axis, baseLines: [<?>, Half, L])"
+    ].join("\n");
+    const compiled = compileDslDocument(source, { sourceRevision: 12 });
+    expect(compiled.unassignedReferenceDraft).toBeDefined();
+    expect(compiled.diagnostics.map(item => item.code)).toEqual(["unassigned-geometry-reference"]);
+  });
+
+  it.each([
+    ["line W = polyline(points: [<?>, L, <?>])", "module-geometry-type-mismatch"],
+    ["line W = polyline(points: [<?>, Unknown, <?>])", "module-undefined-geometry-reference"],
+    ["line W = join(paths: [<?>, Missing, L])", "module-undefined-geometry-reference"],
+    ["line W = offset(sources: [<?>, A, L], distance: 2, side: @left)", "geometry-reference-type-mismatch"],
+    ["curve W = bezier(start: A, end: B, startAngle: 0, endAngle: 0, startLength: 3, endLength: 3, intermediates: [knot(point: <?>, angle: true, incoming: 2, outgoing: 2)])",
+      "module-scalar-type-mismatch"]
+  ])("does not mistake a different invalid input for a permitted hole: %s", async (line, code) => {
+    const { compileDslDocument } = await import("./dslDocument");
+    const compiled = compileDslDocument(top + line);
+    expect(compiled.unassignedReferenceDraft).toBeUndefined();
+    expect(compiled.diagnostics.map(item => item.code), JSON.stringify(compiled.diagnostics.map(item => item.code))).toContain(code);
+  });
+});

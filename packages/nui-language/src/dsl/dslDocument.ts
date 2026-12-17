@@ -1191,7 +1191,7 @@ export const compileDslDocument = (
       const targets = new Map<number, readonly GraphUnassignedReferenceTarget[]>();
       for (const [index, statement] of authored.statements.entries()) {
         if (statement.kind === "moduleInstance" ? !statement.arguments.some(arg => arg.value === "<?>")
-          : statement.kind !== "element" || !statement.attrs.some(attr => attr.value === "<?>")) continue;
+          : statement.kind !== "element" || !statement.attrs.some(attr => attr.value === "<?>" || attr.structuredReferenceMarkers?.length)) continue;
         const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index);
         if (slots.length) targets.set(index, slots);
       }
@@ -4158,6 +4158,9 @@ export const compileDslDocument = (
   const hasGeneralizedRecordFields = [...sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId.values() ?? []]
     .some(definition => definition.fields.some(field => scalarTypeOfDslValueType(field.type) === null));
   const hasBezierKnots = parsed.statements.some(statement => statement.kind === "element" && statement.type === "bezierCurve" && statement.payloadSpans.intermediates !== undefined);
+  const structuredDraftOwnerLines = new Set(parsed.statements.flatMap(statement =>
+    statement.kind === "element" && statement.attrs.some(attr => attr.omitStructuredReferenceMarkersInBinding) ? [statement.line] : []
+  ));
   const hasDeferredRecordDefaults = Boolean(documentScalarAnalysis?.foreignRecordDefaultSlots?.length || documentScalarAnalysis?.deferredRecordDefaultProjections?.length);
   const hasComputedRecordMembers = [...sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId.values() ?? []]
     .some(definition => definition.computedFields?.length);
@@ -5662,7 +5665,7 @@ export const compileDslDocument = (
     ...(immutableCarryCompilation?.diagnostics ?? []),
     ...scalarAnalysisCompilation.diagnostics,
     ...(moduleScalarCompilation?.diagnostics ?? []),
-    ...(moduleSemanticCompilation?.diagnostics ?? (hasBezierKnots ? sourceSemanticCompilation?.diagnostics : undefined) ?? [])
+    ...(moduleSemanticCompilation?.diagnostics ?? (hasBezierKnots ? sourceSemanticCompilation?.diagnostics : sourceSemanticCompilation?.diagnostics.filter(item => structuredDraftOwnerLines.has(item.line))) ?? [])
   ].concat(!moduleSemanticCompilation && !hasBezierKnots
     ? sourceSemanticCompilation?.diagnostics.filter(item => item.code === EXAMPLE_OCCURRENCE_INACCESSIBLE) ?? []
     : []).map(withDiagnosticPresentation);

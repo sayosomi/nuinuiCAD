@@ -494,14 +494,19 @@ export const compileNumericBindings = ({
         }
       }
       if (statement.kind === "element" && statement.construction === "bezier" && element.type === "bezierCurve") {
+        const omittedKnots = new Set(statement.attrs.flatMap(attr => attr.omitStructuredReferenceMarkersInBinding
+          ? attr.structuredReferenceMarkers?.filter(marker => marker.field === "point").map(marker => marker.index) ?? []
+          : []));
+        let retainedKnotIndex = 0;
         for (const [index, knot] of knots.entries()) {
+          if (omittedKnots.has(index)) continue;
+          const point = element.intermediatePoints[retainedKnotIndex++];
+          if (!point) continue;
           const slots = bezierKnotScalarArguments(knot.args);
           if (!slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, stagedRootScalarReferenceRoles)))) continue;
           const seen = new Map(priorParentKeys);
           for (const slot of slots) {
             if (slots.filter(other => other.key === slot.key).length !== 1) continue;
-            const point = element.intermediatePoints[index];
-            if (!point) continue;
             const parameter = "intermediate:" + point.id + ":" + slot.parameter;
             const key = propertyBindingOccurrenceKey(statementIndex, parameter);
             localArguments.add(parameter);
