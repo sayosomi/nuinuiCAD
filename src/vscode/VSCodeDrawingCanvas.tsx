@@ -357,7 +357,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       });
     });
     const selectedElementId = useCadUiStore((state) => state.selectedElementId);
-    const selectedElementIds = useCadUiStore((state) => state.selectedElementIds);
+    const selectedElementIds = useCadUiStore(useShallow((state) => state.selectedElementIds));
     const selectionAnchorElementId = useCadUiStore((state) => state.selectionAnchorElementId);
     const canvasViewport = useCadUiStore((state) => state.canvasViewport);
     const showCanvasPointNames = useCadUiStore((state) => state.showCanvasPointNames);
@@ -1467,10 +1467,17 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       multiDocumentRuntimePresentation, postCanvasReferenceCopy, sourceText, surfaceFeedbackIncarnationId,
       verifiedLocalFrameGraphAssociation
     ]);
-    const currentCopyPreparation = useMemo(() =>
+    // The single-selection copy input is the ID, not the array that holds it.
+    // Keep the other inputs to prepareOrdinaryCopy responsible for authority changes.
+    const ordinaryCopySelectionId =
       selectedElementId !== null && selectedElementIds.length === 1 && selectedElementIds[0] === selectedElementId
-        ? prepareOrdinaryCopy(selectedElementId) : null,
-    [prepareOrdinaryCopy, selectedElementId, selectedElementIds]);
+        ? selectedElementId : null;
+    const [ordinaryCopySelectionEpoch, advanceOrdinaryCopySelectionEpoch] = useState(0);
+    const currentCopyPreparation = useMemo(() => {
+      // A new selection lifetime invalidates the memo even if the ID returned.
+      void ordinaryCopySelectionEpoch;
+      return ordinaryCopySelectionId === null ? null : prepareOrdinaryCopy(ordinaryCopySelectionId);
+    }, [prepareOrdinaryCopy, ordinaryCopySelectionId, ordinaryCopySelectionEpoch]);
     const selectedGeneratedOccurrence = generatedSelectionSubject.kind === "generated" && generatedHighlight !== null
       ? generatedSelectionSubject : null;
     const nativeGeneratedSelectionDraft = useMemo<CanvasGeneratedSelectionDraft | null>(() => {
@@ -1866,14 +1873,21 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             ? next.generatedCanvasSelectionEligibility?.get(member.identity.runtimeElementId)?.visibilityToken !== member.generatedVisibilityToken
             : next.canvasSelectionEligibleElementIds?.has(member.identity.runtimeElementId) !== true
         ));
-        if (next.selectedElementId !== previous.selectedElementId ||
-          !shallow(next.selectedElementIds, previous.selectedElementIds) ||
-          next.selectionSubject !== previous.selectionSubject ||
+        const selectionChanged = next.selectedElementId !== previous.selectedElementId ||
+          !shallow(next.selectedElementIds, previous.selectedElementIds) || next.selectionSubject !== previous.selectionSubject;
+        if (selectionChanged ||
           !shallow(next.hiddenCanvasLayerIds, previous.hiddenCanvasLayerIds) ||
           next.activePickModeSession !== previous.activePickModeSession ||
           (prepared?.identity.staleGraph && next.showCanvasPoints !== previous.showCanvasPoints) ||
           eligibilityChanged) {
           retireReferenceCopy();
+          // React can batch a real A→B→A selection or an explicit repeat
+          // click into the same rendered ID. Only these semantic boundaries,
+          // not a new equal ID array, ask for another ordinary proof.
+          if (selectionChanged && prepared && !prepared.batch &&
+              !prepared.generatedVisibilityToken && !prepared.identity.staleGraph) {
+            advanceOrdinaryCopySelectionEpoch(epoch => epoch + 1);
+          }
         }
       });
       const stopDocument = useCadDocumentStore.subscribe((next, previous) => {
