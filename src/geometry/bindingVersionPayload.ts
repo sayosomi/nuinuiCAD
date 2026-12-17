@@ -29,6 +29,7 @@ export type RustBindingMutationPayload = {
   }[];
   collectionValues?: readonly ScalarProgramCollection[];
   optionalRecordIterationAuthority?: BindingVersionGraph["optionalRecordIterationAuthority"];
+  moduleRecordIterationAuthority?: BindingVersionGraph["moduleRecordIterationAuthority"];
   immutableForGroups?: readonly {
     ownerStatementId: string;
     carries: readonly {
@@ -164,6 +165,8 @@ export const buildRustBindingMutationPayload = (
     elementSourceOrders,
     ...(elementSourceExecutionUnits ? { elementSourceExecutionUnits } : {}),
     ...(collectionValues?.length ? { collectionValues } : {}),
+    ...(graph.moduleRecordIterationAuthority?.length
+      ? { moduleRecordIterationAuthority: graph.moduleRecordIterationAuthority } : {}),
     ...(graph.optionalRecordIterationAuthority
       ? { optionalRecordIterationAuthority: graph.optionalRecordIterationAuthority } : {}),
     ...(graph.immutableForGroups?.size

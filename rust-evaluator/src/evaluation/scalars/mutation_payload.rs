@@ -1487,6 +1487,7 @@ pub(crate) fn validate_binding_versions_payload(
             "collectionValues",
             "immutableForGroups",
             "optionalRecordIterationAuthority",
+            "moduleRecordIterationAuthority",
         ],
         "binding versions payload",
     )?;
@@ -1541,6 +1542,53 @@ pub(crate) fn validate_binding_versions_payload(
         .unwrap_or_default();
     let mut optional_record_authority =
         decode_optional_record_iteration_authority(object.get("optionalRecordIterationAuthority"))?;
+    let mut module_record_authority = HashMap::new();
+    if let Some(entries) = object.get("moduleRecordIterationAuthority") {
+        let entries = entries.as_array().ok_or_else(|| {
+            issue(
+                Code::InvalidFieldType,
+                "Module Record authority must be an array",
+            )
+        })?;
+        if entries.is_empty() {
+            return Err(issue(
+                Code::InvalidControlOwner,
+                "empty Module Record authority",
+            ));
+        }
+        for witness in entries {
+            let witness = as_object(witness, "Module Record authority")?;
+            reject_unexpected_fields(
+                witness,
+                &[
+                    "elementId",
+                    "ownerId",
+                    "iterationBindingId",
+                    "parameterValueId",
+                    "instancePath",
+                    "definitionId",
+                    "parameterIndex",
+                    "authoredLoopId",
+                    "callerSourceValueId",
+                    "source",
+                    "sourceOrder",
+                    "typeIdentity",
+                    "numericFields",
+                ],
+                "Module Record authority",
+            )?;
+            let id = string(
+                require_field(witness, "elementId", "Module Record authority")?,
+                "Module Record authority element",
+            )?;
+            if module_record_authority.insert(id, witness).is_some() {
+                return Err(issue(
+                    Code::InvalidControlOwner,
+                    "duplicate Module Record authority",
+                ));
+            }
+        }
+    }
     // The generic RecordMap decoder does not retain the normalized binder
     // identity. Inspect it only for the optional singleton proof boundary.
     let record_map_binders: HashMap<_, _> = if optional_record_authority.owners.is_empty() {
@@ -2233,6 +2281,60 @@ pub(crate) fn validate_binding_versions_payload(
         let record_projection = element
             .get("iterationRecordProjection")
             .map(|projection| {
+                if module_execution_owner {
+                    let invalid = || issue(Code::InvalidControlOwner, "Module Record projection disagrees with its call-site authority");
+                    let id = element_id.as_str();
+                    let witness = module_record_authority.remove(id).ok_or_else(invalid)?;
+                    let get = |name| witness.get(name).and_then(Value::as_str).ok_or_else(invalid);
+                    let path = witness.get("instancePath").and_then(Value::as_array)
+                        .filter(|path| path.len() == 1).and_then(|path| path[0].as_str()).ok_or_else(invalid)?;
+                    let encode = |parts: &[&str]| encode_identity_tuple(&parts.iter().map(|part| (*part).to_owned()).collect::<Vec<_>>());
+                    let authored_loop = get("authoredLoopId")?;
+                    let tuple = encode(&[path, authored_loop]);
+                    let parameter = witness.get("parameterIndex").and_then(Value::as_u64).ok_or_else(invalid)?;
+                    let parameter_tail = format!("{}:parameter:{parameter}", get("definitionId")?);
+                    let parameter_id = get("parameterValueId")?;
+                    let caller_id = get("callerSourceValueId")?;
+                    let nominal = get("typeIdentity")?;
+                    let source_order = witness.get("sourceOrder").and_then(Value::as_f64)
+                        .filter(|order| order.is_finite() && *order >= 0.0 && *order < exit_source_order as f64).ok_or_else(invalid)?;
+                    let expected_fields = witness.get("numericFields").and_then(Value::as_array)
+                        .filter(|fields| !fields.is_empty()).ok_or_else(invalid)?;
+                    if owner_statement_id != format!("module-owner:{tuple}")
+                        || iteration_binding_id != format!("module-iteration:{tuple}")
+                        || scope_id != format!("module-instance-scope:{}", encode(&[path, &format!("for:{authored_loop}")]))
+                        || get("ownerId")? != owner_statement_id || get("iterationBindingId")? != iteration_binding_id
+                        || id != format!("module-runtime:{}", encode(&["moduleBody", path, authored_loop]))
+                        || element.get("parentGroupId").and_then(Value::as_str) != Some(format!("module-runtime:{}", encode(&["moduleInstance", path])).as_str())
+                        || parameter_id != format!("module-collection:{}", encode(&[path, &parameter_tail]))
+                        || element.get("iterationSourceValueId").and_then(Value::as_str) != Some(parameter_id)
+                        || element.get("iterationSource").and_then(Value::as_str) != Some(get("source")?)
+                        || element.get("iterationSourceOrder").and_then(Value::as_f64) != Some(source_order)
+                        || projection.get("typeIdentity").and_then(Value::as_str) != Some(nominal)
+                        || projection.get("optionalMemberValueIds").is_some()
+                        || !matches!(collection_values.iter().find(|node| node.value_id == parameter_id).map(|node| &node.value),
+                            Some(ValidatedScalarProgramCollectionValue::Alias(target)) if target == caller_id)
+                    {
+                        return Err(invalid());
+                    }
+                    // Root projection checks still validate the actual literal and the same
+                    // canonical field identifiers; only the verified parameter edge is followed.
+                    let mut caller = (*element).clone();
+                    caller.as_object_mut().ok_or_else(invalid)?.insert("iterationSourceValueId".into(), Value::String(caller_id.to_owned()));
+                    let decoded = decode_record_iteration_projection(
+                        &caller, projection, &iteration_binding_id, &collection_values,
+                        &mut optional_record_authority, &record_map_binders,
+                    )?;
+                    let seen: HashSet<_> = decoded.fields.iter().map(|(_, field)| field.field_index).collect();
+                    let requested: HashSet<_> = expected_fields.iter().filter_map(Value::as_u64).map(|index| index as usize).collect();
+                    if seen != requested || requested.len() != expected_fields.len()
+                        || decoded.fields.iter().any(|(_, field)| field.r#type != ScalarType::Number
+                            || field.field_path.as_ref().is_some_and(|path| path.len() != 1))
+                    {
+                        return Err(invalid());
+                    }
+                    return Ok(decoded);
+                }
                 if module_execution_owner
                     || owner_statement_id != element_id
                     || iteration_binding_id != format!("binding:iteration:{element_id}")
@@ -2412,6 +2514,12 @@ pub(crate) fn validate_binding_versions_payload(
                 "record iteration projection has no validated owner",
             ));
         }
+    }
+    if !module_record_authority.is_empty() {
+        return Err(issue(
+            Code::InvalidControlOwner,
+            "unused Module Record authority",
+        ));
     }
     if !optional_record_authority.owners.is_empty() {
         return Err(issue(

@@ -95,6 +95,8 @@ export type BindingVersionGraph = {
    * contract, not a version timeline and is deliberately separate from the
    * retired let/set mutation model. */
   immutableForGroups?: ReadonlyMap<string, ImmutableForGroupPlan>;
+  /** Compiler-resolved caller edges for direct required Record field reads in Module loops. */
+  moduleRecordIterationAuthority?: readonly ModuleRecordIterationAuthority[];
   /** Independently resolved Source authority for optional root Record projections. */
   optionalRecordIterationAuthority?: {
     owners: readonly {
@@ -106,6 +108,22 @@ export type BindingVersionGraph = {
     }[];
     schemas: readonly { typeIdentity: string; requiredNumericFields: readonly number[] }[];
   };
+};
+
+export type ModuleRecordIterationAuthority = {
+  elementId: string;
+  ownerId: string;
+  iterationBindingId: string;
+  parameterValueId: string;
+  instancePath: readonly string[];
+  definitionId: string;
+  parameterIndex: number;
+  authoredLoopId: string;
+  callerSourceValueId: string;
+  source: string;
+  sourceOrder: number;
+  typeIdentity: string;
+  numericFields: readonly number[];
 };
 
 export type ImmutableForGroupCarry = {

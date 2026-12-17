@@ -256,6 +256,15 @@ fn owns_record_iteration_field(
     let Some(mut consumer) = elements_by_id.get(consumer_id).copied() else {
         return false;
     };
+    // Module Record authority is limited to the direct drawable consumer;
+    // the validated owner must not leak a field to ancestors or siblings.
+    if versions
+        .for_group_owners_by_element_id
+        .get(field.owner_id)
+        .is_some_and(|owner| owner.module_execution_owner)
+    {
+        return consumer.get("parentGroupId").and_then(Value::as_str) == Some(field.owner_id);
+    }
     let mut visited = HashSet::from([consumer_id]);
     let mut owns_field = false;
     while let Some(parent) = consumer.get("parentGroupId") {
@@ -365,7 +374,15 @@ fn validate_typed_expression_runtime_targets(
                                 .and_then(|element| element.get("parentGroupId"))
                                 .and_then(Value::as_str)
                                 == Some(field.owner_id);
+                        let module_indirect = record_iteration.versions.is_some_and(|versions| {
+                            versions
+                                .for_group_owners_by_element_id
+                                .get(field.owner_id)
+                                .is_some_and(|owner| owner.module_execution_owner)
+                                && !std::ptr::eq(expression, node)
+                        });
                         if (field.declared_type != &ScalarType::Number && !optional_direct)
+                            || module_indirect
                             || r#type.as_ref() != Some(field.declared_type)
                             || local_binding_ids.contains(&binding_id.as_str())
                             || !record_iteration.versions.is_some_and(|versions| {

@@ -57,7 +57,7 @@ import {
   type BindingId,
   type BindingSeed
 } from "./bindingCatalog";
-import { buildBindingControlMetadata, type BindingControlMetadata, type BindingControlOwner, type ImmutableCollectionCarry, type ImmutableForGroupPlan, type ImmutableGeometryCollectionCarry, type ImmutableGeometryCarryTargetPlan } from "./bindingVersions";
+import { buildBindingControlMetadata, type BindingControlMetadata, type BindingControlOwner, type ModuleRecordIterationAuthority, type ImmutableCollectionCarry, type ImmutableForGroupPlan, type ImmutableGeometryCollectionCarry, type ImmutableGeometryCarryTargetPlan } from "./bindingVersions";
 import type { LexicalScopeIndex } from "./lexicalScopeIndex";
 import {
   lowerScalarProgram,
@@ -175,6 +175,7 @@ export type MaterializedForGroupCollectionSource = {
   iterationElementValueType: DslNonArrayValueType;
   iterationElementType?: ScalarExpressionType;
   rootOptionalPointArgumentValueId?: string;
+  iterationRecordProjection?: Extract<CadElement, { type: "forGroup" }>["iterationRecordProjection"];
 };
 
 type LoweredRootOptionalTextHole = {
@@ -203,6 +204,7 @@ export type ModuleScalarRuntimeCompilation = {
   materializedTextTemplates: readonly MaterializedTextTemplateSource[];
   materializedStylePaintSites: readonly MaterializedStylePaintSite[];
   rootOptionalTextHolesByStatementIndex: ReadonlyMap<number, readonly LoweredRootOptionalTextHole[]>;
+  moduleRecordIterationAuthority: readonly ModuleRecordIterationAuthority[];
   materializedForGroupCollectionSourcesByElementId: ReadonlyMap<ElementId, MaterializedForGroupCollectionSource>;
   materializedConditionalGroupConditions: readonly { elementId: ElementId; expression: TypedScalarExpression }[];
   conditionalOwnerStatementIdByElementId: ReadonlyMap<ElementId, string>;
@@ -3796,8 +3798,61 @@ export const compileModuleScalarRuntime = ({
       };
     });
   const additionalSeeds: BindingSeed[] = [];
+  const requiredModuleRecordReads = new Map<ElementId, {
+    callerSourceValueId: string;
+    parameterIndex: number;
+    fields: Map<number, NonNullable<NonNullable<MaterializedForGroupCollectionSource["iterationRecordProjection"]>["fields"]>[number]>;
+  }>();
+  const requiredModuleRecordSeeds: BindingSeed[] = [];
+  for (const context of contextsByKey.values()) {
+    if (context.parentKey || !contextIsReachable(context)) continue;
+    const sourceDoc = moduleRuntimeContext?.documentFor(context.definitionDocumentId);
+    const defStatements = sourceDoc?.statements ?? statements;
+    for (const body of context.definition.bodyStatements) {
+      if (body.statementKind !== "element" || !moduleBodyStatementIsReachable(context, body)) continue;
+      for (const site of body.scalarExpressions) {
+        const read = site.expression.ast;
+        if (site.parameterKey === null || read.kind !== "referenceAccess" || read.postfix.length !== 1 ||
+            read.postfix[0]?.kind !== "member" || read.postfix[0].optional) continue;
+        const target = site.expression.references.find(ref => ref.span.start === read.span.start && ref.span.end === read.span.end)?.target;
+        if (target?.kind !== "recordField" || target.record.kind !== "recordValueForBinder" ||
+            target.type?.kind !== "number" || (target.fieldPath?.length ?? 1) !== 1 ||
+            target.field.recordStatementId !== target.record.typeIdentity) continue;
+        const record = target.record;
+        const loopBody = context.definition.bodyStatements.find(candidate => candidate.statementId === record.statementId);
+        const loop = loopBody ? defStatements[loopBody.statementIndex] : undefined;
+        const consumer = defStatements[body.statementIndex];
+        if (!loopBody || loop?.kind !== "element" || loop.type !== "forGroup" ||
+            consumer?.enclosing?.statementIndex !== loopBody.statementIndex ||
+            loop.enclosing?.statementIndex !== context.definition.statementIndex || !loop.forSource ||
+            target.record.binderId !== `binding:iteration:${loopBody.statementId}`) continue;
+        const parameter = context.definition.parameters.find(param => param.name === loop.forSource &&
+          param.definitionStatementId === context.definition.statementId);
+        const value = context.instance.parameterBindings.find(binding => binding.parameterIndex === parameter?.parameterIndex)?.value;
+        const source = value?.kind === "collection"
+          ? sourceNamespace?.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(value.targetValueId) : undefined;
+        if (!parameter || value?.kind !== "collection" || value.valueType.kind !== "array" ||
+            value.valueType.elementType.kind !== "record" || value.valueType.elementType.identity !== target.record.typeIdentity ||
+            source?.ownerModuleDefinitionStatementIndex !== null || source.value?.kind !== "literal") continue;
+        const runtime = bodyRuntimeEntry(context, loopBody);
+        const iteration = context.iterations.get(loopBody.statementId);
+        if (!runtime || !iteration) continue;
+        const bindingId = moduleRecordCollectionBinderFieldIdForPath([], iteration.id, [target.field]);
+        const admitted = requiredModuleRecordReads.get(runtime.elementId) ?? {
+          callerSourceValueId: value.targetValueId, parameterIndex: parameter.parameterIndex, fields: new Map()
+        };
+        if (admitted.fields.has(target.field.fieldIndex)) continue;
+        admitted.fields.set(target.field.fieldIndex, { ...target.field, type: { kind: "number" }, bindingId, fieldPath: [target.field] });
+        requiredModuleRecordReads.set(runtime.elementId, admitted);
+        requiredModuleRecordSeeds.push({ id: bindingId, kind: "typed", name: target.fieldName, nameSpan: null,
+          statementIndex: loopBody.statementIndex, sourceOrder: 0, effectiveScopeId: iteration.scopeId,
+          visibility: { kind: "typed", scopeId: iteration.scopeId }, mutability: "const",
+          declaredType: { kind: "number" }, resolutionMode: "preResolvedOnly" });
+      }
+    }
+  }
   const additionalSeedIds = new Set<BindingId>();
-  for (const seed of [...basePreResolvedSeeds, ...moduleSeeds, ...moduleIterationSeeds]) {
+  for (const seed of [...basePreResolvedSeeds, ...moduleSeeds, ...moduleIterationSeeds, ...requiredModuleRecordSeeds]) {
     if (additionalSeedIds.has(seed.id)) continue;
     additionalSeedIds.add(seed.id);
     additionalSeeds.push(seed);
@@ -3853,6 +3908,14 @@ export const compileModuleScalarRuntime = ({
     if (target.kind === "documentBinding") return bindingsById.get(runtimeBindingIdForDocumentTarget(target));
     if (target.kind === "valueForBinder") {
       return valueForBinderBindingFor(target, context);
+    }
+    if (target.kind === "recordField" && target.record.kind === "recordValueForBinder" &&
+        (target.fieldPath?.length ?? 1) === 1) {
+      const authoredLoop = target.record.statementId;
+      const body = context.definition.bodyStatements.find(candidate => candidate.statementId === authoredLoop);
+      const runtime = body ? bodyRuntimeEntry(context, body) : null;
+      const field = runtime ? requiredModuleRecordReads.get(runtime.elementId)?.fields.get(target.field.fieldIndex) : undefined;
+      if (field && field.recordStatementId === target.field.recordStatementId) return bindingsById.get(field.bindingId);
     }
     const info = bindingInfoForTarget(target, context);
     if (info) return bindingsById.get(info.id);
@@ -9415,6 +9478,7 @@ export const compileModuleScalarRuntime = ({
     ...(scalarProgram.collectionValues ?? []).map((value) => value.valueId),
     ...geometryCollectionNodesByValueId.keys()
   ]);
+  const moduleRecordIterationAuthority: ModuleRecordIterationAuthority[] = [];
   const materializedForGroupCollectionSourcesByElementId = new Map<ElementId, MaterializedForGroupCollectionSource>();
   for (const entry of moduleMaterialization.executionStatements) {
     if (entry.type !== "forGroup" || entry.runtimeIdentity?.kind !== "moduleBody") continue;
@@ -9475,10 +9539,24 @@ export const compileModuleScalarRuntime = ({
     const iterationSourceValueId = collectionValueIdFor(sourceValueId, context);
     if (!materializedCollectionValueIds.has(iterationSourceValueId)) continue;
     const iterationElementType = scalarExpressionTypeOfDslValueType(valueType.elementType);
+    const recordRead = requiredModuleRecordReads.get(entry.runtimeElementId);
+    const typeIdentity = valueType.elementType.kind === "record" ? valueType.elementType.identity : undefined;
+    const iteration = context.iterations.get(body.statementId);
+    const fields = typeIdentity && recordRead && iteration ? [...recordRead.fields.values()] : undefined;
+    if (fields && typeIdentity && recordRead && iteration) moduleRecordIterationAuthority.push({
+      elementId: entry.runtimeElementId, ownerId: moduleOwnerIdFor(context.path, body.statementId),
+      iterationBindingId: iteration.id, parameterValueId: iterationSourceValueId,
+      instancePath: context.path, definitionId: context.definition.statementId,
+      parameterIndex: recordRead.parameterIndex, authoredLoopId: body.statementId,
+      callerSourceValueId: recordRead.callerSourceValueId, source: entry.statement.forSource,
+      sourceOrder: executionPositionForValue(context.path, sourceStatementIndex),
+      typeIdentity, numericFields: fields.map(field => field.fieldIndex)
+    });
     materializedForGroupCollectionSourcesByElementId.set(entry.runtimeElementId, {
       iterationSourceValueId,
       iterationSourceOrder: executionPositionForValue(context.path, sourceStatementIndex),
       iterationElementValueType: valueType.elementType,
+      ...(fields && typeIdentity ? { iterationRecordProjection: { typeIdentity, fields } } : {}),
       ...(iterationElementType ? { iterationElementType } : {}),
       ...(rootOptionalPointArgumentValueId !== undefined ? { rootOptionalPointArgumentValueId } : {})
     });
@@ -10093,6 +10171,7 @@ export const compileModuleScalarRuntime = ({
     materializedTextTemplates,
     materializedStylePaintSites,
     rootOptionalTextHolesByStatementIndex,
+    moduleRecordIterationAuthority,
     materializedForGroupCollectionSourcesByElementId,
     materializedConditionalGroupConditions,
     conditionalOwnerStatementIdByElementId,

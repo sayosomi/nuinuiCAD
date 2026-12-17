@@ -1,3 +1,5 @@
+import { buildRecordImport } from "./issue1439Support";
+import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { moduleRecordCollectionBinderFieldIdForPath } from "@nuinuicad/nui-language";
 import * as optionalIterationMembers from "../src/geometry/optionalIterationMembers";
 import { renderHook, waitFor } from "@testing-library/react";
@@ -356,6 +358,105 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "instance One = Scan(items: [(1, 2)])"
     ].join("\n");
     expect(() => fixtureFromSource(source, true)).toThrow("module-undefined-geometry-reference");
+  });
+
+  it("#2519 reads exact named required Record arguments without borrowing a sibling instance", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1", "record Pair(x: number)", "const A: Pair = Pair(x: 7)", "const B: Pair = Pair(x: 23)",
+      "const forward: Pair[] = [A, B]", "const reverse: Pair[] = [B, A]", "const empty: Pair[] = []",
+      "module Scan(items: Pair[]) {", "  for item in items {",
+      "    point Mark = coordinate(x: item.x, y: 0)", "  }", "}",
+      "instance One = Scan(items: forward)", "instance Two = Scan(items: reverse)",
+      "instance Empty = Scan(items: empty)"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    const { reference, rust, options } = await evaluateBoth(fixture);
+    const loops = fixture.elements.filter(element => element.type === "forGroup");
+    expect(loops).toHaveLength(3);
+    for (const result of [reference, rust]) {
+      for (const [index, expected] of [[0, [7, 23]], [1, [23, 7]], [2, []]] as const) {
+        const mark = fixture.elements.find(element => element.parentGroupId === loops[index]?.id && element.type === "freePoint");
+        if (!mark) throw new Error("missing exact Module loop body");
+        expect(result.forGroupGeneratedRows.filter(row => row.templateElementId === mark.id)
+          .map(row => {
+            const point = result.computedGeometry.get(row.generatedElementId);
+            return point?.kind === "point" ? point.x : null;
+          })).toEqual(expected);
+      }
+      expect(result.errors).toEqual([]);
+    }
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    const owners = wire.elements.filter(element => element.type === "forGroup");
+    const values = wire.bindingVersions?.collectionValues ?? [];
+    const first = values.find(entry => entry.valueId === owners[0]?.iterationSourceValueId && entry.kind === "alias");
+    const second = values.find(entry => entry.valueId === owners[1]?.iterationSourceValueId && entry.kind === "alias");
+    if (first?.kind !== "alias" || second?.kind !== "alias") throw new Error("missing instance-specific aliases");
+    const redirected = structuredClone(wire);
+    const edge = redirected.bindingVersions?.collectionValues?.find(entry => entry.valueId === first.valueId);
+    if (edge?.kind !== "alias") throw new Error("missing cloned edge");
+    edge.targetValueId = second.targetValueId;
+    await expect(rustStdio.evaluateInput(redirected)).rejects.toThrow();
+    const escaped = structuredClone(wire);
+    const entries = escaped.scalarExpressionPayload?.numericBindings ?? [];
+    const firstRead = entries.find(entry => entry.elementId === fixture.elements.find(element => element.parentGroupId === owners[0]?.id && element.type === "freePoint")?.id);
+    const secondRead = entries.find(entry => entry.elementId === fixture.elements.find(element => element.parentGroupId === owners[1]?.id && element.type === "freePoint")?.id);
+    if (firstRead?.typedExpression?.kind !== "reference" || secondRead?.typedExpression?.kind !== "reference") {
+      throw new Error("missing exact per-instance field reads");
+    }
+    firstRead.typedExpression.bindingId = secondRead.typedExpression.bindingId;
+    await expect(rustStdio.evaluateInput(escaped)).rejects.toThrow(/inactive owner/);
+    const indirect = structuredClone(wire);
+    const original = indirect.scalarExpressionPayload?.numericBindings?.find(entry => entry.elementId === firstRead.elementId);
+    if (original?.typedExpression?.kind !== "reference") throw new Error("missing direct field root");
+    const left = original.typedExpression;
+    original.typedExpression = {
+      kind: "binary", operator: "+", left,
+      right: { kind: "numberLiteral", value: 0, type: { kind: "number" }, span: left.span },
+      type: { kind: "number" }, span: left.span
+    };
+    await expect(rustStdio.evaluateInput(indirect)).rejects.toThrow(/inactive owner/);
+  });
+
+  it("#2519 refuses a same-shaped but different nominal caller Record", () => {
+    expect(() => fixtureFromSource([
+      "nui 1", "record Pair(x: number)", "record Other(x: number)",
+      "const A: Other = Other(x: 7)", "const caller: Other[] = [A]",
+      "module Scan(items: Pair[]) {", "  for item in items {",
+      "    point Mark = coordinate(x: item.x, y: 0)", "  }", "}",
+      "instance Wrong = Scan(items: caller)"
+    ].join("\n"), true)).toThrow(/array-argument-type-mismatch/);
+  });
+
+  it("#2519 uses the nominal identity of an imported Record and Module", async () => {
+    const source = [
+      "nui 1", 'import "./parts.nui" as lib',
+      "const A: lib::Pair = lib::Pair(x: 7)", "const B: lib::Pair = lib::Pair(x: 23)",
+      "const caller: lib::Pair[] = [A, B]", "instance Use = lib::Scan(items: caller)"
+    ].join("\n");
+    const library = [
+      "nui 1", "export record Pair(x: number)", "export module Scan(items: Pair[]) {",
+      "  for item in items {", "    point Mark = coordinate(x: item.x, y: 0)", "  }", "}"
+    ].join("\n");
+    // Prove the public imported nominal type and Module call without a selected field.
+    const fixed = await buildRecordImport(source, { "parts.nui": library.replace("item.x", "43") }, undefined, true);
+    expect(fixed.errors).toEqual([]);
+    expect(fixed.compiled.bindingVersions?.moduleRecordIterationAuthority).toBeUndefined();
+    const { compiled, errors } = await buildRecordImport(source, { "parts.nui": library }, undefined, true);
+    expect(errors).toEqual([]);
+    if (!compiled.document || !compiled.statementMap || compiled.majorVersion === null) throw new Error("missing canonical imported fixture");
+    const options = buildEvaluationOptions({ compiledDocument: { ...compiled, document: compiled.document,
+      statementMap: compiled.statementMap, majorVersion: compiled.majorVersion } });
+    const elements = compiled.document.elements;
+    const wire = buildRustEvaluationInput(elements, options);
+    expect(wire.bindingVersions?.moduleRecordIterationAuthority).toHaveLength(1);
+    for (const payload of [evaluateElementsReferencePayload(elements, options), await rustStdio.evaluateInput(wire)]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(result.forGroupGeneratedRows.map(row => {
+        const point = result.computedGeometry.get(row.generatedElementId);
+        return point?.kind === "point" ? point.x : null;
+      })).toEqual([7, 23]);
+    }
   });
 
   it.each(["generic", "ordered"] as const)("#2496 preserves a required Record alias in the real %s loop", async route => {

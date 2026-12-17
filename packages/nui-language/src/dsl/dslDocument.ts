@@ -6800,6 +6800,9 @@ export const compileDslDocument = (
       };
     });
   }
+  if (bindingVersions && moduleScalarCompilation?.moduleRecordIterationAuthority.length) {
+    bindingVersions.moduleRecordIterationAuthority = moduleScalarCompilation.moduleRecordIterationAuthority;
+  }
   if (bindingVersions && optionalRecordOwners.length) {
     bindingVersions.optionalRecordIterationAuthority = {
       owners: optionalRecordOwners,
