@@ -96,6 +96,110 @@ describe("Module named optional point iteration, real Rust and TS", () => {
     for (const members of ["A, none", "none, A", "none", "A", ""]) await verify(owner, [members]);
     await verify(owner, ["A"], "point[]");
   });
+  it.each([
+    ["root", false], ["root", true], ["local", false], ["local", true]
+  ] as const)("#2535 reads the current optional point in %s (explicit carry: %s)", async (owner, carriesScalar) => {
+    const points = [
+      "nui 1", "point A = coordinate(x: 7, y: 1)", "point B = coordinate(x: 13, y: 2)",
+      owner === "root" ? "point Fallback = coordinate(x: 83, y: 89)" : "point Fallback = coordinate(x: 131, y: 137)"
+    ];
+    for (const [members, coordinates, fallback] of [
+      ["A, none, B", [[7, 1], [83, 89], [13, 2]], "Fallback"],
+      ["A, none, B", [[7, 1], [83, 89], [13, 2]], "83"],
+      ["B, none, A", [[13, 2], [83, 89], [7, 1]], "Fallback"],
+      ["B, none, A", [[13, 2], [83, 89], [7, 1]], "83"],
+      ["", [], "83"],
+      ["none", [[83, 89]], "83"],
+      ["unresolved", [null], "83"],
+      // Existing Module publication is atomic on a failed body. The same
+      // missing member does not clear the next root occurrence.
+      ["unresolved, none", owner === "root" ? [null, [83, 89]] : [null, null], "83"],
+      ["A, B", [[7, 1], [13, 2]], "1 / 0"],
+      ["none", [null], "1 / 0"]
+    ] as const) {
+      const body = [
+        "for item in items" + (carriesScalar ? " carry count: number = 0" : "") + " {",
+        `  const selected: point = item ?? ${fallback === "Fallback" ? fallback : `coordinate(x: ${fallback}, y: 89)`}`,
+        "  point Mark = offset(from: selected, dx: 0, dy: 0)",
+        ...(carriesScalar ? ["  next count = count + 1"] : []), "}"
+      ];
+      const intro = [...points, ...(members.includes("unresolved") ? ["const unresolved: point? = none"] : [])];
+      const source = owner === "root" ? [...intro, `const items: point?[] = [${members}]`, ...body] :
+        [...intro, `const supplied: point?[] = [${members}]`, "module Scan(items: point?[]) {",
+          "  point Fallback = coordinate(x: 83, y: 89)", ...body.map(text => "  " + text), "}", "instance S = Scan(items: supplied)"];
+      const f = fixtureFromSource(source.join("\n"), true);
+      const doc = f.compiled!.doc;
+      const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+      expect(prepareRustEvaluation(f.elements, options).rustEligible).toBe(true);
+      for (const output of [evaluateElementsReferencePayload(f.elements, options),
+        await rust.evaluateInput(buildRustEvaluationInput(f.elements, options))]) {
+        const result = evaluationPayloadToResult(output);
+        const rows = result.forGroupGeneratedRows;
+        expect(rows.map(row => row.iterationIndex)).toEqual(coordinates.map((_, index) => index));
+        expect(rows.map(row => {
+          const point = result.computedGeometry.get(row.generatedElementId);
+          return point?.kind === "point" ? [point.x, point.y] : null;
+        })).toEqual(coordinates);
+        if (members === "none" && fallback === "1 / 0") {
+          expect(result.errors.length + result.geometryValueErrors.length).toBeGreaterThan(0);
+        } else if (!members.includes("unresolved")) {
+          expect(result.errors).toEqual([]);
+          expect(result.geometryValueErrors).toEqual([]);
+        }
+      }
+    }
+  });
+
+  it.each(["root", "local"] as const)("#2535 isolates same-name binders and the following required binder in %s", async (owner) => {
+    const inputs = [
+      "point A = coordinate(x: 7, y: 1)",
+      "point B = coordinate(x: 13, y: 2)",
+      "const first: point?[] = [A, none]",
+      "const second: point?[] = [none, B]",
+      "const required: point[] = [B, A]"
+    ];
+    const loop = (collection: string, selection: string, marker: string) => [
+      `for item in ${collection} {`,
+      `  const selected: point = ${selection}`,
+      `  point ${marker} = offset(from: selected, dx: 0, dy: 0)`,
+      "}"
+    ];
+    const body = ["point Fallback = coordinate(x: 83, y: 89)",
+      ...loop("first", "item ?? Fallback", "First"),
+      ...loop("second", "item ?? Fallback", "Second"),
+      ...loop("required", "item", "Required")];
+    const source = owner === "root" ? ["nui 1", ...inputs, ...body] : [
+      "nui 1", ...inputs,
+      "module Scan(items: point?[]) {",
+      "  point Fallback = coordinate(x: 83, y: 89)",
+      ...loop("items", "item ?? Fallback", "Mark").map(line => "  " + line), "}",
+      "module RequiredScan(items: point[]) {",
+      ...loop("items", "item", "Mark").map(line => "  " + line), "}",
+      "instance First = Scan(items: first)", "instance Second = Scan(items: second)",
+      "instance Required = RequiredScan(items: required)"
+    ];
+    const f = fixtureFromSource(source.join("\n"), true);
+    const doc = f.compiled!.doc;
+    const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+    expect(prepareRustEvaluation(f.elements, options).rustEligible).toBe(true);
+    for (const output of [evaluateElementsReferencePayload(f.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(f.elements, options))]) {
+      const result = evaluationPayloadToResult(output);
+      expect(result.errors).toEqual([]);
+      expect(result.geometryValueErrors).toEqual([]);
+      const grouped = new Map<string, (readonly [number, number, number] | null)[]>();
+      for (const row of result.forGroupGeneratedRows) {
+        const point = result.computedGeometry.get(row.generatedElementId);
+        const points = grouped.get(row.forGroupId) ?? [];
+        points.push(point?.kind === "point" ? [row.iterationIndex, point.x, point.y] : null);
+        grouped.set(row.forGroupId, points);
+      }
+      expect([...grouped.values()]).toEqual([
+        [[0, 7, 1], [1, 83, 89]], [[0, 83, 89], [1, 13, 2]], [[0, 13, 2], [1, 7, 1]]
+      ]);
+    }
+  });
+
   it("keeps separate imported-instance owners and opposite member order", async () => {
     await verify("imported", ["A, none", "none, B"]);
   });

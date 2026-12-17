@@ -960,15 +960,23 @@ export const evaluateElements = (
 
   type BoundGeometryMember = Exclude<GeometryInputTarget, { kind: "collectionIndex" | "geometryValueMap" }>;
   const activeGeometryMembersByBinderId = new Map<BindingId, BoundGeometryMember>();
-  const withGeometryBinder = <T>(id: BindingId, member: BoundGeometryMember | undefined, evaluate: () => T): T => {
-    const previous = activeGeometryMembersByBinderId.get(id);
+  const explicitNoneGeometryBinders = new Set<BindingId>();
+  const installGeometryBinder = (id: BindingId, member: BoundGeometryMember | undefined, explicitNone: boolean) => {
     if (member) activeGeometryMembersByBinderId.set(id, member);
     else activeGeometryMembersByBinderId.delete(id);
+    if (explicitNone) explicitNoneGeometryBinders.add(id);
+    else explicitNoneGeometryBinders.delete(id);
+  };
+  const withGeometryBinder = <T>(
+    id: BindingId, member: BoundGeometryMember | undefined, evaluate: () => T, explicitNone = false
+  ): T => {
+    const previous = activeGeometryMembersByBinderId.get(id);
+    const previousNone = explicitNoneGeometryBinders.has(id);
+    installGeometryBinder(id, member, explicitNone);
     try {
       return evaluate();
     } finally {
-      if (previous) activeGeometryMembersByBinderId.set(id, previous);
-      else activeGeometryMembersByBinderId.delete(id);
+      installGeometryBinder(id, previous, previousNone);
     }
   };
   // Generated forGroup geometry is addressed by its authored template in the
@@ -1833,7 +1841,19 @@ export const evaluateElements = (
       return;
     }
     if (entry.construction.kind === "coalesce") {
-      evaluateGeometryValueEntry({ ...entry, construction: entry.construction.left }, schedulerSourceOrder, skipLinearAdvance);
+      const { left, right } = entry.construction;
+      if (left.kind === "reference" && left.target.kind === "geometryValueForBinder" &&
+          left.target.geometryType === "point") {
+        const id = left.target.binderId;
+        if (explicitNoneGeometryBinders.has(id)) {
+          evaluateGeometryValueEntry({ ...entry, construction: right }, schedulerSourceOrder, skipLinearAdvance);
+        } else {
+          // A missing live member is not explicit none; do not evaluate the fallback.
+          evaluateGeometryValueEntry({ ...entry, construction: left }, schedulerSourceOrder, skipLinearAdvance);
+        }
+        return;
+      }
+      evaluateGeometryValueEntry({ ...entry, construction: left }, schedulerSourceOrder, skipLinearAdvance);
       if (computedGeometryValues.has(geometryValueOccurrenceKey(entry.occurrence))) return;
       evaluateGeometryValueEntry({ ...entry, construction: entry.construction.right }, schedulerSourceOrder, skipLinearAdvance);
       return;
@@ -2836,6 +2856,8 @@ export const evaluateElements = (
         const member = optionalIterationMemberAt(optionalGeometryMembersForLoop, index);
         return member?.kind === "some" ? member.target : undefined;
       };
+      const geometryMemberIsExplicitNone = (index: number) => optionalGeometryMembersForLoop !== undefined &&
+        optionalIterationMemberAt(optionalGeometryMembersForLoop, index)?.kind === "none";
       if (forGroupElement.iterationSource && forGroupElement.iterationSourceValueId && forGroupElement.iterationElementValueType) {
         const sourceOrder = options.scalarExecutionPositionByElementId?.get((sourceElement ?? element).id) ??
           options.statementInfoByElementId?.get((sourceElement ?? element).id)?.statementIndex ?? 0;
@@ -3638,9 +3660,7 @@ export const evaluateElements = (
           } : {}),
           onIterationStart: (iterationIndex) => {
             if (hasGeometryMembers()) {
-              const member = geometryMemberAt(iterationIndex);
-              if (member) activeGeometryMembersByBinderId.set(iterationBindingId, member);
-              else activeGeometryMembersByBinderId.delete(iterationBindingId);
+              installGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), geometryMemberIsExplicitNone(iterationIndex));
             }
             for (const entry of geometryValueProgram) {
               if (!entry.frameOwnerIds?.includes(mutationOwner.ownerStatementId)) continue;
@@ -3665,7 +3685,7 @@ export const evaluateElements = (
               return withGeometryBinder(iterationBindingId, geometryMemberAt(context.iterationIndex), () => {
                 commitGeometryCollectionCarries();
                 return commitGeometryCarries(incomingBindings);
-              });
+              }, geometryMemberIsExplicitNone(context.iterationIndex));
             }
           } : {})
         }, (statement, context) => {
@@ -3721,7 +3741,7 @@ export const evaluateElements = (
               childAncestorOccurrencePath
             );
             evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
-          });
+          }, geometryMemberIsExplicitNone(context.iterationIndex));
           return "completed";
         });
         // Ordered scalar declarations run before their generated drawable.
@@ -3820,7 +3840,7 @@ export const evaluateElements = (
           commitGeometryCollectionCarries();
           commitGeometryCarries();
           if (localLoopCapture && geometryWitness) checkedGeometryMember = isCurrentGeometryWitness(iterationIndex);
-        });
+        }, geometryMemberIsExplicitNone(iterationIndex));
         if (localLoopCapture) {
           if (geometryWitness && !checkedGeometryMember) localLoopCapture.finish("aborted");
           const witness = { route: "generic", terminal: "retired" } as const;
@@ -4749,6 +4769,9 @@ export const evaluateElements = (
           }
           const coalesce = geometryValueCoalesceNodeAtPath(entry.construction, path);
           if (!coalesce) continue;
+          // An iteration-dependent presence is resolved by the frame, not a
+          // once-per-document controller before the binder is live.
+          if (coalesce.left.kind === "reference" && coalesce.left.target.kind === "geometryValueForBinder") continue;
           evaluateGeometryValueEntry({ ...entry, construction: coalesce.left });
           const selected = computedGeometryValues.has(geometryValueOccurrenceKey(entry.occurrence));
           conditionalBranchSelections.set(candidate.controllerId, selected ? "left" : "right");

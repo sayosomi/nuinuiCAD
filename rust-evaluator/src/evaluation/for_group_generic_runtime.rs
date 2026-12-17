@@ -132,8 +132,16 @@ impl<'a> GenericForGroupRuntime<'a> {
 
         let iteration_binding_id = format!("binding:iteration:{template_for_group_id}");
         let previous_geometry_binder = state.geometry_value_binders.remove(&iteration_binding_id);
+        let previous_none = state
+            .explicit_none_geometry_binders
+            .remove(&iteration_binding_id);
         let ancestor_record_field_count = self.record_fields.len();
         for (iteration_index, variable_value) in iteration_values.iter().copied().enumerate() {
+            if geometry_members.is_explicit_none(iteration_index) {
+                state
+                    .explicit_none_geometry_binders
+                    .insert(iteration_binding_id.clone());
+            }
             if let Some(member) = geometry_members.take_target(iteration_index) {
                 state
                     .geometry_value_binders
@@ -217,6 +225,9 @@ impl<'a> GenericForGroupRuntime<'a> {
                 );
             }
             let active_geometry = state.geometry_value_binders.remove(&iteration_binding_id);
+            state
+                .explicit_none_geometry_binders
+                .remove(&iteration_binding_id);
             if observing == local_loop_inspection::Observation::Selected {
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     request.generic_retire(
@@ -257,6 +268,11 @@ impl<'a> GenericForGroupRuntime<'a> {
             }
         }
         self.record_fields.truncate(ancestor_record_field_count);
+        if previous_none {
+            state
+                .explicit_none_geometry_binders
+                .insert(iteration_binding_id.clone());
+        }
         if let Some(previous) = previous_geometry_binder {
             state
                 .geometry_value_binders
