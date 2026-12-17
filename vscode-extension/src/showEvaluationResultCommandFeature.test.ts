@@ -1557,6 +1557,33 @@ it.each([["ViaAgain", "4"], ["Polar", "14"]] as const)(
   }
 );
 
+it.each([
+  [3, "from", "Origin", "4", "6"], [4, "from", "Origin", "4", "6"],
+  [5, "start", "Origin", "4", "6"], [5, "end", "Far", "10", "20"]
+] as const)("#2200 S7 reports the selected input of point construction %s %s", async (line, _key, name, x, y) => {
+  const lines = ["nui 1", "point Origin = coordinate(x: 4, y: 6)", "point Far = coordinate(x: 10, y: 20)",
+    "point Offset = offset(from: Origin, dx: 10, dy: 5)", "point Polar = polar(from: Origin, angle: 0, distance: 10)",
+    "point Half = between(start: Origin, end: Far, ratio: 0.5)"];
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    fixture.editor.selection.active = { line, character: lines[line]!.indexOf(name) + 1 };
+    await run();
+    const picker = pickers.at(-1);
+    expect(picker?.items.map(item => [item.label, item.description])).toEqual([
+      [`(${x}, ${y})`, "= Coordinates"], [x, "= x"], [y, "= y"]
+    ]);
+    picker!.select(2);
+    picker!.accept();
+    expect(mocks.clipboard).toHaveBeenLastCalledWith(y);
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]![0].inspectionSelector).toBeUndefined();
+  } finally { await rust.dispose(); }
+});
+
 it("#2200 localizes result rows and forbids fallback, cancelled, or stale copy", async () => {
   const line = "line L = segment(start: (0, 0), end: Operand)";
   const source = ["nui 1", "point Operand = coordinate(x: 4, y: 6)", line].join("\n");

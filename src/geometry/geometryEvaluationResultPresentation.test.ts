@@ -427,3 +427,27 @@ it("#2200 S4 rejects equal-coordinate stage publications or consumer slots with 
     ...use, start: { ...endpoint, elementId: "parallel:start" }
   }]]) }, target)).toBeNull();
 });
+
+it("#2200 S7 refuses a missing, disabled or wrong-identity consumer or source point", () => {
+  const input = { ...point, elementId: "source", x: 4, y: 6 };
+  const consumer = { ...point, elementId: "half", x: 7, y: 13 };
+  const target = { elementId: consumer.elementId, pointId: input.elementId, consumerForm: "between-point" as const,
+    endpoint: "start" as const, sourceRevision: 1, statementIndex: 3, token: { from: 50, to: 56 }, offset: 54 };
+  const result: EvaluationResult = { ...published(),
+    computedGeometry: new Map([["source", input], ["half", consumer]]),
+    preMutationGeometry: new Map([["half", consumer]]),
+    evaluatedElementIds: new Set(["source", "half"]), effectiveEnabledElementIds: new Set(["source", "half"])
+  };
+  const read = segmentPointOperandEvaluationResultRows;
+  expect(read(result, target)).toEqual([
+    { field: "coordinates", value: [4, 6] }, { field: "x", value: 4 }, { field: "y", value: 6 }
+  ]);
+  expect(read({ ...result, preMutationGeometry: new Map() }, target)).toBeNull();
+  expect(read({ ...result, preMutationGeometry: new Map([["half", { ...consumer, elementId: "twin" }]]) }, target)).toBeNull();
+  expect(read({ ...result, computedGeometry: new Map([["half", consumer], ["source", {
+    ...input, elementId: "different source with the same coordinates"
+  }]]) }, target)).toBeNull();
+  expect(read({ ...result, evaluatedElementIds: new Set(["source"]) }, target)).toBeNull();
+  expect(read({ ...result, effectiveEnabledElementIds: new Set(["half"]) }, target)).toBeNull();
+  expect(read({ ...result, conditionInactiveElementIds: new Set(["half"]) }, target)).toBeNull();
+});

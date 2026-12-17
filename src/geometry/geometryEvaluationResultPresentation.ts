@@ -193,6 +193,19 @@ const otherConstructionPointOperandRows = (
   evaluation: EvaluationResult, target: Extract<DslSegmentPointOperandEvaluationResultTarget, { consumerForm: string }>
 ): readonly PointResultRow[] | null => {
   const { consumerForm, elementId, pointId, endpoint } = target;
+  if (consumerForm === "offset-point" || consumerForm === "polar-point" || consumerForm === "between-point") {
+    if (!currentEvaluatedDrawable(evaluation, elementId, ["point"]) ||
+        evaluation.errors.length > maximumErrors ||
+        evaluation.errors.some(error => error.elementId === elementId || error.elementId === pointId)) return null;
+    const terminal = evaluation.preMutationGeometry?.get(elementId);
+    if (terminal?.kind !== "point" || terminal.elementId !== elementId ||
+        !Number.isFinite(terminal.x) || !Number.isFinite(terminal.y)) return null;
+    // This terminal proves mandatory slot resolution, not the operand's coordinates.
+    // Exact slot identity and the required edge were both proven at admission.
+    const input = currentEvaluatedDrawable(evaluation, pointId, ["point"]);
+    return input?.kind === "point" && Number.isFinite(input.x) && Number.isFinite(input.y)
+      ? pointRows(input.x, input.y) : null;
+  }
   const kind = consumerForm === "polar" ? "line" : consumerForm === "arc" ? "arcLine" : "bezierCurve";
   if (!currentEvaluatedDrawable(evaluation, elementId, [kind])) return null;
   const construction = evaluation.preMutationGeometry?.get(elementId);

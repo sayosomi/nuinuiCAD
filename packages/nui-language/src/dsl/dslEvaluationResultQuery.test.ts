@@ -2815,3 +2815,28 @@ describe("#2200 S6 root-only point const aliases and polar values", () => {
     expect(queryDslSegmentPointOperandEvaluationResult(doc, { line: prefix.length + 1, character: line.indexOf(name) })).toBeNull();
   });
 });
+
+it("#2200 S7 requires the selected mandatory point edge independently of other operands", () => {
+  const rows = ["nui 1", "group G {", "  point Origin = coordinate(x: 4, y: 6)",
+    "  point Twin = coordinate(x: 4, y: 6)",
+    "  point Half = between(start: Origin, end: Twin, ratio: 0.5)", "}"];
+  const doc = compiled(rows.join("\r\n"), true);
+  const at = (name: string) => ({ line: 4, character: rows[4]!.indexOf(name) + 1 });
+  const start = queryDslSegmentPointOperandEvaluationResult(doc, at("Origin"));
+  const end = queryDslSegmentPointOperandEvaluationResult(doc, at("Twin"));
+  expect(start).toMatchObject({ consumerForm: "between-point", endpoint: "start" });
+  expect(end).toMatchObject({ consumerForm: "between-point", endpoint: "end" });
+  expect(start!.pointId).not.toBe(end!.pointId);
+  expect(queryDslSegmentPointOperandEvaluationResult(doc, at("between"))).toBeNull();
+  expect(queryDslSegmentPointOperandEvaluationResult(doc, at("start"))).toBeNull();
+  const graph = doc.typedDependencyGraph!;
+  const edges = new Map(graph.directByEndpointId);
+  const key = `element:${start!.elementId}`;
+  const original = edges.get(key)!;
+  const remaining = original.filter(edge => edge.to.kind !== "geometry-stage" || edge.to.ownerId !== start!.pointId);
+  expect(remaining).toHaveLength(original.length - 1);
+  edges.set(key, remaining);
+  const isolated = { ...doc, typedDependencyGraph: { ...graph, directByEndpointId: edges } };
+  expect(queryDslSegmentPointOperandEvaluationResult(isolated, at("Origin"))).toBeNull();
+  expect(queryDslSegmentPointOperandEvaluationResult(isolated, at("Twin"))).toEqual(end);
+});

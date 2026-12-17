@@ -1993,6 +1993,8 @@ type OtherConstructionPointOperand = {
   | { consumerForm: "polar"; endpoint: "start" }
   | { consumerForm: "arc"; endpoint: "center" }
   | { consumerForm: "bezier"; endpoint: "start" | "end" }
+  | { consumerForm: "offset-point" | "polar-point"; endpoint: "from" }
+  | { consumerForm: "between-point"; endpoint: "start" | "end" }
 );
 
 export type DslSegmentPointOperandEvaluationResultTarget = DslPointEvaluationResultTarget &
@@ -2003,6 +2005,9 @@ const pointOperandConstructions = [
   { category: "line", construction: "polar", type: "angleLengthLine", slots: ["start"] },
   { category: "arc", construction: "arc", type: "arcLine", slots: ["center"] },
   { category: "curve", construction: "bezier", type: "bezierCurve", slots: ["start", "end"] },
+  { category: "point", construction: "offset", type: "offsetPoint", slots: ["from"] },
+  { category: "point", construction: "polar", type: "polarOffsetPoint", slots: ["from"] },
+  { category: "point", construction: "between", type: "divisionPoint", slots: ["start", "end"] },
 ] as const;
 
 
@@ -2248,7 +2253,7 @@ export const queryDslSegmentPointOperandEvaluationResult = (
       logical.range.sourceRevision !== revision) return null;
   const hits: Array<{
     index: number; span: DslPointEvaluationResultTarget["token"]; valueSpan: DslSpan;
-    endpoint: "start" | "end" | "center"; name: string; path: SegmentPointReferencePath;
+    endpoint: "start" | "end" | "center" | "from"; name: string; path: SegmentPointReferencePath;
     derived: ReturnType<typeof segmentDerivedPointReference>;
     form: typeof pointOperandConstructions[number];
   }> = [];
@@ -2304,7 +2309,7 @@ export const queryDslSegmentPointOperandEvaluationResult = (
   const { index, endpoint, name, path, derived: authoredDerived, form, valueSpan, span: token } = hit;
   const owner = proveOrdinaryDrawableOwner(compiled, index, form.category, revision, form.construction);
   if (!owner) return null;
-  const key = endpoint === "start" ? "startPoint" : endpoint === "end" ? "endPoint" : "centerPoint";
+  const key = endpoint === "start" ? "startPoint" : endpoint === "end" ? "endPoint" : endpoint === "from" ? "fromPoint" : "centerPoint";
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const sites = analysis?.rootGeometryReferencesByStatementId.get(owner.statementId);
   if (!sites || sites.length > maxInspectionNodes) return null;
@@ -2317,7 +2322,7 @@ export const queryDslSegmentPointOperandEvaluationResult = (
       !reference.nameSpan || !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan)) return null;
   if (authoredDerived) {
     const { ownerRange } = authoredDerived;
-    if (form.construction !== "segment" || endpoint === "center" || key === "centerPoint" ||
+    if (form.construction !== "segment" || (endpoint !== "start" && endpoint !== "end") || (key !== "startPoint" && key !== "endPoint") ||
         reference.role !== "derivedPoint" || reference.valueType !== undefined || target?.kind !== "sourceGeometry" ||
         !sameSpan(reference.nameSpan, { start: valueSpan.start + ownerRange.start, end: valueSpan.start + ownerRange.end })) return null;
     const derived = proveSegmentDerivedPointPublication(compiled, owner, index, target, authoredDerived, name, key, revision);
@@ -2326,7 +2331,7 @@ export const queryDslSegmentPointOperandEvaluationResult = (
   }
   if (reference.role !== "pointReference" || !sameSpan(reference.nameSpan, valueSpan)) return null;
   if (target?.kind === "geometryValue") {
-    if (form.construction !== "segment" || endpoint === "center" || key === "centerPoint" ||
+    if (form.construction !== "segment" || (endpoint !== "start" && endpoint !== "end") || (key !== "startPoint" && key !== "endPoint") ||
         path.length !== 1 || reference.valueType?.kind !== "point") return null;
     const occurrence = proveSegmentPointConstOccurrence(compiled, owner, index, target, name, key, revision);
     return occurrence ? { elementId: owner.elementId, occurrence, endpoint,
@@ -2363,10 +2368,12 @@ export const queryDslSegmentPointOperandEvaluationResult = (
   const destination = compiled.sourceElementsByStatementIndex.get(index);
   if (!point || point.statementId !== target.statementId || !source || !isPointElement(source) ||
       source.type === "materializedPoint" || destination?.type !== form.type) return null;
-  const anchor = key === "centerPoint" && destination.type === "arcLine" ? destination.centerPoint
+  const anchor = key === "fromPoint" && (destination.type === "offsetPoint" || destination.type === "polarOffsetPoint")
+    ? destination.fromPoint
+    : key === "centerPoint" && destination.type === "arcLine" ? destination.centerPoint
     : key === "startPoint" && (destination.type === "line" || destination.type === "angleLengthLine" ||
-      destination.type === "bezierCurve") ? destination.startPoint
-    : key === "endPoint" && (destination.type === "line" || destination.type === "bezierCurve") ? destination.endPoint
+      destination.type === "bezierCurve" || destination.type === "divisionPoint") ? destination.startPoint
+    : key === "endPoint" && (destination.type === "line" || destination.type === "bezierCurve" || destination.type === "divisionPoint") ? destination.endPoint
     : undefined;
   if (anchor?.mode !== "reference" || anchor.pointId !== point.elementId ||
       (anchor.stagePath !== undefined && (anchor.stagePath.length !== 1 || anchor.stagePath[0] !== "final"))) return null;
@@ -2375,11 +2382,26 @@ export const queryDslSegmentPointOperandEvaluationResult = (
   if (compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.has(key)) return null;
   const base = { elementId: owner.elementId, pointId: point.elementId,
     statementIndex: index, sourceRevision: revision, token, offset };
+  if (form.category === "point") {
+    const stageKey = transformationStageKey(point.elementId, undefined, ["final"]);
+    const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`element:${owner.elementId}`);
+    if (!edges || edges.length > maxInspectionNodes ||
+        !edges.some(edge => edge.kind === "geometry" && edge.requiredness === "required" && !edge.activation &&
+          edge.from.kind === "element" && edge.from.id === owner.elementId && edge.from.statementIndex === index &&
+          edge.to.kind === "geometry-stage" && edge.to.id === stageKey && edge.to.ownerId === point.elementId &&
+          edge.to.statementIndex === target.statementIndex && edge.to.occurrenceIndex === undefined &&
+          edge.to.stagePath.length === 1 && edge.to.stagePath[0] === "final")) return null;
+    if (endpoint === "from" && (form.construction === "offset" || form.construction === "polar")) {
+      return { ...base, endpoint, consumerForm: form.construction === "offset" ? "offset-point" : "polar-point" };
+    }
+    return form.construction === "between" && (endpoint === "start" || endpoint === "end")
+      ? { ...base, endpoint, consumerForm: "between-point" } : null;
+  }
   switch (form.construction) {
-    case "segment": return endpoint !== "center" ? { ...base, endpoint } : null;
+    case "segment": return endpoint === "start" || endpoint === "end" ? { ...base, endpoint } : null;
     case "polar": return endpoint === "start" ? { ...base, endpoint, consumerForm: "polar" } : null;
     case "arc": return endpoint === "center" ? { ...base, endpoint, consumerForm: "arc" } : null;
-    case "bezier": return endpoint !== "center" ? { ...base, endpoint, consumerForm: "bezier" } : null;
+    case "bezier": return endpoint === "start" || endpoint === "end" ? { ...base, endpoint, consumerForm: "bezier" } : null;
   }
 };
 
