@@ -2306,6 +2306,19 @@ it("#2168 uses one work cap for nested alias token, AST and exact evidence check
     ...versions, versionsById: wrongBacking
   } }, caret)).toBeNull();
 
+  const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+  const statementId = expected!.owner.statementId;
+  const site = semantic.rootScalarExpressionsByStatementId.get(statementId)!;
+  const properties = site.expression.geometryProperties;
+  const unrelated = { ...properties[0]!, span: { start: 0, end: 1 }, target: null };
+  const withProperties = (geometryProperties: typeof properties) => ({
+    ...doc, moduleSemanticAnalysis: { ...semantic,
+      rootScalarExpressionsByStatementId: new Map(semantic.rootScalarExpressionsByStatementId).set(statementId, {
+        ...site, expression: { ...site.expression, geometryProperties }
+      })
+    }
+  });
+
   // Unselected lazy entries do not provide proof, but reading them still
   // consumes the same budget as the nested proof and authored token walk.
   const lazy = { ...edges[0]!, reference: { ...edges[0]!.reference, lazy: true } };
@@ -2315,6 +2328,13 @@ it("#2168 uses one work cap for nested alias token, AST and exact evidence check
     expect(selected(padded(19_950))?.selector).toEqual(expected!.selector);
     expect(tokenize).toHaveBeenCalledTimes(1);
     tokenize.mockClear();
+    // A scan with no record hit still shares its work with selection.
+    const plus = { line: caret.line, character: lines[5]!.indexOf("+") };
+    expect(queryDslEvaluationResult(withProperties([unrelated]), plus)?.selector?.targetPath).toEqual([]);
+    tokenize.mockClear();
+    expect(queryDslEvaluationResult(withProperties(Array(20_000).fill(unrelated)), plus)).toBeNull();
+    expect(tokenize).not.toHaveBeenCalled();
+    tokenize.mockClear();
     // When edges leave too little space for the initializer's maximum lexical
     // work, even the first tokenizer call is forbidden.
     expect(selected(padded(19_989))).toBeNull();
@@ -2322,6 +2342,41 @@ it("#2168 uses one work cap for nested alias token, AST and exact evidence check
   } finally {
     tokenize.mockRestore();
   }
+});
+
+it("#2168 indexes the same constructor once for distinct authored reads", () => {
+  const lines = ["nui 1", "record Size(value: number)", "record Pair(size: Size)",
+    "const nested: Pair = Pair(size: Size(value: 42))", "const alias: Pair = nested",
+    "const observed: number = nested.size.value + alias.size.value"];
+  const result = compileFreshCanonicalText(lines.join("\n"));
+  if (result.status === "fatal") throw new Error("missing compiler-backed test fixture");
+  const doc = result.doc;
+  const at = (textOffset: number) => ({ line: 5, character: textOffset + 2 });
+  const left = at(lines[5]!.indexOf("value"));
+  const right = at(lines[5]!.lastIndexOf("value"));
+  const leftQuery = queryDslEvaluationResult(doc, left);
+  const rightQuery = queryDslEvaluationResult(doc, right);
+  expect(leftQuery?.selector?.targetPath).toEqual([{ role: "left" }]);
+  expect(rightQuery?.selector?.targetPath).toEqual([{ role: "right" }]);
+  const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+  const rootId = doc.statementMap!.statementIdByStatementIndex!.get(3)!;
+  const root = semantic.rootRecordValuesByStatementId.get(rootId)!;
+  const expression = root.valueExpression;
+  if (expression?.kind !== "constructor") throw new Error("missing actual constructor proof");
+  const constructor = expression.constructor;
+  const field = constructor.fields[0]!;
+  const expanded = (fields: typeof constructor.fields) => ({
+    ...doc, moduleSemanticAnalysis: { ...semantic,
+      rootRecordValuesByStatementId: new Map(semantic.rootRecordValuesByStatementId).set(rootId, {
+        ...root, valueExpression: { ...expression, constructor: { ...constructor, fields } }
+      })
+    }
+  });
+  const unrelated = { ...field, field: { ...field.field, fieldIndex: -1 } };
+  const wide = expanded([...constructor.fields, ...Array<typeof field>(10_200).fill(unrelated)]);
+  expect(queryDslEvaluationResult(wide, left)?.selector).toEqual(leftQuery!.selector);
+  expect(queryDslEvaluationResult(wide, right)?.selector).toEqual(rightQuery!.selector);
+  expect(queryDslEvaluationResult(expanded([...constructor.fields, field]), left)).toBeNull();
 });
 
 describe("#2468 directly authored local range selection proof", () => {

@@ -1,7 +1,7 @@
 import { proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
 import { materializedRuntimeElementId, type ModuleOrigin } from "./moduleMaterialization";
 import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
-import type { ModuleDefinitionSemantic, ModuleInstanceSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
+import type { ModuleDefinitionSemantic, ModuleInstanceSemantic, ModuleRecordConstructorFieldSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
 import { projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVersionIdFor,
   moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
@@ -838,17 +838,16 @@ const sourceRecordFieldReadProof = (
   const properties = site?.expression.geometryProperties;
   const edges = analysis?.graph.edgesByFromBindingId.get(owner.bindingId);
   if (!namespace || !records || !analysis || !map || !semantic || !site || site.parameterKey !== null ||
-      !sameSpan(site.span, initializer) || !properties?.length || properties.length > maxInspectionNodes ||
-      !edges) return undefined;
-  const firstRecord = properties.findIndex(property =>
-    property.target?.kind === "recordField" && property.target.record.kind === "recordValue");
-  if (firstRecord < 0 || !spend(firstRecord + 1 + properties.length + edges.length)) return undefined;
+      !sameSpan(site.span, initializer) || !properties?.length || !edges || !spend(properties.length)) return undefined;
   const spanKey = (span: DslSpan) => `${span.start}:${span.end}`;
   const sites = new Map<string, (typeof properties)[number] | null>();
+  let hasRecord = false;
   for (const property of properties) {
     const key = spanKey(property.span);
     sites.set(key, sites.has(key) ? null : property);
+    if (property.target?.kind === "recordField" && property.target.record.kind === "recordValue") hasRecord = true;
   }
+  if (!hasRecord || !spend(edges.length)) return undefined;
   const edgeCount = new Map<string, number>();
   for (const edge of edges) {
     if (!edge.reference.span || edge.reference.lazy || edge.reference.resolution.kind !== "resolved" ||
@@ -868,6 +867,21 @@ const sourceRecordFieldReadProof = (
   };
   const sameField = (left: RecordFieldIdentity, right: RecordFieldIdentity) =>
     left.recordStatementId === right.recordStatementId && left.fieldIndex === right.fieldIndex;
+  type Constructor = Extract<ModuleRecordValueExpressionSemantic, { kind: "constructor" }>["constructor"];
+  const argumentsByConstructor = new WeakMap<Constructor, ReadonlyMap<number, ModuleRecordConstructorFieldSemantic | null>>();
+  const indexConstructor = (constructor: Constructor) => {
+    const existing = argumentsByConstructor.get(constructor);
+    if (existing) return existing;
+    if (!spend(constructor.fields.length)) return undefined;
+    const indexed = new Map<number, ModuleRecordConstructorFieldSemantic | null>();
+    for (const argument of constructor.fields) {
+      if (argument.field.recordStatementId !== constructor.targetTypeIdentity) continue;
+      const index = argument.field.fieldIndex;
+      indexed.set(index, indexed.has(index) ? null : argument);
+    }
+    argumentsByConstructor.set(constructor, indexed);
+    return indexed;
+  };
   const definitions = new Map<string, ReadonlyMap<number, RecordFieldSemantic | null>>();
   const fieldFor = (field: RecordFieldIdentity): RecordFieldSemantic | undefined => {
     const identity = field.recordStatementId;
@@ -996,10 +1010,11 @@ const sourceRecordFieldReadProof = (
     if (terminal.kind === "constructor") {
       let constructor = terminal.constructor;
       for (const [index, declared] of declaredPath.entries()) {
-        if (constructor.targetTypeIdentity !== declared.identity.recordStatementId || !spend(constructor.fields.length)) return undefined;
-        const argumentsForField = constructor.fields.filter(argument => sameField(declared.identity, argument.field));
-        const argument = argumentsForField[0];
-        if (argumentsForField.length > 1 || (argument && (argument.fieldName !== declared.name ||
+        if (constructor.targetTypeIdentity !== declared.identity.recordStatementId) return undefined;
+        const indexed = indexConstructor(constructor);
+        if (!indexed) return undefined;
+        const argument = indexed.get(declared.fieldIndex);
+        if (argument === null || (argument && (argument.fieldName !== declared.name ||
             argument.expectedType.kind !== declared.type.kind))) return undefined;
         if (index !== declaredPath.length - 1) {
           const nested = argument?.valueExpression;
@@ -2443,7 +2458,7 @@ export const queryDslEvaluationResult = (
         if (!optional(node)) return false;
         requiresPublicBinding = true;
         return true;
-      } : undefined, recordFieldAt, maxInspectionNodes, recordFieldAt ? chargeRecordWork : undefined);
+      } : undefined, recordFieldAt, maxInspectionNodes, recordWork < maxInspectionNodes ? chargeRecordWork : undefined);
     if (!selected) return null;
     if (selected.node.kind === "reference") {
       const site = moduleReferenceAt(selected.node);
