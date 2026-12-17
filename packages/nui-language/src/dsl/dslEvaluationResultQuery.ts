@@ -2020,13 +2020,13 @@ const ordinaryOperandConstructions = [
 
 const ordinaryPointReferenceName = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 
-const segmentPointReferencePath = (source: string) => {
+const ordinaryOperandPath = (source: string) => {
   const path = readDslReferencePath(source);
   if (path.kind !== "valid" || path.end !== source.length) return null;
   const { absolute, segments } = path.path;
   // The published segment witness resolves prefixes independently. Bound that
   // traversal to the existing inspection budget, including its repeated prefixes.
-  if (segments.length ** 2 > maxInspectionNodes || (absolute && segments.length === 1) ||
+  if (segments.length ** 2 > maxInspectionNodes ||
       !segments.every(part => ordinaryPointReferenceName.test(part)) ||
       `${absolute ? "::" : ""}${segments.join("::")}` !== source) return null;
   return path.path;
@@ -2259,6 +2259,33 @@ const hasRequiredFinalOperand = (compiled: CompiledDslDocument, consumerId: stri
       edge.to.stagePath.length === 1 && edge.to.stagePath[0] === "final");
 };
 
+const resolveOrdinaryOperandDeclaration = (
+  compiled: CompiledDslDocument, namespace: NonNullable<CompiledDslDocument["sourceLexicalNamespace"]>,
+  index: number, path: NonNullable<ReturnType<typeof ordinaryOperandPath>>, revision: number
+) => {
+  const { scopeIndex } = namespace;
+  const { lookup, segments } = resolveSourceLexicalPathSegments(namespace, index, path, { authoredRolePath: true });
+  if (lookup.kind !== "resolved" || segments.length !== path.segments.length ||
+      segments.at(-1) !== lookup.declaration ||
+      (path.absolute && segments[0]!.scopeId !== scopeIndex.rootScopeId)) return null;
+  for (let part = 0; part < segments.length - 1; part++) {
+    const group = segments[part]!;
+    if (group.kind !== "group") return null;
+    const opener = compiled.statements[group.statementIndex];
+    const childId = sourceNamespaceScopeIdForDeclaration(group);
+    const child = childId ? scopeIndex.scopes.get(childId) : undefined;
+    const member = segments[part + 1]!;
+    if (opener?.kind !== "group" || opener !== group.statement || !opener.opensBlock ||
+        opener.sourceRevision !== revision || !child || child.id !== childId || child.kind !== "group" ||
+        child.parentId !== group.scopeId || child.openingStatementIndex !== group.statementIndex ||
+        compiled.statementMap?.statementIdByStatementIndex?.get(group.statementIndex) !== group.statementId ||
+        scopeIndex.scopeOfStatement.get(group.statementIndex) !== group.scopeId ||
+        member.statement.enclosing?.statementIndex !== group.statementIndex || member.scopeId !== childId ||
+        scopeIndex.scopeOfStatement.get(member.statementIndex) !== childId) return null;
+  }
+  return lookup.declaration.kind === "geometry" ? lookup.declaration : null;
+};
+
 /** Select a supported ordinary construction operand through its exact authored slot. */
 export const queryDslOrdinaryConstructionOperandEvaluationResult = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
@@ -2272,7 +2299,7 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
       logical.range.sourceRevision !== revision) return null;
   const hits: Array<{
     index: number; span: DslPointEvaluationResultTarget["token"]; valueSpan: DslSpan;
-    endpoint: "start" | "end" | "center" | "from" | "line1" | "line2"; name: string; path: ReturnType<typeof segmentPointReferencePath>;
+    endpoint: "start" | "end" | "center" | "from" | "line1" | "line2"; name: string; path: ReturnType<typeof ordinaryOperandPath>;
     derived: ReturnType<typeof segmentDerivedPointReference>;
     form: typeof ordinaryOperandConstructions[number];
   }> = [];
@@ -2290,10 +2317,10 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
       const valueSpan = statement.payloadSpans[endpoint];
       if (attributes.length !== 1 || !attr || !valueSpan ||
           !sameSpan(valueSpan, { start: attr.valueStart, end: attr.valueEnd })) continue;
-      const plainPath = segmentPointReferencePath(attr.value);
+      const plainPath = ordinaryOperandPath(attr.value);
       const derived = !plainPath && form.construction === "segment" ? segmentDerivedPointReference(attr.value) : null;
       const path = plainPath;
-      if ((!path && !derived) || (form.construction !== "segment" && (path?.absolute || path?.segments.length !== 1))) continue;
+      if ((!path && !derived) || (form.construction === "onLine" && (path?.absolute || path?.segments.length !== 1))) continue;
       const projected = physicalSpanForLogicalRange(map, logical, valueSpan);
       const span = projected?.segments[0];
       if (!span || projected.sourceRevision !== revision || projected.segments.length !== 1 ||
@@ -2344,8 +2371,8 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
       reference.coordinate !== null || !reference.nameSpan ||
       !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan)) return null;
   if (lineOperand || implicitLineStart) {
-    if (!path || path.absolute || path.segments.length !== 1 || reference.valueType !== undefined ||
-        !sameSpan(reference.nameSpan, valueSpan)) return null;
+    if (!path || (implicitLineStart && (path.absolute || path.segments.length !== 1)) ||
+        reference.valueType !== undefined || !sameSpan(reference.nameSpan, valueSpan)) return null;
     // The source semantic site requires explicit endpoints. Bare onLine
     // additionally has an existing default-start lowering; it is not a
     // generally resolved Source endpoint and must prove that specific slot.
@@ -2353,9 +2380,9 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
       : (form.construction !== "intersection" || reference.role !== "lineReference" || reference.resolution !== "resolved" ||
         target?.kind !== "sourceGeometry" || target.category !== "line" || target.geometryKind !== "line" ||
         target.pointKey !== undefined || target.stagePath?.length !== 1 || target.stagePath[0] !== "final")) return null;
-    const lookup = resolveSourceLexicalDeclaration(namespace, index, name);
-    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry") return null;
-    const { statementIndex: sourceIndex, statementId, statement: declaration } = lookup.declaration;
+    const lookup = resolveOrdinaryOperandDeclaration(compiled, namespace, index, path, revision);
+    if (!lookup) return null;
+    const { statementIndex: sourceIndex, statementId, statement: declaration } = lookup;
     if (compiled.statements[sourceIndex] !== declaration ||
         (target?.kind === "sourceGeometry" && (target.statementIndex !== sourceIndex || target.statementId !== statementId)) ||
         declaration.kind !== "element" || declaration.exported || declaration.extractPart || declaration.opensBlock) return null;
@@ -2395,28 +2422,10 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
       target.category !== "point" || target.geometryKind !== "point" || target.pointKey !== undefined ||
       target.stagePath?.length !== 1 || target.stagePath[0] !== "final") return null;
   const declaration = compiled.statements[target.statementIndex];
-  const { lookup, segments } = resolveSourceLexicalPathSegments(namespace, index, path, { authoredRolePath: true });
-  if (lookup.kind !== "resolved" || segments.length !== path.segments.length ||
-      segments.at(-1) !== lookup.declaration ||
-      (path.absolute && segments[0]!.scopeId !== rootScope.id)) return null;
-  for (let part = 0; part < segments.length - 1; part++) {
-    const group = segments[part]!;
-    if (group.kind !== "group") return null;
-    const opener = compiled.statements[group.statementIndex];
-    const childId = sourceNamespaceScopeIdForDeclaration(group);
-    const child = childId ? scopeIndex.scopes.get(childId) : undefined;
-    const member = segments[part + 1]!;
-    if (opener?.kind !== "group" || opener !== group.statement || !opener.opensBlock ||
-        opener.sourceRevision !== revision || !child || child.id !== childId || child.kind !== "group" ||
-        child.parentId !== group.scopeId || child.openingStatementIndex !== group.statementIndex ||
-        compiled.statementMap?.statementIdByStatementIndex?.get(group.statementIndex) !== group.statementId ||
-        scopeIndex.scopeOfStatement.get(group.statementIndex) !== group.scopeId ||
-        member.statement.enclosing?.statementIndex !== group.statementIndex || member.scopeId !== childId ||
-        scopeIndex.scopeOfStatement.get(member.statementIndex) !== childId) return null;
-  }
+  const lookup = resolveOrdinaryOperandDeclaration(compiled, namespace, index, path, revision);
   if (declaration?.kind !== "element" || declaration.exported || declaration.extractPart || declaration.opensBlock ||
-      lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" || lookup.declaration.statement !== declaration ||
-      lookup.declaration.statementIndex !== target.statementIndex || lookup.declaration.statementId !== target.statementId) return null;
+      lookup?.statement !== declaration || lookup.statementIndex !== target.statementIndex ||
+      lookup.statementId !== target.statementId) return null;
   const point = proveOrdinaryDrawableOwner(compiled, target.statementIndex, "point", revision, declaration.construction);
   const source = compiled.sourceElementsByStatementIndex.get(target.statementIndex);
   const destination = compiled.sourceElementsByStatementIndex.get(index);
@@ -2436,8 +2445,11 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
   if (compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.has(key)) return null;
   const base = { elementId: owner.elementId, pointId: point.elementId,
     statementIndex: index, sourceRevision: revision, token, offset };
+  const newlyQualified = form.construction === "segment" ? path.absolute && path.segments.length === 1
+    : path.absolute || path.segments.length > 1;
+  if ((form.category === "point" || newlyQualified) &&
+      !hasRequiredFinalOperand(compiled, owner.elementId, index, point.elementId, target.statementIndex)) return null;
   if (form.category === "point") {
-    if (!hasRequiredFinalOperand(compiled, owner.elementId, index, point.elementId, target.statementIndex)) return null;
     if (endpoint === "from" && (form.construction === "offset" || form.construction === "polar")) {
       return { ...base, endpoint, consumerForm: form.construction === "offset" ? "offset-point" : "polar-point" };
     }

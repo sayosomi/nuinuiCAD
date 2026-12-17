@@ -1666,6 +1666,43 @@ it("#2200 S10 shows the line, not the constructed point, for bare onLine through
   } finally { await rust.dispose(); }
 });
 
+it.each([
+  [12, "G::P", ["(8, 9)", "8", "9"]], [13, "::G::P", ["(4, 6)", "4", "6"]],
+  [14, "::R", ["(3, 2)", "3", "2"]], [15, "G::Edge", ["100 mm", "(0, 9)", "(100, 9)"]],
+  [16, "::G::Edge", ["100 mm", "(0, 6)", "(100, 6)"]], [16, "::V", ["65 mm", "(70, -10)", "(70, 55)"]]
+] as const)("#2200 S11 keeps the entire nested and root-qualified ordinary operand (%s, %s)",
+  async (line, name, labels) => {
+    const lines = ["nui 1", "group G {", "  point P = coordinate(x: 4, y: 6)",
+      "  line Edge = segment(start: (0, 6), end: (100, 6))", "}",
+      "point R = coordinate(x: 3, y: 2)", "line V = segment(start: (70, -10), end: (70, 55))",
+      "group Room {", "  group G {", "    point P = coordinate(x: 8, y: 9)",
+      "    line Edge = segment(start: (0, 9), end: (100, 9))", "  }", "  line Polar = polar(start: G::P, angle: 0, length: 10)",
+      "  arc Arc = arc(center: ::G::P, radius: 10, start: 0, end: 90)", "  line Root = segment(start: ::R, end: (0, 0))",
+      "  point Local = intersection(line1: G::Edge, line2: ::V)", "  point Absolute = intersection(line1: ::G::Edge, line2: ::V)",
+      "}"];
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true);
+      request.mockImplementation(input => rust.evaluateInput(input));
+      const column = lines[line]!.indexOf(name);
+      expect(column).toBeGreaterThan(0);
+      for (const offset of [0, 1, name.length]) {
+        fixture.editor.selection.active = { line, character: column + offset };
+        await run();
+        const picker = pickers.at(-1);
+        expect(picker?.items.map(item => item.label).slice(0, 3)).toEqual(labels);
+        picker!.select(1);
+        picker!.accept();
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(labels[1]);
+      }
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(request.mock.calls.every(([input]) => input.inspectionSelector === undefined)).toBe(true);
+    } finally { await rust.dispose(); }
+  }
+);
+
 it("#2200 localizes result rows and forbids fallback, cancelled, or stale copy", async () => {
   const line = "line L = segment(start: (0, 0), end: Operand)";
   const source = ["nui 1", "point Operand = coordinate(x: 4, y: 6)", line].join("\n");

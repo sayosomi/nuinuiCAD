@@ -8354,3 +8354,34 @@ it("#2200 S10 uses the same default-start line with actual TS and Rust and fails
     }
   } finally { await rust.dispose(); }
 });
+
+it("#2200 S11 projects qualified operands of the existing point construction slots in real TS and Rust", async () => {
+  const source = ["nui 1", "group G {", "  point P = coordinate(x: 4, y: 6)",
+    "  point Q = coordinate(x: 14, y: 16)", "}", "group Room {", "  group G {",
+    "    point P = coordinate(x: 8, y: 9)", "  }", "  curve C = bezier(start: G::P, end: ::G::Q)",
+    "  point Off = offset(from: G::P, dx: 10, dy: 5)",
+    "  point Pol = polar(from: ::G::P, angle: 0, distance: 10)",
+    "  point Half = between(start: G::P, end: ::G::Q, ratio: 0.5)", "}"];
+  const fixture = fixtureFromSource(source.join("\r\n"), true);
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const options = optionsFor(fixture);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const results = [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))];
+    for (const payload of results) {
+      const evaluation = evaluationPayloadToResult(payload);
+      for (const [line, spelling, x, y] of [[9, "G::P", 8, 9], [9, "::G::Q", 14, 16], [10, "G::P", 8, 9],
+        [11, "::G::P", 4, 6], [12, "G::P", 8, 9], [12, "::G::Q", 14, 16]] as const) {
+        const target = queryDslSegmentPointOperandEvaluationResult(fixture.compiled!.doc,
+          { line, character: source[line]!.indexOf(spelling) + spelling.length });
+        if (!target) throw new Error("missing qualified ordinary point proof");
+        expect(segmentPointOperandEvaluationResultRows(evaluation, target)).toEqual([
+          { field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }
+        ]);
+      }
+    }
+  } finally { await rust.dispose(); }
+});

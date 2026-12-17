@@ -2639,7 +2639,6 @@ describe("#2200 S2 exact qualified ordinary point-operand admission", () => {
     ["unresolved", ["group G {", "  point Other = coordinate(x: 4, y: 6)", "}"], "G::P"],
     ["ambiguous group", ["group G {", "  point P = coordinate(x: 4, y: 6)", "}",
       "group G {", "  point P = coordinate(x: 10, y: 20)", "}"], "G::P"],
-    ["root-qualified bare point outside this slice", ["point P = coordinate(x: 4, y: 6)"], "::P"],
     ["quoted qualifier", ['group "G" {', "  point P = coordinate(x: 4, y: 6)", "}"], '"G"::P'],
     ["different operand role", ["group G {", "  line L = segment(start: (0, 0), end: (4, 6))", "}"], "G::L#end"]
   ] as const)("fails closed for %s", (_name, declarations, target) => {
@@ -2763,7 +2762,6 @@ describe("#2200 S5 exact extra construction point names", () => {
   });
 
   it.each([
-    [["group G {", "  point P = coordinate(x: 4, y: 6)", "}"], "line Use = polar(start: G::P, angle: 45, length: 20)", "G::P"],
     [["const Alias: point = coordinate(x: 4, y: 6)"], "arc Use = arc(center: Alias, radius: 5, start: 0, end: 90)", "Alias"],
     [["line Base = segment(start: (4, 6), end: (5, 7))"], "curve Use = bezier(start: Base#start, end: (0, 0))", "Base#start"]
   ] as const)("does not enable unapproved cross-products (fixture %#)", (prefix, use, token) => {
@@ -2870,8 +2868,8 @@ it.each([
   [["group Outer {", "  group Inner {", "    point P = coordinate(x: 4, y: 6)", "  }",
     "  group Inner {", "    point P = coordinate(x: 4, y: 6)", "  }", "}"],
   "line Use = segment(start: Outer::Inner::P, end: (0, 0))"],
-  [["group Outer {", "  group Inner {", "    point P = coordinate(x: 4, y: 6)", "  }", "}"],
-  "point Use = offset(from: ::Outer::Inner::P, dx: 1, dy: 1)"],
+  [["group Outer {", "  group Inner {", "    line P = segment(start: (4, 6), end: (14, 6))", "  }", "}"],
+  "point Use = onLine(from: ::Outer::Inner::P, distance: 1)"],
 ] as const)("#2200 S8 fails closed on an ambiguous Group or a different recipe %#", (prefix, line) => {
   const doc = compileDslDocument(["nui 1", ...prefix, line].join("\n"));
   expect(queryDslSegmentPointOperandEvaluationResult(doc, {
@@ -2950,4 +2948,36 @@ it("#2200 S10 requires the existing invalid endpoint site and its exact bind to 
     elements.set(target.statementIndex, { ...destination, endpoint });
     expect(read({ ...doc, sourceElementsByStatementIndex: elements })).toBeNull();
   }
+});
+
+it("#2200 S11 distinguishes equal-coordinate paths and requires the selected endpoint edge and its ordinary child scope", () => {
+  const lines = ["nui 1", "group G {", "  point P = coordinate(x: 4, y: 6)", "}",
+    "group Room {", "  group G {", "    point P = coordinate(x: 4, y: 6)", "  }",
+    "  curve Use = bezier(start: G::P, end: ::G::P)", "}"];
+  const doc = compiled(lines.join("\r\n"), true);
+  const line = 8;
+  const read = (spelling: string, input = doc) =>
+    queryDslOrdinaryConstructionOperandEvaluationResult(input, { line, character: lines[line]!.indexOf(spelling) });
+  const local = read("G::P");
+  const root = read("::G::P");
+  if (local?.consumerForm !== "bezier" || root?.consumerForm !== "bezier") throw new Error("expected point operands");
+  expect(local.pointId).not.toBe(root.pointId);
+  expect(local.endpoint).toBe("start");
+  expect(root.endpoint).toBe("end");
+  const graph = doc.typedDependencyGraph!;
+  const directByEndpointId = new Map(graph.directByEndpointId);
+  const key = `element:${root.elementId}`;
+  directByEndpointId.set(key, directByEndpointId.get(key)!.filter(edge =>
+    edge.to.kind !== "geometry-stage" || edge.to.ownerId !== root.pointId));
+  const isolated = { ...doc, typedDependencyGraph: { ...graph, directByEndpointId } };
+  expect(read("::G::P", isolated)).toBeNull();
+  expect(read("G::P", isolated)).toEqual(local);
+  const namespace = doc.sourceLexicalNamespace!;
+  const scopeOfStatement = new Map(namespace.scopeIndex.scopeOfStatement);
+  scopeOfStatement.set(2, scopeOfStatement.get(6)!);
+  const wrongScope = { ...doc, sourceLexicalNamespace: { ...namespace,
+    scopeIndex: { ...namespace.scopeIndex, scopeOfStatement }
+  } };
+  expect(read("::G::P", wrongScope)).toBeNull();
+  expect(read("G::P", wrongScope)).toEqual(local);
 });
