@@ -3881,12 +3881,39 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return semantic(null, "undefined", null, derivedRole);
     }
     if (lookup.kind === "iteration") {
-      const optionalPointCoalesceLeft = options.requireOptional === true && !pointKey &&
-        lookup.valueType?.kind === "optional" && lookup.valueType.valueType.kind === "point" &&
-        options.expectedValueType?.kind === "optional" && options.expectedValueType.valueType.kind === "point";
-      const actualInterfaceType = lookup.valueType && isDslGeometryValueType(lookup.valueType)
-        ? lookup.valueType.kind
-        : optionalPointCoalesceLeft ? "point" : null;
+      // Only a direct body use of the same-document Module's collection
+      // parameter gains line/path optional-binder authority. Match the lexical
+      // parameter owner, not the loop source spelling or an instance name.
+      const expectedOptionalElement = options.requireOptional === true && !pointKey &&
+        options.expectedValueType?.kind === "optional" ? options.expectedValueType.valueType.kind : null;
+      const geometryCollectionCoalesce = expectedOptionalElement === "line" || expectedOptionalElement === "path";
+      let localModuleElementType: DslValueType | null = null;
+      if (geometryCollectionCoalesce && ownerIndex !== null && input.source?.kind !== "dependency-saved" &&
+          !path.absolute && path.segments.length === 1 && reference.occurrenceIndex === null) {
+        const loop = statements[lookup.statementIndex];
+        const source = loop?.kind === "element" && loop.type === "forGroup" && loop.forSource
+          ? parseDslSourceReference(loop.forSource) : null;
+        if (loop?.enclosing?.statementIndex === ownerIndex && statement?.enclosing?.statementIndex === lookup.statementIndex &&
+            source?.kind === "valid" && !source.reference.path.absolute && source.reference.path.segments.length === 1 &&
+            source.reference.occurrenceIndex === null && source.reference.property === null) {
+          const collection = resolveModuleLexicalPath(lookup.statementIndex, ownerIndex, source.reference.path);
+          const type = collection.kind === "parameter" && collection.definition.statementIndex === ownerIndex
+            ? collection.parameter.parameter.valueType : null;
+          const element = type?.kind === "array" ? type.elementType : null;
+          if (element?.kind === "optional" && element.valueType.kind === expectedOptionalElement) {
+            localModuleElementType = element;
+          }
+        }
+      }
+      const valueType = localModuleElementType ?? lookup.valueType;
+      const optionalElementType = valueType?.kind === "optional" ? valueType.valueType.kind : null;
+      const optionalWholeCoalesceType = expectedOptionalElement === optionalElementType &&
+        (optionalElementType === "point" ||
+          ((optionalElementType === "line" || optionalElementType === "path") &&
+            (ownerIndex === null || localModuleElementType !== null))) ? optionalElementType : null;
+      const actualInterfaceType = valueType && isDslGeometryValueType(valueType)
+        ? valueType.kind
+        : optionalWholeCoalesceType;
       const expectedInterfaceType = options.expectedInterfaceType ?? (expected === "point" ? "point" : "path");
       const compatible = actualInterfaceType !== null && isModuleGeometryInterfaceAssignable(actualInterfaceType, expectedInterfaceType);
       if (compatible) {
@@ -3899,7 +3926,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           sourceElementType: actualInterfaceType
         };
         referenceNameSpan = baseSpan;
-        return semantic(target, "resolved", null, derivedRole, lookup.valueType);
+        return semantic(target, "resolved", null, derivedRole, valueType);
       }
       addLocal(statementIndex, issue("module-geometry-type-mismatch", baseSpan, `「${base}」はgeometryではありません。`, {
         relatedSources: expectedRelatedSources.length ? expectedRelatedSources : relatedForLookup(lookup),

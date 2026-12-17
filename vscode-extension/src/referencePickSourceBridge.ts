@@ -1,3 +1,4 @@
+import type { TerminalGeometryHoleParserEvidence } from "../../src/vscode/referencePickTerminalGeometryHole";
 import * as vscode from "vscode";
 import { writeCanonicalReferenceToClipboard } from "./referenceClipboard";
 import { canonicalVscodeDocumentId } from "./multiDocumentHost";
@@ -96,6 +97,7 @@ export const createVscodeReferencePickSourceBridge = ({
   stagedAuthoredGeometry,
   semanticSnapshot,
   validateSemanticSnapshot,
+  terminalGraphRoot,
   postMessage
 }: {
   editor: vscode.TextEditor;
@@ -110,6 +112,7 @@ export const createVscodeReferencePickSourceBridge = ({
   stagedAuthoredGeometry?: true;
   semanticSnapshot?: import("./multiDocumentHost").VscodeMultiDocumentLanguageSemanticSnapshot;
   validateSemanticSnapshot?: () => Promise<boolean>;
+  terminalGraphRoot?: TerminalGeometryHoleParserEvidence;
   postMessage: (message: VscodeReferencePickStartRequest | VscodeReferencePickCancelRequest) => unknown;
 }): VscodeReferencePickSourceBridge => {
   const document = editor.document;
@@ -351,6 +354,7 @@ export const createVscodeReferencePickSourceBridge = ({
       targetProof: current.request.targetProof,
       references: result.resultKind === "geometry" ? result.references : [],
       allowedCandidateReferences: current.allowedCandidateReferences,
+      ...(terminalGraphRoot ? { terminalGraphRoot } : {}),
       ...(numericProperty ? { numericProperty } : {}),
       ...(current.allowedNumericCandidates ? { allowedNumericCandidates: current.allowedNumericCandidates } : {})
     });

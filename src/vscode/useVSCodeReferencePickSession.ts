@@ -1,3 +1,6 @@
+import { terminalGeometryHoleForPickRequest } from "./referencePickCandidateProjection";
+import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
+import { canvasRuntimePresentationFor, deserializeSourceEditingDocument, type VscodeMultiDocumentCanvasRuntimePresentation } from "./multiDocumentRuntimeTransport";
 import { rankReferencePickPointHits, type ReferencePickPointRankingContext } from "./referencePickPointRanking";
 import type { ReferencePickPointHit } from "../model/referencePickHitTest";
 import { referencePickGraphFreshness, type VscodeReferencePickGraphContext } from "./referencePickGraphSnapshot";
@@ -36,12 +39,21 @@ export type VscodeReferencePickCurrentContext = {
   evaluation: EvaluationResult;
   evaluationIsCurrent: boolean;
   graph?: VscodeReferencePickGraphContext;
+  terminalGraph?: VscodeReferencePickGraphContext;
   /** Candidate authority used only when Canvas is rendering a coherent pinned snapshot. */
   canvasSnapshot?: VscodeReferencePickCanvasSnapshot;
 };
 
+const graphForPickRequest = (request: ReferencePickStartRequest, current: VscodeReferencePickCurrentContext) =>
+  request.graphSnapshot?.terminalFrame ? current.terminalGraph : current.graph;
+
+type PickRenderSnapshot = VscodeReferencePickCanvasSnapshot & {
+  terminalRuntime?: VscodeMultiDocumentCanvasRuntimePresentation;
+};
+
 export type VscodeReferencePickAuthority = {
   documentVersion: number;
+  hostDocumentUri?: string;
   normalizedSource: string;
 };
 
@@ -150,6 +162,8 @@ const contextMatchesAuthority = (
 ): boolean => Boolean(
   authoritative &&
   authoritative.documentVersion === message.documentVersion &&
+  // The request URI identifies the editor; the terminal graph root uses Canvas’s canonical identity.
+  (!message.graphSnapshot?.terminalFrame || authoritative.hostDocumentUri === message.graphSnapshot.rootDocumentId) &&
   current &&
   current.source.normalizedSource === authoritative.normalizedSource &&
   current.compiled.spans.sourceMap.source === authoritative.normalizedSource &&
@@ -176,7 +190,7 @@ export const useVSCodeReferencePickSession = ({
   pointRankingIsCurrent?: (request: ReferencePickStartRequest, compiled: CompiledDslDocument) => boolean;
   /** The exact live Canvas Layer projection used by the host Canvas. */
   canvasLayerPresentation?: CanvasLayerPresentation;
-  canStart?: () => boolean;
+  canStart?: (request: ReferencePickStartRequest) => boolean;
   onBeforeSessionStart?: () => void;
 }) => {
   const [session, setSession] = useState<VscodeReferencePickCanvasSession | null>(null);
@@ -188,7 +202,7 @@ export const useVSCodeReferencePickSession = ({
     request: ReferencePickStartRequest;
     context: ReferencePickPointRankingContext;
   } | null>(null);
-  const [candidateSnapshot, setCandidateSnapshot] = useState<VscodeReferencePickCanvasSnapshot | null>(null);
+  const [candidateSnapshot, setCandidateSnapshot] = useState<PickRenderSnapshot | null>(null);
   // A temporary Pick compile can contain drawable IDs the last coherent
   // Canvas has never seen. Use its membership, not the prior frame's IDs,
   // while applying the same live visibility keys.
@@ -197,8 +211,13 @@ export const useVSCodeReferencePickSession = ({
     if (!candidateSnapshot || !document || !canvasLayerPresentation) return canvasLayerPresentation;
     return projectCanvasLayerPresentation({
       compiledDocument: candidateSnapshot.compiled,
-      moduleMaterialization: candidateSnapshot.compiled.moduleMaterialization,
-      elements: document.elements,
+      moduleMaterialization: candidateSnapshot.terminalRuntime?.moduleMaterialization ?? candidateSnapshot.compiled.moduleMaterialization,
+      elements: candidateSnapshot.terminalRuntime?.elements ?? document.elements,
+      ...(candidateSnapshot.terminalRuntime ? {
+        rootDocumentId: candidateSnapshot.terminalRuntime.rootDocumentId,
+        sourceDocuments: candidateSnapshot.terminalRuntime.layerSourceDocuments,
+        sourceVisibility: true
+      } : {}),
       evaluation: candidateSnapshot.evaluation,
       hiddenLayerIds: canvasLayerPresentation.hiddenLayerIds
     });
@@ -246,7 +265,7 @@ export const useVSCodeReferencePickSession = ({
     result: VscodeReferencePickResult,
     next: VscodeReferencePickCanvasSession | null,
     compiled: CompiledDslDocument,
-    projected?: VscodeReferencePickCanvasSnapshot,
+    projected?: PickRenderSnapshot,
     ranking?: ReferencePickPointRankingContext
   ) => {
     pendingStartRequestRef.current = null;
@@ -294,7 +313,7 @@ export const useVSCodeReferencePickSession = ({
 
   const tryStart = useCallback((message: ReferencePickStartRequest) => {
     if (!api) return;
-    if (!canStart()) {
+    if (!canStart(message)) {
       api.postMessage({
         type: "referencePickResult",
         requestId: message.requestId,
@@ -326,7 +345,7 @@ export const useVSCodeReferencePickSession = ({
       postStale(message);
       return;
     }
-    const graphFreshness = referencePickGraphFreshness(message, current.source.normalizedSource, current.graph);
+    const graphFreshness = referencePickGraphFreshness(message, current.source.normalizedSource, graphForPickRequest(message, current));
     if (graphFreshness === "defer") {
       pendingStartRequestRef.current = message;
       return;
@@ -338,6 +357,23 @@ export const useVSCodeReferencePickSession = ({
     }
     if (message.graphSnapshot) {
       const prepared = message.graphSnapshot;
+      if (prepared.terminalFrame) {
+        try {
+          const frame = prepared.terminalFrame;
+          const terminalRuntime = canvasRuntimePresentationFor(frame.runtime);
+          const candidate = deserializeSourceEditingDocument(frame.candidate, terminalRuntime.revealMaterialization);
+          const evaluation = evaluationPayloadToResult(frame.evaluation);
+          if (evaluation.errors.length) throw new Error("Terminal Pick frame could not be evaluated");
+          publishStart(prepared.result, { ...prepared.session, request: message }, current.compiled, {
+            source: { normalizedSource: candidate.sourceText, sourceRevision: candidate.sourceRevision },
+            compiled: candidate.compiled, evaluation, terminalRuntime
+          });
+        } catch {
+          pendingStartRequestRef.current = null;
+          postStale(message);
+        }
+        return;
+      }
       // The already matched Source revision and physical statement position
       // identify the local index without comparing Host/Webview compiler IDs.
       const anchor = message.targetProof?.sourceAnchor;
@@ -354,8 +390,9 @@ export const useVSCodeReferencePickSession = ({
       publishStart(prepared.result, { ...prepared.session, request: message }, current.compiled, undefined, ranking);
       return;
     }
-    const needsProjection = !current.compiled.document || [...current.compiled.diagnostics, ...current.compiled.bindingIssueDiagnostics ?? []].some(d => d.severity === "error");
-    if (current.evaluationIsCurrent || current.canvasSnapshot) {
+    const terminalHole = terminalGeometryHoleForPickRequest({ ...current, request: message });
+    const needsProjection = Boolean(terminalHole) || !current.compiled.document || [...current.compiled.diagnostics, ...current.compiled.bindingIssueDiagnostics ?? []].some(d => d.severity === "error");
+    if (!terminalHole && (current.evaluationIsCurrent || current.canvasSnapshot)) {
       const defer = needsProjection && Boolean(prepareCandidateSnapshot) || message.mode !== "browse" && Boolean(current.canvasSnapshot) && !current.evaluationIsCurrent;
       if (start(message, current, authoritative, undefined, defer)) return;
     }
@@ -374,14 +411,22 @@ export const useVSCodeReferencePickSession = ({
           postStale(message);
           return;
         }
-        if (!canStart()) {
+        if (!canStart(message)) {
           pendingStartRequestRef.current = null;
           return;
         }
         if (snapshot && start(message, latest, authority, snapshot, true)) return;
+        if (terminalHole) {
+          pendingStartRequestRef.current = null;
+          postStale(message);
+          return;
+        }
         start(message, latest, authority, snapshot ?? latest.canvasSnapshot, false, true);
       });
-    } else if (current.evaluationIsCurrent || current.canvasSnapshot) {
+    } else if (terminalHole && !prepareCandidateSnapshot) {
+      pendingStartRequestRef.current = null;
+      postStale(message);
+    } else if (!terminalHole && (current.evaluationIsCurrent || current.canvasSnapshot)) {
       start(message, current, authoritative, current.canvasSnapshot, false, true);
     }
   }, [api, canStart, currentContextFor, currentReferencePickAuthorityFor, postStale, prepareCandidateSnapshot, publishStart, start]);
@@ -402,7 +447,7 @@ export const useVSCodeReferencePickSession = ({
       : null;
     if (active && (!activeAuthority || !current || current.compiled !== activeCompiledRef.current ||
       !contextMatchesAuthority(active.request, activeAuthority, current) ||
-      referencePickGraphFreshness(active.request, current.source.normalizedSource, current.graph) !== "ready")) {
+      referencePickGraphFreshness(active.request, current.source.normalizedSource, graphForPickRequest(active.request, current)) !== "ready")) {
       postStale(active.request);
       replaceSession(null);
     } else if (active) {
@@ -534,7 +579,7 @@ export const useVSCodeReferencePickSession = ({
     const authority = currentReferencePickAuthorityFor(current.request.documentVersion);
     if (!context || context.compiled !== activeCompiledRef.current ||
       !contextMatchesAuthority(current.request, authority, context) ||
-      referencePickGraphFreshness(current.request, context.source.normalizedSource, context.graph) !== "ready") {
+      referencePickGraphFreshness(current.request, context.source.normalizedSource, graphForPickRequest(current.request, context)) !== "ready") {
       postStale(current.request);
       replaceSession(null);
       return;

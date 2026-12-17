@@ -155,6 +155,36 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
     useCadUiStore.setState({ canvasViewport: { panX: 0, panY: 0, zoom: 4 } });
   });
 
+  it("#2545 draws fresh prefix geometry instead of a warm frame and picks into the exact hole", async () => {
+    vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+    const api = apiFor();
+    const viewportRect = { left: 0, top: 0, width: 400, height: 300 } as DOMRect;
+    const prefix = `${base}\npoint Anchor = coordinate(x: 5, y: 0)\n`;
+    const draft = prefix + "point Out = tangentOffset(line: , base: Anchor, distance: 3)";
+    render(<VSCodeApp api={api} />);
+    await changeSource(prefix.replace("(20, 0)", "(21, 0)"), "cold", 1);
+    await settle(api);
+    await changeSource(draft, "warm", 2);
+    const compiled = compileFreshCanonicalText(draft).currentCompiled;
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const offset = draft.indexOf("line: ,") + "line: ".length;
+    const target = queryDslReferencePickTarget({ source: { normalizedSource: draft, sourceRevision },
+      position: offset, semantic: { compiled, sourceRevision } })!;
+    const targetProof = referencePickTargetProofFor(draft, target)!;
+    const project = vi.spyOn(candidateProjection, "projectIncompleteReferencePickCandidate");
+    await send({ type: "referencePickStartRequest", requestId: 2545, documentUri: "file:///2545.nui", documentVersion: 2,
+      normalizedSourceOffset: offset, targetProof });
+    await waitFor(() => expect(results(api).at(-1)?.status).toBe("started"));
+    expect(project).toHaveBeenCalledTimes(1);
+    const viewport = screen.getByTestId("pick-viewport");
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(viewportRect);
+    pickAt(5, 0, "A");
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(results(api).at(-1)).toMatchObject({ status: "confirmed", references: [expect.objectContaining({ base: "A" })],
+      targetProof: { range: { from: offset, to: offset } } });
+    expect(useCadDocumentStore.getState().sourceText).toBe(draft);
+  });
+
   it.each(["completed", "inserted"].flatMap(transition =>
     ["none", "empty", "generated"].flatMap(prior =>
       ["pending", "ready"].map(delivery => ({ transition, delivery, prior })))

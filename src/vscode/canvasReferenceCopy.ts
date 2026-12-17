@@ -1,6 +1,10 @@
+import {
+  formatDslReferencePath, moduleGeometryInterfaceTypeOfElement, resolveAuthoredSourceGeometryDeclaration,
+  type CompiledDslDocument
+} from "@nuinuicad/nui-language";
 import type { ComputedGeometry } from "../types/geometry";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
-import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
+import { isPrivateModuleReferenceOrigin, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
   referencePickCandidateOptionKey,
   type ReferencePickCandidateOption,
@@ -20,6 +24,8 @@ export type CanvasReferenceCopyLeaf = {
   reference: CanonicalGeometrySourceReference;
   /** Already canonical Source, not the UI label or the property's evaluated value. */
   sourceText: string;
+  /** Only a Host-proven local definition copy may require this scope. */
+  moduleDefinitionScope?: string;
 } & (
   | { kind: "geometry" | "point" }
   | { kind: "numericProperty"; property: NumericComputedGeometryProperty }
@@ -63,6 +69,58 @@ export const canvasReferenceCopyLeavesForCandidate = (
     }
   }
   return [...leaves.values()];
+};
+
+/** Definition-only spelling for one exact authored body declaration selected in its own Example. */
+export const canvasModuleDefinitionReferenceCopyLeaf = (
+  compiled: CompiledDslDocument,
+  runtimeElementId: string,
+  expectedGraphRoot?: string
+): CanvasReferenceCopyLeaf | null => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
+  const rootDocumentId = compiled.moduleRuntimeContext?.rootDocumentId ?? null;
+  if (!namespace || origin?.kind !== "moduleBody" || origin.instancePath.length !== 1 ||
+      (expectedGraphRoot !== undefined && rootDocumentId !== expectedGraphRoot) ||
+      (origin.sourceDocumentId ?? null) !== rootDocumentId ||
+      (origin.moduleDefinitionIdentity?.documentId ?? origin.moduleDefinitionDocumentId ?? null) !== rootDocumentId ||
+      !isPrivateModuleReferenceOrigin(runtimeElementId, compiled)) return null;
+
+  const instance = namespace.allDeclarations.find(item => item.statementId === origin.instancePath[0]);
+  const definition = namespace.declarationsByScope.get(namespace.scopeIndex.rootScopeId)
+    ?.find(item => item.statementId === origin.moduleDefinitionStatementId);
+  const declarationScope = namespace.scopeIndex.scopeOfStatement.get(origin.sourceStatementIndex);
+  const declaration = declarationScope === undefined ? undefined : namespace.declarationsByScope.get(declarationScope)
+    ?.find(item => item.statementId === origin.sourceStatementId && item.statementIndex === origin.sourceStatementIndex);
+  if (instance?.kind !== "moduleInstance" || namespace.scopeIndex.scopes.get(instance.scopeId)?.kind !== "example" ||
+      definition?.kind !== "moduleDefinition" || definition.scopeId !== namespace.scopeIndex.rootScopeId ||
+      declaration?.kind !== "geometry" || declaration.statement.kind !== "element" ||
+      declaration.statement.extractPart || !moduleGeometryInterfaceTypeOfElement(declaration.statement)) return null;
+
+  const segments = [declaration.name];
+  let anchor = declaration;
+  const moduleScope = `module:${definition.statementId}`;
+  while (anchor.scopeId !== moduleScope) {
+    const scope = namespace.scopeIndex.scopes.get(anchor.scopeId);
+    if (scope?.kind !== "group" || !scope.parentId) return null;
+    const owner = namespace.declarationsByScope.get(scope.parentId)
+      ?.find(item => item.kind === "group" && item.statementIndex === scope.openingStatementIndex);
+    if (!owner || `group:${owner.statementId}` !== anchor.scopeId) return null;
+    segments.unshift(owner.name);
+    anchor = owner;
+  }
+  const path = { absolute: false, segments };
+  if (resolveAuthoredSourceGeometryDeclaration(namespace, anchor.statementIndex, path)?.statementId !== declaration.statementId) return null;
+
+  const base = formatDslReferencePath(path);
+  const reference = { base };
+  if (!isCanonicalReferencePickReference(reference)) return null;
+  const presentation: ReferencePickCandidateOption = { kind: "geometry", label: declaration.name, reference };
+  return {
+    key: JSON.stringify([referencePickReferenceKey(reference), null]),
+    optionKey: referencePickCandidateOptionKey(presentation),
+    kind: "geometry", presentation, reference, sourceText: base, moduleDefinitionScope: definition.name
+  };
 };
 
 /** Body copy currently uses the existing drawable reference candidate families. */

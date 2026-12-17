@@ -11,7 +11,7 @@ import {
 } from "../../src/vscode/canvasGeneratedSelectionProtocol";
 import { indexGeneratedCanvasSelection, type GeneratedCanvasSelectionIndex } from "../../src/model/generatedCanvasSelection";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
-import { canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate } from "../../src/vscode/canvasReferenceCopy";
+import { canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import { validCanvasReferenceCopyGeneratedIdentity, type CanvasReferenceCopyBatchMember, type CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../../src/geometry/canvasDrawingBounds";
 import { proveStaleCanvasReference, type StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
@@ -4653,7 +4653,7 @@ export const activate = (
           const verified = await host.verifySavedPickGraph(session.document, state.snapshot);
           return Boolean(verified?.() && currentStaleCanvasReferenceCopy(session, identity));
         }
-        const authority = identity.graph ?? (identity.generated && identity.localGraph
+        const authority = identity.graph ?? (identity.localGraph
           ? { ...identity.localGraph, rootDocumentId: identity.hostDocumentUri }
           : null);
         return Boolean(authority && await host?.isCanvasGraphCommitAuthorityCurrent(session.document, authority));
@@ -5380,7 +5380,18 @@ export const activate = (
           let unsupported = !identity.graph && member.localUnsupported === true;
           let privateModule = member.localPrivateModule === true &&
             !identity.graph && !identity.staleGraph && !identity.generated && !member.localLeaves?.length;
-          let leaves = identity.graph || identity.staleGraph || member.localPrivateModule ? [] : member.localLeaves ?? [];
+          let leaves: readonly CanvasReferenceCopyLeaf[] = identity.graph || identity.staleGraph || member.localPrivateModule ? [] :
+            (member.localLeaves ?? []).filter(leaf => !leaf.moduleDefinitionScope);
+          if (!forBatch && privateModule && canvasReferenceCopyIdentityIsCurrent(session, identity)) {
+            const analysis = openDocumentAnalysis.peek(session.document);
+            const compiled = analysis && normalizedSourceFor(analysis.getSource()) === identity.normalizedSource
+              ? currentCompiledSemanticSnapshotFor(analysis)?.compiled : undefined;
+            const leaf = compiled && canvasModuleDefinitionReferenceCopyLeaf(compiled, identity.runtimeElementId);
+            if (leaf) {
+              leaves = [leaf];
+              privateModule = false;
+            }
+          }
           if (identity.staleGraph && !member.localLeaves && canvasReferenceCopyIdentityIsCurrent(session, identity, forBatch)) {
             const stale = currentStaleCanvasReferenceCopy(session, identity);
             const document = stale?.continuity.oldCompiled.document;
@@ -5448,9 +5459,15 @@ export const activate = (
                   moduleRuntimeContext: compiled.moduleRuntimeContext
                 });
               }
+              const definitionLeaf = !forBatch && privateModule && !templateId
+                ? canvasModuleDefinitionReferenceCopyLeaf(compiled, identity.runtimeElementId, identity.graph.rootDocumentId) : null;
+              if (definitionLeaf) {
+                leaves = [definitionLeaf];
+                privateModule = false;
+              }
               const authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
               const selectionInput = { compiled, evaluation, selectedElementId: identity.runtimeElementId, stagedAuthoredMembers: authoredRoles };
-              const candidate = privateModule || templateId ? null : generated
+              const candidate = privateModule || definitionLeaf || templateId ? null : generated
                 ? result.generatedEligibility && referencePickCandidateForSelectedGeneratedOccurrence({
                     ...selectionInput, eligibleOccurrences: result.generatedEligibility
                   })

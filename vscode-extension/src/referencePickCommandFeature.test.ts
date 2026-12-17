@@ -1,3 +1,11 @@
+import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
+import { evaluationPayloadToResult } from "../../src/geometry/evaluationPayload";
+import { prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
+import { projectIncompleteReferencePickCandidate } from "../../src/vscode/referencePickCandidateProjection";
+import { startVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
+import type { VscodeReferencePickStartRequest } from "../../src/vscode/referencePickProtocol";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildTerminalReferencePickGraph } from "./referencePickTerminalGraph";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as vscode from "vscode";
 import type { VscodeReferencePickAppliedHandoff } from "./referencePickSourceBridge";
@@ -12,13 +20,16 @@ import {
   moduleDeclarationContributor,
   savedSourceFingerprintFromHost,
   type DependencySavedSourceSnapshot,
+  type MultiDocumentImportGraph,
   type RootCurrentSourceSnapshot
 } from "@nuinuicad/nui-language/workspace";
 import { createLanguageAnalysisSession, currentCompiledSemanticSnapshotFor } from "./languageAnalysisSession";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
 import { vscodeMultiDocumentGraphSnapshot } from "../../src/vscode/multiDocumentGraphTransport";
 import { publishVscodeMultiDocumentGraphPublication } from "../../src/vscode/vscodeWebviewSession";
-import { referencePickTargetProofFor } from "../../src/vscode/referencePickProtocol";
+import { referencePickSeedReferences, referencePickTargetProofFor, type VscodeReferencePickStartedResult } from "../../src/vscode/referencePickProtocol";
+import { referencePickSourceIdentityAtTarget } from "../../src/model/referencePickCandidates";
+import generatedModuleMembers from "../../test/fixtures/issue-2542/module-generated-members.nui?raw";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationResultToPayload } from "../../src/geometry/evaluationPayload";
@@ -37,6 +48,7 @@ const mocks = vi.hoisted(() => ({
   documentCloseListeners: [] as Array<(document: TestDocument) => void>,
   multiDocumentHost: null as {
     languageSemanticSnapshotFor: (document: TestDocument) => Promise<unknown>;
+    terminalReferencePickGraphFor?: (document: TestDocument, offset: number) => Promise<unknown>;
     diagnosticsStateFor?: () => unknown;
     onDiagnosticsChanged?: (listener: (uri: string) => void) => { dispose: () => void };
   } | null,
@@ -72,6 +84,8 @@ const removeListener = <T,>(listeners: T[], listener: T) => {
 
 vi.mock("vscode", () => ({
   ViewColumn: { Beside: 2 },
+  EndOfLine: { LF: 1, CRLF: 2 },
+  Range: class Range { constructor(public readonly start: vscode.Position, public readonly end: vscode.Position) {} },
   TextDocumentChangeReason: { Undo: 1, Redo: 2 },
   Disposable: {
     from: (...items: Array<{ dispose: () => void }>) => disposableFor(() => {
@@ -102,6 +116,7 @@ vi.mock("vscode", () => ({
     }
   },
   workspace: {
+    get textDocuments() { return mocks.activeTextEditor ? [mocks.activeTextEditor.document] : []; },
     onDidChangeTextDocument: (listener: (event: { document: TestDocument; contentChanges: readonly unknown[]; reason?: number }) => void) => {
       mocks.documentChangeListeners.push(listener);
       return disposableFor(() => removeListener(mocks.documentChangeListeners, listener));
@@ -202,7 +217,8 @@ const graphSemanticSnapshotFor = async (
   graphRevision = 9,
   identity?: { sourceDocumentUri: string; rootDocumentId: string },
   librarySource = importedCallerLibrarySource,
-  materializationRequired = true
+  materializationRequired = true,
+  stagedAuthoredGeometry?: true
 ): Promise<{
   documentVersion: number;
   sourceDocumentUri: string;
@@ -234,9 +250,10 @@ const graphSemanticSnapshotFor = async (
           ? { status: "loaded", snapshot: library }
           : { status: "failed", reason: "missing" }
     },
-    declarationContributors: [moduleDeclarationContributor]
+    declarationContributors: [moduleDeclarationContributor],
+    stagedAuthoredEndpoint: stagedAuthoredGeometry
   });
-  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: stagedAuthoredGeometry });
   const moduleRuntimeContext = createModuleRuntimeContext(graph, analysis);
   const rootNode = graph.nodes.get(root.documentId);
   if (!rootNode) throw new Error("missing imported graph root");
@@ -244,6 +261,7 @@ const graphSemanticSnapshotFor = async (
     preparsed: rootNode.artifact.parsed,
     sourceRevision: root.sourceRevision,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
+    stagedRootScalarReferenceRoles: stagedAuthoredGeometry,
     moduleRuntimeContext
   });
   if (!graph.valid || !analysis.valid || !moduleRuntimeContext.valid || (materializationRequired && !compiled.moduleMaterialization)) {
@@ -1383,6 +1401,171 @@ group Outer {
     feature.dispose();
   });
 
+  it.each([false, true])("#2545 registered Pick writes one native edit and undoes it (imported=%s)", async (imported) => {
+    const text = [
+      "nui 1", ...(imported ? ['import "./parts.nui" as parts', "instance P = parts::Panel(value: 20)"] : []),
+      "line L = segment(start: (0, 0), end: (15, 0))", "path Path = from(source: L)",
+      "point B = coordinate(x: 4, y: 0)", "point Out = tangentOffset(line: , base: B, distance: 3)"
+    ].join("\n");
+    const offset = text.indexOf("line: ,") + "line: ".length;
+    let value = text;
+    const document = pickDocumentFor(() => value);
+    document.positionAt = position => selectionAt(value, position).active;
+    const editor = editorForDocument(document, offset);
+    const uri = document.uri.toString();
+    const history: string[] = [];
+    const edit = vi.fn<vscode.TextEditor["edit"]>(async (apply, options) => {
+      expect(options).toEqual({ undoStopBefore: true, undoStopAfter: true });
+      const replace = vi.fn((range: vscode.Range, replacement: string) => {
+        history.push(value);
+        value = value.slice(0, document.offsetAt(range.start)) + replacement + value.slice(document.offsetAt(range.end));
+        document.version += 1;
+      });
+      apply({ replace } as unknown as vscode.TextEditorEdit);
+      expect(replace).toHaveBeenCalledTimes(1);
+      return true;
+    });
+    editor.edit = edit;
+    const undo = () => {
+      const oldValue = history.pop();
+      if (oldValue === undefined) return false;
+      value = oldValue;
+      document.version += 1;
+      return true;
+    };
+    mocks.activeTextEditor = editor;
+    mocks.showTextDocument.mockResolvedValue(editor);
+    const language = createLanguageAnalysisSession(text);
+    const { panel, webviewListeners } = createPanel();
+    let dependenciesUnchanged = true;
+    const graphFor = (normalizedSource: string, sourceRevision: number) => buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId: documentIdFromHost(uri), sourceRevision, normalizedSource },
+      loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+        kind: "dependency-saved", documentId: documentIdFromHost("file:///tmp/parts.nui"),
+        normalizedSource: importedCallerLibrarySource, savedSourceFingerprint: savedSourceFingerprintFromHost("parts")
+      } }) },
+      declarationContributors: [moduleDeclarationContributor]
+    });
+    const compileGraph = (graph: MultiDocumentImportGraph<unknown>) => {
+      const artifact = graph.nodes.get(graph.rootDocumentId)!.artifact;
+      return compileDslDocument(graph.rootSource.normalizedSource, {
+        preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+        sourceRevision: graph.rootSource.sourceRevision,
+        moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+      });
+    };
+    const preparedFor = (compiled: nuiLanguage.CompiledDslDocument) => {
+      if (!isLastGoodDslDocument(compiled)) throw new Error("Expected valid Source");
+      return prepareRustEvaluation(compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex }));
+    };
+    const rust = createRustStdioParityClient(process.cwd());
+    const recover = vi.fn(async () => {
+      const sourceRevision = language.getSourceRevision();
+      const originalGraph = await graphFor(text, sourceRevision);
+      const work = (await buildTerminalReferencePickGraph({ originalGraph, normalizedSourceOffset: offset,
+        declarationContributors: [moduleDeclarationContributor] }))!;
+      expect(work).toBeTruthy();
+      const candidate = compileGraph(work.candidateGraph);
+      const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph: work.candidateGraph, compiled: candidate, graphRevision: 9 })!;
+      expect(runtime).toBeTruthy();
+      return {
+        semantic: { sourceDocumentUri: uri, rootDocumentId: uri, documentVersion: document.version,
+          sourceText: text, sourceRevision, graphRevision: 9, compiled: work.compiled },
+        evidence: work.evidence, candidate, runtime, verify: async () => dependenciesUnchanged,
+        isCurrent: () => dependenciesUnchanged,
+        verifyCompletion: async (replacement: string) => {
+          if (!dependenciesUnchanged) return false;
+          const completed = await work.complete(replacement);
+          if (!completed) return false;
+          const prepared = preparedFor(compileGraph(completed));
+          return prepared.rustEligible && (await rust.evaluateInput(prepared.input)).errors.length === 0;
+        }
+      };
+    });
+    mocks.multiDocumentHost = imported ? { languageSemanticSnapshotFor: async () => null, terminalReferencePickGraphFor: recover } : null;
+    const bridgeFactory = (await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge")).createVscodeReferencePickSourceBridge;
+    mocks.bridgeFactory.mockImplementation(bridgeFactory);
+    const feature = registerVscodeReferencePickFeature({
+      languageAnalysisSessionFor: () => language, rustTransport: input => rust.evaluateInput(input),
+      ensureCanvas: () => ({ document, panel, isAuthoritativeReady: () => true })
+    });
+    const emit = async (message: unknown) => {
+      for (const listener of [...webviewListeners]) listener(message);
+      await flush();
+    };
+    const start = async () => {
+      panel.webview.postMessage.mockClear();
+      panel.reveal.mockClear();
+      await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)?.();
+      await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "referencePickStartRequest" })));
+      const request = panel.webview.postMessage.mock.calls.find(([item]) => item.type === "referencePickStartRequest")![0] as VscodeReferencePickStartRequest;
+      let result = request.graphSnapshot?.result;
+      if (!result) {
+        const source = { normalizedSource: text, sourceRevision: language.getSourceRevision() };
+        const compiled = currentCompiledSemanticSnapshotFor(language, source)!.compiled;
+        const projected = projectIncompleteReferencePickCandidate({ source, compiled, request })!;
+        expect(projected).toBeTruthy();
+        const input = preparedFor(projected);
+        const evaluation = evaluationPayloadToResult(await rust.evaluateInput(input.input));
+        const local = startVscodeReferencePickCanvasSession({
+          request, source, compiled, evaluation, authoritativeDocumentUri: uri, authoritativeDocumentVersion: document.version,
+          evaluationIsCurrent: false, candidateSnapshot: {
+            source: { normalizedSource: projected.spans.sourceMap.source, sourceRevision: projected.spans.sourceMap.sourceRevision },
+            compiled: projected, evaluation
+          }
+        }).result;
+        if (local.status !== "started") throw new Error("Registered local Pick did not start");
+        result = local;
+      }
+      expect(result.candidateReferences.map(reference => reference.base).sort()).toEqual(["L", "Path"]);
+      await emit(result);
+      await vi.waitFor(() => expect(panel.reveal).toHaveBeenCalledWith(2, false));
+      return result;
+    };
+    try {
+      const canceled = await start();
+      await emit({ ...canceled, status: "canceled" });
+      expect(document.getText()).toBe(text);
+      expect(edit).not.toHaveBeenCalled();
+      if (imported) {
+        const stale = await start();
+        dependenciesUnchanged = false;
+        await emit({ ...stale, status: "confirmed", resultKind: "geometry", references: [{ base: "L" }] });
+        await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "referencePickCancelRequest" })));
+        expect(document.getText()).toBe(text);
+        expect(edit).not.toHaveBeenCalled();
+        dependenciesUnchanged = true;
+      }
+      const started = await start();
+      const candidateName = imported ? "Path" : "L";
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: candidateName }] });
+      const completed = text.replace("line: ,", `line: ${candidateName},`);
+      await vi.waitFor(() => expect(document.getText()).toBe(completed));
+      expect(edit).toHaveBeenCalledTimes(1);
+      const compiled = imported ? compileGraph(await graphFor(completed, language.getSourceRevision() + 1)) : compileDslDocument(completed);
+      const input = preparedFor(compiled);
+      expect(input.rustEligible).toBe(true);
+      const evaluated = evaluationPayloadToResult(await rust.evaluateInput(input.input));
+      expect(evaluated.errors).toEqual([]);
+      // The path intentionally wraps L, so computed geometry alone cannot
+      // distinguish the intended declaration from an incorrectly rebound L.
+      const selectedDeclarations = compiled.document?.elements.filter(element => element.name === candidateName) ?? [];
+      expect(selectedDeclarations).toHaveLength(1);
+      const out = compiled.document?.elements.find(element => element.name === "Out");
+      expect(out).toMatchObject({ type: "lineTangentOffsetPoint", baseLineId: selectedDeclarations[0]!.id });
+      expect(out && evaluated.computedGeometry.has(out.id)).toBe(true);
+      expect(undo()).toBe(true);
+      expect(document.getText()).toBe(text);
+      expect(undo()).toBe(false);
+      if (imported) expect(recover).toHaveBeenCalledWith(document, offset);
+    } finally {
+      dependenciesUnchanged = false;
+      feature.dispose();
+      rust.dispose();
+    }
+  });
+
   it("disambiguates duplicate numeric Quick Pick rows in source order and hands off the second range", async () => {
     const duplicateSource = [
       "nui 1",
@@ -2153,6 +2336,96 @@ it.each((["target-bound", "browse"] as const).flatMap(mode => [true, false].map(
     mocks.commands.clear();
   }
 );
+
+it("#2542 picks generated Module members through the registered command and writes the exact Source", async () => {
+  const original = generatedModuleMembers.replace("nui 1\n", 'nui 1\nimport "./library.nui" as lib\ninstance Imported = lib::Panel(value: 100)\n');
+  let sourceText = original;
+  const position = sourceText.indexOf("Base,", sourceText.indexOf("baseLines:"));
+  const document = pickDocumentFor(() => sourceText);
+  document.positionAt = offset => selectionAt(sourceText, offset).active;
+  document.getText = range => range ? sourceText.slice(document.offsetAt(range.start), document.offsetAt(range.end)) : sourceText;
+  const editor = editorForDocument(document, position);
+  editor.edit = vi.fn(async (builder: (editBuilder: vscode.TextEditorEdit) => void) => {
+    builder({
+      replace: (range, replacement) => {
+        if (!("start" in range)) throw new Error("expected a replacement range");
+        sourceText = sourceText.slice(0, document.offsetAt(range.start)) + replacement + sourceText.slice(document.offsetAt(range.end));
+      },
+      insert: () => { throw new Error("expected a single replacement"); },
+      delete: () => { throw new Error("expected a single replacement"); },
+      setEndOfLine: () => { throw new Error("unexpected end-of-line change"); }
+    });
+    document.version += 1;
+    return true;
+  });
+  mocks.activeTextEditor = editor;
+  mocks.showTextDocument.mockResolvedValue(editor);
+  const session = createLanguageAnalysisSession(sourceText, { stagedRootScalarReferenceRoles: true });
+  const semantic = await graphSemanticSnapshotFor(editor, session, 9, undefined, undefined, true, true);
+  if (semantic.compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")) throw new Error("invalid Pick fixture");
+  mocks.multiDocumentHost = { languageSemanticSnapshotFor: async () => semantic };
+  const actual = await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge");
+  mocks.bridgeFactory.mockImplementation(actual.createVscodeReferencePickSourceBridge);
+  const { panel, webviewListeners } = createPanel();
+  const evaluation = evaluateElementsReference(semantic.compiled.document!.elements, buildEvaluationOptions({
+    compiledDocument: semantic.compiled as never, evaluationLimitIndex: undefined
+  }));
+  const feature = registerVscodeReferencePickFeature({
+    languageAnalysisSessionFor: () => session,
+    ensureCanvas: async () => ({ document, panel, isAuthoritativeReady: () => true, evaluatePreparedGraph: async () => evaluation }),
+    rustTransport: async () => evaluationResultToPayload(evaluation)
+  });
+  try {
+    await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
+    await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "referencePickStartRequest", mode: "target-bound", graphSnapshot: expect.any(Object)
+    })));
+    const message = panel.webview.postMessage.mock.calls.map(([value]) => value).find(value => value.graphSnapshot);
+    const started = JSON.parse(JSON.stringify(message.graphSnapshot.result)) as VscodeReferencePickStartedResult;
+    expect(started.status).toBe("started");
+    const picks = ["Extract::top_line", "face::head_dart_upper::upper", "Extract::side_lower_line", "face::Other"].map(base => {
+      const found = started.candidateReferences.find(reference => reference.base === base && !reference.pointKey);
+      if (!found) throw new Error(`missing Pick candidate ${base}`);
+      return found;
+    });
+    for (const listener of [...webviewListeners]) listener(started);
+    await vi.waitFor(() => expect(panel.reveal).toHaveBeenLastCalledWith(2, false));
+    for (const listener of [...webviewListeners]) listener({
+      ...started, status: "confirmed", resultKind: "geometry", references: picks
+    });
+    await vi.waitFor(() => {
+      expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+      expect(editor.edit).toHaveBeenCalledTimes(1);
+      expect(editor.edit).toHaveBeenCalledWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    });
+    const expected = original.replace("      Base,\n",
+      "      Extract.top_line,\n      face::head_dart_upper.upper,\n      Extract.side_lower_line,\n      face::Other,\n");
+    expect(sourceText).toBe(expected);
+    session.replaceSource(sourceText);
+    const after = await graphSemanticSnapshotFor(editor, session, 10, undefined, undefined, true, true);
+    expect(after.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const snapshot = { normalizedSource: sourceText, sourceRevision: after.sourceRevision };
+    const target = queryDslReferencePickTarget({ source: snapshot,
+      position: sourceText.indexOf("Extract.top_line", sourceText.indexOf("baseLines:")),
+      semantic: { sourceRevision: snapshot.sourceRevision, compiled: after.compiled } });
+    const afterProof = target && referencePickTargetProofFor(sourceText, target);
+    if (!afterProof || !target) throw new Error("missing Pick target after edit");
+    const inserted = referencePickSeedReferences(afterProof, true);
+    expect(inserted?.map(reference => referencePickSourceIdentityAtTarget(after.compiled, target, reference)?.declarationStatementId))
+      .toEqual(["top_line", "upper", "side_lower_line", "Other"].map(name => {
+        const original = semantic.compiled.sourceLexicalNamespace?.allDeclarations.find(item => item.kind === "geometry" && item.name === name);
+        if (!original) throw new Error(`missing authored declaration ${name}`);
+        // This independently built graph assigns new statement IDs. Match the
+        // unchanged authored declaration by its exact original statement slot.
+        const declaration = after.compiled.sourceLexicalNamespace?.allDeclarations.find(item =>
+          item.kind === "geometry" && item.statementIndex === original.statementIndex && item.name === name);
+        if (!declaration) throw new Error(`original declaration did not survive the edit: ${name}`);
+        return declaration.statementId;
+      }));
+  } finally {
+    feature.dispose();
+  }
+});
 
 it("#1631 reports an explicit rejected start without diagnosing a Source edit", async () => {
   const editor = createEditor();

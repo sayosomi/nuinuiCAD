@@ -281,11 +281,12 @@ export const useVSCodeCanvasReferenceCopy = ({
       setAvailable(proof);
     } else if (message.type === "canvasReferenceCopyOpen") {
       const pending = requestRef.current;
+      const requiresChoice = proof.leaves.length > 1 || Boolean(proof.leaves[0]?.moduleDefinitionScope);
       if (proof.batch && pending?.id === message.requestId && pending.proof === proof && pending.batchPresentation) return;
       if (isEditableFocusTarget(document.activeElement) ||
           (proof.batch ? !pending || pending.id !== message.requestId || pending.proof !== proof || pending.chosen !== undefined : Boolean(pending)) ||
           Boolean(message.batch) !== Boolean(proof.batch) ||
-          (!proof.batch && (!proof.leaves.length || (proof.leaves.length > 1 && !popupFits())))) {
+          (!proof.batch && (!proof.leaves.length || (requiresChoice && !popupFits())))) {
         reject(message.requestId);
         return;
       }
@@ -306,7 +307,7 @@ export const useVSCodeCanvasReferenceCopy = ({
       } else {
         if (presentation !== undefined) { reject(message.requestId); return; }
         requestRef.current = request;
-        if (proof.leaves.length === 1) choose(proof.leaves[0]!.key);
+        if (!requiresChoice) choose(proof.leaves[0]!.key);
         else setPopup(request);
       }
     } else {

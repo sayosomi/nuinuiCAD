@@ -66,7 +66,7 @@ import {
 } from "./surfaceFeedbackProtocol";
 import { useRevisionCoherentCanvasPresentation } from "../components/canvasRevisionPresentation";
 import { buildModuleModelPatch, geometryDragSourceProofFor, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { projectIncompleteReferencePickCandidate, projectIndependentReferencePickBrowseCandidate } from "./referencePickCandidateProjection";
+import { projectIncompleteReferencePickCandidate, terminalGeometryHoleForPickRequest, projectIndependentReferencePickBrowseCandidate } from "./referencePickCandidateProjection";
 import { referencePickCanvasEvaluationFor } from "./referencePickCanvasSession";
 import { VscodeDragPreviewScheduler } from "./vscodeDragPreviewScheduler";
 import type { VscodeCanvasRibbonPositions } from "./vscodeCanvasRibbonConfig";
@@ -1190,10 +1190,16 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           ready: evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, multiDocumentRuntimePresentation.graphRevision),
           failed: canvasPresentation.renderEvaluationState?.status === "failed"
         } } : {}),
+        ...(feedbackGraphHostDocumentUri && hostRootDocumentId === feedbackGraphHostDocumentUri &&
+          feedbackGraphRevision !== undefined && feedbackGraphSourceRevision !== undefined ? { terminalGraph: {
+            rootDocumentId: feedbackGraphHostDocumentUri, graphRevision: feedbackGraphRevision,
+            sourceRevision: feedbackGraphSourceRevision, ready: false
+          } } : {}),
         ...(canvasSnapshot ? { canvasSnapshot } : {})
       };
     }, [
       multiDocumentRuntimePresentation,
+      feedbackGraphHostDocumentUri, feedbackGraphRevision, feedbackGraphSourceRevision, hostRootDocumentId,
       canvasPresentation.renderEvaluation,
       canvasPresentation.renderEvaluationState,
       canvasPresentation.hasCoherentSnapshot,
@@ -1247,12 +1253,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       current: VscodeReferencePickCurrentContext
     ) => {
       if (!evaluateReferencePickCandidate) return null;
+      const terminalHole = terminalGeometryHoleForPickRequest({ ...current, request });
       const targetCandidate = projectIncompleteReferencePickCandidate({ ...current, request });
+      if (terminalHole && !targetCandidate) return null;
       let compiled = targetCandidate ?? projectIndependentReferencePickBrowseCandidate(current);
       if (!compiled) return null;
       let evaluation = await evaluateReferencePickCandidate(compiled);
       let browseOnly = !targetCandidate;
-      if (evaluation.errors.length && targetCandidate) {
+      if (evaluation.errors.length && targetCandidate && !terminalHole) {
         compiled = projectIndependentReferencePickBrowseCandidate({ ...current, evaluation, evaluationIsCurrent: true });
         if (!compiled) return null;
         evaluation = await evaluateReferencePickCandidate(compiled);
@@ -1312,7 +1320,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         canvas?.clearEditorFocusReservation();
         canvas?.finalizeCanvasInteraction();
       },
-      canStart: () => !suppressUnverifiedGeometry && !compilerFailureMessage && !staleCanvasPresentation && !coordinatePointCreationActive && !(
+      canStart: (request) => (!suppressUnverifiedGeometry && !staleCanvasPresentation || Boolean(request.graphSnapshot?.terminalFrame)) &&
+        !compilerFailureMessage && !coordinatePointCreationActive && !(
         useCadUiStore.getState().activePickModeSession || referencePickActiveRef.current
       )
     });
@@ -2009,7 +2018,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const dispatchSharedCanvasCommand = useCallback((commandId: CommandId) => {
       drawingCanvasRef.current?.finalizeCanvasInteraction();
       const pick = referencePickSession?.draft.status === "active" ? referencePickSession : null;
-      const pickElements = referencePickCandidateSnapshot?.compiled.document?.elements ?? canvasPresentation.elements;
+      const pickElements = referencePickCandidateSnapshot?.terminalRuntime?.elements ?? referencePickCandidateSnapshot?.compiled.document?.elements ?? canvasPresentation.elements;
       const pickEvaluation = pick ? referencePickCanvasEvaluationFor(
         pick, referencePickCandidateSnapshot?.evaluation ?? canvasPresentation.renderEvaluation
       ) : undefined;
@@ -2750,7 +2759,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           visibleTopInset={layout.canvasModeChromeHeight}
           canvasViewport={canvasViewport}
           canvasTheme={canvasTheme}
-          elements={referencePickCandidateSnapshot?.compiled.document?.elements ?? canvasPresentation.elements}
+          elements={referencePickCandidateSnapshot?.terminalRuntime?.elements ?? referencePickCandidateSnapshot?.compiled.document?.elements ?? canvasPresentation.elements}
           evaluation={referencePickCandidateSnapshot?.evaluation ?? canvasPresentation.renderEvaluation}
           canvasLayerPresentation={referencePickLayerPresentation}
           session={referencePickSession}

@@ -1851,8 +1851,7 @@ export const evaluateElements = (
     }
     if (entry.construction.kind === "coalesce") {
       const { left, right } = entry.construction;
-      if (left.kind === "reference" && left.target.kind === "geometryValueForBinder" &&
-          left.target.geometryType === "point") {
+      if (left.kind === "reference" && left.target.kind === "geometryValueForBinder") {
         const id = left.target.binderId;
         if (explicitNoneGeometryBinders.has(id)) {
           evaluateGeometryValueEntry({ ...entry, construction: right }, schedulerSourceOrder, skipLinearAdvance);
