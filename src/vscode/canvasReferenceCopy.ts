@@ -4,7 +4,7 @@ import {
 } from "@nuinuicad/nui-language";
 import type { ComputedGeometry } from "../types/geometry";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
-import { isPrivateModuleReferenceOrigin, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
+import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
   referencePickCandidateOptionKey,
   type ReferencePickCandidateOption,
@@ -71,7 +71,10 @@ export const canvasReferenceCopyLeavesForCandidate = (
   return [...leaves.values()];
 };
 
-/** Definition-only spelling for one exact authored body declaration selected in its own Example. */
+/**
+ * Definition-only spelling for one exact authored body declaration in its own
+ * Example. Exports govern access from other scopes, not this authoring route.
+ */
 export const canvasModuleDefinitionReferenceCopyLeaf = (
   compiled: CompiledDslDocument,
   runtimeElementId: string,
@@ -83,8 +86,7 @@ export const canvasModuleDefinitionReferenceCopyLeaf = (
   if (!namespace || origin?.kind !== "moduleBody" || origin.instancePath.length !== 1 ||
       (expectedGraphRoot !== undefined && rootDocumentId !== expectedGraphRoot) ||
       (origin.sourceDocumentId ?? null) !== rootDocumentId ||
-      (origin.moduleDefinitionIdentity?.documentId ?? origin.moduleDefinitionDocumentId ?? null) !== rootDocumentId ||
-      !isPrivateModuleReferenceOrigin(runtimeElementId, compiled)) return null;
+      (origin.moduleDefinitionIdentity?.documentId ?? origin.moduleDefinitionDocumentId ?? null) !== rootDocumentId) return null;
 
   const instance = namespace.allDeclarations.find(item => item.statementId === origin.instancePath[0]);
   const definition = namespace.declarationsByScope.get(namespace.scopeIndex.rootScopeId)
