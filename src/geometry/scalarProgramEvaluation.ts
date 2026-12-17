@@ -648,7 +648,12 @@ export const resolveGeometryCollectionMemberForNode = (
       runtime?.onRangeSourceError?.(issue);
       return undefined;
     }
-    return left ?? resolveGeometryCollectionMemberForNode(node.rightBranch, index, environmentFor, runtime, seen);
+    if (left) return left;
+    const leftLength = geometryCollectionLengthForNode(node.leftBranch, environmentFor,
+      runtime?.resolveSourceCollectionNode, seen, code => { issue = code; });
+    if (issue !== undefined) runtime?.onRangeSourceError?.(issue);
+    if (issue !== undefined || leftLength !== undefined) return undefined;
+    return resolveGeometryCollectionMemberForNode(node.rightBranch, index, environmentFor, runtime, seen);
   }
   const scrutinee = evaluateTypedExpression(node.scrutinee, environmentFor(node.sourceOrder));
   if (scrutinee.status !== "ok") return undefined;

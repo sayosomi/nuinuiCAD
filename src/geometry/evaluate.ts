@@ -1211,8 +1211,12 @@ export const evaluateElements = (
       }
       if (node.kind === "coalesce") {
         const left = materializeCollectionNode(node.leftBranch, seen);
+        if (left) return left;
         if (collectionRangeIssue !== undefined) return null;
-        return left ?? materializeCollectionNode(node.rightBranch, seen);
+        const leftLength = geometryCollectionLengthForNode(node.leftBranch, scalarEnvironmentFor,
+          valueId => geometryCollectionNodesByValueId.get(valueId), seen, code => { collectionRangeIssue = code; });
+        if (collectionRangeIssue !== undefined || leftLength !== undefined) return null;
+        return materializeCollectionNode(node.rightBranch, seen);
       }
       const scrutinee = evaluateTypedExpression(node.scrutinee, scalarEnvironmentFor(node.sourceOrder));
       if (scrutinee.status !== "ok") return null;

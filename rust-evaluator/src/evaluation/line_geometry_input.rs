@@ -389,8 +389,10 @@ fn resolve_geometry_collection_endpoint_node_member(
         )
         .or_else(|issue| {
             if issue.starts_with("evaluation-range-")
-                || lookup_geometry_collection_node_length_result(left_branch, resolver, state)
-                    .is_err()
+                || !matches!(
+                    lookup_geometry_collection_node_length_result(left_branch, resolver, state),
+                    Ok(None)
+                )
             {
                 return Err(issue);
             }
@@ -653,8 +655,10 @@ fn resolve_geometry_collection_node_member(
         )
         .or_else(|issue| {
             if issue.starts_with("evaluation-range-")
-                || lookup_geometry_collection_node_length_result(left_branch, resolver, state)
-                    .is_err()
+                || !matches!(
+                    lookup_geometry_collection_node_length_result(left_branch, resolver, state),
+                    Ok(None)
+                )
             {
                 return Err(issue);
             }
@@ -1808,12 +1812,14 @@ fn materialize_collection_node_with_seen(
                 Err(issue)
                     if issue.starts_with("evaluation-range-")
                         || resolver.is_some_and(|resolver| {
-                            lookup_geometry_collection_node_length_result(
-                                left_branch,
-                                resolver,
-                                state,
+                            !matches!(
+                                lookup_geometry_collection_node_length_result(
+                                    left_branch,
+                                    resolver,
+                                    state
+                                ),
+                                Ok(None)
                             )
-                            .is_err()
                         }) =>
                 {
                     Err(issue)

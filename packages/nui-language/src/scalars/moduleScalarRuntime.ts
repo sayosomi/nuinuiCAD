@@ -7921,6 +7921,16 @@ export const compileModuleScalarRuntime = ({
     } : undefined;
   };
 
+  const collectionHasScalarRange = (node: GeometryInputCollectionNode | null): boolean => {
+    if (!node) return false;
+    if (node.kind === "geometryValueMap") return node.source.kind === "scalar" ||
+      node.source.kind === "node" && collectionHasScalarRange(node.source.node);
+    if (node.kind === "if") return collectionHasScalarRange(node.thenBranch) || collectionHasScalarRange(node.elseBranch);
+    if (node.kind === "match") return node.arms.some(arm => collectionHasScalarRange(arm.value));
+    if (node.kind === "coalesce") return collectionHasScalarRange(node.leftBranch) || collectionHasScalarRange(node.rightBranch);
+    return false;
+  };
+
   const geometryCollectionInputOrder = (
     value: GeometryInputCollectionNode | null,
     path: readonly string[],
@@ -7931,7 +7941,7 @@ export const compileModuleScalarRuntime = ({
     // A source-only range before the first executable event shares the
     // parent's clamped time zero. Preserve its proven lexical precedence.
     return path.length === 0 && order === 0 && !eventOrderByStatementIndex.has(authoredOrder) &&
-      value?.kind === "geometryValueMap" && value.source.kind === "scalar" ? -0.5 : order;
+      collectionHasScalarRange(value) ? -0.5 : order;
   };
 
   const lowerGeometryInputTarget = (

@@ -237,6 +237,31 @@ describe("geometry collection value-for Rust evaluation", () => {
     }
   });
 
+  it.each([true, false])("chooses the coalescing collection before indexing (present=%s)", (present) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const fallback: point[] = [(10, 0), (20, 0)]",
+      "const points: point[] = for i in range(min: 0, max: 0, step: 1) { coordinate(x: i, y: 0) }",
+      `const maybe: point[]? = if (${present}) { points }`,
+      "const selected: point[] = maybe ?? fallback",
+      "line Selected = segment(start: selected[1], end: (30, 0))"
+    ].join("\n"), true);
+    const options = optionsFor(fixture);
+    for (const [engine, payload] of [
+      ["TS", evaluateElementsReferencePayload(fixture.elements, options)],
+      ["Rust", evaluateWithProvidedRust(process.cwd(), fixture.elements, options)]
+    ] as const) {
+      const line = payload.computedGeometry.find(geometry => geometry.name === "Selected");
+      if (present) {
+        expect(payload.errors.map(error => error.message).join(" "), engine).toContain("evaluation-collection-index-invalid");
+        expect(line).toBeUndefined();
+      } else {
+        expect(payload.errors, engine).toEqual([]);
+        expect(line).toMatchObject({ kind: "line", start: { x: 20, y: 0 }, end: { x: 30, y: 0 } });
+      }
+    }
+  });
+
   it("preserves coordinate-backed map members through the Rust evaluation boundary", () => {
     const fixture = fixtureFromSource([
       "nui 1",
