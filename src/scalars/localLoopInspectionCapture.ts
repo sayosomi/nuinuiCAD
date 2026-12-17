@@ -1,4 +1,4 @@
-import { scalarTypesEqual, scalarValueMatchesType, type DslLocalRangeInspectionSite, type ScalarEvaluation,
+import { type CadElement, type ScalarExpressionResolvedGeometryTarget, scalarTypesEqual, scalarValueMatchesType, type DslLocalRangeInspectionSite, type ScalarEvaluation,
   type ScalarValue, type TypedScalarExpression } from "@nuinuicad/nui-language";
 import { createScalarInspectionCapture, type ScalarInspectionCapture, type ScalarInspectionFrame } from "./scalarInspection";
 
@@ -257,7 +257,10 @@ export const createLocalLoopExpressionProbe = (
   selected: SelectedExpression, route: Route, budget: { nodes: number; bytes: number } | undefined,
   index: { target?: ReachIdentity },
   choiceMember?: { bindingId: string; type: Extract<MemberType, { kind: "choice" }> },
-  geometryMember?: { bindingId: string; geometryKind: LoopGeometryKind }
+  geometryMember?: { bindingId: string; geometryKind: LoopGeometryKind },
+  borrowedGeometry?: { root: TypedScalarExpression; elements: ReadonlyMap<string, CadElement>;
+    literalTarget?: ScalarExpressionResolvedGeometryTarget;
+    proveMappedProperty?: (node: TypedScalarExpression) => boolean }
 ) => {
   let nodes = 0;
   let exhausted = !budget;
@@ -270,8 +273,10 @@ export const createLocalLoopExpressionProbe = (
     rootSpan: selected.rootSpan, targetSpan: selected.targetSpan, targetPath: selected.targetPath,
     ...(route === "ordered" ? { mode: "ordered", versionId: selected.statementId, statementId: selected.statementId }
       : { mode: "ordinary" })
-  }, undefined, {
-    ...budget, onNode: () => { nodes++; }, onExhausted: () => { exhausted = true; },
+  }, borrowedGeometry?.elements, {
+    ...budget, borrowedGeometryRoot: borrowedGeometry?.root,
+    proveBorrowedMappedProperty: borrowedGeometry?.proveMappedProperty,
+    onNode: () => { nodes++; }, onExhausted: () => { exhausted = true; },
     onTarget: (root, target) => { index.target = { root, target }; witnessed = true; },
     onTargetEvaluation: mark,
     ...(geometryMember ? { isLoopGeometryProperty: (node: TypedScalarExpression) =>
@@ -308,6 +313,23 @@ export const createLocalLoopExpressionProbe = (
       acceptedLightweight = false;
       lightweight = {
         observe: (node, evaluation) => { if (node === known.target) mark(evaluation); },
+        ...(borrowedGeometry?.root !== known.root ? {} : borrowedGeometry.literalTarget ? {
+          generatedTargetLookup: (target, lookup) => {
+            if (target !== borrowedGeometry.literalTarget) return lookup();
+            let reached: ScalarEvaluation | undefined;
+            const result = lookup((node, evaluation) => { if (node === known.target) reached = evaluation; });
+            if (result && result.kind !== "unavailable" && reached) mark(reached);
+            return result;
+          }
+        } : {
+          geometryPropertyLookup: (property, lookup) => {
+            if (property !== known.root) return lookup();
+            let reached: ScalarEvaluation | undefined;
+            const result = lookup((node, evaluation) => { if (node === known.target) reached = evaluation; });
+            if (result.status === "ok" && reached) mark(reached);
+            return result;
+          }
+        }),
         finish: () => null,
         occurrenceValue: () => undefined,
         targetWasReached: () => hit !== "unreached"

@@ -159,7 +159,9 @@ const indexReaderForProperty = (reference: TypedScalarGeometryPropertyReferenceN
   observer?: OccurrenceIndexObserver): OccurrenceIndexResolver => {
   if (!observer) return evaluate;
   const target = reference.geometryCollectionPropertyArgument?.target;
-  const borrowed = target?.kind === "geometryCollectionIndex" ? target.index : undefined;
+  const borrowed = target?.kind === "geometryCollectionIndex" ? target.index
+    : reference.forGroupOccurrenceTemplateElementId && !reference.forGroupInputBindingId
+      ? reference.forGroupOccurrenceIndex : undefined;
   return borrowed
     ? (expression, order) => evaluate(expression, order, expression === borrowed ? observer : undefined)
     : evaluate;
@@ -929,8 +931,11 @@ export const createDocumentLinearScalarBindingResolver = (
       }
     : undefined;
   const resolveGeometryTarget = geometry
-    ? (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number): GeometryBuiltinTargetLookupResult | undefined => {
-        return resolveDocumentGeometryTarget(geometry, target, sourceOrder, evaluateOccurrenceIndex);
+    ? (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number, observer?: OccurrenceIndexObserver): GeometryBuiltinTargetLookupResult | undefined => {
+        const borrowed = target.kind === "forGroupOccurrence" && observer ? target.index : undefined;
+        return resolveDocumentGeometryTarget(geometry, target, sourceOrder, borrowed
+          ? (expression, order) => evaluateOccurrenceIndex(expression, order, expression === borrowed ? observer : undefined)
+          : evaluateOccurrenceIndex);
       }
     : undefined;
   function environmentFor(sourceOrder: number): ScalarEvaluationEnvironment {
@@ -980,7 +985,13 @@ export const createDocumentLinearScalarBindingResolver = (
     lookupBinding: evaluator.resolveCurrent,
     lookupGeometryProperty: (reference) => resolveDocumentGeometryProperty(geometry!, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex, undefined, resolveGeometryCollectionEndpoint),
     lookupGeometryTarget: (target) => resolveDocumentGeometryTarget(geometry!, target, sourceOrder, evaluateOccurrenceIndex),
-    ...collectionResolver?.environmentFor(sourceOrder)
+    ...collectionResolver?.environmentFor(sourceOrder),
+    // The ordinary collection environment supplies an unobserved lookup.
+    // Within a borrowed index, retain the request-local observer for the
+    // exact index of a reached nested property as well.
+    ...(observeIndex && resolveGeometryProperty ? {
+      lookupGeometryProperty: reference => resolveGeometryProperty(reference, sourceOrder, observeIndex)
+    } : {})
   });
   return {
     advanceTo: (position, dependencyReadyVersionIds, dependencyScheduledPrerequisiteVersionIdsByVersionId) => evaluator.advanceTo(
