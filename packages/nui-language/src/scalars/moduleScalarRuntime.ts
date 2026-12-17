@@ -174,6 +174,7 @@ export type MaterializedForGroupCollectionSource = {
   iterationSourceOrder: number;
   iterationElementValueType: DslNonArrayValueType;
   iterationElementType?: ScalarExpressionType;
+  rootOptionalPointArgumentValueId?: string;
 };
 
 type LoweredRootOptionalTextHole = {
@@ -9431,6 +9432,7 @@ export const compileModuleScalarRuntime = ({
     let valueType: DslValueType | null;
     let sourceValueId: string;
     let sourceStatementIndex: number;
+    let rootOptionalPointArgumentValueId: string | undefined;
     if (lookup.kind === "resolved") {
       const declaration = lookup.declaration;
       valueType = declaration.statement.kind === "typedDeclaration"
@@ -9458,6 +9460,13 @@ export const compileModuleScalarRuntime = ({
       valueType = parameterCollectionType ?? parameter.valueType;
       sourceValueId = `${parameter.definitionStatementId}:parameter:${parameter.parameterIndex}`;
       sourceStatementIndex = context.definition.statementIndex;
+      if (!context.parentKey && isDslArrayValueType(valueType) &&
+          isDslOptionalValueType(valueType.elementType) && valueType.elementType.valueType.kind === "point") {
+        const binding = context.instance.parameterBindings.find((candidate) => candidate.parameterIndex === parameter.parameterIndex);
+        if (binding?.value?.kind === "collection") {
+          rootOptionalPointArgumentValueId = collectionValueIdFor(binding.value.targetValueId, null);
+        }
+      }
     } else {
       continue;
     }
@@ -9470,7 +9479,8 @@ export const compileModuleScalarRuntime = ({
       iterationSourceValueId,
       iterationSourceOrder: executionPositionForValue(context.path, sourceStatementIndex),
       iterationElementValueType: valueType.elementType,
-      ...(iterationElementType ? { iterationElementType } : {})
+      ...(iterationElementType ? { iterationElementType } : {}),
+      ...(rootOptionalPointArgumentValueId !== undefined ? { rootOptionalPointArgumentValueId } : {})
     });
   }
   const sourceOrderByStatementIndex = new Map(eventOrderByStatementIndex);
