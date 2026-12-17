@@ -8,7 +8,8 @@ use super::scalar_expression_runtime::{
 use super::scalars::{ScalarDocumentBindingResolver, ScalarEvaluation, ScalarType, ScalarValue};
 use super::types::{
     ElementId, EvaluationCommandError, EvaluationState, GeometryInputCollectionNode,
-    GeometryInputTarget, GeometryValueOccurrence,
+    GeometryInputTarget, GeometryValueOccurrence, OptionalGeometryIterationMember,
+    OptionalGeometryIterationSource,
 };
 
 pub(crate) type GeometryInputTargets =
@@ -68,45 +69,129 @@ pub(crate) fn geometry_collection_match_arm_label(
     }
 }
 
+pub(crate) type DecodedGeometryCollections = (
+    HashMap<String, GeometryInputCollectionNode>,
+    HashMap<String, OptionalGeometryIterationSource>,
+);
+
 pub(crate) fn decode_geometry_collection_nodes(
     value: Option<&Value>,
-) -> Result<HashMap<String, GeometryInputCollectionNode>, EvaluationCommandError> {
+) -> Result<DecodedGeometryCollections, EvaluationCommandError> {
+    let mut ordinary = HashMap::new();
+    let mut optional = HashMap::new();
     let Some(value) = value else {
-        return Ok(HashMap::new());
+        return Ok((ordinary, optional));
     };
-    let object = value
+    let entries = value
         .as_array()
         .ok_or_else(|| invalid("geometryCollectionNodes must be an array"))?;
-    object
+    for (index, entry) in entries.iter().enumerate() {
+        let context = format!("geometryCollectionNodes[{index}]");
+        let object = entry
+            .as_object()
+            .ok_or_else(|| invalid(format!("{context} must be an object")))?;
+        let id = non_empty_string(object, "collectionValueId", &context)?;
+        if let Some(source) = object.get("optionalIterationSource") {
+            reject_unexpected_fields(
+                object,
+                &["collectionValueId", "optionalIterationSource"],
+                &context,
+            )?;
+            if ordinary.contains_key(&id) || optional.contains_key(&id) {
+                return Err(invalid(format!(
+                    "{context} duplicates an optional iteration source ID"
+                )));
+            }
+            optional.insert(id, decode_optional_iteration_source(source, &context)?);
+        } else {
+            reject_unexpected_fields(object, &["collectionValueId", "value"], &context)?;
+            if optional.contains_key(&id) {
+                return Err(invalid(format!(
+                    "{context} duplicates an optional iteration source ID"
+                )));
+            }
+            let node = decode_collection_node(
+                object
+                    .get("value")
+                    .ok_or_else(|| invalid(format!("{context}.value is required")))?,
+                &format!("{context}.value"),
+            )?;
+            ordinary.insert(id, node);
+        }
+    }
+    Ok((ordinary, optional))
+}
+
+fn decode_optional_iteration_source(
+    value: &Value,
+    context: &str,
+) -> Result<OptionalGeometryIterationSource, EvaluationCommandError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| invalid(format!("{context} optional source must be an object")))?;
+    reject_unexpected_fields(object, &["geometryType", "members"], context)?;
+    let geometry_type = non_empty_string(object, "geometryType", context)?;
+    if !matches!(geometry_type.as_str(), "point" | "line" | "path") {
+        return Err(invalid(format!(
+            "{context} optional source has an invalid geometry interface"
+        )));
+    }
+    let members = object
+        .get("members")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid(format!("{context} optional source must have a member list")))?;
+    let decoded = members
         .iter()
         .enumerate()
-        .map(|(index, entry)| {
-            let entry_object = entry.as_object().ok_or_else(|| {
-                invalid(format!(
-                    "geometryCollectionNodes[{index}] must be an object"
-                ))
-            })?;
-            reject_unexpected_fields(
-                entry_object,
-                &["collectionValueId", "value"],
-                &format!("geometryCollectionNodes[{index}]"),
-            )?;
-            let collection_value_id = non_empty_string(
-                entry_object,
-                "collectionValueId",
-                &format!("geometryCollectionNodes[{index}]"),
-            )?;
-            let node = decode_collection_node(
-                entry_object.get("value").ok_or_else(|| {
-                    invalid(format!(
-                        "geometryCollectionNodes[{index}].value is required"
-                    ))
-                })?,
-                &format!("geometryCollectionNodes[{index}].value"),
-            )?;
-            Ok((collection_value_id, node))
+        .map(|(index, value)| {
+            let label = format!("{context}.members[{index}]");
+            let object = value
+                .as_object()
+                .ok_or_else(|| invalid(format!("{label} must be an object")))?;
+            match non_empty_string(object, "kind", &label)?.as_str() {
+                "none" | "unavailable" => {
+                    reject_unexpected_fields(object, &["kind"], &label)?;
+                    Ok(if object["kind"] == "none" {
+                        OptionalGeometryIterationMember::None
+                    } else {
+                        OptionalGeometryIterationMember::Unavailable
+                    })
+                }
+                "some" => {
+                    reject_unexpected_fields(object, &["kind", "target"], &label)?;
+                    let target = decode_target(
+                        object
+                            .get("target")
+                            .ok_or_else(|| invalid(format!("{label}.target is required")))?,
+                        &label,
+                    )?;
+                    let actual = match &target {
+                        GeometryInputTarget::Drawable { geometry_type, .. }
+                        | GeometryInputTarget::GeometryValue { geometry_type, .. } => {
+                            geometry_type.as_str()
+                        }
+                        GeometryInputTarget::Coordinate { .. } => "point",
+                        _ => {
+                            return Err(invalid(format!(
+                                "{label} must contain an exact geometry target"
+                            )))
+                        }
+                    };
+                    if actual != geometry_type {
+                        return Err(invalid(format!(
+                            "{label} does not match the optional source interface"
+                        )));
+                    }
+                    Ok(OptionalGeometryIterationMember::Some(Box::new(target)))
+                }
+                _ => Err(invalid(format!("{label} unknown optional geometry tag"))),
+            }
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(OptionalGeometryIterationSource {
+        geometry_type,
+        members: decoded,
+    })
 }
 
 /// Selects one member from the compiler-provided geometry collection node.
