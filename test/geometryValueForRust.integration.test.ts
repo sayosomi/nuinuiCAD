@@ -191,6 +191,28 @@ describe("geometry collection value-for Rust evaluation", () => {
     }
   });
 
+  it.each([true, false])("uses the same range length for a whole path-list input (valid=%s)", (valid) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      `const paths: path[] = for i in range(min: ${valid ? 0 : 4}, max: 0, step: 1) { segment(start: (0, i), end: (10, i)) }`,
+      "line Selected = offset(sources: paths, distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
+    ].join("\n"), true);
+    const options = optionsFor(fixture);
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      evaluateWithProvidedRust(process.cwd(), fixture.elements, options)
+    ]) {
+      if (valid) {
+        expect(payload.errors).toEqual([]);
+        expect(payload.computedGeometry.find(geometry => geometry.name === "Selected")).toMatchObject({ kind: "offsetLine" });
+        expect(payload.computedGeometryValues?.map(entry => entry.occurrence.mappedMemberIndex)).toEqual([0]);
+      } else {
+        expect(payload.errors.map(error => error.message).join(" ")).toContain("evaluation-range-min-greater-than-max");
+        expect(payload.computedGeometryValues ?? []).toEqual([]);
+      }
+    }
+  });
+
   it("preserves coordinate-backed map members through the Rust evaluation boundary", () => {
     const fixture = fixtureFromSource([
       "nui 1",

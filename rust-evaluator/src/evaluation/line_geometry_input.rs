@@ -1703,12 +1703,13 @@ fn materialize_collection_node_with_seen(
             let Some(resolver) = resolver else {
                 return Err("evaluation-binding-unavailable".to_owned());
             };
-            let length = super::scalar_expression_runtime::lookup_geometry_collection_node_length(
-                node, resolver, state,
-            )
-            .filter(|length| length.is_finite() && *length >= 0.0 && length.fract() == 0.0)
-            .and_then(|length| usize::try_from(length as u64).ok())
-            .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())?;
+            let length =
+                super::scalar_expression_runtime::lookup_geometry_collection_node_length_result(
+                    node, resolver, state,
+                )?
+                .filter(|length| length.is_finite() && *length >= 0.0 && length.fract() == 0.0)
+                .and_then(|length| usize::try_from(length as u64).ok())
+                .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())?;
             (0..length)
                 .map(|index| {
                     let target = resolve_geometry_collection_node_member(

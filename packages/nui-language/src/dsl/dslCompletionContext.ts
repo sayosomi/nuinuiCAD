@@ -51,6 +51,7 @@ import { parseDslValueForRangeCall, parseNameWithModifiers } from "./dslCallPars
 import { parseDslTypedDeclarationStatement, scanDslTypedDeclarationHeader } from "./dslDeclarationParser";
 import { dslRequiredValueTypeOf, isDslGeometryValueType, isDslScalarValueType } from "./dslValueTypes";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { parseGeometryArrayExpression, type GeometryArrayExpression } from "./geometryArrayExpression";
 
 export type DslCompletionContext =
   | { kind: "layerReference"; from: number; to: number; prefix: string | null }
@@ -171,9 +172,29 @@ const valueForRangeSourceCompletionAt = (
       type?.kind !== "array" || (!isDslScalarValueType(type.elementType) && !isDslGeometryValueType(type.elementType))) return null;
 
   const head = /^for\s+(\S+)\s+in\s+/.exec(code.slice(initializer.start));
-  if (!head || !isAuthoredDslName(head[1]!)) return null;
-  const sourceStart = initializer.start + head[0].length;
-  if (pos < sourceStart) return null;
+  let sourceStart: number | undefined;
+  if (head && isAuthoredDslName(head[1]!)) {
+    sourceStart = initializer.start + head[0].length;
+  } else {
+    // The same parsed collection branches that own evaluation select the
+    // exact range occurrence at the caret. Never scan bodies or quoted text.
+    const sourceAt = (expression: GeometryArrayExpression | null): number | undefined => {
+      if (!expression || pos < expression.span.start || pos > expression.span.end) return undefined;
+      if (expression.kind === "valueFor" && expression.rangeSource &&
+          pos >= expression.sourceSpan.start && pos <= expression.sourceSpan.end) return expression.sourceSpan.start;
+      if (expression.kind === "if") return sourceAt(expression.thenBranch) ?? sourceAt(expression.elseBranch);
+      if (expression.kind === "coalesce") return sourceAt(expression.left) ?? sourceAt(expression.right);
+      if (expression.kind === "match") {
+        for (const arm of expression.arms) {
+          const found = sourceAt(arm.expression);
+          if (found !== undefined) return found;
+        }
+      }
+      return undefined;
+    };
+    sourceStart = sourceAt(parseGeometryArrayExpression(code, initializer, authoredGeometry).expression);
+  }
+  if (sourceStart === undefined || pos < sourceStart) return null;
   const callHead = /^range\s*\(/.exec(code.slice(sourceStart, initializer.end));
   if (callHead) {
     const start = sourceStart + callHead[0].length;

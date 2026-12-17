@@ -483,7 +483,8 @@ export const geometryCollectionLengthForNode = (
   node: GeometryInputCollectionNode,
   environmentFor: (sourceOrder: number) => ScalarEvaluationEnvironment,
   resolveSourceCollectionNode?: (valueId: string) => GeometryInputCollectionNode | undefined,
-  seen: ReadonlySet<string> = new Set()
+  seen: ReadonlySet<string> = new Set(),
+  onRangeSourceError?: (issueCode: string) => void
 ): number | undefined => {
   if (node.kind === "none") return undefined;
   if (node.kind === "leaf") return node.targets.length;
@@ -495,15 +496,22 @@ export const geometryCollectionLengthForNode = (
           sourceNode,
           environmentFor,
           resolveSourceCollectionNode,
-          new Set([...seen, node.collectionValueId])
+          new Set([...seen, node.collectionValueId]), onRangeSourceError
         )
       : undefined;
   }
   if (node.kind === "geometryValueMap") {
-    if (node.source.kind === "scalar") return node.source.capturedMembers?.length ??
-      environmentFor(node.executionPosition).lookupCollectionLength?.(node.source.valueId);
+    if (node.source.kind === "scalar") {
+      if (node.source.capturedMembers) return node.source.capturedMembers.length;
+      const environment = environmentFor(node.executionPosition);
+      const resolved = environment.lookupCollectionLengthEvaluation?.(node.source.valueId) ??
+        environment.lookupCollectionLength?.(node.source.valueId);
+      if (typeof resolved === "number") return resolved;
+      if (resolved?.status === "error") onRangeSourceError?.(resolved.issueCode);
+      return undefined;
+    }
     if (node.source.kind === "node") {
-      return geometryCollectionLengthForNode(node.source.node, environmentFor, resolveSourceCollectionNode, seen);
+      return geometryCollectionLengthForNode(node.source.node, environmentFor, resolveSourceCollectionNode, seen, onRangeSourceError);
     }
     if (seen.has(node.source.valueId)) return undefined;
     const sourceNode = resolveSourceCollectionNode?.(node.source.valueId);
@@ -512,18 +520,18 @@ export const geometryCollectionLengthForNode = (
           sourceNode,
           environmentFor,
           resolveSourceCollectionNode,
-          new Set([...seen, node.source.valueId])
+          new Set([...seen, node.source.valueId]), onRangeSourceError
         )
       : undefined;
   }
   if (node.kind === "if") {
     const condition = evaluateTypedExpression(node.condition, environmentFor(node.sourceOrder));
     if (condition.status !== "ok" || condition.value.kind !== "boolean") return undefined;
-    return geometryCollectionLengthForNode(condition.value.value ? node.thenBranch : node.elseBranch, environmentFor, resolveSourceCollectionNode, seen);
+    return geometryCollectionLengthForNode(condition.value.value ? node.thenBranch : node.elseBranch, environmentFor, resolveSourceCollectionNode, seen, onRangeSourceError);
   }
   if (node.kind === "coalesce") {
-    return geometryCollectionLengthForNode(node.leftBranch, environmentFor, resolveSourceCollectionNode, seen) ??
-      geometryCollectionLengthForNode(node.rightBranch, environmentFor, resolveSourceCollectionNode, seen);
+    return geometryCollectionLengthForNode(node.leftBranch, environmentFor, resolveSourceCollectionNode, seen, onRangeSourceError) ??
+      geometryCollectionLengthForNode(node.rightBranch, environmentFor, resolveSourceCollectionNode, seen, onRangeSourceError);
   }
   const scrutinee = evaluateTypedExpression(node.scrutinee, environmentFor(node.sourceOrder));
   if (scrutinee.status !== "ok") return undefined;
@@ -532,7 +540,7 @@ export const geometryCollectionLengthForNode = (
     : scrutinee.value.kind === "choice" ? scrutinee.value.value : undefined;
   if (label === undefined) return undefined;
   const arm = node.arms.find((candidate) => candidate.label === label);
-  return arm ? geometryCollectionLengthForNode(arm.value, environmentFor, resolveSourceCollectionNode, seen) : undefined;
+  return arm ? geometryCollectionLengthForNode(arm.value, environmentFor, resolveSourceCollectionNode, seen, onRangeSourceError) : undefined;
 };
 
 type GeometryCollectionNodeRuntime = {

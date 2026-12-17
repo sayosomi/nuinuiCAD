@@ -74,6 +74,18 @@ describe("range-source completion", () => {
     expect(labels(incomplete)).not.toContain("i");
   });
 
+  it("reuses numeric bound completion for a Module conditional collection branch", () => {
+    const source = [
+      "nui 1",
+      "module M(limit: number) {",
+      "  const values: number[] = if (limit < 3) { for i in range(min: 0, max: limit, step: 1) { i + limit } } else { [1] }",
+      "}"
+    ].join("\n");
+    const result = queryAt(source, "max: lim");
+    expect(labels(result)).toContain("limit");
+    expect(labels(result)).not.toContain("i");
+  });
+
   it("does not propose a range for records, plain bindings or an existing call", () => {
     for (const line of [
       "const values: Item[] = for i in ra { i }",

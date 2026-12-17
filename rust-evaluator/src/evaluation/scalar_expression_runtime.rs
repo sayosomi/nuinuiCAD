@@ -306,8 +306,9 @@ fn resolve_for_group_geometry_target_with_mode(
     resolve_target(state, current_source_order, target)
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 enum GeometryCollectionLengthLookup {
+    Error(String),
     Unavailable,
     Absent,
     Present(f64),
@@ -332,14 +333,22 @@ fn geometry_collection_length_for_node(
             super::types::GeometryInputCollectionSource::Scalar {
                 value_id,
                 captured_members,
-            } => captured_members
-                .as_ref()
-                .map(|values| values.len() as f64)
-                .or_else(|| {
-                    resolver.resolve_collection_length(value_id, state, &mut HashSet::new())
-                })
-                .map(GeometryCollectionLengthLookup::Present)
-                .unwrap_or(GeometryCollectionLengthLookup::Unavailable),
+            } => {
+                if let Some(values) = captured_members {
+                    return GeometryCollectionLengthLookup::Present(values.len() as f64);
+                }
+                match resolver.resolve_collection_length_evaluation(
+                    value_id,
+                    state,
+                    &mut HashSet::new(),
+                ) {
+                    Ok(Some(length)) => GeometryCollectionLengthLookup::Present(length),
+                    Err(ScalarEvaluation::Error { issue_code, .. }) => {
+                        GeometryCollectionLengthLookup::Error(issue_code)
+                    }
+                    _ => GeometryCollectionLengthLookup::Unavailable,
+                }
+            }
             super::types::GeometryInputCollectionSource::Value(value_id) => {
                 lookup_geometry_collection_optional_length(state, resolver, value_id, seen)
             }
@@ -401,7 +410,8 @@ fn geometry_collection_length_for_node(
             left_branch,
             right_branch,
         } => match geometry_collection_length_for_node(left_branch, resolver, state, seen) {
-            present @ GeometryCollectionLengthLookup::Present(_) => present,
+            resolved @ (GeometryCollectionLengthLookup::Present(_)
+            | GeometryCollectionLengthLookup::Error(_)) => resolved,
             GeometryCollectionLengthLookup::Absent
             | GeometryCollectionLengthLookup::Unavailable => {
                 geometry_collection_length_for_node(right_branch, resolver, state, seen)
@@ -431,10 +441,21 @@ pub(crate) fn lookup_geometry_collection_node_length(
     resolver: &dyn ScalarDocumentBindingResolver,
     state: &EvaluationState,
 ) -> Option<f64> {
+    lookup_geometry_collection_node_length_result(node, resolver, state)
+        .ok()
+        .flatten()
+}
+
+pub(crate) fn lookup_geometry_collection_node_length_result(
+    node: &GeometryInputCollectionNode,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    state: &EvaluationState,
+) -> Result<Option<f64>, String> {
     match geometry_collection_length_for_node(node, resolver, state, &mut HashSet::new()) {
-        GeometryCollectionLengthLookup::Present(length) => Some(length),
+        GeometryCollectionLengthLookup::Present(length) => Ok(Some(length)),
+        GeometryCollectionLengthLookup::Error(issue_code) => Err(issue_code),
         GeometryCollectionLengthLookup::Absent | GeometryCollectionLengthLookup::Unavailable => {
-            None
+            Ok(None)
         }
     }
 }
@@ -600,7 +621,9 @@ pub(crate) fn lookup_geometry_collection_presence(
     match lookup_geometry_collection_optional_length(state, resolver, collection_value_id, seen) {
         GeometryCollectionLengthLookup::Absent => Some(false),
         GeometryCollectionLengthLookup::Present(_) => Some(true),
-        GeometryCollectionLengthLookup::Unavailable => None,
+        GeometryCollectionLengthLookup::Unavailable | GeometryCollectionLengthLookup::Error(_) => {
+            None
+        }
     }
 }
 
@@ -612,9 +635,9 @@ pub(crate) fn lookup_geometry_collection_length(
 ) -> Option<f64> {
     match lookup_geometry_collection_optional_length(state, resolver, collection_value_id, seen) {
         GeometryCollectionLengthLookup::Present(length) => Some(length),
-        GeometryCollectionLengthLookup::Absent | GeometryCollectionLengthLookup::Unavailable => {
-            None
-        }
+        GeometryCollectionLengthLookup::Absent
+        | GeometryCollectionLengthLookup::Unavailable
+        | GeometryCollectionLengthLookup::Error(_) => None,
     }
 }
 

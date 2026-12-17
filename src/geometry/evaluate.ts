@@ -1161,6 +1161,7 @@ export const evaluateElements = (
           scalarBindingResolver.resolveOptionalMember!(target, type, evaluationSourceOrder)
       } : {})
     });
+    let collectionRangeIssue: string | undefined;
     const materializeCollectionNode = (
       node: import("../types/geometry").GeometryInputCollectionNode,
       seen: ReadonlySet<string> = new Set()
@@ -1185,7 +1186,10 @@ export const evaluateElements = (
             return computedGeometryValues.has(geometryValueOccurrenceKey(mapped.occurrence)) ? mapped : undefined;
           }
         };
-        const length = geometryCollectionLengthForNode(node, scalarEnvironmentFor, collectionResolvers.resolveSourceCollectionNode);
+        const length = geometryCollectionLengthForNode(
+          node, scalarEnvironmentFor, collectionResolvers.resolveSourceCollectionNode, undefined,
+          issueCode => { collectionRangeIssue = issueCode; }
+        );
         if (length === undefined || !Number.isInteger(length) || length < 0) return null;
         const members: GeometryInputTarget[] = [];
         for (let index = 0; index < length; index += 1) {
@@ -1293,7 +1297,9 @@ export const evaluateElements = (
         return materializeGeometryValueMapTarget(target);
       }
       if (target.kind === "collectionValue") {
+        collectionRangeIssue = undefined;
         const selected = materializeCollectionNode(target.value);
+        if (!selected && collectionRangeIssue) invalid(target, collectionRangeIssue);
         if (!selected || selected.some((candidate) => candidate.kind === "collectionIndex" || candidate.kind === "collectionValue")) return null;
         return {
           kind: "collectionValue",

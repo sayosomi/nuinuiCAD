@@ -7921,6 +7921,19 @@ export const compileModuleScalarRuntime = ({
     } : undefined;
   };
 
+  const geometryCollectionInputOrder = (
+    value: GeometryInputCollectionNode | null,
+    path: readonly string[],
+    authoredOrder: number
+  ) => {
+    if (authoredOrder < 0) return authoredOrder;
+    const order = executionPositionForValue(path, authoredOrder);
+    // A source-only range before the first executable event shares the
+    // parent's clamped time zero. Preserve its proven lexical precedence.
+    return path.length === 0 && order === 0 && !eventOrderByStatementIndex.has(authoredOrder) &&
+      value?.kind === "geometryValueMap" && value.source.kind === "scalar" ? -0.5 : order;
+  };
+
   const lowerGeometryInputTarget = (
     source: RuntimeGeometryInputTarget,
     consumedByModule = false
@@ -7956,9 +7969,7 @@ export const compileModuleScalarRuntime = ({
       return {
         kind: "collectionValue",
         collectionValueId: source.collectionValueId,
-        targetSourceOrder: source.targetSourceOrder < 0
-          ? source.targetSourceOrder
-          : executionPositionForValue(currentPath, source.targetSourceOrder),
+        targetSourceOrder: geometryCollectionInputOrder(value, currentPath, source.targetSourceOrder),
         value
       };
     }
@@ -8038,17 +8049,11 @@ export const compileModuleScalarRuntime = ({
     if (members.length !== source.members.length) return null;
     const value = source.value ? lowerCollectionNode(source.value) : null;
     if (source.value && !value) return null;
-    const targetOrder = executionPositionForValue(context?.path ?? [], source.target.targetSourceOrder);
-    // Before the first executable event the source-only position is
-    // clamped to zero. Keep a proven preceding range strictly before
-    // event zero, otherwise the native forward-reference guard rejects it.
-    const precedesFirstEvent = !context && value?.kind === "geometryValueMap" &&
-      value.source.kind === "scalar" && targetOrder === 0 && !eventOrderByStatementIndex.has(source.target.targetSourceOrder);
     return {
       kind: "collectionIndex",
       collectionValueId: collectionValueIdFor(source.target.collectionValueId, context ?? null),
       collectionLength: source.target.collectionLength ?? (source.value || members.length === 0 ? null : members.length),
-      targetSourceOrder: precedesFirstEvent ? -0.5 : targetOrder,
+      targetSourceOrder: geometryCollectionInputOrder(value, context?.path ?? [], source.target.targetSourceOrder),
       index: loweredIndex.expression,
       members: source.value ? [] : members,
       ...(value ? { value } : {})
