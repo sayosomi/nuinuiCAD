@@ -2891,9 +2891,13 @@ describe("VS Code production document lifecycle", () => {
         fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: base.x, clientY: base.y, pointerId: 1914 });
       });
       if (overlap) {
-        const rows = Array.from(mounted.container.querySelectorAll(".measurement-candidate-menu [role='menuitem']"));
-        expect(rows.map(row => row.textContent)).toEqual(expect.arrayContaining(["Base", expect.stringMatching(/^Use\./)]));
-        const row = rows.find(row => derived ? /^Use\./.test(row.textContent ?? "") : row.textContent === "Base") as HTMLButtonElement;
+        const picker = mounted.container.querySelector(".conversion-point-candidate-menu[role='listbox']");
+        expect(picker).toBeInTheDocument();
+        const rows = Array.from(picker!.querySelectorAll<HTMLButtonElement>("[role='option']"));
+        const label = (row: HTMLButtonElement) => row.querySelector("strong")?.textContent?.trim() ?? "";
+        expect(rows.map(label)).toEqual(expect.arrayContaining(["Base", expect.stringMatching(/^Use\./)]));
+        const row = rows.find(candidate => derived ? /^Use\./.test(label(candidate)) : label(candidate) === "Base")!;
+        expect(row).toBeInTheDocument();
         await act(async () => {
           if (followRealFocus) {
             // jsdom does not run the native mouse-down default focus action.
@@ -3182,7 +3186,7 @@ describe("VS Code production document lifecycle", () => {
     const facadePath = join(folder, "facade.nui");
     const library = rootOnly ? "nui 1\nexport record SeamSettings(width: number)\n" : generated ? [
       "nui 1", "export module M(y: number) {",
-      "  for i in range(min: 0, max: 2, step: 1, showGenerated: true) carry xpos: number = 10 {",
+      "  for i in range(min: 0, max: 2, step: 1) carry xpos: number = 10 {",
       "    line PrivateMark = segment(start: (xpos, y), end: (xpos, y + 10))",
       "    next xpos = xpos + 10", "  }", "}", ""
     ].join("\n") : [
@@ -3195,7 +3199,7 @@ describe("VS Code production document lifecycle", () => {
       "line OA = segment(start: (0, -20), end: (10, -20))", "line OB = segment(start: (0, -20), end: (10, -20))"
     ] : [];
     const generatedProbeLines = overlapProbe ? [
-      "for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for j in range(min: 0, max: 1, step: 1) {",
       "  line Over = segment(start: (55, -20), end: (55, -10))", "}"
     ] : [];
     const snapshotOverlapLines = snapshotMissingCaret?.startsWith("provisional") ? [
@@ -3207,7 +3211,7 @@ describe("VS Code production document lifecycle", () => {
       ...(imported ? ['import "./facade.nui" as facade', "instance Private = lib::M(y: 40)", "instance Other = facade::M(y: 70)"] : []),
       ...(localModule ? [library.split("\n").slice(1).join("\n").replace("export module", "module"), "instance Local = M(y: 40)"] : []),
       ...(rootOnly ? ["const settings: lib::SeamSettings = lib::SeamSettings(width: 10)"] : []),
-      "for i in range(min: 10, max: 30, step: 10, showGenerated: true) {",
+      "for i in range(min: 10, max: 30, step: 10) {",
       rootOnly ? "  line Mark = segment(start: (i, 0), end: (i, settings.width))" :
         "  line Mark = segment(start: (i, 0), end: (i, 10))", "}", ...generatedProbeLines,
       ...(multiCopyProbe ? [
@@ -6087,7 +6091,7 @@ describe("VS Code production document lifecycle", () => {
       root: ["nui 1", 'import "./generated.nui" as parts', "instance A = parts::Panel(x: 10)"],
       library: [
         "nui 1", "export module Panel(x: number) {",
-        "  for i in range(min: 0, max: 1, step: 1, showGenerated: true) carry cursor: number = x {",
+        "  for i in range(min: 0, max: 1, step: 1) carry cursor: number = x {",
         "    line Mark = segment(start: (cursor, 10), end: (cursor, 20))", "    next cursor = cursor + 25", "  }", "}"
       ],
       targetOffset: (source: string) => source.indexOf("Panel(x: 10)")

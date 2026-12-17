@@ -39,7 +39,7 @@ describe("renameTypedBindingWithPropagation", () => {
   });
 
   it("patches a typed property-binding reference", () => {
-    const source = ["nui 1", "const flag: boolean = true", "for i in range(min: 0, max: 0, step: 1, showGenerated: flag) {", "}"].join("\n");
+    const source = ["nui 1", "const flag: boolean = true", "for i in range(min: 0, max: 0, step: 1, visible: flag) {", "}"].join("\n");
     seed(source);
     const id = typedBindingId("flag");
 
@@ -47,7 +47,7 @@ describe("renameTypedBindingWithPropagation", () => {
 
     const state = useCadDocumentStore.getState();
     expect(state.sourceText).toContain("const enabled: boolean = true");
-    expect(state.sourceText).toContain("showGenerated: enabled");
+    expect(state.sourceText).toContain("visible: enabled");
   });
 
   it("treats an already canonical same-name rename as a successful no-op", () => {

@@ -15,7 +15,7 @@ const intent = (pointerId = 1) => ({
   button: 0,
   start: { clientX: 10, clientY: 20 },
   latest: { clientX: 10, clientY: 20 },
-  modifiers: { metaKey: false, ctrlKey: false, shiftKey: false },
+  modifiers: { altKey: false, metaKey: false, ctrlKey: false, shiftKey: false },
   sourceRevision: 4,
   compiledDocumentRevision: 7,
   deadlineAt: 999,

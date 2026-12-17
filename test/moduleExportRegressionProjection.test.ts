@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
-import { applyModuleExportProjection, type ModuleExportProjection } from "./canonicalRegressionSource";
+import { applyModuleExportProjection, projectGeneratedVisibilityReplaySource, type ModuleExportProjection } from "./canonicalRegressionSource";
 import canonical from "./fixtures/canonical-regression-sources.json";
 import canonicalProjections from "./fixtures/module-export-regression-projections.json";
+import scopedStyleSources from "./fixtures/scoped-style-regression-sources.json";
+import retiredVisibilityProjections from "./fixtures/generated-visibility-regression-projections.json";
 import source1464 from "./fixtures/issue-1464/authored-reference-sources.json";
 import projections1464 from "./fixtures/issue-1464/module-export-projections.json";
 import source1503 from "./fixtures/issue-1503/authored-separator-sources.json";
@@ -98,4 +100,35 @@ describe("sealed historical Module export corpus", () => {
     }
     expect(removed).toBe(entries);
   });
+});
+
+
+it("#2370 removes only the old for display argument from sealed active replay inputs", () => {
+  const previous: Readonly<Record<string, ModuleExportProjection | undefined>> = canonicalProjections;
+  const inputs = [
+    ...Object.entries(canonical).map(([key, {source}]) => {
+      const plan = previous[key];
+      return plan ? applyModuleExportProjection(source, plan) : source;
+    }),
+    ...Object.values(scopedStyleSources).map(({ source }) => source),
+  ];
+  const eligible = new Map(inputs.filter(source => source.includes("showGenerated")).map(source => [
+    createHash("sha256").update(source).digest("hex"), source
+  ] as const));
+  expect(eligible.size).toBe(56);
+  expect(Object.keys(retiredVisibilityProjections).sort()).toEqual([...eligible.keys()].sort());
+  let edits = 0;
+  for (const [hash, plan] of Object.entries(retiredVisibilityProjections)) {
+    const before = eligible.get(hash)!;
+    for (const edit of plan.edits) {
+      expect(edit.before).toMatch(/^,[ \t]*showGenerated:[ \t]*true$/u);
+      expect(edit.after).toBe("");
+      edits++;
+    }
+    const active = projectGeneratedVisibilityReplaySource(before);
+    expect(active).toBe(applyModuleExportProjection(before, plan));
+    expect(active).not.toContain("showGenerated");
+    expect(projectGeneratedVisibilityReplaySource(before + " ")).toBe(before + " ");
+  }
+  expect(edits).toBe(58);
 });

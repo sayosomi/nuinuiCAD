@@ -88,7 +88,7 @@ describe("planVscodeReferencePickSourceEdit", () => {
     const source = [
       "nui 1",
       "line A = segment(start: (0, 0), end: (10, 0))",
-      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for i in range(min: 0, max: 1, step: 1) {",
       "  line G = segment(start: (i, 0), end: (10, 0))",
       "}",
       "line B = segment(start: (10, 0), end: (20, 0))",

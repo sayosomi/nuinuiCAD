@@ -1,10 +1,5 @@
-//! Task 25: connects validated typed-boolean control sources
-//! (`conditionalGroup.condition`, `forGroup.showGenerated`) to the
-//! document's existing `ScalarBindingResolver` at evaluation time. Mirrors
-//! `src/geometry/controlBooleanRuntime.ts` - see that file's module comment
-//! for the full design rationale. Never evaluates a scalar program itself,
-//! never re-parses/re-resolves a name; only calls the caller-supplied
-//! resolver, at most once per condition/showGenerated per group entry.
+//! Resolve typed conditional-group expressions through the existing
+//! document binding resolver. No source parsing is performed here.
 
 use std::collections::HashSet;
 
@@ -12,9 +7,8 @@ use serde_json::Value;
 
 use super::scalar_expression_runtime::lookup_geometry_property;
 use super::scalars::{
-    evaluate_condition_expression_with_trace, evaluate_typed_expression,
-    ScalarDocumentBindingResolver, ScalarEvaluation, ScalarEvaluationEnvironment, ScalarType,
-    TypedScalarExpression, ValidatedPropertyBinding,
+    evaluate_condition_expression_with_trace, ScalarDocumentBindingResolver, ScalarEvaluation,
+    ScalarEvaluationEnvironment, ScalarType, TypedScalarExpression,
 };
 use super::types::EvaluationState;
 
@@ -111,39 +105,4 @@ pub(crate) fn resolve_conditional_group_condition(
     let environment = ResolverEnvironment { resolver, state };
     let (evaluation, trace) = evaluate_condition_expression_with_trace(expression, &environment);
     (active_branch_for_condition_evaluation(&evaluation), trace)
-}
-
-/// `showGenerated`'s effective value: the literal, unchanged, when unbound
-/// (today's evaluation-inert behavior, exact parity); the resolved binding
-/// value when bound, failing closed to `false` on anything other than a
-/// clean `Ok` boolean `true` (poison, wrong runtime type, or an evaluation
-/// error). Never affects iteration count/rows - presentation-only.
-pub(crate) fn resolve_for_group_effective_show_generated(
-    entry: Option<&ValidatedPropertyBinding>,
-    literal_show_generated: bool,
-    resolver: &dyn ScalarDocumentBindingResolver,
-    state: &EvaluationState,
-) -> bool {
-    let Some(entry) = entry else {
-        return literal_show_generated;
-    };
-    let evaluation = if let Some(expression) = entry.expression.as_ref() {
-        evaluate_typed_expression(expression, &ResolverEnvironment { resolver, state })
-    } else if let Some(binding_id) = entry.binding_id.as_ref() {
-        resolver.resolve_binding(binding_id, state)
-    } else {
-        ScalarEvaluation::Error {
-            r#type: entry.expected_type.clone(),
-            issue_code: "property-binding-missing-source".to_owned(),
-            binding_id: None,
-            context: None,
-        }
-    };
-    matches!(
-        evaluation,
-        ScalarEvaluation::Ok {
-            r#type: ScalarType::Boolean,
-            value: super::scalars::ScalarValue::Boolean(true),
-        }
-    )
 }

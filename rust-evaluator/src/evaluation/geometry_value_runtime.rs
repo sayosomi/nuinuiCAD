@@ -1508,6 +1508,7 @@ fn point_from_input_target(
     stage_path_override: Option<&[String]>,
 ) -> Option<(f64, f64)> {
     match target {
+        GeometryInputTarget::RangeNumber(_) => None,
         GeometryInputTarget::Coordinate { anchor } => anchor
             .get("x")
             .and_then(Value::as_f64)
@@ -1656,6 +1657,7 @@ fn target_geometry(
     if let Some(binder_id) = &target.geometry_value_binder_id {
         let source = state.geometry_value_binders.get(binder_id)?;
         return match source {
+            GeometryInputTarget::RangeNumber(_) => None,
             GeometryInputTarget::Drawable {
                 element_id,
                 stage_path,
@@ -1729,6 +1731,7 @@ fn geometry_input_target_source_identity(
     target: &GeometryInputTarget,
 ) -> Option<GeometryValueSourceIdentity> {
     match target {
+        GeometryInputTarget::RangeNumber(_) => None,
         GeometryInputTarget::Drawable { element_id, .. } => {
             Some(GeometryValueSourceIdentity::Drawable(element_id.clone()))
         }

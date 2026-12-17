@@ -23,7 +23,6 @@ fn input(elements: Vec<Value>) -> EvaluationInput {
         scalar_program: None,
         binding_versions: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -35,7 +34,7 @@ fn input(elements: Vec<Value>) -> EvaluationInput {
 fn for_group(id: &str, parent: Option<&str>, variable_name: &str, count: f64) -> Value {
     let mut value = json!({
         "id": id, "name": id, "type": "forGroup", "activity": "visible",
-        "variableName": variable_name, "min": 0, "max": count - 1.0, "step": 1.0, "showGenerated": false
+        "variableName": variable_name, "min": 0, "max": count - 1.0, "step": 1.0
     });
     if let Some(parent) = parent {
         value["parentGroupId"] = json!(parent);

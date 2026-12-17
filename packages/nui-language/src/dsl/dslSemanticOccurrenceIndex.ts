@@ -1852,6 +1852,15 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   };
   const addRootScalarReference = (statementIndex: number, reference: ModuleScalarExpressionSemantic["references"][number]) => {
     const target = reference.target;
+    if (target?.kind === "valueForBinder") {
+      addPhysicalOccurrence(add, compiled, statementIndex, reference.nameSpan, { kind: "typed", bindingId: target.binderId }, "reference");
+      return;
+    }
+    if (target?.kind === "moduleLocal") {
+      addPhysicalOccurrence(add, compiled, statementIndex, reference.nameSpan,
+        semanticIdentityForModuleTarget(compiled, { kind: "moduleSource", statementId: target.statementId }), "reference");
+      return;
+    }
     if (target?.kind !== "documentBinding") return;
     addPhysicalOccurrence(add, compiled, statementIndex, reference.nameSpan, semanticIdentityForModuleTarget(compiled, {
       kind: "documentBinding",
@@ -1889,6 +1898,14 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
           ? { kind: "typed", bindingId: binding.id }
           : semanticIdentityForModuleTarget(compiled, { kind: "moduleSource", statementId: sourceValue.statementId }));
     };
+    if (value.kind === "map" && "type" in value && value.rangeBounds) {
+      for (const bound of [value.rangeBounds.min, value.rangeBounds.max, value.rangeBounds.step]) addScalar(bound);
+      if (value.body) {
+        addModuleGeometryValueExpressionOccurrences(value.body,
+          reference => addGeometry(statementIndex, reference), addScalar);
+      }
+      return;
+    }
     if (value.kind === "literal") {
       for (const member of value.members) {
         // Literals and inline constructors have synthetic value owners, not
@@ -1975,7 +1992,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     }
   }
   for (const value of collectionAnalysis?.values ?? []) {
-    if (value.value?.kind === "if" || value.value?.kind === "match") {
+    if (value.value?.kind === "if" || value.value?.kind === "match" || value.value?.kind === "map") {
       addCollectionControlFlowOccurrences(value.statementIndex, value.value);
     }
   }
@@ -2060,6 +2077,11 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     for (const reference of site.expression.optionalMembers ?? []) addOptionalMember(statementIndex, reference);
   }
   for (const mapped of analysis.rootMappedScalarCollectionBodies?.values() ?? []) {
+    if (mapped.rangeBounds) {
+      for (const bound of [mapped.rangeBounds.min, mapped.rangeBounds.max, mapped.rangeBounds.step]) {
+        addRecordMapScalarExpression(mapped.statementIndex, bound);
+      }
+    }
     for (const reference of mapped.body.references) {
       if (reference.authoredMember) addRootScalarReference(mapped.statementIndex, reference);
     }

@@ -20,7 +20,7 @@ export type ScreenPoint = {
   y: number;
 };
 
-const POINT_HIT_RADIUS_PX = 8;
+export const POINT_HIT_RADIUS_PX = 8;
 const LINE_HIT_DISTANCE_PX = 6;
 const LINE_ENDPOINT_MEASUREMENT_RADIUS_PX = 12;
 const CURVE_HIT_STEPS = 32;

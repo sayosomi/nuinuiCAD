@@ -11,7 +11,26 @@ import { VSCodeApp } from "./VSCodeApp";
 import { setVscodeWebviewApi, vscodeWebviewApi } from "./vscodeWebviewApiContext";
 import { activePickCandidates } from "../commands/pickCommands";
 
-const lifecycle = vi.hoisted(() => ({ evaluationCurrent: true }));
+type ConversionMenuInteraction = {
+  onActivate: (index: number) => void;
+  onOptionPreview?: (index: number, input: "pointer" | "focus", active: boolean) => void;
+};
+
+const lifecycle = vi.hoisted(() => ({
+  evaluationCurrent: true,
+  conversionMenuInteraction: null as ConversionMenuInteraction | null
+}));
+
+vi.mock("../components/CanvasOverlapCandidateMenu", async importOriginal => {
+  const original = await importOriginal<typeof import("../components/CanvasOverlapCandidateMenu")>();
+  return {
+    ...original,
+    CanvasOverlapCandidateMenu: (props: Parameters<typeof original.CanvasOverlapCandidateMenu>[0]) => {
+      if (props.idPrefix === "conversion-point-candidate") lifecycle.conversionMenuInteraction = props;
+      return <original.CanvasOverlapCandidateMenu {...props} />;
+    }
+  };
+});
 
 vi.mock("../geometry/useEvaluationEngine", async () => {
   const { useCadDocumentStore } = await import("../state/cadDocumentStore");
@@ -66,6 +85,7 @@ const flush = async (): Promise<void> => {
 describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
   beforeEach(() => {
     lifecycle.evaluationCurrent = true;
+    lifecycle.conversionMenuInteraction = null;
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
     Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, value: 500 });
@@ -112,6 +132,217 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
       unobserve() {}
     }
     vi.stubGlobal("ResizeObserver", ResizeObserverMock);
+  });
+
+  it("#2087 renders the conversion overlap in the shared listbox without committing", async () => {
+    const fixture = ["nui 1", "point Base = coordinate(x: 10, y: 20)",
+      "point Target = coordinate(x: 13, y: 24)", "point Other = coordinate(x: 16, y: 28)",
+      "line Use = segment(start: Target, end: Base)"].join("\n");
+    const uri = "file:///tmp/2087-probe.nui";
+    const independent = compileFreshCanonicalText(fixture);
+    if (independent.status === "fatal") throw Error("fixture invalid");
+    expect(independent.diagnostics).toEqual([]);
+    const target = independent.doc.document.elements.find(e => e.name === "Target")!.id;
+    const owner = sourceOwnerByRuntimeElementId(independent.doc).get(target);
+    if (owner?.kind !== "ordinary") throw Error("missing canonical owner");
+    const messages: VscodeToExtensionMessage[] = [];
+    const api: VscodeWebviewApi = { postMessage: message => { messages.push(message); } };
+    setVscodeWebviewApi(api);
+    const mounted = render(<VSCodeApp api={api} />);
+    try {
+      post({ type: "replaceTextDocument", sourceText: fixture, documentVersion: 1, hostDocumentUri: uri });
+      await flush();
+      const elements = useCadDocumentStore.getState().elements;
+      act(() => useCadUiStore.getState().setCanvasSelectionEligibility(elements, new Set(elements.map(e => e.id))));
+      post({ type: "coordinatePointConversionStart", requestId: 2087, documentVersion: 1, documentUri: uri,
+        mode: "xy", origin: "source", targetIds: [target], canvasBasePick: true,
+        sourceTarget: { sourceStatementIndex: owner.sourceStatementIndex, normalizedSource: fixture, hostDocumentUri: uri } });
+      await flush();
+      const viewport = mounted.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+      const base = [...viewport.querySelectorAll<SVGCircleElement>(".overlay-draggable-point")]
+        .find(circle => circle.getAttribute("cx") === "260" && circle.getAttribute("cy") === "180");
+      expect(base).toBeTruthy();
+      const open = async (pointerId: number, x = 260) => {
+        const projectedBase = [...viewport.querySelectorAll<SVGCircleElement>(".overlay-draggable-point")]
+          .find(circle => circle.getAttribute("cx") === String(x) && circle.getAttribute("cy") === "180");
+        expect(projectedBase).toBeInTheDocument();
+        fireEvent.pointerDown(projectedBase!, { button: 0, buttons: 1, clientX: x, clientY: 180, pointerId });
+        fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: x, clientY: 180, pointerId });
+        await flush();
+        return viewport.querySelector<HTMLElement>(".conversion-point-candidate-menu[role=listbox]");
+      };
+      const popup = await open(50);
+      expect(popup).toBeInTheDocument();
+      const options = [...popup!.querySelectorAll<HTMLElement>('[role="option"]')];
+      const label = (option: HTMLElement) => option.querySelector("strong")?.textContent?.trim();
+      expect(options.map(label)).toEqual(expect.arrayContaining(["Base", expect.stringMatching(/^Use[.#]/)]));
+      expect(new Set(options.map(option => option.id)).size).toBe(options.length);
+      expect(popup).toHaveAttribute("aria-activedescendant", options[0]!.id);
+      const preview = () => viewport.querySelector("[data-reference-pick-menu-preview]");
+      const draft = () => useCadUiStore.getState().activePickModeSession?.draft;
+      expect(draft()).toEqual([]);
+      const otherRow = options.find(row => label(row) === "Other")!;
+      expect(otherRow).toBeInTheDocument();
+      fireEvent.pointerEnter(otherRow);
+      expect(preview()).toHaveAttribute("cx", "266");
+      expect(preview()).toHaveAttribute("cy", "172");
+      fireEvent.pointerLeave(otherRow);
+      fireEvent.pointerEnter(options[1]!);
+      expect(preview()).toHaveAttribute("data-reference-pick-menu-preview",
+        options[1]!.id.slice("conversion-point-candidate-".length));
+      fireEvent.pointerLeave(options[1]!);
+      expect(preview()).toHaveAttribute("data-reference-pick-menu-preview",
+        options[0]!.id.slice("conversion-point-candidate-".length));
+      const beforeZoom = useCadUiStore.getState().canvasViewport;
+      fireEvent.wheel(options[0]!, { deltaY: 9 });
+      expect(popup).toHaveAttribute("aria-activedescendant", options[0]!.id);
+      fireEvent.wheel(options[0]!, { deltaY: 24 });
+      expect(popup).toHaveAttribute("aria-activedescendant", options[1]!.id);
+      expect(useCadUiStore.getState().canvasViewport).toEqual(beforeZoom);
+      fireEvent.keyDown(viewport, { key: "ArrowUp" });
+      expect(popup).toHaveAttribute("aria-activedescendant", options[0]!.id);
+      expect(draft()).toEqual([]);
+      fireEvent.keyDown(viewport, { key: "Escape" });
+      expect(popup).not.toBeInTheDocument();
+      expect(viewport).toHaveFocus();
+      expect(draft()).toEqual([]);
+      const reopened = await open(51);
+      const baseRow = [...reopened!.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(row => label(row) === "Base")!;
+      act(() => baseRow.focus());
+      fireEvent.keyDown(baseRow, { key: "Enter" });
+      expect(reopened).not.toBeInTheDocument();
+      expect(viewport).toHaveFocus();
+      const canonicalBase = elements.find(element => element.name === "Base")!;
+      expect(draft()).toEqual([expect.objectContaining({ kind: "point", anchor: { mode: "reference", pointId: canonicalBase.id } })]);
+      const forEndpoint = await open(52);
+      const derived = [...forEndpoint!.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+        .find(row => /^Use[.#]/.test(label(row) ?? ""))!;
+      fireEvent.click(derived);
+      expect(forEndpoint).not.toBeInTheDocument();
+      const use = elements.find(element => element.name === "Use")!;
+      expect(draft()).toEqual([expect.objectContaining({ kind: "point",
+        anchor: { mode: "derived", elementId: use.id, pointKey: "end" } })]);
+      expect(messages.some(message => message.type === "canvasCommit")).toBe(false);
+      expect(useCadDocumentStore.getState().sourceText).toBe(fixture);
+
+      const initialRevision = useCadDocumentStore.getState().sourceRevision;
+      const beforeExpiry = draft();
+      const hiddenMenu = await open(53);
+      const hiddenCallbacks = lifecycle.conversionMenuInteraction!;
+      fireEvent.wheel(hiddenMenu!, { deltaY: 20 });
+      const setVisibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      try {
+        act(() => document.dispatchEvent(new Event("visibilitychange")));
+        expect(hiddenMenu).not.toBeInTheDocument();
+        expect(preview()).toBeNull();
+        setVisibility.mockReturnValue("visible");
+        act(() => document.dispatchEvent(new Event("visibilitychange")));
+        const fresh = await open(54);
+        const freshActive = fresh!.getAttribute("aria-activedescendant");
+        const newPreview = preview()?.getAttribute("data-reference-pick-menu-preview");
+        fireEvent.wheel(fresh!, { deltaY: 8 }); // Would cycle if pre-hide wheel remainder leaked.
+        expect(fresh).toHaveAttribute("aria-activedescendant", freshActive);
+        act(() => {
+          hiddenCallbacks.onOptionPreview?.(1, "pointer", true);
+          hiddenCallbacks.onActivate(1);
+        });
+        expect(fresh).toBeInTheDocument();
+        expect(preview()).toHaveAttribute("data-reference-pick-menu-preview", newPreview);
+        expect(draft()).toBe(beforeExpiry);
+
+        const reprojectionCallbacks = lifecycle.conversionMenuInteraction!;
+        act(() => useCadUiStore.getState().panCanvasViewport(12, 0));
+        expect(fresh).not.toBeInTheDocument();
+        expect(preview()).toBeNull();
+        expect(draft()).toBe(beforeExpiry);
+        expect(useCadDocumentStore.getState().sourceRevision).toBe(initialRevision);
+        expect(await open(55, 272)).toBeInTheDocument();
+        const replacedCallbacks = lifecycle.conversionMenuInteraction!;
+        const replacement = await open(56, 272);
+        expect(replacement).toBeInTheDocument();
+        expect(lifecycle.conversionMenuInteraction?.onActivate).not.toBe(replacedCallbacks.onActivate);
+        act(() => {
+          reprojectionCallbacks.onActivate(0);
+          replacedCallbacks.onActivate(0);
+        });
+        expect(replacement).toBeInTheDocument();
+        expect(draft()).toBe(beforeExpiry);
+      } finally { setVisibility.mockRestore(); }
+      const staleMenu = await open(57, 272);
+      const staleCallbacks = lifecycle.conversionMenuInteraction!;
+      const revised = fixture + "\n// new source revision";
+      post({ type: "commitText", sourceText: revised, documentVersion: 2, reason: "edit", hostDocumentUri: uri });
+      await flush();
+      expect(staleMenu).not.toBeInTheDocument();
+      act(() => staleCallbacks.onActivate(0));
+      expect(useCadUiStore.getState().activePickModeSession).toBeNull();
+      expect(messages.some(message => message.type === "canvasCommit")).toBe(false);
+      expect(useCadDocumentStore.getState().sourceText).toBe(revised);
+    } finally {
+      mounted.unmount(); setVscodeWebviewApi({ postMessage: () => undefined });
+    }
+  });
+
+  it("#2087 Canvas-origin polar overlap chooses an exact draft and Esc closes one level at a time", async () => {
+    const fixture = ["nui 1", "point Base = coordinate(x: 10, y: 20)",
+      "point Target = coordinate(x: 13, y: 24)", "line Use = segment(start: Target, end: Base)"].join("\n");
+    const uri = "file:///tmp/2087-canvas-polar.nui";
+    const messages: VscodeToExtensionMessage[] = [];
+    const api: VscodeWebviewApi = { postMessage: message => { messages.push(message); } };
+    const previousApi = vscodeWebviewApi();
+    setVscodeWebviewApi(api);
+    const mounted = render(<VSCodeApp api={api} />);
+    try {
+      post({ type: "replaceTextDocument", sourceText: fixture, documentVersion: 1, hostDocumentUri: uri });
+      await flush();
+      const before = useCadDocumentStore.getState();
+      const target = before.elements.find(element => element.name === "Target")!;
+      const baseElement = before.elements.find(element => element.name === "Base")!;
+      act(() => {
+        const ui = useCadUiStore.getState();
+        ui.setCanvasSelectionEligibility(before.elements, new Set(before.elements.map(element => element.id)));
+        ui.setSelectedElementIds([target.id], target.id);
+      });
+      await flush();
+      const observed = messages.filter(message => message.type === "canvasObservationPublication").at(-1)?.snapshot;
+      expect(observed).toMatchObject({ selectedElementIds: [target.id], documentVersion: 1, nativeSelection: { count: 1 } });
+      post({ type: "coordinatePointConversionStart", requestId: 20871, documentVersion: 1, documentUri: uri,
+        mode: "angle-distance", origin: "canvas", targetIds: [target.id], canvasBasePick: true,
+        selectionGeneration: observed!.nativeSelection!.generation });
+      await flush();
+      const viewport = mounted.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+      const currentDraft = () => useCadUiStore.getState().activePickModeSession?.draft;
+      const open = (pointerId: number) => {
+        const baseCircle = [...viewport.querySelectorAll<SVGCircleElement>(".overlay-draggable-point")]
+          .find(circle => circle.getAttribute("cx") === "260" && circle.getAttribute("cy") === "180")!;
+        fireEvent.pointerDown(baseCircle, { button: 0, buttons: 1, clientX: 260, clientY: 180, pointerId });
+        fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: 260, clientY: 180, pointerId });
+        const menu = viewport.querySelector<HTMLElement>(".conversion-point-candidate-menu[role=listbox]");
+        expect(menu).toBeInTheDocument();
+        return menu!;
+      };
+      const menu = open(2087);
+      const baseRow = [...menu.querySelectorAll("[role=option]")].find(row => row.querySelector("strong")?.textContent?.trim() === "Base")!;
+      fireEvent.click(baseRow);
+      expect(currentDraft()).toEqual([expect.objectContaining({ kind: "point",
+        anchor: { mode: "reference", pointId: baseElement.id } })]);
+      expect(menu).not.toBeInTheDocument();
+      const draftBeforeEscape = currentDraft();
+      const reopened = open(2088);
+      fireEvent.keyDown(viewport, { key: "Escape" });
+      expect(reopened).not.toBeInTheDocument();
+      expect(currentDraft()).toBe(draftBeforeEscape);
+      expect(viewport).toHaveFocus();
+      fireEvent.keyDown(viewport, { key: "Escape" });
+      await flush();
+      expect(useCadUiStore.getState().activePointPickTarget).toBeNull();
+      expect(messages.some(message => message.type === "canvasCommit")).toBe(false);
+      expect(useCadDocumentStore.getState().sourceText).toBe(fixture);
+      expect(useCadDocumentStore.getState().past).toBe(before.past);
+    } finally {
+      mounted.unmount();
+      setVscodeWebviewApi(previousApi);
+    }
   });
 
   it("#1914 sends one owned Source-origin Canvas edit and accepts one authoritative Undo", async () => {

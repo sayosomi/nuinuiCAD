@@ -14,8 +14,7 @@ const elements: CadElement[] = [
     type: "forGroup",
     activity: "visible",
     variableName: "i",
-    min: 0, max: 2, step: 1,
-    showGenerated: true
+    min: 0, max: 2, step: 1
   },
   {
     id: "point-template",

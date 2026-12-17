@@ -255,7 +255,7 @@ transformCopy Parts(startPoint: (0, 0), endPoint: (30, 40), mirrorX: true, scale
 const draw: boolean = true
 point A = coordinate(x: 0, y: 0)
 line L = segment(start: A, end: (10, 0))
-for i in range(min: 0, max: 2, step: 1, showGenerated: draw) {
+for i in range(min: 0, max: 2, step: 1, visible: draw) {
   if (true) {
     transformCopy C(startPoint: A, endPoint: (0, 5 * i), parts: [edge: L])
   }
@@ -377,7 +377,7 @@ const operandContexts = [
   ["Group", (body: string) => `group G {\n${body}\n}`],
   ["Module", inOperandModule],
   ["for/if", (body: string) => `const draw: boolean = true
-for i in range(min: 0, max: 1, step: 1, showGenerated: draw) {
+for i in range(min: 0, max: 1, step: 1, visible: draw) {
   if (true) {
 ${body}
   }

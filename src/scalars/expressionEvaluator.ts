@@ -36,7 +36,7 @@ export type GeometryBuiltinTargetLookupResult =
 export type GeometryCollectionEndpointLookupResult =
   | { kind: "resolved"; target: ScalarExpressionResolvedGeometryTarget }
   | { kind: "value"; geometry: ComputedGeometry | ComputedGeometryValue }
-  | { kind: "error"; issueCode: "evaluation-collection-index-invalid" | "evaluation-collection-index-unavailable" };
+  | { kind: "error"; issueCode: Extract<ScalarEvaluation, { status: "error" }>["issueCode"] };
 
 export interface ScalarEvaluationEnvironment {
   /**
