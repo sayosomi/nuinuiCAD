@@ -2603,7 +2603,7 @@ describe("#2200 ordinary segment point-operand admission", () => {
 
   it.each([
     ["const Q: point = P", "Q", "segment"],
-    ["group G {\n  point Local = coordinate(x: 4, y: 6)\n}", "G::Local", "segment"],
+    ["group G {\n  group H {\n    point Local = coordinate(x: 4, y: 6)\n  }\n}", "G::H::Local", "segment"],
     ["line Other = segment(start: (4, 6), end: (7, 8))", "Other#start", "segment"],
   ])("does not treat unsupported reference %s as an ordinary anchor", (extra, operand, construction) => {
     const line = `line L = ${construction}(start: ${operand}, end: (0, 0))`;
@@ -2611,6 +2611,44 @@ describe("#2200 ordinary segment point-operand admission", () => {
     const doc = compiled(lines.join("\n"), true);
     expect(queryDslSegmentPointOperandEvaluationResult(doc, {
       line: lines.length - 1, character: line.indexOf(operand)
+    })).toBeNull();
+  });
+});
+
+describe("#2200 S2 exact qualified ordinary point-operand admission", () => {
+  it("uses one UTF-16 span, not separate targets for the Group, separator or point name", () => {
+    const lines = ["nui 1", "group 𐐀G {", "  point 終 = coordinate(x: 4, y: 6)", "}",
+      "line Use = segment(", "  start: (0, 0),", "  end: 𐐀G::終   , // keep 𐐀G::終 literal text", ")"];
+    const doc = compiled(lines.join("\r\n"), true);
+    const line = 6, expression = "𐐀G::終", from = lines[line]!.indexOf(expression);
+    const offset = lines.slice(0, line).join("\n").length + 1 + from;
+    const statementIndex = doc.statements.findIndex(statement => statement.name === "Use");
+    const sourceIndex = doc.statements.findIndex(statement => statement.name === "終");
+    const read = (character: number) => queryDslSegmentPointOperandEvaluationResult(doc, { line, character });
+    for (const character of [from, from + 2, from + 3, from + 4, from + 5, from + expression.length]) {
+      expect(read(character)).toMatchObject({
+        token: { from: offset, to: offset + expression.length }, endpoint: "end", statementIndex,
+        sourceRevision: doc.spans.sourceMap.sourceRevision,
+        pointId: doc.statementMap!.elementIdByStatementIndex.get(sourceIndex)
+      });
+    }
+    for (const character of [3, from - 1, from + expression.length + 1, lines[line]!.lastIndexOf(expression)]) {
+      expect(read(character)).toBeNull();
+    }
+  });
+
+  it.each([
+    ["unresolved", ["group G {", "  point Other = coordinate(x: 4, y: 6)", "}"], "G::P"],
+    ["ambiguous group", ["group G {", "  point P = coordinate(x: 4, y: 6)", "}",
+      "group G {", "  point P = coordinate(x: 10, y: 20)", "}"], "G::P"],
+    ["absolute", ["group G {", "  point P = coordinate(x: 4, y: 6)", "}"], "::G::P"],
+    ["quoted qualifier", ['group "G" {', "  point P = coordinate(x: 4, y: 6)", "}"], '"G"::P'],
+    ["different operand role", ["group G {", "  line L = segment(start: (0, 0), end: (4, 6))", "}"], "G::L#end"]
+  ] as const)("fails closed for %s", (_name, declarations, target) => {
+    const use = `line Use = segment(start: ${target}, end: (0, 0))`;
+    const source = compileDslDocument(["nui 1", ...declarations, use].join("\n"));
+    expect(queryDslSegmentPointOperandEvaluationResult(source, {
+      line: declarations.length + 1, character: use.indexOf(target)
     })).toBeNull();
   });
 });

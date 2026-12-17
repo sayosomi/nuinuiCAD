@@ -11,7 +11,9 @@ import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { getParameterValue } from "../parameters/parameterAccess";
 import type { CadElement, GeometryValueOccurrence } from "../model/cadDocumentTypes";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
-import { resolveSourceLexicalDeclaration, sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalDeclaration, resolveSourceLexicalPathFromDeclaration, sourceDeclarationsInNamespace,
+  sourceNamespaceScopeIdForDeclaration } from "./sourceLexicalNamespaceIndex";
+import { readDslReferencePath } from "./dslReferenceTokens";
 import { parseDslCallStatement } from "./dslCallParser";
 import { readableRecordFields, type RecordFieldIdentity, type RecordFieldSemantic } from "./recordSemanticAnalysis";
 import { resolveTransformationStageSelection, transformationPrefixName } from "./transformationRecipes";
@@ -1976,6 +1978,18 @@ export type DslSegmentPointOperandEvaluationResultTarget = DslPointEvaluationRes
   endpoint: "start" | "end";
 };
 
+type SegmentPointReferencePath = readonly [string] | readonly [string, string];
+
+const segmentPointReferencePath = (source: string): SegmentPointReferencePath | null => {
+  const bareName = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
+  if (bareName.test(source)) return [source];
+  if (!source.includes("::")) return null;
+  const path = readDslReferencePath(source);
+  return path.kind === "valid" && !path.path.absolute && path.end === source.length &&
+    path.path.segments.length === 2 && path.path.segments.every(part => bareName.test(part)) &&
+    path.path.segments.join("::") === source ? [path.path.segments[0], path.path.segments[1]] : null;
+};
+
 /** Admit only an authored bare segment endpoint whose lowered input reads the
  * exact local drawable's final point publication. Other stages stay out. */
 export const queryDslSegmentPointOperandEvaluationResult = (
@@ -1990,7 +2004,7 @@ export const queryDslSegmentPointOperandEvaluationResult = (
       logical.range.sourceRevision !== revision) return null;
   const hits: Array<{
     index: number; span: DslPointEvaluationResultTarget["token"]; valueSpan: DslSpan;
-    endpoint: "start" | "end"; name: string;
+    endpoint: "start" | "end"; name: string; path: SegmentPointReferencePath;
   }> = [];
   for (let index = start; index < end; index++) {
     const statement = compiled.statements[index];
@@ -2003,8 +2017,9 @@ export const queryDslSegmentPointOperandEvaluationResult = (
       const attr = attributes[0];
       const valueSpan = statement.payloadSpans[endpoint];
       if (attributes.length !== 1 || !attr || !valueSpan ||
-          !/^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(attr.value) ||
           !sameSpan(valueSpan, { start: attr.valueStart, end: attr.valueEnd })) continue;
+      const path = segmentPointReferencePath(attr.value);
+      if (!path) continue;
       const projected = physicalSpanForLogicalRange(map, logical, valueSpan);
       const span = projected?.segments[0];
       if (!span || projected.sourceRevision !== revision || projected.segments.length !== 1 ||
@@ -2012,7 +2027,7 @@ export const queryDslSegmentPointOperandEvaluationResult = (
       const recorded = [attr.physicalSpan, statement.payloadPhysicalSpans?.[endpoint]];
       if (recorded.some(physical => physical?.sourceRevision !== revision || physical.segments.length !== 1 ||
           physical.segments[0]?.from !== span.from || physical.segments[0]?.to !== span.to)) continue;
-      hits.push({ index, span, valueSpan, endpoint, name: attr.value });
+      hits.push({ index, span, valueSpan, endpoint, name: attr.value, path });
     }
   }
   const hit = selectDslCaretTarget(hits, offset, map.source.length);
@@ -2036,7 +2051,7 @@ export const queryDslSegmentPointOperandEvaluationResult = (
     if (!child || child.id !== childId || child.parentId !== rootScope.id) return null;
     if (child.kind === "example" && !importFreeScope(childId)) return null;
   }
-  const { index, endpoint, name, valueSpan, span: token } = hit;
+  const { index, endpoint, name, path, valueSpan, span: token } = hit;
   const owner = proveOrdinaryDrawableOwner(compiled, index, "line", revision, "segment");
   if (!owner) return null;
   const key = endpoint === "start" ? "startPoint" : "endPoint";
@@ -2054,7 +2069,25 @@ export const queryDslSegmentPointOperandEvaluationResult = (
       target?.kind !== "sourceGeometry" || target.category !== "point" || target.geometryKind !== "point" ||
       target.pointKey !== undefined || target.stagePath?.length !== 1 || target.stagePath[0] !== "final") return null;
   const declaration = compiled.statements[target.statementIndex];
-  const lookup = resolveSourceLexicalDeclaration(namespace, index, name);
+  const first = resolveSourceLexicalDeclaration(namespace, index, path[0]);
+  let lookup = first;
+  if (path.length === 2) {
+    if (first.kind !== "resolved" || first.declaration.kind !== "group") return null;
+    const group = first.declaration;
+    const opener = compiled.statements[group.statementIndex];
+    const childId = sourceNamespaceScopeIdForDeclaration(group);
+    const child = childId ? scopeIndex.scopes.get(childId) : undefined;
+    if (opener?.kind !== "group" || opener !== group.statement || !opener.opensBlock ||
+        opener.sourceRevision !== revision || !child || child.id !== childId || child.kind !== "group" ||
+        child.parentId !== group.scopeId || child.openingStatementIndex !== group.statementIndex ||
+        compiled.statementMap?.statementIdByStatementIndex?.get(group.statementIndex) !== group.statementId ||
+        provenOrdinaryScope(compiled, group.statementIndex, revision) !== group.scopeId ||
+        declaration?.enclosing?.statementIndex !== group.statementIndex ||
+        scopeIndex.scopeOfStatement.get(target.statementIndex) !== childId) return null;
+    const resolved = resolveSourceLexicalPathFromDeclaration(namespace, group, [path[1]], { authoredRolePath: true });
+    if (resolved.kind !== "resolved" || resolved.declaration.scopeId !== childId) return null;
+    lookup = resolved;
+  }
   if (declaration?.kind !== "element" || declaration.exported || declaration.extractPart || declaration.opensBlock ||
       lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" || lookup.declaration.statement !== declaration ||
       lookup.declaration.statementIndex !== target.statementIndex || lookup.declaration.statementId !== target.statementId) return null;

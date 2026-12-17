@@ -8000,3 +8000,58 @@ it("#2200 projects exact ordinary segment point operands on TS and real Rust, ex
     }
   } finally { await rust.dispose(); }
 });
+
+it("#2200 S2 proves equal-value qualified endpoints are distinct current publications on TS and Rust", async () => {
+  const lines = ["nui 1", "point P = coordinate(x: 88, y: 99)",
+    "group G {", "  point P = coordinate(x: 4, y: 6)", "}",
+    "line OuterUse = segment(start: G::P, end: (0, 0))",
+    "group Area {", "  group G {", "    point P = coordinate(x: 4, y: 6)", "  }",
+    "  line InnerUse = segment(start: (0, 0), end: G::P)", "}"];
+  const fixture = fixtureFromSource(lines.join("\r\n"), true);
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const doc = fixture.compiled!.doc;
+  const sidFor = doc.statementMap!.statementIdByStatementIndex!;
+  const idFor = doc.statementMap!.elementIdByStatementIndex;
+  const indexAt = (row: number) => doc.statements.findIndex(statement => statement.line === row + 1);
+  const cases = ([[5, 3, "start"], [10, 8, "end"]] as const).map(([line, pointLine, endpoint]) => {
+    const index = indexAt(line), pointIndex = indexAt(pointLine);
+    const pointId = idFor.get(pointIndex), elementId = idFor.get(index);
+    const column = lines[line]!.indexOf("G::P");
+    const target = queryDslSegmentPointOperandEvaluationResult(doc, { line, character: column + 2 });
+    const site = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)?.rootGeometryReferencesByStatementId
+      .get(sidFor.get(index)!)?.find(item => item.parameterKey === `${endpoint}Point`);
+    expect(site?.reference.target).toMatchObject({
+      kind: "sourceGeometry", statementId: sidFor.get(pointIndex), statementIndex: pointIndex, stagePath: ["final"]
+    });
+    expect(doc.sourceElementsByStatementIndex.get(index)).toMatchObject({
+      id: elementId, [`${endpoint}Point`]: { mode: "reference", pointId }
+    });
+    expect(target).toMatchObject({ pointId, elementId, endpoint });
+    return { endpoint, target: target! };
+  });
+  expect(cases[0]!.target.pointId).not.toBe(cases[1]!.target.pointId);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const options = optionsFor(fixture);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  try {
+    const payloads = [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))];
+    for (const payload of payloads) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      for (const {target, endpoint} of cases) {
+        expect(result.preMutationGeometry?.get(target.elementId)).toMatchObject({
+          [`${endpoint}PointId`]: target.pointId,
+          [endpoint]: { elementId: target.pointId, x: 4, y: 6 }
+        });
+        expect(segmentPointOperandEvaluationResultRows(result, target)).toEqual([
+          { field: "coordinates", value: [4, 6] }, { field: "x", value: 4 }, { field: "y", value: 6 }
+        ]);
+        const twin = cases.find(other => other.target !== target)!.target.pointId;
+        expect(segmentPointOperandEvaluationResultRows(result, { ...target, pointId: twin })).toBeNull();
+      }
+    }
+  } finally { await rust.dispose(); }
+});
