@@ -39,11 +39,33 @@ it.each([
   expect(query(input.lastIndexOf("length") + 1)).toEqual({});
 });
 
-it("does not treat a compound index as a direct const index", () => {
-  const input = text("I + 0");
-  const { compiled, query } = compile(input);
-  expect(compiled.diagnostics).toEqual([]);
-  expect(query(input.lastIndexOf("I +"))).toEqual({});
+it.each([["I", "expand", "::I"], ["::I", "shorten", "I"]] as const)(
+  "edits only the proven root const inside the compound occurrence index (%s)", (name, direction, replacement) => {
+    const input = text(`${name} + 0`);
+    const from = input.indexOf(`[${name}`) + 1;
+    const { compiled, query } = compile(input);
+    for (const candidate of [compiled, compile(text(`${replacement} + 0`)).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      expect(candidate.bindingVersions?.versionsById.get("g-index:5")).toMatchObject({
+        initializer: {
+          kind: "geometryProperty", forGroupOccurrenceTemplateElementId: "g-index:4", property: "length",
+          forGroupOccurrenceIndex: { kind: "binary", operator: "+",
+            left: { kind: "reference", bindingId: "binding:g-index:1" }, right: { kind: "numberLiteral", value: 0 } }
+        }
+      });
+    }
+    const edit = query(from)[direction];
+    expect(edit).toEqual({ from, to: from + name.length, expectedText: name, newText: replacement });
+    expect(input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to)).toBe(text(`${replacement} + 0`));
+    expect(query(input.lastIndexOf("0]"))).toEqual({});
+    expect(query(input.lastIndexOf("Mark[") + 1)).toEqual({});
+  }
+);
+
+it("does not authorize compound selection for an out-of-range ordinal or a loop-local const", () => {
+  for (const input of [text("I + 0").replace("I: number = 0", "I: number = 5"), loop("I + 0")]) {
+    expect(compile(input).query(input.lastIndexOf("I +"))).toEqual({});
+  }
 });
 
 it.each([
