@@ -26,7 +26,7 @@ export type VscodeReferencePickGraphSnapshot = {
   result: VscodeReferencePickStartedResult;
   /** Recovery frame scoped to this exact Pick request, never an ordinary Canvas frame. */
   terminalFrame?: ReferencePickFrame;
-  /** Exact pre-effect geometry while picking an unfinished Extend header. */
+  /** Exact pre-effect geometry while picking an unfinished root stage header. */
   stageHeaderFrame?: ReferencePickFrame;
 };
 

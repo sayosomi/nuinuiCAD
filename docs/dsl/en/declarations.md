@@ -140,6 +140,11 @@ operation's two named point operands. For example, in
 `move [Guide, <?>](from: <?>, to: Destination)`, a pick fills only its selected
 slot. The other list items keep their order, including repeated targets.
 
+For a single ordinary root `edge [<?>, <?>](index: 0)`, each list item
+must be an endpoint of a different eligible segment. After one endpoint is
+chosen, the other pick excludes both endpoints of that same segment, not
+endpoints of other segments that happen to overlap.
+
 The same marker can be used for required single-geometry arguments in a
 Module call resolved in the same file or through a saved import. It also
 works in the supported single-geometry and structured slots of a same-file

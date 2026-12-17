@@ -2102,15 +2102,19 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (stagePhase) {
       const authored = recipe && execution.statements[recipe.sourceStatementIndex];
       const isExtend = stagePhase.construction === "extend";
+      const isEdge = stagePhase.construction === "edge";
+      const selectsEndpoint = isExtend || isEdge;
       if (recipes.length !== 1 || recipe?.sourceStatementId !== stagePhase.ownerStatementId ||
           recipe.construction !== stagePhase.construction || operation?.kind !== stagePhase.construction ||
           !recipe.enabled || !recipe.stageName || authored?.kind !== "transformation" ||
           !recipe.targets.length || recipe.targets.length !== authored.targets.length ||
           (isExtend && recipe.targets.length !== 1) ||
+          (isEdge && (recipe.targets.length !== 2 || recipe.targets[0]!.ownerId === recipe.targets[1]!.ownerId ||
+            operation?.kind !== "edge" || operation.intersectionIndex !== 0)) ||
           recipe.targets.some((target, ordinal) => target.source !== authored.targets[ordinal]?.source ||
-            Boolean(target.endpointKey) !== isExtend || target.stagePath.length || target.occurrenceIndex ||
+            Boolean(target.endpointKey) !== selectsEndpoint || target.stagePath.length || target.occurrenceIndex ||
             !stagePhase.targetOwnerIds.has(stableIdFor(target.ownerId) ?? "")) ||
-          stageInputs.length !== (isExtend ? 1 : 2) || stageInputs.some(input =>
+          stageInputs.length !== (isEdge ? 0 : isExtend ? 1 : 2) || stageInputs.some(input =>
             input.mode !== "reference" || !stagePhase.pointOwnerIds.has(stableIdFor(input.pointId) ?? ""))) return false;
     }
     // No new effect is published while one of its proved inputs remains
@@ -2142,17 +2146,24 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
               const point = input.mode === "reference" ? evaluated.computedGeometry.get(input.pointId) : undefined;
               return point?.kind !== "point" || !hasFinitePosition(point);
             })) return false;
+        const same = (a: {x: number; y: number}, b: {x: number; y: number}) =>
+          Math.abs(a.x - b.x) <= 1e-7 && Math.abs(a.y - b.y) <= 1e-7;
+        let edgeEndpoint: {x: number; y: number} | undefined;
         for (const owner of recipe.targets) {
           const stage = evaluated.transformationStageGeometry?.get(transformationStageKey(owner.ownerId, undefined, [recipe.stageName]));
           const base = evaluated.preMutationGeometry?.get(owner.ownerId);
           if (stage?.kind !== "line" || base?.kind !== "line" ||
               ![stage.start, stage.end, base.start, base.end].every(hasFinitePosition)) return false;
+          if (operation?.kind === "edge") {
+            const key = owner.endpointKey;
+            if (!key || (edgeEndpoint && !same(edgeEndpoint, stage[key])) ||
+                !same(stage[key === "end" ? "start" : "end"], base[key === "end" ? "start" : "end"])) return false;
+            edgeEndpoint = stage[key];
+          }
           if (operation?.kind === "extend") {
             const key = owner.endpointKey;
             const point = operation.point.mode === "reference" ? evaluated.computedGeometry.get(operation.point.pointId) : undefined;
             if (!key || point?.kind !== "point") return false;
-            const same = (a: {x: number; y: number}, b: {x: number; y: number}) =>
-              Math.abs(a.x - b.x) <= 1e-7 && Math.abs(a.y - b.y) <= 1e-7;
             const other = key === "end" ? "start" : "end";
             if (!same(stage[key], point) || !same(stage[other], base[other])) return false;
           }

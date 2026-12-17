@@ -610,6 +610,9 @@ export const startVscodeReferencePickCanvasSession = ({
   const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   const rootStagePhase = authoringDraft ? compiled.unassignedReferenceDraft?.rootStagePhase : undefined;
   const stageSlot = rootStagePhase ? rootStageSlotForPick(compiled, target) : undefined;
+  const edgeOwners = rootStagePhase?.edgeKnownOwnersByOrdinal;
+  const siblingOwner = stageSlot?.stageOrdinal !== undefined
+    ? edgeOwners?.get(1 - stageSlot.stageOrdinal) : undefined;
   const phaseOwners = stageSlot?.phase === "stageHeader" ? rootStagePhase?.targetOwnerIds : rootStagePhase?.pointOwnerIds;
   const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
     target: candidateTarget, stagedAuthoredMembers: authoredRoles })
@@ -618,7 +621,7 @@ export const startVscodeReferencePickCanvasSession = ({
       if (phaseOwners) {
         const index = compiled.statementMap?.byElementId.get(candidate.elementId)?.statementIndex;
         const statementId = index === undefined ? undefined : compiled.statementMap?.statementIdByStatementIndex?.get(index);
-        if (!statementId || !phaseOwners.has(statementId)) return false;
+        if (!statementId || !phaseOwners.has(statementId) || statementId === siblingOwner) return false;
       }
       if (!exampleInstances) return true;
       const origin = graphDraft?.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
