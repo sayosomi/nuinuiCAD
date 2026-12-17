@@ -25429,11 +25429,39 @@ describe("#2565 registered Move to Another Group", () => {
     });
   });
 
+  it.each([["A", true], ["B", false]] as const)(
+    "preserves the authored Style winner, not just the current equal width (%s)",
+    async (innerStyle, allowed) => {
+      const text = source.replace("  group Closed {", [
+        "  style A {", "    width: 2px,", "  }", "  style B {", "    width: 2px,", "  }",
+        "  group Outer [A] {", `  group Closed [${innerStyle}] {`
+      ].join("\n")).replace(curve, curve + "\n  }")
+        .replace("intersection(line1: C,", "intersection(line1: Outer::C,")
+        .replace("extract E(source: C,", "extract E(source: Outer::C,");
+      await inRegisteredHost(async ({doc, editor, command}) => {
+        mocks.showQuickPick.mockImplementation(async (rows: readonly { label: string }[]) =>
+          rows.find(row => row.label === "Outer › Closed"));
+        await command();
+        expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+        if (allowed) {
+          expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+          expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+        } else {
+          expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
+            "nuinuiCAD: The move could not preserve visibility, enabled state, or an explicit Style or Layer. Nothing was changed."
+          );
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(doc.getText()).toBe(text);
+        }
+      }, text);
+    }
+  );
+
   it.each([
     ["same destination name", source.replace("    point Marker", "    point C = coordinate(x: 2, y: 25)\n    point Marker"),
       "The destination already has a declaration with this name."],
     ["different runtime order", source.replace("  }\n" + curve + "\n", "  }\n    point New = coordinate(x: 2, y: 25)\n" + curve + "\n"),
-      "The move could not preserve visibility, enabled state, or an explicit Style or Layer."]
+      "The move could not preserve the Module instances or their execution order."]
   ])("does not edit a saved graph with %s", async (_label, text, message) => {
     await inRegisteredHost(async ({doc, editor, command}) => {
       mocks.showQuickPick.mockImplementation(async (rows: readonly { label: string }[]) => rows[0]);

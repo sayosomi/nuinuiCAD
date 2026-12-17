@@ -515,17 +515,17 @@ const graphProof = (compiled: CompiledDslDocument, materialized: boolean) => {
   return result.sort();
 };
 
-const moduleMoveRuntimeMatches = (
+const moduleMoveRuntimeRefusal = (
   before: CompiledDslDocument,
   next: CompiledDslDocument,
   target: MoveElementSource,
   destinationId: string | null
-) => {
+): "module-execution" | "drawing-gate" | null => {
   const old = before.document, after = next.document, module = target.module;
   const oldPlan = before.moduleMaterialization, newPlan = next.moduleMaterialization;
   if (!old || !after || !oldPlan || !newPlan || !module || !target.runtimeElementIds?.length ||
       oldPlan.rootDocumentId !== newPlan.rootDocumentId || old.elements.length !== after.elements.length || old.elements.some((element, index) =>
-        element.id !== after.elements[index]?.id || element.type !== after.elements[index]?.type)) return false;
+        element.id !== after.elements[index]?.id || element.type !== after.elements[index]?.type)) return "module-execution";
   const moved = new Set(target.runtimeElementIds);
   const signature = (table: typeof oldPlan) => table.executionStatements.map(entry => JSON.stringify([
     entry.runtimeElementId, entry.sourceStatementId, entry.type, entry.instancePath, entry.runtimeInstancePath,
@@ -541,18 +541,28 @@ const moduleMoveRuntimeMatches = (
         parent.sourceDocumentId !== newPlan.rootDocumentId || parent.moduleDefinitionStatementId !== module.id
       : parent.kind !== "moduleInstance" || parent.moduleDefinitionStatementId !== module.id) ||
       JSON.stringify(parent.runtimeInstancePath) !== JSON.stringify(entry.runtimeInstancePath);
-  })) return false;
+  })) return "module-execution";
   if (JSON.stringify(signature(oldPlan)) !== JSON.stringify(signature(newPlan)) ||
       JSON.stringify(oldPlan.instanceBaseGeometrySnapshots) !== JSON.stringify(newPlan.instanceBaseGeometrySnapshots) ||
       JSON.stringify(resultingEntries.map(entry => entry.runtimeElementId)) !==
-        JSON.stringify(target.runtimeElementIds)) return false;
+        JSON.stringify(target.runtimeElementIds)) return "module-execution";
   const beforeStyle = effectiveDrawingModifierRuntimeById(old.elements, old.modifiers);
   const afterStyle = effectiveDrawingModifierRuntimeById(after.elements, after.modifiers);
-  const presentation = (item: ReturnType<typeof beforeStyle.get>) => item && [
-    item.activity, Object.values(item.resolution).map(property => property.value), item.scalarSources, item.paintReads
-  ];
-  return target.runtimeElementIds.every(id => beforeStyle.has(id) && afterStyle.has(id) &&
-    JSON.stringify(presentation(beforeStyle.get(id))) === JSON.stringify(presentation(afterStyle.get(id))));
+  const presentation = (item: ReturnType<typeof beforeStyle.get>) => {
+    if (!item) return null;
+    const properties = Object.entries(item.resolution);
+    // The supplier Group can change without changing the bound Style.
+    // Conversely, equal present values do not make different declarations
+    // equivalent: changing one Style later must still affect the same figure.
+    if (properties.some(([, property]) => property.winner && !property.winner.modifierSourceIdentity)) return null;
+    return [item.activity, properties.map(([key, property]) =>
+      [key, property.value, property.winner?.modifierSourceIdentity ?? null]), item.scalarSources, item.paintReads];
+  };
+  return target.runtimeElementIds.every(id => {
+    const oldPresentation = presentation(beforeStyle.get(id));
+    const newPresentation = presentation(afterStyle.get(id));
+    return oldPresentation && newPresentation && JSON.stringify(oldPresentation) === JSON.stringify(newPresentation);
+  }) ? null : "drawing-gate";
 };
 
 const inheritedPresentationMatches = (
@@ -758,7 +768,7 @@ const preservesDiagnostics = (
     before.every((key, index) => key === after[index]);
 };
 
-export type MoveElementRefusal = "stale" | "collision" | "source-boundary" | "reference" | "drawing-gate" | "dependent-operation" | "diagnostic";
+export type MoveElementRefusal = "stale" | "collision" | "source-boundary" | "reference" | "drawing-gate" | "module-execution" | "dependent-operation" | "diagnostic";
 
 export const planMoveElementReferenceProof = (
   source: SourceSnapshot,
@@ -848,9 +858,11 @@ export const planMoveElementReferenceProof = (
   if (!projected) return reject("reference");
   if (!target.module && projected.candidate.bindingVersions?.requiresExecutionOrdering) return reject("dependent-operation");
   const moved = projected.candidate.statementMap?.statementIndexByStatementId?.get(target.statementId);
-  if (moved === undefined || (target.module
-    ? !moduleMoveRuntimeMatches(compiled, projected.candidate, target, destinationId)
-    : !inheritedPresentationMatches(compiled, projected.candidate, target, moved))) return reject("drawing-gate");
+  if (moved === undefined) return reject("source-boundary");
+  const runtimeRefusal = target.module
+    ? moduleMoveRuntimeRefusal(compiled, projected.candidate, target, destinationId)
+    : inheritedPresentationMatches(compiled, projected.candidate, target, moved) ? null : "drawing-gate";
+  if (runtimeRefusal) return reject(runtimeRefusal);
   const oldGraph = graphProof(compiled, Boolean(target.module));
   const newGraph = graphProof(projected.candidate, Boolean(target.module));
   if (!oldGraph || !newGraph || oldGraph.length !== newGraph.length || oldGraph.some((edge, index) => edge !== newGraph[index])) return reject("dependent-operation");
