@@ -2708,9 +2708,10 @@ it.each([
   ["multiple Group wrappers", ["nui 1", "for i in range(min: 0, max: 1, step: 1) {",
     "  group Outer {", "    group Inner {", "      if (i > 0) {",
     "        const selected: number = i + 12", "        point P = coordinate(x: selected, y: 0)", "      }", "    }", "  }", "}"]],
-  ["more than one generated Module site in an outer iteration", ["nui 1", "module Mark() {", "  for i in range(min: 0, max: 1, step: 1) {",
+  ["multiple generated root parents", ["nui 1", "module Mark() {", "  for i in range(min: 0, max: 1, step: 1) {",
     "    const selected: number = i + 12", "    point P = coordinate(x: selected, y: 0)", "  }", "}",
-    "instance One = Mark()", "for j in range(min: 0, max: 1, step: 1) {", "  instance Two = Mark()", "  instance Three = Mark()", "}"]],
+     "instance One = Mark()", "for j in range(min: 0, max: 1, step: 1) {", "  instance Two = Mark()", "}",
+    "for k in range(min: 0, max: 1, step: 1) {", "  instance Three = Mark()", "}"]],
 ] as const)("#2468 keeps Source closed for an unproven %s frame", async (_lane, lines) => {
   const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", true);
   const line = lines.findIndex(text => text.includes("const selected"));
@@ -3220,5 +3221,42 @@ it("#2468 D2 distinguishes two nested instances with the same local name in the 
       {label:"22",detail:"Second / Inside · Iteration 1 (0)"},
       {label:"23",detail:"Second / Inside · Iteration 2 (1)"}
     ]);
+  } finally { rust.dispose(); }
+});
+
+it.each(["current", "stale"])("#2468 registered Source groups sibling sites in actual order without re-evaluation (%s)", async state => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const input = [
+    "nui 1", "module Sample(tag: number) {", "  for i in range(min: 0, max: 4, step: 1) {",
+    "    const selected: number = i + tag * 10 + 12", "    point P = coordinate(x: selected, y: tag)", "  }", "}",
+    "instance A = Sample(tag: 0)", "for j in range(min: 1, max: 2, step: 1) {",
+    "  instance B = Sample(tag: j)", "  instance C = Sample(tag: j + 10)", "}"
+  ].join("\n");
+  const ctx = setup(input, "en", true, true, true);
+  ctx.request.mockImplementation(wire => rust.evaluateInput(wire));
+  ctx.fixture.editor.selection.active = { line: 3, character: 12 };
+  try {
+    await ctx.run();
+    const picker = ctx.pickers[0]!;
+    expect(ctx.request).toHaveBeenCalledOnce();
+    expect(ctx.request.mock.calls[0]![0].inspectionSelector).toMatchObject({mode:"moduleLoopBatch"});
+    expect(picker.items.slice(0, 20).map(item => item.label)).toEqual([
+      "12","13","14","15","16", "22","23","24","25","26", "122","123","124","125","126", "32","33","34","35","36"
+    ]);
+    expect(picker.items[10]).toMatchObject({ label:"122", detail:"C · Iteration 1 / 1 (1 / 0)" });
+    expect(picker.items[15]).toMatchObject({ label:"32", detail:"B · Iteration 2 / 1 (2 / 0)" });
+    expect(picker.items[20]).toMatchObject({label:"More…"});
+    picker.select(20); picker.accept();
+    expect(ctx.request).toHaveBeenCalledOnce();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    expect(picker.items).toHaveLength(25);
+    expect(picker.items[20]).toMatchObject({label:"132", copy:"132", detail:"C · Iteration 2 / 1 (2 / 0)"});
+    if (state === "stale") ctx.fixture.generation++;
+    picker.select(20); picker.accept();
+    if (state === "stale") expect(mocks.clipboard).not.toHaveBeenCalled();
+    else await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("132"));
+    expect(ctx.request).toHaveBeenCalledOnce();
   } finally { rust.dispose(); }
 });

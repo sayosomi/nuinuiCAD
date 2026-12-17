@@ -1,4 +1,4 @@
-import type { ModuleLoopInspectionBatchResult } from "./localLoopInspectionBatch";
+import type { ModuleLoopInspectionBatchResult, SiblingGroupCompletion } from "./localLoopInspectionBatch";
 import { localLoopAncestorIds, type LocalLoopInspectionResult, type LocalLoopInspectionSelector } from "./localLoopInspectionCapture";
 import { isScalarInspectionSelector } from "./scalarInspection";
 
@@ -143,7 +143,7 @@ export type ModuleLoopInspectionBatchSelector = {
 /** One selected authored expression, addressed in distinct direct, ordered
  * runtime owners. The evaluator must still prove each live frame and commit. */
 export const parseModuleLoopInspectionBatchSelector = (
-  value: unknown, allowSameParent = false
+  value: unknown
 ): ModuleLoopInspectionBatchSelector | undefined => {
   if (!record(value) || !shape(value, ["kind", "instances"]) || value.kind !== "module-instances" ||
       !Array.isArray(value.instances) || value.instances.length === 0 || value.instances.length > 256) return undefined;
@@ -198,7 +198,7 @@ export const parseModuleLoopInspectionBatchSelector = (
     }
     result.push({...candidate, moduleInstanceId: candidate.moduleInstanceId, selected:{...selected,sourceOrder:selected.sourceOrder}});
   }
-  if (generatedCount === 2 && (!allowSameParent || result.length !== 3 ||
+  if (generatedCount === 2 && (result.length !== 3 ||
       result[1]!.ancestor === undefined ||
       result.some(instance => instance.selected.kind === "binder" || instance.selected.valueType !== "number"))) return undefined;
   return {kind: "module-instances", instances: result};
@@ -320,21 +320,42 @@ export const sameLocalLoopInspectionSelector = (
     (a.lexical?.kind !== "if" || b.lexical?.kind === "if" && a.lexical.branch === b.lexical.branch);
 };
 
-export const parseModuleLoopInspectionBatchResult = (value: unknown): ModuleLoopInspectionBatchResult | undefined => {
-  if (!record(value) || !shape(value, ["selector", "status", "unreached", "failed", "nodeCount", "results"]) ||
+export const parseModuleLoopInspectionBatchResult = (
+  value: unknown
+): ModuleLoopInspectionBatchResult | undefined => {
+  if (!record(value) || !shape(value, ["selector", "status", "unreached", "failed", "nodeCount", "results",
+    ...(Object.hasOwn(value, "siblingGroup") ? ["siblingGroup"] : [])]) ||
       (value.status !== "complete" && value.status !== "truncated") ||
       typeof value.unreached !== "boolean" || typeof value.failed !== "boolean" ||
       !natural(value.nodeCount) || value.nodeCount > maxNodes || !Array.isArray(value.results)) return undefined;
   const selector = parseModuleLoopInspectionBatchSelector(value.selector);
-  if (!selector || selector.instances.filter(instance => instance.ancestor).length > 1 ||
-      value.results.length !== selector.instances.length) return undefined;
+  if (!selector || value.results.length !== selector.instances.length) return undefined;
+  const generated = selector.instances.flatMap((instance, index) => instance.ancestor ? [index] : []);
+  const grouped = generated.length === 2;
+  let siblingGroup: SiblingGroupCompletion | undefined;
+  if (grouped) {
+    const outerId = selector.instances[generated[0]!]!.ancestor!.ownerId;
+    const proof = value.siblingGroup;
+    if (!record(proof) || !shape(proof, ["outerId", "outerCount", "firstTruncated"]) ||
+        // The validated parent is an ordinary numeric range (existing 1,000-iteration ceiling).
+        proof.outerId !== outerId || !natural(proof.outerCount) || proof.outerCount > 1_000) return undefined;
+    const stop = proof.firstTruncated;
+    let firstTruncated: SiblingGroupCompletion["firstTruncated"] = null;
+    if (stop !== null) {
+      if (!record(stop) || !shape(stop, ["outerOrdinal", "site"]) ||
+          !natural(stop.outerOrdinal) || stop.outerOrdinal >= proof.outerCount ||
+          (stop.site !== 0 && stop.site !== 1)) return undefined;
+      firstTruncated = { outerOrdinal: stop.outerOrdinal, site: stop.site };
+    }
+    siblingGroup = { outerId, outerCount: proof.outerCount, firstTruncated };
+  } else if (Object.hasOwn(value, "siblingGroup")) return undefined;
   let remainingBytes = maxBytes - bytes({...value, results: []}) - (value.results.length - 1);
   let rows = 0, nodes = 0, truncated = false, failed = false, unreached = false;
   const results: LocalLoopInspectionResult[] = [];
   for (const [index, entry] of value.results.entries()) {
     const child = parseLocalLoopInspectionResult(entry);
     if (!child || !sameLocalLoopInspectionSelector(child.selector, selector.instances[index]) ||
-        (truncated && child.rows.length > 0)) return undefined;
+        (!grouped && truncated && child.rows.length > 0)) return undefined;
     remainingBytes -= bytes(child);
     rows += child.rows.length;
     nodes += child.nodeCount;
@@ -344,9 +365,59 @@ export const parseModuleLoopInspectionBatchResult = (value: unknown): ModuleLoop
     unreached ||= child.unreached;
     results.push(child);
   }
+  if (siblingGroup) {
+    const [first, second] = generated;
+    const firstResult = results[first!]!;
+    const secondResult = results[second!]!;
+    const stop = siblingGroup.firstTruncated;
+    const stopped = [firstResult.status, secondResult.status];
+    if (Boolean(stop) !== stopped.includes("truncated") ||
+        stop && stopped[stop.site] !== "truncated" ||
+        first === 0 && stop && results[2]!.rows.length > 0 ||
+        first === 1 && results[0]!.status === "truncated" && (firstResult.rows.length > 0 || secondResult.rows.length > 0)) return undefined;
+    const binders = new Map<number, number>();
+    for (const [site, child] of [firstResult, secondResult].entries()) {
+      for (const row of child.rows) {
+        const step = row.path![0]!;
+        const old = binders.get(step.ordinal);
+        if (step.ordinal >= siblingGroup.outerCount || old !== undefined && old !== step.binder ||
+            stop && (step.ordinal > stop.outerOrdinal || step.ordinal === stop.outerOrdinal && site > stop.site)) return undefined;
+        binders.set(step.ordinal, step.binder);
+      }
+    }
+  }
   if (value.status !== (truncated ? "truncated" : "complete") || value.nodeCount !== nodes ||
       value.failed !== failed || value.unreached !== unreached) return undefined;
-  return {selector, status:value.status, nodeCount:nodes, failed, unreached, results};
+  return {selector, status:value.status, nodeCount:nodes, failed, unreached, results, ...(siblingGroup ? { siblingGroup } : {})};
+};
+
+/** Merge only the already-validated bounded prefix. The grouped capture has
+ * charged rows in actual outer/child execution order, not in storage order. */
+export const orderedModuleLoopBatchRows = (result: ModuleLoopInspectionBatchResult) => {
+  type Row = LocalLoopInspectionResult["rows"][number];
+  const ordered: { childIndex: number; row: Row }[] = [];
+  for (let childIndex = 0; childIndex < result.results.length; childIndex++) {
+    const child = result.results[childIndex]!;
+    if (!result.siblingGroup || !child.selector.ancestor) {
+      for (const row of child.rows) ordered.push({ childIndex, row });
+      continue;
+    }
+    const sibling = result.results[childIndex + 1]!;
+    let first = 0, second = 0;
+    while (first < child.rows.length || second < sibling.rows.length) {
+      const left = child.rows[first];
+      const right = sibling.rows[second];
+      if (left && (!right || left.path![0]!.ordinal <= right.path![0]!.ordinal)) {
+        ordered.push({ childIndex, row: left });
+        first++;
+      } else {
+        ordered.push({ childIndex: childIndex + 1, row: right! });
+        second++;
+      }
+    }
+    childIndex++;
+  }
+  return ordered;
 };
 
 export const sameModuleLoopInspectionBatchSelector = (

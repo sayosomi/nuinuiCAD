@@ -6998,3 +6998,76 @@ it("#2468 D2/D4 applies the same row allowance before capturing a generated segm
       value:{kind:"number",value:2260}});
   } finally { rust.dispose(); }
 });
+
+it.each(["before", "after", "equal", "cap", "missing"] as const)(
+  "#2468 grouped generated siblings have exact persistent/native prefix and terminal proof (%s)", async mode => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    const [{queryDslLocalModuleRangeConstInstances}, wireProof] = await Promise.all([
+      import("@nuinuicad/nui-language"), import("../src/scalars/localLoopInspectionPayload")
+    ]);
+    try {
+      const direct = [`instance A = Sample(last: ${mode === "cap" ? 499 : 1}, tag: 0)`];
+      const gen = ["for j in range(min: 1, max: 2, step: 1) {",
+        `  instance B = Sample(last: ${mode === "cap" ? 124 : mode === "missing" ? -1 : 1}, tag: j)`,
+        `  instance C = Sample(last: ${mode === "cap" ? 125 : 1}, tag: ${mode === "equal" ? "j" : "j + 10"})`, "}"];
+      const fixture = fixtureFromSource([
+        "nui 1", "module Sample(last: number, tag: number) {", "  for i in range(min: 0, max: last, step: 1) {",
+        `    const selected: number = i + tag * ${mode === "cap" ? 1000 : 10} + 12`,
+        "    point P = coordinate(x: selected, y: tag)", "  }", "}",
+        ...(mode === "after" ? [...gen, ...direct] : [...direct, ...gen])
+      ].join("\n"), true);
+      const sites = queryDslLocalModuleRangeConstInstances(fixture.compiled!.doc, {line: 3, character: 12});
+      expect(sites).toHaveLength(3);
+      const selector = wireProof.parseModuleLoopInspectionBatchSelector({
+        kind:"module-instances", instances:sites?.map(localLoopInspectionSelectorFor)
+      });
+      if (!selector) throw new Error("missing the exact local batch selector");
+      const options = {...optionsFor(fixture), moduleLoopInspectionBatchSelector:selector};
+      const nativePayload = await rust.evaluate(fixture.elements, options);
+      const native = nativePayload.moduleLoopInspectionBatchResult;
+      expect(native).toEqual(evaluateElementsReferencePayload(fixture.elements, options).moduleLoopInspectionBatchResult);
+      if (mode === "missing") {
+        expect(native).toBeUndefined();
+        expect(nativePayload.errors).not.toHaveLength(0);
+        return;
+      }
+      expect(native?.status).toBe(mode === "cap" ? "truncated" : "complete");
+      const parsed = wireProof.parseModuleLoopInspectionBatchResult(native);
+      if (!parsed) throw new Error("missing validated sibling batch result");
+      expect(parsed.siblingGroup).toEqual({
+        outerId: selector.instances[1]!.ancestor!.ownerId,
+        outerCount: 2,
+        firstTruncated: mode === "cap" ? {outerOrdinal: 1, site: 1} : null
+      });
+      const ordered = wireProof.orderedModuleLoopBatchRows(parsed);
+      const numbers = ordered.map(entry => entry.row.value.value);
+      if (mode === "cap") {
+        expect(numbers).toEqual([
+          ...Array.from({length:500}, (_,i) => 12 + i),
+          ...Array.from({length:125}, (_,i) => 1012 + i),
+          ...Array.from({length:126}, (_,i) => 11012 + i),
+          ...Array.from({length:125}, (_,i) => 2012 + i),
+          ...Array.from({length:124}, (_,i) => 12012 + i)
+        ]);
+        const forged = {...parsed, siblingGroup:{...parsed.siblingGroup, firstTruncated:{outerOrdinal: 0, site: 1}}};
+        expect(wireProof.parseModuleLoopInspectionBatchResult(forged)).toBeUndefined();
+      } else {
+        expect(numbers).toEqual(mode === "after" ? [22,23,122,123,32,33,132,133,12,13]
+          : mode === "equal" ? [12,13,22,23,22,23,32,33,32,33] : [12,13,22,23,122,123,32,33,132,133]);
+        expect(wireProof.parseModuleLoopInspectionBatchResult({...parsed, siblingGroup: undefined})).toBeUndefined();
+        if (mode === "before") {
+          const forged = { ...selector, instances: selector.instances.map((site, index) => index === 2
+            ? {...site, ancestor: { ownerId: "wrong-outer" }} : site) };
+          const wire = buildRustEvaluationInput(fixture.elements, options);
+          expect((await rust.evaluateInput({ ...wire, inspectionSelector: {mode:"moduleLoopBatch", selector:forged} }))
+            .moduleLoopInspectionBatchResult).toBeUndefined();
+          const wrongValues = structuredClone(parsed);
+          const sibling = wrongValues.results[2]!.rows[0]!;
+          Object.assign(sibling.path![0]!, { binder: 77 });
+          expect(wireProof.parseModuleLoopInspectionBatchResult(wrongValues)).toBeUndefined();
+        }
+      }
+    } finally { rust.dispose(); }
+  }, 60_000);

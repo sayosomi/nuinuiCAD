@@ -1762,6 +1762,7 @@ pub(super) struct SiblingModuleLoopInspection {
     valid: bool,
     started: bool,
     truncated: bool,
+    first_truncated: Option<(usize, usize)>,
 }
 
 impl SiblingModuleLoopInspection {
@@ -1871,6 +1872,9 @@ impl SiblingModuleLoopInspection {
         self.remaining.nodes -= nodes;
         self.remaining.bytes -= bytes;
         self.truncated |= capture.truncated;
+        if capture.truncated && self.first_truncated.is_none() {
+            self.first_truncated = Some((self.next_outer, index));
+        }
         self.captures[index] = Some(capture);
         self.next_site += 1;
     }
@@ -1937,6 +1941,7 @@ pub(super) struct ModuleLoopInspectionBatch {
     shells: Vec<usize>,
     remaining: InspectionLimits,
     results: Vec<Value>,
+    sibling_completion: Option<Value>,
     active: bool,
     valid: bool,
     truncated: bool,
@@ -1975,9 +1980,7 @@ impl ModuleLoopInspectionBatch {
         for entry in instances {
             let parsed =
                 LocalLoopInspection::parse_selector(entry, true, InspectionLimits::REQUEST_MAX)?;
-            if parsed.module_instance.is_none() {
-                return None;
-            }
+            parsed.module_instance.as_ref()?;
             if parsed.ancestor.is_some() {
                 let outer = entry.pointer("/ancestor/ownerId")?.as_str()?;
                 if generated_outer.is_some_and(|id| id != outer)
@@ -2033,11 +2036,21 @@ impl ModuleLoopInspectionBatch {
         {
             return None;
         }
+        if generated_count == 2 {
+            let proof_envelope = json!({
+                "siblingGroup": {"outerId":generated_outer?, "outerCount":9_007_199_254_740_991u64,
+                    "firstTruncated":{"outerOrdinal":9_007_199_254_740_991u64, "site":1}}
+            });
+            // Replace the standalone braces with the in-envelope comma.
+            let proof_debit = bounded_json_bytes(&proof_envelope, MAX_BYTES)?.checked_sub(1)?;
+            remaining.bytes = remaining.bytes.checked_sub(proof_debit)?;
+        }
         Some(Self {
             selector: selector.clone(),
             shells,
             remaining,
             results: Vec::new(),
+            sibling_completion: None,
             active: false,
             valid: true,
             truncated: false,
@@ -2099,6 +2112,7 @@ impl ModuleLoopInspectionBatch {
             valid: true,
             started: false,
             truncated: self.truncated,
+            first_truncated: None,
         })
     }
 
@@ -2119,6 +2133,10 @@ impl ModuleLoopInspectionBatch {
         }
         self.truncated = group.truncated;
         self.remaining = group.remaining;
+        self.sibling_completion = Some(json!({
+            "outerId":group.outer_id,"outerCount":group.next_outer,
+            "firstTruncated":group.first_truncated.map(|(outer, site)| json!({"outerOrdinal":outer,"site":site}))
+        }));
     }
 
     pub(super) fn begin(&mut self, loop_id: &str) -> Option<LocalLoopInspection> {
@@ -2186,10 +2204,16 @@ impl ModuleLoopInspectionBatch {
     }
 
     pub(super) fn result(self) -> Option<Value> {
-        (self.valid && !self.active && self.results.len() == self.shells.len()).then(|| json!({
-            "selector": self.selector, "status": if self.truncated { "truncated" } else { "complete" },
-            "unreached": self.unreached, "failed": self.failed,
-            "nodeCount": MAX_NODES - self.remaining.nodes, "results": self.results
-        }))
+        (self.valid && !self.active && self.results.len() == self.shells.len()).then(|| {
+            let mut result = json!({
+                "selector": self.selector, "status": if self.truncated { "truncated" } else { "complete" },
+                "unreached": self.unreached, "failed": self.failed,
+                "nodeCount": MAX_NODES - self.remaining.nodes, "results": self.results
+            });
+            if let Some(completion) = self.sibling_completion {
+                result["siblingGroup"] = completion;
+            }
+            result
+        })
     }
 }

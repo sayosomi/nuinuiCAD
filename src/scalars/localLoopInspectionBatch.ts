@@ -13,6 +13,13 @@ const encoder = new TextEncoder();
 const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 const natural = (value: number) => Number.isSafeInteger(value) && value >= 0;
 
+export type SiblingGroupCompletion = {
+  outerId: string;
+  outerCount: number;
+  /** First actual child invocation at which the shared success prefix stopped. */
+  firstTruncated: { outerOrdinal: number; site: 0 | 1 } | null;
+};
+
 export type ModuleLoopInspectionBatchResult = {
   selector: ModuleLoopInspectionBatchSelector;
   status: "complete" | "truncated";
@@ -20,6 +27,7 @@ export type ModuleLoopInspectionBatchResult = {
   failed: boolean;
   nodeCount: number;
   results: readonly LocalLoopInspectionResult[];
+  siblingGroup?: SiblingGroupCompletion;
 };
 
 /**
@@ -32,12 +40,17 @@ export const createModuleLoopInspectionBatchCapture = (
   selector: ModuleLoopInspectionBatchSelector,
   limits = { rows: maxRows, nodes: maxNodes, bytes: maxBytes }
 ) => {
-  const proven = parseModuleLoopInspectionBatchSelector(selector, true);
+  const proven = parseModuleLoopInspectionBatchSelector(selector);
   if (!proven || !natural(limits.rows) || limits.rows > maxRows ||
       !natural(limits.nodes) || limits.nodes > maxNodes ||
       !natural(limits.bytes) || limits.bytes > maxBytes) return undefined;
   const shells = proven.instances.map(localLoopInspectionResultShellBytes);
-  const envelope = bytes({selector: proven, status:"truncated", unreached:false, failed:false, nodeCount:maxNodes, results:[]});
+  const generated = proven.instances.filter(instance => instance.ancestor);
+  const groupedOuter = generated.length === 2 ? generated[0]?.ancestor?.ownerId : undefined;
+  const envelope = bytes({selector: proven, status:"truncated", unreached:false, failed:false, nodeCount:maxNodes, results:[],
+    ...(groupedOuter ? { siblingGroup: { outerId: groupedOuter, outerCount: Number.MAX_SAFE_INTEGER,
+      firstTruncated: { outerOrdinal: Number.MAX_SAFE_INTEGER, site: 1 } } } : {})
+  });
   let remainingBytes = limits.bytes - envelope - shells.reduce((sum, size) => sum + size, 0) - (shells.length - 1);
   if (remainingBytes < 0) return undefined;
   let remainingRows = limits.rows;
@@ -47,6 +60,7 @@ export const createModuleLoopInspectionBatchCapture = (
   let valid = true;
   let finished = false;
   let truncated = false;
+  let siblingGroup: SiblingGroupCompletion | undefined;
   const invalidate = () => { valid = false; return undefined; };
   const enter = (instance: LocalLoopInspectionSelector, nested: boolean) => {
     const next = proven.instances[results.length];
@@ -78,6 +92,7 @@ export const createModuleLoopInspectionBatchCapture = (
       const proof = createSiblingGeneratedFrameReceipt([a.ownerElementId, b.ownerElementId], outerCount);
       if (!proof) return invalidate();
       active = true;
+      let firstTruncated: SiblingGroupCompletion["firstTruncated"] = null;
       const members = [a, b].map(selector => ({
         selector, rows: [] as LocalLoopInspectionResult["rows"][number][], status: "complete" as LocalLoopInspectionResult["status"],
         failed: false, unreached: false, nodeCount: 0, observed: 0
@@ -91,6 +106,7 @@ export const createModuleLoopInspectionBatchCapture = (
           finish(completion: "complete" | "aborted") {
             if (!valid || !active || !proof.finish(completion === "complete")) return invalidate();
             active = false;
+            siblingGroup = { outerId: outer, outerCount, firstTruncated };
             for (const { selector, rows, status, failed, unreached, nodeCount } of members) {
               results.push({ selector, rows, status, failed, unreached, nodeCount });
             }
@@ -129,7 +145,10 @@ export const createModuleLoopInspectionBatchCapture = (
               remainingNodes -= spent.nodes;
               remainingBytes -= byteDebit;
               truncated ||= result.status === "truncated";
-              if (result.status === "truncated") member.status = "truncated";
+              if (result.status === "truncated") {
+                member.status = "truncated";
+                firstTruncated ??= { outerOrdinal: step.ordinal, site: memberIndex === 0 ? 0 : 1 };
+              }
               member.failed ||= result.failed;
               member.unreached ||= result.unreached;
               member.nodeCount += result.nodeCount;
@@ -167,7 +186,7 @@ export const createModuleLoopInspectionBatchCapture = (
       finished = true;
       return {selector:proven, status:truncated ? "truncated" : "complete",
         unreached:results.some(result=>result.unreached), failed:results.some(result=>result.failed),
-        nodeCount:limits.nodes-remainingNodes, results};
+        nodeCount:limits.nodes-remainingNodes, results, ...(siblingGroup ? { siblingGroup } : {})};
     }
   };
 };

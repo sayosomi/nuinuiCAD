@@ -1,6 +1,6 @@
 import { isSavedModuleRangeConstCaret, queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor, type LocalLoopInspectionResult, type LocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionCapture";
-import { sameLocalLoopInspectionSelector, sameModuleLoopInspectionBatchSelector, parseModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../../src/scalars/localLoopInspectionPayload";
+import { orderedModuleLoopBatchRows, sameLocalLoopInspectionSelector, sameModuleLoopInspectionBatchSelector, parseModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../../src/scalars/localLoopInspectionPayload";
 import * as vscode from "vscode";
 import {
   queryDslConditionEvaluationResult,
@@ -572,8 +572,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (target.kind === "moduleLoopBatch") {
       const result = evaluated.evaluation.moduleLoopInspectionBatchResult;
       if (!result || !sameModuleLoopInspectionBatchSelector(batch, result.selector)) return setReason(text.noValue);
-      const instanceNames: string[] = [];
-      const rows: LocalLoopInspectionResult["rows"][number][] = [];
+      const instanceNamesByChild: string[] = [];
       const materialization = semantic.moduleMaterialization;
       const snapshots = new Map(materialization?.instanceBaseGeometrySnapshots.map(snapshot=>[snapshot.instanceId,snapshot]));
       for (const child of result.results) {
@@ -590,13 +589,11 @@ export const registerVscodeShowEvaluationResultFeature = ({
           if (!name) return setReason(text.noValue);
           names.push(name);
         }
-        const name = names.join(" / ");
-        for (const row of child.rows) {
-          rows.push(row);
-          instanceNames.push(name);
-        }
+        instanceNamesByChild.push(names.join(" / "));
       }
-      return setLoopResults({...result, rows}, target.expression, undefined, instanceNames);
+      const ordered = orderedModuleLoopBatchRows(result);
+      return setLoopResults({...result, rows: ordered.map(entry => entry.row)}, target.expression,
+        undefined, ordered.map(entry => instanceNamesByChild[entry.childIndex]!));
     }
     if (target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction") {
       const rows = target.kind === "namedDrawable"

@@ -111,17 +111,17 @@ const sameParentRequest = (directLast: boolean) => {
 it.each([false, true])("#2468 accepts only the exact two-site selector sharing one ancestor (direct last: %s)", directLast => {
   const { packet } = sameParentRequest(directLast);
   const { instances } = packet;
-  expect(parseModuleLoopInspectionBatchSelector(packet, true)).toEqual(packet);
+  expect(parseModuleLoopInspectionBatchSelector(packet)).toEqual(packet);
   const nestedIndices = instances.flatMap((site, index) => site.ancestor ? [index] : []);
   expect(nestedIndices).toEqual(directLast ? [0, 1] : [1, 2]);
   const foreign = instances.map((site, index) => index === nestedIndices[1]
     ? { ...site, ancestor: { ownerId: "different-outer" } } : site);
-  expect(parseModuleLoopInspectionBatchSelector({ ...packet, instances: foreign }, true)).toBeUndefined();
+  expect(parseModuleLoopInspectionBatchSelector({ ...packet, instances: foreign })).toBeUndefined();
   // Move the direct site between the sibling requests while preserving
   // ascending syntactic sourceOrder; only the group shape should reject this.
   const sorted = [instances[nestedIndices[0]!]!, instances[directLast ? 2 : 0]!, instances[nestedIndices[1]!]!];
   const between = sorted.map((site, index) => ({ ...site, selected: { ...site.selected, sourceOrder: index + 1 } }));
-  expect(parseModuleLoopInspectionBatchSelector({ ...packet, instances: between }, true)).toBeUndefined();
+  expect(parseModuleLoopInspectionBatchSelector({ ...packet, instances: between })).toBeUndefined();
 });
 
 describe("#2468 grouped outer receipt", () => {
@@ -167,7 +167,7 @@ describe("#2468 grouped outer receipt", () => {
 });
 
 it("#2468 grouped capture charges a shared prefix in outer-execution order, before retaining rows", () => {
-  const selector = parseModuleLoopInspectionBatchSelector(sameParentRequest(false).packet, true)!;
+  const selector = parseModuleLoopInspectionBatchSelector(sameParentRequest(false).packet)!;
   const [a, b, c] = selector.instances;
   const capture = createModuleLoopInspectionBatchCapture(selector, { rows: 8, nodes: 128, bytes: 65536 })!;
   const witness = { route: "ordered", terminal: "committed" } as const;
@@ -196,7 +196,7 @@ it("#2468 grouped capture charges a shared prefix in outer-execution order, befo
 
 it.each([false, true])("#2468 grouped sites observe real ordered TS frames in the same evaluation (direct last: %s)", directLast => {
   const { fixture, packet } = sameParentRequest(directLast);
-  const selector = parseModuleLoopInspectionBatchSelector(packet, true)!;
+  const selector = parseModuleLoopInspectionBatchSelector(packet)!;
   const options = optionsFor(fixture);
   const ordinary = evaluateElements(fixture.elements, options);
   const {moduleLoopInspectionBatchResult: result, ...rest} = evaluateElements(fixture.elements, {
