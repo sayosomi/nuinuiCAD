@@ -3561,7 +3561,21 @@ export const evaluateElements = (
                       ? root.args[0].target : undefined;
                     const borrowedGeometry = direct && role?.role === "index" && root?.kind === "geometryProperty" &&
                       root.forGroupOccurrenceTemplateElementId !== undefined
-                      ? { root, elements: elementsById }
+                      ? { root, elements: elementsById, proveMappedProperty: (node: TypedScalarExpression) => {
+                          const borrowed = root.forGroupOccurrenceIndex;
+                          if (!borrowed || node.kind !== "geometryProperty" ||
+                              node.span.start < borrowed.span.start || node.span.end > borrowed.span.end) return false;
+                          const indexed = node.geometryCollectionPropertyArgument?.target;
+                          if (indexed?.kind !== "geometryCollectionIndex" || indexed.index?.kind !== "numberLiteral" ||
+                              !Number.isSafeInteger(indexed.index.value) || indexed.index.value < 0) return false;
+                          const collection = geometryCollectionNodesByValueId.get(indexed.collectionValueId);
+                          const member = collection?.kind === "leaf" ? collection.targets[indexed.index.value] : undefined;
+                          return member?.kind === "geometryValueMap" &&
+                            member.occurrence.sourceStatementId === indexed.collectionValueId &&
+                            member.occurrence.instancePath.length === 0 &&
+                            member.occurrence.mappedMemberIndex === indexed.index.value &&
+                            member.occurrence.runtimeGeneration === undefined;
+                        } }
                       : root && literalTarget?.kind === "forGroupOccurrence" && literalTarget.index?.kind === "numberLiteral" &&
                           Number.isSafeInteger(literalTarget.index.value) && literalTarget.index.value >= 0
                         ? { root, elements: elementsById, literalTarget } : undefined;

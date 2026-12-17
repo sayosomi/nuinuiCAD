@@ -6,7 +6,10 @@ use super::types::{
     ScalarExpressionResolvedOptionalMemberTarget, ScalarSpan, ScalarType, ScalarValue,
     TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression,
 };
-use crate::evaluation::types::{element_type, EvaluationState, GeometryValueOccurrence};
+use crate::evaluation::types::{
+    element_type, EvaluationState, GeometryInputCollectionNode, GeometryInputTarget,
+    GeometryValueOccurrence,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::Cell;
@@ -1141,6 +1144,53 @@ fn indexed_geometry_property_index(node: &Node) -> Option<&Node> {
     .then_some(index.as_ref())
 }
 
+fn proved_mapped_member_in_borrowed_index(
+    node: &Node,
+    borrowed: &Node,
+    state: &EvaluationState,
+) -> bool {
+    let (start, end) = super::condition_evaluation_trace::node_span(node);
+    let (borrowed_start, borrowed_end) = super::condition_evaluation_trace::node_span(borrowed);
+    if start < borrowed_start || end > borrowed_end {
+        return false;
+    }
+    let Some(Node::NumberLiteral { value, .. }) = indexed_geometry_property_index(node) else {
+        return false;
+    };
+    if !ordinary_order(*value) || value.fract() != 0.0 || *value > MAX_SAFE_INTEGER as f64 {
+        return false;
+    }
+    let Node::GeometryProperty {
+        geometry_collection_property_argument: Some(argument),
+        ..
+    } = node
+    else {
+        return false;
+    };
+    let TypedBuiltinArgument::GeometryCollectionArgument {
+        collection_value_id,
+        ..
+    } = argument.as_ref()
+    else {
+        return false;
+    };
+    let Some(GeometryInputCollectionNode::Leaf { targets }) = state
+        .geometry_collection_nodes
+        .get(collection_value_id)
+        .map(|node| node.as_ref())
+    else {
+        return false;
+    };
+    matches!(
+        targets.get(*value as usize),
+        Some(GeometryInputTarget::GeometryValueMap { occurrence, .. })
+            if occurrence.source_statement_id == *collection_value_id &&
+                occurrence.instance_path.is_empty() &&
+                occurrence.mapped_member_index == Some(*value as usize) &&
+                occurrence.runtime_generation.is_none()
+    )
+}
+
 fn generated_geometry_property_index(node: &Node) -> Option<(&str, &Node)> {
     let Node::GeometryProperty {
         element_id,
@@ -2018,6 +2068,11 @@ impl InspectionFrame {
         if super::condition_evaluation_trace::node_span(root) != (root_span.start, root_span.end) {
             return None;
         }
+        let borrowed_mapped_index = (bounded_borrow && target_path.first() == Some(&Role::Index))
+            .then(|| generated_geometry_property_index(root))
+            .flatten()
+            .map(|(_, borrowed)| borrowed);
+        let mut mapped_property_count = 0;
         let root_key = identity(root);
         let mut pending = vec![(root, root_span)];
         let mut nodes = HashMap::new();
@@ -2053,6 +2108,18 @@ impl InspectionFrame {
             let geometry_property = budget.and_then(|budget| budget.geometry_member).and_then(
                 |(binder, geometry_kind)| exact_loop_geometry_property(node, binder, geometry_kind),
             );
+            let borrowed_mapped_property =
+                borrowed_mapped_index
+                    .zip(generated_state)
+                    .is_some_and(|(index, state)| {
+                        proved_mapped_member_in_borrowed_index(node, index, state)
+                    });
+            if borrowed_mapped_property {
+                mapped_property_count += 1;
+                if mapped_property_count > 1 {
+                    return None;
+                }
+            }
             let (span, ty, children) = if let Some((span, _)) = choice_comparison {
                 (span, Primitive::Boolean, Vec::new())
             } else if let Some(span) = geometry_property {
@@ -2064,7 +2131,7 @@ impl InspectionFrame {
                     allow_collection,
                     allow_optional,
                     allow_indexed_geometry,
-                    allow_indexed_property,
+                    allow_indexed_property || borrowed_mapped_property,
                     prove_carry.is_some(),
                     generated_index,
                     generated_here && prove_generated.is_some(),
@@ -2085,7 +2152,8 @@ impl InspectionFrame {
                     || geometry_property.is_some()
                     || allow_collection && collection_length_node(node)
                     || generated_index.is_some()
-                    || allow_indexed_property && indexed_geometry_property_index(node).is_some()
+                    || (allow_indexed_property || borrowed_mapped_property)
+                        && indexed_geometry_property_index(node).is_some()
                     || geometry_provenance(
                         node,
                         &mut prove_drawable,

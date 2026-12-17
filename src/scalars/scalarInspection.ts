@@ -318,6 +318,7 @@ export const createScalarInspectionCapture = (
     isLoopChoiceComparison?: (node: TypedScalarExpression) => boolean;
     isLoopGeometryProperty?: (node: TypedScalarExpression) => boolean;
     borrowedGeometryRoot?: TypedScalarExpression;
+    proveBorrowedMappedProperty?: (node: TypedScalarExpression) => boolean;
   },
   publishedEscapedCarry?: (bindingId: string, consumerOrder: number) => boolean
 ): ScalarInspectionCapture => {
@@ -381,6 +382,7 @@ export const createScalarInspectionCapture = (
       const pending = [root];
       const boundedGeneratedRoot = limits?.borrowedGeometryRoot === root;
       const boundedGeneratedProperty = boundedGeneratedRoot && root.kind === "geometryProperty";
+      let mappedPropertyCount = 0;
       const proveDrawable = root.type?.kind === "number" && !boundedGeneratedProperty ? runtimeDrawableProof(elements) : undefined;
       const proveGenerated = allowOptional && (!limits || boundedGeneratedRoot) && selector.mode === "ordered"
         ? runtimeGeneratedTemplateProof(elements) : undefined;
@@ -400,8 +402,10 @@ export const createScalarInspectionCapture = (
             selector.mode === "transformation" && !isStaticTransformationNumericInspectionNode(node)) return undefined;
         const choiceComparison = node.kind === "binary" && limits?.isLoopChoiceComparison?.(node);
         const geometryField = node.kind === "geometryProperty" && limits?.isLoopGeometryProperty?.(node);
+        const indexedProperty = boundedGeneratedProperty && limits?.proveBorrowedMappedProperty?.(node);
+        if (indexedProperty && ++mappedPropertyCount > 1) return undefined;
         const children = choiceComparison || geometryField ? [] : childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits,
-          selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional), proveCarry,
+          indexedProperty || selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional), proveCarry,
           boundedGeneratedRoot && node !== root ? undefined : proveGenerated);
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;

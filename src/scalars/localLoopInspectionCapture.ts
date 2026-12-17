@@ -259,7 +259,8 @@ export const createLocalLoopExpressionProbe = (
   choiceMember?: { bindingId: string; type: Extract<MemberType, { kind: "choice" }> },
   geometryMember?: { bindingId: string; geometryKind: LoopGeometryKind },
   borrowedGeometry?: { root: TypedScalarExpression; elements: ReadonlyMap<string, CadElement>;
-    literalTarget?: ScalarExpressionResolvedGeometryTarget }
+    literalTarget?: ScalarExpressionResolvedGeometryTarget;
+    proveMappedProperty?: (node: TypedScalarExpression) => boolean }
 ) => {
   let nodes = 0;
   let exhausted = !budget;
@@ -273,7 +274,9 @@ export const createLocalLoopExpressionProbe = (
     ...(route === "ordered" ? { mode: "ordered", versionId: selected.statementId, statementId: selected.statementId }
       : { mode: "ordinary" })
   }, borrowedGeometry?.elements, {
-    ...budget, borrowedGeometryRoot: borrowedGeometry?.root, onNode: () => { nodes++; }, onExhausted: () => { exhausted = true; },
+    ...budget, borrowedGeometryRoot: borrowedGeometry?.root,
+    proveBorrowedMappedProperty: borrowedGeometry?.proveMappedProperty,
+    onNode: () => { nodes++; }, onExhausted: () => { exhausted = true; },
     onTarget: (root, target) => { index.target = { root, target }; witnessed = true; },
     onTargetEvaluation: mark,
     ...(geometryMember ? { isLoopGeometryProperty: (node: TypedScalarExpression) =>

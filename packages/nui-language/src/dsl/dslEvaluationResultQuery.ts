@@ -3078,13 +3078,25 @@ export const queryDslLocalRangeInspectionSite = (
     return node.type?.kind === "number" && (node.kind === "reference" || node.kind === "numberLiteral" ||
       node.kind === "unary" || node.kind === "binary" || node.kind === "group");
   } : undefined;
-  // The bounded walk already validates this entire initializer. The local
-  // borrowed-index capture does not have the indexed collection-property
-  // witness used by the ordinary root route.
-  const admitsNode = childProof ? (node: TypedScalarExpression) =>
-    node.kind !== "geometryProperty" ||
-      node.geometryCollectionPropertyArgument?.target?.kind !== "geometryCollectionIndex"
-    : admitsMemberNode;
+  // Reuse the root indexed-property proof for one direct, authored mapped
+  // member inside the already-proved generated index. Other indexed geometry
+  // still needs separate evidence in a borrowed frame.
+  let mappedPropertyCount = 0;
+  const borrowedIndex = root.kind === "geometryProperty" ? root.forGroupOccurrenceIndex : undefined;
+  const admitsNode = childProof ? (node: TypedScalarExpression) => {
+    if (node.kind !== "geometryProperty") return true;
+    const indexed = node.geometryCollectionPropertyArgument?.target;
+    if (indexed?.kind !== "geometryCollectionIndex") return true;
+    if (++mappedPropertyCount > 1 || !borrowedIndex ||
+        node.span.start < borrowedIndex.span.start || node.span.end > borrowedIndex.span.end ||
+        !childProof.indexedProperty(node) || indexed.index?.kind !== "numberLiteral" ||
+        !Number.isSafeInteger(indexed.index.value) || indexed.index.value < 0) return false;
+    const collection = compiled.moduleGeometryRuntime?.geometryCollectionNodesByValueId?.get(indexed.collectionValueId);
+    const member = collection?.kind === "leaf" ? collection.targets[indexed.index.value] : undefined;
+    return member?.kind === "geometryValueMap" && member.occurrence.sourceStatementId === indexed.collectionValueId &&
+      member.occurrence.instancePath.length === 0 && member.occurrence.mappedMemberIndex === indexed.index.value &&
+      member.occurrence.runtimeGeneration === undefined;
+  } : admitsMemberNode;
   const selection = provedName ? { node: root, tokenSpan: statement.nameSpan, path: [] }
     : selectionForInitializer(compiled, site.logical.logicalText, initializer, root,
       onName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local,

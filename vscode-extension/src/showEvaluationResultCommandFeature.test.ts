@@ -3434,7 +3434,95 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
     } finally { await rust.dispose(); }
   });
 
-  it("does not offer local borrowed indexes that contain an unproved mapped property", async () => {
+  it.each(["cold", "warm"] as const)(
+    "#2159 shows a certified mapped property inside a generated index (%s)", async state => {
+      const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+      if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+      const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+      try {
+        const prelude = ["nui 1", "for i in range(min: 0, max: 1, step: 1) {",
+          "  line H = segment(start: (0, i * 10), end: (10 + 20 * i, i * 10))", "}",
+          "const seeds: point[] = [(1, 2), (3, 4)]",
+          "const mapped: point[] = for item in seeds { coordinate(x: item#x + 10, y: item#y) }",
+          ...(state === "warm" ? ["point Primed = coordinate(x: mapped[1]#x, y: -1)"] : [])];
+        const body = suffix("H[0 * mapped[1]#x + 1]#length");
+        const source = [...prelude, ...body].join("\n");
+        for (const [token, expression, expected] of [
+          ["+ 1", "0 * mapped[1]#x + 1", 1],
+          ["#x", "mapped[1]#x", 13]
+        ] as const) {
+          const { fixture, run, request, pickers, payload } = setup(source, "en", true, true, true);
+          let observed: { reference: EvaluationPayload; native: EvaluationPayload } | undefined;
+          let rustError: unknown;
+          request.mockImplementation(async input => {
+            try {
+              const native = await rust.evaluateInput(input);
+              observed = { native, reference: payload(input) };
+              return native;
+            } catch (error) {
+              rustError = error;
+              throw error;
+            }
+          });
+          fixture.editor.selection.active = {
+            line: prelude.length + 1, character: body[1]!.indexOf(token) + (token === "#x" ? 1 : 0)
+          };
+          await run();
+          expect(request).toHaveBeenCalledOnce();
+          if (rustError) throw rustError;
+          if (!observed) throw new Error("no paired evaluation receipt");
+          expect(observed.native.localLoopInspectionResult).toEqual(observed.reference.localLoopInspectionResult);
+          expect(observed.native.localLoopInspectionResult?.rows.map(row => row.value))
+            .toEqual(Array.from({ length: 2 }, () => ({ kind: "number", value: expected })));
+          if (expected === 1) {
+            const input = { ...request.mock.calls[0]![0] };
+            delete input.inspectionSelector;
+            const afterNative = { ...observed.native };
+            const afterReference = { ...observed.reference };
+            delete afterNative.localLoopInspectionResult;
+            delete afterReference.localLoopInspectionResult;
+            expect(afterNative).toEqual(await rust.evaluateInput(input));
+            expect(afterReference).toEqual(payload(input));
+          }
+          expect(pickers.at(-1)?.items).toMatchObject([0, 1].map(ordinal => ({
+            label: expected.toString(), description: "= " + expression, detail: "Iteration " + (ordinal + 1) + " (" + ordinal + ")"
+          })));
+        }
+      } finally { await rust.dispose(); }
+    }
+  );
+
+  it("#2159 refuses to publish an observed index if the generated lookup fails", async () => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const prelude = ["nui 1", "for i in range(min: 0, max: 0, step: 1) {",
+        "  line H = segment(start: (0, i * 10), end: (10 + 20 * i, i * 10))", "}",
+        "const seeds: point[] = [(1, 2), (3, 4)]",
+        "const mapped: point[] = for item in seeds { coordinate(x: item#x + 10, y: item#y) }"];
+      const body = suffix("H[0 * mapped[1]#x + 1]#length");
+      const { fixture, run, request, pickers, payload } = setup(
+        [...prelude, ...body].join("\n"), "en", true, true, true);
+      let reference: ReturnType<typeof payload>["localLoopInspectionResult"];
+      let native: typeof reference;
+      request.mockImplementation(async input => {
+        const output = await rust.evaluateInput(input);
+        native = output.localLoopInspectionResult;
+        reference = payload(input).localLoopInspectionResult;
+        return output;
+      });
+      fixture.editor.selection.active = { line: prelude.length + 1, character: body[1]!.indexOf("+ 1") };
+      await run();
+      expect(request).toHaveBeenCalledOnce();
+      expect(native).toEqual(reference);
+      expect(native?.rows ?? []).toHaveLength(0);
+      expect(pickers.at(-1)?.items).toEqual([expect.objectContaining({ label: "Close" })]);
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    } finally { await rust.dispose(); }
+  });
+
+  it("does not offer local borrowed indexes that contain two mapped property reads", async () => {
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
     if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
@@ -3443,7 +3531,7 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
         "  line H = segment(start: (0, i * 10), end: (10 + 20 * i, i * 10))", "}",
         "const seeds: point[] = [(1, 2), (3, 4)]",
         "const mapped: point[] = for item in seeds { coordinate(x: item#x + 10, y: item#y) }"];
-      const read = "H[0 * mapped[1]#x + 1]#length";
+      const read = "H[0 * (mapped[1]#x + mapped[0]#x) + 1]#length";
       const body = suffix(read);
       const { fixture, run, request, pickers, payload } = setup(
         [...prelude, ...body].join("\n"), "en", true, true, true);
