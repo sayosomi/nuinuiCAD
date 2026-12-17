@@ -3103,9 +3103,13 @@ export const queryDslLocalRangeInspectionSite = (
       callProof ? sourceDrawableProof(compiled) : undefined, false, admitsNode, undefined,
       callProof ?? childProof, undefined, recordFieldAt, maxInspectionNodes, isLoopChoiceComparison, isLoopGeometryProperty);
   const valueType = selection?.node.type?.kind;
+  // The property, receiver and brackets share an evaluator address. Only
+  // the authored property span can add a root selection in this local lane.
+  const selectedPropertyToken = childProof && root.kind === "geometryProperty" && selection?.node === root &&
+    selection.path.length === 0 && sameSpan(selection.tokenSpan, root.propertySpan);
   if (!selection || !primitive(valueType) || (recipeField && (!hasRecordField || valueType !== "number")) ||
       (geometryField && (!hasGeometryField || valueType !== "number")) ||
-      childProof && !(selection.path.length === 0 ? selection.node === root : selection.path[0]?.role === "index") ||
+      childProof && !selectedPropertyToken && selection.path[0]?.role !== "index" ||
       literalDistance && (selection.path.length !== 1 || selection.path[0]?.role !== "geometryArgumentIndex" ||
         selection.path[0].index !== 0)) return null;
   const token = projectToken(onName ? statement.nameSpan : selection.tokenSpan);

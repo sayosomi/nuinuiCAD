@@ -3434,7 +3434,7 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
     } finally { await rust.dispose(); }
   });
 
-  it("#2159 shows the generated property value when the caret is on length, not on the hash", async () => {
+  it("#2159 shows the generated property value when the caret is on length, not on the receiver or delimiters", async () => {
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
     if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
@@ -3447,19 +3447,25 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
         expect(native.localLoopInspectionResult).toEqual(payload(input).localLoopInspectionResult);
         return native;
       });
-      fixture.editor.selection.active = { line: generated.length + 1, character: body[1]!.indexOf("#") };
-      await run();
-      expect(request).not.toHaveBeenCalled();
-      fixture.editor.selection.active = { line: generated.length + 1, character: body[1]!.indexOf("length") + 2 };
-      await run();
-      expect(request).toHaveBeenCalledOnce();
-      expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
-        mode: "localRange", selector: { selected: { kind: "const-expression", targetPath: [] } }
-      });
+      for (const punctuationOrReceiver of ["H", "[", "]", "#"]) {
+        fixture.editor.selection.active = { line: generated.length + 1,
+          character: body[1]!.indexOf(punctuationOrReceiver, body[1]!.indexOf("H[")) };
+        await run();
+        expect(request).not.toHaveBeenCalled();
+      }
+      const length = body[1]!.indexOf("length");
+      for (const character of [length, length + 2, length + "length".length]) {
+        fixture.editor.selection.active = { line: generated.length + 1, character };
+        await run();
+        expect(request.mock.calls.at(-1)?.[0].inspectionSelector).toMatchObject({
+          mode: "localRange", selector: { selected: { kind: "const-expression", targetPath: [] } }
+        });
+        expect(pickers.at(-1)?.items).toMatchObject([0, 1].map(index => ({
+          label: "50", description: "= " + read, detail: "Iteration " + (index + 1) + " (" + index + ")"
+        })));
+      }
+      expect(request).toHaveBeenCalledTimes(3);
       const picker = pickers.at(-1)!;
-      expect(picker.items).toMatchObject([0, 1].map(index => ({
-        label: "50", description: "= " + read, detail: "Iteration " + (index + 1) + " (" + index + ")"
-      })));
       picker.select(1);
       picker.accept();
       expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("50");
