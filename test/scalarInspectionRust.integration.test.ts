@@ -4781,9 +4781,9 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
       token: "selected:", occurrences: [[["0", [12, 0]], ["1", [13, 0]]]] },
     { lane: "D2 distinct actual instances", lines: [...taggedModuleRows, "instance One = Mark(tag: 20)", "instance Two = Mark(tag: 70)"],
       token: "selected:", occurrences: [[["0", [12, 20]], ["1", [13, 20]]], [["0", [12, 70]], ["1", [13, 70]]]] },
-    { lane: "D4 generated instance remap", lines: [...taggedModuleRows, "for j in range(min: 0, max: 1, step: 1) {",
-      "  instance Is = Mark(tag: j)", "}"],
-      token: "selected:", occurrences: [[["0.0", [12, 0]], ["0.1", [13, 0]]], [["1.0", [12, 1]], ["1.1", [13, 1]]]] },
+    { lane: "D4 generated instance remap", lines: [...taggedModuleRows.map(line => line.replace("i + 12", "i + tag * 10 + 12")),
+      "for j in range(min: 0, max: 1, step: 1) {", "  instance Is = Mark(tag: j)", "}"],
+      token: "selected:", occurrences: [[["0.0", [12, 0]], ["0.1", [13, 0]]], [["1.0", [22, 1]], ["1.1", [23, 1]]]] },
   ] as const;
 
   it.each(localMatrix)("$lane preserves actual ordinary values and ancestry across Source admission",
@@ -4799,11 +4799,55 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
       else if (lane === "C3 nested collection condition") expect(target?.selected.kind).toBe("condition");
       else if (lane === "D1 local Module") expect(target).toMatchObject({ moduleInstanceId: expect.any(String),
         selected: { kind: "const-name" } });
+      else if (lane === "D4 generated instance remap") expect(target).toMatchObject({
+        moduleInstanceId: expect.any(String), ancestor: { ownerId: expect.any(String) }, selected: { kind: "const-name" }
+      });
       else expect(target).toBeNull();
       const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
       if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
       const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
       try {
+        if (lane === "D4 generated instance remap") {
+          const baseline = [
+            evaluateElementsReferencePayload(fixture.elements, options),
+            await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))
+          ];
+          const valuesByIndex = [[12, 13, 22, 23], [0, 0, 1, 1]] as const;
+          const selections = [target, queryDslLocalRangeInspectionSite(doc, {
+            line, character: lines[line]!.indexOf("tag *") + 1
+          })];
+          for (const [index, selection] of selections.entries()) {
+            expect(selection?.selected.kind).toBe(index ? "const-expression" : "const-name");
+            const selector = localLoopInspectionSelectorFor(selection!);
+            const inspectionOptions = { ...options, localLoopInspectionSelector: selector };
+            const observed = [
+              evaluateElementsReferencePayload(fixture.elements, inspectionOptions),
+              await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, inspectionOptions))
+            ];
+            for (const [engine, payload] of observed.entries()) {
+              const ordinary = { ...payload };
+              delete ordinary.localLoopInspectionResult;
+              expect(ordinary).toEqual(baseline[engine]);
+              const receipt = evaluationPayloadToResult(payload).localLoopInspectionResult;
+              expect(receipt).toMatchObject({ status: "complete", failed: false, unreached: false });
+              expect(receipt?.rows.map(row => [row.path?.map(step => step.ordinal), row.value, row.terminal])).toEqual(
+                valuesByIndex[index]!.map((value, ordinal) => [
+                  [Math.floor(ordinal / 2), ordinal % 2], { kind: "number", value }, "committed"
+                ])
+              );
+            }
+          }
+          const exact = localLoopInspectionSelectorFor(target!);
+          for (const selector of [
+            { ...exact, moduleInstanceId: "unrelated-instance" },
+            { ...exact, ancestor: { ownerId: "unrelated-outer-range" } }
+          ]) {
+            const refused = { ...options, localLoopInspectionSelector: selector };
+            expect(evaluateElementsReferencePayload(fixture.elements, refused)).toEqual(baseline[0]);
+            expect(await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, refused))).toEqual(baseline[1]);
+          }
+        }
+
         for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
           await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
           const evaluated = evaluationPayloadToResult(payload);

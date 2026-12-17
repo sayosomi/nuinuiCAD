@@ -137,7 +137,13 @@ it("parses only the bounded ordered Module selector shape and echoes the exact i
   expect(createLocalLoopInspectionCapture(parsed!, { route: "generic", iterationCount: 1 })).toBeUndefined();
   expect(parseLocalLoopInspectionSelector({ ...moduleSelector, requiresExecutionOrdering: false })).toBeUndefined();
   expect(parseLocalLoopInspectionSelector({ ...moduleSelector, moduleInstanceId: moduleSelector.ownerElementId })).toBeUndefined();
-  expect(parseLocalLoopInspectionSelector({ ...moduleSelector, ancestor: { ownerId: "unproved-nesting" } })).toBeUndefined();
+  const generated = { ...moduleSelector, ancestor: { ownerId: "root-range" } };
+  expect(parseLocalLoopInspectionSelector(generated)).toEqual(generated);
+  expect(parseLocalLoopInspectionSelector({ ...moduleSelector,
+    ancestor: { ownerId: "nested-range", lineage: ["root-range", "nested-range"] } })).toBeUndefined();
+  expect(parseLocalLoopInspectionSelector({ ...moduleSelector,
+    ancestor: { ownerId: moduleSelector.moduleInstanceId } })).toBeUndefined();
+  expect(sameLocalLoopInspectionSelector(parsed, generated)).toBe(false);
   expect(parseLocalLoopInspectionSelector({ ...moduleSelector, selected: { kind: "binder" } })).toBeUndefined();
   expect(parseLocalLoopInspectionSelector({ ...moduleSelector, moduleInstanceId: undefined })).toBeUndefined();
   expect(parseLocalLoopInspectionSelector(selector)).toEqual(selector);

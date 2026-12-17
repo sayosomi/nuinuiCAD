@@ -628,7 +628,6 @@ impl LocalLoopInspection {
                 || instance == element
                 || instance == owner
                 || fields.contains_key("collection")
-                || fields.contains_key("ancestor")
                 || !matches!(
                     fields.get("selected")?.get("kind")?.as_str()?,
                     "const-name" | "const-expression"
@@ -739,6 +738,9 @@ impl LocalLoopInspection {
             if id.is_empty()
                 || id.len() > MAX_BYTES
                 || id == owner
+                || module_instance.is_some_and(|instance| {
+                    id == instance || id == element || fields.contains_key("lineage")
+                })
                 || collection.as_ref().is_some_and(|(_, ty)| {
                     *ty != ScalarType::Number
                         || fields.contains_key("lineage")
@@ -822,6 +824,14 @@ impl LocalLoopInspection {
         })
     }
 
+    pub(super) fn generated_module_outer(&self) -> Option<&str> {
+        self.module_instance.as_ref()?;
+        let [outer] = self.ancestor.as_ref()?.ids.as_slice() else {
+            return None;
+        };
+        Some(outer.as_str())
+    }
+
     pub(super) fn module_target(&self) -> Option<(&str, &str)> {
         Some((
             self.selector["ownerElementId"].as_str()?,
@@ -890,6 +900,29 @@ impl LocalLoopInspection {
                     return Observation::None;
                 }
                 outer.started = true;
+            } else if let Some(module_instance) = self.module_instance.as_deref() {
+                let outer_template = &outer.ids[0];
+                let ordinal = outer.stack[0].next;
+                let expected_parent = super::for_group::generated_for_element_id(
+                    outer_template,
+                    module_instance,
+                    ordinal,
+                );
+                let expected_runtime = super::for_group::generated_for_element_id(
+                    outer_template,
+                    template_id,
+                    ordinal,
+                );
+                if route != Route::Ordered
+                    || depth != 1
+                    || parent_depth.is_some()
+                    || template["parentGroupId"].as_str() != Some(module_instance)
+                    || instance["parentGroupId"].as_str() != Some(expected_parent.as_str())
+                    || runtime_id != expected_runtime
+                {
+                    self.invalidate();
+                    return Observation::None;
+                }
             } else if runtime_id == template_id
                 || template["parentGroupId"].as_str() != Some(&outer.ids[depth - 1])
             {
@@ -1114,13 +1147,29 @@ impl LocalLoopInspection {
             return false;
         };
         if self.module_instance.is_some() {
-            return chain.len() == 1
-                && selected_owner == self.owner
-                && chain[0]["kind"] == "forGroup"
-                && chain[0]["ownerStatementId"] == self.owner
-                && chain[0]["scopeId"] == self.selector["scopeId"]
+            let selected = if let Some(outer) = self.generated_module_outer() {
+                let [parent, selected] = chain.as_slice() else {
+                    return false;
+                };
+                if parent["kind"] != "forGroup"
+                    || parent["ownerStatementId"] != outer
+                    || parent["scopeId"] != format!("for:{outer}")
+                {
+                    return false;
+                }
+                selected
+            } else {
+                let [selected] = chain.as_slice() else {
+                    return false;
+                };
+                selected
+            };
+            return selected_owner == self.owner
+                && selected["kind"] == "forGroup"
+                && selected["ownerStatementId"] == self.owner
+                && selected["scopeId"] == self.selector["scopeId"]
                 && control["scopeId"] == self.selector["scopeId"]
-                && chain[0]["iterationBindingId"] == self.selector["iterationBindingId"];
+                && selected["iterationBindingId"] == self.selector["iterationBindingId"];
         }
         let ancestors: &[_] = self
             .ancestor

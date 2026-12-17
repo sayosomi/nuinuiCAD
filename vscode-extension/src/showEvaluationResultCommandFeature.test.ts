@@ -2873,6 +2873,36 @@ it.each([
   } finally { await rust.dispose(); }
 });
 
+it("#2468 D4 shows the generated call-site's ordered frames in one native picker", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const declaration = "    const selected: number = i + tag * 10 + 12";
+    const { fixture, run, request, pickers } = setup([
+      "nui 1", "module Mark(tag: number) {", "  for i in range(min: 0, max: 1, step: 1) {", declaration,
+      "    point P = coordinate(x: selected, y: tag)", "  }", "}",
+      "for j in range(min: 0, max: 1, step: 1) {", "  instance Is = Mark(tag: j)", "}"
+    ].join("\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    fixture.editor.selection.active = { line: 3, character: declaration.indexOf("selected") };
+    await run();
+    const picker = pickers[0]!;
+    expect(picker.items).toMatchObject(["12", "13", "22", "23"].map((label, index) => ({
+      label, description: "= i + tag * 10 + 12",
+      detail: `Iteration ${Math.floor(index / 2) + 1} / ${index % 2 + 1} (${Math.floor(index / 2)} / ${index % 2})`
+    })));
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
+      mode: "localRange", selector: { moduleInstanceId: expect.any(String), ancestor: { ownerId: expect.any(String) } }
+    });
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    picker.select(2);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("22");
+  } finally { await rust.dispose(); }
+});
+
 it("#2468 C1 distinguishes equal Record results without displaying Record members", async () => {
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");

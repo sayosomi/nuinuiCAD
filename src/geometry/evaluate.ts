@@ -1,3 +1,4 @@
+import { forGroupGeneratedElementId } from "./forGroupExpansion";
 import { readDslLocalLoopCondition } from "@nuinuicad/nui-language";
 import { localLoopAncestorIds, localLoopMemberTypeMatches, localLoopMemberMatches, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, orderedRecordInspectionRootMatches, geometryInspectionRootMatches, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
 import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
@@ -3147,9 +3148,23 @@ export const evaluateElements = (
       const localConst = localSelection?.kind === "const-name" || localSelection?.kind === "const-expression"
         ? localSelection : undefined;
       const moduleInstanceId = localLoopRequest?.moduleInstanceId;
+      const generatedModuleOuter = moduleInstanceId && localLoopAncestors?.length === 1 &&
+        !localLoopRequest.collection ? localLoopAncestors[0] : undefined;
+      const outerStep = ancestorOccurrencePath[0];
+      const outerVariable = ancestorIterationVariables[0];
+      const remappedModuleFrame = generatedModuleOuter && outerStep?.templateForGroupId === generatedModuleOuter &&
+        ancestorOccurrencePath.length === 1 && ancestorIterationVariables.length === 1 &&
+        outerVariable?.bindingId === `binding:iteration:${generatedModuleOuter}` &&
+        outerVariable.id === `${generatedModuleOuter}:iteration` && !outerVariable.scalarValueOverride &&
+        Number.isSafeInteger(outerStep.iterationIndex) && outerStep.iterationIndex >= 0 &&
+        element.id === forGroupGeneratedElementId({ forGroupId: generatedModuleOuter,
+          templateElementId: sourceForGroup.id, iterationIndex: outerStep.iterationIndex }) &&
+        element.parentGroupId === forGroupGeneratedElementId({ forGroupId: generatedModuleOuter,
+          templateElementId: moduleInstanceId!, iterationIndex: outerStep.iterationIndex });
       const moduleInspectionOwner = moduleInstanceId && localLoopRequest.ownerElementId === sourceForGroup.id &&
-        sourceForGroup.parentGroupId === moduleInstanceId && element.id === sourceForGroup.id &&
-        !ancestorOccurrencePath.length && !ancestorIterationVariables.length &&
+        sourceForGroup.parentGroupId === moduleInstanceId &&
+        (generatedModuleOuter ? remappedModuleFrame : !localLoopAncestors && element.id === sourceForGroup.id &&
+          !ancestorOccurrencePath.length && !ancestorIterationVariables.length) &&
         instanceSnapshots.length === 1 && instanceSnapshots[0]?.instanceId === moduleInstanceId &&
         instanceSnapshots[0]?.instancePath?.length === 1 &&
         moduleMutationOwner && mutationOwner === moduleMutationOwner &&
@@ -3189,7 +3204,9 @@ export const evaluateElements = (
         ancestorIterationVariables.length === depth &&
         (selectedCollectionLeaf || iterationValueOverrides === undefined && forGroupElement.iterationSource === undefined) &&
         (depth === 0 ? sourceForGroup.parentGroupId == null && element.id === sourceForGroup.id
-          : sourceForGroup.parentGroupId === localLoopAncestors[depth - 1] && element.id !== sourceForGroup.id) &&
+          : depth === 1 && generatedModuleOuter && sourceForGroup.id === localLoopRequest?.ownerElementId
+            ? Boolean(moduleInspectionOwner)
+            : sourceForGroup.parentGroupId === localLoopAncestors[depth - 1] && element.id !== sourceForGroup.id) &&
         ancestorOccurrencePath.every((step, i) => step.templateForGroupId === localLoopAncestors[i] &&
           ancestorIterationVariables[i]?.bindingId === `binding:iteration:${step.templateForGroupId}` &&
           !ancestorIterationVariables[i]?.scalarValueOverride)
@@ -3227,7 +3244,7 @@ export const evaluateElements = (
       const observeLocalRange = localLoopRequest && (localSelection?.kind === "binder" || !!conditionRequest || provenConst) &&
         localLoopRequest.ownerElementId === sourceForGroup.id &&
         localLoopRequest.ownerStatementId === (moduleInspectionOwner?.ownerStatementId ?? sourceForGroup.id) &&
-        (moduleInstanceId ? !!moduleInspectionOwner && !!provenConst
+        (moduleInstanceId ? !!moduleInspectionOwner && !!provenConst && (!generatedModuleOuter || Boolean(nestedPath))
           : localLoopAncestors ? nestedPath && depth === localLoopAncestors.length
             : sourceForGroup.id === element.id && sourceForGroup.parentGroupId == null) &&
         localLoopRequest.scopeId === (moduleInspectionOwner?.scopeId ?? `for:${sourceForGroup.id}`) && localLoopRequest.iterationBindingId === iterationBindingId &&

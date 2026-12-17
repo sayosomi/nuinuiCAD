@@ -54,7 +54,7 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
   if (moduleOwner) {
     if (!id(value.moduleInstanceId) || value.moduleInstanceId === value.ownerElementId ||
         value.moduleInstanceId === value.ownerStatementId || value.ownerElementId === value.ownerStatementId ||
-        !value.requiresExecutionOrdering || Object.hasOwn(value, "collection") || Object.hasOwn(value, "ancestor") ||
+        !value.requiresExecutionOrdering || Object.hasOwn(value, "collection") ||
         Object.hasOwn(selected, "lexical") || selected.valueType !== "number" ||
         (selected.kind !== "const-name" && selected.kind !== "const-expression")) return undefined;
   } else if (value.ownerElementId !== value.ownerStatementId || value.scopeId !== `for:${value.ownerStatementId}` ||
@@ -75,6 +75,8 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
     const ancestor = value.ancestor;
     if (!record(ancestor) || !shape(ancestor, ["ownerId", ...(Object.hasOwn(ancestor, "lineage") ? ["lineage"] : [])]) ||
         !id(ancestor.ownerId) || ancestor.ownerId === value.ownerStatementId ||
+        moduleOwner && (Object.hasOwn(ancestor, "lineage") || ancestor.ownerId === value.ownerElementId ||
+          ancestor.ownerId === value.moduleInstanceId) ||
         (record(value.collection) && (value.collection.valueType !== "number" || Object.hasOwn(ancestor, "lineage")))) return undefined;
     if (Object.hasOwn(ancestor, "lineage") && (!Array.isArray(ancestor.lineage) || ancestor.lineage.length < 2 ||
         ancestor.lineage.length >= maxNodes || ancestor.lineage.at(-1) !== ancestor.ownerId ||

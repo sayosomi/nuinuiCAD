@@ -1793,8 +1793,24 @@ const ordinaryModuleBoundary = (
   return null;
 };
 
+/** D4 admits one direct local call-site under one authored root numeric range. */
+const directGeneratedRangeForModuleCall = (compiled: CompiledDslDocument, callIndex: number) => {
+  const call = compiled.statements[callIndex];
+  const outerIndex = call?.enclosing?.statementIndex;
+  const outer = outerIndex === undefined ? undefined : compiled.statements[outerIndex];
+  const map = compiled.statementMap;
+  const ownerId = outerIndex === undefined ? undefined : map?.statementIdByStatementIndex?.get(outerIndex);
+  const element = outerIndex === undefined ? undefined : compiled.sourceElementsByStatementIndex.get(outerIndex);
+  if (compiled.moduleRuntimeContext || call?.kind !== "moduleInstance" || !ownerId ||
+      outer?.kind !== "element" || outer.category !== "for" || outer.type !== "forGroup" ||
+      !outer.opensBlock || outer.enclosing || outer.forSource !== undefined || outer.forCarries?.length ||
+      element?.type !== "forGroup" || element.id !== ownerId || element.parentGroupId != null ||
+      map?.elementIdByStatementIndex.get(outerIndex!) !== ownerId) return null;
+  return { ownerId };
+};
+
 const selectDefinitionInstance = (
-  compiled: CompiledDslDocument, definition: ModuleDefinitionSemantic
+  compiled: CompiledDslDocument, definition: ModuleDefinitionSemantic, acceptDirectGeneratedRange = false
 ): { path: readonly string[]; ids: readonly string[] } | null => {
   const materialization = compiled.moduleMaterialization;
   const runtime = compiled.moduleRuntimeContext;
@@ -1848,7 +1864,9 @@ const selectDefinitionInstance = (
     const sourceIds = doc?.statementIdByStatementIndex ?? compiled.statementMap?.statementIdByStatementIndex;
     const boundary = ordinaryModuleBoundary(doc?.sourceLexicalNamespace ?? compiled.sourceLexicalNamespace, instance.statementIndex);
     const caller = boundary?.definitionIndex != null ? sourceIds?.get(boundary.definitionIndex) : null;
-    if (!boundary || sourceStatements[instance.statementIndex]?.kind !== "moduleInstance" ||
+    const directGenerated = acceptDirectGeneratedRange && !runtime && depth === 1 && selected.length === 1 &&
+      snapshots.length === 1 && directGeneratedRangeForModuleCall(compiled, instance.statementIndex);
+    if ((!boundary && !directGenerated) || sourceStatements[instance.statementIndex]?.kind !== "moduleInstance" ||
         sourceIds?.get(instance.statementIndex) !== instance.statementId ||
         !sameRuntimePath(runtime ? runtime.runtimePathForInstance(prefix.slice(0, -1), instance)
           : [...prefix.slice(0, -1), instance.statementId], prefix) ||
@@ -2066,9 +2084,13 @@ const querySingleLocalModuleRangeConst = (
       statementMap.statementIndexByStatementId?.get(declarationId) !== site.start ||
       statementMap.statementIndexByStatementId?.get(loopId) !== headerIndex) return null;
 
-  const instance = selectDefinitionInstance(compiled, definition);
+  const instance = selectDefinitionInstance(compiled, definition, true);
   const moduleInstanceId = instance?.ids[0];
   if (!instance || instance.path.length !== 1 || !moduleInstanceId) return null;
+  const instanceOrigin = materialization.originByRuntimeElementId.get(moduleInstanceId);
+  const ancestor = instanceOrigin?.kind === "moduleInstance"
+    ? directGeneratedRangeForModuleCall(compiled, instanceOrigin.sourceStatementIndex)
+    : null;
   const ownerElementId = materializedRuntimeElementId("moduleBody", [...instance.path, loopId]);
   const origin = materialization.originByRuntimeElementId.get(ownerElementId);
   const owner = compiled.moduleForGroupExecutionOwnerByElementId?.get(ownerElementId);
@@ -2083,12 +2105,16 @@ const querySingleLocalModuleRangeConst = (
   const version = bindingVersions.versionsById.get(statementId);
   const root = version?.initializer;
   const chain = version?.control.ownerChain;
-  const selectedOwner = chain?.[0];
+  const selectedOwner = chain?.at(-1);
+  const ancestorOwner = ancestor && chain?.[0];
   const initializer = declaration.payloadSpans.initializer;
   if (initializer.end - initializer.start > maxInspectionBytes || versions?.length !== 1 || versions[0] !== statementId || version?.id !== statementId ||
       version.kind !== "declare" || version.bindingId !== bindingId || version.declaredType.kind !== "number" ||
       version.scopeId !== owner.scopeId || version.initialState.kind === "poisoned" ||
-      chain?.length !== 1 || selectedOwner?.kind !== "forGroup" ||
+      chain?.length !== (ancestor ? 2 : 1) || ancestor && (
+        ancestorOwner?.kind !== "forGroup" || ancestorOwner.ownerStatementId !== ancestor.ownerId ||
+        ancestorOwner.scopeId !== `for:${ancestor.ownerId}`
+      ) || selectedOwner?.kind !== "forGroup" ||
       selectedOwner.ownerStatementId !== owner.ownerStatementId || selectedOwner.scopeId !== owner.scopeId ||
       selectedOwner.iterationBindingId !== owner.iterationBindingId || root?.type?.kind !== "number" ||
       root.span.start < initializer.start || root.span.end > initializer.end) return null;
@@ -2103,6 +2129,7 @@ const querySingleLocalModuleRangeConst = (
   if (!token || classifyDslCaretHit(token, offset, map.source.length) === "none") return null;
   return { ownerStatementId: owner.ownerStatementId, ownerElementId, scopeId: owner.scopeId,
     iterationBindingId: owner.iterationBindingId, requiresExecutionOrdering: true, moduleInstanceId,
+    ...(ancestor ? { ancestor } : {}),
     sourceRevision: map.sourceRevision, token, expression: logical.logicalText.slice(selected.node.span.start, selected.node.span.end),
     selected: { kind: onName ? "const-name" : "const-expression", bindingId, statementId,
       sourceOrder: version.sourceOrder, valueType: "number", rootSpan: root.span,

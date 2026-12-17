@@ -3812,7 +3812,17 @@ fn evaluate_document_input_with_scalar_program(
                 .get(loop_id)?;
             let element = input.elements.get(*elements_by_id.get(loop_id)?)?;
             let parent = input.elements.get(*elements_by_id.get(instance_id)?)?;
-            (instance.instance_id == instance_id
+            let parent_is_admitted = if let Some(outer_id) = inspection.generated_module_outer() {
+                let outer = input.elements.get(*elements_by_id.get(outer_id)?)?;
+                parent["parentGroupId"].as_str() == Some(outer_id)
+                    && element_type(outer) == Some("forGroup")
+                    && outer.get("parentGroupId").map_or(true, Value::is_null)
+                    && outer.get("iterationSource").map_or(true, Value::is_null)
+            } else {
+                true // The existing nongenerated Module lane keeps its original checks.
+            };
+            (parent_is_admitted
+                && instance.instance_id == instance_id
                 && instance.instance_path.len() == 1
                 && element_type(parent) == Some("moduleInstance")
                 && element["parentGroupId"].as_str() == Some(instance_id)
