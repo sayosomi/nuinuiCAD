@@ -10,8 +10,16 @@ import type { DslAttribute, DslDiagnostic, DslSpan, DslStatement, DslStructuredR
 
 export const UNASSIGNED_GEOMETRY_REFERENCE_TOKEN = "<?>";
 
+// The ordinary label's optional geometry anchor is a distinct named
+// reference slot. This does not admit textual interpolation or other optional
+// geometry roles, nor a label body owned by a Module or Group.
+const isRootTextAnchor = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
+  !statement.enclosing && !statement.exported && statement.category === "text" &&
+  statement.construction === "label" && statement.type === "text" && key === "anchor";
+
 const ordinaryArgument = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
-  !statement.extractPart && statement.type && isGeometryDeclarationCategory(statement.category)
+  !statement.extractPart && statement.type &&
+    (isGeometryDeclarationCategory(statement.category) || isRootTextAnchor(statement, key))
     ? constructionFor(statement.category, statement.construction)?.args.find(candidate =>
         candidate.arg === key && !candidate.positional) : undefined;
 
@@ -26,7 +34,10 @@ export const unassignedReferenceForOrdinaryArgument = (
   const parameter = findParameterDefinition(template, argument.parameterKey ?? argument.arg);
   if (parameter?.kind !== "reference" && parameter?.kind !== "lineReference" &&
       parameter?.kind !== "lineEndpointReference") return undefined;
-  const valueType = dslValueTypeForParameterDefinition(parameter);
+  const parameterType = dslValueTypeForParameterDefinition(parameter);
+  const valueType = isRootTextAnchor(statement, attribute.key) && parameter.kind === "reference" &&
+    parameterType?.kind === "optional" && parameterType.valueType.kind === "point"
+    ? parameterType.valueType : parameterType;
   if (valueType?.kind !== "point" && valueType?.kind !== "line" && valueType?.kind !== "path") return undefined;
   return {
     kind: "unassignedReference",

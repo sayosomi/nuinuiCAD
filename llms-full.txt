@@ -1102,6 +1102,10 @@ to fill in. Select either marker in Source and use Reference Pick to replace
 it with a compatible Canvas reference. You can fill the markers in either
 order; each confirmed pick changes only that argument.
 
+A file-scope `text Note = label(text: "Note", anchor: <?>, size: 3)`
+can leave its anchor point for Reference Pick. A quoted `<?>` remains
+ordinary text, and the anchor marker does not change interpolation syntax.
+
 A marker can also occupy one item of a named geometry-reference list, as in
 `line Edge = polyline(points: [<?>, Corner, <?>])`. In a Bézier construction,
 it can occupy the `point` field of a `knot` while its numeric fields remain

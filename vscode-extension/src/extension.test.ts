@@ -27461,3 +27461,103 @@ describe("#2570 S2b2 registered mutation contract", () => {
   });
 
 });
+
+  it.each([
+    { variant: "complete", withImport: true },
+    { variant: "anchor", withImport: true },
+    { variant: "anchor", withImport: false }
+  ] as const)("#2570 Text anchor $variant registered Pick with saved import $withImport", async ({variant,withImport}) => {
+    const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-text-2570-")));
+    const rootPath = join(folder, "root.nui"), libPath = join(folder, "lib.nui");
+    const src = [
+      "nui 1", ...(withImport?['import "./lib.nui" as lib']:[]), "point A = coordinate(x:0,y:0)", "point B = coordinate(x:40,y:0)",
+      `text T = label(text: "literal <?>", anchor: ${variant === "anchor" ? "<?>" : "A"}, size: 3)`,
+      "point Independent = coordinate(x:5,y:31)", ...(withImport?["instance Unrelated = lib::Keep()"]:[]), ""
+    ].join("\n");
+    const reg = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(reg, true);
+    const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(rootPath, src);
+      await writeFile(libPath, "nui 1\nexport module Keep() {\n point Saved = coordinate(x:89,y:91)\n}\n");
+      const doc = documentFor(rootPath, `file://${rootPath}`, src); doc.languageId = "nui";
+      const editor = editorFor(doc);
+      const from = src.indexOf("anchor: ") + "anchor: ".length;
+      const value = variant === "anchor" ? "<?>" : "A";
+      const a = doc.positionAt(from), b = doc.positionAt(from + value.length);
+      Object.assign(editor.selection, {anchor:a, active:b, start:a, end:b, isEmpty:false});
+      editor.selections=[editor.selection];
+      mocks.evaluateRust = rust.evaluateInput;
+      setup(false, editor, [doc], undefined, () => {reg.start(); host.start();},
+        (context, focus) => {context.subscriptions.push(reg); activate(context, focus, reg);});
+      mocks.showTextDocument.mockResolvedValue(editor);
+      const patches:{from:number;to:number;text:string}[]=[];
+      mocks.executeCommand.mockImplementation(async(name,args)=>{
+        if(name!=="editor.action.insertSnippet")return undefined;
+        expect(args.ranges).toHaveLength(1);
+        const [range]=args.ranges;
+        const edit={from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text:args.snippet as string};
+        patches.push(edit);
+        doc.setSourceText(doc.getText().slice(0,edit.from)+edit.text+doc.getText().slice(edit.to));
+        doc.version++;
+        emitDocumentChange(doc);
+        return true;
+      });
+      const canvas = panel = openPanelFor(editor);
+      canvas.webview.postMessage.mockResolvedValue(true);
+      const handle = messageHandlerFor(canvas);
+      const listeners=new Set<(message:unknown)=>unknown>();
+      canvas.webview.onDidReceiveMessage.mockImplementation(listener=>{
+        listeners.add(listener);return {dispose:()=>listeners.delete(listener)};
+      });
+      const emit=async(data:unknown)=>{for(const listener of [...listeners])await listener(JSON.parse(JSON.stringify(data)));};
+      const messages = () => canvas.webview.postMessage.mock.calls.map(([value]) => value as ExtensionToVscodeMessage);
+      await handle({type:"webviewReady"});
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument).status).toBe("current"));
+      await handle({type:"webviewAuthoritativeDocumentReady",documentVersion:doc.version});
+      const semantic = variant === "complete"
+        ? await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument)
+        : await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, from + value.length);
+      await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
+      const request=await vi.waitFor(()=>{
+        const started=messages().findLast(message=>message.type==="referencePickStartRequest");
+        if (!started?.graphSnapshot) throw new Error("Missing exact registered current Text anchor request");
+        expect(started.targetProof).toMatchObject({expectedGeometryInterface:"point",oldText:value,range:{from,to:from+value.length}});
+        return started;
+      });
+      const asserted=variant==="complete"?semantic?.compiled:semantic?.compiled.unassignedReferenceDraft?.compiled;
+      if(!asserted||!isLastGoodDslDocument(asserted))throw new Error("Missing current independent Text draft");
+      expect(asserted.document.elements.map(element=>element.name)).toContain("Independent");
+      const evaluate=async (compiled:typeof asserted)=>{
+        const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+          buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(result.errors).toEqual([]);
+        return result;
+      };
+      const result=await evaluate(asserted);
+      const label=()=>[...result.computedGeometry.values()].find(item=>item.name==="T");
+      if(variant==="complete"){
+        expect(label()).toMatchObject({kind:"text",text:"literal <?>",anchor:{x:0,y:0}});
+      }else{
+        expect(label()).toBeUndefined();
+        expect(compileDslDocument(src,{sourcePurpose:"formal-output"}).document).toBeNull();
+        const started=request.graphSnapshot!.result;
+        expect(started.candidateReferences).toContainEqual({base:"B"});
+        expect(started.candidateReferences).not.toContainEqual({base:"T"});
+        await emit(started);
+        await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:"B"}]});
+        await vi.waitFor(()=>expect(patches).toEqual([{from,to:from+3,text:"B"}]));
+        expect(doc.getText()).toBe(src.slice(0,from)+"B"+src.slice(from+3));
+        const finished=await vi.waitFor(async()=>{
+          const compiled=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+          if(!compiled||!isLastGoodDslDocument(compiled))throw new Error("Repaired Text not current");
+          return compiled;
+        });
+        expect([...(await evaluate(finished)).computedGeometry.values()].find(item=>item.name==="T"))
+          .toMatchObject({kind:"text",text:"literal <?>",anchor:{x:40,y:0}});
+      }
+    } finally {
+      panel?.dispose(); host.dispose(); reg.dispose(); await rust.dispose(); await rm(folder,{recursive:true,force:true});
+    }
+  });
