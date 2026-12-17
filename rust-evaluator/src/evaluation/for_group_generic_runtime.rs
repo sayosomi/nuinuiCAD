@@ -2,8 +2,9 @@
 //! iteration path. Mirrors `ForGroupExecutionRuntime`'s shape - same owned
 //! template-id filtering and explicit ancestor-iteration-variable threading.
 //! It shares the prepared iteration sequence with the mutation runtime and
-//! adds typed ancestor values through a narrow resolver adapter, without a
-//! mutation scheduler or statement-frame environment.
+//! adds typed ancestor values through a narrow resolver adapter. A generated
+//! nested template with an ordered owner is handed to the existing scheduler
+//! with that concrete occurrence's frame inputs.
 
 use super::*;
 use crate::evaluation::for_group::{
@@ -14,6 +15,8 @@ use crate::evaluation::for_group::{
 use crate::evaluation::types::element_name;
 
 pub(super) struct GenericForGroupRuntime<'a> {
+    dependency_graph: Option<&'a ConditionalDependencyGraph>,
+    branch_selections: &'a HashMap<String, String>,
     original_elements: &'a [Value],
     transformation_recipes: &'a [Value],
     base_effective_enabled_ids: &'a HashSet<ElementId>,
@@ -22,7 +25,7 @@ pub(super) struct GenericForGroupRuntime<'a> {
     condition_by_element_id: &'a HashMap<ElementId, TypedScalarExpression>,
     text_templates_by_element_id: &'a HashMap<ElementId, ValidatedTextTemplate>,
     source_statement_indices: &'a HashMap<ElementId, usize>,
-    active_scalar_binding_resolver: Option<&'a dyn ScalarDocumentBindingResolver>,
+    fallback_scalar_binding_resolver: Option<&'a dyn ScalarDocumentBindingResolver>,
     effective_visible_element_ids: &'a mut Vec<ElementId>,
     effective_enabled_ids: &'a mut HashSet<ElementId>,
     effective_enabled_order: &'a mut Vec<ElementId>,
@@ -35,6 +38,8 @@ pub(super) struct GenericForGroupRuntime<'a> {
 impl<'a> GenericForGroupRuntime<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
+        dependency_graph: Option<&'a ConditionalDependencyGraph>,
+        branch_selections: &'a HashMap<String, String>,
         original_elements: &'a [Value],
         transformation_recipes: &'a [Value],
         base_effective_enabled_ids: &'a HashSet<ElementId>,
@@ -43,7 +48,7 @@ impl<'a> GenericForGroupRuntime<'a> {
         condition_by_element_id: &'a HashMap<ElementId, TypedScalarExpression>,
         text_templates_by_element_id: &'a HashMap<ElementId, ValidatedTextTemplate>,
         source_statement_indices: &'a HashMap<ElementId, usize>,
-        active_scalar_binding_resolver: Option<&'a dyn ScalarDocumentBindingResolver>,
+        fallback_scalar_binding_resolver: Option<&'a dyn ScalarDocumentBindingResolver>,
         effective_visible_element_ids: &'a mut Vec<ElementId>,
         effective_enabled_ids: &'a mut HashSet<ElementId>,
         effective_enabled_order: &'a mut Vec<ElementId>,
@@ -52,6 +57,8 @@ impl<'a> GenericForGroupRuntime<'a> {
         visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     ) -> Self {
         Self {
+            dependency_graph,
+            branch_selections,
             original_elements,
             transformation_recipes,
             base_effective_enabled_ids,
@@ -60,7 +67,7 @@ impl<'a> GenericForGroupRuntime<'a> {
             condition_by_element_id,
             text_templates_by_element_id,
             source_statement_indices,
-            active_scalar_binding_resolver,
+            fallback_scalar_binding_resolver,
             effective_visible_element_ids,
             effective_enabled_ids,
             effective_enabled_order,
@@ -74,6 +81,7 @@ impl<'a> GenericForGroupRuntime<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run(
         &mut self,
+        mutation_resolver: &mut Option<ScalarMutationResolver<'_>>,
         template_for_group: &Value,
         instance_for_group: &Value,
         prepared_iterations: PreparedForGroupIterations,
@@ -148,7 +156,11 @@ impl<'a> GenericForGroupRuntime<'a> {
                     .insert(iteration_binding_id.clone(), member);
             }
             self.record_fields.truncate(ancestor_record_field_count);
-            if let Some(resolver) = self.active_scalar_binding_resolver {
+            let document_resolver = mutation_resolver
+                .as_ref()
+                .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                .or(self.fallback_scalar_binding_resolver);
+            if let Some(resolver) = document_resolver {
                 self.record_fields
                     .extend(resolver.resolve_generic_record_fields(
                         &template_for_group_id,
@@ -192,17 +204,22 @@ impl<'a> GenericForGroupRuntime<'a> {
                     }
                 }
             }
-            // The resolver is owned by this actual iteration, including
-            // shadowing binder identities and all of its lazy results.
-            let iteration_resolver = self.active_scalar_binding_resolver.map(|resolver| {
-                IterationScalarBindingResolver::new(
-                    resolver,
-                    &child_ancestor_iteration_variables,
-                    &child_ancestor_iteration_binding_ids,
-                    &child_ancestor_iteration_value_overrides,
-                )
-                .with_local_declarations(&child_ancestor_iteration_binding_ids)
-            });
+            // Preserve the ordinary per-iteration declaration cache for the
+            // static resolver. The mutation resolver has no declaration cache
+            // here and is reborrowed for each drawable, so a nested ordered
+            // occurrence can commit before the next sibling reads its result.
+            let iteration_resolver = self
+                .fallback_scalar_binding_resolver
+                .filter(|_| mutation_resolver.is_none())
+                .map(|resolver| {
+                    IterationScalarBindingResolver::new(
+                        resolver,
+                        &child_ancestor_iteration_variables,
+                        &child_ancestor_iteration_binding_ids,
+                        &child_ancestor_iteration_value_overrides,
+                    )
+                    .with_local_declarations(&child_ancestor_iteration_binding_ids)
+                });
             let active_resolver = iteration_resolver
                 .as_ref()
                 .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver);
@@ -211,6 +228,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     continue;
                 }
                 self.run_generated_element(
+                    mutation_resolver,
                     generated_element,
                     template_id,
                     instance_is_visible,
@@ -283,6 +301,7 @@ impl<'a> GenericForGroupRuntime<'a> {
     #[allow(clippy::too_many_arguments)]
     fn run_generated_element(
         &mut self,
+        mutation_resolver: &mut Option<ScalarMutationResolver<'_>>,
         mut generated_element: Value,
         template_id: ElementId,
         instance_is_visible: bool,
@@ -292,7 +311,7 @@ impl<'a> GenericForGroupRuntime<'a> {
         ancestor_iteration_value_overrides: &[Option<scalars::ScalarEvaluation>],
         ancestor_element_id_map: &HashMap<ElementId, ElementId>,
         occurrence_path: &[types::ForGroupGeneratedOccurrenceStep],
-        active_resolver: Option<&dyn ScalarDocumentBindingResolver>,
+        fallback_iteration_resolver: Option<&dyn ScalarDocumentBindingResolver>,
         state: &mut EvaluationState,
     ) {
         let Some(generated_id) = element_id(&generated_element) else {
@@ -331,12 +350,27 @@ impl<'a> GenericForGroupRuntime<'a> {
             self.effective_enabled_order.push(generated_id.clone());
         }
         let local_variables = iteration_local_variables(ancestor_iteration_variables);
+        let mutation_iteration_resolver = mutation_resolver.as_ref().map(|resolver| {
+            IterationScalarBindingResolver::new(
+                resolver,
+                ancestor_iteration_variables,
+                ancestor_iteration_binding_ids,
+                ancestor_iteration_value_overrides,
+            )
+        });
+        let active_resolver = mutation_iteration_resolver
+            .as_ref()
+            .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+            .or(fallback_iteration_resolver);
         if let Some(entries) = self.numeric_entries_by_element_id.get(&template_id) {
             let ordinary = active_resolver
                 .expect("scalar_binding_resolver must exist when numeric bindings exist");
             let numeric_resolver = (!self.record_fields.is_empty()).then(|| {
                 IterationScalarBindingResolver::new(
-                    self.active_scalar_binding_resolver
+                    mutation_resolver
+                        .as_ref()
+                        .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                        .or(self.fallback_scalar_binding_resolver)
                         .expect("generic record fields require the base scalar resolver"),
                     ancestor_iteration_variables,
                     ancestor_iteration_binding_ids,
@@ -386,7 +420,50 @@ impl<'a> GenericForGroupRuntime<'a> {
             ) else {
                 return;
             };
+            drop(mutation_iteration_resolver);
+            if let Some(resolver) = mutation_resolver
+                .as_mut()
+                .filter(|resolver| resolver.has_for_group_owner(&template_id))
+            {
+                // The template is already registered as this concrete child.
+                // Use the normal scheduler to seed/retire each invocation;
+                // the parent generic loop has no ordered frame to share.
+                let mut environment = resolver.begin_for_group_environment();
+                let mut runtime = ForGroupExecutionRuntime::new(
+                    self.dependency_graph,
+                    self.branch_selections,
+                    self.original_elements,
+                    self.transformation_recipes,
+                    self.base_effective_enabled_ids,
+                    self.entries_by_element_id,
+                    self.numeric_entries_by_element_id,
+                    self.condition_by_element_id,
+                    self.text_templates_by_element_id,
+                    self.effective_visible_element_ids,
+                    self.effective_enabled_ids,
+                    self.effective_enabled_order,
+                    self.conditional_group_states,
+                    self.condition_inactive_ids,
+                    self.visibility_admissions.as_deref_mut(),
+                );
+                runtime
+                    .run(
+                        resolver,
+                        &mut environment,
+                        nested_template,
+                        &generated_element,
+                        nested_prepared_iterations,
+                        ancestor_iteration_variables,
+                        ancestor_element_id_map,
+                        occurrence_path,
+                        state,
+                    )
+                    .expect("validated forGroup scheduler must not mutate an iteration binding");
+                resolver.commit_for_group_environment(&environment);
+                return;
+            }
             self.run(
+                mutation_resolver,
                 nested_template,
                 &generated_element,
                 nested_prepared_iterations,

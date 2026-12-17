@@ -5858,6 +5858,8 @@ fn evaluate_document_input_with_scalar_program(
             }
 
             let mut generic_runtime = GenericForGroupRuntime::new(
+                conditional_dependency_graph.as_ref(),
+                &conditional_branch_selections,
                 &original_elements,
                 &transformation_recipes,
                 &base_effective_enabled_ids,
@@ -5866,7 +5868,9 @@ fn evaluate_document_input_with_scalar_program(
                 &condition_by_element_id,
                 &text_templates_by_element_id,
                 &source_statement_indices,
-                active_scalar_binding_resolver,
+                scalar_binding_resolver
+                    .as_ref()
+                    .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver),
                 &mut effective_visible_element_ids,
                 &mut effective_enabled_ids,
                 &mut effective_enabled_order,
@@ -5875,6 +5879,7 @@ fn evaluate_document_input_with_scalar_program(
                 generated_visibility_admissions.as_mut(),
             );
             generic_runtime.run(
+                &mut scalar_mutation_resolver,
                 &element,
                 &element,
                 prepared_iterations,
