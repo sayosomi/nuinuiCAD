@@ -6986,15 +6986,20 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
-  it("#1761 copies the selected imported reference through the registered normal Canvas Rust result", async () => {
+  it.each([false, true])("#1761/#2540 copies from the registered Canvas Rust result (definition-only: %s)", async definitionOnly => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1761-copy-")));
     const rootPath = join(directory, "root.nui");
     const libraryPath = join(directory, "pick_group_lib.nui");
-    const library = "nui 1\nexport module M(y: number) {\n  line Out = segment(start: (0, y), end: (10, y))\n  export { Out: Out }\n}\n";
+    const library = "nui 1\nexport module M(y: number) {\n  line Out = segment(start: (0, y), end: (10, y))\n  point Hidden = coordinate(x: 9, y: y)\n  export { Out: Out }\n}\n";
     const source = [
       "nui 1", 'import "./pick_group_lib.nui" as lib', "instance Root = lib::M(y: 0)",
       "group G1 {", "  instance I = lib::M(y: 20)", "}",
-      "group G2 {", "  instance I = lib::M(y: 40)", "}", ""
+      "group G2 {", "  instance I = lib::M(y: 40)", "}",
+      ...(definitionOnly ? [
+        "module Face() {", "  group box {",
+        "    point Hidden = coordinate(x: 1, y: 70)",
+        "  }", "}", "example {", "  instance Preview = Face()", "}"
+      ] : []), ""
     ].join("\n");
     const graphHost = createVscodeModuleMultiDocumentHost(undefined, true);
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
@@ -7049,6 +7054,64 @@ describe("VS Code production document lifecycle", () => {
       if (state?.status !== "current" || state.owner !== "multi-document") throw new Error("Missing current graph compiler");
       if (!state.snapshot.compiled) throw new Error("Missing current graph compile");
       const origins = state.snapshot.compiled.moduleMaterialization!.originByRuntimeElementId;
+      if (definitionOnly) {
+        const points = (response.payload as Awaited<ReturnType<typeof rust.evaluateInput>>).computedGeometry
+          .filter(geometry => geometry.kind === "point" && geometry.name === "Hidden");
+        const local = points.find(geometry => geometry.kind === "point" && geometry.y === 70);
+        const foreign = points.find(geometry => geometry.kind === "point" && geometry.y === 40);
+        if (!local || !foreign) throw new Error("Missing exact same-name geometry in root and dependency");
+        const select = async (item: typeof local, generation: number) => {
+          const origin = origins.get(item.elementId);
+          if (!origin) throw new Error("Missing tested geometry origin");
+          await handle({
+            type: "canvasReferenceCopyProof", generation, incarnationId: canvas.incarnationId,
+            identity: {
+              generation, incarnationId: canvas.incarnationId!, documentVersion: version, hostDocumentUri,
+              normalizedSource: source, runtimeElementId: item.elementId,
+              graph: {
+                rootDocumentId: hostDocumentUri, graphRevision, sourceRevision, evaluationRequestId: 42,
+                sourceDocumentId: String(origin.sourceDocumentId), instancePath: origin.instancePath,
+                sourceStatementId: origin.sourceStatementId
+              }
+            }
+          });
+          const proof = messages().reverse().find(message => message.type === "canvasReferenceCopyProofResult");
+          if (proof?.type !== "canvasReferenceCopyProofResult") throw new Error("Missing exact proof");
+          return proof;
+        };
+        const foreignProof = await select(foreign, 1);
+        expect(foreignProof).toMatchObject({ leaves: [], privateModule: true });
+        const localProof = await select(local, 2);
+        expect(localProof.leaves).toEqual([expect.objectContaining({
+          sourceText: "box::Hidden", moduleDefinitionScope: "Face"
+        })]);
+        expect(localProof.privateModule).toBeUndefined();
+        const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
+        const start = async () => {
+          await command();
+          const open = messages().reverse().find(message => message.type === "canvasReferenceCopyOpen");
+          if (open?.type !== "canvasReferenceCopyOpen") throw new Error("Missing definition copy invocation");
+          return open;
+        };
+        const leafKey = localProof.leaves[0]!.key;
+        const canceled = await start();
+        await handle({ ...canceled, type: "canvasReferenceCopyCancel" });
+        await handle({ ...canceled, type: "canvasReferenceCopyConfirmed", leafKey });
+        expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+        const confirmed = await start();
+        await handle({ ...confirmed, type: "canvasReferenceCopyLeaf", leafKey });
+        expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+        await handle({ ...confirmed, type: "canvasReferenceCopyConfirmed", leafKey });
+        await handle({ ...confirmed, type: "canvasReferenceCopyConfirmed", leafKey });
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("box::Hidden");
+        const stale = await start();
+        await handle({ ...stale, type: "canvasReferenceCopyLeaf", leafKey });
+        await writeFile(libraryPath, library.replace("end: (10, y)", "end: (12, y)"));
+        await handle({ ...stale, type: "canvasReferenceCopyConfirmed", leafKey });
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(1);
+        expect(document.version).toBe(version);
+        return;
+      }
       const item = lines.find(geometry => geometry.kind === "line" && geometry.start.y === 40)!;
       const origin = origins.get(item.elementId)!;
       const identity = {
@@ -7122,6 +7185,62 @@ describe("VS Code production document lifecycle", () => {
       panel?.dispose();
       graphHost.dispose();
       rust.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("#2540 copies a definition-scoped line from the current import-free Example", async () => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2540-local-")));
+    const rootPath = join(directory, "root.nui");
+    const source = [
+      "nui 1", "module Face() {", "  group box {",
+      "    line Border = segment(start: (0, 0), end: (10, 0))",
+      "  }", "}", "example {", "  instance Preview = Face()", "}", ""
+    ].join("\n");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(rootPath, source);
+      const document = documentFor(rootPath, `file://${rootPath}`, source);
+      document.languageId = "nui";
+      const editor = editorFor(document);
+      setup(false, editor, [document], undefined, () => registry.start(), (context, focus) => activate(context, focus, registry));
+      panel = openPanelFor(editor);
+      panel.webview.postMessage.mockResolvedValue(true);
+      const canvas = panel;
+      const handle = messageHandlerFor(canvas);
+      const messages = () => canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
+      await handle({ type: "webviewReady" });
+      await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      const language = await vi.waitFor(() => {
+        const session = registry.peek(document as unknown as vscode.TextDocument);
+        if (!session) throw new Error("Missing current local compiler session");
+        return session;
+      });
+      const compiled = currentCompiledSemanticSnapshotFor(language)?.compiled;
+      const runtime = compiled?.document?.elements.find(element => element.name === "Border");
+      if (!runtime) throw new Error("Missing exact local compiler geometry");
+      const identity = {
+        generation: 1, incarnationId: canvas.incarnationId!, documentVersion: document.version,
+        hostDocumentUri: document.uri.toString(), normalizedSource: source, runtimeElementId: runtime.id
+      };
+      await handle({ type: "canvasReferenceCopyProof", generation: 1, incarnationId: canvas.incarnationId,
+        identity, localPrivateModule: true, localLeaves: [] });
+      const proof = messages().reverse().find(message => message.type === "canvasReferenceCopyProofResult");
+      if (proof?.type !== "canvasReferenceCopyProofResult") throw new Error("Missing import-free definition proof");
+      expect(proof.leaves).toEqual([expect.objectContaining({ sourceText: "box::Border", moduleDefinitionScope: "Face" })]);
+      mocks.writeReferenceClipboard.mockClear();
+      await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
+      const open = messages().reverse().find(message => message.type === "canvasReferenceCopyOpen");
+      if (open?.type !== "canvasReferenceCopyOpen") throw new Error("Missing local copy invocation");
+      const leafKey = proof.leaves[0]!.key;
+      await handle({ ...open, type: "canvasReferenceCopyLeaf", leafKey });
+      await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey });
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("box::Border");
+      expect(document.getText()).toBe(source);
+    } finally {
+      panel?.dispose();
+      registry.dispose();
       await rm(directory, { recursive: true, force: true });
     }
   });
