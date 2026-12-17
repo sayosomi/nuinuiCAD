@@ -44,6 +44,66 @@ fn runtime_value_type_mismatch(r#type: ScalarType) -> ScalarEvaluation {
     }
 }
 
+pub(super) fn evaluate_collection_range(
+    bounds: &[Box<TypedScalarExpression>; 3],
+    environment: &impl ScalarEvaluationEnvironment,
+) -> Result<Vec<f64>, ScalarEvaluation> {
+    use crate::evaluation::for_group::{ascending_range_values, AscendingRangeError};
+    let mut values = [0.0; 3];
+    for (slot, expression) in values.iter_mut().zip(bounds) {
+        match evaluate_typed_expression(expression, environment) {
+            ScalarEvaluation::Ok {
+                r#type: ScalarType::Number,
+                value: ScalarValue::Number(value),
+            } => *slot = value,
+            error @ ScalarEvaluation::Error { .. } => return Err(error),
+            _ => return Err(runtime_value_type_mismatch(ScalarType::Number)),
+        }
+    }
+    ascending_range_values(values[0], values[1], values[2]).map_err(|error| {
+        ScalarEvaluation::Error {
+            r#type: ScalarType::Number,
+            issue_code: match error {
+                AscendingRangeError::NonFiniteMin => "evaluation-range-non-finite-min",
+                AscendingRangeError::NonFiniteMax => "evaluation-range-non-finite-max",
+                AscendingRangeError::NonFiniteStep => "evaluation-range-non-finite-step",
+                AscendingRangeError::MinGreaterThanMax => "evaluation-range-min-greater-than-max",
+                AscendingRangeError::NonPositiveStep => "evaluation-range-non-positive-step",
+                AscendingRangeError::IterationLimit => "evaluation-range-iteration-limit",
+            }
+            .to_owned(),
+            binding_id: None,
+            context: None,
+        }
+    })
+}
+
+pub(super) fn index_collection_range(
+    bounds: &[Box<TypedScalarExpression>; 3],
+    environment: &impl ScalarEvaluationEnvironment,
+    index: usize,
+    element_type: &ScalarType,
+) -> ScalarEvaluation {
+    if *element_type != ScalarType::Number {
+        return runtime_value_type_mismatch(element_type.clone());
+    }
+    match evaluate_collection_range(bounds, environment) {
+        Ok(values) => values.get(index).map_or(
+            ScalarEvaluation::Error {
+                r#type: ScalarType::Number,
+                issue_code: "evaluation-collection-index-invalid".into(),
+                binding_id: None,
+                context: None,
+            },
+            |value| ScalarEvaluation::Ok {
+                r#type: ScalarType::Number,
+                value: ScalarValue::Number(*value),
+            },
+        ),
+        Err(error) => result_for_scalar_type(error, element_type),
+    }
+}
+
 pub(super) fn result_for_scalar_type(
     evaluation: ScalarEvaluation,
     r#type: &ScalarType,
@@ -738,6 +798,22 @@ impl<'a> ScalarBindingResolver<'a> {
         match &value.value {
             ValidatedScalarProgramCollectionValue::None => Ok(Some(false)),
             ValidatedScalarProgramCollectionValue::Literal(_) => Ok(Some(true)),
+            ValidatedScalarProgramCollectionValue::Range {
+                bounds,
+                source_order,
+            } => evaluate_collection_range(
+                bounds,
+                &ResolvingEnvironment {
+                    resolver: self,
+                    state,
+                    source_order: *source_order,
+                    local_binding_id: None,
+                    local_binding: None,
+                    local_bindings: Some(local_bindings),
+                    record_map_context: None,
+                },
+            )
+            .map(|_| Some(true)),
             ValidatedScalarProgramCollectionValue::Alias(target) => {
                 self.resolve_collection_presence_with_bindings(target, state, seen, local_bindings)
             }
@@ -1089,6 +1165,7 @@ impl<'a> ScalarBindingResolver<'a> {
                     current = &selected.arm.value_id;
                 }
                 ValidatedScalarProgramCollectionValue::RecordField { .. }
+                | ValidatedScalarProgramCollectionValue::Range { .. }
                 | ValidatedScalarProgramCollectionValue::Map { .. } => {
                     return unavailable_binding(current);
                 }
@@ -1192,6 +1269,25 @@ impl<'a> ScalarBindingResolver<'a> {
                 ValidatedScalarProgramCollectionValue::Alias(target) => current = target,
                 ValidatedScalarProgramCollectionValue::Literal(members) => {
                     break members.get(index as usize)
+                }
+                ValidatedScalarProgramCollectionValue::Range {
+                    bounds,
+                    source_order,
+                } => {
+                    return index_collection_range(
+                        bounds,
+                        &ResolvingEnvironment {
+                            resolver: self,
+                            state,
+                            source_order: *source_order,
+                            local_binding_id: None,
+                            local_binding: None,
+                            local_bindings: Some(local_bindings),
+                            record_map_context: None,
+                        },
+                        index as usize,
+                        element_type,
+                    );
                 }
                 ValidatedScalarProgramCollectionValue::Map {
                     source_value_id,
@@ -1482,6 +1578,22 @@ impl<'a> ScalarBindingResolver<'a> {
             ValidatedScalarProgramCollectionValue::Literal(members) => {
                 Ok(Some(members.len() as f64))
             }
+            ValidatedScalarProgramCollectionValue::Range {
+                bounds,
+                source_order,
+            } => evaluate_collection_range(
+                bounds,
+                &ResolvingEnvironment {
+                    resolver: self,
+                    state,
+                    source_order: *source_order,
+                    local_binding_id: None,
+                    local_binding: None,
+                    local_bindings: Some(local_bindings),
+                    record_map_context: None,
+                },
+            )
+            .map(|values| Some(values.len() as f64)),
             ValidatedScalarProgramCollectionValue::Alias(target) => {
                 self.resolve_collection_length_with_bindings(target, state, seen, local_bindings)
             }

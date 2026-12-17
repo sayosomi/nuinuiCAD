@@ -1170,6 +1170,7 @@ export type ModuleDefinitionSemantic = {
     binderId: BindingId;
     sourceElementType: ScalarType;
     resultElementType: ScalarType;
+    rangeBounds?: { min: ModuleScalarExpressionSemantic; max: ModuleScalarExpressionSemantic; step: ModuleScalarExpressionSemantic };
     body: ModuleScalarExpressionSemantic;
   }[];
   /** Nominal-record collection maps lower each result field through the
@@ -1203,7 +1204,8 @@ export type ModuleDefinitionSemantic = {
     statementId: StatementIdentity;
     statementIndex: number;
     binderId: BindingId;
-    sourceElementType: ModuleGeometryInterfaceType;
+    sourceElementType: ModuleGeometryInterfaceType | "number";
+    rangeBounds?: { min: ModuleScalarExpressionSemantic; max: ModuleScalarExpressionSemantic; step: ModuleScalarExpressionSemantic };
     resultElementType: ModuleGeometryInterfaceType;
     body: ModuleGeometryValueExpressionSemantic;
   }[];

@@ -775,7 +775,7 @@ it("#2148 finds the selected authored typed coordinate subtree without using nor
 });
 
 it("#2148 does not treat literal-only coordinates or generated template parameters as typed authored slots", () => {
-  const doc = compiled("nui 1\nconst n: number = 2\npoint A = coordinate(x: 3, y: 4)\nfor i in range(min: 0, max: 1, step: 1, showGenerated: true) {\n  point B = coordinate(x: n + 3, y: 4)\n}");
+  const doc = compiled("nui 1\nconst n: number = 2\npoint A = coordinate(x: 3, y: 4)\nfor i in range(min: 0, max: 1, step: 1) {\n  point B = coordinate(x: n + 3, y: 4)\n}");
   const at = (line: number, text: string) =>
     queryDslDrawableNumericEvaluationResult(doc, { line, character: doc.spans.sourceMap.source.split("\n")[line]!.indexOf(text) });
   expect(at(2, "3")).toBeNull();
@@ -899,7 +899,7 @@ it.each(["3(step: 0.5, min: 0, max: 9)", "(3)", "3 + 4", "n + 3"])(
 
 it("#2148 literal inspection excludes generated coordinate and never invents a default slot", () => {
   const lines = [
-    "nui 1", "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+    "nui 1", "for i in range(min: 0, max: 1, step: 1) {",
     "  point P = coordinate(x: 3, y: 4)", "}"
   ];
   const doc = compiled(lines.join("\n"));
@@ -1451,7 +1451,7 @@ describe("#2197 standalone immutable point declarations", () => {
     const source = ["nui 1", "const Origin: point = coordinate(x: 7, y: 4)", "const Maybe: point? = none",
       "const Coalesced: point = Maybe ?? Origin", "module Stamp(x: number) {",
       "  const Inside: point = coordinate(x: x, y: 9)", "  point Guide = offset(from: Inside, dx: 0, dy: 0)", "}",
-      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for i in range(min: 0, max: 1, step: 1) {",
       "  const Generated: point = Origin", "  point FromConst = offset(from: Generated, dx: 0, dy: 0)",
       "  instance Repeated = Stamp(x: i)", "}"];
     const doc = compiled(source.join("\r\n"), true);

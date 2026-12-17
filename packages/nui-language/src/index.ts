@@ -67,6 +67,7 @@ export * from "./scalars/typedExpressionAst";
 export * from "./scalars/typedDeclarationAnalysis";
 export * from "./scalars/typedDependencyGraph";
 export * from "./scalars/scalarProgram";
+export * from "./scalars/rangeValues";
 export { moduleRecordCollectionBinderFieldIdForPath } from "./scalars/moduleScalarRuntime";
 export * from "./nuiDiagnostics";
 export * from "./nuiLanguageSession";

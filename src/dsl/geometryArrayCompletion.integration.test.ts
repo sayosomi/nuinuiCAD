@@ -34,6 +34,76 @@ const geometryBase = [
   "arc Curve = arc(center: A, radius: 10, start: 0, end: 90, direction: @counterclockwise)"
 ];
 
+describe("range-source completion", () => {
+  it("completes the value-for source without replacing the binder or body", () => {
+    const source = ["nui 1", "const values: number[] = for i in ra { i * 10 }"].join("\n");
+    const result = queryAt(source, "in ra");
+    const range = result?.replacementRange;
+    expect(range && source.slice(range.from, range.to)).toBe("ra");
+    const candidate = result?.candidates.find(item => item.label.startsWith("range(min:"));
+    expect(candidate).toBeDefined();
+    const completed = source.slice(0, range!.from) +
+      dslCompletionInsertionTextFor(candidate!, result!.category, range!, source) + source.slice(range!.to);
+    expect(completed).toBe("nui 1\nconst values: number[] = for i in range(min: 0, max: 0, step: 1) { i * 10 }");
+    expect(compile(completed).diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  });
+
+  it("uses the same source completion for geometry collection results", () => {
+    const source = "nui 1\nconst points: point[] = for i in ran { coordinate(x: i, y: 0) }";
+    expect(labels(queryAt(source, "in ran"))).toContain("range(min: 0, max: 0, step: 1)");
+  });
+
+  it("offers only enclosing numeric operands at the range bounds, without the local binder", () => {
+    const source = [
+      "nui 1",
+      "const limit: number = 4",
+      'const literal: string = "x"',
+      "const values: number[] = for i in range(min: lim, max: limit, step: 1) { i }"
+    ].join("\n");
+    const result = queryAt(source, "min: lim");
+    expect(labels(result)).toContain("limit");
+    expect(labels(result)).not.toContain("literal");
+    expect(labels(result)).not.toContain("i");
+    expect(source.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe("lim");
+    const empty = queryAt(source.replace("min: lim", "min: "), "min: ");
+    expect(labels(empty)).toContain("limit");
+    const incomplete = queryAt(source.replace(", max: limit, step: 1", ""), "min: lim");
+    // A structurally incomplete call does not have an exact binding snapshot.
+    // Keep numeric syntax suggestions, but do not guess a lexical binder.
+    expect(labels(incomplete)).toContain("sqrt");
+    expect(labels(incomplete)).not.toContain("i");
+  });
+
+  it("reuses numeric bound completion for a Module conditional collection branch", () => {
+    const source = [
+      "nui 1",
+      "module M(limit: number) {",
+      "  const values: number[] = if (limit < 3) { for i in range(min: 0, max: limit, step: 1) { i + limit } } else { [1] }",
+      "}"
+    ].join("\n");
+    const result = queryAt(source, "max: lim");
+    expect(labels(result)).toContain("limit");
+    expect(labels(result)).not.toContain("i");
+    const empty = queryAt(source.replace("max: limit", "max: "), "max: ");
+    expect(labels(empty)).toContain("limit");
+    const prefix = queryAt(source.replace("range(min: 0, max: limit, step: 1)", "ra"), "in ra");
+    expect(labels(prefix)).toContain("range(min: 0, max: 0, step: 1)");
+    const blankSource = queryAt(source.replace("range(min: 0, max: limit, step: 1) ", ""), "in ");
+    expect(labels(blankSource)).toContain("range(min: 0, max: 0, step: 1)");
+  });
+
+  it("does not propose a range for records, plain bindings or an existing call", () => {
+    for (const line of [
+      "const values: Item[] = for i in ra { i }",
+      "const value: number = ra",
+      "const values: number[] = for i in range(min: 0, max: 0, step: 1) { i }"
+    ]) {
+      const source = ["nui 1", "record Item(n: number)", line].join("\n");
+      expect(labels(queryAt(source, "ra")).every(label => !label.startsWith("range(min:"))).toBe(true);
+    }
+  });
+});
+
 describe("geometry array expected-type completion", () => {
   it("filters inline members by point/line/path interface", () => {
     const strict = [...geometryBase, "const strict: line[] = []"].join("\n");

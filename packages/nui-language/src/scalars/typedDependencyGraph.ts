@@ -371,6 +371,9 @@ const referencesInSelectedCollections = (
       controllerId: `collection:${valueId}`, branch, controllerExpression
     });
     if (value.kind === "alias") follow(value.targetValueId);
+    else if (value.kind === "range") {
+      for (const bound of [value.min, value.max, value.step]) visit(bound, lazy, activation, locals);
+    }
     else if (value.kind === "recordField") follow(value.sourceValueId, activation, { ...value.field, bindingId: "" });
     else if (value.kind === "if") {
       projectCollectionExpression?.(value.condition, activation);
@@ -380,7 +383,10 @@ const referencesInSelectedCollections = (
     } else if (value.kind === "match") {
       visit(value.scrutinee, lazy, activation, locals);
       for (const arm of value.arms) follow(arm.valueId, guard(`match:${arm.label}`, value.scrutinee));
-    } else if (value.kind === "map" && index) {
+    } else if (value.kind === "map") {
+      // A range source is needed even when the body ignores its binder.
+      if (!index || collections.get(value.sourceValueId)?.kind === "range") follow(value.sourceValueId);
+      if (!index) return;
       // Bind the map variable to the same selected source occurrence in any
       // controller AST, so conditional graph edges remain evaluable outside
       // the member's local frame. This is a typed projection, not evaluation.
@@ -892,7 +898,11 @@ type GeometryInputTargetDependency = {
 const geometryInputTargetsInCollectionNode = (
   node: GeometryInputCollectionNode,
   selectedIndex?: number,
-  nodesByValueId: ReadonlyMap<string, GeometryInputCollectionNode> = new Map()
+  nodesByValueId: ReadonlyMap<string, GeometryInputCollectionNode> = new Map(),
+  visitMap?: (
+    node: Extract<GeometryInputCollectionNode, { kind: "geometryValueMap" }>,
+    guards: readonly TypedDependencyActivationGuard[]
+  ) => void
 ): readonly GeometryInputTargetDependency[] => {
   const dependencies: GeometryInputTargetDependency[] = [];
   const activeValues = new Set<string>();
@@ -919,8 +929,9 @@ const geometryInputTargetsInCollectionNode = (
       return;
     }
     if (current.kind === "geometryValueMap") {
+      visitMap?.(current, guards);
       if (current.source.kind === "node") visit(current.source.node, guards, index);
-      else if (!activeValues.has(current.source.valueId)) {
+      else if (current.source.kind === "value" && !activeValues.has(current.source.valueId)) {
         const sourceNode = nodesByValueId.get(current.source.valueId);
         if (sourceNode) {
           activeValues.add(current.source.valueId);
@@ -2220,7 +2231,7 @@ export const buildTypedDependencyGraph = ({
       addGeometryValueDependency(from, target.occurrence, null, guards, occurrenceNamespace);
     } else if (target.kind === "geometryValueMap") {
       addGeometryValueDependency(from, target.occurrence, null, guards, occurrenceNamespace);
-      addGeometryInputTargetDependency(from, target.source, guards, occurrenceNamespace);
+      if (target.source.kind !== "rangeNumber") addGeometryInputTargetDependency(from, target.source, guards, occurrenceNamespace);
     } else if (target.kind === "collectionValue") {
       addGeometryCollectionNodeDependencies(from, target.value, undefined, guards, occurrenceNamespace);
     } else if (target.kind === "collectionIndex") {
@@ -2232,6 +2243,19 @@ export const buildTypedDependencyGraph = ({
       if (target.value) addGeometryCollectionNodeDependencies(from, target.value, index, guards, occurrenceNamespace);
     }
   };
+  const addGeometryRangeBounds = (
+    from: TypedDependencyEndpoint,
+    node: Extract<GeometryInputCollectionNode, { kind: "geometryValueMap" }>,
+    guards: readonly TypedDependencyActivationGuard[],
+    occurrenceNamespace?: string
+  ) => {
+    if (node.source.kind !== "scalar" || node.source.capturedMembers) return;
+    const range = scalarCollectionsById.get(node.source.valueId);
+    if (range?.kind !== "range") return;
+    for (const bound of [range.min, range.max, range.step]) {
+      addScalarProgramDependencies(from, bound, guards, occurrenceNamespace);
+    }
+  };
   const addGeometryCollectionNodeDependencies = (
     from: TypedDependencyEndpoint,
     node: GeometryInputCollectionNode,
@@ -2239,7 +2263,31 @@ export const buildTypedDependencyGraph = ({
     guards: readonly TypedDependencyActivationGuard[],
     occurrenceNamespace?: string
   ): void => {
-    for (const dependency of geometryInputTargetsInCollectionNode(node, selectedIndex, geometryCollectionNodesByValueId)) {
+    for (const dependency of geometryInputTargetsInCollectionNode(node, selectedIndex, geometryCollectionNodesByValueId, (mapped, branchGuards) => {
+      if (mapped.source.kind !== "scalar") return;
+      const scopedGuards = [...guards, ...branchGuards];
+      addGeometryRangeBounds(from, mapped, scopedGuards, occurrenceNamespace);
+      // These edges belong to a demanded geometry value, not its length or
+      // the carry snapshot. Do not turn a lexical binder into a graph owner.
+      const entry: GeometryValueProgramEntry = {
+        sourceStatementId: mapped.sourceStatementId,
+        sourceStatementIndex: mapped.executionPosition,
+        declaredInterfaceType: mapped.declaredInterfaceType,
+        occurrence: { sourceStatementId: mapped.sourceStatementId, instancePath: mapped.instancePath },
+        sourceExecutionPosition: mapped.executionPosition, executionPosition: mapped.executionPosition,
+        construction: mapped.program
+      };
+      for (const dependency of geometryValueProgramDependencies(entry)) {
+        const mergedGuards = [...scopedGuards, ...dependency.guards];
+        if (dependency.kind === "scalar") {
+          addScalarProgramDependencies(from, dependency.expression, mergedGuards, occurrenceNamespace, new Set([mapped.binderId]));
+        } else if (dependency.kind === "collection") {
+          addGeometryInputTargetDependency(from, dependency.target, mergedGuards, occurrenceNamespace);
+        } else {
+          addProgramTargetDependency(from, dependency.target, mergedGuards, occurrenceNamespace);
+        }
+      }
+    })) {
       const mergedGuards = [...guards, ...dependency.guards];
       for (const guard of mergedGuards) {
         if (guard.controllerExpression) addScalarProgramDependencies(from, guard.controllerExpression, guards, occurrenceNamespace);
@@ -2520,7 +2568,9 @@ export const buildTypedDependencyGraph = ({
         // Initializer and next snapshots may capture external eager values.
         // Only an unconditional eager value needs release here. Conditional and
         // lazy leaves keep their existing consumer-owned activation boundary.
-        if (node) for (const dependency of geometryInputTargetsInCollectionNode(node, undefined, geometryCollectionNodesByValueId)) {
+        if (node) for (const dependency of geometryInputTargetsInCollectionNode(node, undefined, geometryCollectionNodesByValueId,
+          (mapped, guards) => addGeometryRangeBounds(from, mapped, guards, `${plan.ownerStatementId}:${carry.bindingId}:range-source`)
+        )) {
           for (const [index, guard] of dependency.guards.entries()) {
             if (guard.controllerExpression) addScalarProgramDependencies(from, guard.controllerExpression, dependency.guards.slice(0, index), `${plan.ownerStatementId}:${carry.bindingId}:selector`);
           }

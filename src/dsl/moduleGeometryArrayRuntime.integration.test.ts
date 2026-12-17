@@ -28,6 +28,26 @@ const namedUnder = (compiled: ReturnType<typeof compileWithIds>, name: string, p
 };
 
 describe("module geometry array runtime", () => {
+  it("lowers only the demanded members of a numeric range into non-drawable points", () => {
+    const compiled = compileWithIds([
+      "nui 1",
+      "const lo: number = 0",
+      "const hi: number = 4",
+      "const points: point[] = for i in range(min: lo, max: hi, step: 2) { coordinate(x: i * 10, y: 1) }",
+      "line Selected = segment(start: points[0], end: points[2])"
+    ].join("\n"));
+
+    expect(errorsOf(compiled)).toEqual([]);
+    expect(compiled.document?.elements.map((element) => element.name)).toEqual(["Selected"]);
+    const selected = named(compiled, "Selected");
+    const targets = compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(selected.id);
+    expect([...targets?.keys() ?? []]).toEqual(["startPoint", "endPoint"]);
+    for (const slot of ["startPoint", "endPoint"]) {
+      expect(targets?.get(slot)).toMatchObject({ kind: "collectionIndex", value: { kind: "geometryValueMap", source: { kind: "scalar" } } });
+    }
+  });
+
+
   it("preserves selected-stage drawable targets in module-local inline join path lists", () => {
     const compiled = compileWithIds([
       "nui 1",

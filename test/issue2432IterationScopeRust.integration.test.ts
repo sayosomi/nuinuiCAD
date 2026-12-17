@@ -116,8 +116,99 @@ describe("#2483 exact geometry member reads from authored iteration scope", () =
   });
 });
 
+describe("#2494 preserves the exact Path binder through root scalar re-lowering", () => {
+  const paths = [
+    "line A = segment(start: (0, 0), end: (1, 0))",
+    "line B = segment(start: (0, 0), end: (2, 0))",
+    "path First = from(source: A)", "path Second = from(source: B)",
+    "const entries: path[] = [First, Second]"
+  ];
+  it.each([
+    { lane: "direct consumer", binder: "item", local: false },
+    { lane: "local const", binder: "item", local: true },
+    { lane: "renamed local const binder", binder: "piece", local: true },
+  ])("$lane reads actual concrete lengths instead of the same-name outer drawable", async ({ binder, local }) => {
+    const expression = binder + "#length + 10";
+    const lines = ["nui 1", ...paths,
+      "line " + binder + " = segment(start: (0, 0), end: (99, 0))",
+      "for " + binder + " in entries {",
+      ...(local ? ["  const selected: number = " + expression] : []),
+      "  point Result = coordinate(x: " + (local ? "selected" : expression) + ", y: 0)", "}"
+    ];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const owner = fixture.elements.find(element => element.type === "forGroup" && element.variableName === binder);
+    const point = fixture.elements.find(element => element.name === "Result");
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    expect(input.bindingVersions).toBeDefined();
+    if (owner?.type !== "forGroup" || !point) throw new Error("missing canonical Path loop and result");
+    expect(owner.iterationElementValueType?.kind).toBe("path");
+    if (local) {
+      const declarationLine = lines.findIndex(line => line.includes("const selected"));
+      const declarationId = fixture.compiled?.doc.statementMap?.statementIdByStatementIndex?.get(declarationLine);
+      if (!declarationId) throw new Error("missing exact local const declaration");
+      expect(options.bindingVersions?.versionsById.get(declarationId)?.initializer).toMatchObject({
+        kind: "binary", type: { kind: "number" },
+        left: { kind: "geometryProperty", geometryValueBinderId: "binding:iteration:" + owner.id,
+          property: "length", type: { kind: "number" } }
+      });
+    }
+    const rust = immutableRust();
+    try {
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(input)]) {
+        const evaluated = evaluationPayloadToResult(payload);
+        expect(evaluated.errors).toEqual([]);
+        const rows = evaluated.forGroupGeneratedRows?.filter(row => row.templateElementId === point.id) ?? [];
+        expect(rows.map(row => [row.occurrencePath.map(step => step.iterationIndex),
+          evaluated.computedGeometry.get(row.generatedElementId)])).toEqual([
+          [[0], expect.objectContaining({ kind: "point", x: 11, y: 0 })],
+          [[1], expect.objectContaining({ kind: "point", x: 12, y: 0 })]
+        ]);
+      }
+    } finally { await rust.dispose(); }
+  });
+
+  it("keeps an invalid property on the Path binder invalid", () => {
+    const fixture = compileFreshCanonicalText(["nui 1", ...paths, "for item in entries {",
+      "  const selected: number = item#width + 10", "  point Result = coordinate(x: selected, y: 0)", "}"
+    ].join("\n"));
+    expect(fixture.status).toBe("fatal");
+    expect(fixture.diagnostics).toContainEqual(expect.objectContaining({
+      severity: "error", code: "geometry-property-invalid"
+    }));
+  });
+
+  it("keeps the existing per-instance Path binder in a local Module", async () => {
+    const fixture = fixtureFromSource(["nui 1", "module Sketch() {",
+      ...paths.map(line => "  " + line), "  for item in entries {",
+      "    const selected: number = item#length + 10", "    point Result = coordinate(x: selected, y: 0)",
+      "  }", "}", "instance One = Sketch()"
+    ].join("\n"), true);
+    const options = optionsFor(fixture);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const rust = immutableRust();
+    try {
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+        await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+        const evaluated = evaluationPayloadToResult(payload);
+        expect(evaluated.errors).toEqual([]);
+        const rows = evaluated.forGroupGeneratedRows?.filter(row => row.elementName.endsWith(" Result")) ?? [];
+        expect(rows.map(row => [row.occurrencePath.map(step => step.iterationIndex),
+          evaluated.computedGeometry.get(row.generatedElementId)])).toEqual([
+          [[0], expect.objectContaining({ kind: "point", x: 11, y: 0 })],
+          [[1], expect.objectContaining({ kind: "point", x: 12, y: 0 })]
+        ]);
+      }
+    } finally { await rust.dispose(); }
+  });
+});
+
 describe("#2432 exact ordinary iteration bindings through Group and if", () => {
-  const loop = "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {";
+  const loop = "for i in range(min: 0, max: 1, step: 1) {";
   const body = ["const local: number = i + 12", "point P = coordinate(x: local, y: 0)"];
   const indent = (lines: string[]) => lines.map(line => "  " + line);
   const group = (lines: string[]) => ["group Shape {", ...indent(lines), "}"];
@@ -138,11 +229,11 @@ describe("#2432 exact ordinary iteration bindings through Group and if", () => {
       "point Q = coordinate(x: local + 5, y: 1)"
     ])), xs: [12, 13], paths: [[0], [1]], qs: [17, 18] },
     { label: "outer and inner independently", source: withinLoop([
-      "for k in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for k in range(min: 0, max: 1, step: 1) {",
       ...indent(group(["const local: number = i * 10 + k", "point P = coordinate(x: local, y: 0)"])), "}"
     ]), xs: [0, 1, 10, 11], paths: [[0, 0], [0, 1], [1, 0], [1, 1]], binders: { local: "k" } },
     { label: "nested reads the exact outer local", source: withinLoop(group([
-      "const helper: number = i * 10", "for k in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "const helper: number = i * 10", "for k in range(min: 0, max: 1, step: 1) {",
       ...indent(group(["const local: number = helper + k", "point P = coordinate(x: local, y: 0)"])), "}"
     ])), xs: [0, 1, 10, 11], paths: [[0, 0], [0, 1], [1, 0], [1, 1]], binders: { local: "k", helper: "i" } },
     { label: "same-name root and local retain distinct bindings", source: [

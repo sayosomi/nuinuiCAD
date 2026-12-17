@@ -20,7 +20,6 @@ pub(super) struct ForGroupExecutionRuntime<'a> {
     base_effective_enabled_ids: &'a HashSet<ElementId>,
     entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedPropertyBinding>>,
     numeric_entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedNumericBinding>>,
-    show_generated_by_element_id: &'a HashMap<ElementId, ValidatedPropertyBinding>,
     condition_by_element_id: &'a HashMap<ElementId, TypedScalarExpression>,
     text_templates_by_element_id: &'a HashMap<ElementId, ValidatedTextTemplate>,
     effective_visible_element_ids: &'a mut Vec<ElementId>,
@@ -28,7 +27,6 @@ pub(super) struct ForGroupExecutionRuntime<'a> {
     effective_enabled_order: &'a mut Vec<ElementId>,
     conditional_group_states: &'a mut HashMap<ElementId, Option<&'static str>>,
     condition_inactive_ids: &'a mut HashSet<ElementId>,
-    for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
     visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
 }
 
@@ -42,7 +40,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         base_effective_enabled_ids: &'a HashSet<ElementId>,
         entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedPropertyBinding>>,
         numeric_entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedNumericBinding>>,
-        show_generated_by_element_id: &'a HashMap<ElementId, ValidatedPropertyBinding>,
         condition_by_element_id: &'a HashMap<ElementId, TypedScalarExpression>,
         text_templates_by_element_id: &'a HashMap<ElementId, ValidatedTextTemplate>,
         effective_visible_element_ids: &'a mut Vec<ElementId>,
@@ -50,7 +47,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         effective_enabled_order: &'a mut Vec<ElementId>,
         conditional_group_states: &'a mut HashMap<ElementId, Option<&'static str>>,
         condition_inactive_ids: &'a mut HashSet<ElementId>,
-        for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
         visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     ) -> Self {
         Self {
@@ -61,7 +57,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             base_effective_enabled_ids,
             entries_by_element_id,
             numeric_entries_by_element_id,
-            show_generated_by_element_id,
             condition_by_element_id,
             text_templates_by_element_id,
             effective_visible_element_ids,
@@ -69,7 +64,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             effective_enabled_order,
             conditional_group_states,
             condition_inactive_ids,
-            for_group_effective_show_generated_ids,
             visibility_admissions,
         }
     }
@@ -82,7 +76,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         template_for_group: &Value,
         instance_for_group: &Value,
         prepared_iterations: PreparedForGroupIterations,
-        show_generated: bool,
         ancestor_iteration_variables: &[Value],
         ancestor_element_id_map: &HashMap<ElementId, ElementId>,
         ancestor_occurrence_path: &[types::ForGroupGeneratedOccurrenceStep],
@@ -208,7 +201,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     template_element_id,
                     &generated,
                     &rows,
-                    show_generated,
                     instance_is_visible,
                     loop_id.as_deref(),
                     ancestor_iteration_variables,
@@ -251,7 +243,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         template_element_id: &str,
         generated: &[(Value, ElementId)],
         rows: &[types::ForGroupGeneratedRow],
-        show_generated: bool,
         instance_is_visible: bool,
         loop_id: Option<&str>,
         ancestor_iteration_variables: &[Value],
@@ -277,21 +268,14 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         let Some(generated_id) = element_id(&generated_element) else {
             return Ok(ForGroupExecutionRunOutcome::Completed);
         };
-        if show_generated {
-            if let (Some(admissions), Some(loop_id)) =
-                (self.visibility_admissions.as_mut(), loop_id)
-            {
-                admissions.push(GeneratedVisibilityAdmission {
-                    id: generated_id.clone(),
-                    loop_id: loop_id.to_owned(),
-                    template_id: template_id.clone(),
-                });
-            }
+        if let (Some(admissions), Some(loop_id)) = (self.visibility_admissions.as_mut(), loop_id) {
+            admissions.push(GeneratedVisibilityAdmission {
+                id: generated_id.clone(),
+                loop_id: loop_id.to_owned(),
+                template_id: template_id.clone(),
+            });
         }
-        if show_generated
-            && instance_is_visible
-            && self.effective_visible_element_ids.contains(&template_id)
-        {
+        if instance_is_visible && self.effective_visible_element_ids.contains(&template_id) {
             self.effective_visible_element_ids
                 .push(generated_id.clone());
         }
@@ -380,13 +364,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             ) else {
                 return Ok(ForGroupExecutionRunOutcome::Completed);
             };
-            let nested_show_generated = self.record_effective_show_generated(
-                &generated_element,
-                &template_id,
-                resolver,
-                environment,
-                state,
-            );
             let mut child_ancestor_iteration_variables = ancestor_iteration_variables.to_vec();
             child_ancestor_iteration_variables.push(current_iteration_variable.clone());
             return self.run(
@@ -395,7 +372,6 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 template_for_group,
                 &generated_element,
                 nested_prepared_iterations,
-                nested_show_generated,
                 &child_ancestor_iteration_variables,
                 ancestor_element_id_map,
                 current_occurrence_path,
@@ -479,38 +455,5 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             resolver.register_conditional_result(&template_id, branch);
         }
         Ok(ForGroupExecutionRunOutcome::Completed)
-    }
-
-    fn record_effective_show_generated(
-        &mut self,
-        instance_for_group: &Value,
-        template_for_group_id: &str,
-        resolver: &ScalarMutationResolver<'_>,
-        environment: &ForGroupExecutionEnvironment<scalars::ScalarEvaluation>,
-        state: &EvaluationState,
-    ) -> bool {
-        let literal = instance_for_group
-            .get("showGenerated")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let loop_binding_resolver = resolver.for_group_binding_resolver(environment);
-        let effective = self
-            .show_generated_by_element_id
-            .get(template_for_group_id)
-            .map(|entry| {
-                resolve_for_group_effective_show_generated(
-                    Some(entry),
-                    literal,
-                    &loop_binding_resolver,
-                    state,
-                )
-            })
-            .unwrap_or(literal);
-        if effective {
-            if let Some(id) = element_id(instance_for_group) {
-                self.for_group_effective_show_generated_ids.push(id);
-            }
-        }
-        effective
     }
 }

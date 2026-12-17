@@ -32,6 +32,10 @@ pub(crate) enum ValidatedScalarProgramCollectionValue {
     None,
     Literal(Vec<ValidatedScalarProgramCollectionMember>),
     Alias(String),
+    Range {
+        bounds: [Box<TypedScalarExpression>; 3],
+        source_order: f64,
+    },
     Coalesce {
         left_value_id: String,
         right_value_id: String,
@@ -168,6 +172,9 @@ pub(crate) fn decode_collection_values(
             &[
                 "valueId",
                 "kind",
+                "min",
+                "max",
+                "step",
                 "members",
                 "targetValueId",
                 "sourceValueId",
@@ -258,6 +265,33 @@ pub(crate) fn decode_collection_values(
                 ValidatedScalarProgramCollectionValue::Coalesce {
                     left_value_id,
                     right_value_id,
+                }
+            }
+            "range" => {
+                let context = "scalar program numeric range";
+                reject_unexpected_fields(
+                    entry,
+                    &["valueId", "kind", "min", "max", "step", "sourceOrder"],
+                    context,
+                )?;
+                let bound = |key| {
+                    let expression =
+                        validate_typed_expression_payload(require_field(entry, key, context)?)?;
+                    if static_expression_type(&expression) != Some(ScalarType::Number) {
+                        return Err(issue(
+                            Code::InvalidFieldType,
+                            format!("{context} {key} must be a numeric expression"),
+                        ));
+                    }
+                    Ok(Box::new(expression))
+                };
+                let source_order = require_field(entry, "sourceOrder", context)?
+                    .as_f64()
+                    .filter(|order| order.is_finite() && *order >= 0.0)
+                    .ok_or_else(|| issue(Code::InvalidFieldType, "scalar program numeric range sourceOrder must be a non-negative number"))?;
+                ValidatedScalarProgramCollectionValue::Range {
+                    bounds: [bound("min")?, bound("max")?, bound("step")?],
+                    source_order,
                 }
             }
             "literal" => {

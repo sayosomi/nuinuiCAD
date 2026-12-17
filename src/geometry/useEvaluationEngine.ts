@@ -94,7 +94,6 @@ export const useEvaluationEngine = (
   const geometryCollectionNodesByValueId = options.geometryCollectionNodesByValueId;
   const propertyBindingEntries = options.propertyBindingEntries;
   const numericBindingEntries = options.numericBindingEntries;
-  const controlBooleanEntries = options.controlBooleanEntries;
   const conditionalGroupConditionsByElementId = options.conditionalGroupConditionsByElementId;
   const textTemplateEntriesByElementId = options.textTemplateEntriesByElementId;
   const textPropertyBindingEntries = options.textPropertyBindingEntries;
@@ -123,7 +122,6 @@ export const useEvaluationEngine = (
       ...(geometryCollectionNodesByValueId?.size ? { geometryCollectionNodesByValueId } : {}),
       ...(propertyBindingEntries?.length ? { propertyBindingEntries } : {}),
       ...(numericBindingEntries?.length ? { numericBindingEntries } : {}),
-      ...(controlBooleanEntries?.length ? { controlBooleanEntries } : {}),
       ...(conditionalGroupConditionsByElementId?.size ? { conditionalGroupConditionsByElementId } : {}),
       ...(textTemplateEntriesByElementId?.size ? { textTemplateEntriesByElementId } : {}),
       ...(textPropertyBindingEntries?.length ? { textPropertyBindingEntries } : {})
@@ -153,7 +151,6 @@ export const useEvaluationEngine = (
       geometryCollectionNodesByValueId,
       propertyBindingEntries,
       numericBindingEntries,
-      controlBooleanEntries,
       conditionalGroupConditionsByElementId,
       textTemplateEntriesByElementId,
       textPropertyBindingEntries
@@ -199,7 +196,6 @@ export const useEvaluationEngine = (
         ? Array.from(moduleForGroupExecutionOwnerByElementId) : undefined,
       propertyBindingEntries,
       numericBindingEntries,
-      controlBooleanEntries,
       conditionalGroupConditionsByElementId: conditionalGroupConditionsByElementId
         ? Array.from(conditionalGroupConditionsByElementId)
         : undefined,
@@ -232,7 +228,6 @@ export const useEvaluationEngine = (
       moduleForGroupExecutionOwnerByElementId,
       propertyBindingEntries,
       numericBindingEntries,
-      controlBooleanEntries,
       conditionalGroupConditionsByElementId,
       textTemplateEntriesByElementId,
       textPropertyBindingEntries

@@ -96,7 +96,7 @@ export type AdditionalScalarInitializer = {
   computedReceiver?: RecordComputedReceiver;
   computedSource?: DslStatement;
   /** Exact Source slice such as a value-for body or construction input, not a synthesized Record field. */
-  sourceAuthoredExpression?: "valueForBody" | "numericConstructionInput" | "recordFieldArgument" | "recordFieldDefault" | "scalarCarry";
+  sourceAuthoredExpression?: "valueForBody" | "valueForBound" | "numericConstructionInput" | "recordFieldArgument" | "recordFieldDefault" | "scalarCarry";
   /** Prepared projected ASTs are used only for record field backing slots. */
   ast?: ScalarExpressionAst;
   /** Embedded scalar expressions may have a result type distinct from the

@@ -30,6 +30,14 @@ export type ScalarProgramCollectionMember =
 export type ScalarProgramCollection =
   | { valueId: string; kind: "none" }
   | { valueId: string; kind: "literal"; members: readonly ScalarProgramCollectionMember[] }
+  | {
+      valueId: string;
+      kind: "range";
+      min: TypedScalarExpression;
+      max: TypedScalarExpression;
+      step: TypedScalarExpression;
+      sourceOrder: number;
+    }
   | { valueId: string; kind: "alias"; targetValueId: string }
   | {
       valueId: string;
@@ -295,6 +303,13 @@ const sourceOrderForCollection = (
   sourceOrderFor: (sourceOrder: number) => number
 ): ScalarProgramCollection => {
   switch (collection.kind) {
+    case "range": return {
+      ...collection,
+      min: remapTypedExpressionSourceOrders(collection.min, sourceOrderFor),
+      max: remapTypedExpressionSourceOrders(collection.max, sourceOrderFor),
+      step: remapTypedExpressionSourceOrders(collection.step, sourceOrderFor),
+      sourceOrder: sourceOrderFor(collection.sourceOrder)
+    };
     case "map": return {
       ...collection,
       body: remapTypedExpressionSourceOrders(collection.body, sourceOrderFor),

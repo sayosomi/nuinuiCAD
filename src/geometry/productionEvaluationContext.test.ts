@@ -55,7 +55,7 @@ const controlSource = [
   "point A = coordinate(x: 0, y: 0)",
   "point B = coordinate(x: 10, y: 0)",
   "line AB = segment(start: A, end: B)",
-  "for i in range(min: 0, max: 1, step: 1, showGenerated: show) carry loopTotal: number = total {",
+  "for i in range(min: 0, max: 1, step: 1, visible: show) carry loopTotal: number = total {",
   "  next loopTotal = loopTotal + 1",
   "  text T = label(text: \"${total}\", anchor: none, size: 3)",
   "  transformCopy Copies_Copy(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: flag, parts: [Copy: AB])",
@@ -166,7 +166,7 @@ describe("buildEvaluationOptions", () => {
 
     const controlCompiled = compile(controlSource);
     const controlOptions = optionsFor(controlCompiled);
-    expect(entryKeys(controlCompiled, controlOptions.controlBooleanEntries)).toContain(":showGenerated");
+    expect(entryKeys(controlCompiled, controlOptions.propertyBindingEntries)).toContain(":visible");
     expect(controlOptions.conditionalGroupConditionsByElementId?.size).toBeGreaterThan(0);
     expect(controlOptions.textTemplateEntriesByElementId?.size).toBeGreaterThan(0);
 
@@ -205,14 +205,14 @@ describe("buildEvaluationOptions", () => {
     const controlCompiled = compile([
       "nui 1",
       "module M(show: boolean) {",
-      "  for i in range(min: 0, max: 1, step: 1, showGenerated: show) {",
+      "  for i in range(min: 0, max: 1, step: 1, visible: show) {",
       "    point P = coordinate(x: i, y: 0)",
       "  }",
       "}",
       "instance I = M(show: true)"
     ].join("\n"));
     const controlOptions = optionsFor(controlCompiled);
-    expect(controlOptions.controlBooleanEntries?.length).toBeGreaterThan(0);
+    expect(controlOptions.propertyBindingEntries?.some(entry => entry.parameterKey === "visible")).toBe(true);
 
     const textCompiled = compile([
       "nui 1",

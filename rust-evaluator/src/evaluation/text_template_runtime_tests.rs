@@ -30,7 +30,6 @@ fn input(
         scalar_program,
         binding_versions: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates,
         text_property_bindings,
@@ -434,7 +433,7 @@ fn a_text_element_with_no_compiled_entry_keeps_braces_literal() {
 fn for_group_el(id: &str, count: f64) -> Value {
     json!({
         "id": id, "name": id, "type": "forGroup", "activity": "visible",
-        "variableName": "i", "min": 0, "max": count - 1.0, "step": 1.0, "showGenerated": false
+        "variableName": "i", "min": 0, "max": count - 1.0, "step": 1.0
     })
 }
 

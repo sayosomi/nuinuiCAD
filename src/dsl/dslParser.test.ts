@@ -5,6 +5,18 @@ import type { DslStatement } from "@nuinuicad/nui-language";
 const errors = (source: string) =>
   parseDsl(source).diagnostics.filter((item) => item.severity === "error");
 
+describe("#2370 statement-for display option retirement", () => {
+  it.each(["true", "false", "flag"])("rejects old showGenerated: %s by argument name", value => {
+    const source = ["nui 1", "const flag: boolean = true",
+      `for i in range(min: 0, max: 2, step: 1, showGenerated: ${value}) {`,
+      "  point P = coordinate(x: i, y: 0)", "}"].join("\n");
+    expect(errors(source)).toContainEqual(expect.objectContaining({
+      code: "unknown-construction-argument",
+      presentation: expect.objectContaining({ parameters: expect.objectContaining({ argument: "showGenerated" }) })
+    }));
+  });
+});
+
 describe("example blocks", () => {
   it("gives an anonymous example its own scope and preserves the following root statement", () => {
     const parsed = parseDsl([

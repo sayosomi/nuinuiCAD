@@ -2,7 +2,7 @@
 // production document pipeline, builds the elementId-keyed control-boolean
 // entries/condition map, && evaluates through evaluateElements - proving
 // the whole compile -> build -> resolve -> evaluate path works together for
-// both conditionalGroup.condition && forGroup.showGenerated.
+// typed conditions and independent for-group visibility.
 
 import { describe, expect, it } from "vitest";
 import { compileCanonicalText, regenerateCanonicalFromModel, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -202,41 +202,40 @@ describe("Task 25 conditionalGroup.condition, end-to-end through the real compil
   });
 });
 
-describe("Task 25 forGroup.showGenerated, end-to-end through the real compiler", () => {
-  it("showGenerated: false (literal) never affects iteration count or generated rows", () => {
+describe("#2370 ordinary visibility for generated occurrences", () => {
+  it("ordinary literal visibility never affects iteration count or generated rows", () => {
     const compiled = compileCanonical([
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "for i in range(min: 0, max: 2, step: 1, showGenerated: false) {",
+      "for i in range(min: 0, max: 2, step: 1, visible: false) {",
       "  transformCopy Copies_C(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: false, parts: [C: AB])",
       "}"
     ].join("\n"));
     const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
     expect(result.errors).toEqual([]);
     expect(result.forGroupGeneratedRows).toHaveLength(3);
-    expect(result.forGroupEffectiveShowGeneratedIds?.has(idByName(compiled, "繰返し"))).toBe(false);
+    expect(result.forGroupGeneratedRows?.map(row =>
+      result.effectiveVisibleElementIds?.has(row.generatedElementId))).toEqual([false, false, false]);
   });
 
-  it("showGenerated: false (bound to a typed boolean binding) never affects iteration count or generated rows", () => {
+  it("typed false visibility never affects iteration count or generated rows", () => {
     const compiled = compileCanonical([
       "nui 1",
       "const 表示: boolean = false",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "for i in range(min: 0, max: 2, step: 1, showGenerated: 表示) {",
+      "for i in range(min: 0, max: 2, step: 1, visible: 表示) {",
       "  transformCopy Copies_C(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: false, parts: [C: AB])",
       "}"
     ].join("\n"));
     const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
     expect(result.errors).toEqual([]);
-    const loopId = idByName(compiled, "繰返し");
     const copyId = idByName(compiled, "C");
     const rows = result.forGroupGeneratedRows ?? [];
     expect(rows).toHaveLength(3);
-    expect(result.forGroupEffectiveShowGeneratedIds?.has(loopId)).toBe(false);
     for (const row of rows) {
       expect(result.computedGeometry.has(row.generatedElementId)).toBe(true);
       expect(result.effectiveVisibleElementIds?.has(row.generatedElementId)).toBe(false);
@@ -244,21 +243,22 @@ describe("Task 25 forGroup.showGenerated, end-to-end through the real compiler",
     }
   });
 
-  it("showGenerated: true (bound) is reflected in forGroupEffectiveShowGeneratedIds without affecting rows", () => {
+  it("typed true visibility admits the generated rows", () => {
     const compiled = compileCanonical([
       "nui 1",
       "const 表示: boolean = true",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "for i in range(min: 0, max: 2, step: 1, showGenerated: 表示) {",
+      "for i in range(min: 0, max: 2, step: 1, visible: 表示) {",
       "  transformCopy Copies_C(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: false, parts: [C: AB])",
       "}"
     ].join("\n"));
     const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
     expect(result.errors).toEqual([]);
     expect(result.forGroupGeneratedRows).toHaveLength(3);
-    expect(result.forGroupEffectiveShowGeneratedIds?.has(idByName(compiled, "繰返し"))).toBe(true);
+    expect(result.forGroupGeneratedRows?.map(row =>
+      result.effectiveVisibleElementIds?.has(row.generatedElementId))).toEqual([true, true, true]);
   });
 
   it("an outer hidden loop removes every nested generated descendant from the draw mask", () => {
@@ -266,20 +266,18 @@ describe("Task 25 forGroup.showGenerated, end-to-end through the real compiler",
       "nui 1",
       "const outerShown: boolean = false",
       "const innerShown: boolean = true",
-      "for i in range(min: 0, max: 1, step: 1, showGenerated: outerShown) {",
-      "  for j in range(min: 0, max: 1, step: 1, showGenerated: innerShown) {",
+      "for i in range(min: 0, max: 1, step: 1, visible: outerShown) {",
+      "  for j in range(min: 0, max: 1, step: 1, visible: innerShown) {",
       "    point P = coordinate(x: 10, y: 20)",
       "  }",
       "}"
     ].join("\n"));
     const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
-    const outerId = idByName(compiled, "Outer");
     const pointId = idByName(compiled, "P");
     const pointRows = (result.forGroupGeneratedRows ?? []).filter((row) => row.templateElementId === pointId);
 
     expect(result.errors).toEqual([]);
     expect(pointRows.length).toBeGreaterThan(0);
-    expect(result.forGroupEffectiveShowGeneratedIds?.has(outerId)).toBe(false);
     for (const row of pointRows) {
       expect(result.computedGeometry.has(row.generatedElementId)).toBe(true);
       expect(result.effectiveEnabledElementIds?.has(row.generatedElementId)).toBe(true);
@@ -287,7 +285,7 @@ describe("Task 25 forGroup.showGenerated, end-to-end through the real compiler",
     }
   });
 
-  it("a poisoned showGenerated binding fails closed to hidden without affecting iteration/rows", () => {
+  it("a poisoned ordinary visibility binding fails closed to hidden without affecting iteration/rows", () => {
     const compiled = compileCanonical([
       "nui 1",
       "point Z1 = coordinate(x: 0, y: 0)",
@@ -297,12 +295,13 @@ describe("Task 25 forGroup.showGenerated, end-to-end through the real compiler",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "for i in range(min: 0, max: 2, step: 1, showGenerated: 表示) {",
+      "for i in range(min: 0, max: 2, step: 1, visible: 表示) {",
       "  transformCopy Copies_C(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: false, parts: [C: AB])",
       "}"
     ].join("\n"));
     const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
     expect(result.forGroupGeneratedRows).toHaveLength(3);
-    expect(result.forGroupEffectiveShowGeneratedIds?.has(idByName(compiled, "繰返し"))).toBe(false);
+    expect(result.forGroupGeneratedRows?.map(row =>
+      result.effectiveVisibleElementIds?.has(row.generatedElementId))).toEqual([false, false, false]);
   });
 });
