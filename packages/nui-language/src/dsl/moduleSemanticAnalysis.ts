@@ -9106,6 +9106,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             return resolveSourceScalar(value.statementIndex, null, reference.name, null, reference.span);
           }, undefined, ref => resolveGeometryProperty(value.statementIndex, null, ref),
           undefined, [], undefined, { name: mapped.binder, onRejectedMember: span => { shadowedMembers.set(span.start, span); } });
+          suppressLocalDiagnostics = previous;
           const rangeBounds = mapped.rangeSource
             ? analyzeValueForRangeBounds(value.statementIndex, null, mapped.rangeSource)
             : null;

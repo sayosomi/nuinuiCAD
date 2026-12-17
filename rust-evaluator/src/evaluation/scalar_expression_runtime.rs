@@ -464,9 +464,11 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
         .get(collection_value_id)
         .cloned()
         .ok_or(GeometryBuiltinRuntimeError::CollectionIndexUnavailable)?;
-    let length = lookup_geometry_collection_node_length(node.as_ref(), resolver, state)
-        .ok_or(GeometryBuiltinRuntimeError::CollectionIndexUnavailable)?;
-    if index >= length {
+    // When cardinality is unavailable, let the selected source resolve so a
+    // structured range error survives instead of becoming "index unavailable".
+    if lookup_geometry_collection_node_length(node.as_ref(), resolver, state)
+        .is_some_and(|length| index >= length)
+    {
         return Err(GeometryBuiltinRuntimeError::CollectionIndexInvalid);
     }
     let member = resolve_geometry_collection_endpoint_member(

@@ -1626,7 +1626,8 @@ fn capture_geometry_collection_node(
                                     state,
                                 )
                             })
-                            .collect::<Option<Vec<_>>>()?;
+                            .collect::<Result<Vec<_>, _>>()
+                            .ok()?;
                         (
                             GeometryInputCollectionSource::Scalar {
                                 value_id: value_id.clone(),

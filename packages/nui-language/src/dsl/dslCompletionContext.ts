@@ -47,7 +47,7 @@ import type { ScalarType } from "../scalars/types";
 import type { DslModifierCompletionContext } from "./dslModifierCompletionContext";
 import { typedGeometryPropertyCompletionContextAt } from "./dslTypedGeometryPropertyCompletionContext";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
-import { parseNameWithModifiers } from "./dslCallParser";
+import { parseDslValueForRangeCall, parseNameWithModifiers } from "./dslCallParser";
 import { parseDslTypedDeclarationStatement, scanDslTypedDeclarationHeader } from "./dslDeclarationParser";
 import { dslRequiredValueTypeOf, isDslGeometryValueType, isDslScalarValueType } from "./dslValueTypes";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
@@ -158,18 +158,48 @@ const recoverableTemplateHole = (code: string, text: DslSpan, open: DslSpan, pos
   return { start: open.start, end: quoteEnd !== null && pos <= quoteEnd ? quoteEnd : text.end };
 };
 
-const valueForRangeSourceCompletionAt = (code: string, pos: number): DslCompletionContext => {
-  if (!/\bin\s+r(?:a(?:n(?:g(?:e)?)?)?)?$/.test(code.slice(0, pos))) return null;
+const valueForRangeSourceCompletionAt = (
+  code: string,
+  pos: number,
+  authoredGeometry?: true
+): DslCompletionContext => {
+  if (!/\bfor\s+[^\s]+\s+in\s+r/.test(code)) return null;
   const { statement } = parseDslTypedDeclarationStatement(code);
   const initializer = statement?.payloadSpans.initializer;
   const type = dslRequiredValueTypeOf(statement?.valueType);
   if (statement?.bindingKind !== "const" || !initializer || pos < initializer.start ||
-      type?.kind !== "array" || !isDslScalarValueType(type.elementType) && !isDslGeometryValueType(type.elementType)) return null;
+      type?.kind !== "array" || (!isDslScalarValueType(type.elementType) && !isDslGeometryValueType(type.elementType))) return null;
+
+  const head = /^for\s+(\S+)\s+in\s+/.exec(code.slice(initializer.start));
+  if (!head || !isAuthoredDslName(head[1]!)) return null;
+  const sourceStart = initializer.start + head[0].length;
+  if (pos < sourceStart) return null;
+  const callHead = /^range\s*\(/.exec(code.slice(sourceStart, initializer.end));
+  if (callHead) {
+    const start = sourceStart + callHead[0].length;
+    const call = parseDslValueForRangeCall(code, { start: sourceStart, end: initializer.end });
+    const end = call?.range ? call.end - 1 :
+      scanDslNesting(code).matchedDelimiters.find(pair => pair.open.index === start - 1)?.close.index ?? initializer.end;
+    if (pos < start || pos > end) return null;
+    const argument = scanCallArgs(code, { start, end }).args.find(arg => {
+      const span = arg.rawValueSpan ?? arg.valueSpan;
+      return (arg.key === "min" || arg.key === "max" || arg.key === "step") && pos >= span.start && pos <= span.end;
+    });
+    if (!argument) return null;
+    const operand = argument.rawValueSpan ?? argument.valueSpan;
+    const declaredType = { kind: "number" as const };
+    const property = typedGeometryPropertyCompletionContextAt(code, pos, operand, declaredType, authoredGeometry);
+    if (property) return { kind: "elementParameter", ...property, sigil: false, expectedScalarType: declaredType };
+    const positionContext = scalarExpressionCompletionContextAt(code, pos, operand, declaredType);
+    if (positionContext?.kind === "operand") {
+      return { kind: "typedInitializer", from: positionContext.from, to: positionContext.to, declaredType, positionContext };
+    }
+    return null;
+  }
 
   // Recover only an unfinished source token, not an existing reference or call.
-  const prefix = /^for\s+(\S+)\s+in\s+(r|ra|ran|rang|range)$/.exec(code.slice(initializer.start, pos));
-  if (!prefix || !isAuthoredDslName(prefix[1]!) || !/^\s*(?:\{|$)/.test(code.slice(pos))) return null;
-  return { kind: "keyword", from: pos - prefix[2]!.length, to: pos, options: ["range(min: 0, max: 0, step: 1)"] };
+  if (!/^(?:r|ra|ran|rang|range)$/.test(code.slice(sourceStart, pos)) || !/^\s*(?:\{|$)/.test(code.slice(pos))) return null;
+  return { kind: "keyword", from: sourceStart, to: pos, options: ["range(min: 0, max: 0, step: 1)"] };
 };
 
 /**
@@ -758,7 +788,7 @@ export const dslCompletionContextAt = (
     )
   ))) return null;
   const code = lexedLine.code;
-  const rangeSource = valueForRangeSourceCompletionAt(code, pos);
+  const rangeSource = valueForRangeSourceCompletionAt(code, pos, authoredGeometry);
   if (rangeSource) return rangeSource;
   const publicLayer = publicLayerContextAt(code, pos);
   if (publicLayer) return publicLayer;

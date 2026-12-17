@@ -1,3 +1,5 @@
+import { buildOutputPlan } from "../src/output/outputCore";
+import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { describe, expect, inject, it } from "vitest";
 import {
@@ -89,6 +91,103 @@ describe("geometry collection value-for Rust evaluation", () => {
       expect(payload.computedGeometryValues?.[0]?.value).toMatchObject({
         kind: "line", start: { x: 0, y: 20 }, end: { x: 10, y: 20 }
       });
+    }
+  });
+
+  it("exposes point range cardinality and properties using the original normal consumers", () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const points: point[] = for i in range(min: 0, max: 4, step: 1) { coordinate(x: i * 10, y: 0) }",
+      "const count: number = points.length",
+      "const selectedX: number = points[2]#x",
+      "line Selected = segment(start: points[0], end: points[2])"
+    ].join("\n"), true);
+    const options = optionsFor(fixture);
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      evaluateWithProvidedRust(process.cwd(), fixture.elements, options)
+    ]) {
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.find(geometry => geometry.name === "Selected")).toMatchObject({
+        kind: "line", length: 20, start: { x: 0, y: 0 }, end: { x: 20, y: 0 }
+      });
+      const values = evaluationPayloadToResult(payload).computedScalarBindings;
+      for (const [name, value] of [["count", 5], ["selectedX", 20]] as const) {
+        const binding = fixture.compiled?.doc.bindingAnalysis?.catalog.bindings.find(entry => entry.name === name);
+        expect(binding).toBeDefined();
+        expect(values?.get(binding!.id), name).toMatchObject({ status: "ok", value: { kind: "number", value } });
+      }
+    }
+  });
+
+  it("projects the consuming line but not its range values into SVG and print", () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "group Pattern {",
+      "  const points: point[] = for i in range(min: 0, max: 4, step: 1) { coordinate(x: i * 10, y: 0) }",
+      "  line Selected = segment(start: points[0], end: points[2])",
+      "}",
+      "layout Paper {",
+      "  place Pattern(at: (0, 0))",
+      "}",
+      "svg Sheet(layout: Paper, layers: [default], margin: 0)",
+      "print PrintSheet(layout: Paper, layers: [default], paper: a4, overlap: 0)"
+    ].join("\n"), true);
+    const compiledDocument = fixture.compiled!.doc;
+    const options = optionsFor(fixture);
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      evaluateWithProvidedRust(process.cwd(), fixture.elements, options)
+    ]) {
+      expect(payload.errors).toEqual([]);
+      const evaluation = evaluationPayloadToResult(payload);
+      for (const output of [...compiledDocument.document.svgOutputs, ...compiledDocument.document.printOutputs]) {
+        const plan = buildOutputPlan({ compiledDocument, output, evaluation });
+        expect(plan.drawables.map(drawable => [drawable.kind, drawable.name])).toEqual([["line", "Selected"]]);
+      }
+    }
+  });
+
+  it("reports a failing body only when that range member is requested", () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const points: point[] = for i in range(min: 0, max: 4, step: 2) { coordinate(x: 40 / (i - 2), y: 1) }",
+      "line Selected = segment(start: points[1], end: (0, 0))"
+    ].join("\n"));
+    const options = optionsFor(fixture);
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      evaluateWithProvidedRust(process.cwd(), fixture.elements, options)
+    ]) {
+      expect(payload.computedGeometry.some(geometry => geometry.name === "Selected")).toBe(false);
+      expect(payload.computedGeometryValues ?? []).toEqual([]);
+      expect(payload.errors.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("reports descending bounds consistently at length, property, and drawable reads", () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const points: point[] = for i in range(min: 4, max: 0, step: 1) { coordinate(x: i * 10, y: 0) }",
+      "const count: number = points.length",
+      "const selectedX: number = points[2]#x",
+      "line Selected = segment(start: points[0], end: points[2])"
+    ].join("\n"), true);
+    expect(fixture.compiled?.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      evaluateWithProvidedRust(process.cwd(), fixture.elements, options)
+    ]) {
+      const values = evaluationPayloadToResult(payload).computedScalarBindings;
+      for (const name of ["count", "selectedX"]) {
+        const binding = fixture.compiled?.doc.bindingAnalysis?.catalog.bindings.find(entry => entry.name === name);
+        expect(binding).toBeDefined();
+        expect(values?.get(binding!.id), name).toMatchObject({
+          status: "error", issueCode: "evaluation-range-min-greater-than-max"
+        });
+      }
+      expect(payload.errors.map(error => error.message).join(" ")).toContain("evaluation-range-min-greater-than-max");
     }
   });
 

@@ -536,6 +536,7 @@ export const geometryCollectionLengthForNode = (
 };
 
 type GeometryCollectionNodeRuntime = {
+  onRangeSourceError?: (issueCode: string) => void;
   resolveSourceCollectionNode?: (valueId: string) => GeometryInputCollectionNode | undefined;
   materializeGeometryValueMap?: (
     target: Extract<GeometryInputTarget, { kind: "geometryValueMap" }>
@@ -576,6 +577,7 @@ export const resolveGeometryCollectionMemberForNode = (
           const result = environmentFor(node.executionPosition).lookupCollectionIndex?.(
             scalarSource.valueId, index, { kind: "number" }, null, node.executionPosition
           );
+          if (result?.status === "error") runtime?.onRangeSourceError?.(result.issueCode);
           return result?.status === "ok" && result.value.kind === "number" ? result.value.value : undefined;
         })();
       if (member === undefined || !Number.isFinite(member)) return undefined;
@@ -646,7 +648,9 @@ const resolveDocumentGeometryCollectionEndpoint = (
 ): GeometryCollectionEndpointLookupResult => {
   const node = geometry.geometryCollectionNodesByValueId?.get(target.collectionValueId);
   if (!node) return { kind: "error", issueCode: "evaluation-collection-index-unavailable" };
+  let rangeSourceIssue: string | undefined;
   const collectionRuntime: GeometryCollectionNodeRuntime = {
+    onRangeSourceError: issueCode => { rangeSourceIssue = issueCode; },
     resolveSourceCollectionNode: (valueId) => geometry.geometryCollectionNodesByValueId?.get(valueId),
     materializeGeometryValueMap: (mapped) => {
       const key = geometryValueOccurrenceKey(mapped.occurrence);
@@ -666,13 +670,10 @@ const resolveDocumentGeometryCollectionEndpoint = (
     environmentFor,
     collectionRuntime.resolveSourceCollectionNode
   );
-  if (typeof length !== "number") {
-    return { kind: "error", issueCode: "evaluation-collection-index-unavailable" };
-  }
-  if (index >= length) return { kind: "error", issueCode: "evaluation-collection-index-invalid" };
+  if (typeof length === "number" && index >= length) return { kind: "error", issueCode: "evaluation-collection-index-invalid" };
   const selected = resolveGeometryCollectionMemberForNode(node, index, environmentFor, collectionRuntime);
   const member = selected?.kind === "geometryValueMap" ? collectionRuntime.materializeGeometryValueMap!(selected) : selected;
-  if (!member) return { kind: "error", issueCode: "evaluation-collection-index-unavailable" };
+  if (!member) return { kind: "error", issueCode: rangeSourceIssue ?? "evaluation-collection-index-unavailable" };
   if (member.kind === "coordinate") {
     return target.geometryType === "point" && typeof member.anchor.x === "number" && typeof member.anchor.y === "number"
       ? { kind:"value", geometry:{ kind:"point", x:member.anchor.x, y:member.anchor.y } }

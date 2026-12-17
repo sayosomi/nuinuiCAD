@@ -1353,7 +1353,9 @@ export const evaluateElements = (
         ? geometryCollectionNodesByValueId.get(target.collectionValueId)
         : undefined);
       if (collectionNode && containsDeferredGeometryValueMap(collectionNode)) {
+        let rangeSourceIssue: string | undefined;
         const collectionResolvers = {
+          onRangeSourceError: (issueCode: string) => { rangeSourceIssue = issueCode; },
           resolveSourceCollectionNode: (valueId: string) => geometryCollectionNodesByValueId.get(valueId),
           materializeGeometryValueMap: (mapTarget: Extract<GeometryInputTarget, { kind: "geometryValueMap" }>) => {
             // Selection remains valid when this mapped occurrence records a
@@ -1368,7 +1370,7 @@ export const evaluateElements = (
           collectionResolvers
         );
         if (!selected) {
-          invalid(target, "evaluation-collection-index-invalid");
+          invalid(target, rangeSourceIssue ?? "evaluation-collection-index-invalid");
           return null;
         }
         const mapped = selected.kind === "geometryValueMap"

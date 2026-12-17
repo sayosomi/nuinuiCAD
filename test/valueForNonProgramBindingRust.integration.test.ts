@@ -273,6 +273,44 @@ describe("SAY-468 root value-for analysis-only binders over Rust stdio", () => {
     }
   });
 
+  it("#2373 preserves independent string, boolean and ordered choice results over a numeric range", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      'const strings: string[] = for i in range(min: 0, max: 1, step: 1) { if (i == 0) { "zero" } else { "one" } }',
+      "const flags: boolean[] = for i in range(min: 0, max: 1, step: 1) { i == 1 }",
+      "const directions: choice(left, right)[] = for i in range(min: 0, max: 1, step: 1) { if (i == 0) { @left } else { @right } }",
+      "const labelValue: string = strings[1]",
+      "const flagValue: boolean = flags[1]",
+      "const directionValue: choice(left, right) = directions[1]"
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    const expected = {
+      labelValue: { kind: "string", value: "one" },
+      flagValue: { kind: "boolean", value: true },
+      directionValue: { kind: "choice", value: "right", options: ["left", "right"] }
+    };
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rustStdio!.evaluate(fixture.elements, options)
+    ]) {
+      const bindings = evaluationPayloadToResult(payload).computedScalarBindings;
+      for (const [name, value] of Object.entries(expected)) {
+        const binding = fixture.compiled?.doc.bindingAnalysis?.catalog.bindings.find(entry => entry.name === name);
+        expect(binding).toBeDefined();
+        expect(bindings?.get(binding!.id), name).toMatchObject({ status: "ok", value });
+      }
+    }
+  });
+
+  it("#2373 rejects a range binder as a bound unless an enclosing binding supplies the name", () => {
+    expect(() => fixtureFromSource([
+      "nui 1",
+      "const values: number[] = for i in range(min: i, max: 4, step: 1) { i }",
+      "const read: number = values.length"
+    ].join("\n"))).toThrow(/module-undefined-reference/);
+  });
+
   it("#2373 retains range bounds from the prior iteration when carrying a map", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

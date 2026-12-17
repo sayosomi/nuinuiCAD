@@ -53,6 +53,27 @@ describe("range-source completion", () => {
     expect(labels(queryAt(source, "in ran"))).toContain("range(min: 0, max: 0, step: 1)");
   });
 
+  it("offers only enclosing numeric operands at the range bounds, without the local binder", () => {
+    const source = [
+      "nui 1",
+      "const limit: number = 4",
+      'const literal: string = "x"',
+      "const values: number[] = for i in range(min: lim, max: limit, step: 1) { i }"
+    ].join("\n");
+    const result = queryAt(source, "min: lim");
+    expect(labels(result)).toContain("limit");
+    expect(labels(result)).not.toContain("literal");
+    expect(labels(result)).not.toContain("i");
+    expect(source.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe("lim");
+    const empty = queryAt(source.replace("min: lim", "min: "), "min: ");
+    expect(labels(empty)).toContain("limit");
+    const incomplete = queryAt(source.replace(", max: limit, step: 1", ""), "min: lim");
+    // A structurally incomplete call does not have an exact binding snapshot.
+    // Keep numeric syntax suggestions, but do not guess a lexical binder.
+    expect(labels(incomplete)).toContain("sqrt");
+    expect(labels(incomplete)).not.toContain("i");
+  });
+
   it("does not propose a range for records, plain bindings or an existing call", () => {
     for (const line of [
       "const values: Item[] = for i in ra { i }",

@@ -21,9 +21,12 @@ pub(crate) fn range_map_source_member(
     execution_position: f64,
     resolver: &dyn ScalarDocumentBindingResolver,
     state: &EvaluationState,
-) -> Option<f64> {
+) -> Result<f64, String> {
     if let Some(members) = captured_members {
-        return members.get(index).copied();
+        return members
+            .get(index)
+            .copied()
+            .ok_or_else(|| "evaluation-collection-index-invalid".to_owned());
     }
     match resolver.resolve_collection_index(
         value_id,
@@ -36,8 +39,9 @@ pub(crate) fn range_map_source_member(
         ScalarEvaluation::Ok {
             value: ScalarValue::Number(value),
             ..
-        } if value.is_finite() => Some(value),
-        _ => None,
+        } if value.is_finite() => Ok(value),
+        ScalarEvaluation::Error { issue_code, .. } => Err(issue_code),
+        _ => Err("evaluation-runtime-value-type-mismatch".to_owned()),
     }
 }
 
@@ -255,17 +259,14 @@ fn resolve_geometry_collection_endpoint_node_member(
                 super::types::GeometryInputCollectionSource::Scalar {
                     value_id,
                     captured_members,
-                } => GeometryInputTarget::RangeNumber(
-                    range_map_source_member(
-                        value_id,
-                        captured_members.as_deref(),
-                        index,
-                        *execution_position,
-                        resolver,
-                        state,
-                    )
-                    .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())?,
-                ),
+                } => GeometryInputTarget::RangeNumber(range_map_source_member(
+                    value_id,
+                    captured_members.as_deref(),
+                    index,
+                    *execution_position,
+                    resolver,
+                    state,
+                )?),
                 super::types::GeometryInputCollectionSource::Value(value_id) => {
                     if !seen_value_ids.insert(value_id.clone()) {
                         return Err("evaluation-collection-index-unavailable".to_owned());
@@ -506,17 +507,14 @@ fn resolve_geometry_collection_node_member(
                 captured_members,
             } = source
             {
-                GeometryInputTarget::RangeNumber(
-                    range_map_source_member(
-                        value_id,
-                        captured_members.as_deref(),
-                        index,
-                        *execution_position,
-                        resolver,
-                        state,
-                    )
-                    .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())?,
-                )
+                GeometryInputTarget::RangeNumber(range_map_source_member(
+                    value_id,
+                    captured_members.as_deref(),
+                    index,
+                    *execution_position,
+                    resolver,
+                    state,
+                )?)
             } else {
                 let source_node = match source {
                     super::types::GeometryInputCollectionSource::Scalar { .. } => unreachable!(),
@@ -789,16 +787,10 @@ fn decode_collection_source(
         .ok_or_else(|| invalid(format!("{context} must be an object")))?;
     match non_empty_string(object, "kind", context)?.as_str() {
         "scalar" => {
-            reject_unexpected_fields(object, &["kind", "valueId", "capturedMembers"], context)?;
-            let captured_members = object.get("capturedMembers").map(|raw| {
-                raw.as_array().filter(|members| members.len() <= 1000)
-                    .and_then(|members| members.iter().map(|member| member.as_f64().filter(|value| value.is_finite())).collect::<Option<Vec<_>>>())
-                    .map(std::sync::Arc::from)
-                    .ok_or_else(|| invalid(format!("{context}.capturedMembers must contain at most 1000 finite numbers")))
-            }).transpose()?;
+            reject_unexpected_fields(object, &["kind", "valueId"], context)?;
             Ok(super::types::GeometryInputCollectionSource::Scalar {
                 value_id: non_empty_string(object, "valueId", context)?,
-                captured_members,
+                captured_members: None,
             })
         }
         "value" => {
@@ -1275,24 +1267,12 @@ pub(crate) fn decode_target(
                 .and_then(Value::as_f64)
                 .filter(|value| value.is_finite())
                 .ok_or_else(|| invalid(format!("{context}.executionPosition must be finite")))?;
-            let source_wire = object
-                .get("source")
-                .ok_or_else(|| invalid(format!("{context}.source is required")))?;
-            let source = if let Some(number) = source_wire
-                .as_object()
-                .filter(|object| object.get("kind").and_then(Value::as_str) == Some("rangeNumber"))
-            {
-                reject_unexpected_fields(number, &["kind", "value"], &format!("{context}.source"))?;
-                GeometryInputTarget::RangeNumber(
-                    number
-                        .get("value")
-                        .and_then(Value::as_f64)
-                        .filter(|value| value.is_finite())
-                        .ok_or_else(|| invalid(format!("{context}.source.value must be finite")))?,
-                )
-            } else {
-                decode_target(source_wire, &format!("{context}.source"))?
-            };
+            let source = decode_target(
+                object
+                    .get("source")
+                    .ok_or_else(|| invalid(format!("{context}.source is required")))?,
+                &format!("{context}.source"),
+            )?;
             if matches!(
                 source,
                 GeometryInputTarget::CollectionIndex { .. }
@@ -2588,6 +2568,24 @@ pub(crate) fn resolve_line_geometry_inputs(
 mod tests {
     use super::{decode_collection_node, decode_geometry_input_targets};
     use serde_json::json;
+
+    #[test]
+    fn rejects_runtime_numeric_snapshots_in_authored_geometry_input_wire() {
+        let context = "geometryCollectionNodes[0].value.source";
+        assert!(super::decode_collection_source(
+            &json!({"kind": "scalar", "valueId": "range"}),
+            context
+        )
+        .is_ok());
+        for source in [
+            json!({"kind": "scalar", "valueId": "forged", "capturedMembers": [7]}),
+            json!({"kind": "scalar", "valueId": ""}),
+            json!({"kind": "scalar", "valueId": 2}),
+            json!({"kind": "rangeNumber", "value": 7}),
+        ] {
+            assert!(super::decode_collection_source(&source, context).is_err());
+        }
+    }
 
     #[test]
     fn decodes_canonical_whole_carry_collection_references() {
