@@ -914,6 +914,45 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
   });
 
   describe("#2544 same-document Module optional whole geometry coalesce", () => {
+    const emittedPointsByInstance = (
+      fixture: EvaluationFixture, result: ReturnType<typeof evaluationPayloadToResult>, names: readonly string[]
+    ) => {
+      const doc = fixture.compiled!.doc;
+      const materialized = doc.moduleMaterialization!;
+      expect(materialized).toBeDefined();
+      const loopByName = new Map(names.map(name => {
+        // Start with the authored declaration, not the evaluator's row order
+        // or a display name reconstructed from a generated element.
+        const sourceIndex = doc.statements.findIndex(statement => statement.kind === "moduleInstance" && statement.name === name);
+        expect(sourceIndex, name).toBeGreaterThanOrEqual(0);
+        const statementId = doc.statementMap.statementIdByStatementIndex.get(sourceIndex);
+        expect(statementId, name).toBeDefined();
+        const owners = materialized.executionStatements.filter(item =>
+          item.origin?.kind === "moduleInstance" && item.sourceStatementId === statementId);
+        expect(owners, name).toHaveLength(1);
+        const owner = owners[0]!;
+        const loops = materialized.executionStatements.filter(item =>
+          item.type === "forGroup" && item.parentGroupId === owner.runtimeElementId);
+        expect(loops, name).toHaveLength(1);
+        const loop = loops[0]!;
+        expect(loop.origin?.instancePath, name).toEqual([statementId]);
+        const templates = materialized.executionStatements.filter(item => item.parentGroupId === loop.runtimeElementId && item.type === "offsetPoint");
+        expect(templates, name).toHaveLength(1);
+        return [name, { loopId: loop.runtimeElementId, templateId: templates[0]!.runtimeElementId }] as const;
+      }));
+      const knownLoops = new Set([...loopByName.values()].map(value => value.loopId));
+      expect(knownLoops.size).toBe(names.length);
+      expect(result.forGroupGeneratedRows.every(row => knownLoops.has(row.forGroupId))).toBe(true);
+      return Object.fromEntries([...loopByName].map(([name, { loopId, templateId }]) => [name,
+        result.forGroupGeneratedRows.filter(row => row.forGroupId === loopId).map(row => {
+          expect(row.templateElementId, name).toBe(templateId);
+          expect(row.occurrencePath.at(-1)?.templateForGroupId, name).toBe(loopId);
+          const value = result.computedGeometry.get(row.generatedElementId);
+          return [row.iterationIndex, value?.kind === "point" ? [value.x, value.y] : null];
+        })
+      ]));
+    };
+
     it.each([
       ["line", false], ["line", true], ["path", false], ["path", true]
     ] as const)("evaluates each %s frame from the exact Module parameter (carry=%s)", async (type, carry) => {
@@ -955,11 +994,11 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       });
       expect(stableBindings(rustPayload)).toEqual(stableBindings(tsPayload));
       for (const result of [tsPayload, rustPayload].map(payload => evaluationPayloadToResult(payload))) {
-        const rows = result.forGroupGeneratedRows.map(row => {
-          const value = result.computedGeometry.get(row.generatedElementId);
-          return [row.iterationIndex, value?.kind === "point" ? [value.x, value.y] : null];
+        expect(emittedPointsByInstance(fixture, result, ["Forward", "Reverse", "Empty"])).toEqual({
+          Forward: forward.map((point, index) => [index, point]),
+          Reverse: reverse.map((point, index) => [index, point]),
+          Empty: []
         });
-        expect(rows).toEqual([...forward, ...reverse].map((point, index) => [index % 3, point]));
         expect(new Set(result.forGroupGeneratedRows.map(row => row.generatedElementId)).size).toBe(6);
         expect(result.errors).toEqual([]);
         expect(result.geometryValueErrors).toEqual([]);
@@ -991,11 +1030,10 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       expect(isRustEligibleFixture(fixture)).toBe(true);
       const { reference, rust } = await evaluateBoth(fixture);
       for (const result of [reference, rust]) {
-        const rows = result.forGroupGeneratedRows.map(row => {
-          const value = result.computedGeometry.get(row.generatedElementId);
-          return [row.iterationIndex, value?.kind === "point" ? [value.x, value.y] : null];
+        expect(emittedPointsByInstance(fixture, result, ["Current", "Separate"])).toEqual({
+          Current: [[0, null]],
+          Separate: [[0, [7, 1]], [1, [83, 89]]]
         });
-        expect(rows).toEqual([[0, null], [0, [7, 1]], [1, [83, 89]]]);
         expect(result.geometryValueErrors.length + result.errors.length).toBeGreaterThan(0);
       }
     });
