@@ -145,17 +145,21 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     mark: EvaluationFixture["elements"][number],
     loop: EvaluationFixture["elements"][number],
     alias: { statementId: string },
-    parameterKey: string
+    parameterKey: "startPoint" | "baseLineIds",
+    geometryType: "point" | "line" | "path"
   ) => {
     const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+    expect(input.bindingVersions?.forGroupOwners.find(owner => owner.elementId === loop.id))
+      .toMatchObject({ moduleExecutionOwner: true });
     const origin = fixture.compiled?.doc.moduleMaterialization?.originByRuntimeElementId.get(loop.id);
     expect(origin?.kind).toBe("moduleBody");
     const path = origin!.runtimeInstancePath ?? origin!.instancePath;
     const occurrence = { sourceStatementId: alias.statementId, instancePath: path };
-    const parameter = input.geometryInputTargets?.find(entry => entry.elementId === mark.id)?.parameters
-      .find(value => value.parameterKey === parameterKey);
-    const target = Array.isArray(parameter?.target) ? parameter.target[0] : parameter?.target;
-    expect(target).toMatchObject({ kind: "geometryValue", occurrence });
+    const parameters = input.geometryInputTargets?.find(entry => entry.elementId === mark.id)?.parameters;
+    const parameter = parameters?.find(value => value.parameterKey === parameterKey);
+    expect(parameter, JSON.stringify(parameters)).toBeDefined();
+    const exactTarget = { kind: "geometryValue", occurrence, geometryType };
+    expect(parameter?.target).toEqual(parameterKey === "baseLineIds" ? [exactTarget] : exactTarget);
     expect(input.geometryValueProgram?.find(entry =>
       geometryValueOccurrenceKey(entry.occurrence) === geometryValueOccurrenceKey(occurrence))?.construction).toMatchObject({
       kind: "reference",
@@ -184,7 +188,6 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     expectCompiledWithoutErrors(fixture);
     expect(fixture.compiled?.diagnostics.some(d => d.code === "undefined-geometry-reference")).toBe(false);
     expect(isRustEligibleFixture(fixture)).toBe(true);
-    expect(fixture.compiled?.doc.bindingVersions?.requiresExecutionOrdering).toBe(true);
     const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
     const aliasPlans = input.geometryValueProgram?.filter(entry => entry.construction.kind === "reference" &&
       entry.construction.target.kind === "geometryValueForBinder") ?? [];
@@ -196,7 +199,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       const instance = elementNamed(fixture, instanceName);
       const loop = fixture.elements.find(e => e.type === "forGroup" && e.parentGroupId === instance.id)!;
       const mark = fixture.elements.find(e => e.name === "Mark" && e.parentGroupId === loop.id)!;
-      expectAuthoredIterationAliasTarget(fixture, mark, loop, alias, "startPoint");
+      expectAuthoredIterationAliasTarget(fixture, mark, loop, alias, "startPoint", "point");
     }
     const { reference, rust, referencePayload, rustPayload } = await evaluateBoth(fixture);
     for (const [result, payload] of [[reference, referencePayload], [rust, rustPayload]] as const) {
@@ -241,6 +244,14 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     ].join("\n"), true);
     expectCompiledWithoutErrors(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
+    const alias = [...fixture.compiled!.doc.moduleSemanticAnalysis!.definitionsByStatementId.values()]
+      .find(definition => definition.name === "Scan")!.localGeometryValues.find(value => value.name === "typed")!;
+    for (const instanceName of ["First", "Second"]) {
+      const instance = elementNamed(fixture, instanceName);
+      const loop = fixture.elements.find(e => e.type === "forGroup" && e.parentGroupId === instance.id)!;
+      const mark = fixture.elements.find(e => e.name === "Mark" && e.parentGroupId === loop.id)!;
+      expectAuthoredIterationAliasTarget(fixture, mark, loop, alias, "baseLineIds", type);
+    }
     const { reference, rust, referencePayload, rustPayload } = await evaluateBoth(fixture);
     for (const [result, payload] of [[reference, referencePayload], [rust, rustPayload]] as const) {
       const actual = result.forGroupGeneratedRows.map(row => {
@@ -253,32 +264,47 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     }
   });
 
-  it.each(["ordinary", "alias", "alias-carry"] as const)("#2495 preserves the root control in its real route (%s)", async mode => {
-    const alias = mode !== "ordinary";
-    const fixture = fixtureFromSource([
-      "nui 1", "const items: point[] = [(1, 2), (10, 20)]",
-      ...(mode === "alias-carry" ? [
-        "for j in range(min: 0, max: 0, step: 1) carry counter: number = 0 {",
-        "  next counter = counter + 1", "}"
-      ] : []),
-      "for item in items {", ...(alias ? ["  const typed: point = item"] : []),
-      alias ? "  line Mark = segment(start: typed, end: (100, 0))" : "  point Mark = coordinate(x: 43, y: 0)", "}"
-    ].join("\n"), true);
-    expectCompiledWithoutErrors(fixture);
-    expect(isRustEligibleFixture(fixture)).toBe(true);
-    expect(fixture.compiled?.doc.bindingVersions?.requiresExecutionOrdering ?? false).toBe(alias);
-    const { reference, rust } = await evaluateBoth(fixture);
-    for (const result of [reference, rust]) {
-      if (alias) {
-        expect(generatedLinesFor(fixture, result, "Mark").map(({ row, geometry }) =>
-          [row.iterationIndex, geometry.start.x, geometry.start.y])).toEqual([[0, 1, 2], [1, 10, 20]]);
+  it.each(["ordinary", "alias-generic", "alias-ordered"] as const)(
+    "#2495 preserves the root control in its real route (%s)", async mode => {
+      const alias = mode !== "ordinary";
+      const ordered = mode === "alias-ordered";
+      const fixture = fixtureFromSource([
+        "nui 1", "const items: point[] = [(1, 2), (10, 20)]",
+        ordered ? "for item in items carry counter: number = 0 {" : "for item in items {",
+        ...(alias ? ["  const typed: point = item"] : []),
+        alias ? "  line Mark = segment(start: typed, end: (100, 0))" : "  point Mark = coordinate(x: 43, y: 0)",
+        ...(ordered ? ["  next counter = counter + 1"] : []),
+        "}",
+        ...(ordered ? ["point Count = coordinate(x: counter, y: 0)"] : [])
+      ].join("\n"), true);
+      expectCompiledWithoutErrors(fixture);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const mark = elementNamed(fixture, "Mark");
+      const targetLoop = fixture.elements.find(element => element.type === "forGroup" && element.id === mark.parentGroupId);
+      if (!targetLoop) throw new Error("root Mark must belong to the tested for group");
+      const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+      const owner = input.bindingVersions?.forGroupOwners.find(entry => entry.elementId === targetLoop.id);
+      const plan = input.bindingVersions?.immutableForGroups?.find(entry => entry.ownerStatementId === targetLoop.id);
+      if (ordered) {
+        expect(owner).toMatchObject({ elementId: targetLoop.id });
+        expect(plan?.carries).toHaveLength(1);
       } else {
-        expect(occurrencePointsFor(fixture, result, elementNamed(fixture, "Mark").id)
-          .map(({ row, point }) => [row.iterationIndex, point.x, point.y])).toEqual([[0, 43, 0], [1, 43, 0]]);
+        expect(owner).toBeUndefined();
+        expect(plan).toBeUndefined();
       }
-      expect(result.errors).toEqual([]);
-    }
-  });
+      const { reference, rust } = await evaluateBoth(fixture);
+      for (const result of [reference, rust]) {
+        if (alias) {
+          expect(generatedLinesFor(fixture, result, "Mark").map(({ row, geometry }) =>
+            [row.iterationIndex, geometry.start.x, geometry.start.y])).toEqual([[0, 1, 2], [1, 10, 20]]);
+        } else {
+          expect(occurrencePointsFor(fixture, result, mark.id)
+            .map(({ row, point }) => [row.iterationIndex, point.x, point.y])).toEqual([[0, 43, 0], [1, 43, 0]]);
+        }
+        if (ordered) expect(geometryFor(fixture, result, "Count")).toMatchObject({ kind: "point", x: 2, y: 0 });
+        expect(result.errors).toEqual([]);
+      }
+    });
 
   it("#2495 preserves private aliases and rejects narrowing path to line", () => {
     const compile = (declaration: string, use: string, suffix: readonly string[] = []) => () => fixtureFromSource([
@@ -310,7 +336,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     for (const [index, name] of ["Left", "Right"].entries()) {
       const mark = elementNamed(fixture, name);
       const loop = fixture.elements.find(e => e.id === mark.parentGroupId)!;
-      expectAuthoredIterationAliasTarget(fixture, mark, loop, aliases[index]!, "startPoint");
+      expectAuthoredIterationAliasTarget(fixture, mark, loop, aliases[index]!, "startPoint", "point");
     }
     const { reference, rust } = await evaluateBoth(fixture);
     for (const result of [reference, rust]) {
