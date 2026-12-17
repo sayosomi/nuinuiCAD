@@ -13,11 +13,15 @@ const encoder = new TextEncoder();
 const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 const natural = (value: number) => Number.isSafeInteger(value) && value >= 0;
 
+export type ModuleLoopTerminalCount = { attempted: number; retained: number };
+
 export type SiblingGroupCompletion = {
   outerId: string;
   outerCount: number;
   /** First actual child invocation at which the shared success prefix stopped. */
   firstTruncated: { outerOrdinal: number; site: 0 | 1 } | null;
+  /** Actual normal terminal counts in direct, first sibling, second sibling order. */
+  terminals: readonly [ModuleLoopTerminalCount, ModuleLoopTerminalCount, ModuleLoopTerminalCount];
 };
 
 export type ModuleLoopInspectionBatchResult = {
@@ -49,7 +53,8 @@ export const createModuleLoopInspectionBatchCapture = (
   const groupedOuter = generated.length === 2 ? generated[0]?.ancestor?.ownerId : undefined;
   const envelope = bytes({selector: proven, status:"truncated", unreached:false, failed:false, nodeCount:maxNodes, results:[],
     ...(groupedOuter ? { siblingGroup: { outerId: groupedOuter, outerCount: Number.MAX_SAFE_INTEGER,
-      firstTruncated: { outerOrdinal: Number.MAX_SAFE_INTEGER, site: 1 } } } : {})
+      firstTruncated: { outerOrdinal: Number.MAX_SAFE_INTEGER, site: 1 },
+      terminals: Array.from({length:3}, () => ({attempted:Number.MAX_SAFE_INTEGER, retained:maxRows})) } } : {})
   });
   let remainingBytes = limits.bytes - envelope - shells.reduce((sum, size) => sum + size, 0) - (shells.length - 1);
   if (remainingBytes < 0) return undefined;
@@ -60,7 +65,9 @@ export const createModuleLoopInspectionBatchCapture = (
   let valid = true;
   let finished = false;
   let truncated = false;
-  let siblingGroup: SiblingGroupCompletion | undefined;
+  let siblingGroup: Omit<SiblingGroupCompletion, "terminals"> | undefined;
+  let siblingsTerminal: readonly [ModuleLoopTerminalCount, ModuleLoopTerminalCount] | undefined;
+  let directTerminal: ModuleLoopTerminalCount | undefined;
   const invalidate = () => { valid = false; return undefined; };
   const enter = (instance: LocalLoopInspectionSelector, nested: boolean) => {
     const next = proven.instances[results.length];
@@ -107,6 +114,10 @@ export const createModuleLoopInspectionBatchCapture = (
             if (!valid || !active || !proof.finish(completion === "complete")) return invalidate();
             active = false;
             siblingGroup = { outerId: outer, outerCount, firstTruncated };
+            siblingsTerminal = [
+              { attempted: members[0]!.observed, retained: members[0]!.rows.length },
+              { attempted: members[1]!.observed, retained: members[1]!.rows.length }
+            ];
             for (const { selector, rows, status, failed, unreached, nodeCount } of members) {
               results.push({ selector, rows, status, failed, unreached, nodeCount });
             }
@@ -177,16 +188,21 @@ export const createModuleLoopInspectionBatchCapture = (
         budgetForNext: capture.budgetForNext,
         retire: capture.retire,
         finish(completion: "complete" | "aborted") {
-          return append(next,capture.finish(completion),capture.spent());
+          const result = append(next,capture.finish(completion),capture.spent());
+          if (result && groupedOuter) directTerminal = { attempted: iterationCount, retained: result.rows.length };
+          return result;
         }
       };
     },
     finish(): ModuleLoopInspectionBatchResult | undefined {
-      if (!valid || finished || active || results.length !== proven.instances.length) return invalidate();
+      if (!valid || finished || active || results.length !== proven.instances.length ||
+          groupedOuter && (!siblingGroup || !siblingsTerminal || !directTerminal)) return invalidate();
       finished = true;
+      const provenSiblings = siblingGroup && siblingsTerminal && directTerminal
+        ? { ...siblingGroup, terminals: [directTerminal, ...siblingsTerminal] as const } : undefined;
       return {selector:proven, status:truncated ? "truncated" : "complete",
         unreached:results.some(result=>result.unreached), failed:results.some(result=>result.failed),
-        nodeCount:limits.nodes-remainingNodes, results, ...(siblingGroup ? { siblingGroup } : {})};
+        nodeCount:limits.nodes-remainingNodes, results, ...(provenSiblings ? { siblingGroup: provenSiblings } : {})};
     }
   };
 };

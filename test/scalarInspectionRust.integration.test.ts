@@ -7036,11 +7036,14 @@ it.each(["before", "after", "equal", "cap", "missing"] as const)(
       expect(native?.status).toBe(mode === "cap" ? "truncated" : "complete");
       const parsed = wireProof.parseModuleLoopInspectionBatchResult(native);
       if (!parsed) throw new Error("missing validated sibling batch result");
-      expect(parsed.siblingGroup).toEqual({
+      expect(parsed.siblingGroup).toMatchObject({
         outerId: selector.instances[1]!.ancestor!.ownerId,
         outerCount: 2,
         firstTruncated: mode === "cap" ? {outerOrdinal: 1, site: 1} : null
       });
+      expect(parsed.siblingGroup?.terminals).toEqual(mode === "cap"
+        ? [{attempted:500,retained:500}, {attempted:250,retained:250}, {attempted:252,retained:250}]
+        : [{attempted:2,retained:2}, {attempted:4,retained:4}, {attempted:4,retained:4}]);
       const ordered = wireProof.orderedModuleLoopBatchRows(parsed);
       const numbers = ordered.map(entry => entry.row.value.value);
       if (mode === "cap") {
@@ -7063,6 +7066,18 @@ it.each(["before", "after", "equal", "cap", "missing"] as const)(
           const wire = buildRustEvaluationInput(fixture.elements, options);
           expect((await rust.evaluateInput({ ...wire, inspectionSelector: {mode:"moduleLoopBatch", selector:forged} }))
             .moduleLoopInspectionBatchResult).toBeUndefined();
+          for (const childIndex of [0, 1, 2]) {
+            const missingLast = structuredClone(parsed);
+            const child = missingLast.results[childIndex]!;
+            Object.assign(child, { rows: child.rows.slice(0, -1) });
+            expect(wireProof.parseModuleLoopInspectionBatchResult(missingLast)).toBeUndefined();
+          }
+          const missingSibling = structuredClone(parsed);
+          Object.assign(missingSibling.results[2]!, { rows: [] });
+          expect(wireProof.parseModuleLoopInspectionBatchResult(missingSibling)).toBeUndefined();
+          const wrongCount = structuredClone(parsed);
+          Object.assign(wrongCount.siblingGroup!, { outerCount: 3 });
+          expect(wireProof.parseModuleLoopInspectionBatchResult(wrongCount)).toBeUndefined();
           const wrongValues = structuredClone(parsed);
           const sibling = wrongValues.results[2]!.rows[0]!;
           Object.assign(sibling.path![0]!, { binder: 77 });

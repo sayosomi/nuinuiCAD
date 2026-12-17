@@ -1942,6 +1942,8 @@ pub(super) struct ModuleLoopInspectionBatch {
     remaining: InspectionLimits,
     results: Vec<Value>,
     sibling_completion: Option<Value>,
+    direct_terminal: Option<Value>,
+    grouped: bool,
     active: bool,
     valid: bool,
     truncated: bool,
@@ -2039,7 +2041,9 @@ impl ModuleLoopInspectionBatch {
         if generated_count == 2 {
             let proof_envelope = json!({
                 "siblingGroup": {"outerId":generated_outer?, "outerCount":9_007_199_254_740_991u64,
-                    "firstTruncated":{"outerOrdinal":9_007_199_254_740_991u64, "site":1}}
+                    "firstTruncated":{"outerOrdinal":9_007_199_254_740_991u64, "site":1},
+                    "terminals":(0..3).map(|_| json!({"attempted":9_007_199_254_740_991u64,"retained":MAX_ROWS})).collect::<Vec<_>>()
+                }
             });
             // Replace the standalone braces with the in-envelope comma.
             let proof_debit = bounded_json_bytes(&proof_envelope, MAX_BYTES)?.checked_sub(1)?;
@@ -2051,6 +2055,8 @@ impl ModuleLoopInspectionBatch {
             remaining,
             results: Vec::new(),
             sibling_completion: None,
+            direct_terminal: None,
+            grouped: generated_count == 2,
             active: false,
             valid: true,
             truncated: false,
@@ -2122,8 +2128,14 @@ impl ModuleLoopInspectionBatch {
             return;
         }
         self.active = false;
+        let mut terminals = Vec::with_capacity(2);
         for capture in group.captures {
-            let Some(result) = capture.and_then(LocalLoopInspection::result) else {
+            let Some(capture) = capture else {
+                self.valid = false;
+                return;
+            };
+            terminals.push(json!({"attempted":capture.seen,"retained":capture.rows.len()}));
+            let Some(result) = capture.result() else {
                 self.valid = false;
                 return;
             };
@@ -2135,7 +2147,8 @@ impl ModuleLoopInspectionBatch {
         self.remaining = group.remaining;
         self.sibling_completion = Some(json!({
             "outerId":group.outer_id,"outerCount":group.next_outer,
-            "firstTruncated":group.first_truncated.map(|(outer, site)| json!({"outerOrdinal":outer,"site":site}))
+            "firstTruncated":group.first_truncated.map(|(outer, site)| json!({"outerOrdinal":outer,"site":site})),
+            "terminals": terminals,
         }));
     }
 
@@ -2176,6 +2189,7 @@ impl ModuleLoopInspectionBatch {
     pub(super) fn retire(&mut self, capture: LocalLoopInspection) {
         let index = self.results.len();
         let rows = capture.rows.len();
+        let attempted = capture.seen;
         let nodes = capture.limits.nodes - capture.remaining_nodes;
         let bytes = capture.bytes.saturating_sub(self.shells[index]);
         if !self.active || capture.selector != self.selector["instances"][index] {
@@ -2200,20 +2214,28 @@ impl ModuleLoopInspectionBatch {
         self.truncated |= result["status"] == "truncated";
         self.failed |= result["failed"] == true;
         self.unreached |= result["unreached"] == true;
+        if self.grouped {
+            self.direct_terminal = Some(json!({"attempted":attempted,"retained":rows}));
+        }
         self.results.push(result);
     }
 
     pub(super) fn result(self) -> Option<Value> {
-        (self.valid && !self.active && self.results.len() == self.shells.len()).then(|| {
-            let mut result = json!({
-                "selector": self.selector, "status": if self.truncated { "truncated" } else { "complete" },
-                "unreached": self.unreached, "failed": self.failed,
-                "nodeCount": MAX_NODES - self.remaining.nodes, "results": self.results
-            });
-            if let Some(completion) = self.sibling_completion {
-                result["siblingGroup"] = completion;
-            }
-            result
-        })
+        if !self.valid || self.active || self.results.len() != self.shells.len() {
+            return None;
+        }
+        let mut result = json!({
+            "selector": self.selector, "status": if self.truncated { "truncated" } else { "complete" },
+            "unreached": self.unreached, "failed": self.failed,
+            "nodeCount": MAX_NODES - self.remaining.nodes, "results": self.results
+        });
+        if self.grouped {
+            let mut completion = self.sibling_completion?;
+            completion["terminals"]
+                .as_array_mut()?
+                .insert(0, self.direct_terminal?);
+            result["siblingGroup"] = completion;
+        }
+        Some(result)
     }
 }
