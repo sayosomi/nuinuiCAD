@@ -11,6 +11,7 @@ import {
   queryDslLocalRangeInspectionSite,
   queryDslDrawableEvaluationResult,
   queryDslDirectConstructionEvaluationResult,
+  queryDslOrdinaryConstructionOperandEvaluationResult,
   queryDslMaterializedGeometryOperandEvaluationResult,
   queryDslLocalImmutablePointEvaluationResult,
   selectDslEvaluationResultCandidate,
@@ -26,7 +27,7 @@ import {
   type NuiEvaluableDocumentSnapshot,
   type NuiLanguageSession
 } from "@nuinuicad/nui-language";
-import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, geometryLengthKindFor, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, type DrawableResultRow, type GeometryLengthKind } from "../../src/geometry/geometryEvaluationResultPresentation";
+import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, geometryLengthKindFor, immutablePointEvaluationResultRows, ordinaryLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, segmentPointOperandEvaluationResultRows, type DrawableResultRow, type GeometryLengthKind } from "../../src/geometry/geometryEvaluationResultPresentation";
 import { sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import { nativeCreateQuickPick } from "./nativeQuickInput";
 import { createNuiRuntimeEvaluationService, sameSelectedModuleInstances, type NuiRuntimeEvaluationServiceDependencies,
@@ -552,7 +553,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const immutable = graph ? null : queryDslLocalImmutablePointEvaluationResult(semantic, caret);
     const materialized = graph ? null : queryDslMaterializedGeometryOperandEvaluationResult(semantic, caret);
     const directConstruction = graph ? null : queryDslDirectConstructionEvaluationResult(semantic, caret);
-    const geometryOffset = namedDrawable?.offset ?? immutable?.offset ?? materialized?.offset ?? directConstruction?.offset;
+    const ordinaryOperand = graph ? null : queryDslOrdinaryConstructionOperandEvaluationResult(semantic, caret);
+    const geometryOffset = namedDrawable?.offset ?? immutable?.offset ?? materialized?.offset ?? directConstruction?.offset ?? ordinaryOperand?.offset;
     const local = graph ? null : queryDslLocalRangeInspectionSite(semantic, caret);
     const moduleSites = selectedRoot ? queryDslSavedModuleRangeConstInstances(semantic, selectedRoot.artifact, caret)
       : graph || local ? null : queryDslLocalModuleRangeConstInstances(semantic, caret);
@@ -566,10 +568,11 @@ export const registerVscodeShowEvaluationResultFeature = ({
       ...(immutable ? [{ kind: "immutablePoint" as const, value: immutable }] : []),
       ...(materialized ? [{ kind: "materializedOperand" as const, value: materialized }] : []),
       ...(directConstruction ? [{ kind: "directConstruction" as const, value: directConstruction }] : []),
+      ...(ordinaryOperand ? [{ kind: "ordinaryOperand" as const, value: ordinaryOperand }] : []),
       ...(scalarTarget ? [scalarTarget] : [])
     ], geometryOffset, proof.semantic.sourceText.length);
     if (!target) return setReason(text.unsupported);
-    const geometryTarget = target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction";
+    const geometryTarget = target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction" || target.kind === "ordinaryOperand";
     const loop = target.kind === "localRange" ? localLoopInspectionSelectorFor(target.value) : undefined;
     const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric" && !loop && !batch;
     const selector = geometryTarget || target.kind === "localRange" || target.kind === "moduleLoopBatch" ? undefined : target.value.selector;
@@ -629,16 +632,20 @@ export const registerVscodeShowEvaluationResultFeature = ({
       return setLoopResults({...result, rows: ordered.map(entry => entry.row)}, target.expression,
         undefined, ordered.map(entry => instancesByChild[entry.childIndex]!));
     }
-    if (target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction") {
+    if (target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction" || target.kind === "ordinaryOperand") {
       const rows = target.kind === "namedDrawable"
         ? drawableEvaluationResultRows(evaluated.evaluation, target.value.elementId, target.value.allowedKinds)
         : target.kind === "immutablePoint"
           ? immutablePointEvaluationResultRows(evaluated.evaluation, target.value.occurrence)
           : target.kind === "directConstruction"
             ? directConstructionEvaluationResultRows(evaluated.evaluation, target.value)
-          : "source" in target.value
-            ? materializedLinearOperandEvaluationResultRows(evaluated.evaluation, target.value)
-            : materializedPointOperandEvaluationResultRows(evaluated.evaluation, target.value);
+            : target.kind === "ordinaryOperand"
+              ? "publicationKind" in target.value
+                ? ordinaryLineOperandEvaluationResultRows(evaluated.evaluation, target.value)
+                : segmentPointOperandEvaluationResultRows(evaluated.evaluation, target.value)
+              : "source" in target.value
+                ? materializedLinearOperandEvaluationResultRows(evaluated.evaluation, target.value)
+                : materializedPointOperandEvaluationResultRows(evaluated.evaluation, target.value);
       return rows ? setResults(rows.map(row => successRowForDrawable(row, locale))) : setReason(text.noValue);
     }
     if (target.kind === "condition") {
