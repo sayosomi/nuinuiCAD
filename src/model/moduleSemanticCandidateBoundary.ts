@@ -1,9 +1,9 @@
 import type { DslReferencePath, StatementInfo } from "@nuinuicad/nui-language";
-import { formatDslReferencePath, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
+import { formatDslReferencePath, resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ModuleSemanticAnalysis } from "@nuinuicad/nui-language";
 import type { ModuleRuntimeContext } from "@nuinuicad/nui-language";
-import type { SourceLexicalNamespaceIndex } from "@nuinuicad/nui-language";
+import type { SourceLexicalDeclaration, SourceLexicalNamespaceIndex } from "@nuinuicad/nui-language";
 import { derivedAnchor, referenceAnchor } from "./pointAnchors";
 import type { CadElement, ElementId, PointAnchor } from "../types/geometry";
 
@@ -26,6 +26,24 @@ export const sourceReferenceBaseForProvenMember = (
   base: formatDslReferencePath({ absolute: receiver.absolute, segments: [...receiver.segments, name] }),
   ...(stagedAuthoredMembers ? { authoredMember: { receiver: formatDslReferencePath(receiver), name } } : {})
 });
+
+/** A lexical path alone cannot prove the authored selector of a generated part. */
+export const sourceReferenceForProvenGeneratedPart = (
+  namespace: SourceLexicalNamespaceIndex,
+  useIndex: number,
+  path: DslReferencePath,
+  declaration: SourceLexicalDeclaration
+): Pick<CanonicalGeometrySourceReference, "base" | "authoredMember"> | null => {
+  const part = declaration.statement.kind === "element" ? declaration.statement.extractPart : undefined;
+  if (!part || path.segments.length < 2) return null;
+  const receiver = { absolute: path.absolute, segments: path.segments.slice(0, -1) };
+  const head = resolveSourceLexicalPath(namespace, useIndex, receiver);
+  if (head.kind !== "resolved" || head.declaration.statementIndex !== part.declarationIndex) return null;
+  const found = resolveSourceGeneratedPart(namespace, head.declaration, declaration.name);
+  return found.kind === "resolved" && found.declaration.statementId === declaration.statementId
+    ? sourceReferenceBaseForProvenMember(receiver, declaration.name, true)
+    : null;
+};
 
 /** Provenance required at the semantic-reference boundary. Runtime element
  * type/name is deliberately not used to infer Module visibility. */
