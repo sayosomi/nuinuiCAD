@@ -6756,6 +6756,124 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
+  it.each([false, true])("#2564 registered Pick replaces only the authorized grouped export range (list %s)", async list => {
+    const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2564-")));
+    const rootPath = join(folder, "root.nui");
+    const libraryPath = join(folder, "child.nui");
+    const oldText = list ? "[Seed]" : "Seed";
+    const source = [
+      "nui 1", 'import "./child.nui" as lib', "module Parent() {",
+      "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 0, y: 10)",
+      "  line Seed = segment(start: (3, 0), end: (12, 0))",
+      "  group H {", "    instance N = lib::Child()", "  }",
+      "  group T {", list ? `    line Use = mirrorCopy(axis1: A, axis2: B, baseLines: ${oldText})` :
+        `    path Use = from(source: ${oldText})`, "  }", "}",
+      "example {", "  instance Display = Parent()", "}", ""
+    ].join("\n");
+    const library = [
+      "nui 1", "export module Child() {",
+      "  line Side = segment(start: (3, 10), end: (20, 10))",
+      "  line Secret = segment(start: (3, 11), end: (20, 11))",
+      "  export { Out: Side }", "}", ""
+    ].join("\n");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(rootPath, source);
+      await writeFile(libraryPath, library);
+      const doc = documentFor(rootPath, `file://${rootPath}`, source);
+      doc.languageId = "nui";
+      const editor = editorFor(doc);
+      const from = source.lastIndexOf(oldText);
+      const to = from + oldText.length;
+      const position = doc.positionAt(from + 1);
+      Object.assign(editor.selection, { anchor: position, active: position, start: position, end: position, isEmpty: true });
+      const edits: { from: number; to: number; text: string }[] = [];
+      mocks.evaluateRust = vi.fn(rust.evaluateInput);
+      copyTestReferenceRoles.staged = true;
+      setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      mocks.showTextDocument.mockResolvedValue(editor);
+      mocks.executeCommand.mockImplementation(async (name, args) => {
+        if (name !== "editor.action.insertSnippet") return undefined;
+        expect(args.ranges).toHaveLength(1);
+        const range = args.ranges[0];
+        const edit = { from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text: args.snippet as string };
+        edits.push(edit);
+        doc.setSourceText(doc.getText().slice(0, edit.from) + edit.text + doc.getText().slice(edit.to));
+        doc.version++;
+        emitDocumentChange(doc);
+        return true;
+      });
+      const canvas = panel = openPanelFor(editor);
+      canvas.webview.postMessage.mockResolvedValue(true);
+      const handle = messageHandlerFor(canvas);
+      const listeners = new Set<(message: unknown) => unknown>();
+      canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      });
+      const messages = () => canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
+      await handle({ type: "webviewReady" });
+      await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+      await vi.waitFor(() => expect(messages()).toContainEqual(expect.objectContaining({
+        type: "multiDocumentGraphPublication", status: "current", canvasRuntime: expect.any(Object)
+      })));
+      const emit = async (message: unknown) => {
+        for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(message)));
+      };
+      const start = async () => {
+        const before = messages().length;
+        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
+        const request = await vi.waitFor(() => {
+          const request = messages().slice(before).find(message => message.type === "referencePickStartRequest");
+          if (!request?.graphSnapshot) throw new Error("No registered target-bound projection");
+          return request;
+        });
+        expect(request.mode).toBe("target-bound");
+        expect(request.targetProof).toMatchObject({ oldText, range: { from, to } });
+        const result = request.graphSnapshot!.result;
+        expect(result.candidateReferences).toContainEqual({
+          base: "H::N::Out", authoredMember: { receiver: "H::N", name: "Out" }
+        });
+        expect(result.candidateReferences.some(reference => reference.base.includes("Secret"))).toBe(false);
+        await emit(result);
+        return result;
+      };
+      const canceled = await start();
+      await emit({ ...canceled, status: "canceled" });
+      expect(edits).toEqual([]);
+      expect(doc.getText()).toBe(source);
+
+      const forged = await start();
+      await emit({ ...forged, status: "confirmed", resultKind: "geometry", references: [{
+        base: "H::N::Secret", authoredMember: { receiver: "H::N", name: "Secret" }
+      }] });
+      await vi.waitFor(() => expect(messages()).toContainEqual(expect.objectContaining({
+        type: "referencePickCancelRequest", requestId: forged.requestId
+      })));
+      expect(edits).toEqual([]);
+      expect(doc.getText()).toBe(source);
+
+      const accepted = await start();
+      const reference = accepted.candidateReferences.find(item => item.base === "H::N::Out")!;
+      await emit({ ...accepted, status: "confirmed", resultKind: "geometry", references: [reference] });
+      const applied = list ? "[H::N.Out]" : "H::N.Out";
+      await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: applied }]));
+      expect(doc.getText()).toBe(source.slice(0, from) + applied + source.slice(to));
+    } finally {
+      panel?.dispose();
+      host.dispose();
+      registry.dispose();
+      await rust.dispose();
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
   it("#1849 shares exact Canvas and Pick Rust work, but not across a saved dependency edit", async () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-1849-eval-")));
     const rootPath = join(directory, "root.nui");
