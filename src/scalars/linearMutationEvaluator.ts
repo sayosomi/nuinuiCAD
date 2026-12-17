@@ -593,7 +593,12 @@ export const createIncrementalLinearMutationEvaluator = (
               resolveGeometryProperty(reference, sourceOrder, observeIndex))
           : reference => resolveGeometryProperty(reference, sourceOrder)
       } : {}),
-      ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, sourceOrder) } : {})
+      ...(resolveGeometryTarget ? {
+        lookupGeometryTarget: inspectionFrame?.generatedTargetLookup
+          ? target => inspectionFrame.generatedTargetLookup!(target, observeIndex =>
+              resolveGeometryTarget(target, sourceOrder, observeIndex))
+          : target => resolveGeometryTarget(target, sourceOrder)
+      } : {})
     });
 
   const executeLoopVersion = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>,

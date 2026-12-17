@@ -3355,12 +3355,21 @@ export const evaluateElements = (
                   captureForFrame: () => {
                     const budget = localLoopCapture.budgetForNext();
                     const root = selectedVersion.initializer;
-                    const generatedProperty = !localLoopAncestors && !localLoopRequest?.collection && !lexical &&
-                      localConst.targetPath[0]?.role === "index" && root?.kind === "geometryProperty" &&
+                    const direct = !localLoopAncestors && !localLoopRequest?.collection && !lexical;
+                    const role = localConst.targetPath[0];
+                    const literalTarget = direct && role?.role === "geometryArgumentIndex" && role.index === 0 &&
+                      localConst.targetPath.length === 1 && root?.kind === "call" && root.name === "distance" &&
+                      root.args.length === 2 && root.args[1]?.kind === "geometryReference" &&
+                      root.args[1].target?.kind !== "forGroupOccurrence" && root.args[0]?.kind === "geometryReference"
+                      ? root.args[0].target : undefined;
+                    const borrowedGeometry = direct && role?.role === "index" && root?.kind === "geometryProperty" &&
                       root.forGroupOccurrenceTemplateElementId !== undefined
-                      ? { root, elements: elementsById } : undefined;
+                      ? { root, elements: elementsById }
+                      : root && literalTarget?.kind === "forGroupOccurrence" && literalTarget.index?.kind === "numberLiteral" &&
+                          Number.isSafeInteger(literalTarget.index.value) && literalTarget.index.value >= 0
+                        ? { root, elements: elementsById, literalTarget } : undefined;
                     expressionProbe = reachIndex
-                      ? createLocalLoopExpressionProbe(localConst, "ordered", budget, reachIndex, generatedProperty) : undefined;
+                      ? createLocalLoopExpressionProbe(localConst, "ordered", budget, reachIndex, borrowedGeometry) : undefined;
                     return expressionProbe?.capture;
                   }
                 } : {}),

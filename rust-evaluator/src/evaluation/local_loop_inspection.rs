@@ -869,7 +869,7 @@ impl LocalLoopInspection {
             bytes,
             exhausted: std::cell::Cell::new(false),
         };
-        let direct_generated_property = self.ordered_document
+        let direct_generated_index = self.ordered_document
             && self.ancestor.is_none()
             && self.collection.is_none()
             && address.lexical.is_none();
@@ -878,7 +878,7 @@ impl LocalLoopInspection {
             root,
             state,
             &budget,
-            direct_generated_property,
+            direct_generated_index,
         ) {
             Some(frame) => {
                 self.reach_identity.set(Some(frame.loop_target_identity()));

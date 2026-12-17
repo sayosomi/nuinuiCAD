@@ -2816,6 +2816,37 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
     } finally { await rust.dispose(); }
   });
 
+  it("shows the original borrowed literal in a direct distance invocation", async () => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const body = suffix("distance(G[1], Anchor)");
+      const { fixture, run, request, pickers, payload } = setup([...generatedPoints, ...body].join("\n"),
+        "en", true, true, true);
+      request.mockImplementation(async input => {
+        const native = await rust.evaluateInput(input);
+        expect(native.localLoopInspectionResult).toEqual(payload(input).localLoopInspectionResult);
+        return native;
+      });
+      fixture.editor.selection.active = { line: generatedPoints.length + 1, character: body[1]!.indexOf("1") };
+      await run();
+      expect(request).toHaveBeenCalledOnce();
+      expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
+        mode: "localRange", selector: { selected: { kind: "const-expression",
+          targetPath: [{ role: "geometryArgumentIndex", index: 0 }] } }
+      });
+      expect(pickers).toHaveLength(1);
+      const picker = pickers[0]!;
+      expect(picker.items).toMatchObject([0, 1].map(index => ({
+        label: "1", description: "= 1", detail: "Iteration " + (index + 1) + " (" + index + ")"
+      })));
+      picker.select(1);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("1");
+    } finally { await rust.dispose(); }
+  });
+
   it("does not admit a generated builtin that reads a dynamic index", async () => {
     const { fixture, run, request, pickers } = setup([...generatedPoints, ...suffix("distance(G[j], Anchor)")].join("\n"),
       "en", true, true, true);
@@ -2823,6 +2854,56 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
     await run();
     expect(request).not.toHaveBeenCalled();
     expect(pickers[0]?.items).toEqual([expect.objectContaining({ label: "Close" })]);
+    fixture.editor.selection.active = {
+      line: generatedPoints.length + 1, character: suffix("distance(G[j], Anchor)")[1]!.indexOf("j")
+    };
+    await run();
+    expect(request).not.toHaveBeenCalled();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  });
+
+  it("does not offer a geometry-only receiver as a scalar child of a finalized carry", async () => {
+    const prelude = carried("[1]");
+    for (const [read, token] of [
+      ["Edge#startAngleDeg", "Edge"], ["lineAngle(Edge#start, Axis#start)", "Edge"]
+    ] as const) {
+      const body = suffix(read);
+      const { fixture, run, request, pickers } = setup([...prelude, ...body].join("\n"), "en", true, true, true);
+      fixture.editor.selection.active = { line: prelude.length + 1, character: body[1]!.indexOf(token) + 1 };
+      await run();
+      expect(request).not.toHaveBeenCalled();
+      expect(pickers[0]?.items).toEqual([expect.objectContaining({ label: "Close" })]);
+    }
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back to the carry seed when next fails in the real producer", async () => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const prelude = carried("[1]").map(line => line.replace("startAngle: 40", "startAngle: 1 / 0"));
+      const { fixture, run, request, pickers, payload } = setup(
+        [...prelude, ...suffix("Edge#startAngleDeg")].join("\n"), "en", true, true, true);
+      let native: ReturnType<typeof payload>["localLoopInspectionResult"];
+      let reference: typeof native;
+      request.mockImplementation(async input => {
+        const output = await rust.evaluateInput(input);
+        native = output.localLoopInspectionResult;
+        reference = payload(input).localLoopInspectionResult;
+        return output;
+      });
+      fixture.editor.selection.active = { line: prelude.length + 1, character: 10 };
+      await run();
+      expect(request).toHaveBeenCalledOnce();
+      expect(native).toEqual(reference);
+      expect(native?.rows ?? []).toEqual([]);
+      const picker = pickers[0]!;
+      expect(picker.items).toMatchObject([{ label: "Close" }]);
+      picker.select(0);
+      picker.accept();
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    } finally { await rust.dispose(); }
   });
 
   it("does not offer the new lane in a Group-wrapped declaration", async () => {

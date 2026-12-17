@@ -2332,6 +2332,19 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
         )
     }
 
+    fn lookup_geometry_builtin_target_observed<'node>(
+        &self,
+        target: &super::super::types::ScalarExpressionResolvedGeometryTarget,
+        index: &'node super::super::types::TypedScalarExpression,
+        observe: &mut super::super::expression_evaluator::ExpressionObserver<'node, '_>,
+    ) -> Result<
+        super::super::geometry_builtin_runtime::GeometryBuiltinRuntimeTarget,
+        super::super::geometry_builtin_runtime::GeometryBuiltinRuntimeError,
+    > {
+        crate::evaluation::scalar_expression_runtime::resolve_for_group_geometry_builtin_target_observed(
+            self.state, self.resolver, self.source_order as f64, target, index, observe)
+    }
+
     fn lookup_geometry_builtin_target(
         &self,
         target: &super::super::types::ScalarExpressionResolvedGeometryTarget,

@@ -2411,7 +2411,8 @@ export const queryDslLocalRangeInspectionSite = (
     version.declaredType.kind === "number" && root.type?.kind === "number" &&
     initializer.end - initializer.start <= maxInspectionBytes &&
     root.span.start >= initializer.start && root.span.end <= initializer.end;
-  const directCall = boundedDirect && onName && root.kind === "call" && root.args.length < maxInspectionNodes ? root : undefined;
+  const directCall = boundedDirect && root.kind === "call" && root.args.length < maxInspectionNodes &&
+    (onName || root.name === "distance") ? root : undefined;
   const generatedArguments = directCall?.args.flatMap(arg =>
     arg.kind !== "scalar" && arg.target?.kind === "forGroupOccurrence" ? [arg.target] : []) ?? [];
   const fixedGeneratedCall = generatedArguments.length > 0 && generatedArguments.every(({ index }) =>
@@ -2425,13 +2426,18 @@ export const queryDslLocalRangeInspectionSite = (
   const provedName = onName && root.kind === "geometryProperty" &&
     (generatedProperty || geometryProof?.escapedCarryProperty(root));
   const childProof = !onName && generatedProperty ? geometryProof : undefined;
-  const callProof = fixedGeneratedCall || finalizedCarryCall ? geometryProof : undefined;
+  const literalDistance = !onName && directCall?.name === "distance" && directCall.args.length === 2 &&
+    directCall.args[0]?.kind === "geometryReference" && directCall.args[0]?.target?.kind === "forGroupOccurrence" &&
+    directCall.args[1]?.kind === "geometryReference" && fixedGeneratedCall && generatedArguments.length === 1;
+  const callProof = (onName && (fixedGeneratedCall || finalizedCarryCall) || literalDistance) ? geometryProof : undefined;
   const selection = provedName ? { node: root, tokenSpan: statement.nameSpan, path: [] }
     : selectionForInitializer(compiled, site.logical.logicalText, initializer, root,
       onName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local,
       callProof ? sourceDrawableProof(compiled) : undefined, false, undefined, undefined, callProof ?? childProof);
   const valueType = selection?.node.type?.kind;
-  if (!selection || !primitive(valueType) || childProof && selection.path[0]?.role !== "index") return null;
+  if (!selection || !primitive(valueType) || childProof && selection.path[0]?.role !== "index" ||
+      literalDistance && (selection.path.length !== 1 || selection.path[0]?.role !== "geometryArgumentIndex" ||
+        selection.path[0].index !== 0)) return null;
   const token = projectToken(onName ? statement.nameSpan : selection.tokenSpan);
   if (!token) return null;
   return {

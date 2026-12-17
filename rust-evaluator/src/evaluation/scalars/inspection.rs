@@ -904,6 +904,33 @@ fn generated_geometry_target_index(
     .then_some((template, index))
 }
 
+fn literal_generated_distance_index(root: &Node) -> Option<&Node> {
+    let Node::Call {
+        args,
+        target: TypedScalarCallTarget::Builtin(BuiltinFunctionName::Distance),
+        ..
+    } = root
+    else {
+        return None;
+    };
+    let [TypedBuiltinArgument::GeometryReference {
+        target: Some(selected),
+        ..
+    }, TypedBuiltinArgument::GeometryReference {
+        target: Some(anchor),
+        ..
+    }] = args.as_slice()
+    else {
+        return None;
+    };
+    let (_, index) = generated_geometry_target_index(selected)?;
+    (ordinary_geometry_target(anchor)
+        && matches!(index,
+        Node::NumberLiteral { value, r#type: ScalarType::Number, .. }
+            if value.fract() == 0.0 && *value >= 0.0 && *value <= MAX_SAFE_INTEGER as f64))
+    .then_some(index)
+}
+
 // Geometry operands remain opaque; successful evaluation of the call is the
 // only source of the result. The compiler's argument order remains unchanged.
 fn ordinary_geometry_call(
@@ -1833,18 +1860,21 @@ impl InspectionFrame {
         root: &Node,
         state: &EvaluationState,
         budget: &OccurrenceBudget,
-        direct_generated_property: bool,
+        direct_generated_index: bool,
     ) -> Option<Self> {
         let lane = if selector.mode == InspectionMode::Ordinary {
             InspectionLane::Ordinary
         } else {
             InspectionLane::OrderedLocal
         };
-        let generated_state = (direct_generated_property
-            && selector.mode == InspectionMode::Ordered
-            && selector.target_path.first() == Some(&Role::Index)
+        let authorized_index = (selector.target_path.first() == Some(&Role::Index)
             && generated_geometry_property_index(root).is_some())
-        .then_some(state);
+            || (selector.target_path.as_slice() == [Role::GeometryArgumentIndex { index: 0 }]
+                && literal_generated_distance_index(root).is_some());
+        let generated_state = (direct_generated_index
+            && selector.mode == InspectionMode::Ordered
+            && authorized_index)
+            .then_some(state);
         Self::with_address(
             selector.root_span,
             &selector.target_path,
@@ -1882,9 +1912,9 @@ impl InspectionFrame {
             None
         };
         let allow_indexed_geometry = allow_optional && budget.is_none();
-        // A budgeted caller can only pass generated_state for the direct
-        // generated-property index. It does not authorize any nested carrier.
-        let bounded_property = budget.is_some() && generated_state.is_some();
+        // The budgeted caller only passes generated state for a directly
+        // selected borrowed index; no nested geometry carrier is admitted.
+        let bounded_borrow = budget.is_some() && generated_state.is_some();
         let mut prove_generated = generated_state
             .filter(|_| allow_optional)
             .map(generated_template_provenance);
@@ -1922,7 +1952,7 @@ impl InspectionFrame {
                 limit_exceeded();
                 return None;
             }
-            let generated_here = !bounded_property || std::ptr::eq(node, root);
+            let generated_here = !bounded_borrow || std::ptr::eq(node, root);
             let generated_index = prove_generated
                 .as_mut()
                 .filter(|_| generated_here)
@@ -1939,7 +1969,7 @@ impl InspectionFrame {
                 allow_indexed_property,
                 prove_carry.is_some(),
                 generated_index,
-                !bounded_property && prove_generated.is_some(),
+                generated_here && prove_generated.is_some(),
             )?;
             let prohibited_transform_node = matches!(lane, InspectionLane::Transformation)
                 && match node {
@@ -1962,7 +1992,7 @@ impl InspectionFrame {
                         prove_carry,
                         prove_generated
                             .as_mut()
-                            .filter(|_| !bounded_property)
+                            .filter(|_| generated_here)
                             .map(|prove| prove as &mut dyn FnMut(&str) -> bool),
                     ))
                 || control_witnesses.contains_key(&identity(node))
@@ -2092,7 +2122,7 @@ impl InspectionFrame {
             byte_limit,
             exhausted: false,
             loop_occurrence: budget.is_some(),
-            borrowed_loop_index: bounded_property,
+            borrowed_loop_index: bounded_borrow,
             reach_only: false,
             loop_target_observed: None,
         })
@@ -2114,7 +2144,8 @@ impl InspectionFrame {
             byte_limit: 0,
             exhausted: false,
             loop_occurrence: true,
-            borrowed_loop_index: generated_geometry_property_index(root).is_some(),
+            borrowed_loop_index: generated_geometry_property_index(root).is_some()
+                || literal_generated_distance_index(root).is_some(),
             reach_only: true,
             loop_target_observed: None,
         })
