@@ -530,8 +530,14 @@ export const geometryCollectionLengthForNode = (
     return geometryCollectionLengthForNode(condition.value.value ? node.thenBranch : node.elseBranch, environmentFor, resolveSourceCollectionNode, seen, onRangeSourceError);
   }
   if (node.kind === "coalesce") {
-    return geometryCollectionLengthForNode(node.leftBranch, environmentFor, resolveSourceCollectionNode, seen, onRangeSourceError) ??
-      geometryCollectionLengthForNode(node.rightBranch, environmentFor, resolveSourceCollectionNode, seen, onRangeSourceError);
+    let issue: string | undefined;
+    const left = geometryCollectionLengthForNode(node.leftBranch, environmentFor, resolveSourceCollectionNode, seen,
+      code => { issue = code; });
+    if (issue !== undefined) {
+      onRangeSourceError?.(issue);
+      return undefined;
+    }
+    return left ?? geometryCollectionLengthForNode(node.rightBranch, environmentFor, resolveSourceCollectionNode, seen, onRangeSourceError);
   }
   const scrutinee = evaluateTypedExpression(node.scrutinee, environmentFor(node.sourceOrder));
   if (scrutinee.status !== "ok") return undefined;
@@ -634,8 +640,15 @@ export const resolveGeometryCollectionMemberForNode = (
     return resolveGeometryCollectionMemberForNode(condition.value.value ? node.thenBranch : node.elseBranch, index, environmentFor, runtime, seen);
   }
   if (node.kind === "coalesce") {
-    return resolveGeometryCollectionMemberForNode(node.leftBranch, index, environmentFor, runtime, seen) ??
-      resolveGeometryCollectionMemberForNode(node.rightBranch, index, environmentFor, runtime, seen);
+    let issue: string | undefined;
+    const left = resolveGeometryCollectionMemberForNode(node.leftBranch, index, environmentFor, {
+      ...runtime, onRangeSourceError: code => { issue = code; }
+    }, seen);
+    if (issue !== undefined) {
+      runtime?.onRangeSourceError?.(issue);
+      return undefined;
+    }
+    return left ?? resolveGeometryCollectionMemberForNode(node.rightBranch, index, environmentFor, runtime, seen);
   }
   const scrutinee = evaluateTypedExpression(node.scrutinee, environmentFor(node.sourceOrder));
   if (scrutinee.status !== "ok") return undefined;

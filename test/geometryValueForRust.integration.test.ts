@@ -213,6 +213,30 @@ describe("geometry collection value-for Rust evaluation", () => {
     }
   });
 
+  it.each([true, false])("uses a path fallback only for absence, not an invalid range (present=%s)", (present) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "line Fallback = segment(start: (0, 0), end: (10, 0))",
+      "const paths: path[] = for i in range(min: 4, max: 0, step: 1) { segment(start: (0, i), end: (10, i)) }",
+      `const maybe: path[]? = if (${present}) { paths }`,
+      "const selected: path[] = maybe ?? [Fallback]",
+      "line Selected = offset(sources: selected, distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
+    ].join("\n"), true);
+    const options = optionsFor(fixture);
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      evaluateWithProvidedRust(process.cwd(), fixture.elements, options)
+    ]) {
+      if (present) {
+        expect(payload.errors.map(error => error.message).join(" ")).toContain("evaluation-range-min-greater-than-max");
+        expect(payload.computedGeometry.some(geometry => geometry.name === "Selected")).toBe(false);
+      } else {
+        expect(payload.errors).toEqual([]);
+        expect(payload.computedGeometry.some(geometry => geometry.name === "Selected")).toBe(true);
+      }
+    }
+  });
+
   it("preserves coordinate-backed map members through the Rust evaluation boundary", () => {
     const fixture = fixtureFromSource([
       "nui 1",

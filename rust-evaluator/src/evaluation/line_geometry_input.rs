@@ -2,7 +2,9 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 use super::point_anchor::{computed_point, resolve_derived_point};
-use super::scalar_expression_runtime::evaluate_document_typed_expression;
+use super::scalar_expression_runtime::{
+    evaluate_document_typed_expression, lookup_geometry_collection_node_length_result,
+};
 use super::scalars::{ScalarDocumentBindingResolver, ScalarEvaluation, ScalarType, ScalarValue};
 use super::types::{
     ElementId, EvaluationCommandError, EvaluationState, GeometryInputCollectionNode,
@@ -385,7 +387,13 @@ fn resolve_geometry_collection_endpoint_node_member(
             _current_source_order,
             seen_value_ids,
         )
-        .or_else(|_| {
+        .or_else(|issue| {
+            if issue.starts_with("evaluation-range-")
+                || lookup_geometry_collection_node_length_result(left_branch, resolver, state)
+                    .is_err()
+            {
+                return Err(issue);
+            }
             resolve_geometry_collection_endpoint_node_member(
                 right_branch,
                 index,
@@ -643,7 +651,13 @@ fn resolve_geometry_collection_node_member(
             current_source_order,
             seen_value_ids,
         )
-        .or_else(|_| {
+        .or_else(|issue| {
+            if issue.starts_with("evaluation-range-")
+                || lookup_geometry_collection_node_length_result(left_branch, resolver, state)
+                    .is_err()
+            {
+                return Err(issue);
+            }
             resolve_geometry_collection_node_member(
                 right_branch,
                 index,
@@ -1703,10 +1717,7 @@ fn materialize_collection_node_with_seen(
             let Some(resolver) = resolver else {
                 return Err("evaluation-binding-unavailable".to_owned());
             };
-            let length =
-                super::scalar_expression_runtime::lookup_geometry_collection_node_length_result(
-                    node, resolver, state,
-                )?
+            let length = lookup_geometry_collection_node_length_result(node, resolver, state)?
                 .filter(|length| length.is_finite() && *length >= 0.0 && length.fract() == 0.0)
                 .and_then(|length| usize::try_from(length as u64).ok())
                 .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())?;
@@ -1794,6 +1805,19 @@ fn materialize_collection_node_with_seen(
                 seen_value_ids,
             ) {
                 Ok(value) => Ok(value),
+                Err(issue)
+                    if issue.starts_with("evaluation-range-")
+                        || resolver.is_some_and(|resolver| {
+                            lookup_geometry_collection_node_length_result(
+                                left_branch,
+                                resolver,
+                                state,
+                            )
+                            .is_err()
+                        }) =>
+                {
+                    Err(issue)
+                }
                 Err(_) => materialize_collection_node_with_seen(
                     right_branch,
                     resolver,

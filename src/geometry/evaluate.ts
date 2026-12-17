@@ -1211,6 +1211,7 @@ export const evaluateElements = (
       }
       if (node.kind === "coalesce") {
         const left = materializeCollectionNode(node.leftBranch, seen);
+        if (collectionRangeIssue !== undefined) return null;
         return left ?? materializeCollectionNode(node.rightBranch, seen);
       }
       const scrutinee = evaluateTypedExpression(node.scrutinee, scalarEnvironmentFor(node.sourceOrder));

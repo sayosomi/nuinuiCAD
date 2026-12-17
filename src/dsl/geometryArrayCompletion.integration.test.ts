@@ -84,6 +84,12 @@ describe("range-source completion", () => {
     const result = queryAt(source, "max: lim");
     expect(labels(result)).toContain("limit");
     expect(labels(result)).not.toContain("i");
+    const empty = queryAt(source.replace("max: limit", "max: "), "max: ");
+    expect(labels(empty)).toContain("limit");
+    const prefix = queryAt(source.replace("range(min: 0, max: limit, step: 1)", "ra"), "in ra");
+    expect(labels(prefix)).toContain("range(min: 0, max: 0, step: 1)");
+    const blankSource = queryAt(source.replace("range(min: 0, max: limit, step: 1) ", ""), "in ");
+    expect(labels(blankSource)).toContain("range(min: 0, max: 0, step: 1)");
   });
 
   it("does not propose a range for records, plain bindings or an existing call", () => {
