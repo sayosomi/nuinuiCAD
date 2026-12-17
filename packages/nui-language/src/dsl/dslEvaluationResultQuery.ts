@@ -2000,7 +2000,12 @@ type OtherConstructionPointOperand = {
 export type DslSegmentPointOperandEvaluationResultTarget = DslPointEvaluationResultTarget &
   (SegmentPointOperand | OtherConstructionPointOperand);
 
-const pointOperandConstructions = [
+export type DslIntersectionLineOperandEvaluationResultTarget = DslPointEvaluationResultTarget & {
+  consumerForm: "intersection-line";
+  lineId: string;
+};
+
+const ordinaryOperandConstructions = [
   { category: "line", construction: "segment", type: "line", slots: ["start", "end"] },
   { category: "line", construction: "polar", type: "angleLengthLine", slots: ["start"] },
   { category: "arc", construction: "arc", type: "arcLine", slots: ["center"] },
@@ -2008,6 +2013,7 @@ const pointOperandConstructions = [
   { category: "point", construction: "offset", type: "offsetPoint", slots: ["from"] },
   { category: "point", construction: "polar", type: "polarOffsetPoint", slots: ["from"] },
   { category: "point", construction: "between", type: "divisionPoint", slots: ["start", "end"] },
+  { category: "point", construction: "intersection", type: "intersectionPoint", slots: ["line1", "line2"] },
 ] as const;
 
 
@@ -2240,11 +2246,22 @@ const proveSegmentDerivedPointPublication = (
   return { sourceId: source.elementId, pointKey: authored.pointKey, stagePath: [stage] };
 };
 
-/** Select only the authored point operand whose exact ordinary slot is
- * admitted: segment variants and the bare point slots of polar/arc/bezier. */
-export const queryDslSegmentPointOperandEvaluationResult = (
+const hasRequiredFinalOperand = (compiled: CompiledDslDocument, consumerId: string, consumerIndex: number,
+  sourceId: string, sourceIndex: number): boolean => {
+  const stageKey = transformationStageKey(sourceId, undefined, ["final"]);
+  const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`element:${consumerId}`);
+  return !!edges && edges.length <= maxInspectionNodes &&
+    edges.some(edge => edge.kind === "geometry" && edge.requiredness === "required" && !edge.activation &&
+      edge.from.kind === "element" && edge.from.id === consumerId && edge.from.statementIndex === consumerIndex &&
+      edge.to.kind === "geometry-stage" && edge.to.id === stageKey && edge.to.ownerId === sourceId &&
+      edge.to.statementIndex === sourceIndex && edge.to.occurrenceIndex === undefined &&
+      edge.to.stagePath.length === 1 && edge.to.stagePath[0] === "final");
+};
+
+/** Select a supported ordinary construction operand through its exact authored slot. */
+export const queryDslOrdinaryConstructionOperandEvaluationResult = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
-): DslSegmentPointOperandEvaluationResultTarget | null => {
+): DslSegmentPointOperandEvaluationResultTarget | DslIntersectionLineOperandEvaluationResultTarget | null => {
   if (compiled.moduleRuntimeContext) return null;
   const located = locateCaret(compiled, caret);
   if (!located) return null;
@@ -2254,15 +2271,15 @@ export const queryDslSegmentPointOperandEvaluationResult = (
       logical.range.sourceRevision !== revision) return null;
   const hits: Array<{
     index: number; span: DslPointEvaluationResultTarget["token"]; valueSpan: DslSpan;
-    endpoint: "start" | "end" | "center" | "from"; name: string; path: ReturnType<typeof segmentPointReferencePath>;
+    endpoint: "start" | "end" | "center" | "from" | "line1" | "line2"; name: string; path: ReturnType<typeof segmentPointReferencePath>;
     derived: ReturnType<typeof segmentDerivedPointReference>;
-    form: typeof pointOperandConstructions[number];
+    form: typeof ordinaryOperandConstructions[number];
   }> = [];
   for (let index = start; index < end; index++) {
     const statement = compiled.statements[index];
     if (statement?.kind !== "element" || statement.opensBlock || statement.exported || statement.extractPart ||
         compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical) continue;
-    const form = pointOperandConstructions.find(item =>
+    const form = ordinaryOperandConstructions.find(item =>
       statement.category === item.category && statement.construction === item.construction && statement.type === item.type);
     if (!form) continue;
     if (statement.attrs.length > maxInspectionNodes) return null;
@@ -2310,7 +2327,9 @@ export const queryDslSegmentPointOperandEvaluationResult = (
   const { index, endpoint, name, path, derived: authoredDerived, form, valueSpan, span: token } = hit;
   const owner = proveOrdinaryDrawableOwner(compiled, index, form.category, revision, form.construction);
   if (!owner) return null;
-  const key = endpoint === "start" ? "startPoint" : endpoint === "end" ? "endPoint" : endpoint === "from" ? "fromPoint" : "centerPoint";
+  const lineOperand = endpoint === "line1" || endpoint === "line2";
+  const key = lineOperand ? (endpoint === "line1" ? "line1Id" : "line2Id")
+    : endpoint === "start" ? "startPoint" : endpoint === "end" ? "endPoint" : endpoint === "from" ? "fromPoint" : "centerPoint";
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const sites = analysis?.rootGeometryReferencesByStatementId.get(owner.statementId);
   if (!sites || sites.length > maxInspectionNodes) return null;
@@ -2319,8 +2338,31 @@ export const queryDslSegmentPointOperandEvaluationResult = (
   const reference = site?.reference;
   const target = reference?.target;
   if (matched.length !== 1 || !site || site.runtimeOnly || !reference || reference.resolution !== "resolved" ||
-      reference.source !== name || reference.expectedGeometryKind !== "point" || reference.coordinate !== null ||
-      !reference.nameSpan || !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan)) return null;
+      reference.source !== name || reference.expectedGeometryKind !== (lineOperand ? "line" : "point") ||
+      reference.coordinate !== null || !reference.nameSpan ||
+      !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan)) return null;
+  if (lineOperand) {
+    if (form.construction !== "intersection" || !path || path.absolute || path.segments.length !== 1 ||
+        reference.role !== "lineReference" || reference.valueType !== undefined ||
+        !sameSpan(reference.nameSpan, valueSpan) || target?.kind !== "sourceGeometry" ||
+        target.category !== "line" || target.geometryKind !== "line" || target.pointKey !== undefined ||
+        target.stagePath?.length !== 1 || target.stagePath[0] !== "final") return null;
+    const lookup = resolveSourceLexicalDeclaration(namespace, index, name);
+    const declaration = compiled.statements[target.statementIndex];
+    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" || lookup.declaration.statement !== declaration ||
+        lookup.declaration.statementIndex !== target.statementIndex || lookup.declaration.statementId !== target.statementId ||
+        declaration?.kind !== "element" || declaration.exported || declaration.extractPart || declaration.opensBlock) return null;
+    const line = proveOrdinaryDrawableOwner(compiled, target.statementIndex, "line", revision, declaration.construction);
+    const source = compiled.sourceElementsByStatementIndex.get(target.statementIndex);
+    const destination = compiled.sourceElementsByStatementIndex.get(index);
+    if (!line || line.statementId !== target.statementId || source?.type !== "line" ||
+        destination?.type !== "intersectionPoint" ||
+        (endpoint === "line1" ? destination.line1Id : destination.line2Id) !== line.elementId ||
+        compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.has(key) ||
+        !hasRequiredFinalOperand(compiled, owner.elementId, index, line.elementId, target.statementIndex)) return null;
+    return { elementId: owner.elementId, lineId: line.elementId, consumerForm: "intersection-line",
+      statementIndex: index, sourceRevision: revision, token, offset };
+  }
   if (authoredDerived) {
     const { ownerRange } = authoredDerived;
     if (form.construction !== "segment" || (endpoint !== "start" && endpoint !== "end") || (key !== "startPoint" && key !== "endPoint") ||
@@ -2384,14 +2426,7 @@ export const queryDslSegmentPointOperandEvaluationResult = (
   const base = { elementId: owner.elementId, pointId: point.elementId,
     statementIndex: index, sourceRevision: revision, token, offset };
   if (form.category === "point") {
-    const stageKey = transformationStageKey(point.elementId, undefined, ["final"]);
-    const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`element:${owner.elementId}`);
-    if (!edges || edges.length > maxInspectionNodes ||
-        !edges.some(edge => edge.kind === "geometry" && edge.requiredness === "required" && !edge.activation &&
-          edge.from.kind === "element" && edge.from.id === owner.elementId && edge.from.statementIndex === index &&
-          edge.to.kind === "geometry-stage" && edge.to.id === stageKey && edge.to.ownerId === point.elementId &&
-          edge.to.statementIndex === target.statementIndex && edge.to.occurrenceIndex === undefined &&
-          edge.to.stagePath.length === 1 && edge.to.stagePath[0] === "final")) return null;
+    if (!hasRequiredFinalOperand(compiled, owner.elementId, index, point.elementId, target.statementIndex)) return null;
     if (endpoint === "from" && (form.construction === "offset" || form.construction === "polar")) {
       return { ...base, endpoint, consumerForm: form.construction === "offset" ? "offset-point" : "polar-point" };
     }
@@ -2404,6 +2439,13 @@ export const queryDslSegmentPointOperandEvaluationResult = (
     case "arc": return endpoint === "center" ? { ...base, endpoint, consumerForm: "arc" } : null;
     case "bezier": return endpoint === "start" || endpoint === "end" ? { ...base, endpoint, consumerForm: "bezier" } : null;
   }
+};
+
+export const queryDslSegmentPointOperandEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslSegmentPointOperandEvaluationResultTarget | null => {
+  const result = queryDslOrdinaryConstructionOperandEvaluationResult(compiled, caret);
+  return result?.consumerForm === "intersection-line" ? null : result;
 };
 
 /** Apply authored precedence to every competing result, including exact ties. */

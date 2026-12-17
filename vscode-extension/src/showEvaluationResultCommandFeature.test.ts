@@ -1614,6 +1614,34 @@ it("#2200 S8 resolves deep and explicit-root names in the registered Rust comman
   } finally { await rust.dispose(); }
 });
 
+it.each([
+  ["L", "100", "(0, 0)", "(100, 0)"], ["V", "20", "(70, -10)", "(70, 10)"]
+] as const)("#2200 S9 shows the exact intersection input %s through the registered Rust command",
+  async (name, length, start, end) => {
+    const use = "point Cross = intersection(line1: L, line2: V)";
+    const lines = ["nui 1", "line L = segment(start: (0, 0), end: (100, 0))",
+      "line V = segment(start: (70, -10), end: (70, 10))", use];
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true);
+      request.mockImplementation(input => rust.evaluateInput(input));
+      for (const offset of [0, 1]) {
+        fixture.editor.selection.active = { line: 3, character: use.indexOf(name) + offset };
+        await run();
+        const picker = pickers.at(-1);
+        expect(picker?.items.map(item => item.label).slice(0, 3)).toEqual([`${length} mm`, start, end]);
+        picker!.select(0);
+        picker!.accept();
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(length);
+      }
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(request.mock.calls.every(([input]) => input.inspectionSelector === undefined)).toBe(true);
+    } finally { await rust.dispose(); }
+  }
+);
+
 it("#2200 localizes result rows and forbids fallback, cancelled, or stale copy", async () => {
   const line = "line L = segment(start: (0, 0), end: Operand)";
   const source = ["nui 1", "point Operand = coordinate(x: 4, y: 6)", line].join("\n");

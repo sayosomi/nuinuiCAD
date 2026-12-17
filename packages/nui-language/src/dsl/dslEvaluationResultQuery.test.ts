@@ -8,7 +8,7 @@ import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, doc
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot } from "./dslParser";
 import { parseDslCallStatement } from "./dslCallParser";
-import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
+import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslOrdinaryConstructionOperandEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
 import { queryDslLocalModuleRangeConstInstances, queryDslLocalRangeInspectionSite } from "./dslEvaluationResultQuery";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
@@ -2877,4 +2877,38 @@ it.each([
   expect(queryDslSegmentPointOperandEvaluationResult(doc, {
     line: prefix.length + 1, character: line.indexOf("Outer")
   })).toBeNull();
+});
+
+it("#2200 S9 requires an exact intersection slot and an independent required final line edge", () => {
+  const rows = ["nui 1", "group G {", "  line 𐐀L = segment(start: (0, 0), end: (100, 0))",
+    "  line Twin = segment(start: (0, 0), end: (100, 0))", "  line V = segment(start: (70, -10), end: (70, 10))",
+    "  point At = onLine(from: 𐐀L, distance: 20)", "  point Cross = intersection(line1: 𐐀L, line2: V)", "}"];
+  const doc = compiled(rows.join("\r\n"), true);
+  const read = (line: number, name: string, input = doc) =>
+    queryDslOrdinaryConstructionOperandEvaluationResult(input, { line, character: rows[line]!.indexOf(name) });
+  const target = read(6, "𐐀L");
+  const control = read(6, "V");
+  if (target?.consumerForm !== "intersection-line" || control?.consumerForm !== "intersection-line") {
+    throw new Error("expected the two independent line operands");
+  }
+  expect(target.lineId).not.toBe(control.lineId);
+  expect(read(6, "intersection")).toBeNull();
+  expect(read(6, "line1")).toBeNull();
+  expect(read(6, "line2")).toBeNull();
+  expect(read(5, "𐐀L")).toBeNull();
+  const graph = doc.typedDependencyGraph!;
+  const directByEndpointId = new Map(graph.directByEndpointId);
+  const key = `element:${target.elementId}`;
+  directByEndpointId.set(key, directByEndpointId.get(key)!.filter(edge =>
+    edge.to.kind !== "geometry-stage" || edge.to.ownerId !== target.lineId));
+  const isolated = { ...doc, typedDependencyGraph: { ...graph, directByEndpointId } };
+  expect(read(6, "𐐀L", isolated)).toBeNull();
+  expect(read(6, "V", isolated)).toEqual(control);
+
+  const elements = new Map(doc.sourceElementsByStatementIndex);
+  const cross = elements.get(target.statementIndex);
+  const twin = [...elements.values()].find(element => element.name === "Twin");
+  if (cross?.type !== "intersectionPoint" || !twin) throw new Error("expected the canonical intersection and alternate");
+  elements.set(target.statementIndex, { ...cross, line1Id: twin.id });
+  expect(read(6, "𐐀L", { ...doc, sourceElementsByStatementIndex: elements })).toBeNull();
 });

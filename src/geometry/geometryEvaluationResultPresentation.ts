@@ -1,4 +1,4 @@
-import type { DslDirectConstructionEvaluationResultTarget, DslMaterializedLinearOperandEvaluationResultTarget, DslMaterializedPointOperandEvaluationResultTarget, DslSegmentPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
+import type { DslDirectConstructionEvaluationResultTarget, DslIntersectionLineOperandEvaluationResultTarget, DslMaterializedLinearOperandEvaluationResultTarget, DslMaterializedPointOperandEvaluationResultTarget, DslSegmentPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
 import { geometryValueOccurrenceKey, transformationStageKey, type GeometryValueOccurrence, type DslDrawableEvaluationPublicationKind } from "@nuinuicad/nui-language";
 import { computedReferencePathValue } from "./numericExpressionsRuntime";
 import type { ComputedGeometry, ComputedGeometryValueArcLine, ComputedGeometryValuePolyline, EvaluationResult } from "./evaluationTypes";
@@ -187,6 +187,19 @@ const drawablePointOperandRows = (evaluation: EvaluationResult, elementId: strin
       evaluation.errors.some(error => error.elementId === elementId || error.elementId === pointId)) return null;
   return point?.kind === "point" && Number.isFinite(point.x) && Number.isFinite(point.y) &&
     point.x === input.x && point.y === input.y ? pointRows(point.x, point.y) : null;
+};
+
+export const intersectionLineOperandEvaluationResultRows = (
+  evaluation: EvaluationResult, target: DslIntersectionLineOperandEvaluationResultTarget
+): readonly DrawableResultRow[] | null => {
+  const { elementId, lineId } = target;
+  if (!currentDrawable(evaluation, elementId, ["point"])) return null;
+  const terminal = evaluation.preMutationGeometry?.get(elementId);
+  if (terminal?.kind !== "point" || terminal.elementId !== elementId ||
+      !Number.isFinite(terminal.x) || !Number.isFinite(terminal.y)) return null;
+  // The mandatory operands are proven by the compiler slot and its required
+  // edge. The successful terminal proves the slot resolved, not its line shape.
+  return drawableEvaluationResultRows(evaluation, lineId, ["line"]);
 };
 
 const otherConstructionPointOperandRows = (
