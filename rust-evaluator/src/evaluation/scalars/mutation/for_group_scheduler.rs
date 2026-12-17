@@ -862,10 +862,7 @@ impl ScalarMutationResolver<'_> {
                     }
                 }
                 let previous = state.geometry_value_binders.remove(&geometry_binding_id);
-                if let Some(member) = geometry_members
-                    .get_mut(context.iteration_index)
-                    .and_then(Option::take)
-                {
+                if let Some(member) = geometry_members.take_target(context.iteration_index) {
                     state
                         .geometry_value_binders
                         .insert(geometry_binding_id.clone(), member);

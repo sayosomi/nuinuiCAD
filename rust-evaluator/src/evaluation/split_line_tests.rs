@@ -165,6 +165,7 @@ fn split_consumes_selected_stage_and_publishes_near_side_to_drawable_owner() {
             )]),
         )]),
         geometry_collection_nodes: HashMap::new(),
+        optional_geometry_iteration_sources: Default::default(),
         geometry_value_binders: HashMap::new(),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),

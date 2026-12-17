@@ -92,6 +92,7 @@ export const useEvaluationEngine = (
   const geometryValueProgram = options.geometryValueProgram;
   const geometryInputTargetsByElementId = options.geometryInputTargetsByElementId;
   const geometryCollectionNodesByValueId = options.geometryCollectionNodesByValueId;
+  const optionalGeometryIterationSources = options.optionalGeometryIterationSources;
   const propertyBindingEntries = options.propertyBindingEntries;
   const numericBindingEntries = options.numericBindingEntries;
   const conditionalGroupConditionsByElementId = options.conditionalGroupConditionsByElementId;
@@ -120,6 +121,7 @@ export const useEvaluationEngine = (
       ...(geometryValueProgram?.length ? { geometryValueProgram } : {}),
       ...(geometryInputTargetsByElementId?.size ? { geometryInputTargetsByElementId } : {}),
       ...(geometryCollectionNodesByValueId?.size ? { geometryCollectionNodesByValueId } : {}),
+      ...(optionalGeometryIterationSources?.size ? { optionalGeometryIterationSources } : {}),
       ...(propertyBindingEntries?.length ? { propertyBindingEntries } : {}),
       ...(numericBindingEntries?.length ? { numericBindingEntries } : {}),
       ...(conditionalGroupConditionsByElementId?.size ? { conditionalGroupConditionsByElementId } : {}),
@@ -149,6 +151,7 @@ export const useEvaluationEngine = (
       geometryValueProgram,
       geometryInputTargetsByElementId,
       geometryCollectionNodesByValueId,
+      optionalGeometryIterationSources,
       propertyBindingEntries,
       numericBindingEntries,
       conditionalGroupConditionsByElementId,
@@ -185,6 +188,7 @@ export const useEvaluationEngine = (
       geometryCollectionNodesByValueId: geometryCollectionNodesByValueId
         ? Array.from(geometryCollectionNodesByValueId)
         : undefined,
+      optionalGeometryIterationSources: optionalGeometryIterationSources ? Array.from(optionalGeometryIterationSources) : undefined,
       statementIdByStatementIndex: statementIdByStatementIndex ? Array.from(statementIdByStatementIndex) : undefined,
       conditionalOwnerStatementIdByElementId: conditionalOwnerStatementIdByElementId
         ? Array.from(conditionalOwnerStatementIdByElementId) : undefined,
@@ -220,6 +224,7 @@ export const useEvaluationEngine = (
       geometryValueProgram,
       geometryInputTargetsByElementId,
       geometryCollectionNodesByValueId,
+      optionalGeometryIterationSources,
       moduleParameterOccurrenceRequests,
       statementIdByStatementIndex,
       conditionalOwnerStatementIdByElementId,
