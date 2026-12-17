@@ -3106,9 +3106,18 @@ it("#2468 D2 never mixes a different Module definition into the selected single 
   try {
     await ctx.run();
     expect(ctx.request).toHaveBeenCalledTimes(1);
-    expect(ctx.pickers[0]!.items).toMatchObject([
-      {label:"12",detail:"First · Iteration 1 (0)"},{label:"13",detail:"First · Iteration 2 (1)"}
+    expect(ctx.request.mock.calls[0]![0].inspectionSelector).toMatchObject({ mode: "moduleLoopBatch" });
+    const picker = ctx.pickers[0]!;
+    const ordinary = picker.items;
+    expect(ordinary).toMatchObject([
+      {label:"12",description:"= i + tag * 10 + 12",detail:"First · Iteration 1 (0)"},
+      {label:"13",description:"= i + tag * 10 + 12",detail:"First · Iteration 2 (1)"}
     ]);
+    picker.value = "First";
+    expect(picker.items).toBe(ordinary);
+    picker.value = "12";
+    expect(picker.items).toBe(ordinary);
+    expect(ctx.request).toHaveBeenCalledOnce();
     expect(mocks.clipboard).not.toHaveBeenCalled();
   } finally { rust.dispose(); }
 });

@@ -70,7 +70,7 @@ const sameCapture = (a: Capture, b: Capture) =>
 type ResultItem = vscode.QuickPickItem & { copy: string };
 type ReasonItem = vscode.QuickPickItem & { copy?: never };
 type Item = ResultItem | ReasonItem;
-type LoopInstance = { leafName: string; displayPath: string };
+type LoopInstance = { runtimeId: string; leafName: string; displayPath: string };
 
 // Success producers never construct native picker items or add a prefix.
 type SuccessRow = { valueLabel: string; explanation: string; rawCopy: string; documentationDetail?: string };
@@ -84,10 +84,17 @@ const displayText = (text: string): string => text
 
 const numberText = (number: number): string => Object.is(number, -0) ? "-0" : String(number);
 
-const publishableResult = (row: SuccessRow): ResultItem => ({
-  label: row.valueLabel, description: "= " + displayText(row.explanation), copy: row.rawCopy,
-  ...(row.documentationDetail ? { detail: displayText(row.documentationDetail) } : {})
-});
+const publishableResult = (row: SuccessRow, matchedInstanceName?: string): ResultItem => {
+  const equation = "= " + displayText(row.explanation);
+  return {
+    ...(matchedInstanceName === undefined ? { label: row.valueLabel, description: equation } : {
+      // Equal labels prevent native fuzzy ranking from moving a matching value ahead of earlier iterations.
+      label: displayText(matchedInstanceName), description: `${row.valueLabel} ${equation}`, alwaysShow: true
+    }),
+    copy: row.rawCopy,
+    ...(row.documentationDetail ? { detail: displayText(row.documentationDetail) } : {})
+  };
+};
 
 const successRowFor = (
   value: { kind: "number"; value: number } | { kind: "boolean"; value: boolean } | { kind: "string"; value: string },
@@ -362,7 +369,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       { kind: "reason"; detail: string }) => {
       let items: readonly Item[];
       if (publication.kind === "success") {
-        items = publication.rows.map(publishableResult);
+        items = publication.rows.map(row => publishableResult(row));
         ready = new Set(items);
         reason = undefined;
       } else {
@@ -393,8 +400,9 @@ export const registerVscodeShowEvaluationResultFeature = ({
       let nameFilter: string | undefined;
       const allRowIndexes = result.rows.map((_, index) => index);
       let rowIndexes = allRowIndexes;
+      const hasMultipleInstances = instances && new Set(instances.map(instance => instance.runtimeId)).size > 1;
       const rowsByLeaf = new Map<string, number[]>();
-      instances?.forEach(({ leafName }, index) => {
+      if (hasMultipleInstances) instances.forEach(({ leafName }, index) => {
         const indexes = rowsByLeaf.get(leafName);
         if (indexes) indexes.push(index);
         else rowsByLeaf.set(leafName, [index]);
@@ -410,7 +418,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
           const instance = instances?.[index];
           const prefix = instance ? `${instance.displayPath} · ` : "";
           const success = successRowFor(row.value, { expression });
-          const item = publishableResult({
+          visible.push(publishableResult({
             ...success,
             ...(distinguish ? { documentationDetail: row.path
               ? `${prefix}${text.iteration} ${row.path.map(step => step.ordinal + 1).join(" / ")} (${row.path.map((step, index, path) => index === path.length - 1 && row.member
@@ -418,12 +426,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
               : showOrdinalOnly ? `${prefix}${text.iteration} ${row.ordinal + 1}`
                 : `${prefix}${text.iteration} ${row.ordinal + 1} (${row.member
                   ? loopMemberLabel(row.member) : numberText(row.binder)})` } : {})
-          });
-          // Equal labels prevent native fuzzy ranking from moving a matching value ahead
-          // of earlier iterations. Copy still carries only the underlying raw value.
-          visible.push(nameFilter === undefined ? item : {
-            ...item, label: displayText(nameFilter), description: `${item.label} ${item.description}`, alwaysShow: true
-          });
+          }, nameFilter));
         }
         more = visible.length < rowIndexes.length ? { label: text.more, alwaysShow: true } : undefined;
         ready = new Set(visible);
@@ -433,7 +436,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
         picker.activeItems = visible.slice(first, first + 1);
       };
       showNextPage = () => isCurrent() ? publishNextPage() : close();
-      if (!instances) return showNextPage();
+      if (!hasMultipleInstances) return showNextPage();
       const applyNameFilter = (input: string, initial = false) => {
         if (!isCurrent()) return close();
         const query = input.trim();
@@ -609,7 +612,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       for (const child of result.results) {
         const runtimeId = child.selector.moduleInstanceId;
         const path = runtimeId ? snapshots.get(runtimeId)?.instancePath : undefined;
-        if (!path?.length) return setReason(text.noValue);
+        if (!runtimeId || !path?.length) return setReason(text.noValue);
         const names: string[] = [];
         for (let length=1; length<=path.length; length++) {
           const id = materializedRuntimeElementId("moduleInstance",path.slice(0,length));
@@ -620,7 +623,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
           if (!name) return setReason(text.noValue);
           names.push(name);
         }
-        instancesByChild.push({ leafName: names.at(-1)!, displayPath: names.join(" / ") });
+        instancesByChild.push({ runtimeId, leafName: names.at(-1)!, displayPath: names.join(" / ") });
       }
       const ordered = orderedModuleLoopBatchRows(result);
       return setLoopResults({...result, rows: ordered.map(entry => entry.row)}, target.expression,
