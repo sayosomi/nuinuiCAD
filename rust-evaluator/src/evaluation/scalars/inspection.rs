@@ -1684,6 +1684,7 @@ pub(crate) struct InspectionFrame {
     byte_limit: usize,
     exhausted: bool,
     loop_occurrence: bool,
+    borrowed_loop_index: bool,
     reach_only: bool,
     loop_target_observed: Option<bool>,
 }
@@ -1832,12 +1833,18 @@ impl InspectionFrame {
         root: &Node,
         state: &EvaluationState,
         budget: &OccurrenceBudget,
+        direct_generated_property: bool,
     ) -> Option<Self> {
         let lane = if selector.mode == InspectionMode::Ordinary {
             InspectionLane::Ordinary
         } else {
             InspectionLane::OrderedLocal
         };
+        let generated_state = (direct_generated_property
+            && selector.mode == InspectionMode::Ordered
+            && selector.target_path.first() == Some(&Role::Index)
+            && generated_geometry_property_index(root).is_some())
+        .then_some(state);
         Self::with_address(
             selector.root_span,
             &selector.target_path,
@@ -1845,7 +1852,7 @@ impl InspectionFrame {
             root,
             drawable_provenance(state),
             None,
-            None,
+            generated_state,
             lane,
             budget.nodes,
             Some(budget),
@@ -1875,8 +1882,11 @@ impl InspectionFrame {
             None
         };
         let allow_indexed_geometry = allow_optional && budget.is_none();
+        // A budgeted caller can only pass generated_state for the direct
+        // generated-property index. It does not authorize any nested carrier.
+        let bounded_property = budget.is_some() && generated_state.is_some();
         let mut prove_generated = generated_state
-            .filter(|_| allow_optional && budget.is_none())
+            .filter(|_| allow_optional)
             .map(generated_template_provenance);
         let allow_indexed_property = budget.is_none()
             && matches!(
@@ -1912,10 +1922,14 @@ impl InspectionFrame {
                 limit_exceeded();
                 return None;
             }
-            let generated_index = prove_generated.as_mut().and_then(|prove| {
-                let (template, index) = generated_geometry_property_index(node)?;
-                prove(template).then_some(index)
-            });
+            let generated_here = !bounded_property || std::ptr::eq(node, root);
+            let generated_index = prove_generated
+                .as_mut()
+                .filter(|_| generated_here)
+                .and_then(|prove| {
+                    let (template, index) = generated_geometry_property_index(node)?;
+                    prove(template).then_some(index)
+                });
             let (span, ty, children) = shape(
                 node,
                 ordinary_numeric,
@@ -1925,7 +1939,7 @@ impl InspectionFrame {
                 allow_indexed_property,
                 prove_carry.is_some(),
                 generated_index,
-                prove_generated.is_some(),
+                !bounded_property && prove_generated.is_some(),
             )?;
             let prohibited_transform_node = matches!(lane, InspectionLane::Transformation)
                 && match node {
@@ -1948,6 +1962,7 @@ impl InspectionFrame {
                         prove_carry,
                         prove_generated
                             .as_mut()
+                            .filter(|_| !bounded_property)
                             .map(|prove| prove as &mut dyn FnMut(&str) -> bool),
                     ))
                 || control_witnesses.contains_key(&identity(node))
@@ -2077,6 +2092,7 @@ impl InspectionFrame {
             byte_limit,
             exhausted: false,
             loop_occurrence: budget.is_some(),
+            borrowed_loop_index: bounded_property,
             reach_only: false,
             loop_target_observed: None,
         })
@@ -2098,6 +2114,7 @@ impl InspectionFrame {
             byte_limit: 0,
             exhausted: false,
             loop_occurrence: true,
+            borrowed_loop_index: generated_geometry_property_index(root).is_some(),
             reach_only: true,
             loop_target_observed: None,
         })
@@ -2187,6 +2204,17 @@ impl InspectionFrame {
                 .filter(|witness| witness.is_none())
                 .count();
         (unfilled, self.byte_limit.saturating_sub(self.retained))
+    }
+
+    pub(super) fn borrowed_loop_index_target(&self) -> Option<usize> {
+        self.borrowed_loop_index.then_some(self.target)
+    }
+
+    pub(super) fn observe_borrowed_loop_reach(&mut self, succeeded: bool, overflow: bool) {
+        if self.borrowed_loop_index {
+            self.loop_target_observed = Some(succeeded);
+            self.exhausted |= overflow;
+        }
     }
 
     pub(crate) fn is_loop_occurrence(&self) -> bool {

@@ -2323,4 +2323,36 @@ fn generated_builtin_commits_only_the_original_borrow_after_deferral() {
         [(true, observed_number(1.0)), (false, observed_number(20.0))]
     );
     assert_eq!(environment.attempts.get(), 2);
+
+    // Repeat the exact borrowed route after the prefix budget is exhausted.
+    // A deferred attempt may witness an index, but it cannot publish reach
+    // and no nested value is retained after a successful replay either.
+    environment.ready.set(false);
+    environment.pending.set(false);
+    environment.attempts.set(0);
+    let mut execution = ExpressionEvaluation::new(&root);
+    let mut observed = Vec::new();
+    let mut reaches = Vec::new();
+    let mut resume = |observed: &mut Vec<(bool, ScalarEvaluation)>,
+                      reaches: &mut Vec<(bool, bool)>| {
+        execution.resume_with_bounded_loop_index_observer(
+            &environment,
+            &mut |node, result| observed.push((ptr::eq(node, index), result.clone())),
+            &|| (0, 0),
+            ptr::from_ref(index) as usize,
+            &mut |success, overflow| reaches.push((success, overflow)),
+        )
+    };
+    assert!(resume(&mut observed, &mut reaches).is_none());
+    assert!(observed.is_empty());
+    assert!(reaches.is_empty());
+    environment.pending.set(false);
+    environment.ready.set(true);
+    assert_eq!(
+        resume(&mut observed, &mut reaches),
+        Some(observed_number(20.0))
+    );
+    assert_eq!(observed, [(false, observed_number(20.0))]);
+    assert_eq!(reaches, [(true, true)]);
+    assert_eq!(environment.attempts.get(), 2);
 }

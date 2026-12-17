@@ -2735,6 +2735,87 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
     } finally { await rust.dispose(); }
   });
 
+  it.each([
+    { read: "H[j]#length", token: "j", description: "j", path: ["index"], values: ["0", "1"] },
+    { read: "H[0 + 1]#length", token: "+", description: "0 + 1", path: ["index"], values: ["1", "1"] },
+    { read: "H[0 + 1]#length", token: "0", description: "0", path: ["index", "left"], values: ["0", "0"] },
+    { read: "H[0 + 1]#length", token: "1", description: "1", path: ["index", "right"], values: ["1", "1"] },
+  ])("shows the exact generated-property index $token for $read", async ({ read, token, description, path, values }) => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const body = suffix(read);
+      const { fixture, run, request, pickers, payload } = setup([...generated, ...body].join("\n"), "en", true, true, true);
+      request.mockImplementation(async input => {
+        const native = await rust.evaluateInput(input);
+        expect(native.localLoopInspectionResult).toEqual(payload(input).localLoopInspectionResult);
+        return native;
+      });
+      fixture.editor.selection.active = { line: generated.length + 1,
+        character: body[1]!.indexOf(token, body[1]!.indexOf("H[")) };
+      await run();
+      expect(request).toHaveBeenCalledOnce();
+      expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
+        mode: "localRange", selector: { selected: { kind: "const-expression",
+          targetPath: path.map(role => ({ role })) },
+          requiresExecutionOrdering: true }
+      });
+      expect(pickers).toHaveLength(1);
+      const picker = pickers[0]!;
+      expect(picker.items).toMatchObject(values.map((label, index) => ({
+        label, description: "= " + description, detail: "Iteration " + (index + 1) + " (" + index + ")"
+      })));
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+      picker.select(1);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(values[1]);
+    } finally { await rust.dispose(); }
+  });
+
+  it("distinguishes a reached borrowed index after the node budget is exhausted", async () => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const index = [...Array<string>(20).fill("0"), "1"].join(" + ");
+      const source = [...generated, ...suffix("H[" + index + "]#length")];
+      source[generated.length] = "for j in range(min: 0, max: 999, step: 1) {";
+      const { fixture, run, request, pickers, payload } = setup(source.join("\n"), "en", true, true, true);
+      let ts: ReturnType<typeof payload>["localLoopInspectionResult"];
+      let native: typeof ts;
+      request.mockImplementation(async input => {
+        const output = await rust.evaluateInput(input);
+        native = output.localLoopInspectionResult;
+        ts = payload(input).localLoopInspectionResult;
+        return output;
+      });
+      fixture.editor.selection.active = { line: generated.length + 1,
+        character: source[generated.length + 1]!.lastIndexOf("+") };
+      await run();
+      expect(request).toHaveBeenCalledOnce();
+      // 21 literals + 20 additions + the property root + row identity.
+      const nodesPerRow = 43;
+      const retained = Math.floor(20_000 / nodesPerRow);
+      for (const receipt of [ts, native]) {
+        expect(receipt).toMatchObject({ status: "truncated", failed: false, unreached: false });
+        expect(receipt?.rows).toHaveLength(retained);
+        expect(receipt?.rows.at(-1)).toMatchObject({
+          ordinal: retained - 1, nodes: nodesPerRow, value: { kind: "number", value: 1 }
+        });
+        expect(receipt!.nodeCount).toBeGreaterThanOrEqual(retained * nodesPerRow);
+        expect(receipt!.nodeCount).toBeLessThanOrEqual(20_000);
+      }
+      expect(native?.rows).toEqual(ts?.rows);
+      const picker = pickers[0]!;
+      expect(picker.items[20]).toMatchObject({ label: "More…" });
+      picker.select(20);
+      picker.accept();
+      expect(request).toHaveBeenCalledOnce();
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    } finally { await rust.dispose(); }
+  });
+
   it("does not admit a generated builtin that reads a dynamic index", async () => {
     const { fixture, run, request, pickers } = setup([...generatedPoints, ...suffix("distance(G[j], Anchor)")].join("\n"),
       "en", true, true, true);

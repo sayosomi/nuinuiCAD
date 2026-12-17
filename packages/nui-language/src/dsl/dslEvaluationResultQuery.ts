@@ -2406,30 +2406,32 @@ export const queryDslLocalRangeInspectionSite = (
   // Name selection consumes the exact typed value already witnessed at
   // ordered Exit. Child selections still require their own observation proof.
   const initializer = statement.payloadSpans.initializer;
-  const boundedDirectName = onName && !ancestor && !collection && !lexical && !header.enclosing &&
+  const boundedDirect = !ancestor && !collection && !lexical && !header.enclosing &&
     version.control.kind === "forGroup" && bindingVersions.requiresExecutionOrdering === true &&
     version.declaredType.kind === "number" && root.type?.kind === "number" &&
     initializer.end - initializer.start <= maxInspectionBytes &&
     root.span.start >= initializer.start && root.span.end <= initializer.end;
-  const directCall = boundedDirectName && root.kind === "call" && root.args.length < maxInspectionNodes ? root : undefined;
+  const directCall = boundedDirect && onName && root.kind === "call" && root.args.length < maxInspectionNodes ? root : undefined;
   const generatedArguments = directCall?.args.flatMap(arg =>
     arg.kind !== "scalar" && arg.target?.kind === "forGroupOccurrence" ? [arg.target] : []) ?? [];
   const fixedGeneratedCall = generatedArguments.length > 0 && generatedArguments.every(({ index }) =>
     index?.kind === "numberLiteral" && Number.isSafeInteger(index.value) && index.value >= 0);
   const finalizedCarryCall = generatedArguments.length === 0 && directCall?.args.some(
     arg => arg.kind !== "scalar" && arg.target?.kind === "geometryCarry");
-  const geometryProof = boundedDirectName && (root.kind === "geometryProperty" || fixedGeneratedCall || finalizedCarryCall)
+  const geometryProof = boundedDirect && (root.kind === "geometryProperty" || fixedGeneratedCall || finalizedCarryCall)
     ? sourceCollectionInspectionProof(compiled, statementId, { statementIndex: site.start, ownerStatementId, scopeId })
     : undefined;
-  const provedName = root.kind === "geometryProperty" &&
-    (geometryProof?.generatedProperty(root) || geometryProof?.escapedCarryProperty(root));
+  const generatedProperty = root.kind === "geometryProperty" && geometryProof?.generatedProperty(root);
+  const provedName = onName && root.kind === "geometryProperty" &&
+    (generatedProperty || geometryProof?.escapedCarryProperty(root));
+  const childProof = !onName && generatedProperty ? geometryProof : undefined;
   const callProof = fixedGeneratedCall || finalizedCarryCall ? geometryProof : undefined;
   const selection = provedName ? { node: root, tokenSpan: statement.nameSpan, path: [] }
     : selectionForInitializer(compiled, site.logical.logicalText, initializer, root,
       onName ? { caret: site.local, labelSpan: statement.nameSpan } : site.local,
-      callProof ? sourceDrawableProof(compiled) : undefined, false, undefined, undefined, callProof);
+      callProof ? sourceDrawableProof(compiled) : undefined, false, undefined, undefined, callProof ?? childProof);
   const valueType = selection?.node.type?.kind;
-  if (!selection || !primitive(valueType)) return null;
+  if (!selection || !primitive(valueType) || childProof && selection.path[0]?.role !== "index") return null;
   const token = projectToken(onName ? statement.nameSpan : selection.tokenSpan);
   if (!token) return null;
   return {

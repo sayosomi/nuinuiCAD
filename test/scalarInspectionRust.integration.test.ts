@@ -5961,8 +5961,8 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
   });
 
   const nested = [
-    "nui 1", "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
-    "  for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+    "nui 1", "for i in range(min: 0, max: 1, step: 1) {",
+    "  for j in range(min: 0, max: 1, step: 1) {",
     "    point P = coordinate(x: i * 10 + j, y: 5)",
     "    point Q = coordinate(x: i * 10 + j, y: 5)", "  }", "}",
     "const first: number = P[0]#x", "const last: number = P[3]#x",

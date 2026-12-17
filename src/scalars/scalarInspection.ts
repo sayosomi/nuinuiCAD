@@ -315,6 +315,7 @@ export const createScalarInspectionCapture = (
     onExhausted: () => void;
     onTarget?: (root: TypedScalarExpression, target: TypedScalarExpression) => void;
     onTargetEvaluation?: (evaluation: ScalarEvaluation) => void;
+    generatedPropertyRoot?: TypedScalarExpression;
   },
   publishedEscapedCarry?: (bindingId: string, consumerOrder: number) => boolean
 ): ScalarInspectionCapture => {
@@ -376,8 +377,9 @@ export const createScalarInspectionCapture = (
       const childrenByNode = new Map<TypedScalarExpression, readonly Child[]>();
       const generatedIndices = new Map<ScalarExpressionResolvedGeometryTarget, TypedScalarExpression>();
       const pending = [root];
-      const proveDrawable = root.type?.kind === "number" ? runtimeDrawableProof(elements) : undefined;
-      const proveGenerated = allowOptional && !limits && selector.mode === "ordered"
+      const boundedGeneratedProperty = limits?.generatedPropertyRoot === root && root.kind === "geometryProperty";
+      const proveDrawable = root.type?.kind === "number" && !boundedGeneratedProperty ? runtimeDrawableProof(elements) : undefined;
+      const proveGenerated = allowOptional && (!limits || boundedGeneratedProperty) && selector.mode === "ordered"
         ? runtimeGeneratedTemplateProof(elements) : undefined;
       const controlWitnesses = new Map<TypedScalarExpression, { present: boolean } | { choice: string } | null>();
       while (pending.length) {
@@ -394,7 +396,8 @@ export const createScalarInspectionCapture = (
         if (selector.ownerKind === "drawableNumeric" && !isStaticDrawableNumericInspectionNode(node) ||
             selector.mode === "transformation" && !isStaticTransformationNumericInspectionNode(node)) return undefined;
         const children = childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits,
-          selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional), proveCarry, proveGenerated);
+          selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional), proveCarry,
+          boundedGeneratedProperty && node !== root ? undefined : proveGenerated);
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;
         const witness = node.kind === "valueMatch" ? node.scrutinee :

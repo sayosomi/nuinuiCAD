@@ -519,6 +519,11 @@ where
 pub(crate) type ExpressionObserver<'node, 'callback> =
     dyn FnMut(&'node TypedScalarExpression, &ScalarEvaluation) + 'callback;
 
+struct BorrowedIndexReach<'callback> {
+    target: usize,
+    on_commit: &'callback mut dyn FnMut(bool, bool),
+}
+
 pub(super) fn evaluate_typed_expression_with_local_binding<'node>(
     node: &'node TypedScalarExpression,
     environment: &(impl ScalarEvaluationEnvironment + ?Sized),
@@ -544,7 +549,7 @@ pub(crate) fn evaluate_typed_expression_internal<'node>(
     observer: Option<&mut ExpressionObserver<'node, '_>>,
 ) -> ScalarEvaluation {
     ExpressionEvaluation::new(node)
-        .run(environment, observer, None, false)
+        .run(environment, observer, None, None, false)
         .expect("ordinary expression evaluation does not suspend")
 }
 
@@ -569,7 +574,7 @@ impl<'a> ExpressionEvaluation<'a> {
         &mut self,
         environment: &impl ScalarEvaluationEnvironment,
     ) -> Option<ScalarEvaluation> {
-        self.run(environment, None, None, true)
+        self.run(environment, None, None, None, true)
     }
 
     pub(crate) fn resume_with_observer<F>(
@@ -580,7 +585,7 @@ impl<'a> ExpressionEvaluation<'a> {
     where
         F: FnMut(&TypedScalarExpression, &ScalarEvaluation),
     {
-        self.run(environment, Some(observer), None, true)
+        self.run(environment, Some(observer), None, None, true)
     }
 
     pub(super) fn resume_with_bounded_nested_observer<F>(
@@ -592,7 +597,30 @@ impl<'a> ExpressionEvaluation<'a> {
     where
         F: FnMut(&TypedScalarExpression, &ScalarEvaluation),
     {
-        self.run(environment, Some(observer), Some(remaining), true)
+        self.run(environment, Some(observer), Some(remaining), None, true)
+    }
+
+    pub(super) fn resume_with_bounded_loop_index_observer<F>(
+        &mut self,
+        environment: &impl ScalarEvaluationEnvironment,
+        observer: &mut F,
+        remaining: &dyn Fn() -> (usize, usize),
+        target: usize,
+        reached: &mut dyn FnMut(bool, bool),
+    ) -> Option<ScalarEvaluation>
+    where
+        F: FnMut(&TypedScalarExpression, &ScalarEvaluation),
+    {
+        self.run(
+            environment,
+            Some(observer),
+            Some(remaining),
+            Some(BorrowedIndexReach {
+                target,
+                on_commit: reached,
+            }),
+            true,
+        )
     }
 
     fn run(
@@ -600,6 +628,7 @@ impl<'a> ExpressionEvaluation<'a> {
         environment: &dyn ScalarEvaluationEnvironment,
         mut observer: Option<&mut ExpressionObserver<'a, '_>>,
         remaining_nested: Option<&dyn Fn() -> (usize, usize)>,
+        mut borrowed_reach: Option<BorrowedIndexReach<'_>>,
         suspend: bool,
     ) -> Option<ScalarEvaluation> {
         let mut work = std::mem::take(&mut self.work);
@@ -634,6 +663,7 @@ impl<'a> ExpressionEvaluation<'a> {
             // not the outer capture, until the work item is known to commit.
             // One entry per visited node in the existing bounded expression.
             let mut arm_observations = Vec::new();
+            let mut reached_target = None;
             match item {
                 EvalWork::Eval(node) => {
                     if observer.is_some() {
@@ -645,8 +675,17 @@ impl<'a> ExpressionEvaluation<'a> {
                         let (nodes_remaining, bytes_remaining) = remaining();
                         let mut scratch_bytes = 0usize;
                         let mut overflow = false;
+                        let mut reached = None;
+                        let target = borrowed_reach.as_ref().map(|reach| reach.target);
                         let mut collect =
                             |node: &'a TypedScalarExpression, evaluation: &ScalarEvaluation| {
+                                // Reach is a single status bit, not another
+                                // retained value; keep observing it after the
+                                // value scratch budget has already been used.
+                                if target == Some(std::ptr::from_ref(node) as usize) {
+                                    reached =
+                                        Some(matches!(evaluation, ScalarEvaluation::Ok { .. }));
+                                }
                                 if overflow {
                                     return;
                                 }
@@ -680,8 +719,13 @@ impl<'a> ExpressionEvaluation<'a> {
                             &mut output,
                             observer.is_some().then_some(&mut collect),
                         );
-                        if overflow || !matches!(output.last(), Some(ScalarEvaluation::Ok { .. })) {
+                        let committed_value =
+                            matches!(output.last(), Some(ScalarEvaluation::Ok { .. }));
+                        if overflow || !committed_value {
                             arm_observations.clear();
+                        }
+                        if committed_value {
+                            reached_target = reached.map(|succeeded| (succeeded, overflow));
                         }
                     } else {
                         eval_node(
@@ -973,6 +1017,11 @@ impl<'a> ExpressionEvaluation<'a> {
                 for (node, result) in arm_observations {
                     observer(node, &result);
                 }
+            }
+            if let (Some((succeeded, overflow)), Some(reach)) =
+                (reached_target, borrowed_reach.as_mut())
+            {
+                (reach.on_commit)(succeeded, overflow);
             }
         }
 

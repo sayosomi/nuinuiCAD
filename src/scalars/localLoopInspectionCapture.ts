@@ -1,4 +1,4 @@
-import type { DslLocalRangeInspectionSite, ScalarEvaluation, ScalarValue, TypedScalarExpression } from "@nuinuicad/nui-language";
+import type { CadElement, DslLocalRangeInspectionSite, ScalarEvaluation, ScalarValue, TypedScalarExpression } from "@nuinuicad/nui-language";
 import { createScalarInspectionCapture, type ScalarInspectionCapture, type ScalarInspectionFrame } from "./scalarInspection";
 
 const rowLimit = 1_000;
@@ -167,7 +167,8 @@ type SelectedExpression = Extract<LocalLoopInspectionSelector["selected"], { kin
 type ReachIdentity = { root: TypedScalarExpression; target: TypedScalarExpression };
 export const createLocalLoopExpressionProbe = (
   selected: SelectedExpression, route: Route, budget: { nodes: number; bytes: number } | undefined,
-  index: { target?: ReachIdentity }
+  index: { target?: ReachIdentity },
+  generatedProperty?: { root: TypedScalarExpression; elements: ReadonlyMap<string, CadElement> }
 ) => {
   let nodes = 0;
   let exhausted = !budget;
@@ -180,8 +181,8 @@ export const createLocalLoopExpressionProbe = (
     rootSpan: selected.rootSpan, targetSpan: selected.targetSpan, targetPath: selected.targetPath,
     ...(route === "ordered" ? { mode: "ordered", versionId: selected.statementId, statementId: selected.statementId }
       : { mode: "ordinary" })
-  }, undefined, {
-    ...budget, onNode: () => { nodes++; }, onExhausted: () => { exhausted = true; },
+  }, generatedProperty?.elements, {
+    ...budget, generatedPropertyRoot: generatedProperty?.root, onNode: () => { nodes++; }, onExhausted: () => { exhausted = true; },
     onTarget: (root, target) => { index.target = { root, target }; witnessed = true; },
     onTargetEvaluation: mark
   }) : undefined;
@@ -204,6 +205,17 @@ export const createLocalLoopExpressionProbe = (
       acceptedLightweight = false;
       lightweight = {
         observe: (node, evaluation) => { if (node === known.target) mark(evaluation); },
+        ...(generatedProperty?.root === known.root ? {
+          geometryPropertyLookup: (property, lookup) => {
+            if (property !== known.root) return lookup();
+            let reached: ScalarEvaluation | undefined;
+            const result = lookup((node, evaluation) => {
+              if (node === known.target) reached = evaluation;
+            });
+            if (result.status === "ok" && reached) mark(reached);
+            return result;
+          }
+        } : {}),
         finish: () => null,
         occurrenceValue: () => undefined,
         targetWasReached: () => hit !== "unreached"

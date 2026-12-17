@@ -9,7 +9,7 @@ use crate::evaluation::conditional_dependency_runtime::ConditionalDependencyGrap
 use crate::evaluation::for_group::PreparedForGroupIterations;
 use crate::evaluation::geometry_value_runtime::evaluate_geometry_value_program_parts;
 use crate::evaluation::scalar_expression_runtime::{
-    evaluate_document_typed_expression, lookup_for_group_geometry_property,
+    evaluate_document_typed_expression, lookup_for_group_geometry_property_observed,
     lookup_geometry_property, lookup_geometry_value_binder_property,
     lookup_geometry_value_property, resolve_for_group_geometry_builtin_target,
     resolve_for_group_geometry_carry_target, ForGroupGeometryPropertyRequest,
@@ -1175,9 +1175,24 @@ impl ScalarMutationResolver<'_> {
                     locals,
                 };
                 if let Some(frame) = witness.as_deref_mut() {
-                    execution.resume_with_observer(&lookup, &mut |node, result| {
-                        frame.observe(node, result)
-                    })
+                    if let Some(target) = frame.borrowed_loop_index_target() {
+                        let frame = std::cell::RefCell::new(frame);
+                        execution.resume_with_bounded_loop_index_observer(
+                            &lookup,
+                            &mut |node, result| frame.borrow_mut().observe(node, result),
+                            &|| frame.borrow().remaining_observation_budget(),
+                            target,
+                            &mut |succeeded, overflow| {
+                                frame
+                                    .borrow_mut()
+                                    .observe_borrowed_loop_reach(succeeded, overflow)
+                            },
+                        )
+                    } else {
+                        execution.resume_with_observer(&lookup, &mut |node, result| {
+                            frame.observe(node, result)
+                        })
+                    }
                 } else {
                     execution.resume(&lookup)
                 }
@@ -2274,23 +2289,7 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
         target_source_order: f64,
         property_type: &ScalarType,
     ) -> ScalarEvaluation {
-        // The shared lookup evaluates the typed index again. Supply the same
-        // local/iteration bindings that a direct scalar read uses.
-        let iteration = self.resolver.for_group_binding_resolver(self.environment);
-        let with_locals =
-            self.locals.map(
-                |local_bindings| ForGroupExecutionBindingResolverWithLocals {
-                    resolver: &iteration,
-                    local_bindings,
-                },
-            );
-        let index_resolver: &dyn ScalarDocumentBindingResolver = match &with_locals {
-            Some(resolver) => resolver,
-            None => &iteration,
-        };
-        lookup_for_group_geometry_property(
-            self.state,
-            index_resolver,
+        self.lookup_frame_geometry_property(
             ForGroupGeometryPropertyRequest {
                 current_element_ids: None,
                 template_element_id,
@@ -2302,6 +2301,34 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
                 current_source_order: Some(self.source_order as f64),
                 property_type,
             },
+            None,
+        )
+    }
+
+    fn lookup_for_group_geometry_property_observed<'node>(
+        &self,
+        template_element_id: &str,
+        index: &'node super::super::types::TypedScalarExpression,
+        point_key: Option<&str>,
+        stage_path: Option<&[String]>,
+        property: &str,
+        target_source_order: f64,
+        property_type: &ScalarType,
+        observer: &mut super::super::expression_evaluator::ExpressionObserver<'node, '_>,
+    ) -> ScalarEvaluation {
+        self.lookup_frame_geometry_property(
+            ForGroupGeometryPropertyRequest {
+                current_element_ids: None,
+                template_element_id,
+                index: Some(index),
+                point_key,
+                stage_path,
+                property,
+                target_source_order,
+                current_source_order: Some(self.source_order as f64),
+                property_type,
+            },
+            Some(observer),
         )
     }
 
@@ -2318,5 +2345,29 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
             self.source_order as f64,
             target,
         )
+    }
+}
+
+impl ForGroupExecutionEvaluationEnvironment<'_, '_> {
+    fn lookup_frame_geometry_property<'node>(
+        &self,
+        request: ForGroupGeometryPropertyRequest<'_, 'node>,
+        observer: Option<&mut super::super::expression_evaluator::ExpressionObserver<'node, '_>>,
+    ) -> ScalarEvaluation {
+        // The shared lookup evaluates the typed index again. Supply the same
+        // local/iteration bindings that a direct scalar read uses.
+        let iteration = self.resolver.for_group_binding_resolver(self.environment);
+        let with_locals =
+            self.locals.map(
+                |local_bindings| ForGroupExecutionBindingResolverWithLocals {
+                    resolver: &iteration,
+                    local_bindings,
+                },
+            );
+        let index_resolver: &dyn ScalarDocumentBindingResolver = match &with_locals {
+            Some(resolver) => resolver,
+            None => &iteration,
+        };
+        lookup_for_group_geometry_property_observed(self.state, index_resolver, request, observer)
     }
 }

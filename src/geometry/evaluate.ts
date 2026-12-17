@@ -3354,7 +3354,13 @@ export const evaluateElements = (
                 ...(localConst?.kind === "const-expression" ? {
                   captureForFrame: () => {
                     const budget = localLoopCapture.budgetForNext();
-                    expressionProbe = reachIndex ? createLocalLoopExpressionProbe(localConst, "ordered", budget, reachIndex) : undefined;
+                    const root = selectedVersion.initializer;
+                    const generatedProperty = !localLoopAncestors && !localLoopRequest?.collection && !lexical &&
+                      localConst.targetPath[0]?.role === "index" && root?.kind === "geometryProperty" &&
+                      root.forGroupOccurrenceTemplateElementId !== undefined
+                      ? { root, elements: elementsById } : undefined;
+                    expressionProbe = reachIndex
+                      ? createLocalLoopExpressionProbe(localConst, "ordered", budget, reachIndex, generatedProperty) : undefined;
                     return expressionProbe?.capture;
                   }
                 } : {}),

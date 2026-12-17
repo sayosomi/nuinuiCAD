@@ -869,7 +869,17 @@ impl LocalLoopInspection {
             bytes,
             exhausted: std::cell::Cell::new(false),
         };
-        match InspectionFrame::for_loop_occurrence(&address.selector, root, state, &budget) {
+        let direct_generated_property = self.ordered_document
+            && self.ancestor.is_none()
+            && self.collection.is_none()
+            && address.lexical.is_none();
+        match InspectionFrame::for_loop_occurrence(
+            &address.selector,
+            root,
+            state,
+            &budget,
+            direct_generated_property,
+        ) {
             Some(frame) => {
                 self.reach_identity.set(Some(frame.loop_target_identity()));
                 LocalProbe::Frame(frame)

@@ -576,10 +576,10 @@ export const createIncrementalLinearMutationEvaluator = (
   const evaluateFrameExpression = (
     expression: TypedScalarExpression, sourceOrder: number,
     locals?: ReadonlyMap<BindingId, ScalarEvaluation>,
-    onExpressionEvaluated?: import("./scalarInspection").ScalarInspectionFrame["observe"]
+    inspectionFrame?: import("./scalarInspection").ScalarInspectionFrame
   ): ScalarEvaluation =>
     evaluateTypedExpression(expression, {
-      ...(onExpressionEvaluated ? { onExpressionEvaluated } : {}),
+      ...(inspectionFrame ? { onExpressionEvaluated: inspectionFrame.observe } : {}),
       ...(collectionResolver ? collectionResolver.environmentFor(sourceOrder) : {}),
       lookupBinding: bindingId => locals?.get(bindingId) ?? resolveCurrent(bindingId),
       ...(resolveCollectionLength ? {
@@ -587,7 +587,12 @@ export const createIncrementalLinearMutationEvaluator = (
           resolveCollectionLength(collectionValueId, sourceOrder) ??
           collectionResolver?.environmentFor(sourceOrder).lookupCollectionLength?.(collectionValueId)
       } : {}),
-      ...(resolveGeometryProperty ? { lookupGeometryProperty: (reference) => resolveGeometryProperty(reference, sourceOrder) } : {}),
+      ...(resolveGeometryProperty ? {
+        lookupGeometryProperty: inspectionFrame?.geometryPropertyLookup
+          ? reference => inspectionFrame.geometryPropertyLookup!(reference, observeIndex =>
+              resolveGeometryProperty(reference, sourceOrder, observeIndex))
+          : reference => resolveGeometryProperty(reference, sourceOrder)
+      } : {}),
       ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, sourceOrder) } : {})
     });
 
@@ -609,7 +614,7 @@ export const createIncrementalLinearMutationEvaluator = (
     }, version.initializer) : undefined;
     const evaluation = version.initialState.kind === "poisoned" || !version.initializer
       ? poisoned(version)
-      : resultForDeclaredType(evaluateFrameExpression(version.initializer, version.sourceOrder, undefined, witness?.observe), version.declaredType);
+      : resultForDeclaredType(evaluateFrameExpression(version.initializer, version.sourceOrder, undefined, witness), version.declaredType);
     if (witness) capture?.accept(witness, evaluation.status === "ok");
     const isLoopLocal = version.control.ownerChain.length > 0;
     if (isLoopLocal) {
