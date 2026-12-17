@@ -10,7 +10,8 @@ export type GraphUnassignedReferenceTarget = {
   geometryInterface: "point" | "line" | "path";
   role: "geometry" | "endpoint";
   range: { from: number; to: number };
-  phase?: "extendHeader" | "extendPoint";
+  phase?: "stageHeader" | "stagePoint";
+  stageOrdinal?: number;
   structuredSlot?: { index: number; field?: "point" | "source"; name?: string };
   exampleInstanceIds?: readonly string[];
 };

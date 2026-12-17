@@ -134,6 +134,12 @@ including eligible points defined later in the file. Either order works.
 The affected segment and dependent geometry are not shown as current until
 the stage is complete.
 
+For a single ordinary root `move` or `mirrorMove` stage on straight segments,
+a marker may stand in for the target, one target-list item, or either of the
+operation's two named point operands. For example, in
+`move [Guide, <?>](from: <?>, to: Destination)`, a pick fills only its selected
+slot. The other list items keep their order, including repeated targets.
+
 The same marker can be used for required single-geometry arguments in a
 Module call resolved in the same file or through a saved import. It also
 works in the supported single-geometry and structured slots of a same-file

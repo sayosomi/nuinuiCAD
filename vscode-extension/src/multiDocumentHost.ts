@@ -1,4 +1,4 @@
-import { extendPhaseSlotForPick } from "../../src/vscode/referencePickDraftExecution";
+import { rootStageSlotForPick } from "../../src/vscode/referencePickDraftExecution";
 import { canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
@@ -2019,7 +2019,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         !compiled.graphUnassignedReferenceTargets?.size) return null;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: normalizedSourceOffset,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
-    if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !extendPhaseSlotForPick(compiled, target)) ||
+    if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || normalizedSourceOffset < target.range.from ||
         normalizedSourceOffset > target.range.to) return null;
     const state = this.diagnosticsStateFor(document);
@@ -2042,7 +2042,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         artifact.source !== graph.rootSource || !edit.replacement) return false;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
-    if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !extendPhaseSlotForPick(compiled, target)) ||
+    if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled) return false;
@@ -2060,7 +2060,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.structuredSlot, slot.phase,
+            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.structuredSlot, slot.phase, slot.stageOrdinal,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);
@@ -2088,23 +2088,34 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         copyElements.push(elementId);
       }
     }
-    const extend = !remaining.length ? compiled.unassignedReferenceDraft.extendPhase : undefined;
-    const recipes = extend ? execution.runtimeTransformationRecipes ?? execution.transformationRecipes ?? [] : [];
+    const stagePhase = !remaining.length ? compiled.unassignedReferenceDraft.rootStagePhase : undefined;
+    const recipes = stagePhase ? execution.runtimeTransformationRecipes ?? execution.transformationRecipes ?? [] : [];
     const recipe = recipes[0];
-    const owner = recipe?.targets[0];
     const operation = recipe?.operation;
     const stableIdFor = (id: ElementId) => {
       const index = execution.statementMap.byElementId.get(id)?.statementIndex;
       return index === undefined ? undefined : execution.statementMap.statementIdByStatementIndex?.get(index);
     };
-    if (extend && (recipes.length !== 1 || recipe?.sourceStatementId !== extend.ownerStatementId ||
-        recipe.construction !== "extend" || !recipe.enabled || !recipe.stageName ||
-        recipe.targets.length !== 1 || !owner?.endpointKey || owner.stagePath.length || owner.occurrenceIndex ||
-        !extend.endpointOwnerIds.has(stableIdFor(owner.ownerId) ?? "") || operation?.kind !== "extend" ||
-        operation.point.mode !== "reference" || !extend.pointOwnerIds.has(stableIdFor(operation.point.pointId) ?? ""))) return false;
+    const stageInputs = operation?.kind === "extend" ? [operation.point]
+      : operation?.kind === "move" ? [operation.startPoint, operation.endPoint]
+        : operation?.kind === "mirrorMove" ? [operation.axisPoint1, operation.axisPoint2] : [];
+    if (stagePhase) {
+      const authored = recipe && execution.statements[recipe.sourceStatementIndex];
+      const isExtend = stagePhase.construction === "extend";
+      if (recipes.length !== 1 || recipe?.sourceStatementId !== stagePhase.ownerStatementId ||
+          recipe.construction !== stagePhase.construction || operation?.kind !== stagePhase.construction ||
+          !recipe.enabled || !recipe.stageName || authored?.kind !== "transformation" ||
+          !recipe.targets.length || recipe.targets.length !== authored.targets.length ||
+          (isExtend && recipe.targets.length !== 1) ||
+          recipe.targets.some((target, ordinal) => target.source !== authored.targets[ordinal]?.source ||
+            Boolean(target.endpointKey) !== isExtend || target.stagePath.length || target.occurrenceIndex ||
+            !stagePhase.targetOwnerIds.has(stableIdFor(target.ownerId) ?? "")) ||
+          stageInputs.length !== (isExtend ? 1 : 2) || stageInputs.some(input =>
+            input.mode !== "reference" || !stagePhase.pointOwnerIds.has(stableIdFor(input.pointId) ?? ""))) return false;
+    }
     // No new effect is published while one of its proved inputs remains
     // draft-only. Ordinary marker edits still use only the compiler gate.
-    if (!copyElements.length && !extend) return true;
+    if (!copyElements.length && !stagePhase) return true;
     const executionContext = execution.moduleRuntimeContext;
     const evaluationGraph = executionContext?.graph;
     if (!evaluateFinalDraft || !executionContext?.valid || !evaluationGraph?.valid ||
@@ -2124,17 +2135,28 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!prepared.rustEligible) return false;
     try {
       const evaluated = await evaluateFinalDraft(prepared);
-      if (extend) {
-        if (!recipe?.stageName || !owner?.endpointKey || operation?.kind !== "extend" || operation.point.mode !== "reference" ||
-            evaluated.errors.length || evaluated.geometryValueErrors?.length) return false;
-        const stage = evaluated.transformationStageGeometry?.get(transformationStageKey(owner.ownerId, undefined, [recipe.stageName]));
-        const base = evaluated.preMutationGeometry?.get(owner.ownerId);
-        const point = evaluated.computedGeometry.get(operation.point.pointId);
-        const otherKey = owner.endpointKey === "end" ? "start" : "end";
-        const same = (a: { x: number; y: number }, b: { x: number; y: number }) =>
-          Math.abs(a.x - b.x) <= 1e-7 && Math.abs(a.y - b.y) <= 1e-7;
-        if (stage?.kind !== "line" || base?.kind !== "line" || point?.kind !== "point" ||
-            !same(stage[owner.endpointKey], point) || !same(stage[otherKey], base[otherKey])) return false;
+      if (stagePhase) {
+        const hasFinitePosition = (point: {x: number; y: number}) => Number.isFinite(point.x) && Number.isFinite(point.y);
+        if (!recipe?.stageName || evaluated.errors.length || evaluated.geometryValueErrors?.length ||
+            stageInputs.some(input => {
+              const point = input.mode === "reference" ? evaluated.computedGeometry.get(input.pointId) : undefined;
+              return point?.kind !== "point" || !hasFinitePosition(point);
+            })) return false;
+        for (const owner of recipe.targets) {
+          const stage = evaluated.transformationStageGeometry?.get(transformationStageKey(owner.ownerId, undefined, [recipe.stageName]));
+          const base = evaluated.preMutationGeometry?.get(owner.ownerId);
+          if (stage?.kind !== "line" || base?.kind !== "line" ||
+              ![stage.start, stage.end, base.start, base.end].every(hasFinitePosition)) return false;
+          if (operation?.kind === "extend") {
+            const key = owner.endpointKey;
+            const point = operation.point.mode === "reference" ? evaluated.computedGeometry.get(operation.point.pointId) : undefined;
+            if (!key || point?.kind !== "point") return false;
+            const same = (a: {x: number; y: number}, b: {x: number; y: number}) =>
+              Math.abs(a.x - b.x) <= 1e-7 && Math.abs(a.y - b.y) <= 1e-7;
+            const other = key === "end" ? "start" : "end";
+            if (!same(stage[key], point) || !same(stage[other], base[other])) return false;
+          }
+        }
       }
       const enabled = evaluated.effectiveEnabledElementIds;
       const observed = evaluated.evaluatedElementIds;

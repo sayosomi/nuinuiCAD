@@ -1,3 +1,4 @@
+import { rootStageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
 import { getBuiltinConstantDefinition } from "../scalars/builtinConstants";
 import { IDENTIFIER_PATTERN } from "../scalars/literalScanner";
 import { parseBezierKnots } from "./dslBezierKnots";
@@ -849,9 +850,10 @@ const parseTransformationStatement = (
 
   for (const target of targets) {
     // This exact token is an authored hole, not a selector. It gains a
-    // typed editor phase only if the document proves the ordinary extend scope.
-    if (operation === "extend" && targets.length === 1 && target.source === "<?>" &&
-        target.span.start === targetSpan.start && target.span.end === targetSpan.end) continue;
+    // typed editor phase only if the document proves its standalone root scope.
+    const layout = rootStageReferenceLayoutFor(operation);
+    if (layout && target.source === "<?>" && (layout.headerList || (targets.length === 1 &&
+        target.span.start === targetSpan.start && target.span.end === targetSpan.end))) continue;
     if (options.stagedAuthoredEndpoint && parseDslAuthoredTransformationTarget(target.source)) continue;
     const parsed = parseDslSourceReference(target.source);
     if (parsed.kind !== "valid") {

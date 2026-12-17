@@ -9,48 +9,62 @@ import { projectStatementIndexMap } from "./exampleSourceProjection";
 import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
+import { rootStageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
 import { resolveTransformationStageSelection, transformationPrefixName } from "./transformationRecipes";
 import { buildSourceLexicalNamespaceIndex, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 
-export type ExtendUnassignedPhase = {
+export type RootStageUnassignedPhase = {
   ownerStatementId: string;
+  construction: "extend" | "move" | "mirrorMove";
   /** Private selection geometry only; never the current Canvas or Output. */
   headerCandidate: CompiledDslDocument;
-  endpointOwnerIds: ReadonlySet<string>;
+  targetOwnerIds: ReadonlySet<string>;
   pointOwnerIds: ReadonlySet<string>;
   slots: readonly GraphUnassignedReferenceTarget[];
 };
 
-export const extendPhaseSlotForPick = (compiled: CompiledDslDocument, target: {
+export const rootStageSlotForPick = (compiled: CompiledDslDocument, target: {
   range: { from: number; to: number }; role: string; syntax?: string;
-}) => compiled.unassignedReferenceDraft?.extendPhase?.slots.find(slot =>
+}) => compiled.unassignedReferenceDraft?.rootStagePhase?.slots.find(slot =>
   slot.range.from === target.range.from && slot.range.to === target.range.to &&
-  slot.role === target.role && (slot.phase === "extendHeader") === (target.syntax === "transformationTarget"));
+  slot.role === target.role && (slot.phase === "stageHeader") === (target.syntax === "transformationTarget"));
 
-type ExtendStatement = Extract<DslStatement, { kind: "transformation" }>;
+type StageStatement = Extract<DslStatement, { kind: "transformation" }>;
 
-export const exactExtendUnassignedSlots = (statement: ExtendStatement, authored: ParseDslResult): GraphUnassignedReferenceTarget[] => {
-  if (statement.construction !== "extend" || statement.enclosing || statement.targets.length !== 1 ||
-      statement.targets[0]?.span.start !== statement.targetSpan.start || statement.targets[0]?.span.end !== statement.targetSpan.end) return [];
-  const operand = statement.attrs.filter(attr => attr.key === "to");
-  if (operand.length !== 1 || statement.attrs.length !== 1) return [];
-  const to = operand[0]!;
+export const exactRootStageUnassignedSlots = (statement: StageStatement, authored: ParseDslResult): GraphUnassignedReferenceTarget[] => {
+  const layout = rootStageReferenceLayoutFor(statement.construction);
+  if (!layout || statement.enclosing || !statement.targets.length || (!layout.headerList && (
+      statement.targets.length !== 1 || statement.targets[0]?.span.start !== statement.targetSpan.start ||
+      statement.targets[0]?.span.end !== statement.targetSpan.end))) return [];
+  const params = layout.pointParameters;
+  const named = params.map(key => statement.attrs.filter(attr => attr.key === key));
+  if (statement.attrs.length !== params.length || named.some(matches => matches.length !== 1)) return [];
   const slots: GraphUnassignedReferenceTarget[] = [];
-  for (const [value, logicalSpan, physicalSpan, phase, label] of [
-    [statement.targets[0]?.source, statement.targetSpan, statement.targetPhysicalSpans?.[0], "extendHeader", "target"],
-    [to.value, { start: to.valueStart, end: to.valueEnd }, to.physicalSpan, "extendPoint", "to"]
-  ] as const) {
-    if (value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) continue;
+  const collect = (value: string, logicalSpan: { start: number; end: number },
+    physicalSpan: GraphUnassignedReferenceTarget["physicalSpan"] | null | undefined,
+    role: GraphUnassignedReferenceTarget["role"], geometryInterface: GraphUnassignedReferenceTarget["geometryInterface"],
+    phase: NonNullable<GraphUnassignedReferenceTarget["phase"]>, label: string, stageOrdinal?: number) => {
+    if (value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return true;
     const range = physicalSpan?.segments[0];
     if (!range || physicalSpan?.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
-        authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
-    slots.push({ label, logicalSpan, physicalSpan, range, phase, geometryInterface: "point",
-      role: phase === "extendHeader" ? "endpoint" as const : "geometry" as const });
+        authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return false;
+    slots.push({ label, logicalSpan, physicalSpan, range, phase, geometryInterface, role,
+      ...(stageOrdinal !== undefined ? { stageOrdinal } : {}) });
+    return true;
+  };
+  for (const [ordinal, target] of statement.targets.entries()) {
+    if (!collect(target.source, target.span, statement.targetPhysicalSpans?.[ordinal], layout.headerRole,
+      layout.headerGeometryInterface, "stageHeader", "target", ordinal)) return [];
+  }
+  for (const [parameter] of named) {
+    const attr = parameter!;
+    if (!collect(attr.value, { start: attr.valueStart, end: attr.valueEnd }, attr.physicalSpan,
+      "geometry", "point", "stagePoint", attr.key)) return [];
   }
   return slots;
 };
 
-export const extendUnassignedDiagnostic = (
+export const rootStageUnassignedDiagnostic = (
   slot: GraphUnassignedReferenceTarget, statementIndex: number, line: number
 ): DslDiagnostic => ({
   severity: "error", code: UNASSIGNED_GEOMETRY_REFERENCE_CODE,
@@ -64,7 +78,7 @@ type Compile = (parsed: ParseDslResult, options: CompileDslDocumentOptions) => C
 const hasProjectionIssues = (compiled: CompiledDslDocument) =>
   [...compiled.diagnostics, ...(compiled.bindingIssueDiagnostics ?? [])].some(diagnostic => diagnostic.severity === "error" || diagnostic.severity === "warning");
 
-export const projectExtendUnassignedReference = (
+export const projectRootStageUnassignedReference = (
   authored: ParseDslResult, options: CompileDslDocumentOptions, compile: Compile
 ): {
   draft: UnassignedReferenceDraft;
@@ -79,7 +93,9 @@ export const projectExtendUnassignedReference = (
   const operation = operations[0];
   if (operations.length !== 1 || !operation) return;
   const { index: statementIndex, statement } = operation;
-  const slots = exactExtendUnassignedSlots(statement, authored);
+  const construction = statement.construction;
+  if (construction !== "extend" && construction !== "move" && construction !== "mirrorMove") return;
+  const slots = exactRootStageUnassignedSlots(statement, authored);
   if (!slots.length || !options.stagedRootScalarReferenceRoles ||
       authored.statements.some(item => item.enclosing ||
         !(item.kind === "version" || item === statement ||
@@ -121,25 +137,29 @@ export const projectExtendUnassignedReference = (
   };
   const header = project(new Set([ownerStatementId]));
   if (!header) return;
-  const endpointOwnerIds = new Set<string>();
+  const targetOwnerIds = new Set<string>();
   for (const [original, index] of header.indexes) {
     const item = authored.statements[original];
     const id = stableIds.get(original);
     const source = header.compiled.sourceElementsByStatementIndex.get(index);
     if (id && original < statementIndex && item?.kind === "element" && item.construction === "segment" &&
-        item.category === "line" && source?.type === "line") endpointOwnerIds.add(id);
+        item.category === "line" && source?.type === "line") targetOwnerIds.add(id);
   }
-  if (!endpointOwnerIds.size) return;
+  if (!targetOwnerIds.size) return;
   const affected = new Set<string>([ownerStatementId]);
-  if (slots.some(slot => slot.phase === "extendHeader")) {
-    for (const owner of endpointOwnerIds) affected.add(owner);
-  } else {
-    const target = parseDslAuthoredTransformationTarget(statement.targets[0]!.source);
+  for (const [ordinal, operand] of statement.targets.entries()) {
+    if (slots.some(slot => slot.phase === "stageHeader" && slot.stageOrdinal === ordinal)) {
+      for (const owner of targetOwnerIds) affected.add(owner);
+      continue;
+    }
+    const ordinary = parseDslSourceReference(operand.source);
+    const target = construction === "extend" ? parseDslAuthoredTransformationTarget(operand.source)
+      : ordinary.kind === "valid" ? ordinary.reference : null;
     if (!target || target.path.absolute || target.path.segments.length !== 1 || target.occurrenceIndex !== null ||
-        (target.property !== "start" && target.property !== "end")) return;
+        (construction === "extend" ? target.property !== "start" && target.property !== "end" : target.property !== null)) return;
     const lookup = resolveSourceLexicalPath(namespace, statementIndex, target.path);
     if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
-        !endpointOwnerIds.has(lookup.declaration.statementId)) return;
+        !targetOwnerIds.has(lookup.declaration.statementId)) return;
     affected.add(lookup.declaration.statementId);
   }
   const possibleWrites = new Set(affected);
@@ -218,8 +238,9 @@ export const projectExtendUnassignedReference = (
     if (id && !affected.has(id) && item?.kind === "element" && item.category === "point") pointOwnerIds.add(id);
   }
   if (!pointOwnerIds.size) return;
-  if (!slots.some(slot => slot.phase === "extendPoint")) {
-    const accepted = parseDslSourceReference(statement.attrs.find(attribute => attribute.key === "to")!.value);
+  for (const attribute of statement.attrs) {
+    if (slots.some(slot => slot.phase === "stagePoint" && slot.label === attribute.key)) continue;
+    const accepted = parseDslSourceReference(attribute.value);
     if (accepted.kind !== "valid" || accepted.reference.path.absolute || accepted.reference.path.segments.length !== 1 ||
         accepted.reference.occurrenceIndex !== null || accepted.reference.property) return;
     const lookup = resolveSourceLexicalPath(namespace, statementIndex, accepted.reference.path);
@@ -228,6 +249,6 @@ export const projectExtendUnassignedReference = (
   return {
     statementIndex, stableIds, namespace, sourceElements,
     draft: { compiled: independentCandidate, excludedStatementIds: affected,
-      extendPhase: { ownerStatementId, headerCandidate: headerCandidate.compiled, endpointOwnerIds, pointOwnerIds, slots } }
+      rootStagePhase: { ownerStatementId, construction, headerCandidate: headerCandidate.compiled, targetOwnerIds, pointOwnerIds, slots } }
   };
 };

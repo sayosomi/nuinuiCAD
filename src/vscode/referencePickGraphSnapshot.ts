@@ -1,4 +1,4 @@
-import { extendPhaseSlotForPick, referencePickDraftExecutionFor } from "./referencePickDraftExecution";
+import { rootStageSlotForPick, referencePickDraftExecutionFor } from "./referencePickDraftExecution";
 import { evaluationResultToPayload, type EvaluationPayload } from "../geometry/evaluationPayload";
 import { serializeSourceEditingDocument, type SerializedSourceEditingDocument, type VscodeMultiDocumentCanvasRuntimeSnapshot } from "./multiDocumentRuntimeTransport";
 import type { TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
@@ -27,7 +27,7 @@ export type VscodeReferencePickGraphSnapshot = {
   /** Recovery frame scoped to this exact Pick request, never an ordinary Canvas frame. */
   terminalFrame?: ReferencePickFrame;
   /** Exact pre-effect geometry while picking an unfinished Extend header. */
-  extendHeaderFrame?: ReferencePickFrame;
+  stageHeaderFrame?: ReferencePickFrame;
 };
 
 export type VscodeReferencePickGraphContext = {
@@ -52,9 +52,9 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
 }): VscodeReferencePickGraphSnapshot | null => {
   const draft = !terminal && request.mode !== "browse" && request.targetProof &&
     semantic.compiled.graphUnassignedReferenceTargets ? referencePickDraftExecutionFor(semantic.compiled, request.targetProof) : undefined;
-  const extendHeader = Boolean(draft && request.targetProof &&
-    extendPhaseSlotForPick(semantic.compiled, request.targetProof)?.phase === "extendHeader");
-  if (extendHeader && (!phaseRuntime?.unassignedReferenceDraft || !phaseRuntime.rootOnly || !phaseRuntime.evaluationOnly ||
+  const stageHeader = Boolean(draft && request.targetProof &&
+    rootStageSlotForPick(semantic.compiled, request.targetProof)?.phase === "stageHeader");
+  if (stageHeader && (!phaseRuntime?.unassignedReferenceDraft || !phaseRuntime.rootOnly || !phaseRuntime.evaluationOnly ||
       phaseRuntime.rootDocumentId !== semantic.rootDocumentId || phaseRuntime.graphRevision !== semantic.graphRevision ||
       phaseRuntime.rootSourceRevision !== semantic.sourceRevision)) return null;
   if (draft && evaluation.errors.length) return null;
@@ -84,14 +84,14 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
   const snapshot = { ...started.result.snapshot!, graphRevision: semantic.graphRevision,
     ...(terminal ? { sourceRevision: semantic.sourceRevision } : {}) };
   const candidate = terminal && serializeSourceEditingDocument(terminal.candidate);
-  const headerCandidate = extendHeader && draft && serializeSourceEditingDocument(draft);
-  if ((terminal && !candidate) || (extendHeader && !headerCandidate)) return null;
+  const headerCandidate = stageHeader && draft && serializeSourceEditingDocument(draft);
+  if ((terminal && !candidate) || (stageHeader && !headerCandidate)) return null;
   return { documentUri: semantic.sourceDocumentUri, rootDocumentId: semantic.rootDocumentId,
     documentVersion: semantic.documentVersion, graphRevision: semantic.graphRevision,
     source, session: { ...session, snapshot }, result: { ...started.result, snapshot },
     ...(terminal && candidate ? { terminalFrame: { candidate, runtime: terminal.runtime, evaluation: evaluationResultToPayload(evaluation) } } : {}),
     ...(phaseRuntime && headerCandidate ? {
-      extendHeaderFrame: { candidate: headerCandidate, runtime: phaseRuntime, evaluation: evaluationResultToPayload(evaluation) }
+      stageHeaderFrame: { candidate: headerCandidate, runtime: phaseRuntime, evaluation: evaluationResultToPayload(evaluation) }
     } : {})
   };
 };
@@ -118,7 +118,7 @@ export const referencePickGraphFreshness = (
   if (graph.graphRevision < snapshot.graphRevision) return "defer";
   if (graph.sourceRevision !== snapshot.source.sourceRevision) return "stale";
   if (snapshot.terminalFrame) {
-    if (snapshot.extendHeaderFrame) return "stale";
+    if (snapshot.stageHeaderFrame) return "stale";
     const { candidate, runtime } = snapshot.terminalFrame;
     return request.mode !== "browse" && snapshot.result.snapshot.origin === "pinned" &&
       runtime.rootDocumentId === graph.rootDocumentId && runtime.graphRevision === graph.graphRevision &&
@@ -126,15 +126,17 @@ export const referencePickGraphFreshness = (
       candidate.sourceText === normalizedSource.slice(0, request.targetProof?.sourceAnchor.statementRange.from)
       ? "ready" : "stale";
   }
-  if (snapshot.extendHeaderFrame) {
-    const { candidate, runtime } = snapshot.extendHeaderFrame;
+  if (snapshot.stageHeaderFrame) {
+    const { candidate, runtime } = snapshot.stageHeaderFrame;
     if (request.mode === "browse" || request.targetProof?.oldText !== "<?>" ||
-        request.targetProof?.syntax !== "transformationTarget" || request.targetProof?.role !== "endpoint" ||
+        request.targetProof?.syntax !== "transformationTarget" || !(
+          (request.targetProof.role === "endpoint" && request.targetProof.expectedGeometryInterface === "point") ||
+          (request.targetProof.role === "geometry" && request.targetProof.expectedGeometryInterface === "path")) ||
         snapshot.result.snapshot.origin !== "pinned" || !snapshot.result.snapshot.matchesCurrentSource ||
         !runtime.unassignedReferenceDraft || !runtime.rootOnly || !runtime.evaluationOnly ||
         runtime.rootDocumentId !== graph.rootDocumentId || runtime.graphRevision !== graph.graphRevision ||
         runtime.rootSourceRevision !== graph.sourceRevision || candidate.sourceRevision !== graph.sourceRevision ||
-        candidate.sourceText !== normalizedSource || snapshot.extendHeaderFrame.evaluation.errors.length) return "stale";
+        candidate.sourceText !== normalizedSource || snapshot.stageHeaderFrame.evaluation.errors.length) return "stale";
   }
   if (graph.failed) return "stale";
   return graph.ready ? "ready" : "defer";

@@ -1,4 +1,4 @@
-import { extendPhaseSlotForPick, referencePickDraftExecutionFor } from "../../src/vscode/referencePickDraftExecution";
+import { rootStageSlotForPick, referencePickDraftExecutionFor } from "../../src/vscode/referencePickDraftExecution";
 import { isReferencePickGraphRuntimeReusable } from "./referencePickGraphEvaluationReuse";
 import { canvasRevealSemanticResolutionCause } from "../../src/dsl/dslCanvasRevealRuntime";
 import { projectReferencePickGraphSnapshot } from "../../src/vscode/referencePickGraphSnapshot";
@@ -1266,7 +1266,7 @@ export const registerVscodeReferencePickFeature = ({
         const runtimeContext = graphSemantic.compiled.moduleRuntimeContext;
         if (!runtimeContext) return current.endpoint.panel.webview.postMessage(message);
         const draft = graphSemantic.compiled.unassignedReferenceDraft;
-        const execution = draft?.extendPhase && message.targetProof
+        const execution = draft?.rootStagePhase && message.targetProof
           ? referencePickDraftExecutionFor(graphSemantic.compiled, message.targetProof) : undefined;
         const pickCompiled = draft && execution && execution !== draft.compiled
           ? { ...graphSemantic.compiled, unassignedReferenceDraft: { ...draft, compiled: execution } }
@@ -1300,7 +1300,7 @@ export const registerVscodeReferencePickFeature = ({
             throw new Error("Saved graph changed during Pick evaluation");
           }
           const graphSnapshot = projectReferencePickGraphSnapshot({ request: message, semantic: graphSemantic, evaluation,
-            ...(execution && draft?.extendPhase?.headerCandidate === execution ? { phaseRuntime: runtime } : {}) });
+            ...(execution && draft?.rootStagePhase?.headerCandidate === execution ? { phaseRuntime: runtime } : {}) });
           if (!graphSnapshot) throw new Error("Graph Pick projection unavailable");
           current.graphPickResult = graphSnapshot.result;
           await current.endpoint.panel.webview.postMessage({ ...message, graphSnapshot });
@@ -1480,9 +1480,9 @@ export const registerVscodeReferencePickFeature = ({
     const targetProof = selectedTarget ? referencePickTargetProofFor(captured.source.normalizedSource, selectedTarget) : null;
     const capturedCompile = (graphSemantic ?? captured.semantic)?.compiled;
     const authoredRoles = (capturedCompile?.moduleSemanticAnalysis ?? capturedCompile?.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
-    const extendHeader = capturedCompile && selectedTarget &&
-      extendPhaseSlotForPick(capturedCompile, selectedTarget)?.phase === "extendHeader";
-    const seedReferences = !targetProof || selectedTarget?.role === "numericPropertyBase" || extendHeader
+    const stageHeader = capturedCompile && selectedTarget &&
+      rootStageSlotForPick(capturedCompile, selectedTarget)?.phase === "stageHeader";
+    const seedReferences = !targetProof || selectedTarget?.role === "numericPropertyBase" || stageHeader
       ? []
       : referencePickSeedReferences(targetProof, authoredRoles);
     if (!seedReferences) return;

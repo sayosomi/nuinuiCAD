@@ -357,7 +357,7 @@ export const useVSCodeReferencePickSession = ({
     }
     if (message.graphSnapshot) {
       const prepared = message.graphSnapshot;
-      const candidateFrame = prepared.terminalFrame ?? prepared.extendHeaderFrame;
+      const candidateFrame = prepared.terminalFrame ?? prepared.stageHeaderFrame;
       if (candidateFrame) {
         try {
           const frame = candidateFrame;

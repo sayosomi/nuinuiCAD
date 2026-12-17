@@ -2,7 +2,7 @@ import type { TypedDependencyEdge } from "../scalars/typedDependencyGraph";
 import type { CompileDslDocumentOptions, CompiledDslDocument } from "./dslDocument";
 import { projectStatementIndexMap } from "./exampleSourceProjection";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
-import type { ExtendUnassignedPhase } from "./dslExtendUnassignedReference";
+import type { RootStageUnassignedPhase } from "./dslRootStageUnassignedReference";
 import type { ParseDslResult } from "./dslTypes";
 import { UNASSIGNED_GEOMETRY_REFERENCE_CODE } from "./dslUnassignedReference";
 
@@ -16,7 +16,7 @@ export type UnassignedReferenceDraft = {
   /** This is an execution-only artifact, never a Source document or edit authority. */
   compiled: CompiledDslDocument;
   excludedStatementIds: ReadonlySet<string>;
-  extendPhase?: ExtendUnassignedPhase;
+  rootStagePhase?: RootStageUnassignedPhase;
 };
 
 type Compile = (parsed: ParseDslResult, options: CompileDslDocumentOptions) => CompiledDslDocument;
