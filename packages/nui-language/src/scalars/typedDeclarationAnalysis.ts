@@ -34,7 +34,7 @@ import type {
   ScalarExpressionResolvedReference,
   TypedScalarExpression
 } from "./typedExpressionAst";
-import { resolveGeometryPropertyMetadata } from "./typedGeometryPropertyResolution";
+import { authoredGeometryIterationPropertyResolver, resolveGeometryPropertyMetadata } from "./typedGeometryPropertyResolution";
 import { findParameterDefinition, getParameterDefinitions, scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
 import { getParameterValue } from "../parameters/parameterAccess";
 import { isNumericExpression } from "../geometry/numericExpressions";
@@ -96,7 +96,7 @@ export type AdditionalScalarInitializer = {
   computedReceiver?: RecordComputedReceiver;
   computedSource?: DslStatement;
   /** Exact Source slice such as a value-for body or construction input, not a synthesized Record field. */
-  sourceAuthoredExpression?: "valueForBody" | "numericConstructionInput" | "recordFieldArgument" | "recordFieldDefault" | "scalarCarry";
+  sourceAuthoredExpression?: "valueForBody" | "valueForBound" | "numericConstructionInput" | "recordFieldArgument" | "recordFieldDefault" | "scalarCarry";
   /** Prepared projected ASTs are used only for record field backing slots. */
   ast?: ScalarExpressionAst;
   /** Embedded scalar expressions may have a result type distinct from the
@@ -1509,6 +1509,10 @@ export const analyzeTypedDeclarations = ({
                 parseDslReferenceToken(receiver.name), member?.name);
               return resolved ? reconciledContainers.elementIdByStatementIndex.get(resolved.statementIndex) ?? null : null;
             }
+          : undefined,
+        resolveAuthoredGeometryIterationProperty: stagedRootScalarReferenceRoles && sourceNamespace
+          ? authoredGeometryIterationPropertyResolver(sourceNamespace, reconciledContainers.elementIdByStatementIndex,
+              sourceStatementIndexFor(binding))
           : undefined,
         additionalGeometryPropertyResolver: ({ node }) => {
           const collectionMatchBinders = collectionMatchBindersByNodeStartByBindingId.get(binding.id)?.get(node.span.start) ?? [];

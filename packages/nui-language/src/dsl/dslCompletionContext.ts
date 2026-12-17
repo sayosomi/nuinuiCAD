@@ -47,10 +47,11 @@ import type { ScalarType } from "../scalars/types";
 import type { DslModifierCompletionContext } from "./dslModifierCompletionContext";
 import { typedGeometryPropertyCompletionContextAt } from "./dslTypedGeometryPropertyCompletionContext";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
-import { parseNameWithModifiers } from "./dslCallParser";
+import { parseDslValueForRangeCall, parseNameWithModifiers } from "./dslCallParser";
 import { parseDslTypedDeclarationStatement, scanDslTypedDeclarationHeader } from "./dslDeclarationParser";
-import { isDslGeometryValueType } from "./dslValueTypes";
+import { dslRequiredValueTypeOf, isDslGeometryValueType, isDslScalarValueType } from "./dslValueTypes";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { parseGeometryArrayExpression, type GeometryArrayExpression } from "./geometryArrayExpression";
 
 export type DslCompletionContext =
   | { kind: "layerReference"; from: number; to: number; prefix: string | null }
@@ -156,6 +157,107 @@ const recoverableTemplateHole = (code: string, text: DslSpan, open: DslSpan, pos
   const quoted = scanScalarLiteral(code, { start: operandStart, end: text.end });
   const quoteEnd = quoted.kind === "string" ? quoted.span.end - 1 : null;
   return { start: open.start, end: quoteEnd !== null && pos <= quoteEnd ? quoteEnd : text.end };
+};
+
+const valueForRangeSourceCompletionAt = (
+  code: string,
+  pos: number,
+  authoredGeometry?: true
+): DslCompletionContext => {
+  if (!/\bfor\s+[^\s]+\s+in\s+(?:r|(?=\{|$))/.test(code)) return null;
+  const { statement } = parseDslTypedDeclarationStatement(code);
+  const initializer = statement?.payloadSpans.initializer;
+  const type = dslRequiredValueTypeOf(statement?.valueType);
+  if (statement?.bindingKind !== "const" || !initializer || pos < initializer.start ||
+      type?.kind !== "array" || (!isDslScalarValueType(type.elementType) && !isDslGeometryValueType(type.elementType))) return null;
+
+  const head = /^for\s+(\S+)\s+in\s+/.exec(code.slice(initializer.start));
+  let sourceStart: number | undefined;
+  if (head && isAuthoredDslName(head[1]!)) {
+    sourceStart = initializer.start + head[0].length;
+  } else {
+    // The same parsed collection branches that own evaluation select the
+    // exact range occurrence at the caret. Never scan bodies or quoted text.
+    const sourceAt = (expression: GeometryArrayExpression | null, caret: number): number | undefined => {
+      if (!expression || caret < expression.span.start || caret > expression.span.end) return undefined;
+      if (expression.kind === "valueFor" && expression.rangeSource &&
+          caret >= expression.sourceSpan.start && caret <= expression.sourceSpan.end) return expression.sourceSpan.start;
+      if (expression.kind === "if") return sourceAt(expression.thenBranch, caret) ?? sourceAt(expression.elseBranch, caret);
+      if (expression.kind === "coalesce") return sourceAt(expression.left, caret) ?? sourceAt(expression.right, caret);
+      if (expression.kind === "match") {
+        for (const arm of expression.arms) {
+          const found = sourceAt(arm.expression, caret);
+          if (found !== undefined) return found;
+        }
+      }
+      return undefined;
+    };
+    const parsedSourceAt = (text: string, span: DslSpan, caret: number) =>
+      sourceAt(parseGeometryArrayExpression(text, span, authoredGeometry).expression, caret);
+    sourceStart = parsedSourceAt(code, initializer, pos);
+    if (sourceStart === undefined) {
+      // Prove a dirty nested site by repairing only its incomplete token in a
+      // scratch string. The canonical parser, not the prefix scan, decides
+      // whether this is a collection branch (and not a string or a body).
+      const starts = [...code.slice(initializer.start, pos).matchAll(/\bfor\s+(\S+)\s+in\s+/gu)].reverse();
+      for (const match of starts) {
+        if (!isAuthoredDslName(match[1]!)) continue;
+        const candidate = initializer.start + match.index + match[0].length;
+        let edits: { from: number; to: number; text: string }[];
+        if (/^(?:r|ra|ran|rang|range)?$/.test(code.slice(candidate, pos)) && /^\s*\{/.test(code.slice(pos))) {
+          edits = [{ from: candidate, to: pos, text: "range(min: 0, max: 0, step: 1)" }];
+        } else {
+          const call = /^range\s*\(/.exec(code.slice(candidate));
+          if (!call) continue;
+          const open = candidate + call[0].length - 1;
+          const close = scanDslNesting(code).matchedDelimiters.find(pair => pair.open.index === open)?.close.index;
+          if (close === undefined || pos <= open || pos > close) continue;
+          const args = scanCallArgs(code, { start: open + 1, end: close }).args;
+          if (!args.some(arg => arg.rawValueSpan && pos >= arg.rawValueSpan.start && pos <= arg.rawValueSpan.end)) continue;
+          edits = args.flatMap(arg => arg.rawValueSpan && (arg.key === "min" || arg.key === "max" || arg.key === "step")
+            ? [{ from: arg.rawValueSpan.end, to: arg.rawValueSpan.end, text: arg.key === "step" ? "1" : "0" }]
+            : []);
+        }
+        let repaired = code;
+        let end = initializer.end;
+        for (const edit of edits.reverse()) {
+          repaired = repaired.slice(0, edit.from) + edit.text + repaired.slice(edit.to);
+          end += edit.text.length - (edit.to - edit.from);
+        }
+        if (edits.length && parsedSourceAt(repaired, { start: initializer.start, end }, candidate) === candidate) {
+          sourceStart = candidate;
+          break;
+        }
+      }
+    }
+  }
+  if (sourceStart === undefined || pos < sourceStart) return null;
+  const callHead = /^range\s*\(/.exec(code.slice(sourceStart, initializer.end));
+  if (callHead) {
+    const start = sourceStart + callHead[0].length;
+    const call = parseDslValueForRangeCall(code, { start: sourceStart, end: initializer.end });
+    const end = call?.range ? call.end - 1 :
+      scanDslNesting(code).matchedDelimiters.find(pair => pair.open.index === start - 1)?.close.index ?? initializer.end;
+    if (pos < start || pos > end) return null;
+    const argument = scanCallArgs(code, { start, end }).args.find(arg => {
+      const span = arg.rawValueSpan ?? arg.valueSpan;
+      return (arg.key === "min" || arg.key === "max" || arg.key === "step") && pos >= span.start && pos <= span.end;
+    });
+    if (!argument) return null;
+    const operand = argument.rawValueSpan ?? argument.valueSpan;
+    const declaredType = { kind: "number" as const };
+    const property = typedGeometryPropertyCompletionContextAt(code, pos, operand, declaredType, authoredGeometry);
+    if (property) return { kind: "elementParameter", ...property, sigil: false, expectedScalarType: declaredType };
+    const positionContext = scalarExpressionCompletionContextAt(code, pos, operand, declaredType);
+    if (positionContext?.kind === "operand") {
+      return { kind: "typedInitializer", from: positionContext.from, to: positionContext.to, declaredType, positionContext };
+    }
+    return null;
+  }
+
+  // Recover only an unfinished source token, not an existing reference or call.
+  if (!/^(?:r|ra|ran|rang|range)?$/.test(code.slice(sourceStart, pos)) || !/^\s*(?:\{|$)/.test(code.slice(pos))) return null;
+  return { kind: "keyword", from: sourceStart, to: pos, options: ["range(min: 0, max: 0, step: 1)"] };
 };
 
 /**
@@ -744,6 +846,8 @@ export const dslCompletionContextAt = (
     )
   ))) return null;
   const code = lexedLine.code;
+  const rangeSource = valueForRangeSourceCompletionAt(code, pos, authoredGeometry);
+  if (rangeSource) return rangeSource;
   const publicLayer = publicLayerContextAt(code, pos);
   if (publicLayer) return publicLayer;
   let numericOptions = numericLiteralOptionCompletionContextAt(code, pos);

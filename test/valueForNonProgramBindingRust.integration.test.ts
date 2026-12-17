@@ -1,3 +1,8 @@
+import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+  moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
+import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -68,6 +73,278 @@ describe("SAY-468 root value-for analysis-only binders over Rust stdio", () => {
       }
     }
   };
+
+  it.each([false, true])("#2373 enumerates non-clamped numeric range values with an isolated binder and no drawable (unrelated carry=%s)", async carry => {
+    const readbacks = ["count", "first", "middle", "last"] as const;
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const i: number = 0",
+      "const bound: number = 5",
+      "const values: number[] = for i in range(min: i, max: bound, step: 2) { i * 10 }",
+      "const count: number = values.length",
+      "const first: number = values[0]",
+      "const middle: number = values[1]",
+      "const last: number = values[2]",
+      ...(carry ? [
+        "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+        "  next total = total + 1",
+        "}",
+      ] : [])
+    ].join("\n"));
+    const compiled = fixture.compiled!.doc;
+    expect(compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const opts = optionsFor(fixture);
+    expect(opts.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    const range = compiled.scalarProgram?.collectionValues?.find(item => item.kind === "range");
+    const map = compiled.scalarProgram?.collectionValues?.find(item => item.kind === "map");
+    const outer = compiled.bindingAnalysis!.catalog.bindings.find(item =>
+      item.name === "i" && item.resolutionMode !== "preResolvedOnly"
+    );
+    expect(outer).toBeDefined();
+    expect(range).toMatchObject({ kind: "range", min: { kind: "reference", bindingId: outer!.id } });
+    expect(map).toMatchObject({ kind: "map", sourceValueId: range!.valueId, body: {
+      left: { kind: "reference", bindingId: map?.kind === "map" ? map.binderId : undefined }
+    }});
+    const outputs = [
+      ["TS", evaluateElementsReferencePayload(fixture.elements, opts)],
+      ["Rust", await rustStdio!.evaluate(fixture.elements, opts)],
+    ] as const;
+    for (const [engine, payload] of outputs) {
+      const result = evaluationPayloadToResult(payload);
+      expect(runtimeDiagnosticsFor(fixture, payload), engine).toEqual([]);
+      expect(result.errors, engine).toEqual([]);
+      expect(result.computedGeometry.size, engine).toBe(0);
+      expect(result.forGroupGeneratedRows, engine).toHaveLength(0);
+      expect(readbacks.map(name => {
+        const binding = compiled.bindingAnalysis!.catalog.bindings.find(item => item.name === name);
+        const published = binding && result.computedScalarBindings?.get(binding.id);
+        return published?.status === "ok" && published.value.kind === "number" ? published.value.value : null;
+      }), engine).toEqual([3, 0, 20, 40]);
+    }
+  });
+
+  it("#2373 resolves each Module range against that instance's own bounds", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module R(limit: number) {",
+      "  const values: number[] = for i in range(min: 0, max: limit, step: 2) { i + limit }",
+      "  const count: number = values.length",
+      "  const second: number = values[1]",
+      "  export { count: count, second: second }",
+      "}",
+      "instance Small = R(limit: 2)",
+      "instance Large = R(limit: 5)",
+      "const smallCount: number = Small.count",
+      "const smallSecond: number = Small.second",
+      "const largeCount: number = Large.count",
+      "const largeSecond: number = Large.second"
+    ].join("\n"), true);
+    expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const opts = optionsFor(fixture);
+    const typedRanges = opts.scalarProgram?.collectionValues?.filter(value => value.kind === "range") ?? [];
+    expect(new Set(typedRanges.map(value => value.valueId)).size).toBe(2);
+    const ts = evaluateElementsReferencePayload(fixture.elements, opts);
+    const rust = await rustStdio!.evaluate(fixture.elements, opts);
+    for (const [engine, payload] of [["TS", ts], ["Rust", rust]] as const) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors, engine).toEqual([]);
+      const read = (name: string) => {
+        const binding = fixture.compiled!.doc.bindingAnalysis!.catalog.bindings.find(candidate => candidate.name === name)!;
+        const value = result.computedScalarBindings?.get(binding.id);
+        return value?.status === "ok" && value.value.kind === "number" ? value.value.value : null;
+      };
+      expect(["smallCount", "smallSecond", "largeCount", "largeSecond"].map(read), engine).toEqual([2, 4, 3, 7]);
+    }
+  });
+
+  it("#2373 lazily selects the Module range branch using its own bounds", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module R(limit: number) {",
+      "  const values: number[] = if (limit < 3) { for i in range(min: 0, max: limit, step: 2) { i + limit } } else { for j in range(min: 1, max: limit, step: 2) { j + limit } }",
+      "  const count: number = values.length",
+      "  const second: number = values[1]",
+      "  export { count: count, second: second }",
+      "}",
+      "instance Small = R(limit: 2)",
+      "instance Large = R(limit: 5)",
+      "const smallCount: number = Small.count",
+      "const smallSecond: number = Small.second",
+      "const largeCount: number = Large.count",
+      "const largeSecond: number = Large.second"
+    ].join("\n"), true);
+    expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const opts = optionsFor(fixture);
+    const typedRanges = opts.scalarProgram?.collectionValues?.filter(value => value.kind === "range") ?? [];
+    expect(new Set(typedRanges.map(value => value.valueId)).size).toBe(4);
+    const ts = evaluateElementsReferencePayload(fixture.elements, opts);
+    const rust = await rustStdio!.evaluate(fixture.elements, opts);
+    for (const [engine, payload] of [["TS", ts], ["Rust", rust]] as const) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors, engine).toEqual([]);
+      const read = (name: string) => {
+        const binding = fixture.compiled!.doc.bindingAnalysis!.catalog.bindings.find(candidate => candidate.name === name)!;
+        const value = result.computedScalarBindings?.get(binding.id);
+        return value?.status === "ok" && value.value.kind === "number" ? value.value.value : null;
+      };
+      expect(["smallCount", "smallSecond", "largeCount", "largeSecond"].map(read), engine).toEqual([2, 4, 3, 8]);
+    }
+  });
+
+  it("#2373 qualifies promoted range bounds and collection aliases from a saved Module document", async () => {
+    const source = [
+      "nui 1", 'import "./provider.nui" as defs',
+      "const bound: number = 400",
+      "instance I = defs::Provider()",
+      "const Values: number[] = I.values",
+      "point P = coordinate(x: Values[2], y: Values.length)"
+    ].join("\n");
+    const provider = [
+      "nui 1",
+      "const bound: number = 5",
+      "const data: number[] = for i in range(min: 0, max: bound, step: 2) { bound + i }",
+      "export module Provider() {",
+      "  const alias: number[] = data",
+      "  export { values: alias }",
+      "}"
+    ].join("\n");
+    const root = { kind: "root-current" as const, sourceRevision: 1, normalizedSource: source,
+      documentId: documentIdFromHost("file:///range-2373/main.nui") };
+    const graph = await buildMultiDocumentImportGraph({
+      root, declarationContributors: [moduleDeclarationContributor],
+      loader: { loadSavedDependency: async (_importer, request) => request === "./provider.nui"
+        ? { status: "loaded", snapshot: { kind: "dependency-saved",
+          documentId: documentIdFromHost("file:///range-2373/provider.nui"),
+          savedSourceFingerprint: savedSourceFingerprintFromHost("fixture-2373-range-provider"), normalizedSource: provider } }
+        : { status: "failed", reason: "missing" } }
+    });
+    const artifact = graph.nodes.get(root.documentId)!.artifact;
+    const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+    expect(context.valid).toBe(true);
+    const compiled = compileDslDocument(source, { preparsed: artifact.parsed,
+      assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: root.sourceRevision,
+      moduleRuntimeContext: context, stagedRootScalarReferenceRoles: true });
+    expect(compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("missing graph compilation");
+    const opts = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+    const elements = compiled.document.elements;
+    const point = elements.find(candidate => candidate.name === "P")!;
+    const ts = evaluateElementsReferencePayload(elements, opts);
+    const rust = await rustStdio!.evaluate(elements, opts);
+    for (const [engine, payload] of [["TS", ts], ["Rust", rust]] as const) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors, engine).toEqual([]);
+      expect(result.computedGeometry.get(point.id), engine).toMatchObject({ kind: "point", x: 9, y: 3 });
+    }
+  });
+
+  it.each([
+    { name: "at capacity", min: 0, max: 999, step: 1, value: 1000 },
+    { name: "over capacity", min: 0, max: 1000, step: 1, error: "iteration-limit" },
+    { name: "descending", min: 4, max: 1, step: 1, error: "min-greater-than-max" },
+    { name: "zero step", min: 1, max: 4, step: 0, error: "non-positive-step" },
+    { name: "equal bounds", min: -2, max: -2, step: 1, value: 1 },
+    { name: "step longer than span", min: -2, max: 1, step: 7, value: 1 },
+  ] as const)("#2373 measures range bounds without evaluating a failing member: $name", async testCase => {
+    const { min, max, step } = testCase;
+    const fixture = fixtureFromSource([
+      "nui 1",
+      `const data: number[] = for i in range(min: ${min}, max: ${max}, step: ${step}) { 1 / (i - i) }`,
+      "const result: number = data.length"
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const binding = fixture.compiled!.doc.bindingAnalysis!.catalog.bindings.find(candidate => candidate.name === "result")!;
+    const outputs = [
+      ["TS", evaluateElementsReferencePayload(fixture.elements, options)],
+      ["Rust", await rustStdio!.evaluate(fixture.elements, options)],
+    ] as const;
+    for (const [engine, payload] of outputs) {
+      const readback = evaluationPayloadToResult(payload).computedScalarBindings?.get(binding.id);
+      if ("error" in testCase) {
+        expect(readback, engine).toMatchObject({ status: "error", issueCode: `evaluation-range-${testCase.error}` });
+      } else {
+        expect(readback, engine).toMatchObject({ status: "ok", value: { kind: "number", value: testCase.value } });
+      }
+    }
+  });
+
+  it("#2373 preserves independent string, boolean and ordered choice results over a numeric range", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      'const strings: string[] = for i in range(min: 0, max: 1, step: 1) { if (i == 0) { "zero" } else { "one" } }',
+      "const flags: boolean[] = for i in range(min: 0, max: 1, step: 1) { i == 1 }",
+      "const directions: choice(left, right)[] = for i in range(min: 0, max: 1, step: 1) { if (i == 0) { @left } else { @right } }",
+      "const labelValue: string = strings[1]",
+      "const flagValue: boolean = flags[1]",
+      "const directionValue: choice(left, right) = directions[1]"
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    const expected = {
+      labelValue: { kind: "string", value: "one" },
+      flagValue: { kind: "boolean", value: true },
+      directionValue: { kind: "choice", value: "right", options: ["left", "right"] }
+    };
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rustStdio!.evaluate(fixture.elements, options)
+    ]) {
+      const bindings = evaluationPayloadToResult(payload).computedScalarBindings;
+      for (const [name, value] of Object.entries(expected)) {
+        const binding = fixture.compiled?.doc.bindingAnalysis?.catalog.bindings.find(entry => entry.name === name);
+        expect(binding).toBeDefined();
+        expect(bindings?.get(binding!.id), name).toMatchObject({ status: "ok", value });
+      }
+    }
+  });
+
+  it("#2373 rejects a range binder as a bound unless an enclosing binding supplies the name", () => {
+    expect(() => fixtureFromSource([
+      "nui 1",
+      "const values: number[] = for i in range(min: i, max: 4, step: 1) { i }",
+      "const read: number = values.length"
+    ].join("\n"))).toThrow(/module-undefined-reference/);
+  });
+
+  it("#2373 retains range bounds from the prior iteration when carrying a map", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "for outer in range(min: 0, max: 2, step: 1) carry values: number[] = [99] {",
+      "  const before: number = values[0]",
+      "  point Mark = coordinate(x: outer, y: before)",
+      "  const mapped: number[] = for i in range(min: outer, max: outer + 4, step: 2) { i * 10 }",
+      "  next values = mapped",
+      "}",
+      "const result: number = values[2]"
+    ].join("\n"));
+    const compiled = fixture.compiled!.doc;
+    expect(compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const opts = optionsFor(fixture);
+    expect(opts.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    const resultBinding = compiled.bindingAnalysis!.catalog.bindings.find(item => item.name === "result")!;
+    const outputs = [
+      ["TS", evaluateElementsReferencePayload(fixture.elements, opts)],
+      ["Rust", await rustStdio!.evaluate(fixture.elements, opts)]
+    ] as const;
+    for (const [engine, payload] of outputs) {
+      const result = evaluationPayloadToResult(payload);
+      expect(runtimeDiagnosticsFor(fixture, payload), engine).toEqual([]);
+      expect(result.errors, engine).toEqual([]);
+      expect(result.forGroupGeneratedRows?.map(row => {
+        const point = result.computedGeometry.get(row.generatedElementId);
+        return point?.kind === "point" ? [row.iterationIndex, point.x, point.y] : null;
+      }), engine).toEqual([[0, 0, 99], [1, 1, 0], [2, 2, 10]]);
+      expect(result.computedScalarBindings?.get(resultBinding.id), engine).toMatchObject({
+        status: "ok", value: { kind: "number", value: 60 }
+      });
+    }
+  });
 
   it("keeps the reduced indexed root map lexical and evaluates it cleanly", async () => {
     await checkMapFixture([

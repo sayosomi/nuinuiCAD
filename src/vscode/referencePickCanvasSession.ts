@@ -1,3 +1,4 @@
+import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { ReferencePickPointRankingContext } from "./referencePickPointRanking";
 import { proveTemporarilyCompletedExtract, temporaryExtractExcludedElements, sameSavedCandidateSources } from "./referencePickExtractProjectionProof";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
@@ -126,6 +127,7 @@ export type VscodeReferencePickCanvasSnapshot = {
   evaluation: EvaluationResult;
   browseOnly?: true;
   temporaryExtract?: true;
+  terminalGraphRoot?: TerminalGeometryHoleParserEvidence;
 };
 
 const coherentCanvasSnapshot = (
@@ -263,11 +265,20 @@ export const reanchorInsertedReferencePickTargetToCanvasSnapshot = ({
 }: {
   target: DslReferencePickTarget;
   currentCompiled: CompiledDslDocument;
-  canvasSnapshot: Pick<VscodeReferencePickCanvasSnapshot, "source" | "compiled">;
+  canvasSnapshot: Pick<VscodeReferencePickCanvasSnapshot, "source" | "compiled" | "terminalGraphRoot">;
 }): DslReferencePickTarget | null => {
   if (!coherentCanvasSnapshot(canvasSnapshot)) return null;
-  if (target.syntax !== "transformationTarget" && !sameSavedCandidateSources(currentCompiled, canvasSnapshot.compiled)) return null;
-  const currentIds = currentCompiled.statementMap?.statementIdByStatementIndex;
+  const terminalGraphRoot = canvasSnapshot.terminalGraphRoot;
+  if (terminalGraphRoot) {
+    const map = currentCompiled.spans.sourceMap;
+    const terminal = proveTerminalTangentLineHole({ normalizedSource: map.source, sourceRevision: map.sourceRevision },
+      currentCompiled, target, terminalGraphRoot);
+    if (!terminal || terminal.prefix !== canvasSnapshot.source.normalizedSource ||
+        canvasSnapshot.source.sourceRevision !== map.sourceRevision + 1 ||
+        !canvasSnapshot.compiled.moduleRuntimeContext?.valid ||
+        canvasSnapshot.compiled.statements.length !== terminal.statementIndex) return null;
+  } else if (target.syntax !== "transformationTarget" && !sameSavedCandidateSources(currentCompiled, canvasSnapshot.compiled)) return null;
+  const currentIds = terminalGraphRoot?.statementIds ?? currentCompiled.statementMap?.statementIdByStatementIndex;
   const canvasIds = canvasSnapshot.compiled.statementMap?.statementIdByStatementIndex;
   const canvasScopeIndex = canvasSnapshot.compiled.sourceLexicalNamespace?.scopeIndex;
   const currentScopeIndex = currentCompiled.sourceLexicalNamespace?.scopeIndex;
@@ -290,6 +301,7 @@ export const reanchorInsertedReferencePickTargetToCanvasSnapshot = ({
       currentCompiled.statements.length !== canvasLength + insertedCount
     )) ||
     currentIds.get(insertedIndex) !== target.sourceAnchor.statementId ||
+    (terminalGraphRoot !== undefined && new Set(currentIds.values()).size !== currentIds.size) ||
     [...currentIds.values()].filter((statementId) => statementId === target.sourceAnchor.statementId).length !== 1 ||
     [...canvasIds.values()].filter((statementId) => statementId === target.sourceAnchor.statementId).length > 0 ||
     !canvasScopeIndex.scopes.has(target.sourceAnchor.scopeId) ||
@@ -306,7 +318,7 @@ export const reanchorInsertedReferencePickTargetToCanvasSnapshot = ({
 
     if (currentId !== canvasId) return null;
     if (currentId !== undefined && (
-      currentCompiled.statementMap?.statementIndexByStatementId?.get(currentId) !== currentIndex ||
+      (!terminalGraphRoot && currentCompiled.statementMap?.statementIndexByStatementId?.get(currentId) !== currentIndex) ||
       canvasSnapshot.compiled.statementMap?.statementIndexByStatementId?.get(currentId) !== index
     )) return null;
 
@@ -583,6 +595,12 @@ export const startVscodeReferencePickCanvasSession = ({
     target: candidateTarget, stagedAuthoredMembers: authoredRoles })
     .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true);
   const authorizedCandidateReferences = referencePickCandidateReferences(candidates);
+  if (candidateSnapshot && !candidateSnapshot.terminalGraphRoot && proveTerminalTangentLineHole(source, compiled, target)) {
+    const first = authorizedCandidateReferences[0];
+    if (!first || !localTerminalGeometryCompletionIsValid(source, compiled, target, referencePickAuthoredText(first))) {
+      return { session: null, result: rejected("rejected") };
+    }
+  }
   const candidateReferenceKeys = new Set(authorizedCandidateReferences.map(referencePickReferenceKey));
   // Decline an empty pinned authority before seed validation: valid authored
   // prefixes can still be available in the projected current Source. The
@@ -669,7 +687,7 @@ export const startVscodeReferencePickCanvasSession = ({
       )
     : draft;
   const snapshot = { sourceRevision: candidateCompiled.spans.sourceMap.sourceRevision, matchesCurrentSource: candidateCompiled.spans.sourceMap.source === source.normalizedSource, origin: temporaryTarget ? "temporary-extract" as const : candidateSnapshot ? "pinned" as const : "current" as const };
-  const browsable = temporaryTarget ? candidates : referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
+  const browsable = temporaryTarget || candidateSnapshot?.terminalGraphRoot ? candidates : referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
   const presentedCandidates = mergeBrowseCandidates(candidates, browsable, snapshot.matchesCurrentSource);
   const session: VscodeReferencePickCanvasSession = {
     request,

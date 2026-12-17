@@ -112,6 +112,10 @@ impl<T: Clone> ForGroupExecutionEnvironment<T> {
         )
     }
 
+    pub(crate) fn read_current_record_field(&self, binding_id: &str) -> Option<&T> {
+        self.frames.last()?.readonly_record_fields.get(binding_id)
+    }
+
     pub(crate) fn read_current_local(&self, binding_id: &str) -> Option<&T> {
         self.frames.last()?.locals.get(binding_id)
     }

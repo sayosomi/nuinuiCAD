@@ -14,7 +14,6 @@ mod bindings;
 mod builtin_function_semantics;
 mod condition_evaluation_trace;
 mod condition_expression_payload;
-mod control_boolean_payload;
 #[allow(dead_code)]
 mod expression_evaluator;
 #[allow(dead_code)]
@@ -49,8 +48,6 @@ mod condition_evaluation_trace_tests;
 #[cfg(test)]
 mod condition_expression_payload_tests;
 #[cfg(test)]
-mod control_boolean_payload_tests;
-#[cfg(test)]
 mod expression_evaluator_tests;
 #[cfg(test)]
 mod expression_payload_tests;
@@ -82,7 +79,6 @@ pub(crate) use condition_evaluation_trace::evaluate_condition_expression_with_tr
 pub(crate) use condition_expression_payload::{
     validate_condition_expressions_payload, ValidatedConditionExpression,
 };
-pub(crate) use control_boolean_payload::validate_control_boolean_bindings_payload;
 #[allow(unused_imports)]
 pub(crate) use expression_evaluator::{
     evaluate_typed_expression, ExpressionEvaluation, ScalarEvaluationEnvironment,
@@ -116,8 +112,9 @@ pub(crate) use text::{
 pub(crate) use text_property_binding_payload::validate_text_property_bindings_payload;
 pub(crate) use text_template_payload::{validate_text_templates_payload, ValidatedTextTemplate};
 pub(crate) use types::{
-    BuiltinFunctionName, GeometryInterfaceType, ScalarEvaluation, ScalarEvaluationErrorContext,
-    ScalarExpressionOptionalMemberReceiver, ScalarExpressionResolvedGeometryProperty,
-    ScalarExpressionResolvedGeometryTarget, ScalarExpressionResolvedOptionalMemberTarget,
-    ScalarType, ScalarValue, TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression,
+    BuiltinFunctionName, GeometryInterfaceType, ScalarBinaryOperator, ScalarEvaluation,
+    ScalarEvaluationErrorContext, ScalarExpressionOptionalMemberReceiver,
+    ScalarExpressionResolvedGeometryProperty, ScalarExpressionResolvedGeometryTarget,
+    ScalarExpressionResolvedOptionalMemberTarget, ScalarType, ScalarValue, TypedBuiltinArgument,
+    TypedScalarCallTarget, TypedScalarExpression,
 };

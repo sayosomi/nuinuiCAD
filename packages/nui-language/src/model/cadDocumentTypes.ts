@@ -244,6 +244,7 @@ export type GeometryValueOccurrence = {
 };
 
 export type GeometryInputCollectionSource =
+  | { kind: "scalar"; valueId: string; capturedMembers?: readonly number[] }
   | { kind: "value"; valueId: string }
   | { kind: "node"; node: GeometryInputCollectionNode };
 
@@ -303,7 +304,7 @@ export type GeometryInputTarget =
       geometryType: "point" | "line" | "path";
       pointKey?: string;
       stagePath?: readonly string[];
-      source: Exclude<GeometryInputTarget, { kind: "collectionIndex" | "geometryValueMap" }>;
+      source: Exclude<GeometryInputTarget, { kind: "collectionIndex" | "geometryValueMap" }> | { kind: "rangeNumber"; value: number };
       program: import("../dsl/moduleGeometryValueProgram").GeometryValueProgramNode;
       executionPosition: number;
       declaredInterfaceType: "point" | "line" | "path";
@@ -575,7 +576,6 @@ export type ForGroupElement = CadElementBase & {
   min: NumericValue;
   max: NumericValue;
   step: NumericValue;
-  showGenerated: boolean;
   /** Present for immutable collection iteration. Range iteration continues
    * to use min/max/step as its canonical source. */
   iterationSource?: string;
@@ -588,6 +588,8 @@ export type ForGroupElement = CadElementBase & {
   iterationRecordProjection?: {
     typeIdentity: string;
     fields: readonly ScalarProgramRecordField[];
+    /** Optional direct root literal: the ordinal scaffold selects exactly this singleton. */
+    optionalMemberValueIds?: readonly string[];
   };
   iterationElementType?: ScalarExpressionType;
   carries?: readonly { name: string; typeText: string; initializer: string }[];

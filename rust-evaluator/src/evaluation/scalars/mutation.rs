@@ -11,14 +11,15 @@ use super::super::scalar_expression_runtime::{
 };
 use super::bindings::ScalarDocumentBindingResolver;
 use super::bindings::{
-    record_field_path_matches, result_for_declared_type, result_for_scalar_type,
-    scalar_evaluation_json, select_collection_match_arm, ScalarRecordMapBinderContext,
+    evaluate_collection_range, index_collection_range, record_field_path_matches,
+    result_for_declared_type, result_for_scalar_type, scalar_evaluation_json,
+    select_collection_match_arm, ScalarRecordMapBinderContext,
 };
 use super::expression_evaluator::{evaluate_typed_expression, ScalarEvaluationEnvironment};
 use super::inspection::{InspectionFrame, InspectionSelector};
 use super::mutation_payload::{
     InitialState, ValidatedBindingCatalogOrder, ValidatedBindingVersion,
-    ValidatedBindingVersionKind, ValidatedBindingVersions,
+    ValidatedBindingVersionKind, ValidatedBindingVersions, ValidatedRecordIterationProjection,
 };
 use super::program_payload::{
     ValidatedScalarProgramCollectionMember, ValidatedScalarProgramCollectionValue,
@@ -1075,6 +1076,68 @@ impl<'a> ScalarMutationResolver<'a> {
             })
     }
 
+    // Optional frame members reuse the nominal record-field resolver; only a
+    // validated explicit None descriptor can supply a successful absence.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_iteration_record_field(
+        &self,
+        projection: &ValidatedRecordIterationProjection,
+        index: f64,
+        field: &ValidatedScalarProgramRecordFieldIdentity,
+        state: &EvaluationState,
+        local_bindings: &HashMap<BindingId, ScalarEvaluation>,
+        snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
+    ) -> ScalarEvaluation {
+        let Some(ids) = &projection.optional_member_value_ids else {
+            return self.resolve_record_field_with_bindings(
+                &projection.source_value_id,
+                index,
+                field,
+                state,
+                &mut HashSet::new(),
+                local_bindings,
+                snapshots,
+            );
+        };
+        let member = (index.is_finite() && index >= 0.0 && index.fract() == 0.0)
+            .then(|| ids.get(index as usize))
+            .flatten()
+            .and_then(|id| {
+                self.program
+                    .collection_values
+                    .iter()
+                    .find(|collection| &collection.value_id == id)
+            });
+        match member {
+            Some(member) if matches!(member.value, ValidatedScalarProgramCollectionValue::None) => {
+                ScalarEvaluation::Ok {
+                    r#type: field.r#type.clone(),
+                    value: ScalarValue::None,
+                }
+            }
+            Some(member) => {
+                let mut required_field = field.clone();
+                required_field.r#type = ScalarType::Number;
+                let value = self.resolve_record_field_with_bindings(
+                    &member.value_id,
+                    0.0,
+                    &required_field,
+                    state,
+                    &mut HashSet::new(),
+                    local_bindings,
+                    snapshots,
+                );
+                result_for_declared_type(value, &field.r#type, &member.value_id)
+            }
+            None => ScalarEvaluation::Error {
+                r#type: field.r#type.clone(),
+                issue_code: "evaluation-collection-index-unavailable".to_owned(),
+                binding_id: None,
+                context: None,
+            },
+        }
+    }
+
     // The recursive record projection carries scalar locals, snapshot generation,
     // and the traversal set through the same descriptor walk.
     #[allow(clippy::too_many_arguments)]
@@ -1416,6 +1479,24 @@ impl<'a> ScalarMutationResolver<'a> {
         match &value.value {
             ValidatedScalarProgramCollectionValue::None => Ok(Some(false)),
             ValidatedScalarProgramCollectionValue::Literal(_) => Ok(Some(true)),
+            ValidatedScalarProgramCollectionValue::Range {
+                bounds,
+                source_order,
+            } => evaluate_collection_range(
+                bounds,
+                &MutationEnvironment {
+                    resolver: self,
+                    state,
+                    source_order: *source_order,
+                    local_binding_id: None,
+                    local_binding: None,
+                    local_bindings: Some(local_bindings),
+                    record_map_context: None,
+                    collection_carry_snapshots,
+                    collection_traversal_seen: Some(seen),
+                },
+            )
+            .map(|_| Some(true)),
             ValidatedScalarProgramCollectionValue::Alias(target) => self
                 .resolve_collection_presence_with_bindings(
                     target,
@@ -1660,6 +1741,27 @@ impl<'a> ScalarMutationResolver<'a> {
                 ValidatedScalarProgramCollectionValue::Alias(target) => current = target.clone(),
                 ValidatedScalarProgramCollectionValue::Literal(members) => {
                     break members.get(index as usize)
+                }
+                ValidatedScalarProgramCollectionValue::Range {
+                    bounds,
+                    source_order,
+                } => {
+                    return index_collection_range(
+                        bounds,
+                        &MutationEnvironment {
+                            resolver: self,
+                            state,
+                            source_order: *source_order,
+                            local_binding_id: None,
+                            local_binding: None,
+                            local_bindings: Some(local_bindings),
+                            record_map_context: None,
+                            collection_carry_snapshots: carried_collection_snapshots.as_ref(),
+                            collection_traversal_seen: Some(seen),
+                        },
+                        index as usize,
+                        element_type,
+                    );
                 }
                 ValidatedScalarProgramCollectionValue::Map {
                     source_value_id,
@@ -1999,6 +2101,24 @@ impl<'a> ScalarMutationResolver<'a> {
             ValidatedScalarProgramCollectionValue::Literal(members) => {
                 Ok(Some(members.len() as f64))
             }
+            ValidatedScalarProgramCollectionValue::Range {
+                bounds,
+                source_order,
+            } => evaluate_collection_range(
+                bounds,
+                &MutationEnvironment {
+                    resolver: self,
+                    state,
+                    source_order: *source_order,
+                    local_binding_id: None,
+                    local_binding: None,
+                    local_bindings: Some(local_bindings),
+                    record_map_context: None,
+                    collection_carry_snapshots,
+                    collection_traversal_seen: Some(seen),
+                },
+            )
+            .map(|values| Some(values.len() as f64)),
             ValidatedScalarProgramCollectionValue::Map {
                 source_value_id, ..
             } => self.resolve_collection_length_with_bindings(
@@ -2637,12 +2757,11 @@ impl ScalarDocumentBindingResolver for ScalarMutationResolver<'_> {
             .map(|(id, field)| {
                 (
                     id.clone(),
-                    self.resolve_record_field_with_bindings(
-                        &projection.source_value_id,
+                    self.resolve_iteration_record_field(
+                        projection,
                         index,
                         field,
                         state,
-                        &mut HashSet::new(),
                         &HashMap::new(),
                         None,
                     ),

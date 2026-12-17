@@ -46,6 +46,10 @@ pub(crate) enum GeometryInputCollectionNode {
 
 #[derive(Debug)]
 pub(crate) enum GeometryInputCollectionSource {
+    Scalar {
+        value_id: String,
+        captured_members: Option<Arc<[f64]>>,
+    },
     Value(String),
     Node(Arc<GeometryInputCollectionNode>),
 }
@@ -65,6 +69,7 @@ pub(crate) struct GeometryValueOccurrence {
 
 #[derive(Debug)]
 pub(crate) enum GeometryInputTarget {
+    RangeNumber(f64),
     Drawable {
         element_id: ElementId,
         geometry_type: String,
@@ -113,6 +118,31 @@ pub(crate) enum GeometryInputTarget {
     },
 }
 
+#[derive(Debug)]
+pub(crate) enum OptionalGeometryIterationMember {
+    Some(Box<GeometryInputTarget>),
+    None,
+    Unavailable,
+}
+
+impl OptionalGeometryIterationMember {
+    pub(crate) fn take_target(&mut self) -> Option<GeometryInputTarget> {
+        match self {
+            Self::Some(_) => match std::mem::replace(self, Self::Unavailable) {
+                Self::Some(target) => Some(*target),
+                _ => unreachable!("selected geometry member must be present"),
+            },
+            Self::None | Self::Unavailable => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct OptionalGeometryIterationSource {
+    pub(crate) geometry_type: String,
+    pub(crate) members: Vec<OptionalGeometryIterationMember>,
+}
+
 // For this field only, preserve explicit null for the inspection validator.
 fn present_inspection_selector<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -154,12 +184,9 @@ pub struct EvaluationInput {
     /// resolve binding ids against, rather than silently falling back to
     /// literal values.
     pub(crate) property_bindings: Option<Value>,
-    /// ElementId-keyed `forGroup.showGenerated` bindings. This uses the same
-    /// fail-closed-without-a-scalar-program contract as `property_bindings`.
-    pub(crate) control_boolean_bindings: Option<Value>,
     /// `conditionalGroup.condition` typed boolean expressions, one
     /// entry per bound `conditionalGroup` (`{elementId, expression}`). A
-    /// distinct shape from `control_boolean_bindings`/`property_bindings`
+    /// distinct shape from `property_bindings`
     /// (a full AST, not a bindingId) since `condition` accepts an arbitrary
     /// boolean expression, not just a bare `@name` reference.
     pub(crate) condition_expressions: Option<Value>,
@@ -201,9 +228,33 @@ pub struct EvaluationInput {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ModuleMaterializationInput {
     pub(crate) instances: Vec<ModuleMaterializationSnapshotInput>,
+    // Deserialized only when admitting a requested Module loop batch.
+    pub(crate) loop_inspection_census: Option<Value>,
     pub(crate) extract_failure_isolation: Option<ExtractFailureIsolation>,
     #[serde(default)]
     pub(crate) parameter_occurrence_requests: Vec<ModuleParameterOccurrenceRequest>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ModuleLoopCensusDefinition {
+    pub(crate) document_id: Option<String>,
+    pub(crate) statement_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ModuleLoopCensusInstance {
+    pub(crate) instance_id: ElementId,
+    pub(crate) definition: ModuleLoopCensusDefinition,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ModuleLoopMaterializationCensus {
+    pub(crate) definition: ModuleLoopCensusDefinition,
+    pub(crate) loop_statement_id: String,
+    pub(crate) instances: Vec<ModuleLoopCensusInstance>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -352,16 +403,14 @@ pub struct EvaluationPayload {
     pub(crate) for_group_generated_rows: Vec<ForGroupGeneratedRow>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) module_parameter_occurrences: Vec<ModuleParameterOccurrence>,
-    /// `forGroup` ids whose generated-result presentation is enabled. Never
-    /// affects iteration count/rows - `for_group_generated_rows` above is
-    /// always fully populated regardless of membership here.
-    pub(crate) for_group_effective_show_generated_ids: Vec<ElementId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) computed_scalar_bindings: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) inspection_result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) local_loop_inspection_result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) module_loop_inspection_batch_result: Option<Value>,
     /// Source-ordered runtime history for every executed or poisoned binding
     /// version, when binding-version evaluation is present.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -429,7 +478,11 @@ pub(crate) struct EvaluationState {
     pub(crate) geometry_input_targets:
         HashMap<ElementId, HashMap<String, Vec<GeometryInputTarget>>>,
     pub(crate) geometry_collection_nodes: HashMap<String, Arc<GeometryInputCollectionNode>>,
+    pub(crate) optional_geometry_iteration_sources:
+        HashMap<String, OptionalGeometryIterationSource>,
     pub(crate) geometry_value_binders: HashMap<String, GeometryInputTarget>,
+    /// Only explicit none in a live optional geometry iteration frame.
+    pub(crate) explicit_none_geometry_binders: HashSet<String>,
     pub(crate) generated_input_values:
         HashMap<(ElementId, usize), HashMap<String, super::scalars::ScalarEvaluation>>,
     pub(crate) for_group_generated_rows: Vec<ForGroupGeneratedRow>,

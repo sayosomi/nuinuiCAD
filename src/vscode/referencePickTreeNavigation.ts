@@ -1,22 +1,9 @@
 import type { ReferencePickBrowseRow } from "./referencePickCandidatePresentation";
 
-export const referencePickPopupForWheel = (event: WheelEvent): HTMLElement | null =>
-  event.target instanceof Element
-    ? event.target.closest<HTMLElement>(".canvas-overlap-candidate-menu")
-    : null;
-
-export const referencePickPopupCanScroll = (popup: HTMLElement, event: WheelEvent): boolean => {
-  const eventTarget = event.target instanceof HTMLElement ? event.target : popup;
-  for (let current: HTMLElement | null = eventTarget; current; current = current.parentElement) {
-    if (
-      (current.classList.contains("canvas-overlap-candidate-menu") ||
-        current.classList.contains("canvas-overlap-candidate-menu__contents")) &&
-      current.scrollHeight > current.clientHeight
-    ) return true;
-    if (current === popup) break;
-  }
-  return false;
-};
+export {
+  canvasCandidatePopupForWheel as referencePickPopupForWheel,
+  canvasCandidatePopupCanScroll as referencePickPopupCanScroll
+} from "../components/canvasCandidateWheel";
 
 export const activeBrowseRow = (rows: readonly ReferencePickBrowseRow[], activeId?: string) =>
   rows.find(row => row.node.id === activeId) ?? rows[0];

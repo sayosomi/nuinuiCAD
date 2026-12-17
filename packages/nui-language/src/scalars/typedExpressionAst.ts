@@ -531,6 +531,8 @@ export type ScalarExpressionResolvedOptionalMember = {
   /** Exact source-semantic guard already checked before runtime materialization.
    * Only the document's typed-analysis pass may supply this evidence. */
   readonly pendingRuntimeTarget?: true;
+  /** Lexically resolved readonly scalar slot supplied by the current Record iteration. */
+  readonly iterationFieldBindingId?: BindingId;
   /** The exact instance binding is omitted or a proven literal none. */
   readonly provenAbsent?: true;
 };

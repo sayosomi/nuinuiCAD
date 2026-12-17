@@ -1,58 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ScalarEvaluation } from "@nuinuicad/nui-language";
 import type { TypedScalarExpression } from "@nuinuicad/nui-language";
-import type { PropertyBindingRuntimeEntry } from "./propertyBindingRuntime";
-import {
-  resolveConditionalGroupBranch,
-  resolveForGroupEffectiveShowGenerated
-} from "./controlBooleanRuntime";
+import { resolveConditionalGroupBranch } from "./controlBooleanRuntime";
 
 const booleanEvaluation = (value: boolean): ScalarEvaluation => ({
   status: "ok",
   type: { kind: "boolean" },
   value: { kind: "boolean", value }
-});
-
-const entry: PropertyBindingRuntimeEntry = {
-  elementId: "loop",
-  parameterKey: "showGenerated",
-  bindingId: "binding:x",
-  expectedType: { kind: "boolean" }
-};
-
-describe("resolveForGroupEffectiveShowGenerated", () => {
-  it("returns the literal unchanged when unbound", () => {
-    expect(resolveForGroupEffectiveShowGenerated(undefined, true, () => booleanEvaluation(true))).toBe(true);
-    expect(resolveForGroupEffectiveShowGenerated(undefined, false, () => booleanEvaluation(true))).toBe(false);
-  });
-
-  it("resolves a bound entry that evaluates ok/true", () => {
-    expect(resolveForGroupEffectiveShowGenerated(entry, false, () => booleanEvaluation(true))).toBe(true);
-  });
-
-  it("resolves a bound entry that evaluates ok/false", () => {
-    expect(resolveForGroupEffectiveShowGenerated(entry, true, () => booleanEvaluation(false))).toBe(false);
-  });
-
-  it("fails closed to false when the bound binding is poisoned", () => {
-    expect(
-      resolveForGroupEffectiveShowGenerated(entry, true, () => ({
-        status: "error",
-        type: { kind: "boolean" },
-        issueCode: "poisoned-binding"
-      }))
-    ).toBe(false);
-  });
-
-  it("fails closed to false when the resolved evaluation has an unexpected type", () => {
-    expect(
-      resolveForGroupEffectiveShowGenerated(entry, true, () => ({
-        status: "ok",
-        type: { kind: "number" },
-        value: { kind: "number", value: 1 }
-      }))
-    ).toBe(false);
-  });
 });
 
 describe("resolveConditionalGroupBranch", () => {

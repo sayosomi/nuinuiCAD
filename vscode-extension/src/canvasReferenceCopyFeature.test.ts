@@ -16,8 +16,9 @@ const setup = async (checkGraph = vi.fn(async () => true)) => {
   const current = vi.fn(() => true);
   const post = vi.fn<(message: unknown) => Promise<boolean>>().mockResolvedValue(true);
   const feature = createCanvasReferenceCopyFeature({ current, checkGraph, post, availabilityChanged: vi.fn() });
-  const publish = (next: CanvasReferenceCopyIdentity) => feature.publish(next.generation, next, [
-    { key: leafKey, optionKey: "body", kind: "geometry", reference: root, presentation: { kind: "geometry", label: "Straight", reference: root }, sourceText: "not clipboard authority" }
+  const publish = (next: CanvasReferenceCopyIdentity, moduleDefinitionScope?: string) => feature.publish(next.generation, next, [
+    { key: leafKey, optionKey: "body", kind: "geometry", reference: root, presentation: { kind: "geometry", label: "Straight", reference: root }, sourceText: "not clipboard authority",
+      ...(moduleDefinitionScope ? { moduleDefinitionScope } : {}) }
   ]);
   const select = { type: "canvasReferenceCopyLeaf", generation: 1, requestId: 1, leafKey } as const;
   const confirm = { ...select, type: "canvasReferenceCopyConfirmed" } as const;
@@ -38,6 +39,19 @@ it("rejects stale menu and premature confirmation, then consumes the exact leaf 
   expect(write).not.toHaveBeenCalled();
   await Promise.all([feature.receive(confirm), feature.receive(confirm), feature.open()]);
   expect(write).toHaveBeenCalledExactlyOnceWith("G::Straight");
+});
+
+it("#2540 rechecks an associated saved graph after the local definition-copy choice", async () => {
+  const checkGraph = vi.fn(async () => false).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+  const { feature, publish, select, confirm, post } = await setup(checkGraph);
+  const current = { ...identity, localGraph: { graphRevision: 3, sourceRevision: 7 } };
+  publish(current, "Face");
+  await feature.open();
+  await feature.receive(select);
+  expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "canvasReferenceCopyConfirm" }));
+  await feature.receive(confirm);
+  expect(checkGraph.mock.calls).toEqual([[current], [current], [current]]);
+  expect(write).not.toHaveBeenCalled();
 });
 
 it("uses the current compile's copy syntax, not presented text", async () => {

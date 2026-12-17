@@ -50,7 +50,7 @@ export type ForGroupIterationSlot = {
   /** "" for an unnamed statement-for loop. */
   name: string;
   nameSpan: DslSpan | null;
-  /** Exact element value type for a collection-backed statement-for. */
+  /** Intrinsic Number for a range, or the exact element type resolved for a collection. */
   valueType?: DslNonArrayValueType;
 };
 
@@ -224,7 +224,10 @@ export const buildLexicalScopeIndex = (
         scopeId: forScopeId,
         statementIndex: index,
         name: variableAttr?.value ?? "",
-        nameSpan: variableAttr ? { start: variableAttr.valueStart, end: variableAttr.valueEnd } : null
+        nameSpan: variableAttr ? { start: variableAttr.valueStart, end: variableAttr.valueEnd } : null,
+        ...(statement.kind === "element" && statement.forSource === undefined
+          ? { valueType: { kind: "number" } }
+          : {})
       });
     }
   });

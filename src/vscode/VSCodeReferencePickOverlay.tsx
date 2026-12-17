@@ -11,7 +11,7 @@ import { hitTestCanvasGeometryAll, type ScreenPoint } from "../components/Drawin
 import { useCanvasOverlayData } from "../components/useCanvasOverlayData";
 import { type ViewportSize, worldToScreen } from "../components/canvasViewport";
 import { canvasThemeCssVariables, type CanvasTheme } from "../components/canvasTheme";
-import { CanvasOverlapCandidateMenu } from "../components/CanvasOverlapCandidateMenu";
+import { CanvasOverlapCandidateMenu, CanvasPointCandidatePreview } from "../components/CanvasOverlapCandidateMenu";
 import { VSCodeReferencePickCandidateTree } from "./VSCodeReferencePickCandidateTree";
 import { candidateWheelDeltaFor } from "../components/canvasCandidateWheel";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
@@ -1130,16 +1130,7 @@ export const VSCodeReferencePickOverlay = ({
           );
         })}
         {previewHit && previewPoint ? (
-          <circle
-            data-reference-pick-menu-preview={previewHit.candidateElementId}
-            cx={previewPoint.x}
-            cy={previewPoint.y}
-            r={9}
-            fill="none"
-            stroke="var(--canvas-pick-candidate)"
-            strokeWidth={3}
-            opacity={0.95}
-          />
+          <CanvasPointCandidatePreview candidateId={previewHit.candidateElementId} screen={previewPoint} />
         ) : previewHit && previewOption ? renderGeometry(previewHit.candidateElementId) : null}
       </svg>
       {session.draft.status === "active" ? (

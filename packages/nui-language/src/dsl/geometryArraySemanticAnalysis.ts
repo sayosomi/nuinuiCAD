@@ -1,3 +1,4 @@
+import { valueForRangeSourceId } from "./geometryArraySemantics";
 import { isDerivedPointKeyForGeometryCategory } from "../model/pointAnchors";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import type { DslDiagnostic, DslSpan, DslStatement } from "./dslTypes";
@@ -253,6 +254,11 @@ export const geometryArrayModuleOwnerIndexOf = (statements: readonly DslStatemen
   return null;
 };
 
+const offsetRangeBound = (bound: { text: string; span: DslSpan }, offset: number) => ({
+  ...bound,
+  span: { start: bound.span.start + offset, end: bound.span.end + offset }
+});
+
 const offsetExpression = (expression: GeometryArrayExpression, offset: number): GeometryArrayExpression =>
   expression.kind === "none"
     ? { ...expression, span: { start: expression.span.start + offset, end: expression.span.end + offset } }
@@ -264,6 +270,11 @@ const offsetExpression = (expression: GeometryArrayExpression, offset: number): 
           span: { start: expression.span.start + offset, end: expression.span.end + offset },
           binderSpan: { start: expression.binderSpan.start + offset, end: expression.binderSpan.end + offset },
           sourceSpan: { start: expression.sourceSpan.start + offset, end: expression.sourceSpan.end + offset },
+          ...(expression.rangeSource ? { rangeSource: {
+            min: offsetRangeBound(expression.rangeSource.min, offset),
+            max: offsetRangeBound(expression.rangeSource.max, offset),
+            step: offsetRangeBound(expression.rangeSource.step, offset)
+          } } : {}),
           bodySpan: { start: expression.bodySpan.start + offset, end: expression.bodySpan.end + offset }
         }
     : expression.kind === "if"
@@ -1124,6 +1135,23 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
         return { kind: "resolved", targetValueId: target.statementId, type: target.type, valueType: target.declaredValueType };
       },
       resolveValueFor: (valueFor) => {
+        if (valueFor.rangeSource) {
+          const binderId = `geometry-value-for-binder:${semantic.statementId}`;
+          return { kind: "resolved", value: {
+            kind: "map",
+            type: semantic.type,
+            sourceValueId: valueForRangeSourceId(binderId),
+            rangeSource: valueFor.rangeSource,
+            sourceElementType: "number",
+            resultElementType: semantic.type.elementType,
+            binderId,
+            binder: valueFor.binder,
+            binderSpan: valueFor.binderSpan,
+            sourceSpan: valueFor.sourceSpan,
+            bodySpan: valueFor.bodySpan,
+            sourceOrder: statementIndex
+          } };
+        }
         const authored = authoredWholeCollectionSource(statementIndex, valueFor.sourceText);
         const sourcePath = authored?.reference.path ?? referencePath(valueFor.sourceText);
         if (!sourcePath || sourcePath.segments.length === 0) {
@@ -1370,15 +1398,17 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
     type MapOccurrence = { node: ValueFor; path: readonly string[] };
     const conditionalMapPaths = new Map<ValueFor, readonly string[]>();
     if (enrichedExpectedType.elementType.kind !== "record" &&
-        statements[statementIndex]?.kind === "typedDeclaration" &&
-        geometryArrayModuleOwnerIndexOf(statements, statementIndex) === null) {
+        statements[statementIndex]?.kind === "typedDeclaration") {
+      const atRoot = geometryArrayModuleOwnerIndexOf(statements, statementIndex) === null;
       const collect = (candidate: GeometryArrayExpression, path: readonly string[]): MapOccurrence[] => {
         switch (candidate.kind) {
-          case "valueFor": return [{ node: candidate, path }];
+          case "valueFor":
+            if (candidate.rangeSource && path.length > 0) conditionalMapPaths.set(candidate, path);
+            return [{ node: candidate, path }];
           case "if": {
             const thenMaps = collect(candidate.thenBranch, [...path, "then"]);
             const elseMaps = candidate.elseBranch ? collect(candidate.elseBranch, [...path, "else"]) : [];
-            if (thenMaps.length > 0 && elseMaps.length > 0) {
+            if (atRoot && thenMaps.length > 0 && elseMaps.length > 0) {
               for (const occurrence of [...thenMaps, ...elseMaps]) {
                 conditionalMapPaths.set(occurrence.node, occurrence.path);
               }
@@ -1530,6 +1560,23 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
       },
       resolveArrayReference,
       resolveValueFor: (valueFor) => {
+        const binderId = conditionalMapPaths.has(valueFor)
+          ? `value-for-binder:branch:${encodeIdentityTuple([statementId, ...conditionalMapPaths.get(valueFor)!])}`
+          : `value-for-binder:${statementId}`;
+        if (valueFor.rangeSource) {
+          const resultElementType = scalarTypeOfDslValueType(enrichedExpectedType.elementType);
+          if (!resultElementType) return {
+            kind: "invalid",
+            diagnostic: { code: "array-value-for-source-unsupported",
+              message: "range を使う value-for の scalar result には scalar または choice 型が必要です。", span: valueFor.span }
+          };
+          return { kind: "resolved", value: {
+            kind: "map", valueType: enrichedExpectedType, sourceValueId: valueForRangeSourceId(binderId),
+            rangeSource: valueFor.rangeSource, sourceElementType: { kind: "number" }, resultElementType,
+            binderId, binder: valueFor.binder, binderSpan: valueFor.binderSpan,
+            sourceSpan: valueFor.sourceSpan, bodySpan: valueFor.bodySpan, sourceOrder: statementIndex
+          }};
+        }
         // The same dot can name a nominal Record field or a public Module
         // slot. Use the exact Record proof before probing the instance path.
         const recordSource = input.stagedAuthoredEndpoint
@@ -1616,9 +1663,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
           sourceValueId,
           sourceElementType,
           resultElementType,
-          binderId: conditionalMapPaths.has(valueFor)
-            ? `value-for-binder:branch:${encodeIdentityTuple([statementId, ...conditionalMapPaths.get(valueFor)!])}`
-            : `value-for-binder:${statementId}`,
+          binderId,
           binder: valueFor.binder,
           binderSpan: valueFor.binderSpan,
           sourceSpan: valueFor.sourceSpan,

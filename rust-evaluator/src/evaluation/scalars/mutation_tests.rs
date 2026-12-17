@@ -45,6 +45,8 @@ fn evaluation_state() -> EvaluationState {
         lazy_geometry_value_programs: HashMap::new(),
         geometry_input_targets: HashMap::new(),
         geometry_collection_nodes: HashMap::new(),
+        optional_geometry_iteration_sources: Default::default(),
+        explicit_none_geometry_binders: std::collections::HashSet::new(),
         geometry_value_binders: HashMap::new(),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),

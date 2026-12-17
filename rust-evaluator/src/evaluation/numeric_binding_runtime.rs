@@ -12,9 +12,9 @@ use super::scalars::inspection::{
 };
 use super::scalars::{
     declared_scalar_expression_type, validate_typed_expression_payload, BuiltinFunctionName,
-    ScalarDocumentBindingResolver, ScalarEvaluation, ScalarEvaluationErrorContext, ScalarType,
-    ScalarValue, TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression,
-    ValidatedBindingVersions,
+    ScalarBinaryOperator, ScalarDocumentBindingResolver, ScalarEvaluation,
+    ScalarEvaluationErrorContext, ScalarType, ScalarValue, TypedBuiltinArgument,
+    TypedScalarCallTarget, TypedScalarExpression, ValidatedBindingVersions,
 };
 use super::types::{
     element_display_name, element_id, element_name, element_type, DependencyError, EvaluationState,
@@ -186,11 +186,12 @@ fn numeric_expression_mut<'a>(
     object.get_mut(parameter_key)
 }
 
-fn owns_point_iteration_binder(
+fn owns_geometry_iteration_property(
     consumer_id: &str,
     binder_id: &str,
+    property: &str,
     elements_by_id: &HashMap<&str, &Value>,
-    point_iteration_ids_by_owner: &HashMap<&str, String>,
+    geometry_iteration_by_owner: &HashMap<&str, (String, &str)>,
 ) -> bool {
     let Some(mut element) = elements_by_id.get(consumer_id).copied() else {
         return false;
@@ -211,9 +212,16 @@ fn owns_point_iteration_binder(
             Some("moduleInstance") => break,
             _ => return false,
         }
-        if point_iteration_ids_by_owner
+        if geometry_iteration_by_owner
             .get(owner_id)
-            .is_some_and(|id| id == binder_id)
+            .is_some_and(|(id, kind)| {
+                id == binder_id
+                    && match *kind {
+                        "point" => matches!(property, "x" | "y"),
+                        "line" | "path" => property == "length",
+                        _ => false,
+                    }
+            })
         {
             owns_id = true;
         }
@@ -248,6 +256,15 @@ fn owns_record_iteration_field(
     let Some(mut consumer) = elements_by_id.get(consumer_id).copied() else {
         return false;
     };
+    // Module Record authority is limited to the direct drawable consumer;
+    // the validated owner must not leak a field to ancestors or siblings.
+    if versions
+        .for_group_owners_by_element_id
+        .get(field.owner_id)
+        .is_some_and(|owner| owner.module_execution_owner)
+    {
+        return consumer.get("parentGroupId").and_then(Value::as_str) == Some(field.owner_id);
+    }
     let mut visited = HashSet::from([consumer_id]);
     let mut owns_field = false;
     while let Some(parent) = consumer.get("parentGroupId") {
@@ -330,7 +347,7 @@ fn validate_typed_expression_runtime_targets(
     elements_by_id: &HashMap<&str, &Value>,
     valid_binding_ids: &HashSet<&str>,
     consumer_id: &str,
-    point_iteration_ids_by_owner: &HashMap<&str, String>,
+    geometry_iteration_by_owner: &HashMap<&str, (String, &str)>,
     record_iteration: &RecordIterationAdmission<'_>,
 ) -> Result<(), String> {
     let mut pending = vec![(expression, Vec::<&str>::new())];
@@ -347,7 +364,26 @@ fn validate_typed_expression_runtime_targets(
                                 "numeric binding typedExpression record iteration field cannot be admitted with an ownerless nested ordered loop",
                             ));
                         }
-                        if field.declared_type != &ScalarType::Number
+                        let optional_direct = matches!(field.declared_type,
+                            ScalarType::Optional { value_type } if value_type.as_ref() == &ScalarType::Number)
+                            && matches!(expression, TypedScalarExpression::Binary {
+                                operator: ScalarBinaryOperator::Coalesce, left, ..
+                            } if std::ptr::eq(left.as_ref(), node))
+                            && elements_by_id
+                                .get(consumer_id)
+                                .and_then(|element| element.get("parentGroupId"))
+                                .and_then(Value::as_str)
+                                == Some(field.owner_id);
+                        let module_indirect = record_iteration.versions.is_some_and(|versions| {
+                            versions
+                                .for_group_owners_by_element_id
+                                .get(field.owner_id)
+                                .is_some_and(|owner| owner.module_execution_owner)
+                                && !std::ptr::eq(expression, node)
+                                && !optional_direct
+                        });
+                        if (field.declared_type != &ScalarType::Number && !optional_direct)
+                            || module_indirect
                             || r#type.as_ref() != Some(field.declared_type)
                             || local_binding_ids.contains(&binding_id.as_str())
                             || !record_iteration.versions.is_some_and(|versions| {
@@ -386,8 +422,7 @@ fn validate_typed_expression_runtime_targets(
                 ..
             } => {
                 if let Some(binder_id) = geometry_value_binder_id.as_deref() {
-                    if !matches!(property.as_str(), "x" | "y")
-                        || *r#type != ScalarType::Number
+                    if *r#type != ScalarType::Number
                         || !element_id.is_empty()
                         || geometry_value_point_key.is_some()
                         || geometry_value_occurrence.is_some()
@@ -395,16 +430,19 @@ fn validate_typed_expression_runtime_targets(
                         || for_group_template_element_id.is_some()
                         || for_group_index.is_some()
                         || geometry_collection_property_argument.is_some()
-                        || !owns_point_iteration_binder(
+                        || !owns_geometry_iteration_property(
                             consumer_id,
                             binder_id,
+                            property,
                             elements_by_id,
-                            point_iteration_ids_by_owner,
+                            geometry_iteration_by_owner,
                         )
                     {
-                        return Err(payload_error(
-                            "numeric binding typedExpression point binder is not owned by the consumer's lexical forGroup",
-                        ));
+                        // Preserve the existing Point rejection reason for x/y payloads.
+                        return Err(payload_error(match property.as_str() {
+                            "x" | "y" => "numeric binding typedExpression point binder is not owned by the consumer's lexical forGroup",
+                            _ => "numeric binding typedExpression geometry property is not owned by the consumer's lexical forGroup",
+                        }));
                     }
                     continue;
                 }
@@ -567,7 +605,7 @@ pub(crate) fn validate_scoped_numeric_bindings_payload(
     payload: &Value,
     elements_by_id: &HashMap<&str, &Value>,
     valid_binding_ids: &HashSet<&str>,
-    point_iteration_ids_by_owner: &HashMap<&str, String>,
+    geometry_iteration_by_owner: &HashMap<&str, (String, &str)>,
     binding_versions: Option<&ValidatedBindingVersions>,
 ) -> Result<Vec<ValidatedNumericBinding>, String> {
     let mut record_iteration_fields = HashMap::new();
@@ -676,7 +714,7 @@ pub(crate) fn validate_scoped_numeric_bindings_payload(
                 elements_by_id,
                 valid_binding_ids,
                 element_id.as_str(),
-                point_iteration_ids_by_owner,
+                geometry_iteration_by_owner,
                 &record_iteration,
             )?;
         }
@@ -1404,6 +1442,8 @@ mod tests {
             transformation_dependency_plans: None,
             geometry_input_targets: HashMap::new(),
             geometry_collection_nodes: HashMap::new(),
+            optional_geometry_iteration_sources: Default::default(),
+            explicit_none_geometry_binders: std::collections::HashSet::new(),
             geometry_value_binders: HashMap::new(),
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
@@ -1466,6 +1506,8 @@ mod tests {
             transformation_dependency_plans: None,
             geometry_input_targets: HashMap::new(),
             geometry_collection_nodes: HashMap::new(),
+            optional_geometry_iteration_sources: Default::default(),
+            explicit_none_geometry_binders: std::collections::HashSet::new(),
             geometry_value_binders: HashMap::new(),
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),

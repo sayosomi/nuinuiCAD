@@ -19,7 +19,6 @@ pub(super) struct GenericForGroupRuntime<'a> {
     base_effective_enabled_ids: &'a HashSet<ElementId>,
     entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedPropertyBinding>>,
     numeric_entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedNumericBinding>>,
-    show_generated_by_element_id: &'a HashMap<ElementId, ValidatedPropertyBinding>,
     condition_by_element_id: &'a HashMap<ElementId, TypedScalarExpression>,
     text_templates_by_element_id: &'a HashMap<ElementId, ValidatedTextTemplate>,
     source_statement_indices: &'a HashMap<ElementId, usize>,
@@ -29,7 +28,6 @@ pub(super) struct GenericForGroupRuntime<'a> {
     effective_enabled_order: &'a mut Vec<ElementId>,
     conditional_group_states: &'a mut HashMap<ElementId, Option<&'static str>>,
     condition_inactive_ids: &'a mut HashSet<ElementId>,
-    for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
     visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     record_fields: Vec<(String, ScalarEvaluation)>,
 }
@@ -42,7 +40,6 @@ impl<'a> GenericForGroupRuntime<'a> {
         base_effective_enabled_ids: &'a HashSet<ElementId>,
         entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedPropertyBinding>>,
         numeric_entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedNumericBinding>>,
-        show_generated_by_element_id: &'a HashMap<ElementId, ValidatedPropertyBinding>,
         condition_by_element_id: &'a HashMap<ElementId, TypedScalarExpression>,
         text_templates_by_element_id: &'a HashMap<ElementId, ValidatedTextTemplate>,
         source_statement_indices: &'a HashMap<ElementId, usize>,
@@ -52,7 +49,6 @@ impl<'a> GenericForGroupRuntime<'a> {
         effective_enabled_order: &'a mut Vec<ElementId>,
         conditional_group_states: &'a mut HashMap<ElementId, Option<&'static str>>,
         condition_inactive_ids: &'a mut HashSet<ElementId>,
-        for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
         visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     ) -> Self {
         Self {
@@ -61,7 +57,6 @@ impl<'a> GenericForGroupRuntime<'a> {
             base_effective_enabled_ids,
             entries_by_element_id,
             numeric_entries_by_element_id,
-            show_generated_by_element_id,
             condition_by_element_id,
             text_templates_by_element_id,
             source_statement_indices,
@@ -71,7 +66,6 @@ impl<'a> GenericForGroupRuntime<'a> {
             effective_enabled_order,
             conditional_group_states,
             condition_inactive_ids,
-            for_group_effective_show_generated_ids,
             visibility_admissions,
             record_fields: Vec::new(),
         }
@@ -83,7 +77,6 @@ impl<'a> GenericForGroupRuntime<'a> {
         template_for_group: &Value,
         instance_for_group: &Value,
         prepared_iterations: PreparedForGroupIterations,
-        effective_show_generated: bool,
         ancestor_iteration_variables: &[Value],
         ancestor_iteration_binding_ids: &[String],
         ancestor_iteration_value_overrides: &[Option<scalars::ScalarEvaluation>],
@@ -107,7 +100,18 @@ impl<'a> GenericForGroupRuntime<'a> {
                     (ancestor_occurrence_path, ancestor_iteration_variables),
                     local_loop_inspection::Route::Generic,
                     iteration_values.len(),
-                    iteration_value_overrides.iter().any(Option::is_some),
+                    (
+                        iteration_value_overrides.iter().any(Option::is_some),
+                        template_for_group["iterationSourceValueId"]
+                            .as_str()
+                            .and_then(|id| state.geometry_collection_nodes.get(id))
+                            .is_some_and(|node| {
+                                matches!(
+                                    node.as_ref(),
+                                    types::GeometryInputCollectionNode::Leaf { .. }
+                                )
+                            }),
+                    ),
                 )
             },
         );
@@ -128,12 +132,17 @@ impl<'a> GenericForGroupRuntime<'a> {
 
         let iteration_binding_id = format!("binding:iteration:{template_for_group_id}");
         let previous_geometry_binder = state.geometry_value_binders.remove(&iteration_binding_id);
+        let previous_none = state
+            .explicit_none_geometry_binders
+            .remove(&iteration_binding_id);
         let ancestor_record_field_count = self.record_fields.len();
         for (iteration_index, variable_value) in iteration_values.iter().copied().enumerate() {
-            if let Some(member) = geometry_members
-                .get_mut(iteration_index)
-                .and_then(Option::take)
-            {
+            if geometry_members.is_explicit_none(iteration_index) {
+                state
+                    .explicit_none_geometry_binders
+                    .insert(iteration_binding_id.clone());
+            }
+            if let Some(member) = geometry_members.take_target(iteration_index) {
                 state
                     .geometry_value_binders
                     .insert(iteration_binding_id.clone(), member);
@@ -204,7 +213,6 @@ impl<'a> GenericForGroupRuntime<'a> {
                 self.run_generated_element(
                     generated_element,
                     template_id,
-                    effective_show_generated,
                     instance_is_visible,
                     loop_id.as_deref(),
                     &child_ancestor_iteration_variables,
@@ -216,7 +224,10 @@ impl<'a> GenericForGroupRuntime<'a> {
                     state,
                 );
             }
-            state.geometry_value_binders.remove(&iteration_binding_id);
+            let active_geometry = state.geometry_value_binders.remove(&iteration_binding_id);
+            state
+                .explicit_none_geometry_binders
+                .remove(&iteration_binding_id);
             if observing == local_loop_inspection::Observation::Selected {
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     request.generic_retire(
@@ -225,6 +236,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                         iteration_value_overrides
                             .get(iteration_index)
                             .and_then(Option::as_ref),
+                        active_geometry.as_ref(),
                         |address, byte_budget| {
                             iteration_resolver.as_ref().map_or(
                                 local_loop_inspection::Observed::Unreached,
@@ -256,6 +268,11 @@ impl<'a> GenericForGroupRuntime<'a> {
             }
         }
         self.record_fields.truncate(ancestor_record_field_count);
+        if previous_none {
+            state
+                .explicit_none_geometry_binders
+                .insert(iteration_binding_id.clone());
+        }
         if let Some(previous) = previous_geometry_binder {
             state
                 .geometry_value_binders
@@ -268,7 +285,6 @@ impl<'a> GenericForGroupRuntime<'a> {
         &mut self,
         mut generated_element: Value,
         template_id: ElementId,
-        effective_show_generated: bool,
         instance_is_visible: bool,
         loop_id: Option<&str>,
         ancestor_iteration_variables: &[Value],
@@ -282,21 +298,14 @@ impl<'a> GenericForGroupRuntime<'a> {
         let Some(generated_id) = element_id(&generated_element) else {
             return;
         };
-        if effective_show_generated {
-            if let (Some(admissions), Some(loop_id)) =
-                (self.visibility_admissions.as_mut(), loop_id)
-            {
-                admissions.push(GeneratedVisibilityAdmission {
-                    id: generated_id.clone(),
-                    loop_id: loop_id.to_owned(),
-                    template_id: template_id.clone(),
-                });
-            }
+        if let (Some(admissions), Some(loop_id)) = (self.visibility_admissions.as_mut(), loop_id) {
+            admissions.push(GeneratedVisibilityAdmission {
+                id: generated_id.clone(),
+                loop_id: loop_id.to_owned(),
+                template_id: template_id.clone(),
+            });
         }
-        if effective_show_generated
-            && instance_is_visible
-            && self.effective_visible_element_ids.contains(&template_id)
-        {
+        if instance_is_visible && self.effective_visible_element_ids.contains(&template_id) {
             self.effective_visible_element_ids
                 .push(generated_id.clone());
         }
@@ -377,13 +386,10 @@ impl<'a> GenericForGroupRuntime<'a> {
             ) else {
                 return;
             };
-            let nested_effective_show_generated =
-                self.record_effective_show_generated(&generated_element, &template_id, state);
             self.run(
                 nested_template,
                 &generated_element,
                 nested_prepared_iterations,
-                nested_effective_show_generated,
                 ancestor_iteration_variables,
                 ancestor_iteration_binding_ids,
                 ancestor_iteration_value_overrides,
@@ -484,32 +490,5 @@ impl<'a> GenericForGroupRuntime<'a> {
             state,
             Some(ancestor_element_id_map),
         );
-    }
-
-    fn record_effective_show_generated(
-        &mut self,
-        instance_for_group: &Value,
-        template_for_group_id: &str,
-        state: &EvaluationState,
-    ) -> bool {
-        let literal = instance_for_group
-            .get("showGenerated")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let effective = match self.show_generated_by_element_id.get(template_for_group_id) {
-            Some(entry) => {
-                let resolver = self.active_scalar_binding_resolver.expect(
-                    "scalar_binding_resolver must exist when control_boolean_bindings exist",
-                );
-                resolve_for_group_effective_show_generated(Some(entry), literal, resolver, state)
-            }
-            None => literal,
-        };
-        if effective {
-            if let Some(id) = element_id(instance_for_group) {
-                self.for_group_effective_show_generated_ids.push(id);
-            }
-        }
-        effective
     }
 }

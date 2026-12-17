@@ -10,7 +10,6 @@ import {
 } from "./conditionalGroupCommands";
 import {
   addForGroup,
-  toggleSelectedForGroupGenerated,
   wrapSelectedElementsInForGroup
 } from "./forGroupCommands";
 import {
@@ -254,11 +253,6 @@ export const selectionCommandDefinitions = {
     id: "wrapSelectedElementsInForGroup",
     label: "選択範囲をforで囲む",
     run: (context) => wrapSelectedElementsInForGroup(context)
-  },
-  toggleSelectedForGroupGenerated: {
-    id: "toggleSelectedForGroupGenerated",
-    label: "for生成結果を表示/非表示",
-    run: () => toggleSelectedForGroupGenerated()
   },
   ungroupSelectedGroup: {
     id: "ungroupSelectedGroup",

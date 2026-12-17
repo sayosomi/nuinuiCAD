@@ -41,11 +41,36 @@ it.each([false, true])("keeps the exact Module-local collection and index (insta
   }
 });
 
-it("does not admit arbitrary computed indices through the direct-index proof", () => {
-  const input = text("cfg", "i+0", true);
-  const { compiled, query } = compile(input);
-  expect(compiled.diagnostics).toEqual([]);
-  expect(query(input.lastIndexOf("cfg[i+0]") + 1)).toEqual({});
+it.each([false, true])("changes only the Module collection receiver for the proven computed index (instance=%s)", instantiate => {
+  for (const [name, direction, replacement] of [
+    ["cfg", "expand", "Band::cfg"], ["Band::cfg", "shorten", "cfg"]
+  ] as const) {
+    const input = text(name, "i+0", instantiate);
+    const start = input.lastIndexOf(name);
+    const { compiled, query } = compile(input);
+    for (const candidate of [compiled, compile(text(replacement, "i+0", instantiate)).compiled]) {
+      expect(candidate.diagnostics).toEqual([]);
+      const entry = candidate.moduleSemanticAnalysis?.definitionsByStatementId.get("m-list:2")?.bodyStatements
+        .find(statement => statement.statementIndex === 6);
+      expect(entry?.scalarExpressions[0]?.expression.references).toMatchObject([
+        { target: { kind: "collectionValue", statementId: "m-list:4" }, collectionLength: 2 },
+        { target: { kind: "moduleLocal", statementId: "m-list:5" } }
+      ]);
+    }
+    const edit = query(start + 1)[direction];
+    expect(edit).toEqual({ from: start, to: start + name.length, expectedText: name, newText: replacement });
+    expect(input.slice(0, edit!.from) + edit!.newText + input.slice(edit!.to)).toBe(text(replacement, "i+0", instantiate));
+    expect(query(input.lastIndexOf("i+0"))).toEqual({});
+  }
+});
+
+it("does not edit an unavailable or different computed Module collection index", () => {
+  for (const input of [
+    text("cfg", "i+0", true).replace("i: number = 0", "i: number = 5"),
+    text("cfg", "i+1", true)
+  ]) {
+    expect(compile(input).query(input.lastIndexOf("cfg[") + 1)).toEqual({});
+  }
 });
 
 it.each(["base", "index"] as const)("can select the Module collection %s independently", selected => {

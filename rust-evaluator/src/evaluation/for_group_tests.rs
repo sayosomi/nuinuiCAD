@@ -18,8 +18,7 @@ fn for_group(id: &str, parent: Option<&str>, variable_name: &str, count: f64) ->
         "type": "forGroup",
         "activity": "visible",
         "variableName": variable_name,
-        "min": 0, "max": count - 1.0, "step": 1.0,
-        "showGenerated": false
+        "min": 0, "max": count - 1.0, "step": 1.0
     });
     if let Some(parent) = parent {
         value["parentGroupId"] = json!(parent);

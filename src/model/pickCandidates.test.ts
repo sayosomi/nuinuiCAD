@@ -219,7 +219,7 @@ describe("pickCandidates", () => {
     const generatedElements: CadElement[] = [
       {
         id: "loop", name: "Loop", type: "forGroup", activity: "visible",
-        variableName: "i", min: 0, max: 2, step: 1, showGenerated: true
+        variableName: "i", min: 0, max: 2, step: 1
       },
       {
         id: "loop-point", name: "Loop_point", type: "freePoint", activity: "visible",
@@ -232,7 +232,7 @@ describe("pickCandidates", () => {
       },
       {
         id: "other-loop", name: "Other", type: "forGroup", activity: "visible",
-        variableName: "j", min: 0, max: 2, step: 1, showGenerated: true
+        variableName: "j", min: 0, max: 2, step: 1
       },
       {
         id: "other-point", name: "Other_point", type: "freePoint", activity: "visible",

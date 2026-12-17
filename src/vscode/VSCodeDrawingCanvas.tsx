@@ -67,7 +67,7 @@ import {
 } from "./surfaceFeedbackProtocol";
 import { useRevisionCoherentCanvasPresentation } from "../components/canvasRevisionPresentation";
 import { buildModuleModelPatch, geometryDragSourceProofFor, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { projectIncompleteReferencePickCandidate, projectIndependentReferencePickBrowseCandidate } from "./referencePickCandidateProjection";
+import { projectIncompleteReferencePickCandidate, terminalGeometryHoleForPickRequest, projectIndependentReferencePickBrowseCandidate } from "./referencePickCandidateProjection";
 import { referencePickCanvasEvaluationFor } from "./referencePickCanvasSession";
 import { VscodeDragPreviewScheduler } from "./vscodeDragPreviewScheduler";
 import type { VscodeCanvasRibbonPositions } from "./vscodeCanvasRibbonConfig";
@@ -358,7 +358,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       });
     });
     const selectedElementId = useCadUiStore((state) => state.selectedElementId);
-    const selectedElementIds = useCadUiStore((state) => state.selectedElementIds);
+    const selectedElementIds = useCadUiStore(useShallow((state) => state.selectedElementIds));
     const selectionAnchorElementId = useCadUiStore((state) => state.selectionAnchorElementId);
     const canvasViewport = useCadUiStore((state) => state.canvasViewport);
     const showCanvasPointNames = useCadUiStore((state) => state.showCanvasPointNames);
@@ -1191,10 +1191,16 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           ready: evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, multiDocumentRuntimePresentation.graphRevision),
           failed: canvasPresentation.renderEvaluationState?.status === "failed"
         } } : {}),
+        ...(feedbackGraphHostDocumentUri && hostRootDocumentId === feedbackGraphHostDocumentUri &&
+          feedbackGraphRevision !== undefined && feedbackGraphSourceRevision !== undefined ? { terminalGraph: {
+            rootDocumentId: feedbackGraphHostDocumentUri, graphRevision: feedbackGraphRevision,
+            sourceRevision: feedbackGraphSourceRevision, ready: false
+          } } : {}),
         ...(canvasSnapshot ? { canvasSnapshot } : {})
       };
     }, [
       multiDocumentRuntimePresentation,
+      feedbackGraphHostDocumentUri, feedbackGraphRevision, feedbackGraphSourceRevision, hostRootDocumentId,
       canvasPresentation.renderEvaluation,
       canvasPresentation.renderEvaluationState,
       canvasPresentation.hasCoherentSnapshot,
@@ -1248,12 +1254,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       current: VscodeReferencePickCurrentContext
     ) => {
       if (!evaluateReferencePickCandidate) return null;
+      const terminalHole = terminalGeometryHoleForPickRequest({ ...current, request });
       const targetCandidate = projectIncompleteReferencePickCandidate({ ...current, request });
+      if (terminalHole && !targetCandidate) return null;
       let compiled = targetCandidate ?? projectIndependentReferencePickBrowseCandidate(current);
       if (!compiled) return null;
       let evaluation = await evaluateReferencePickCandidate(compiled);
       let browseOnly = !targetCandidate;
-      if (evaluation.errors.length && targetCandidate) {
+      if (evaluation.errors.length && targetCandidate && !terminalHole) {
         compiled = projectIndependentReferencePickBrowseCandidate({ ...current, evaluation, evaluationIsCurrent: true });
         if (!compiled) return null;
         evaluation = await evaluateReferencePickCandidate(compiled);
@@ -1313,7 +1321,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         canvas?.clearEditorFocusReservation();
         canvas?.finalizeCanvasInteraction();
       },
-      canStart: () => !suppressUnverifiedGeometry && !compilerFailureMessage && !staleCanvasPresentation && !coordinatePointCreationActive && !(
+      canStart: (request) => (!suppressUnverifiedGeometry && !staleCanvasPresentation || Boolean(request.graphSnapshot?.terminalFrame)) &&
+        !compilerFailureMessage && !coordinatePointCreationActive && !(
         useCadUiStore.getState().activePickModeSession || referencePickActiveRef.current
       )
     });
@@ -1475,10 +1484,17 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       multiDocumentRuntimePresentation, postCanvasReferenceCopy, sourceText, surfaceFeedbackIncarnationId,
       verifiedLocalFrameGraphAssociation
     ]);
-    const currentCopyPreparation = useMemo(() =>
+    // The single-selection copy input is the ID, not the array that holds it.
+    // Keep the other inputs to prepareOrdinaryCopy responsible for authority changes.
+    const ordinaryCopySelectionId =
       selectedElementId !== null && selectedElementIds.length === 1 && selectedElementIds[0] === selectedElementId
-        ? prepareOrdinaryCopy(selectedElementId) : null,
-    [prepareOrdinaryCopy, selectedElementId, selectedElementIds]);
+        ? selectedElementId : null;
+    const [ordinaryCopySelectionEpoch, advanceOrdinaryCopySelectionEpoch] = useState(0);
+    const currentCopyPreparation = useMemo(() => {
+      // A new selection lifetime invalidates the memo even if the ID returned.
+      void ordinaryCopySelectionEpoch;
+      return ordinaryCopySelectionId === null ? null : prepareOrdinaryCopy(ordinaryCopySelectionId);
+    }, [prepareOrdinaryCopy, ordinaryCopySelectionId, ordinaryCopySelectionEpoch]);
     const selectedGeneratedOccurrence = generatedSelectionSubject.kind === "generated" && generatedHighlight !== null
       ? generatedSelectionSubject : null;
     const nativeGeneratedSelectionDraft = useMemo<CanvasGeneratedSelectionDraft | null>(() => {
@@ -1969,14 +1985,21 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             ? next.generatedCanvasSelectionEligibility?.get(member.identity.runtimeElementId)?.visibilityToken !== member.generatedVisibilityToken
             : next.canvasSelectionEligibleElementIds?.has(member.identity.runtimeElementId) !== true
         ));
-        if (next.selectedElementId !== previous.selectedElementId ||
-          !shallow(next.selectedElementIds, previous.selectedElementIds) ||
-          next.selectionSubject !== previous.selectionSubject ||
+        const selectionChanged = next.selectedElementId !== previous.selectedElementId ||
+          !shallow(next.selectedElementIds, previous.selectedElementIds) || next.selectionSubject !== previous.selectionSubject;
+        if (selectionChanged ||
           !shallow(next.hiddenCanvasLayerIds, previous.hiddenCanvasLayerIds) ||
           next.activePickModeSession !== previous.activePickModeSession ||
           (prepared?.identity.staleGraph && next.showCanvasPoints !== previous.showCanvasPoints) ||
           eligibilityChanged) {
           retireReferenceCopy();
+          // React can batch a real A→B→A selection or an explicit repeat
+          // click into the same rendered ID. Only these semantic boundaries,
+          // not a new equal ID array, ask for another ordinary proof.
+          if (selectionChanged && prepared && !prepared.batch &&
+              !prepared.generatedVisibilityToken && !prepared.identity.staleGraph) {
+            advanceOrdinaryCopySelectionEpoch(epoch => epoch + 1);
+          }
         }
       });
       const stopDocument = useCadDocumentStore.subscribe((next, previous) => {
@@ -2098,7 +2121,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const dispatchSharedCanvasCommand = useCallback((commandId: CommandId) => {
       drawingCanvasRef.current?.finalizeCanvasInteraction();
       const pick = referencePickSession?.draft.status === "active" ? referencePickSession : null;
-      const pickElements = referencePickCandidateSnapshot?.compiled.document?.elements ?? canvasPresentation.elements;
+      const pickElements = referencePickCandidateSnapshot?.terminalRuntime?.elements ?? referencePickCandidateSnapshot?.compiled.document?.elements ?? canvasPresentation.elements;
       const pickEvaluation = pick ? referencePickCanvasEvaluationFor(
         pick, referencePickCandidateSnapshot?.evaluation ?? canvasPresentation.renderEvaluation
       ) : undefined;
@@ -2250,6 +2273,18 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       currentSourceRevision, hostDocumentEpoch, releasePresentationAvailable, postTrackedGeometryRelease,
       rejectedGraphPresentation, sourceText, staleCanvasPresentation, suppressUnverifiedGeometry, waitingForReleaseHost,
       releaseTargetIsFormal, invalidatedReleaseEvaluation]);
+
+    const formalReleasedPoint = useCallback((receipt: CanvasDragReleaseReceipt, originalId: ElementId) => {
+      const release = canvasDragReleaseHostStatus;
+      if (!releasePresentationAvailable || !releaseTargetIsFormal || !release ||
+          receipt.operationId === null || release.operationId !== receipt.operationId ||
+          receipt.documentEpoch !== hostDocumentEpoch || receipt.sourceRevision !== currentSourceRevision ||
+          receipt.sourceText !== sourceText || release.target?.elementId !== originalId ||
+          formalTargetIndex === undefined || !formalTargetId ||
+          evaluation.computedGeometry.get(formalTargetId)?.kind !== "point") return undefined;
+      return formalTargetId;
+    }, [canvasDragReleaseHostStatus, currentSourceRevision, evaluation, formalTargetId, formalTargetIndex,
+      hostDocumentEpoch, releasePresentationAvailable, releaseTargetIsFormal, sourceText]);
 
     const onDiscardReleasedDrag = useCallback((receipt: CanvasDragReleaseReceipt) => {
       if (receipt.operationId !== null) onDiscardGeometryRelease?.(receipt.operationId);
@@ -2736,6 +2771,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           : creationCommandContext;
         return dispatchCommand(commandId, commandContext);
       },
+      conversionPointPickRequestId: coordinatePointConversionCanvasBasePick &&
+        isCoordinatePointConversionPickTarget(activePointPickTarget) ? coordinatePointConversionSession?.requestId : undefined,
       filterPointPickCandidates: coordinatePointConversionSession &&
         isCoordinatePointConversionPickTarget(activePointPickTarget)
         ? (candidates) => candidates
@@ -2826,7 +2863,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           visibleTopInset={layout.canvasModeChromeHeight}
           canvasViewport={canvasViewport}
           canvasTheme={canvasTheme}
-          elements={referencePickCandidateSnapshot?.compiled.document?.elements ?? canvasPresentation.elements}
+          elements={referencePickCandidateSnapshot?.terminalRuntime?.elements ?? referencePickCandidateSnapshot?.compiled.document?.elements ?? canvasPresentation.elements}
           evaluation={referencePickCandidateSnapshot?.evaluation ?? canvasPresentation.renderEvaluation}
           canvasLayerPresentation={referencePickLayerPresentation}
           session={referencePickSession}
@@ -3125,6 +3162,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           retainedImageSourceUrl={graphFramePinned ? canvasPresentation.resolveImageSourceUrl : undefined}
           renderDragProjection
           canRenderReleasedDrag={canRenderReleasedDrag}
+          formalReleasedPoint={formalReleasedPoint}
           onDiscardReleasedDrag={onDiscardReleasedDrag}
           cancelHostDragPreview={multiDocumentRuntimePresentation ? cancelHostDragPreview : undefined}
           nativePointerBoundaryFallback
