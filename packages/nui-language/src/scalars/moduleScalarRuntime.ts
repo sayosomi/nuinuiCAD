@@ -36,7 +36,7 @@ import {
 } from "../dsl/moduleGeometryInterfaces";
 import { inlineRecordCollectionMemberId } from "../dsl/recordSemanticAnalysis";
 import { moduleOwnerIdFor, type ModuleMaterialization } from "../dsl/moduleMaterialization";
-import type { ModuleGeometryPropertyRuntimeTarget, ModuleGeometryRuntimeCompilation, ModuleParameterOccurrenceRequest } from "../dsl/moduleGeometryRuntime";
+import type { ModuleGeometryPropertyRuntimeTarget, ModuleGeometryRuntimeCompilation, ModuleParameterOccurrenceRequest, OptionalGeometryIterationSource } from "../dsl/moduleGeometryRuntime";
 import { geometryInputTargetForAlias, geometryValueOccurrenceForRecordField, moduleCarryBindingIdFor, type GeometryAlias, type RuntimeGeometryCollectionNode, type RuntimeGeometryInputTarget } from "../dsl/moduleGeometryRuntimeLowering";
 import type {
   GeometryValueProgram,
@@ -175,7 +175,10 @@ export type MaterializedForGroupCollectionSource = {
   iterationSourceOrder: number;
   iterationElementValueType: DslNonArrayValueType;
   iterationElementType?: ScalarExpressionType;
-  rootOptionalPointArgumentValueId?: string;
+  rootOptionalGeometryArgument?: {
+    valueId: string;
+    geometryType: OptionalGeometryIterationSource["geometryType"];
+  };
   iterationRecordProjection?: Extract<CadElement, { type: "forGroup" }>["iterationRecordProjection"];
 };
 
@@ -9570,7 +9573,7 @@ export const compileModuleScalarRuntime = ({
     let valueType: DslValueType | null;
     let sourceValueId: string;
     let sourceStatementIndex: number;
-    let rootOptionalPointArgumentValueId: string | undefined;
+    let rootOptionalGeometryArgument: MaterializedForGroupCollectionSource["rootOptionalGeometryArgument"];
     if (lookup.kind === "resolved") {
       const declaration = lookup.declaration;
       valueType = declaration.statement.kind === "typedDeclaration"
@@ -9598,11 +9601,15 @@ export const compileModuleScalarRuntime = ({
       valueType = parameterCollectionType ?? parameter.valueType;
       sourceValueId = `${parameter.definitionStatementId}:parameter:${parameter.parameterIndex}`;
       sourceStatementIndex = context.definition.statementIndex;
-      if (!context.parentKey && isDslArrayValueType(valueType) &&
-          isDslOptionalValueType(valueType.elementType) && valueType.elementType.valueType.kind === "point") {
+      const optionalElement = isDslOptionalValueType(valueType.elementType) ? valueType.elementType.valueType : undefined;
+      if (!context.parentKey && isDslGeometryValueType(optionalElement) &&
+          (optionalElement.kind === "point" || context.definitionDocumentId === context.instanceDocumentId)) {
         const binding = context.instance.parameterBindings.find((candidate) => candidate.parameterIndex === parameter.parameterIndex);
         if (binding?.value?.kind === "collection") {
-          rootOptionalPointArgumentValueId = collectionValueIdFor(binding.value.targetValueId, null);
+          rootOptionalGeometryArgument = {
+            valueId: collectionValueIdFor(binding.value.targetValueId, null),
+            geometryType: optionalElement.kind
+          };
         }
       }
     } else {
@@ -9636,7 +9643,7 @@ export const compileModuleScalarRuntime = ({
       iterationElementValueType: valueType.elementType,
       ...(fields && typeIdentity ? { iterationRecordProjection: { typeIdentity, fields, ...(recordRead?.optionalMemberValueIds ? { optionalMemberValueIds: recordRead.optionalMemberValueIds } : {}) } } : {}),
       ...(iterationElementType ? { iterationElementType } : {}),
-      ...(rootOptionalPointArgumentValueId !== undefined ? { rootOptionalPointArgumentValueId } : {})
+      ...(rootOptionalGeometryArgument ? { rootOptionalGeometryArgument } : {})
     });
   }
   const sourceOrderByStatementIndex = new Map(eventOrderByStatementIndex);
