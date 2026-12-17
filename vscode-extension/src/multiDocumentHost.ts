@@ -2074,7 +2074,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const previouslyExcluded = compiled.unassignedReferenceDraft.excludedStatementIds;
     const releasedIds = new Set<string>();
     const releasedElements = new Set<ElementId>();
-    const copyElements: ElementId[] = [];
+    const completedPartElements: ElementId[] = [];
     for (const id of previouslyExcluded) {
       const index = execution.statementMap.statementIndexByStatementId?.get(id);
       if (index === undefined) continue;
@@ -2083,9 +2083,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       releasedIds.add(id);
       const elementId = execution.statementMap.elementIdByStatementIndex.get(index);
       if (elementId) releasedElements.add(elementId);
-      if (statement.kind === "element" && statement.extractPart?.declaration === "transformCopy") {
+      if (statement.kind === "element" && (statement.extractPart?.declaration === "transformCopy" || statement.extractPart?.declaration === "extract")) {
         if (!elementId) return false;
-        copyElements.push(elementId);
+        completedPartElements.push(elementId);
       }
     }
     const stagePhase = !remaining.length ? compiled.unassignedReferenceDraft.rootStagePhase : undefined;
@@ -2119,7 +2119,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     // No new effect is published while one of its proved inputs remains
     // draft-only. Ordinary marker edits still use only the compiler gate.
-    if (!copyElements.length && !stagePhase) return true;
+    if (!completedPartElements.length && !stagePhase) return true;
     const executionContext = execution.moduleRuntimeContext;
     const evaluationGraph = executionContext?.graph;
     if (!evaluateFinalDraft || !executionContext?.valid || !evaluationGraph?.valid ||
@@ -2175,7 +2175,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       return Boolean(enabled && observed &&
         !evaluated.errors.some(error => releasedElements.has(error.elementId)) &&
         !evaluated.geometryValueErrors?.some(error => releasedIds.has(error.occurrence.sourceStatementId)) &&
-        copyElements.every(id => observed.has(id) && (!enabled.has(id) || evaluated.computedGeometry.has(id))) &&
+        completedPartElements.every(id => observed.has(id) && (!enabled.has(id) || evaluated.computedGeometry.has(id))) &&
         exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact());
     } catch {
       return false;

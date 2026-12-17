@@ -99,7 +99,7 @@ import {
 } from "../scalars/recordScalarLowering";
 import {
   UNASSIGNED_GEOMETRY_REFERENCE_CODE, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN,
-  transformCopyUnassignedSlotsFor, unassignedReferenceBindingInput
+  extractUnassignedSlotsFor, transformCopyUnassignedSlotsFor, unassignedReferenceBindingInput
 } from "./dslUnassignedReference";
 import {
   isUnassignedReferenceBindingDiagnostic, projectUnassignedReferenceDraft,
@@ -1208,23 +1208,40 @@ export const compileDslDocument = (
         authored.statements[rootStage.statementIndex]!.line))
     };
   }
-  const transformCopyMarkers = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) ? authored.statements.flatMap((statement, statementIndex) =>
-    statement.kind === "extract" && statement.declaration === "transformCopy"
-      ? transformCopyUnassignedSlotsFor(authored, statementIndex).map(slot => ({ slot, statementIndex, line: statement.line }))
-      : []
-  ) : [];
+  const extractHeadMarkers = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) ? (() => {
+    // The draft projection keeps the Extract head and its original ordinals.
+    // An omitted generated interval no longer owns a runtime input or
+    // diagnostic in that execution-only projection. The authored parse
+    // still contains its member and receives the exact marker diagnostic.
+    const liveExtractOrdinals = new Map<number, Set<number>>();
+    for (const item of authored.statements) {
+      if (item.kind !== "element" || item.extractPart?.declaration !== "extract") continue;
+      const { declarationIndex, partIndex } = item.extractPart;
+      const parts = liveExtractOrdinals.get(declarationIndex) ?? new Set<number>();
+      parts.add(partIndex);
+      liveExtractOrdinals.set(declarationIndex, parts);
+    }
+    return authored.statements.flatMap((statement, statementIndex) => {
+      if (statement.kind !== "extract") return [];
+      const slots = statement.declaration === "extract"
+        ? extractUnassignedSlotsFor(authored, statementIndex).filter(slot =>
+          !slot.structuredSlot || liveExtractOrdinals.get(statementIndex)?.has(slot.structuredSlot.index))
+        : transformCopyUnassignedSlotsFor(authored, statementIndex);
+      return slots.map(slot => ({ slot, statementIndex, line: statement.line }));
+    });
+  })() : [];
   const graphDraftContext = options.moduleRuntimeContext;
   if (options.sourcePurpose !== "formal-output" && graphDraftContext &&
-      (!graphDraftContext.valid || authored.unassignedReferenceStatementIndexes?.length || transformCopyMarkers.length) &&
-      (!graphDraftContext.isolatedRootTransformCopyDiagnostic || transformCopyMarkers.length)) {
-    const transformCopyOwners = new Set(transformCopyMarkers.map(marker => marker.statementIndex));
+      (!graphDraftContext.valid || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length) &&
+      (!graphDraftContext.isolatedRootTransformCopyDiagnostic || extractHeadMarkers.length)) {
+    const extractHeadOwners = new Set(extractHeadMarkers.map(marker => marker.statementIndex));
     const root = graphDraftContext.documentFor(graphDraftContext.rootDocumentId);
     if (root?.source.kind === "root-current" && root.source.normalizedSource === normalized &&
         root.source.sourceRevision === authored.sourceRevision && root.statements === authored.statements) {
       const targets = new Map<number, readonly GraphUnassignedReferenceTarget[]>();
       for (const [index, statement] of authored.statements.entries()) {
         if (statement.kind === "moduleInstance" ? !statement.arguments.some(arg => arg.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)
-          : statement.kind === "extract" ? !transformCopyOwners.has(index)
+          : statement.kind === "extract" ? !extractHeadOwners.has(index)
             : statement.kind !== "element" || !statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) continue;
         const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index);
         if (slots.length) targets.set(index, slots);
@@ -7096,7 +7113,7 @@ export const compileDslDocument = (
     ) ?? entry.executionPosition
   }));
   const finalDiagnostics = [
-    ...transformCopyMarkers.map(({ slot, statementIndex, line }) => ({
+    ...extractHeadMarkers.map(({ slot, statementIndex, line }) => ({
       severity: "error" as const, code: UNASSIGNED_GEOMETRY_REFERENCE_CODE,
       message: `引数「${slot.label}」の参照が未指定です。`, line, column: 1, statementIndex,
       logicalSpan: slot.logicalSpan, physicalSpan: slot.physicalSpan, exactSpanOnly: true as const,

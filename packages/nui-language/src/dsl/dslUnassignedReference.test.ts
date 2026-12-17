@@ -274,3 +274,39 @@ describe("#2570 root Text anchor marker", () => {
     expect(marked(fixture+statement)).toEqual([]);
   });
 });
+
+describe("#2570 Extract head markers", () => {
+  it("keeps exact original part ordinals and maps only range fields to intentional holes", async () => {
+    const { extractUnassignedSlotsFor } = await import("./dslUnassignedReference");
+    const source = fixture + [
+      "extract E(source: <?>, parts:[",
+      "  Top: start..<?>, // retain <?> as comment",
+      "  Bottom: <?>..end",
+      "])"
+    ].join("\n");
+    const parsed = parseDsl(source);
+    const index = parsed.statements.findIndex(statement => statement.kind === "extract");
+    const head = parsed.statements[index];
+    expect(head?.kind === "extract" && head.parts.map(part=>part.name)).toEqual(["Top","Bottom"]);
+    expect(extractUnassignedSlotsFor(parsed,index).map(slot=>[
+      slot.geometryInterface, slot.structuredSlot, source.slice(slot.range.from,slot.range.to)
+    ])).toEqual([
+      ["path",undefined,token],
+      ["point",{index:0,field:"right",name:"Top"},token],
+      ["point",{index:1,field:"left",name:"Bottom"},token]
+    ]);
+    expect(parsed.statements.flatMap(statement=>statement.kind==="element"&&statement.extractPart?[statement.extractPart.partIndex]:[]))
+      .toEqual([0,1]);
+  });
+
+  it.each([
+    'extract E(source: "<?>" , parts:[Top: start..end])',
+    'extract E(source: L, parts:[Top: start.."<?>"])',
+    'group G {\n extract E(source: <?>, parts:[Top: start..end])\n}'
+  ])("does not promise unsupported Extract marker syntax: %s", async statement => {
+    const { extractUnassignedSlotsFor } = await import("./dslUnassignedReference");
+    const parsed = parseDsl(fixture+statement);
+    const index = parsed.statements.findIndex(item=>item.kind==="extract");
+    expect(extractUnassignedSlotsFor(parsed,index)).toEqual([]);
+  });
+});

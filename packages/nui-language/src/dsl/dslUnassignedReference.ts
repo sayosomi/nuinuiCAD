@@ -161,6 +161,40 @@ export const transformCopyUnassignedSlotsFor = (
   return targets;
 };
 
+type ExtractUnassignedSlot = Omit<TransformCopyUnassignedSlot, "structuredSlot"> & {
+  structuredSlot?: { index: number; field: "left" | "right"; name: string };
+};
+
+/** Exact named source and interval fields of a file-scope Extract head. The
+ * authoring projection must separately prove generated member ownership. */
+export const extractUnassignedSlotsFor = (authored: ParseDslResult, index: number): ExtractUnassignedSlot[] => {
+  const head = authored.statements[index];
+  if (head?.kind !== "extract" || head.declaration !== "extract" || head.enclosing || !head.parts.length ||
+      head.parts.some(part => part.kind !== "interval" || !part.nameSpan) ||
+      new Set(head.parts.map(part => part.name)).size !== head.parts.length) return [];
+  const source = head.attrs.filter(attribute => attribute.key === "source");
+  if (source.length !== 1) return [];
+  const slots: ExtractUnassignedSlot[] = [];
+  const collect = (label: string, value: string, logicalSpan: DslSpan, physicalSpan: DslPhysicalSpan | null | undefined,
+    geometryInterface: ExtractUnassignedSlot["geometryInterface"], structuredSlot?: ExtractUnassignedSlot["structuredSlot"]) => {
+    if (value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return true;
+    const range = physicalSpan?.segments[0];
+    if (!range || physicalSpan?.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
+        authored.sourceMap.source.slice(range.from,range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return false;
+    slots.push({ label, logicalSpan, physicalSpan, range, geometryInterface, role:"geometry",
+      ...(structuredSlot ? { structuredSlot } : {}) });
+    return true;
+  };
+  const shared = source[0]!;
+  if (!collect("source",shared.value,{start:shared.valueStart,end:shared.valueEnd},shared.physicalSpan,"path")) return [];
+  for (const [ordinal, part] of head.parts.entries()) {
+    if (part.kind !== "interval") return [];
+    if (!collect("parts",part.left,part.leftSpan,part.leftPhysicalSpan,"point",{index:ordinal,field:"left",name:part.name}) ||
+        !collect("parts",part.right,part.rightSpan,part.rightPhysicalSpan,"point",{index:ordinal,field:"right",name:part.name})) return [];
+  }
+  return slots;
+};
+
 export const UNASSIGNED_GEOMETRY_REFERENCE_CODE = "unassigned-geometry-reference";
 
 /**

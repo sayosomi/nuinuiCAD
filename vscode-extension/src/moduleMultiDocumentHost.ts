@@ -70,8 +70,8 @@ const moduleRootCompilationFor = (
   if (!context.valid && !context.isolatedRootTransformCopyDiagnostic &&
       !rootNode.artifact.parsed.statements.some(statement => statement.kind === "moduleInstance"
         ? statement.arguments.some(argument => argument.value === "<?>")
-        : statement.kind === "extract" && statement.declaration === "transformCopy"
-          ? statement.attrs.some(attribute => attribute.value === "<?>") || statement.parts.some(part => part.kind === "source" && part.source === "<?>")
+        : statement.kind === "extract"
+          ? statement.attrs.some(attribute => attribute.value === "<?>") || statement.parts.some(part => part.kind === "source" ? part.source === "<?>" : part.left === "<?>" || part.right === "<?>")
           : statement.kind === "transformation" && (statement.construction === "edge" || statement.construction === "extend" || statement.construction === "move" || statement.construction === "mirrorMove")
             ? statement.targets.some(target => target.source === "<?>") || statement.attrs.some(attr => attr.value === "<?>")
             : statement.kind === "element" && statement.attrs.some(attribute => attribute.value.includes("<?>")))) return null;

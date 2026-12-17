@@ -1,7 +1,7 @@
 import type { DslModuleArgument, DslStatement, DslStructuredReferenceMarker, ParseDslResult } from "./dslTypes";
 import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "./moduleRuntimeContext";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
-import { structuredReferenceMarkersFor, transformCopyUnassignedSlotsFor, unassignedReferenceForOrdinaryArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslUnassignedReference";
+import { extractUnassignedSlotsFor, structuredReferenceMarkersFor, transformCopyUnassignedSlotsFor, unassignedReferenceForOrdinaryArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslUnassignedReference";
 
 export type GraphUnassignedReferenceTarget = {
   label: string;
@@ -12,7 +12,7 @@ export type GraphUnassignedReferenceTarget = {
   range: { from: number; to: number };
   phase?: "stageHeader" | "stagePoint";
   stageOrdinal?: number;
-  structuredSlot?: { index: number; field?: "point" | "source"; name?: string };
+  structuredSlot?: { index: number; field?: "point" | "source" | "left" | "right"; name?: string };
   exampleInstanceIds?: readonly string[];
 };
 
@@ -171,7 +171,7 @@ const resolveOrdinaryGraphUnassignedReferences = (
   });
 };
 
-const resolveTransformCopyUnassignedReferences = (
+const resolveExtractHeadUnassignedReferences = (
   authored: ParseDslResult, context: ModuleRuntimeContext, index: number
 ): GraphUnassignedReferenceTarget[] => {
   const root = context.documentFor(context.rootDocumentId);
@@ -179,7 +179,9 @@ const resolveTransformCopyUnassignedReferences = (
       context.graph.rootSource.sourceRevision !== authored.sourceRevision ||
       context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed.sourceMap !== authored.sourceMap ||
       root.statements[index] !== authored.statements[index] || !root.statementIdByStatementIndex.has(index)) return [];
-  return transformCopyUnassignedSlotsFor(authored, index);
+  const head = authored.statements[index];
+  return head?.kind === "extract" && head.declaration === "extract"
+    ? extractUnassignedSlotsFor(authored, index) : transformCopyUnassignedSlotsFor(authored, index);
 };
 
 export const resolveGraphUnassignedReferences = (
@@ -187,7 +189,7 @@ export const resolveGraphUnassignedReferences = (
 ): GraphUnassignedReferenceTarget[] => {
   switch (authored.statements[index]?.kind) {
     case "moduleInstance": return resolveModuleUnassignedArguments(authored, context, index);
-    case "extract": return resolveTransformCopyUnassignedReferences(authored, context, index);
+    case "extract": return resolveExtractHeadUnassignedReferences(authored, context, index);
     case "element": return (authored.statements[index] as Extract<DslStatement, { kind: "element" }>).attrs.some(attr => attr.unassignedReference || attr.structuredReferenceMarkers?.length)
       ? resolveOrdinaryGraphUnassignedReferences(authored, context, index)
       : resolveExampleModuleUnassignedReferences(authored, context, index);
