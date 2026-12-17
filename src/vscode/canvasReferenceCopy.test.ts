@@ -10,7 +10,7 @@ import {
   referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence, referencePickCandidates
 } from "../model/referencePickCandidates";
 import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
-import { canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
+import { canvasReferenceCopyLeavesForCandidate, canvasModuleDefinitionReferenceCopyLeaf } from "./canvasReferenceCopy";
 import {
   analyzeMultiDocumentModuleSemantics,
   buildMultiDocumentImportGraph,
@@ -50,6 +50,40 @@ const setup = (compiled: CompiledDslDocument) => {
 };
 
 describe("#1761 canonical Canvas reference copy leaves", () => {
+  it("#2540 proves definition-only paths for direct same-file Example geometry", () => {
+    const compiled = compile([
+      "nui 1", "module Face() {", "  group face {", "    group box {",
+      "      point left_top = coordinate(x: 10, y: 12)",
+      "      line lip = segment(start: left_top, end: (13, 12))",
+      "      path edge = from(source: lip)",
+      "      extract Cut(source: lip, parts: [half: start..end])",
+      "    }", "  }", "  export { Public: face::box::lip }", "}",
+      "instance Outside = Face()", "example {", "  instance Preview = Face()", "}"
+    ].join("\n"), true);
+    const namespace = compiled.sourceLexicalNamespace!;
+    const runtimeId = (name: string, instanceName = "Preview") => {
+      const declaration = namespace.allDeclarations.find(item => item.kind === "geometry" && item.name === name)!;
+      const instance = namespace.allDeclarations.find(item => item.kind === "moduleInstance" && item.name === instanceName)!;
+      const match = [...compiled.moduleMaterialization!.originByRuntimeElementId].find(([, info]) =>
+        info.sourceStatementId === declaration.statementId && info.instancePath[0] === instance.statementId);
+      if (!match) throw new Error(`fixture missing ${name} in ${instanceName}`);
+      return { id: match[0], declaration };
+    };
+    for (const name of ["left_top", "edge"]) {
+      const { id, declaration } = runtimeId(name);
+      const leaf = canvasModuleDefinitionReferenceCopyLeaf(compiled, id);
+      expect(leaf).toMatchObject({ kind: "geometry", sourceText: `face::box::${name}`, moduleDefinitionScope: "Face" });
+      const anchor = namespace.allDeclarations.find(item => item.kind === "group" && item.name === "face")!;
+      const path = language.parseDslReferenceToken(leaf!.sourceText);
+      expect(language.resolveAuthoredSourceGeometryDeclaration(namespace, anchor.statementIndex, path)?.statementId)
+        .toBe(declaration.statementId);
+    }
+    expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeId("lip").id)).toBeNull();
+    expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeId("half").id)).toBeNull();
+    expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeId("left_top", "Outside").id)).toBeNull();
+    expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, "unknown")).toBeNull();
+  });
+
   it("keeps canonical text, one leaf per property and no duplicates", () => {
     const { elements, select } = setup(compile([
       "nui 1", "point A = coordinate(x: 0, y: 0)", "group Front {",
