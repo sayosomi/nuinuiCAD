@@ -1526,6 +1526,37 @@ it("#2200 S5 reads only the exact polar start, arc center and Bezier endpoints",
   } finally { await rust.dispose(); }
 });
 
+it.each([["ViaAgain", "4"], ["Polar", "14"]] as const)(
+  "#2200 S6 shows the exact const occurrence for %s through the registered command",
+  async (name, x) => {
+    const lines = ["nui 1", "point P = coordinate(x: 4, y: 6)", "const Alias: point = P",
+      "const Via: point = Alias", "const ViaAgain: point = Via",
+      "const Polar: point = polar(from: ViaAgain, angle: 0, distance: 10)",
+      "line Use = segment(start: ViaAgain, end: Polar)"];
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true);
+      request.mockImplementation(input => rust.evaluateInput(input));
+      const column = lines[6]!.indexOf(name);
+      for (const relative of [0, 2, name.length]) {
+        fixture.editor.selection.active = { line: 6, character: column + relative };
+        await run();
+        const picker = pickers.at(-1)!;
+        expect(picker.items.map(item => [item.label, item.description])).toEqual([
+          [`(${x}, 6)`, "= Coordinates"], [x, "= x"], ["6", "= y"]
+        ]);
+        picker.select(1);
+        picker.accept();
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(x);
+      }
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(request.mock.calls.every(([input]) => input.inspectionSelector === undefined)).toBe(true);
+    } finally { await rust.dispose(); }
+  }
+);
+
 it("#2200 localizes result rows and forbids fallback, cancelled, or stale copy", async () => {
   const line = "line L = segment(start: (0, 0), end: Operand)";
   const source = ["nui 1", "point Operand = coordinate(x: 4, y: 6)", line].join("\n");

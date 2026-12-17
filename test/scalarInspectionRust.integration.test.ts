@@ -8213,3 +8213,65 @@ it("#2200 S5 uses actual per-construction input slots on real Rust and TS", asyn
     }
   } finally { await rust.dispose(); }
 });
+
+it("#2200 S6 keeps distinct chained and polar const occurrences in real reached segment slots", async () => {
+  const rows = ["nui 1", "point P = coordinate(x: 4, y: 6)", "const Alias: point = P",
+    "const Via: point = Alias", "const ViaAgain: point = Via", "const Stable: point = coordinate(x: 4, y: 6)",
+    "const Same: point = Stable", "const Polar: point = polar(from: ViaAgain, angle: 0, distance: 10)",
+    "line Shared = segment(start: ViaAgain, end: Polar)", "line Control = segment(start: (0, 0), end: Same)",
+    "line Off = segment(start: ViaAgain, end: Polar, enabled: false)"];
+  const fixture = fixtureFromSource(rows.join("\r\n"), true);
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const doc = fixture.compiled!.doc;
+  const cases = ([[8,"ViaAgain","start",4], [8,"Polar","end",14], [9,"Same","end",4], [10,"ViaAgain","start",4]] as const)
+    .map(([line, name, endpoint, x]) => {
+      const target = queryDslSegmentPointOperandEvaluationResult(doc, { line, character: rows[line]!.indexOf(name) + 1 });
+      if (!target?.occurrence) throw new Error("missing existing root point occurrence");
+      const index = doc.statements.findIndex(statement => statement.name === name);
+      const sid = doc.statementMap!.statementIdByStatementIndex!.get(index);
+      expect(target).toMatchObject({ occurrence: { sourceStatementId: sid, instancePath: [] }, endpoint });
+      expect(doc.geometryInputTargetsByElementId?.get(target.elementId)?.get(`${endpoint}Point`))
+        .toMatchObject({ kind: "geometryValue", occurrence: target.occurrence, geometryType: "point", sourceText: name });
+      return { target, endpoint, x };
+    });
+  const distinct = new Set(cases.map(({ target }) => target.occurrence!.sourceStatementId));
+  expect(distinct.size).toBe(3);
+  const same = cases[2]!.target.occurrence!;
+  const sameKey = geometryValueOccurrenceKey(same);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const limit of [undefined, 0]) {
+      const options = { ...optionsFor(fixture), evaluationLimitIndex: limit };
+      expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+      const payloads = [evaluateElementsReferencePayload(fixture.elements, options),
+        await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))];
+      for (const payload of payloads) {
+        const evaluation = evaluationPayloadToResult(payload);
+        expect(evaluation.errors).toEqual([]);
+        const alternate = evaluation.computedGeometryValues?.get(sameKey);
+        for (const [i, {target, endpoint, x}] of cases.entries()) {
+          const reached = limit === undefined && i < 3;
+          const occurrence = target.occurrence!;
+          const occurrenceKey = geometryValueOccurrenceKey(occurrence);
+          if (reached) {
+            expect(evaluation.computedGeometryValues?.get(occurrenceKey)).toEqual({ occurrence, value: {kind:"point", x, y:6} });
+            expect(evaluation.preMutationGeometry?.get(target.elementId)).toMatchObject({
+              [`${endpoint}PointId`]: null,
+              [endpoint]: { elementId: `${target.elementId}:${endpoint}`, x, y: 6 }
+            });
+          }
+          expect(segmentPointOperandEvaluationResultRows(evaluation, target)).toEqual(reached ? [
+            {field:"coordinates",value:[x,6]}, {field:"x",value:x}, {field:"y",value:6}
+          ] : null);
+          if (i === 0 && reached) {
+            expect(alternate).toBeDefined();
+            const corrupted = new Map(evaluation.computedGeometryValues).set(occurrenceKey, alternate!);
+            expect(segmentPointOperandEvaluationResultRows({ ...evaluation, computedGeometryValues: corrupted }, target)).toBeNull();
+          }
+        }
+      }
+    }
+  } finally { await rust.dispose(); }
+});

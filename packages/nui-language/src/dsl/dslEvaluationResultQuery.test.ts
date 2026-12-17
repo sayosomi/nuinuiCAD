@@ -3,7 +3,7 @@ import * as expressionTokenizer from "../scalars/expressionTokenizer";
 import { compileFreshCanonicalText } from "../document/canonicalDocument";
 import { createNuiLanguageSession } from "../nuiLanguageSession";
 import { compileDslDocument } from "./dslDocument";
-import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import { createModuleRuntimeContext, geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot } from "./dslParser";
@@ -2685,8 +2685,6 @@ describe("#2200 S3 immutable root segment-operand admission", () => {
       "  line Use = segment(start: Alias, end: (0, 0))", "}"], 3, "Alias"],
     [["group G {", "  const Alias: point = coordinate(x: 4, y: 6)", "}",
       "line Use = segment(start: G::Alias, end: (0, 0))"], 4, "G::Alias"],
-    [["point P = coordinate(x: 4, y: 6)", "const A: point = P", "const Alias: point = A",
-      "line Use = segment(start: Alias, end: (0, 0))"], 4, "Alias"],
     [["const Alias: point? = coordinate(x: 4, y: 6)", "line Use = segment(start: Alias, end: (0, 0))"], 2, "Alias"]
   ] as const)("does not expand immutable scope beyond the single required root use (fixture %#)", (body, line, name) => {
     const rows = ["nui 1", ...body];
@@ -2773,5 +2771,47 @@ describe("#2200 S5 exact extra construction point names", () => {
     const source = compiled(["nui 1", ...prefix, use].join("\n"), true);
     expect(source.diagnostics).toEqual([]);
     expect(queryDslSegmentPointOperandEvaluationResult(source, { line: prefix.length + 1, character: use.indexOf(token) })).toBeNull();
+  });
+});
+
+describe("#2200 S6 root-only point const aliases and polar values", () => {
+  it("requires the existing canonical terminal graph proof, not a same-coordinate alternate", () => {
+    const rows = ["nui 1", "point 𐐀P = coordinate(x: 4, y: 6)", "const Alias: point = 𐐀P",
+      "const Via: point = Alias", "const Twin: point = coordinate(x: 4, y: 6)",
+      "const Turn: point = polar(from: Via, angle: 0, distance: 10)",
+      "line Use = segment(start: Via, end: Turn)"];
+    const doc = compiled(rows.join("\r\n"), true);
+    const at = (name: string) => ({ line: 6, character: rows[6]!.indexOf(name) + 1 });
+    const via = queryDslSegmentPointOperandEvaluationResult(doc, at("Via"));
+    const turn = queryDslSegmentPointOperandEvaluationResult(doc, at("Turn"));
+    expect(via?.occurrence).toBeDefined();
+    expect(turn?.occurrence).toBeDefined();
+    expect(via!.occurrence!.sourceStatementId).not.toBe(turn!.occurrence!.sourceStatementId);
+    const graph = doc.typedDependencyGraph!;
+    const edges = new Map(graph.directByEndpointId);
+    const key = `geometry-value:${geometryValueOccurrenceKey(via!.occurrence!)}`;
+    expect(edges.has(key)).toBe(true);
+    edges.delete(key);
+    const isolated = { ...doc, typedDependencyGraph: { ...graph, directByEndpointId: edges } };
+    expect(queryDslSegmentPointOperandEvaluationResult(isolated, at("Via"))).toBeNull();
+    expect(queryDslSegmentPointOperandEvaluationResult(isolated, at("Turn"))?.occurrence).toEqual(turn!.occurrence);
+  });
+
+  it.each([
+    [["const A: point = B", "const B: point = A"], "A"],
+    [["point P = coordinate(x: 4, y: 6)", "const Maybe: point? = P", "const A: point = Maybe"], "A"],
+    [["group G {", "  point P = coordinate(x: 4, y: 6)", "}", "const A: point = G::P"], "A"],
+    [["point P = coordinate(x: 4, y: 6)", "const X: point = offset(from: P, dx: 10, dy: 0)",
+      "const A: point = X"], "A"],
+    [["point P = coordinate(x: 4, y: 6)", "const X: point = polar(from: P, angle: 0, distance: 10)",
+      "const A: point = X"], "A"],
+    [["group G {", "  point P = coordinate(x: 4, y: 6)", "}",
+      "const A: point = polar(from: G::P, angle: 0, distance: 10)"], "A"],
+  ] as const)("refuses an unproved chain: %s", (prefix, name) => {
+    const line = `line Use = segment(start: ${name}, end: (0, 0))`;
+    const source = [...["nui 1"], ...prefix, line].join("\n");
+    const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
+    const doc = session.runtimeEvaluationSnapshot()?.compiled ?? compileDslDocument(source);
+    expect(queryDslSegmentPointOperandEvaluationResult(doc, { line: prefix.length + 1, character: line.indexOf(name) })).toBeNull();
   });
 });

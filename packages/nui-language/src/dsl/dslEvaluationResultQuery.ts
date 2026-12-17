@@ -3,7 +3,7 @@ import type { MultiDocumentSourceArtifact } from "../document/multiDocumentImpor
 import { proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
 import { materializedRuntimeElementId, type ModuleOrigin } from "./moduleMaterialization";
 import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
-import type { ModuleDefinitionSemantic, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleRecordConstructorFieldSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
+import type { ModuleDefinitionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleRecordConstructorFieldSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
 import { projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVersionIdFor,
   moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
@@ -2027,56 +2027,53 @@ const proveSegmentPointConstOccurrence = (
   const mapping = compiled.statementMap;
   const graph = compiled.typedDependencyGraph;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  const sourceIndex = target.statementIndex;
-  const statement = compiled.statements[sourceIndex];
   const root = namespace?.scopeIndex.rootScopeId;
-  if (!namespace || !mapping || !graph || !root || owner.scope !== root ||
-      target.declaredInterfaceType !== "point" || target.ownerModuleDefinitionStatementId !== null ||
-      target.ownerModuleDefinitionStatementIndex !== null || target.pointKey !== undefined || target.stagePath?.length ||
-      statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" || statement.exported ||
-      statement.valueType?.kind !== "point" || statement.sourceRevision !== revision ||
-      provenOrdinaryScope(compiled, sourceIndex, revision) !== root ||
-      mapping.statementIdByStatementIndex?.get(sourceIndex) !== target.statementId ||
-      mapping.statementIndexByStatementId?.get(target.statementId) !== sourceIndex) return null;
+  if (!namespace || !mapping || !graph || !analysis || !root || owner.scope !== root) return null;
+  let remaining = maxInspectionNodes;
+  const sameDependency = (left: ModuleGeometrySourceTarget | null | undefined, right: ModuleGeometrySourceTarget) => {
+    if (left?.kind !== right.kind) return false;
+    if (left.kind === "sourceGeometry" && right.kind === "sourceGeometry") {
+      return left.statementId === right.statementId && left.statementIndex === right.statementIndex &&
+        left.geometryKind === right.geometryKind && left.category === right.category && left.pointKey === right.pointKey &&
+        left.stagePath?.length === 1 && left.stagePath[0] === right.stagePath?.[0];
+    }
+    return left.kind === "geometryValue" && right.kind === "geometryValue" && left.statementId === right.statementId &&
+      left.statementIndex === right.statementIndex && left.declaredInterfaceType === right.declaredInterfaceType &&
+      left.ownerModuleDefinitionStatementId === right.ownerModuleDefinitionStatementId &&
+      left.ownerModuleDefinitionStatementIndex === right.ownerModuleDefinitionStatementIndex &&
+      left.pointKey === right.pointKey && !left.stagePath?.length && !right.stagePath?.length;
+  };
+  const rootPointConst = (candidate: Extract<ModuleGeometrySourceTarget, { kind: "geometryValue" }>) => {
+    const { statementIndex, statementId } = candidate;
+    const statement = compiled.statements[statementIndex];
+    if (--remaining < 0 || candidate.declaredInterfaceType !== "point" ||
+        candidate.ownerModuleDefinitionStatementId !== null || candidate.ownerModuleDefinitionStatementIndex !== null ||
+        candidate.pointKey !== undefined || candidate.stagePath?.length ||
+        statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" || statement.exported ||
+        statement.valueType?.kind !== "point" || statement.sourceRevision !== revision ||
+        provenOrdinaryScope(compiled, statementIndex, revision) !== root ||
+        mapping.statementIdByStatementIndex?.get(statementIndex) !== statementId ||
+        mapping.statementIndexByStatementId?.get(statementId) !== statementIndex) return null;
+    const candidates = namespace.declarationsByScopeAndName.get(root)?.get(statement.name);
+    if (!candidates || (remaining -= candidates.length) < 0) return null;
+    const [authored, ...other] = sourceDeclarationsInNamespace(candidates);
+    if (!authored || other.length || authored.kind !== "typedDeclaration" || authored.scopeId !== root ||
+        authored.statement !== statement || authored.statementIndex !== statementIndex || authored.statementId !== statementId) return null;
+    const semantic = analysis.geometryValuesByStatementId.get(statementId);
+    if (!semantic || analysis.geometryValuesByStatementIndex.get(statementIndex) !== semantic ||
+        semantic.statementIndex !== statementIndex || semantic.statementId !== statementId ||
+        semantic.name !== statement.name || semantic.declaredInterfaceType !== "point" || semantic.declaredValueType?.kind !== "point" ||
+        semantic.ownerModuleDefinitionStatementId !== null || semantic.ownerModuleDefinitionStatementIndex !== null ||
+        semantic.exported || semantic.inlinePointOffset || semantic.valueExpression ||
+        !statement.payloadSpans.initializer) return null;
+    return { statement, semantic, initializer: statement.payloadSpans.initializer };
+  };
+  const selected = rootPointConst(target);
+  if (!selected || selected.statement.name !== name) return null;
   const lookup = resolveSourceLexicalDeclaration(namespace, index, name);
   if (lookup.kind !== "resolved" || lookup.declaration.kind !== "typedDeclaration" ||
-      lookup.declaration.statement !== statement || lookup.declaration.statementIndex !== sourceIndex ||
+      lookup.declaration.statement !== selected.statement || lookup.declaration.statementIndex !== target.statementIndex ||
       lookup.declaration.statementId !== target.statementId || lookup.declaration.scopeId !== root) return null;
-  const semantic = analysis?.geometryValuesByStatementId.get(target.statementId);
-  if (!semantic || analysis?.geometryValuesByStatementIndex.get(sourceIndex) !== semantic ||
-      semantic.statementIndex !== sourceIndex || semantic.statementId !== target.statementId ||
-      semantic.name !== name || semantic.declaredInterfaceType !== "point" || semantic.declaredValueType?.kind !== "point" ||
-      semantic.ownerModuleDefinitionStatementId !== null || semantic.ownerModuleDefinitionStatementIndex !== null ||
-      semantic.exported || semantic.inlinePointOffset || semantic.valueExpression) return null;
-  const initializer = statement.payloadSpans.initializer;
-  if (!initializer) return null;
-  if (semantic.initializer && !semantic.construction) {
-    const reference = semantic.initializer;
-    const backing = reference.target;
-    const path = segmentPointReferencePath(statement.initializer);
-    if (path?.length !== 1 || reference.source !== statement.initializer || reference.role !== "pointReference" ||
-        reference.resolution !== "resolved" || reference.expectedGeometryKind !== "point" ||
-        reference.coordinate !== null || !reference.nameSpan || !sameSpan(reference.nameSpan, initializer) ||
-        !sameSpan(reference.span, initializer) || backing?.kind !== "sourceGeometry" ||
-        backing.pointKey !== undefined || backing.geometryKind !== "point" || backing.category !== "point" ||
-        backing.stagePath?.length !== 1 || backing.stagePath[0] !== "final") return null;
-    for (const reported of [target.backingTarget, semantic.backingTarget]) {
-      if (reported?.kind !== "sourceGeometry" || reported.statementId !== backing.statementId ||
-          reported.statementIndex !== backing.statementIndex || reported.geometryKind !== "point" ||
-          reported.pointKey !== undefined || reported.stagePath?.length !== 1 || reported.stagePath[0] !== "final") return null;
-    }
-    const backingDeclaration = resolveSourceLexicalDeclaration(namespace, sourceIndex, path[0]);
-    const drawable = compiled.sourceElementsByStatementIndex.get(backing.statementIndex);
-    if (backingDeclaration.kind !== "resolved" || backingDeclaration.declaration.kind !== "geometry" ||
-        backingDeclaration.declaration.statementId !== backing.statementId ||
-        backingDeclaration.declaration.statementIndex !== backing.statementIndex ||
-        backingDeclaration.declaration.scopeId !== root ||
-        !drawable || !isPointElement(drawable) || drawable.type === "materializedPoint" ||
-        !sourceDrawableProof(compiled)(drawable.id)) return null;
-  } else if (semantic.initializer || semantic.construction?.kind !== "coordinate" ||
-      semantic.backingTarget !== null || target.backingTarget !== null ||
-      !sameSpan(semantic.construction.span, initializer)) return null;
-
   const lowered = compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.get(key);
   if (!lowered || !("kind" in lowered) || lowered.kind !== "geometryValue" ||
       lowered.geometryType !== "point" || lowered.sourceText !== name || lowered.pointKey !== undefined ||
@@ -2087,11 +2084,101 @@ const proveSegmentPointConstOccurrence = (
   const position = graph.geometryValueExecutionPositionByOccurrence.get(occurrenceKey);
   const dependencies = graph.directByEndpointId.get(`element:${owner.elementId}`);
   if (position === undefined || !Number.isSafeInteger(position) || position < 0 ||
-      !dependencies || dependencies.length > maxInspectionNodes ||
-      !dependencies.some(edge => edge.kind === "geometry" && edge.requiredness === "required" && !edge.activation &&
-        edge.from.kind === "element" && edge.from.id === owner.elementId && edge.from.statementIndex === index &&
-        edge.to.kind === "geometry-value" && edge.to.id === occurrenceKey && edge.to.statementIndex === sourceIndex)) return null;
-  return occurrence;
+      !dependencies || (remaining -= dependencies.length) < 0) return null;
+  const consumerEdge = dependencies.find(edge => edge.kind === "geometry" && edge.requiredness === "required" && !edge.activation &&
+    edge.from.kind === "element" && edge.from.id === owner.elementId && edge.from.statementIndex === index &&
+    edge.to.kind === "geometry-value" && edge.to.id === occurrenceKey && edge.to.statementIndex === target.statementIndex);
+  if (consumerEdge?.to.kind !== "geometry-value") return null;
+  const loweredConstruction = consumerEdge.to.rootConstruction;
+  if (!loweredConstruction) return null;
+
+  const { semantic, statement, initializer } = selected;
+  let reference: ModuleGeometryReferenceSemantic;
+  if (semantic.initializer && !semantic.construction && loweredConstruction.kind === "reference") {
+    reference = semantic.initializer;
+    if (!reference.target || !sameDependency(semantic.backingTarget, reference.target) ||
+        !sameDependency(target.backingTarget, reference.target) ||
+        !sameSpan(reference.span, initializer) || reference.source !== statement.initializer) return null;
+  } else if (!semantic.initializer && semantic.backingTarget === null && target.backingTarget === null &&
+      semantic.construction && sameSpan(semantic.construction.span, initializer)) {
+    if (semantic.construction.kind === "coordinate") return loweredConstruction.kind === "coordinate" ? occurrence : null;
+    if (semantic.construction.kind !== "polarPoint" || loweredConstruction.kind !== "polarPoint" ||
+        loweredConstruction.from.kind !== "target" ||
+        semantic.construction.angle?.type?.kind !== "number" || semantic.construction.distance?.type?.kind !== "number") return null;
+    reference = semantic.construction.from;
+    if (reference.span.start < initializer.start || reference.span.end > initializer.end) return null;
+  } else return null;
+  const loweredSource = loweredConstruction.kind === "reference" ? loweredConstruction.target
+    : loweredConstruction.kind === "polarPoint" && loweredConstruction.from.kind === "target" ? loweredConstruction.from.target : null;
+  if (!loweredSource || (loweredSource.kind !== undefined && loweredSource.kind !== "drawable" &&
+      loweredSource.kind !== "geometryValue") || loweredSource.geometryType !== "point" ||
+      loweredSource.pointKey !== undefined) return null;
+  const originEdges = graph.directByEndpointId.get(`geometry-value:${occurrenceKey}`);
+  if (!originEdges || (remaining -= originEdges.length) < 0) return null;
+
+  // Walk only the compiler's existing backward links. Alias chains can
+  // lower directly to the terminal drawable stage instead of each alias.
+  const visited = new Set([target.statementId]);
+  let author = statement;
+  while (--remaining >= 0) {
+    const path = segmentPointReferencePath(reference.source);
+    const referent = reference.target;
+    const logical = compiled.spans.logicalStatementByRangeFrom.get(author.documentRange.from);
+    const projected = logical && physicalSpanForLogicalRange(compiled.spans.sourceMap, logical, reference.span);
+    const span = projected?.segments[0];
+    if (path?.length !== 1 || reference.role !== "pointReference" || reference.expectedGeometryKind !== "point" ||
+        reference.resolution !== "resolved" || reference.coordinate !== null ||
+        !reference.nameSpan || !sameSpan(reference.nameSpan, reference.span) ||
+        !span || projected.sourceRevision !== revision || projected.segments.length !== 1 ||
+        compiled.spans.sourceMap.source.slice(span.from, span.to) !== reference.source ||
+        !(referent?.kind === "sourceGeometry" || referent?.kind === "geometryValue")) return null;
+    if (referent.kind === "sourceGeometry") {
+      const terminal = compiled.statements[referent.statementIndex];
+      const drawable = compiled.sourceElementsByStatementIndex.get(referent.statementIndex);
+      if (reference.valueType !== undefined || referent.geometryKind !== "point" || referent.category !== "point" ||
+          referent.pointKey !== undefined || referent.stagePath?.length !== 1 || referent.stagePath[0] !== "final" ||
+          terminal?.kind !== "element" || terminal.name !== reference.source || terminal.category !== "point" ||
+          provenOrdinaryScope(compiled, referent.statementIndex, revision) !== root ||
+          mapping.statementIdByStatementIndex?.get(referent.statementIndex) !== referent.statementId ||
+          !drawable || !isPointElement(drawable) || drawable.type === "materializedPoint" ||
+          !sourceDrawableProof(compiled)(drawable.id) || "occurrence" in loweredSource ||
+          loweredSource.statementId !== referent.statementId || loweredSource.stagePath?.length !== 1 ||
+          loweredSource.stagePath[0] !== "final") return null;
+      const stageKey = transformationStageKey(drawable.id, undefined, ["final"]);
+      return originEdges.some(edge => edge.kind === "geometry" && edge.requiredness === "required" && !edge.activation &&
+        edge.from.kind === "geometry-value" && edge.from.id === occurrenceKey &&
+        edge.to.kind === "geometry-stage" && edge.to.id === stageKey && edge.to.ownerId === drawable.id &&
+        edge.to.statementIndex === referent.statementIndex) ? occurrence : null;
+    }
+    if (reference.valueType?.kind !== "point" || visited.has(referent.statementId)) return null;
+    visited.add(referent.statementId);
+    const next = rootPointConst(referent);
+    if (!next || next.statement.name !== reference.source) return null;
+    if (next.semantic.initializer && !next.semantic.construction) {
+      const nested = next.semantic.initializer;
+      if (!nested.target || !sameDependency(referent.backingTarget, nested.target) ||
+          !sameDependency(next.semantic.backingTarget, nested.target) ||
+          !sameSpan(nested.span, next.initializer) || nested.source !== next.statement.initializer) return null;
+      author = next.statement;
+      reference = nested;
+      continue;
+    }
+    // Only the independently proven coordinate terminal is admitted here.
+    // Selecting a polar const uses the dedicated direct-polar proof above.
+    if (next.semantic.initializer || next.semantic.backingTarget !== null || referent.backingTarget !== null ||
+        next.semantic.construction?.kind !== "coordinate" ||
+        !sameSpan(next.semantic.construction.span, next.initializer) ||
+        !("occurrence" in loweredSource) || !ordinaryValueOccurrence(loweredSource.occurrence) ||
+        loweredSource.occurrence.sourceStatementId !== referent.statementId) return null;
+    const terminalKey = geometryValueOccurrenceKey(loweredSource.occurrence);
+    const terminalPosition = graph.geometryValueExecutionPositionByOccurrence.get(terminalKey);
+    if (terminalPosition === undefined || !Number.isSafeInteger(terminalPosition) || terminalPosition < 0) return null;
+    return originEdges.some(edge => edge.kind === "geometry" && edge.requiredness === "required" && !edge.activation &&
+      edge.from.kind === "geometry-value" && edge.from.id === occurrenceKey &&
+      edge.to.kind === "geometry-value" && edge.to.id === terminalKey &&
+      edge.to.statementIndex === referent.statementIndex) ? occurrence : null;
+  }
+  return null;
 };
 
 const segmentDerivedPointReference = (source: string) => {
