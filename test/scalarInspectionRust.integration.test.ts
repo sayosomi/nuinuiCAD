@@ -1,4 +1,4 @@
-import { queryDslLocalRangeInspectionSite } from "@nuinuicad/nui-language";
+import { queryDslLocalRangeInspectionSite, recordScalarBindingIdForPath } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor } from "../src/scalars/localLoopInspectionCapture";
 import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, queryDslDefinition, readDslEvaluationResult, tokenizeScalarExpression, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -5714,4 +5714,229 @@ it("#2153 S2b retains the exact unqualified immutable other geometry operand", a
       { path: [{ role: "geometryArgumentIndex", index: 0 }], value: { kind: "number", value: 0 } },
     ] });
   } finally { await rust.dispose(); }
+});
+it.each([[false, false], [false, true], [true, false], [true, true]] as const)(
+  "#2168 measures the existing authored record backing before query admission (group=%s carry=%s)",
+  async (group, carry) => {
+    const declarations = ["nui 1", "record Size(value: number)", "record Pair(size: Size)",
+      'record Config(amount: number = 12, flag: boolean = false, label: string = "") {',
+      "  const doubled: number = self.amount * 2", "}",
+      "record Other(amount: number)"];
+    const body = [
+      "const nested: Pair = Pair(size: Size(value: 40 + 2))",
+      "const nestedAlias: Pair = nested",
+      "const inner: Size = Size(value: 42)",
+      "const heldInner: Size = inner",
+      "const nestedForward: Pair = Pair(size: heldInner)",
+      "const base: Config = Config()",
+      "const alias: Config = base",
+      "const aliasAgain: Config = alias",
+      "const override: Config = Config(amount: 15)",
+      "const zero: Config = Config(amount: 0)", "const zeroAlias: Config = zero",
+      "const conditional: Config = if (true) { Config(amount: 7) } else { Config(amount: 17) }",
+      "const alternate: Config = if (false) { Config(amount: 7) } else { Config(amount: 17) }",
+      "const choiceOf: choice(left, right) = @right",
+      "const otherChoice: choice(left, right) = @left",
+      "const matched: Config = match choiceOf { @left => Config(amount: 8) @right => Config(amount: 18) }",
+      "const otherMatch: Config = match otherChoice { @left => Config(amount: 8) @right => Config(amount: 18) }",
+      "const other: Other = Other(amount: 12)",
+      "const direct: number = other.amount",
+      "const nestedRead: number = nested.size.value",
+      "const aliasRead: number = nestedAlias.size.value",
+      "const aliasPlus: number = nestedAlias.size.value + 1",
+      "const innerAliasRead: number = nestedForward.size.value",
+      "const defaultRead: number = aliasAgain.amount",
+      "const computedRead: number = aliasAgain.doubled",
+      "const flagRead: boolean = aliasAgain.flag",
+      "const stringRead: string = aliasAgain.label",
+      "const overrideRead: number = override.doubled",
+      "const zeroRead: number = zeroAlias.amount",
+      "const ifRead: number = conditional.amount",
+      "const ifOtherRead: number = alternate.amount",
+      "const matchRead: number = matched.amount",
+      "const matchOtherRead: number = otherMatch.amount"
+    ];
+    const lines = [...declarations, ...(carry ? [
+      "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {", "  next total = total + 1", "}"
+    ] : []), ...(group ? ["group Nested {", ...body.map(line => `  ${line}`), "}"] : body)];
+    const source = lines.join("\r\n");
+    const fixture = fixtureFromSource(source, true);
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const opts = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, opts);
+    expect(opts.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    expect(wire.bindingVersions).toBeDefined();
+    expect(wire.scalarProgram).toBeUndefined();
+    const lookup = (name: string) => {
+      const statementIndex = doc.statements.findIndex(entry => entry.name === name);
+      const id = doc.statementMap!.statementIdByStatementIndex!.get(statementIndex);
+      if (!id) throw new Error("no exact declaration " + name);
+      return { statementIndex, id };
+    };
+    const id = (name: string) => lookup(name).id;
+    const field = (type: string, fieldIndex: number) => ({ recordStatementId: id(type), fieldIndex });
+    const analysis = doc.bindingAnalysis!;
+    const publisher = doc.bindingVersions!;
+    const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+    const expected = [
+      ["direct", "other.amount", "other", [field("Other", 0)], 12],
+      ["nestedRead", "nested.size.value", "nested", [field("Pair", 0), field("Size", 0)], 42],
+      ["aliasRead", "nestedAlias.size.value", "nested", [field("Pair", 0), field("Size", 0)], 42],
+      ["aliasPlus", "nestedAlias.size.value", "nested", [field("Pair", 0), field("Size", 0)], 42, 43],
+      ["innerAliasRead", "nestedForward.size.value", "nestedForward", [field("Pair", 0), field("Size", 0)], 42],
+      ["defaultRead", "aliasAgain.amount", "base", [field("Config", 0)], 12],
+      ["computedRead", "aliasAgain.doubled", "base", [field("Config", 3)], 24],
+      ["flagRead", "aliasAgain.flag", "base", [field("Config", 1)], false],
+      ["stringRead", "aliasAgain.label", "base", [field("Config", 2)], ""],
+      ["overrideRead", "override.doubled", "override", [field("Config", 3)], 30],
+      ["zeroRead", "zeroAlias.amount", "zero", [field("Config", 0)], 0],
+      ["ifRead", "conditional.amount", "conditional", [field("Config", 0)], 7],
+      ["ifOtherRead", "alternate.amount", "alternate", [field("Config", 0)], 17],
+      ["matchRead", "matched.amount", "matched", [field("Config", 0)], 18],
+      ["matchOtherRead", "otherMatch.amount", "otherMatch", [field("Config", 0)], 8]
+    ] as const;
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const tsBaseline = evaluateElementsReferencePayload(fixture.elements, opts);
+      const rustBaseline = await rust.evaluateInput(wire);
+      for (const [name, spelling, backingName, fields, value, ownerValue = value] of expected) {
+        const owner = lookup(name), backing = lookup(backingName);
+        const ownerBinding = analysis.catalog.bindings.find(binding => binding.name === name && binding.statementIndex === owner.statementIndex)!;
+        const backingId = recordScalarBindingIdForPath(backing.id, fields);
+        const slot = analysis.catalog.bindingsById.get(backingId);
+        expect(slot, name).toMatchObject({ statementIndex: backing.statementIndex, kind: "typed", resolutionMode: "preResolvedOnly" });
+        const ownerVersionId = publisher.versionIdsByBindingId.get(ownerBinding.id)?.[0];
+        const ownerVersion = ownerVersionId && publisher.versionsById.get(ownerVersionId);
+        const root = ownerVersion && ownerVersion.initializer;
+        const read = root?.kind === "binary" ? root.left : root;
+        if (!ownerVersion || !root || read?.kind !== "reference") throw new Error("missing actual read " + name);
+        expect(read, name).toMatchObject({ name: spelling, bindingId: backingId, type: { kind: typeof value } });
+        const fieldVersion = publisher.versionsById.get(slot!.declarationVersionId!)!;
+        expect(publisher.versionIdsByBindingId.get(backingId)).toEqual([fieldVersion.id]);
+        const property = semantic.rootScalarExpressionsByStatementId.get(owner.id)?.expression.geometryProperties
+          .filter(candidate => candidate.span.start === read.span.start && candidate.span.end === read.span.end);
+        expect(property, name).toHaveLength(1);
+        expect(property![0]).toMatchObject({ resolution: "resolved", target: {
+          kind: "recordField", field: fields.at(-1), fieldName: spelling.split(".").at(-1),
+          record: { kind: "recordValue", typeIdentity: fields[0].recordStatementId }
+        } });
+        const matching = analysis.graph.edgesByFromBindingId.get(ownerBinding.id)?.filter(edge =>
+          edge.toBindingId === backingId && edge.reference.span?.start === read.span.start && edge.reference.span?.end === read.span.end);
+        expect(matching, name).toHaveLength(1);
+        const line = lines.findIndex(text => text.includes(`const ${name}:`));
+        const logical = doc.spans.sourceMap.statements.find(statement => statement.range.startLine === line + 1)!;
+        const segment = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, read.span)?.segments[0];
+        expect(segment && doc.spans.sourceMap.source.slice(segment.from, segment.to)).toBe(spelling);
+        const at = lines[line]!.lastIndexOf(spelling.split(".").at(-1)!);
+        const queried = queryDslEvaluationResult(doc, { line, character: at });
+        expect(queried?.expression, name).toBe(spelling);
+        if (!queried?.selector) throw new Error("missing production selection " + name);
+        if (root === read) expect(queried.reference?.bindingId).toBe(backingId);
+        const segmentName = spelling.split(".").at(-1)!;
+        expect(doc.spans.sourceMap.source.slice(queried.token.from, queried.token.to)).toBe(segmentName);
+        expect(queryDslEvaluationResult(doc, { line, character: at + segmentName.length })?.selector).toEqual(queried.selector);
+        if (spelling.split(".").length > 2) {
+          expect(queryDslEvaluationResult(doc, { line, character: lines[line]!.lastIndexOf(".size.") + 2 })).toBeNull();
+        }
+        const selector: ScalarInspectionSelector = {
+          mode: "ordered", bindingId: ownerBinding.id, versionId: ownerVersion.id, statementId: ownerVersion.id,
+          sourceOrder: ownerVersion.sourceOrder, rootSpan: root.span, targetSpan: read.span,
+          targetPath: root === read ? [] : [{ role: "left" }]
+        };
+        expect(queried.selector, name).toEqual(selector);
+        const selected = { ...opts, inspectionSelector: queried.selector };
+        for (const [result, baseline] of [
+          [evaluateElementsReferencePayload(fixture.elements, selected), tsBaseline],
+          [await rust.evaluate(fixture.elements, selected), rustBaseline]
+        ] as const) {
+          const { inspectionResult, ...unchanged } = result;
+          expect(unchanged, name).toEqual(baseline);
+          expect(result.errors, name).toEqual([]);
+          for (const [bindingId, version, published] of [[ownerBinding.id, ownerVersion, ownerValue], [backingId, fieldVersion, value]] as const) {
+            expect(result.computedScalarBindings).toContainEqual(expect.objectContaining({
+              bindingId, evaluation: { status: "ok", type: { kind: typeof published }, value: { kind: typeof published, value: published } }
+            }));
+            expect(result.computedScalarBindingVersions).toContainEqual(expect.objectContaining({
+              bindingId, versionId: version.id, statementId: version.id, status: "executed"
+            }));
+          }
+          expect(inspectionResult, name).toMatchObject({
+            selector, status: "ok", ownerRoot: { kind: typeof ownerValue, value: ownerValue },
+            nodes: [{ path: [], span: read.span, value: { kind: typeof value, value } }]
+          });
+          const state = evaluationPayloadToResult(result);
+          const current = readDslEvaluationResult(queried, state);
+          expect(current).toEqual({ kind: typeof ownerValue, value: ownerValue });
+          expect(readDslScalarInspectionRows(doc, queried, inspectionResult, current!)).toEqual([
+            { expression: spelling, value: { kind: typeof value, value } }
+          ]);
+          if (root === read) {
+            const withoutValue = new Map(state.computedScalarBindings);
+            withoutValue.delete(backingId);
+            expect(readDslEvaluationResult(queried, { ...state, computedScalarBindings: withoutValue })).toBeNull();
+            const withoutVersion = new Map(state.computedScalarBindingVersions);
+            withoutVersion.delete(fieldVersion.id);
+            expect(readDslEvaluationResult(queried, { ...state, computedScalarBindingVersions: withoutVersion })).toBeNull();
+            if (!group && !carry && name === "defaultRead") {
+              // other.amount has the same value but a different nominal field/producer.
+              const equalOther = recordScalarBindingIdForPath(id("other"), [field("Other", 0)]);
+              const otherVersion = publisher.versionIdsByBindingId.get(equalOther)?.[0];
+              const otherHistory = otherVersion && state.computedScalarBindingVersions?.get(otherVersion);
+              expect(otherHistory).toMatchObject({ bindingId: equalOther, status: "executed" });
+              if (!otherHistory) throw new Error("missing same-value history control");
+              const wrongVersion = new Map(state.computedScalarBindingVersions).set(fieldVersion.id, otherHistory);
+              expect(readDslEvaluationResult(queried, { ...state, computedScalarBindingVersions: wrongVersion })).toBeNull();
+              const wrongPublication = new Map(state.computedScalarBindings).set(backingId, {
+                status: "ok", type: { kind: "number" }, value: { kind: "number", value: 99 }
+              });
+              expect(readDslEvaluationResult(queried, { ...state, computedScalarBindings: wrongPublication })).toBeNull();
+              expect(inspectionResult?.status).toBe("ok");
+              if (inspectionResult?.status !== "ok") throw new Error("missing capture");
+              expect(readDslScalarInspectionRows(doc, queried, {
+                ...inspectionResult, selector: { ...selector, bindingId: equalOther }
+              }, current!)).toBeNull();
+            }
+          }
+        }
+      }
+    } finally {
+      await rust.dispose();
+    }
+  }, 90_000
+);
+
+it("#2168 preserves the independent existing ordinary primitive observer", async () => {
+  const text = "const primitive: number = 5 + 7";
+  const f = fixtureFromSource(["nui 1", text].join("\n"), true);
+  const doc = f.compiled!.doc;
+  expect(f.compiled!.diagnostics).toEqual([]);
+  const opts = optionsFor(f);
+  expect(Boolean(opts.bindingVersions?.requiresExecutionOrdering)).toBe(false);
+  const query = queryDslEvaluationResult(doc, { line: 1, character: text.indexOf("+") })!;
+  expect(query?.selector).toMatchObject({ mode: "ordinary" });
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const withSelector = { ...opts, inspectionSelector: query.selector };
+    const ts = evaluateElementsReferencePayload(f.elements, opts);
+    const native = await rust.evaluate(f.elements, opts);
+    for (const [payload, baseline] of [
+      [evaluateElementsReferencePayload(f.elements, withSelector), ts],
+      [await rust.evaluate(f.elements, withSelector), native]
+    ] as const) {
+      const { inspectionResult, ...normal } = payload;
+      expect(normal).toEqual(baseline);
+      expect(payload.errors).toEqual([]);
+      expect(inspectionResult).toMatchObject({ selector: query.selector, status: "ok", ownerRoot: { kind: "number", value: 12 } });
+      const owner = readDslEvaluationResult(query, evaluationPayloadToResult(payload));
+      expect(owner).toEqual({ kind: "number", value: 12 });
+      expect(readDslScalarInspectionRows(doc, query, inspectionResult, owner!)?.map(row => row.value.value)).toEqual([12, 5, 7]);
+    }
+  } finally {
+    await rust.dispose();
+  }
 });

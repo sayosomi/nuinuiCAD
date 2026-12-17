@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as expressionTokenizer from "../scalars/expressionTokenizer";
 import { compileFreshCanonicalText } from "../document/canonicalDocument";
 import { createNuiLanguageSession } from "../nuiLanguageSession";
 import { compileDslDocument } from "./dslDocument";
@@ -2195,7 +2196,7 @@ it("#2154 selects only a proven authored required scalar field token", () => {
     "nui 1", "record Config(amount: number, label: string, inherited: number = 8)",
     'const cfg: Config = Config(amount: 12, label: "")',
     "const alias: Config = cfg", "const direct: number = cfg.amount",
-    "const mixed: number = cfg.amount + 1", "const unsupported: number = cfg.inherited",
+    "const mixed: number = cfg.amount + 1", "const inheritedRead: number = cfg.inherited",
     "const aliasRead: number = alias.amount", "group Front {",
     '  const cfg: Config = Config(amount: 19, label: "ok")',
     "  const sameName: number = cfg.amount", "}"
@@ -2235,9 +2236,147 @@ it("#2154 selects only a proven authored required scalar field token", () => {
   const inside = at(10, "amount");
   expect(inside?.reference?.bindingId).toBeTruthy();
   expect(inside?.reference?.bindingId).not.toBe(direct?.reference?.bindingId);
-  for (const [line, token] of [[4, "cfg"], [6, "inherited"], [7, "amount"]] as const) {
-    expect(at(line, token)).toBeNull();
+  expect(at(4, "cfg")).toBeNull();
+  const inherited = at(6, "inherited");
+  expect(inherited?.expression).toBe("cfg.inherited");
+  expect(inherited?.reference?.bindingId).not.toBe(direct?.reference?.bindingId);
+  const alias = at(7, "amount");
+  expect(alias?.expression).toBe("alias.amount");
+  expect(alias?.reference?.bindingId).toBe(direct?.reference?.bindingId);
+
+  const semantic = doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis!;
+  const aliasIndex = doc.statements.findIndex(statement => statement.name === "alias");
+  const aliasId = doc.statementMap!.statementIdByStatementIndex!.get(aliasIndex)!;
+  const aliasEvidence = semantic.rootRecordValuesByStatementId.get(aliasId)!;
+  if (aliasEvidence.valueExpression?.kind !== "reference" || aliasEvidence.target?.kind !== "recordValue") {
+    throw new Error("missing authored alias provenance");
   }
+  const cycle = new Map(semantic.rootRecordValuesByStatementId).set(aliasId, {
+    ...aliasEvidence, valueExpression: {
+      ...aliasEvidence.valueExpression,
+      reference: { ...aliasEvidence.valueExpression.reference, target: aliasEvidence.target }
+    }
+  });
+  const stale = { ...doc, moduleSemanticAnalysis: { ...semantic, rootRecordValuesByStatementId: cycle } };
+  expect(queryDslEvaluationResult(stale, { line: 7, character: lines[7]!.indexOf("amount") })).toBeNull();
+  expect(queryDslEvaluationResult(stale, caret)?.reference?.bindingId).toBe(direct?.reference?.bindingId);
+
+  const namespace = doc.sourceLexicalNamespace!;
+  const records = namespace.recordSemanticAnalysis!;
+  const definitionId = doc.statementMap!.statementIdByStatementIndex!.get(1)!;
+  const definition = records.definitionsByStatementId.get(definitionId)!;
+  const ambiguousDefinitions = new Map(records.definitionsByStatementId).set(definitionId, {
+    ...definition, fields: [...definition.fields, definition.fields[0]!]
+  });
+  expect(queryDslEvaluationResult({ ...doc, sourceLexicalNamespace: { ...namespace, recordSemanticAnalysis: {
+    ...records, definitionsByStatementId: ambiguousDefinitions
+  } } }, caret)).toBeNull();
+});
+
+it("#2168 uses one work cap for nested alias token, AST and exact evidence checks", () => {
+  const lines = ["nui 1", "record Size(value: number)", "record Pair(size: Size)",
+    "const nested: Pair = Pair(size: Size(value: 42))", "const alias: Pair = nested",
+    "const observed: number = alias.size.value + 1"];
+  const result = compileFreshCanonicalText(lines.join("\n"));
+  if (result.status === "fatal") throw new Error("missing compiler-backed test fixture");
+  const doc = result.doc;
+  const caret = { line: 5, character: lines[5]!.indexOf("value") + 2 };
+  const expected = queryDslEvaluationResult(doc, caret);
+  expect(expected?.expression).toBe("alias.size.value");
+  expect(expected?.selector?.targetPath).toEqual([{ role: "left" }]);
+  const analysis = doc.bindingAnalysis!;
+  const graph = analysis.graph;
+  const bindingId = expected!.owner.bindingId;
+  const edges = graph.edgesByFromBindingId.get(bindingId)!;
+  expect(edges).toHaveLength(1);
+  const selected = (replaced: typeof edges) => queryDslEvaluationResult({
+    ...doc, bindingAnalysis: { ...analysis, graph: { ...graph,
+      edgesByFromBindingId: new Map(graph.edgesByFromBindingId).set(bindingId, replaced)
+    } }
+  }, caret);
+  expect(selected([edges[0]!, edges[0]!])).toBeNull();
+  expect(selected([{ ...edges[0]!, toBindingId: bindingId }])).toBeNull();
+  const versions = doc.bindingVersions!;
+  const backingVersionId = versions.versionIdsByBindingId.get(edges[0]!.toBindingId)![0]!;
+  const backingVersion = versions.versionsById.get(backingVersionId)!;
+  const wrongBacking = new Map(versions.versionsById).set(backingVersionId, {
+    ...backingVersion, bindingId
+  });
+  expect(queryDslEvaluationResult({ ...doc, bindingVersions: {
+    ...versions, versionsById: wrongBacking
+  } }, caret)).toBeNull();
+
+  const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+  const statementId = expected!.owner.statementId;
+  const site = semantic.rootScalarExpressionsByStatementId.get(statementId)!;
+  const properties = site.expression.geometryProperties;
+  const unrelated = { ...properties[0]!, span: { start: 0, end: 1 }, target: null };
+  const withProperties = (geometryProperties: typeof properties) => ({
+    ...doc, moduleSemanticAnalysis: { ...semantic,
+      rootScalarExpressionsByStatementId: new Map(semantic.rootScalarExpressionsByStatementId).set(statementId, {
+        ...site, expression: { ...site.expression, geometryProperties }
+      })
+    }
+  });
+
+  // Unselected lazy entries do not provide proof, but reading them still
+  // consumes the same budget as the nested proof and authored token walk.
+  const lazy = { ...edges[0]!, reference: { ...edges[0]!.reference, lazy: true } };
+  const padded = (count: number) => [...edges, ...Array<typeof lazy>(count).fill(lazy)];
+  const tokenize = vi.spyOn(expressionTokenizer, "tokenizeScalarExpression");
+  try {
+    expect(selected(padded(19_950))?.selector).toEqual(expected!.selector);
+    expect(tokenize).toHaveBeenCalledTimes(1);
+    tokenize.mockClear();
+    // A scan with no record hit still shares its work with selection.
+    const plus = { line: caret.line, character: lines[5]!.indexOf("+") };
+    expect(queryDslEvaluationResult(withProperties([unrelated]), plus)?.selector?.targetPath).toEqual([]);
+    tokenize.mockClear();
+    expect(queryDslEvaluationResult(withProperties(Array(20_000).fill(unrelated)), plus)).toBeNull();
+    expect(tokenize).not.toHaveBeenCalled();
+    tokenize.mockClear();
+    // When edges leave too little space for the initializer's maximum lexical
+    // work, even the first tokenizer call is forbidden.
+    expect(selected(padded(19_989))).toBeNull();
+    expect(tokenize).not.toHaveBeenCalled();
+  } finally {
+    tokenize.mockRestore();
+  }
+});
+
+it("#2168 indexes the same constructor once for distinct authored reads", () => {
+  const lines = ["nui 1", "record Size(value: number)", "record Pair(size: Size)",
+    "const nested: Pair = Pair(size: Size(value: 42))", "const alias: Pair = nested",
+    "const observed: number = nested.size.value + alias.size.value"];
+  const result = compileFreshCanonicalText(lines.join("\n"));
+  if (result.status === "fatal") throw new Error("missing compiler-backed test fixture");
+  const doc = result.doc;
+  const at = (textOffset: number) => ({ line: 5, character: textOffset + 2 });
+  const left = at(lines[5]!.indexOf("value"));
+  const right = at(lines[5]!.lastIndexOf("value"));
+  const leftQuery = queryDslEvaluationResult(doc, left);
+  const rightQuery = queryDslEvaluationResult(doc, right);
+  expect(leftQuery?.selector?.targetPath).toEqual([{ role: "left" }]);
+  expect(rightQuery?.selector?.targetPath).toEqual([{ role: "right" }]);
+  const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+  const rootId = doc.statementMap!.statementIdByStatementIndex!.get(3)!;
+  const root = semantic.rootRecordValuesByStatementId.get(rootId)!;
+  const expression = root.valueExpression;
+  if (expression?.kind !== "constructor") throw new Error("missing actual constructor proof");
+  const constructor = expression.constructor;
+  const field = constructor.fields[0]!;
+  const expanded = (fields: typeof constructor.fields) => ({
+    ...doc, moduleSemanticAnalysis: { ...semantic,
+      rootRecordValuesByStatementId: new Map(semantic.rootRecordValuesByStatementId).set(rootId, {
+        ...root, valueExpression: { ...expression, constructor: { ...constructor, fields } }
+      })
+    }
+  });
+  const unrelated = { ...field, field: { ...field.field, fieldIndex: -1 } };
+  const wide = expanded([...constructor.fields, ...Array<typeof field>(10_200).fill(unrelated)]);
+  expect(queryDslEvaluationResult(wide, left)?.selector).toEqual(leftQuery!.selector);
+  expect(queryDslEvaluationResult(wide, right)?.selector).toEqual(rightQuery!.selector);
+  expect(queryDslEvaluationResult(expanded([...constructor.fields, field]), left)).toBeNull();
 });
 
 describe("#2468 directly authored local range selection proof", () => {
