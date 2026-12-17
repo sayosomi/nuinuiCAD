@@ -8,7 +8,7 @@ import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, doc
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot } from "./dslParser";
 import { parseDslCallStatement } from "./dslCallParser";
-import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
+import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
 import { queryDslLocalModuleRangeConstInstances, queryDslLocalRangeInspectionSite } from "./dslEvaluationResultQuery";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
@@ -2562,5 +2562,43 @@ describe("#2468 same-parent generated Module admission", () => {
     ].join("\n"), true);
     expect(doc.diagnostics).toEqual([]);
     expect(queryDslLocalModuleRangeConstInstances(doc, caret)).toBeNull();
+  });
+});
+
+describe("#2200 ordinary segment point-operand admission", () => {
+  it("projects the full UTF-16 name with CRLF, not the key or surrounding literals", () => {
+    const lines = ["nui 1", "point 𐐀P = coordinate(x: 4, y: 6)",
+      "line L = segment(", "  start: (0, 0),", "  end: 𐐀P,", ")"];
+    const doc = compiled(lines.join("\r\n"), true);
+    const at = (line: number, character: number) => queryDslSegmentPointOperandEvaluationResult(doc, { line, character });
+    const owner = doc.statements.findIndex(statement => statement.name === "L");
+    const source = doc.statements.findIndex(statement => statement.name === "𐐀P");
+    const elementId = doc.statementMap!.elementIdByStatementIndex.get(owner);
+    const pointId = doc.statementMap!.elementIdByStatementIndex.get(source);
+    const column = lines[4]!.indexOf("𐐀P");
+    const from = lines.slice(0, 4).join("\n").length + 1 + column;
+    for (const character of [column, column + 2, column + 3]) {
+      expect(at(4, character)).toMatchObject({
+        elementId, pointId, endpoint: "end", statementIndex: owner,
+        sourceRevision: doc.spans.sourceMap.sourceRevision, token: { from, to: from + 3 }
+      });
+    }
+    expect(at(4, column - 1)).toBeNull();
+    expect(at(4, 3)).toBeNull();
+    expect(at(3, 11)).toBeNull();
+    expect(at(1, 6)).toBeNull();
+  });
+
+  it.each([
+    ["const Q: point = P", "Q", "segment"],
+    ["group G {\n  point Local = coordinate(x: 4, y: 6)\n}", "G::Local", "segment"],
+    ["line Other = segment(start: (4, 6), end: (7, 8))", "Other#start", "segment"],
+  ])("does not treat unsupported reference %s as an ordinary anchor", (extra, operand, construction) => {
+    const line = `line L = ${construction}(start: ${operand}, end: (0, 0))`;
+    const lines = ["nui 1", "point P = coordinate(x: 4, y: 6)", extra, line].join("\n").split("\n");
+    const doc = compiled(lines.join("\n"), true);
+    expect(queryDslSegmentPointOperandEvaluationResult(doc, {
+      line: lines.length - 1, character: line.indexOf(operand)
+    })).toBeNull();
   });
 });

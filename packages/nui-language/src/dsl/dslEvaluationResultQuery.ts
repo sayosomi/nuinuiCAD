@@ -1742,6 +1742,94 @@ export const queryDslDirectConstructionEvaluationResult = (
   } : null;
 };
 
+export type DslSegmentPointOperandEvaluationResultTarget = DslPointEvaluationResultTarget & {
+  pointId: string;
+  endpoint: "start" | "end";
+};
+
+/** Admit only an authored bare segment endpoint whose lowered input reads the
+ * exact local drawable's final point publication. Other stages stay out. */
+export const queryDslSegmentPointOperandEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslSegmentPointOperandEvaluationResultTarget | null => {
+  if (compiled.moduleRuntimeContext) return null;
+  const located = locateCaret(compiled, caret);
+  if (!located) return null;
+  const { logical, map, offset, start, end } = located;
+  const revision = map.sourceRevision;
+  if (map.source.length > 1_048_576 || end - start > maxInspectionNodes ||
+      logical.range.sourceRevision !== revision) return null;
+  const hits: Array<{
+    index: number; span: DslPointEvaluationResultTarget["token"]; valueSpan: DslSpan;
+    endpoint: "start" | "end"; name: string;
+  }> = [];
+  for (let index = start; index < end; index++) {
+    const statement = compiled.statements[index];
+    if (statement?.kind !== "element" || statement.type !== "line" || statement.category !== "line" ||
+        statement.construction !== "segment" || statement.opensBlock || statement.exported || statement.extractPart ||
+        compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical) continue;
+    if (statement.attrs.length > maxInspectionNodes) return null;
+    for (const endpoint of ["start", "end"] as const) {
+      const attributes = statement.attrs.filter(attr => attr.key === endpoint);
+      const attr = attributes[0];
+      const valueSpan = statement.payloadSpans[endpoint];
+      if (attributes.length !== 1 || !attr || !valueSpan ||
+          !/^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(attr.value) ||
+          !sameSpan(valueSpan, { start: attr.valueStart, end: attr.valueEnd })) continue;
+      const projected = physicalSpanForLogicalRange(map, logical, valueSpan);
+      const span = projected?.segments[0];
+      if (!span || projected.sourceRevision !== revision || projected.segments.length !== 1 ||
+          map.source.slice(span.from, span.to) !== attr.value) continue;
+      const recorded = [attr.physicalSpan, statement.payloadPhysicalSpans?.[endpoint]];
+      if (recorded.some(physical => physical?.sourceRevision !== revision || physical.segments.length !== 1 ||
+          physical.segments[0]?.from !== span.from || physical.segments[0]?.to !== span.to)) continue;
+      hits.push({ index, span, valueSpan, endpoint, name: attr.value });
+    }
+  }
+  const hit = selectDslCaretTarget(hits, offset, map.source.length);
+  if (!hit) return null;
+  const namespace = compiled.sourceLexicalNamespace;
+  // Imports are root declarations. Use the existing bounded root inventory,
+  // never the document-wide statement or reference inventories.
+  const root = namespace?.declarationsByScope.get(namespace.scopeIndex.rootScopeId);
+  if (!namespace || !root || root.length > maxInspectionNodes || root.some(item => item.kind === "import")) return null;
+  const { index, endpoint, name, valueSpan, span: token } = hit;
+  const owner = proveOrdinaryDrawableOwner(compiled, index, "line", revision, "segment");
+  if (!owner) return null;
+  const key = endpoint === "start" ? "startPoint" : "endPoint";
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const sites = analysis?.rootGeometryReferencesByStatementId.get(owner.statementId);
+  if (!sites || sites.length > maxInspectionNodes) return null;
+  const matched = sites.filter(site => site.parameterKey === key);
+  const site = matched[0];
+  const reference = site?.reference;
+  const target = reference?.target;
+  if (matched.length !== 1 || !site || site.runtimeOnly || !reference || reference.resolution !== "resolved" ||
+      reference.role !== "pointReference" || reference.source !== name || reference.expectedGeometryKind !== "point" ||
+      reference.valueType !== undefined || reference.coordinate !== null || !reference.nameSpan ||
+      !sameSpan(reference.nameSpan, valueSpan) || !sameSpan(reference.span, valueSpan) || !sameSpan(site.span, valueSpan) ||
+      target?.kind !== "sourceGeometry" || target.category !== "point" || target.geometryKind !== "point" ||
+      target.pointKey !== undefined || target.stagePath?.length !== 1 || target.stagePath[0] !== "final") return null;
+  const declaration = compiled.statements[target.statementIndex];
+  const lookup = resolveSourceLexicalDeclaration(namespace, index, name);
+  if (declaration?.kind !== "element" || declaration.exported || declaration.extractPart || declaration.opensBlock ||
+      lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" || lookup.declaration.statement !== declaration ||
+      lookup.declaration.statementIndex !== target.statementIndex || lookup.declaration.statementId !== target.statementId) return null;
+  const point = proveOrdinaryDrawableOwner(compiled, target.statementIndex, "point", revision, declaration.construction);
+  const source = compiled.sourceElementsByStatementIndex.get(target.statementIndex);
+  const destination = compiled.sourceElementsByStatementIndex.get(index);
+  if (!point || point.statementId !== target.statementId || !source || !isPointElement(source) ||
+      source.type === "materializedPoint" || destination?.type !== "line") return null;
+  const anchor = destination[key];
+  if (anchor.mode !== "reference" || anchor.pointId !== point.elementId ||
+      (anchor.stagePath !== undefined && (anchor.stagePath.length !== 1 || anchor.stagePath[0] !== "final"))) return null;
+  // The ordinary anchor has no per-input lowering override. If one exists,
+  // its stage/identity would need an independent proof outside this slice.
+  if (compiled.geometryInputTargetsByElementId?.get(owner.elementId)?.has(key)) return null;
+  return { elementId: owner.elementId, pointId: point.elementId, endpoint,
+    statementIndex: index, sourceRevision: revision, token, offset };
+};
+
 /** Apply authored precedence to every competing result, including exact ties. */
 export const selectDslEvaluationResultCandidate = <T extends { value: { token: { from: number; to: number } } }>(
   candidates: readonly T[], offset: number, sourceLength: number

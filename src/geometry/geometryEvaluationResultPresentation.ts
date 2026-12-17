@@ -1,4 +1,4 @@
-import type { DslDirectConstructionEvaluationResultTarget, DslMaterializedLinearOperandEvaluationResultTarget, DslMaterializedPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
+import type { DslDirectConstructionEvaluationResultTarget, DslMaterializedLinearOperandEvaluationResultTarget, DslMaterializedPointOperandEvaluationResultTarget, DslSegmentPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
 import { geometryValueOccurrenceKey, transformationStageKey, type GeometryValueOccurrence, type DslDrawableEvaluationPublicationKind } from "@nuinuicad/nui-language";
 import { computedReferencePathValue } from "./numericExpressionsRuntime";
 import type { ComputedGeometry, ComputedGeometryValueArcLine, ComputedGeometryValuePolyline, EvaluationResult } from "./evaluationTypes";
@@ -130,15 +130,22 @@ const validatedRows = (cells: readonly ProjectionCell[]): DrawableResultRow[] | 
   return rows;
 };
 
-const currentDrawable = (
+const currentEvaluatedDrawable = (
   evaluation: EvaluationResult, elementId: string, allowedKinds: readonly DslDrawableEvaluationPublicationKind[]
 ): ComputedGeometry | null => {
   const geometry = evaluation.computedGeometry.get(elementId);
   return geometry && geometry.elementId === elementId && allowedKinds.includes(geometry.kind) &&
     evaluation.evaluatedElementIds?.has(elementId) && evaluation.effectiveEnabledElementIds?.has(elementId) &&
-    evaluation.conditionInactiveElementIds && !evaluation.conditionInactiveElementIds.has(elementId) &&
-    evaluation.errors.length <= maximumErrors && !evaluation.errors.some(error => error.elementId === elementId)
+    evaluation.conditionInactiveElementIds && !evaluation.conditionInactiveElementIds.has(elementId)
     ? geometry : null;
+};
+
+const currentDrawable = (
+  evaluation: EvaluationResult, elementId: string, allowedKinds: readonly DslDrawableEvaluationPublicationKind[]
+): ComputedGeometry | null => {
+  const geometry = currentEvaluatedDrawable(evaluation, elementId, allowedKinds);
+  return geometry && evaluation.errors.length <= maximumErrors &&
+    !evaluation.errors.some(error => error.elementId === elementId) ? geometry : null;
 };
 
 const rowsForDrawablePublication = (geometry: ComputedGeometry): readonly DrawableResultRow[] | null => {
@@ -172,6 +179,24 @@ export const pointEvaluationResultRows = (
 ): readonly PointResultRow[] | null => {
   const point = currentDrawable(evaluation, elementId, ["point"]);
   return point?.kind === "point" && Number.isFinite(point.x) && Number.isFinite(point.y) ? pointRows(point.x, point.y) : null;
+};
+
+/** Require the exact consumer slot to have used the same current point. The
+ * consumer's later shape is not the value of the selected operand. */
+export const segmentPointOperandEvaluationResultRows = (
+  evaluation: EvaluationResult, { elementId, pointId, endpoint }: DslSegmentPointOperandEvaluationResultTarget
+): readonly PointResultRow[] | null => {
+  if (!currentEvaluatedDrawable(evaluation, elementId, ["line"])) return null;
+  const constructed = evaluation.preMutationGeometry?.get(elementId);
+  if (constructed?.elementId !== elementId || constructed.kind !== "line") return null;
+  const inputId = endpoint === "start" ? constructed.startPointId : constructed.endPointId;
+  const input = constructed[endpoint];
+  if (inputId !== pointId || input?.kind !== "point" || input.elementId !== pointId) return null;
+  const point = currentEvaluatedDrawable(evaluation, pointId, ["point"]);
+  if (evaluation.errors.length > maximumErrors ||
+      evaluation.errors.some(error => error.elementId === elementId || error.elementId === pointId)) return null;
+  return point?.kind === "point" && Number.isFinite(point.x) && Number.isFinite(point.y) &&
+    point.x === input.x && point.y === input.y ? pointRows(point.x, point.y) : null;
 };
 
 const isExactRootOccurrence = (occurrence: GeometryValueOccurrence, sourceStatementId: string): boolean =>

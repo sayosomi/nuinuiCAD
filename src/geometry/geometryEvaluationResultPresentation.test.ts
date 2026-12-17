@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { geometryValueOccurrenceKey, transformationStageKey } from "@nuinuicad/nui-language";
-import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, pointEvaluationResultRows } from "./geometryEvaluationResultPresentation";
+import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, pointEvaluationResultRows, segmentPointOperandEvaluationResultRows } from "./geometryEvaluationResultPresentation";
 import type { ComputedGeometry, ComputedGeometryValuePolyline, ComputedLine, ComputedPoint, ComputedPolyline, EvaluationResult } from "./evaluationTypes";
 
 const point: ComputedPoint = { kind: "point", elementId: "id", name: "Same", x: -0, y: -2.125 };
@@ -307,4 +307,58 @@ it("#2367 S4 requires the exact construction snapshot and a successfully evaluat
     { ...published(), errors: [errorFor("id")] }
   ]) expect(read(result)).toBeNull();
   expect(directConstructionEvaluationResultRows(published(), { ...target, allowedKinds: ["line"] })).toBeNull();
+});
+
+describe("#2200 operand projection", () => {
+  const target = { elementId: "line", pointId: "id", endpoint: "start" as const,
+    statementIndex: 2, sourceRevision: 1, token: { from: 50, to: 51 }, offset: 50 };
+  const segmentEvaluation = () => {
+    const evaluation = published();
+    const other = evaluation.computedGeometry.get("other")! as ComputedPoint;
+    const line: ComputedLine = {
+      kind: "line", elementId: "line", name: "L", start: point, end: other,
+      startPointId: "id", endPointId: "other", length: 0, startAngleDeg: null, endAngleDeg: null,
+      startTangentAngleDeg: null, endTangentAngleDeg: null
+    };
+    evaluation.preMutationGeometry!.set("line", line);
+    evaluation.computedGeometry.set("line", { ...line, start: { ...point, x: 100 } });
+    evaluation.effectiveEnabledElementIds!.add("line");
+    evaluation.evaluatedElementIds!.add("line");
+    return { evaluation, line, other };
+  };
+
+  it("copies the exact hidden source publication despite a later different consumer geometry", () => {
+    const { evaluation } = segmentEvaluation();
+    expect(segmentPointOperandEvaluationResultRows(evaluation, target)).toEqual([
+      { field: "coordinates", value: [-0, -2.125] }, { field: "x", value: -0 }, { field: "y", value: -2.125 }
+    ]);
+  });
+
+  it.each([
+    ["consumer unavailable", ({ evaluation }) => { evaluation.computedGeometry.delete("line"); }],
+    ["consumer inactive", ({ evaluation }) => { evaluation.conditionInactiveElementIds!.add("line"); }],
+    ["consumer failed", ({ evaluation }) => { evaluation.errors.push(errorFor("line")); }],
+    ["no consumer construction", ({ evaluation }) => { evaluation.preMutationGeometry!.delete("line"); }],
+    ["different point ID in slot with same coordinates", ({ evaluation, line }) => {
+      evaluation.preMutationGeometry!.set("line", { ...line, startPointId: line.endPointId });
+    }],
+    ["different nested point ID with same coordinates", ({ evaluation, line, other }) => {
+      evaluation.preMutationGeometry!.set("line", { ...line, start: other });
+    }],
+    ["source unavailable", ({ evaluation }) => { evaluation.computedGeometry.delete("id"); }],
+    ["source is not reached", ({ evaluation }) => { evaluation.evaluatedElementIds!.delete("id"); }],
+    ["wrong source publication ID", ({ evaluation, other }) => { evaluation.computedGeometry.set("id", other); }],
+    ["wrong source publication kind", ({ evaluation, line }) => {
+      evaluation.computedGeometry.set("id", { ...line, elementId: "id" });
+    }],
+    ["source is nonfinite", ({ evaluation }) => { evaluation.computedGeometry.set("id", { ...point, x: Infinity }); }],
+    ["source differs from the exact consumer publication", ({ evaluation }) => {
+      evaluation.computedGeometry.set("id", { ...point, x: 1 });
+    }]
+  ] satisfies ReadonlyArray<readonly [string, (fixture: ReturnType<typeof segmentEvaluation>) => void]>)(
+    "does not return rows for %s", (_scenario, change) => {
+      const fixture = segmentEvaluation();
+      change(fixture);
+      expect(segmentPointOperandEvaluationResultRows(fixture.evaluation, target)).toBeNull();
+    });
 });

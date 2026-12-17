@@ -8,7 +8,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it, vi } from "vitest";
-import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslSegmentPointOperandEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { forGroupGeneratedElementId } from "../src/geometry/forGroupExpansion";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -16,7 +16,7 @@ import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import { computedReferencePathValue } from "../src/geometry/numericExpressionsRuntime";
 import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
-import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, pointEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
+import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, materializedLinearOperandEvaluationResultRows, pointEvaluationResultRows, segmentPointOperandEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 import "./moduleLoopMaterializationCensusCases";
 
@@ -7222,3 +7222,52 @@ it.each(["before", "after", "equal", "cap", "missing"] as const)(
       }
     } finally { rust.dispose(); }
   }, 60_000);
+
+it("#2200 projects exact ordinary segment point operands on TS and real Rust, excluding limited and disabled consumers", async () => {
+  const lines = ["nui 1", "point P = coordinate(x: 4, y: 6, visible: false)", "point Twin = coordinate(x: 4, y: 6)",
+    "line RootUse = segment(start: P, end: (0, 0))", "line TwinUse = segment(start: (0, 0), end: Twin)",
+    "group G {", "  point P = coordinate(x: 8, y: 9)", "  line InnerUse = segment(start: (0, 0), end: P)", "}",
+    "line Off = segment(start: P, end: (0, 0), enabled: false)",
+    "move RootUse (from: (0, 0), to: (20, 40))"];
+  const fixture = fixtureFromSource(lines.join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  const ids = doc.statementMap!.elementIdByStatementIndex;
+  const elementAt = (line: number) => ids.get(doc.statements.findIndex(statement => statement.line === line + 1));
+  const targets = ([[3, 1, "P", "start", 4, 6], [4, 2, "Twin", "end", 4, 6],
+    [7, 6, "P", "end", 8, 9], [9, 1, "P", "start", 4, 6]] as const).map(
+    ([line, ownerLine, name, endpoint, x, y]) => {
+      const suffix = lines[line]!.indexOf(`${endpoint}: `) + endpoint.length + 2;
+      const target = queryDslSegmentPointOperandEvaluationResult(doc, { line, character: suffix });
+      expect(target).toMatchObject({ elementId: elementAt(line), pointId: elementAt(ownerLine), endpoint });
+      expect(lines[line]!.slice(suffix, suffix + name.length)).toBe(name);
+      return { target: target!, rows: [
+        { field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }
+      ] };
+    }
+  );
+  expect(new Set(targets.slice(0, 3).map(({target}) => target.pointId)).size).toBe(3);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const evaluationLimitIndex of [undefined, 0]) {
+      const options = { ...optionsFor(fixture), evaluationLimitIndex };
+      expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      expect(input.inspectionSelector).toBeUndefined();
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(input)]) {
+        const result = evaluationPayloadToResult(payload);
+        if (evaluationLimitIndex === undefined) {
+          expect(result.computedGeometry.get(targets[0]!.target.elementId)).toMatchObject({ start: { x: 24, y: 46 } });
+          expect(result.preMutationGeometry?.get(targets[0]!.target.elementId)).toMatchObject({
+            start: { x: 4, y: 6, elementId: targets[0]!.target.pointId }
+          });
+        }
+        for (const [i, { target, rows }] of targets.entries()) {
+          expect(segmentPointOperandEvaluationResultRows(result, target))
+            .toEqual(evaluationLimitIndex === undefined && i < 3 ? rows : null);
+        }
+      }
+    }
+  } finally { await rust.dispose(); }
+});
