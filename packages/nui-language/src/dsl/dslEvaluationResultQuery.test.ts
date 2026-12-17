@@ -10,7 +10,7 @@ import { parseDslSnapshot } from "./dslParser";
 import { parseDslCallStatement } from "./dslCallParser";
 import { queryDslTransformationNumericEvaluationResult, queryDslDirectConstructionEvaluationResult, queryDslMaterializedPointOperandEvaluationResult, queryDslMaterializedGeometryOperandEvaluationResult, isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
-import { queryDslLocalRangeInspectionSite } from "./dslEvaluationResultQuery";
+import { queryDslLocalModuleRangeConstInstances, queryDslLocalRangeInspectionSite } from "./dslEvaluationResultQuery";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
 const compiled = (text: string, authored?: true) => {
@@ -2482,5 +2482,37 @@ describe("#2153 S2a authored geometry cardinality proof", () => {
       })) } });
     reject({ ...original, moduleSemanticAnalysis: undefined,
       sourceSemanticAnalysis: { ...semantic, rootScalarExpressionsByStatementId: expressions } });
+  });
+});
+
+describe("#2468 D2 compiler-proven direct Module instances", () => {
+  const make = () => compiled([
+    "nui 1", "module Sample(tag: number) {", "  for i in range(min: 0, max: 1, step: 1) {",
+    "    const selected: number = i + tag * 10 + 12", "    point P = coordinate(x: selected, y: tag)",
+    "  }", "}", "instance First = Sample(tag: 0)", "instance Second = Sample(tag: 1)"
+  ].join("\n"), true);
+  const caret = { line: 3, character: 12 };
+  it("collects both exact instance owners in scalar execution order independent of census order", () => {
+    const doc = make();
+    const materialization = doc.moduleMaterialization!;
+    const ids = materialization.executionStatements.filter(row => row.origin?.kind === "moduleInstance")
+      .map(row => row.runtimeElementId);
+    expect(ids).toHaveLength(2);
+    const actual = queryDslLocalModuleRangeConstInstances(doc, caret);
+    expect(actual?.map(site => site.moduleInstanceId)).toEqual(ids);
+    expect(new Set(actual?.map(site => site.ownerStatementId)).size).toBe(2);
+    expect(actual?.map(site => site.expression)).toEqual(["i + tag * 10 + 12", "i + tag * 10 + 12"]);
+    expect(queryDslLocalModuleRangeConstInstances({...doc, moduleMaterialization: {...materialization,
+      instanceBaseGeometrySnapshots: [...materialization.instanceBaseGeometrySnapshots].reverse()}}, caret)).toEqual(actual);
+    expect(queryDslLocalRangeInspectionSite(doc, caret)).toBeNull();
+  });
+  it("rejects an ambiguous compiler execution position rather than falling back to source or census order", () => {
+    const doc = make();
+    const materialization = doc.moduleMaterialization!;
+    const [first, second] = materialization.instanceBaseGeometrySnapshots;
+    const positions = new Map(materialization.scalarExecutionPositionByRuntimeElementId);
+    positions.set(second!.instanceId, positions.get(first!.instanceId)!);
+    expect(queryDslLocalModuleRangeConstInstances({...doc, moduleMaterialization: {...materialization,
+      scalarExecutionPositionByRuntimeElementId: positions}}, caret)).toBeNull();
   });
 });

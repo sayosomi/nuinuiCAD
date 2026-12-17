@@ -2237,9 +2237,9 @@ export type DslLocalRangeInspectionSite = {
   });
 };
 
-const querySingleLocalModuleRangeConst = (
+const authoredLocalModuleRangeConst = (
   compiled: CompiledDslDocument, site: NonNullable<ReturnType<typeof locateCaret>>, headerIndex: number
-): DslLocalRangeInspectionSite | null => {
+) => {
   const { statements, statementMap, bindingVersions, moduleMaterialization: materialization } = compiled;
   const declaration = statements[site.start];
   const header = statements[headerIndex];
@@ -2252,7 +2252,7 @@ const querySingleLocalModuleRangeConst = (
       !declaration.nameSpan || !declaration.payloadSpans.initializer ||
       compiled.spans.logicalStatementByRangeFrom.get(declaration.documentRange.from) !== site.logical ||
       !statementMap || !bindingVersions?.requiresExecutionOrdering ||
-      materialization?.instanceBaseGeometrySnapshots.length !== 1) return null;
+      !materialization) return null;
   const authoredIds = statementMap.statementIdByStatementIndex;
   const declarationId = authoredIds?.get(site.start);
   const loopId = authoredIds?.get(headerIndex);
@@ -2262,9 +2262,17 @@ const querySingleLocalModuleRangeConst = (
       statementMap.statementIndexByStatementId?.get(declarationId) !== site.start ||
       statementMap.statementIndexByStatementId?.get(loopId) !== headerIndex) return null;
 
-  const instance = selectDefinitionInstance(compiled, definition, true);
-  const moduleInstanceId = instance?.ids[0];
-  if (!instance || instance.path.length !== 1 || !moduleInstanceId) return null;
+  return { declaration, initializer: declaration.payloadSpans.initializer, nameSpan: declaration.nameSpan,
+    site, headerIndex, definition, declarationId, loopId, bindingVersions, materialization };
+};
+
+const proveLocalModuleRangeConstForInstance = (
+  compiled: CompiledDslDocument, authored: NonNullable<ReturnType<typeof authoredLocalModuleRangeConst>>,
+  instance: ProvenDefinitionInstance
+): DslLocalRangeInspectionSite | null => {
+  const { site, initializer, nameSpan, headerIndex, definition, declarationId, loopId, bindingVersions, materialization } = authored;
+  const moduleInstanceId = instance.ids[0];
+  if (instance.path.length !== 1 || !moduleInstanceId) return null;
   const instanceOrigin = materialization.originByRuntimeElementId.get(moduleInstanceId);
   const ancestor = instanceOrigin?.kind === "moduleInstance"
     ? directGeneratedRangeForModuleCall(compiled, instanceOrigin.sourceStatementIndex)
@@ -2285,7 +2293,6 @@ const querySingleLocalModuleRangeConst = (
   const chain = version?.control.ownerChain;
   const selectedOwner = chain?.at(-1);
   const ancestorOwner = ancestor && chain?.[0];
-  const initializer = declaration.payloadSpans.initializer;
   if (initializer.end - initializer.start > maxInspectionBytes || versions?.length !== 1 || versions[0] !== statementId || version?.id !== statementId ||
       version.kind !== "declare" || version.bindingId !== bindingId || version.declaredType.kind !== "number" ||
       version.scopeId !== owner.scopeId || version.initialState.kind === "poisoned" ||
@@ -2298,8 +2305,8 @@ const querySingleLocalModuleRangeConst = (
       root.span.start < initializer.start || root.span.end > initializer.end) return null;
 
   const { map, logical, local, offset } = site;
-  const onName = classifyDslCaretHit(caretSpan(declaration.nameSpan), local, logical.logicalText.length) !== "none";
-  const selected = onName ? { node: root, tokenSpan: declaration.nameSpan, path: [] }
+  const onName = classifyDslCaretHit(caretSpan(nameSpan), local, logical.logicalText.length) !== "none";
+  const selected = onName ? { node: root, tokenSpan: nameSpan, path: [] }
     : selectionForInitializer(compiled, logical.logicalText, initializer, root, local);
   if (selected?.node.type?.kind !== "number") return null;
   const physical = physicalSpanForLogicalRange(map, logical, selected.tokenSpan);
@@ -2313,6 +2320,73 @@ const querySingleLocalModuleRangeConst = (
       sourceOrder: version.sourceOrder, valueType: "number", rootSpan: root.span,
       targetSpan: selected.node.span, targetPath: selected.path }
   };
+};
+
+const querySingleLocalModuleRangeConst = (
+  compiled: CompiledDslDocument, site: NonNullable<ReturnType<typeof locateCaret>>, headerIndex: number
+): DslLocalRangeInspectionSite | null => {
+  const authored = authoredLocalModuleRangeConst(compiled, site, headerIndex);
+  if (authored?.materialization.instanceBaseGeometrySnapshots.length !== 1) return null;
+  const instance = selectDefinitionInstance(compiled, authored.definition, true);
+  return instance ? proveLocalModuleRangeConstForInstance(compiled, authored, instance) : null;
+};
+
+/**
+ * Internal query for the ordered, direct local Module lane. The instance
+ * paths must be the ones the compiler actually emitted; ordering comes from
+ * scalar execution positions, not the enumeration order of the snapshot map.
+ * This query alone does not admit a result or change the single-loop command.
+ */
+export const queryDslLocalModuleRangeConstInstances = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): readonly DslLocalRangeInspectionSite[] | null => {
+  const site = locateCaret(compiled, caret);
+  if (!site || compiled.moduleRuntimeContext || site.end - site.start !== 1 ||
+      compiled.statementMap?.sourceRevision !== site.map.sourceRevision) return null;
+  const loopIndex = compiled.statements[site.start]?.enclosing?.statementIndex;
+  if (loopIndex === undefined) return null;
+  const authored = authoredLocalModuleRangeConst(compiled, site, loopIndex);
+  if (!authored) return null;
+  const census = definitionInstanceMetadata(compiled, authored.definition);
+  const scalarPositions = authored.materialization.scalarExecutionPositionByRuntimeElementId;
+  if (!census?.matches.length || !scalarPositions ||
+      (authored.initializer.end - authored.initializer.start + 1) * census.matches.length > maxInspectionNodes) return null;
+  const instances: { range: DslLocalRangeInspectionSite; call: number; exit: number }[] = [];
+  const loopIds = new Set<string>();
+  const versionIds = new Set<string>();
+  for (const path of census.matches) {
+    // Do not treat repetitions of an authored generated call as direct calls.
+    const proven = proveDefinitionInstancePath(compiled, census.metadata, path, census.snapshotCount, false);
+    const range = proven && proveLocalModuleRangeConstForInstance(compiled, authored, proven);
+    if (!range?.moduleInstanceId || range.ancestor || loopIds.has(range.ownerStatementId) ||
+        (range.selected.kind !== "const-name" && range.selected.kind !== "const-expression") ||
+        versionIds.has(range.selected.statementId)) return null;
+    const owner = compiled.moduleForGroupExecutionOwnerByElementId?.get(range.ownerElementId);
+    const call = scalarPositions.get(range.moduleInstanceId);
+    const loop = scalarPositions.get(range.ownerElementId);
+    const exit = owner?.exitSourceOrder;
+    if (call === undefined || loop === undefined || exit === undefined ||
+        ![call, loop, exit].every(value => Number.isSafeInteger(value) && value >= 0) ||
+        call >= loop || loop >= range.selected.sourceOrder || range.selected.sourceOrder >= exit) return null;
+    loopIds.add(range.ownerStatementId);
+    versionIds.add(range.selected.statementId);
+    instances.push({ range, call, exit });
+  }
+  instances.sort((a, b) => a.call - b.call);
+  const first = instances[0]!.range;
+  const expected = first.selected;
+  if (expected.kind !== "const-name" && expected.kind !== "const-expression") return null;
+  if (instances.some(({range, call}, index) => {
+    const actual = range.selected;
+    return (index > 0 && instances[index - 1]!.exit > call) ||
+      !sameToken(range.token, first.token) || range.expression !== first.expression ||
+      (actual.kind !== "const-name" && actual.kind !== "const-expression") ||
+      actual.kind !== expected.kind || actual.valueType !== expected.valueType ||
+      !sameSpan(actual.rootSpan, expected.rootSpan) || !sameSpan(actual.targetSpan, expected.targetSpan) ||
+      actual.targetPath.length !== expected.targetPath.length ||
+      actual.targetPath.some((step, stepIndex) => !sameInspectionRole(step, expected.targetPath[stepIndex]!));
+  })) return null;
+  return instances.map(instance => instance.range);
 };
 
 /** A root numeric range or compiler-resolved primitive collection, plus its

@@ -132,19 +132,23 @@ export const geometryInspectionRootMatches = (root: TypedScalarExpression | unde
  */
 export const createLocalLoopInspectionCapture = (
   selector: LocalLoopInspectionSelector,
-  prepared: { route: Route; iterationCount?: number }
+  prepared: { route: Route; iterationCount?: number },
+  limits = { rows: rowLimit, nodes: nodeLimit, bytes: byteLimit }
 ) => {
+  if (!natural(limits.rows) || limits.rows > rowLimit ||
+      !natural(limits.nodes) || limits.nodes > nodeLimit ||
+      !natural(limits.bytes) || limits.bytes > byteLimit) return undefined;
   if ((selector.moduleInstanceId && prepared.route !== "ordered") ||
       (prepared.iterationCount !== undefined && !natural(prepared.iterationCount)) ||
       (prepared.iterationCount === undefined && !selector.ancestor) || (prepared.route === "ordered" && !selector.requiresExecutionOrdering) ||
       bytesOf(selector) > byteLimit) return undefined;
   const rows: LocalLoopInspectionRow[] = [];
   const shell = bytesOf({ selector, status: "truncated", unreached: false, failed: false, nodeCount: nodeLimit, rows });
-  if (shell > byteLimit) return undefined;
-  let remainingBytes = byteLimit - shell;
+  if (shell > limits.bytes) return undefined;
+  let remainingBytes = limits.bytes - shell;
   const ancestorDepth = localLoopAncestorIds(selector).length;
   const identityNodes = 1 + (selector.collection ? 1 : 0) + (ancestorDepth ? ancestorDepth + 1 : 0);
-  let remainingNodes = nodeLimit;
+  let remainingNodes = limits.nodes;
   let attempted = 0;
   let valid = true;
   let completed = false;
@@ -162,7 +166,7 @@ export const createLocalLoopInspectionCapture = (
 
   return {
     /** The observer must not allocate a frame larger than this request budget. */
-    budgetForNext: () => valid && !completed && !truncated && rows.length < rowLimit && remainingBytes > 0 && remainingNodes > identityNodes
+    budgetForNext: () => valid && !completed && !truncated && rows.length < limits.rows && remainingBytes > 0 && remainingNodes > identityNodes
       ? { nodes: remainingNodes - identityNodes, bytes: remainingBytes } : undefined,
     retire(ordinal: number, binder: number, witness: Terminal, outcome: Outcome, member?: ScalarValue, ancestry?: { prefix: NonNullable<LocalLoopInspectionRow["path"]>; innerOrdinal: number }) {
       if (!valid || completed || !natural(ordinal) || ordinal !== attempted ||
@@ -208,7 +212,7 @@ export const createLocalLoopInspectionCapture = (
         remainingNodes -= outcome.nodes;
       }
       const rowDebit = outcome.probed ? identityNodes : nodes;
-      if (truncated || rows.length === rowLimit || rowDebit > remainingNodes ||
+      if (truncated || rows.length === limits.rows || rowDebit > remainingNodes ||
           (outcome.value.kind === "string" && outcome.value.value.length > remainingBytes) ||
           (member?.kind === "string" && member.value.length > remainingBytes)) {
         truncated = true;
@@ -234,7 +238,7 @@ export const createLocalLoopInspectionCapture = (
         return undefined;
       }
       completed = true;
-      return { selector, status: truncated ? "truncated" : "complete", unreached, failed, nodeCount: nodeLimit - remainingNodes, rows };
+      return { selector, status: truncated ? "truncated" : "complete", unreached, failed, nodeCount: limits.nodes - remainingNodes, rows };
     }
   };
 };

@@ -148,3 +148,19 @@ it("parses only the bounded ordered Module selector shape and echoes the exact i
   expect(parseLocalLoopInspectionSelector({ ...moduleSelector, moduleInstanceId: undefined })).toBeUndefined();
   expect(parseLocalLoopInspectionSelector(selector)).toEqual(selector);
 });
+
+it("applies the remaining request allowance without mistaking an empty invocation for truncation", () => {
+  const limits = {rows: 0, nodes: 0, bytes: 4096};
+  const empty = createLocalLoopInspectionCapture(selector, {route: "generic", iterationCount: 0}, limits)!;
+  expect(empty.finish("complete")).toMatchObject({status: "complete", nodeCount: 0, rows: []});
+  const skipped = createLocalLoopInspectionCapture(selector, {route: "generic", iterationCount: 1}, limits)!;
+  expect(skipped.budgetForNext()).toBeUndefined();
+  skipped.retire(0, 7, retired, {kind:"success", value:{kind:"number", value:7}, nodes:1});
+  expect(skipped.finish("complete")).toMatchObject({status:"truncated", nodeCount:0, rows: []});
+  const single = createLocalLoopInspectionCapture(selector, {route: "generic", iterationCount: 2},
+    {rows: 1, nodes: 2, bytes: 4096})!;
+  single.retire(0, 7, retired, {kind:"success", value:{kind:"number", value:7}, nodes:1});
+  expect(single.budgetForNext()).toBeUndefined();
+  single.retire(1, 8, retired, {kind:"success", value:{kind:"number", value:8}, nodes:1});
+  expect(single.finish("complete")).toMatchObject({status:"truncated", nodeCount:2, rows:[{ordinal:0}]});
+});

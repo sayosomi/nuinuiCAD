@@ -566,8 +566,24 @@ impl RecordFieldWitness {
     }
 }
 
+#[derive(Clone, Copy)]
+struct InspectionLimits {
+    bytes: usize,
+    rows: usize,
+    nodes: usize,
+}
+
+impl InspectionLimits {
+    const REQUEST_MAX: Self = Self {
+        bytes: MAX_BYTES,
+        rows: MAX_ROWS,
+        nodes: MAX_NODES,
+    };
+}
+
 pub(crate) struct LocalLoopInspection {
     selector: Value,
+    limits: InspectionLimits,
     owner: String,
     module_instance: Option<String>,
     ordered_document: bool,
@@ -599,7 +615,22 @@ impl LocalLoopInspection {
         if packet.len() != 2 || packet.get("mode")?.as_str()? != "localRange" {
             return None;
         }
-        let selector = packet.get("selector")?;
+        Self::parse_selector(
+            packet.get("selector")?,
+            ordered_document,
+            InspectionLimits::REQUEST_MAX,
+        )
+    }
+
+    // Keep the exact one-owner decoder available to the batch admission.
+    fn parse_selector(
+        selector: &Value,
+        ordered_document: bool,
+        limits: InspectionLimits,
+    ) -> Option<Self> {
+        if limits.bytes > MAX_BYTES || limits.nodes > MAX_NODES || limits.rows > MAX_ROWS {
+            return None;
+        }
         let fields = selector.as_object()?;
         let owner = fields.get("ownerStatementId")?.as_str()?;
         let element = fields.get("ownerElementId")?.as_str()?;
@@ -794,11 +825,15 @@ impl LocalLoopInspection {
         } else {
             None
         };
-        let bytes = serde_json::to_vec(&json!({
-            "selector": selector, "status": "truncated", "unreached": false, "failed": false, "nodeCount": MAX_NODES, "rows": []
-        })).ok()?.len();
-        (bytes <= MAX_BYTES).then(|| Self {
+        let bytes = bounded_json_bytes(
+            &json!({
+                "selector": selector, "status": "truncated", "unreached": false, "failed": false, "nodeCount": MAX_NODES, "rows": []
+            }),
+            limits.bytes,
+        )?;
+        Some(Self {
             selector: selector.clone(),
+            limits,
             owner: owner.to_owned(),
             module_instance: module_instance.map(str::to_owned),
             ordered_document,
@@ -811,7 +846,7 @@ impl LocalLoopInspection {
             condition_runtime_owner: None,
             ordered_const_proven: false,
             ordered_probe: None,
-            remaining_nodes: MAX_NODES,
+            remaining_nodes: limits.nodes,
             reach_identity: std::cell::Cell::new(None),
             failed: false,
             unreached: false,
@@ -1074,7 +1109,7 @@ impl LocalLoopInspection {
         &self,
         actual: Option<&ScalarEvaluation>,
     ) -> Result<(Option<Value>, usize), Observed> {
-        let remaining = MAX_BYTES.saturating_sub(self.bytes);
+        let remaining = self.limits.bytes.saturating_sub(self.bytes);
         if self.geometry_witness().is_some() {
             return Ok((None, remaining));
         }
@@ -1225,11 +1260,11 @@ impl LocalLoopInspection {
             return;
         }
         let nodes = condition.selector.condition_nodes_required();
-        let remaining = MAX_BYTES.saturating_sub(self.bytes);
+        let remaining = self.limits.bytes.saturating_sub(self.bytes);
         let fits = nodes <= self.remaining_nodes.saturating_sub(self.identity_nodes())
             && !self.truncated
             && remaining > 0
-            && self.rows.len() < MAX_ROWS;
+            && self.rows.len() < self.limits.rows;
         let value = match condition.selector.read_condition_trace(
             expression,
             trace,
@@ -1303,14 +1338,14 @@ impl LocalLoopInspection {
         root: &TypedScalarExpression,
         state: &super::EvaluationState,
     ) -> LocalProbe {
-        let bytes = MAX_BYTES.saturating_sub(self.bytes);
+        let bytes = self.limits.bytes.saturating_sub(self.bytes);
         let nodes = self.remaining_nodes.saturating_sub(self.identity_nodes());
         let reach_only = || match self.reach_identity.get() {
             Some(known) => InspectionFrame::for_loop_reach_only(root, known)
                 .map_or(LocalProbe::Unproven, LocalProbe::Frame),
             None => LocalProbe::Budget,
         };
-        if nodes == 0 || bytes == 0 || self.rows.len() == MAX_ROWS || self.truncated {
+        if nodes == 0 || bytes == 0 || self.rows.len() == self.limits.rows || self.truncated {
             return reach_only();
         }
         let budget = OccurrenceBudget {
@@ -1592,7 +1627,9 @@ impl LocalLoopInspection {
             }
         };
         let additional_nodes = self.identity_nodes() + usize::from(observed_nodes == 0);
-        if self.truncated || self.rows.len() == MAX_ROWS || additional_nodes > self.remaining_nodes
+        if self.truncated
+            || self.rows.len() == self.limits.rows
+            || additional_nodes > self.remaining_nodes
         {
             self.truncated = true;
             return;
@@ -1629,7 +1666,9 @@ impl LocalLoopInspection {
         let padding = row_numerical_padding(&row);
         let Some(row_bytes) = bounded_json_bytes(
             &row,
-            MAX_BYTES.saturating_sub(self.bytes + separator + padding),
+            self.limits
+                .bytes
+                .saturating_sub(self.bytes + separator + padding),
         ) else {
             self.truncated = true;
             return;
@@ -1697,7 +1736,7 @@ impl LocalLoopInspection {
     pub(super) fn result(self) -> Option<Value> {
         (self.valid && self.finished).then(|| json!({
             "selector": self.selector, "status": if self.truncated { "truncated" } else { "complete" },
-            "unreached": self.unreached, "failed": self.failed, "nodeCount": MAX_NODES-self.remaining_nodes, "rows": self.rows
+            "unreached": self.unreached, "failed": self.failed, "nodeCount": self.limits.nodes-self.remaining_nodes, "rows": self.rows
         }))
     }
 }

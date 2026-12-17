@@ -124,6 +124,63 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
   return bytes(value) <= maxBytes ? value as LocalLoopInspectionSelector : undefined;
 };
 
+type ModuleLoopSelector = LocalLoopInspectionSelector & {
+  moduleInstanceId: string;
+  selected: Extract<LocalLoopInspectionSelector["selected"], { kind: "const-name" | "const-expression" }>;
+};
+
+export type ModuleLoopInspectionBatchSelector = {
+  kind: "module-instances";
+  instances: readonly ModuleLoopSelector[];
+};
+
+/** One selected authored expression, addressed in distinct direct, ordered
+ * runtime owners. The evaluator must still prove each live frame and commit. */
+export const parseModuleLoopInspectionBatchSelector = (value: unknown): ModuleLoopInspectionBatchSelector | undefined => {
+  if (!record(value) || !shape(value, ["kind", "instances"]) || value.kind !== "module-instances" ||
+      !Array.isArray(value.instances) || value.instances.length < 2 || value.instances.length > 256) return undefined;
+  const owners = new Set<string>();
+  const elements = new Set<string>();
+  const instances = new Set<string>();
+  const scopes = new Set<string>();
+  const binders = new Set<string>();
+  const versions = new Set<string>();
+  const bindings = new Set<string>();
+  let remaining = maxBytes - bytes({kind: "module-instances", instances: []});
+  const result: ModuleLoopSelector[] = [];
+  for (const entry of value.instances) {
+    const candidate = parseLocalLoopInspectionSelector(entry);
+    const selected = candidate?.selected;
+    const prior = result.at(-1)?.selected;
+    const base = result[0]?.selected;
+    if (!candidate?.moduleInstanceId || candidate.ancestor ||
+        !selected || (selected.kind !== "const-name" && selected.kind !== "const-expression") ||
+        owners.has(candidate.ownerStatementId) || elements.has(candidate.ownerElementId) ||
+        instances.has(candidate.moduleInstanceId) || scopes.has(candidate.scopeId) ||
+        binders.has(candidate.iterationBindingId) || versions.has(selected.statementId) || bindings.has(selected.bindingId) ||
+        (prior && prior.sourceOrder >= selected.sourceOrder) ||
+        (base && (base.kind !== selected.kind || base.valueType !== selected.valueType ||
+          base.rootSpan.start !== selected.rootSpan.start || base.rootSpan.end !== selected.rootSpan.end ||
+          base.targetSpan.start !== selected.targetSpan.start || base.targetSpan.end !== selected.targetSpan.end ||
+          base.targetPath.length !== selected.targetPath.length ||
+          base.targetPath.some((step, index) => {
+            const other = selected.targetPath[index]!;
+            return step.role !== other.role || ("index" in step && (!("index" in other) || step.index !== other.index));
+          })))) return undefined;
+    remaining -= bytes(candidate) + (result.length ? 1 : 0);
+    if (remaining < 0) return undefined;
+    owners.add(candidate.ownerStatementId);
+    elements.add(candidate.ownerElementId);
+    instances.add(candidate.moduleInstanceId);
+    scopes.add(candidate.scopeId);
+    binders.add(candidate.iterationBindingId);
+    versions.add(selected.statementId);
+    bindings.add(selected.bindingId);
+    result.push({...candidate, moduleInstanceId: candidate.moduleInstanceId, selected});
+  }
+  return {kind: "module-instances", instances: result};
+};
+
 /** Untrusted Rust/host payloads must have a closed shape, exact route/terminal
  * pairs and a bounded, strictly increasing prefix. The caller still checks
  * request echo and current editor/compiled state before displaying anything. */
