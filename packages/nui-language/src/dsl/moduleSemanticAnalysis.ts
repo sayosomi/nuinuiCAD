@@ -2029,9 +2029,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               return resolution?.target?.kind === "geometryValueForBinder" &&
                 resolution.target.binderId === activeGeometryValueBinder.binderId ? { node, resolution } : null;
             }
-            const lookup = ownerIndex === null
-              ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path, { authoredRolePath: true })
-              : resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
+            // A simple authored # receiver can be the active statement-for
+            // binder. Its overlay takes precedence over ordinary root names,
+            // just as in resolveGeometryProperty; qualified roles stay lexical.
+            const iterationOverlay = ownerIndex === null && !publicMember && !path.absolute && path.segments.length === 1
+              ? resolveModuleLexicalPath(lookupIndex, ownerIndex, path)
+              : undefined;
+            const lookup = iterationOverlay?.kind === "iteration" ? iterationOverlay
+              : ownerIndex === null
+                ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path, { authoredRolePath: true })
+                : resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
             if (publicMember && lookup.kind === "resolved" && lookup.declaration.kind === "extract") {
               const selected = resolveSourceGeneratedPart(sourceNamespace, lookup.declaration, publicMember.name);
               if (selected.kind !== "resolved" || selected.declaration.kind !== "geometry" ||
