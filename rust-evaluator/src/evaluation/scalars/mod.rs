@@ -113,8 +113,9 @@ pub(crate) use text::{
 pub(crate) use text_property_binding_payload::validate_text_property_bindings_payload;
 pub(crate) use text_template_payload::{validate_text_templates_payload, ValidatedTextTemplate};
 pub(crate) use types::{
-    BuiltinFunctionName, GeometryInterfaceType, ScalarEvaluation, ScalarEvaluationErrorContext,
-    ScalarExpressionOptionalMemberReceiver, ScalarExpressionResolvedGeometryProperty,
-    ScalarExpressionResolvedGeometryTarget, ScalarExpressionResolvedOptionalMemberTarget,
-    ScalarType, ScalarValue, TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression,
+    BuiltinFunctionName, GeometryInterfaceType, ScalarBinaryOperator, ScalarEvaluation,
+    ScalarEvaluationErrorContext, ScalarExpressionOptionalMemberReceiver,
+    ScalarExpressionResolvedGeometryProperty, ScalarExpressionResolvedGeometryTarget,
+    ScalarExpressionResolvedOptionalMemberTarget, ScalarType, ScalarValue, TypedBuiltinArgument,
+    TypedScalarCallTarget, TypedScalarExpression,
 };

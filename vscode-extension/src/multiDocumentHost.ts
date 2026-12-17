@@ -1009,6 +1009,70 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
   }
 
+  /**
+   * Candidate admission for a saved dependency, not an evaluation authority.
+   * Capture only already published root identities. In particular, never call
+   * activateRoot, documentIdForUri, reverse-import discovery or verifySaved.
+   */
+  publishedScalarInspectionRootsForDependency(document: vscode.TextDocument): readonly {
+    document: vscode.TextDocument;
+    documentId: DocumentId;
+    snapshot: VscodeMultiDocumentDiagnosticSnapshot;
+    compiled: LastGoodDslDocument;
+    artifact: MultiDocumentGraphNode<unknown>["artifact"];
+    isCurrent: () => boolean;
+  }[] | null {
+    const dependencyId = this.diagnosticRootIdByDocument.get(document);
+    if (this.disposed || !dependencyId || document.isClosed || document.isDirty || !supportedDocument(document) ||
+        this.rootByDocumentId.get(dependencyId)?.document !== document ||
+        this.rootByDocumentId.size > maxScalarInspectionDependencies) return null;
+    const raw = document.getText();
+    if (raw.length >= maxScalarInspectionFileBytes) return null;
+    const normalized = normalizedSourceFor(raw);
+    const sourceVersion = document.version;
+    const sourceUri = document.uri.toString();
+    const dependencyIsCurrent = () => !this.disposed && !document.isClosed && !document.isDirty &&
+      this.diagnosticRootIdByDocument.get(document) === dependencyId &&
+      this.rootByDocumentId.get(dependencyId)?.document === document &&
+      document.version === sourceVersion && document.uri.toString() === sourceUri;
+    const candidates = [];
+    let remaining = maxScalarInspectionDependencies * maxScalarInspectionEdges;
+    for (const [rootId, state] of this.rootByDocumentId) {
+      if (rootId === dependencyId) continue;
+      const { document: root, documentUri, documentVersion, rootGeneration, graphRevision, graph, diagnostics, compiled } = state;
+      const fingerprint = graph?.dependencyFingerprints.get(dependencyId);
+      if (!fingerprint || !graph || !diagnostics || !compiled || !graph.valid ||
+          state.diagnosticsStatus !== "current" || state.pending || state.buildRequest ||
+          diagnostics.graph !== graph || diagnostics.compiled !== compiled ||
+          !isLastGoodDslDocument(compiled) || compiled.moduleRuntimeContext?.graph !== graph ||
+          compiled.moduleRuntimeContext.rootDocumentId !== rootId || !compiled.moduleRuntimeContext.valid ||
+          compiled.statementMap.sourceRevision !== graph.rootSource.sourceRevision ||
+          graph.rootDocumentId !== rootId || graph.rootSource.kind !== "root-current" ||
+          graph.nodes.get(rootId)?.artifact.source !== graph.rootSource ||
+          diagnostics.documentVersion !== documentVersion || diagnostics.rootGeneration !== rootGeneration ||
+          diagnostics.graphRevision !== graphRevision || graph.dependencyFingerprints.size > maxScalarInspectionDependencies ||
+          graph.nodes.size !== graph.dependencyFingerprints.size + 1 || graph.edges.length > maxScalarInspectionEdges) continue;
+      const artifact: MultiDocumentGraphNode<unknown>["artifact"] | undefined = graph.nodes.get(dependencyId)?.artifact;
+      if (!artifact) continue;
+      const source: MultiDocumentGraphNode<unknown>["artifact"]["source"] = artifact.source;
+      if (source.kind !== "dependency-saved" || source.documentId !== dependencyId ||
+          source.savedSourceFingerprint !== fingerprint || source.normalizedSource !== normalized) continue;
+      remaining -= graph.dependencyFingerprints.size + graph.edges.length;
+      if (remaining < 0) return null;
+      const observationsAreCurrent = this.captureStaleReferenceObservations(graph);
+      const isCurrent = () => dependencyIsCurrent() && !root.isClosed &&
+        this.rootByDocumentId.get(rootId) === state && this.diagnosticRootIdByDocument.get(root) === rootId &&
+        state.document === root && root.uri.toString() === documentUri && root.version === documentVersion &&
+        state.diagnosticsStatus === "current" && !state.pending && !state.buildRequest &&
+        state.graph === graph && state.diagnostics === diagnostics && state.compiled === compiled &&
+        state.rootGeneration === rootGeneration && state.graphRevision === graphRevision && observationsAreCurrent();
+      if (isCurrent()) candidates.push({
+        document: root, documentId: rootId, snapshot: diagnostics, compiled, artifact, isCurrent
+      });
+    }
+    return dependencyIsCurrent() ? candidates : null;
+  }
+
   private readonly openScalarInspectionFile = open;
 
   /** Capture an exact active root without requesting a graph build or a saved-file read. */

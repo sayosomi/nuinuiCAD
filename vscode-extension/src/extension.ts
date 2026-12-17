@@ -6218,6 +6218,7 @@ export const activate = (
     activeSourceEditor: activeNuiTextEditorForCommand,
     rustProcessOwner,
     language: extensionDisplayLanguage,
+    publishedRootsForDependency: document => activeVscodeMultiDocumentHost()?.publishedScalarInspectionRootsForDependency(document) ?? null,
     authorityFor: (document) => {
       const host = activeVscodeMultiDocumentHost();
       const state = host?.diagnosticsStateFor(document, { exactOpenObject: true });

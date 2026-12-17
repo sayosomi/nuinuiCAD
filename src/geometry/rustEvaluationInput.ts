@@ -1,5 +1,6 @@
+import { moduleLoopMaterializationCensus, type ModuleLoopMaterializationCensus } from "./moduleLoopMaterializationCensus";
 import type { LocalLoopInspectionSelector } from "../scalars/localLoopInspectionCapture";
-import { parseLocalLoopInspectionSelector } from "../scalars/localLoopInspectionPayload";
+import { parseLocalLoopInspectionSelector, parseModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../scalars/localLoopInspectionPayload";
 import { isScalarInspectionSelector } from "../scalars/scalarInspection";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import type { CadElement, DrawingModifierDefinition, ElementId } from "../types/geometry";
@@ -11,7 +12,7 @@ import type { PropertyBindingRuntimeEntry } from "./propertyBindingRuntime";
 import type { NumericBindingRuntimeEntry } from "./numericBindingRuntime";
 import type { TransformationNumericBindingRuntimeEntry } from "./numericBindingRuntime";
 import { toRustTextTemplateSegments, type RustTextTemplateSegment } from "./textTemplateRuntime";
-import type { ModuleMaterialization } from "@nuinuicad/nui-language";
+import type { ModuleMaterialization, OptionalGeometryIterationSource } from "@nuinuicad/nui-language";
 import type { GeometryInputCollectionNode } from "../types/geometry";
 import type { GeometryInputTarget } from "../types/geometry";
 
@@ -35,7 +36,8 @@ const isGeometryInputTargetList = (
 ): target is readonly GeometryInputTarget[] => Array.isArray(target);
 
 export type EvaluateDocumentInput = {
-  inspectionSelector?: ScalarInspectionSelector | { mode: "localRange"; selector: LocalLoopInspectionSelector };
+  inspectionSelector?: ScalarInspectionSelector | { mode: "localRange"; selector: LocalLoopInspectionSelector } |
+    {mode: "moduleLoopBatch"; selector: ModuleLoopInspectionBatchSelector};
   elements: CadElement[];
   evaluationOrder?: readonly ElementId[];
   transformationRecipes?: readonly import("@nuinuicad/nui-language").TransformationRecipe[] | {
@@ -63,16 +65,17 @@ export type EvaluateDocumentInput = {
       target: import("../types/geometry").GeometryInputTarget | readonly import("../types/geometry").GeometryInputTarget[];
     }>;
   }>;
-  geometryCollectionNodes?: Array<{
-    collectionValueId: string;
-    value: GeometryInputCollectionNode;
-  }>;
+  geometryCollectionNodes?: Array<
+    { collectionValueId: string; value: GeometryInputCollectionNode } |
+    { collectionValueId: string; optionalIterationSource: OptionalGeometryIterationSource }
+  >;
   conditionExpressions?: readonly ConditionExpressionInput[];
   textTemplates?: readonly TextTemplateInput[];
   textPropertyBindings?: readonly PropertyBindingRuntimeEntry[];
   moduleMaterialization?: {
     instances: readonly ModuleMaterialization["instanceBaseGeometrySnapshots"][number][];
     extractFailureIsolation?: EvaluateElementsOptions["extractFailureIsolation"];
+    loopInspectionCensus?: ModuleLoopMaterializationCensus;
     parameterOccurrenceRequests?: EvaluateElementsOptions["moduleParameterOccurrenceRequests"];
   };
 };
@@ -100,12 +103,19 @@ export const buildRustEvaluationInput = (
     : undefined;
   const loop = parseLocalLoopInspectionSelector(options.localLoopInspectionSelector);
   const inspection = loop && options.evaluationLimitIndex === undefined &&
+    !(loop.moduleInstanceId && loop.selected.kind === "binder") &&
     loop.requiresExecutionOrdering === Boolean(mutationPayload)
     ? { mode: "localRange" as const, selector: loop } : undefined;
+  const batch = !options.localLoopInspectionSelector && !options.inspectionSelector &&
+    options.evaluationLimitIndex === undefined && mutationPayload && options.moduleMaterialization
+    ? parseModuleLoopInspectionBatchSelector(options.moduleLoopInspectionBatchSelector) : undefined;
+  const loopInspectionCensus = batch && options.moduleMaterialization &&
+    moduleLoopMaterializationCensus(options.moduleMaterialization, batch);
   return {
     elements,
-    ...(inspection ? { inspectionSelector: inspection } :
-      isScalarInspectionSelector(options.inspectionSelector) ? { inspectionSelector: options.inspectionSelector } : {}),
+    ...(inspection ? { inspectionSelector: inspection }
+      : batch && loopInspectionCensus ? {inspectionSelector: {mode: "moduleLoopBatch" as const, selector: batch}}
+      : isScalarInspectionSelector(options.inspectionSelector) ? { inspectionSelector: options.inspectionSelector } : {}),
     ...(options.evaluationOrder ? { evaluationOrder: options.evaluationOrder } : {}),
     ...(options.transformationRecipes?.length
       ? {
@@ -154,8 +164,13 @@ export const buildRustEvaluationInput = (
           }))
         }
       : {}),
-    ...(options.geometryCollectionNodesByValueId?.size
-      ? { geometryCollectionNodes: Array.from(options.geometryCollectionNodesByValueId, ([collectionValueId, value]) => ({ collectionValueId, value })) }
+    ...(options.geometryCollectionNodesByValueId?.size || options.optionalGeometryIterationSources?.size
+      ? { geometryCollectionNodes: [
+          ...Array.from(options.geometryCollectionNodesByValueId ?? [], ([collectionValueId, value]) => ({ collectionValueId, value })),
+          ...Array.from(options.optionalGeometryIterationSources ?? [], ([collectionValueId, optionalIterationSource]) => ({
+            collectionValueId, optionalIterationSource
+          }))
+        ] }
       : {}),
     ...(options.conditionalGroupConditionsByElementId?.size
       ? { conditionExpressions: Array.from(options.conditionalGroupConditionsByElementId, ([elementId, expression]) => ({ elementId, expression })) }
@@ -166,6 +181,7 @@ export const buildRustEvaluationInput = (
     ...(options.textPropertyBindingEntries?.length ? { textPropertyBindings: options.textPropertyBindingEntries } : {}),
     ...(options.moduleMaterialization?.instanceBaseGeometrySnapshots.length || options.moduleParameterOccurrenceRequests?.length
       ? { moduleMaterialization: { instances: options.moduleMaterialization?.instanceBaseGeometrySnapshots ?? [],
+          ...(loopInspectionCensus ? { loopInspectionCensus } : {}),
           ...(options.moduleParameterOccurrenceRequests?.length ? {
             parameterOccurrenceRequests: options.moduleParameterOccurrenceRequests.map(({ target, ...request }) => ({
               ...request, target: rustGeometryInputTarget(target) as typeof target

@@ -786,11 +786,13 @@ impl ScalarMutationResolver<'_> {
                             && match &version.kind {
                                 ValidatedBindingVersionKind::Declare {
                                     initializer: Some(root),
-                                } => address.matches(
-                                    version.source_order,
-                                    &version.declared_type,
-                                    root,
-                                ),
+                                } => {
+                                    address.matches(
+                                        version.source_order,
+                                        &version.declared_type,
+                                        root,
+                                    ) && request.matches_ordered_const_root(root)
+                                }
                                 _ => false,
                             }
                     });
@@ -862,10 +864,7 @@ impl ScalarMutationResolver<'_> {
                     }
                 }
                 let previous = state.geometry_value_binders.remove(&geometry_binding_id);
-                if let Some(member) = geometry_members
-                    .get_mut(context.iteration_index)
-                    .and_then(Option::take)
-                {
+                if let Some(member) = geometry_members.take_target(context.iteration_index) {
                     state
                         .geometry_value_binders
                         .insert(geometry_binding_id.clone(), member);
@@ -880,12 +879,16 @@ impl ScalarMutationResolver<'_> {
                         .fields
                         .iter()
                         .map(|(binding_id, field)| {
-                            let value = self.resolve_record_field_with_bindings(
-                                &projection.source_value_id,
-                                context.iteration_value,
+                            let index = if projection.optional_member_value_ids.is_some() {
+                                context.iteration_index as f64
+                            } else {
+                                context.iteration_value
+                            };
+                            let value = self.resolve_iteration_record_field(
+                                projection,
+                                index,
                                 field,
                                 state,
-                                &mut HashSet::new(),
                                 bindings,
                                 Some(snapshots),
                             );
@@ -980,10 +983,15 @@ impl ScalarMutationResolver<'_> {
                     state,
                 )?;
                 if let Some(request) = state.local_loop_inspection.as_mut() {
+                    let projected_field = request
+                        .record_field_binding()
+                        .and_then(|id| environment.read_current_record_field(id));
                     request.ordered_exit(
                         &owner.owner_statement_id,
                         &context,
                         environment.read_current_binder(&plan.iteration_binding_id),
+                        projected_field,
+                        state.geometry_value_binders.get(&plan.iteration_binding_id),
                         |id| environment.read_current_local(id),
                     );
                 }

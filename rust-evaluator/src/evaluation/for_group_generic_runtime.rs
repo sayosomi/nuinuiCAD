@@ -100,7 +100,18 @@ impl<'a> GenericForGroupRuntime<'a> {
                     (ancestor_occurrence_path, ancestor_iteration_variables),
                     local_loop_inspection::Route::Generic,
                     iteration_values.len(),
-                    iteration_value_overrides.iter().any(Option::is_some),
+                    (
+                        iteration_value_overrides.iter().any(Option::is_some),
+                        template_for_group["iterationSourceValueId"]
+                            .as_str()
+                            .and_then(|id| state.geometry_collection_nodes.get(id))
+                            .is_some_and(|node| {
+                                matches!(
+                                    node.as_ref(),
+                                    types::GeometryInputCollectionNode::Leaf { .. }
+                                )
+                            }),
+                    ),
                 )
             },
         );
@@ -123,10 +134,7 @@ impl<'a> GenericForGroupRuntime<'a> {
         let previous_geometry_binder = state.geometry_value_binders.remove(&iteration_binding_id);
         let ancestor_record_field_count = self.record_fields.len();
         for (iteration_index, variable_value) in iteration_values.iter().copied().enumerate() {
-            if let Some(member) = geometry_members
-                .get_mut(iteration_index)
-                .and_then(Option::take)
-            {
+            if let Some(member) = geometry_members.take_target(iteration_index) {
                 state
                     .geometry_value_binders
                     .insert(iteration_binding_id.clone(), member);
@@ -208,7 +216,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     state,
                 );
             }
-            state.geometry_value_binders.remove(&iteration_binding_id);
+            let active_geometry = state.geometry_value_binders.remove(&iteration_binding_id);
             if observing == local_loop_inspection::Observation::Selected {
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     request.generic_retire(
@@ -217,6 +225,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                         iteration_value_overrides
                             .get(iteration_index)
                             .and_then(Option::as_ref),
+                        active_geometry.as_ref(),
                         |address, byte_budget| {
                             iteration_resolver.as_ref().map_or(
                                 local_loop_inspection::Observed::Unreached,

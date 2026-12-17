@@ -2586,6 +2586,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               typeIdentity: definition.statementId
             },
             typeIdentity: definition.statementId,
+            valueType: lookup.valueType,
             definition
           }
         : { kind: "blocked", resolution: "invalid" };
@@ -6171,6 +6172,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const record = recordSourceLookup(lookupIndex, ownerIndex, name, span);
       if (record.kind === "record") {
         const recordTarget = record.target;
+        if (recordTarget.kind === "recordValueForBinder" && record.valueType) {
+          return record.valueType;
+        }
         if (recordTarget.kind === "recordValue") {
           return recordAnalysis?.valuesByStatementId.get(recordTarget.statementId)?.declaredValueType
             ?? { kind: "record", name: record.definition.name, identity: record.typeIdentity };

@@ -93,6 +93,7 @@ export type ForGroupExecutionExecutionPlan = {
   iterationValues: readonly number[];
   iterationValueOverrides?: readonly ScalarEvaluation[];
   iterationRecordFieldOverrides?: readonly ReadonlyMap<BindingId, ScalarEvaluation>[];
+  readIterationRecordFields?: (index: number) => ReadonlyMap<BindingId, ScalarEvaluation>;
   statements: readonly ForGroupExecutionStatement[];
   /** The document owner refreshes frame-local geometry before scalar execution. */
   onIterationStart?: (iterationIndex: number) => void;
@@ -855,6 +856,7 @@ export const createIncrementalLinearMutationEvaluator = (
         iterationValues: plan.iterationValues,
         ...(plan.iterationValueOverrides ? { iterationValueOverrides: plan.iterationValueOverrides } : {}),
         ...(plan.iterationRecordFieldOverrides ? { iterationRecordFieldOverrides: plan.iterationRecordFieldOverrides } : {}),
+        ...(plan.readIterationRecordFields ? { readIterationRecordFields: plan.readIterationRecordFields } : {}),
         generatedStatements: plan.statements,
         ...(immutableCarryPlan || plan.onIterationComplete || plan.onInspectionCommitted ? {
           onIterationComplete: (frame, context) => {

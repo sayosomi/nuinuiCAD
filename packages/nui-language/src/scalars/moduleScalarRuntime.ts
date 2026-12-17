@@ -1434,7 +1434,11 @@ export const lowerExpression = (
   rootInputTarget?: RootNumericInputSlotTargets,
   capturedMatchBinderIds: ReadonlyMap<BindingId, BindingId> = new Map(),
   absentOptionalGeometryParameter?: (target: Extract<ModuleGeometryPropertySourceTarget, { kind: "parameterProperty" }>) => boolean,
-  scalarSourceName?: (bindingId: BindingId) => string | null | undefined
+  scalarSourceName?: (bindingId: BindingId) => string | null | undefined,
+  optionalRecordIteration?: {
+    ownerId: ElementId;
+    resolveAliasField: (target: import("../dsl/moduleSemanticTypes").ModuleRecordFieldSourceTarget) => Binding | undefined;
+  }
 ): { expression: TypedScalarExpression; references: InitializerReference[]; hasRootNumericInputSlot?: true;
   unavailableAuthoredGuards?: readonly { start: number; end: number }[];
   unavailableAuthoredProperties?: readonly { start: number; end: number }[];
@@ -1693,6 +1697,7 @@ export const lowerExpression = (
     const memberType = optionalMember.memberType;
     const target = optionalMember.target;
     let optionalTarget: ScalarExpressionResolvedOptionalMemberTarget | null = null;
+    let iterationFieldBinding: Binding | undefined;
     if (memberType && target) {
       if (target.kind === "collectionValueLength" || target.kind === "collectionParameterLength" || target.kind === "deferredModuleCollectionExportLength") {
         optionalTarget = {
@@ -1712,7 +1717,19 @@ export const lowerExpression = (
               : -1
         };
       } else if (target.kind === "recordField" && !target.property && target.type) {
-        const recordCollection = recordCollectionTargetFor(target);
+        if (optionalRecordIteration && runtimeAst.kind === "binary" && runtimeAst.operator === "??" &&
+            runtimeAst.left.span.start === optionalMember.span.start && runtimeAst.left.span.end === optionalMember.span.end &&
+            target.valueType.kind === "number" && memberType.kind === "number") {
+          const binding = target.record.kind === "recordValueForBinder" && target.record.statementId === optionalRecordIteration.ownerId
+            ? bindingForTarget(target, optionalMember.member, optionalMember.span.start)
+            : optionalRecordIteration.resolveAliasField(target);
+          const slotType = binding?.declaredType;
+          if (binding?.resolutionMode === "preResolvedOnly" && isDslOptionalValueType(slotType) &&
+              slotType.valueType.kind === "number") iterationFieldBinding = binding;
+        }
+        // A frame-owned read already has its slot. Do not also attach the
+        // ordinary alias singleton, which cannot represent the active member.
+        const recordCollection = iterationFieldBinding ? null : recordCollectionTargetFor(target);
         if (recordCollection) {
           const fieldPath = recordCollection.fieldPath;
           const field = fieldPath[fieldPath.length - 1]!;
@@ -1761,6 +1778,7 @@ export const lowerExpression = (
       receiverType: optionalMember.receiverType,
       memberType,
       target: optionalTarget,
+      ...(iterationFieldBinding ? { iterationFieldBindingId: iterationFieldBinding.id } : {}),
       ...(provenAbsent ? { provenAbsent: true as const } : {})
     });
   }
@@ -2226,6 +2244,13 @@ export const lowerExpression = (
     optionalMemberReferences
   });
   const lowerGeometryProperties = (node: TypedScalarExpression): { node: TypedScalarExpression; references: InitializerReference[] } => {
+    if (node.kind === "reference" && node.bindingId &&
+        optionalMemberReferences.get(node.span.start)?.iterationFieldBindingId === node.bindingId) {
+      return { node, references: [{
+        fromBindingId: "", occurrenceIndex: 0, name: node.name, span: node.nameSpan,
+        resolution: bindingResolutionFor(catalogBindings.get(node.bindingId), node.name, node.nameSpan.start)
+      }] };
+    }
     if (node.kind === "optionalMember") {
       const optionalMember = semantic.optionalMembers?.find((candidate) => candidate.span.start === node.span.start);
       const resolved = optionalMember ? optionalMemberReferences.get(optionalMember.span.start) : undefined;
@@ -2388,7 +2413,8 @@ export const lowerExpression = (
   ).map(property => property.span);
   const unavailableAuthoredGuards = (semantic.optionalMembers ?? []).filter(guard =>
     guard.authoredOperator && ((!optionalMemberReferences.get(guard.span.start)?.target &&
-      !optionalMemberReferences.get(guard.span.start)?.provenAbsent) ||
+      !optionalMemberReferences.get(guard.span.start)?.provenAbsent &&
+      !optionalMemberReferences.get(guard.span.start)?.iterationFieldBindingId) ||
       checked.diagnostics.some(diagnostic => diagnostic.span.start >= guard.span.start && diagnostic.span.end <= guard.span.end))
   ).map(guard => guard.span);
   const unavailableSourceNames = checked.diagnostics.filter(diagnostic => diagnostic.code === "source-name-unresolved")
@@ -5148,6 +5174,7 @@ export const compileModuleScalarRuntime = ({
       for (const optionalMember of expression?.optionalMembers ?? []) {
         const target = optionalMember.target;
         if (target?.kind !== "recordField" || target.property || !target.type) continue;
+        if (!context && expression && projectedRootIterationAliasReads.get(expression) === target) continue;
         const fieldPath = target.fieldPath ?? [target.field];
         let sourceValueId: string | null = null;
         let sourceOrder: number | null = null;
@@ -7710,6 +7737,47 @@ export const compileModuleScalarRuntime = ({
   const statementIndexByIdentity = new Map(
     [...stableStatementIdByIndex].map(([statementIndex, statementId]) => [statementId, statementIndex] as const)
   );
+  // Collection lowering runs after numeric lowering. Omit the unused named
+  // Record carrier only for the exact reads that proved a live frame slot.
+  const projectedRootIterationAliasReads = new WeakMap<
+    ModuleScalarExpressionSemantic, import("../dsl/moduleSemanticTypes").ModuleRecordFieldSourceTarget
+  >();
+  const optionalIterationAliasFieldFor = (
+    target: import("../dsl/moduleSemanticTypes").ModuleRecordFieldSourceTarget,
+    ownerId: ElementId,
+    useStatementIndex: number
+  ): Binding | undefined => {
+    const record = target.record;
+    const fieldPath = target.fieldPath ?? [target.field];
+    if (record.kind !== "recordValue" || fieldPath.length !== 1 || target.collectionIndex !== undefined ||
+        (record.identity && record.identity.documentId !== rootDocumentId)) return undefined;
+    const alias = sourceNamespace?.recordSemanticAnalysis?.valuesByStatementId.get(record.statementId);
+    const reference = alias?.reference;
+    if (!alias || alias.statementIndex !== record.statementIndex || alias.statementIndex >= useStatementIndex ||
+        alias.valueExpression !== null || alias.constructor !== null || !reference || reference.iterationStatementId !== ownerId) return undefined;
+
+    // The alias declaration already carries the canonical lexical binder
+    // identity. Match it to the consumer's own direct, root iteration scope;
+    // never follow another record alias or look up the initializer spelling.
+    const scopeId = baseScopeIndex.scopeOfStatement.get(useStatementIndex);
+    const scope = scopeId ? baseScopeIndex.scopes.get(scopeId) : undefined;
+    const slot = scopeId ? baseScopeIndex.forGroupIterationSlots.get(scopeId) : undefined;
+    if (!scope || scope.kind !== "forGroup" || scope.parentId !== baseScopeIndex.rootScopeId ||
+        baseScopeIndex.scopeOfStatement.get(alias.statementIndex) !== scopeId ||
+        !slot || stableStatementIdByIndex.get(slot.statementIndex) !== ownerId) return undefined;
+    const declared = alias.declaredValueType;
+    const source = reference.valueType;
+    const nominalId = record.typeIdentity;
+    if (alias.typeIdentity !== nominalId || reference.targetTypeIdentity !== nominalId ||
+        !isDslOptionalValueType(declared) || declared.valueType.kind !== "record" || declared.valueType.identity !== nominalId ||
+        !isDslOptionalValueType(source) || source.valueType.kind !== "record" || source.valueType.identity !== nominalId ||
+        target.field.recordStatementId !== nominalId) return undefined;
+    const binding = bindingsById.get(moduleRecordCollectionBinderFieldIdForPath([], `binding:iteration:${ownerId}`, fieldPath));
+    const slotType = binding?.declaredType;
+    if (binding?.resolutionMode !== "preResolvedOnly" ||
+        !isDslOptionalValueType(slotType) || slotType.valueType.kind !== "number") return undefined;
+    return binding;
+  };
   const rootOptionalTextHolesByStatementIndex = new Map<number, readonly LoweredRootOptionalTextHole[]>();
   for (const [statementId, sites] of moduleSemanticAnalysis.rootOptionalTextHolesByStatementId ?? []) {
     const statementIndex = statementIndexByIdentity.get(statementId);
@@ -7751,6 +7819,7 @@ export const compileModuleScalarRuntime = ({
         site.expression.references.some(reference => reference.authoredMember || reference.collectionValueId !== undefined || reference.target?.kind === "recordField") ||
         site.expression.geometryProperties.some(property => property.target?.kind === "recordField");
       if (!site.parameterKey || (!mixedModuleProperty && !existingOverlay)) continue;
+      const optionalIterationOwnerId = element.parentGroupId;
       const lowered = lowerExpression(
         site.expression,
         (target) => rootBindingForTarget(target, statementIndex),
@@ -7761,7 +7830,16 @@ export const compileModuleScalarRuntime = ({
         (valueId) => collectionValueIdFor(valueId, null),
         (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,
         undefined,
-        rootInputForStatement(statementIndex)
+        rootInputForStatement(statementIndex),
+        undefined, undefined, undefined,
+        optionalIterationOwnerId ? {
+          ownerId: optionalIterationOwnerId,
+          resolveAliasField: target => {
+            const binding = optionalIterationAliasFieldFor(target, optionalIterationOwnerId, statementIndex);
+            if (binding) projectedRootIterationAliasReads.set(site.expression, target);
+            return binding;
+          }
+        } : undefined
       );
       reportUnavailableAuthoredReads(rootAuthoredReadOwner(statementIndex), lowered);
       // Preserve ordinary drawable lowering unless the canonical document
