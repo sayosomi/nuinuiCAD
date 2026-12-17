@@ -1,3 +1,4 @@
+import { ordinaryTransformCopyHeadFor } from "./dslUnassignedReference";
 import { projectAuthoringRootOnSavedGraph } from "../document/multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import type { CompileDslDocumentOptions, CompiledDslDocument } from "./dslDocument";
@@ -49,16 +50,44 @@ export const projectGraphUnassignedReferenceDraft = (
       root.source.sourceRevision !== authored.sourceRevision) return;
   const oldIds = root.statementIdByStatementIndex;
   const seeds = new Set<string>();
+  const copySeeds = new Set<number>();
+  const copyMembers = new Set<string>();
   const markerRanges: { from: number; to: number }[] = [];
   for (const [index, statement] of authored.statements.entries()) {
-    if (statement.kind !== "moduleInstance" && statement.kind !== "element") continue;
+    if (statement.kind !== "moduleInstance" && statement.kind !== "element" && statement.kind !== "extract") continue;
     const markers = resolveGraphUnassignedReferences(authored, context, index);
     if (markers.length) {
       const id = oldIds.get(index);
       if (!id) return;
       seeds.add(id);
+      if (statement.kind === "extract" && statement.declaration === "transformCopy") copySeeds.add(index);
       markerRanges.push(...markers.map(marker => marker.range));
     }
+  }
+  const copyOwners = new Map<number, { id: string; members: readonly string[] }>();
+  if (copySeeds.size) {
+    const publishedMembers = new Map<number, { id: string; ordinal: number; name: string }[]>();
+    for (const [index, statement] of authored.statements.entries()) {
+      if (statement.kind !== "element" || statement.extractPart?.declaration !== "transformCopy") continue;
+      const id = oldIds.get(index);
+      if (!id) continue;
+      const { declarationIndex, partIndex } = statement.extractPart;
+      const entries = publishedMembers.get(declarationIndex) ?? [];
+      entries.push({ id, ordinal: partIndex, name: statement.name });
+      publishedMembers.set(declarationIndex, entries);
+    }
+    for (const [index, members] of publishedMembers) {
+      const owner = ordinaryTransformCopyHeadFor(authored, index);
+      const id = oldIds.get(index);
+      if (!id || !owner || members.length !== owner.parts.length ||
+          new Set(members.map(member => member.ordinal)).size !== members.length ||
+          new Set(members.map(member => member.id)).size !== members.length ||
+          members.some(member => owner.parts[member.ordinal]?.name !== member.name || copyMembers.has(member.id))) continue;
+      const ids = members.map(member => member.id);
+      ids.forEach(member => copyMembers.add(member));
+      copyOwners.set(index, { id, members: ids });
+    }
+    if ([...copySeeds].some(index => !copyOwners.has(index))) return;
   }
   if (!seeds.size || authored.unassignedReferenceStatementIndexes?.some(index => {
     const id = oldIds.get(index);
@@ -87,6 +116,16 @@ export const projectGraphUnassignedReferenceDraft = (
     link(producer, consumer ?? "");
   }
 
+  // A reached copy consumes its authored inputs once and publishes all
+  // parts together. If any canonical member enters the closure, omit the
+  // head and all its siblings; independent same-named heads have other IDs.
+  for (const { id, members } of copyOwners.values()) {
+    for (const member of members) {
+      link(id, member);
+      link(member, id);
+    }
+  }
+
   const excluded = seeds;
   const queue = [...seeds];
   for (let cursor = 0; cursor < queue.length; cursor += 1) {
@@ -104,7 +143,8 @@ export const projectGraphUnassignedReferenceDraft = (
     const index = indexById.get(id);
     const statement = index === undefined ? undefined : authored.statements[index];
     if (!statement || statement.opensBlock || (statement.kind !== "moduleInstance" &&
-      !((statement.kind === "element" && !statement.exported && !statement.extractPart) ||
+      !((statement.kind === "element" && !statement.exported && (!statement.extractPart || copyMembers.has(id))) ||
+        (statement.kind === "extract" && index !== undefined && copyOwners.get(index)?.id === id) ||
         (statement.kind === "typedDeclaration" && !statement.exported)))) return;
   }
   const retained = projectUnassignedAuthoredStatements(authored, oldIds, excluded);

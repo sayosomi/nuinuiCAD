@@ -2,6 +2,7 @@ import { createCadElement } from "../model/elementFactory";
 import { dslValueTypeForParameterDefinition, findParameterDefinition } from "../parameters/parameterDefinitions";
 import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
+import { transformCopyDeclarationArguments } from "./dslExtractParser";
 import { parseBezierKnots } from "./dslBezierKnots";
 import { splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
@@ -89,6 +90,65 @@ export const structuredReferenceMarkersFor = (
 };
 
 
+
+type TransformCopyUnassignedSlot = {
+  label: string;
+  logicalSpan: DslSpan;
+  physicalSpan: DslPhysicalSpan;
+  range: { from: number; to: number };
+  geometryInterface: "point" | "path";
+  role: "geometry";
+  structuredSlot?: { index: number; field: "source"; name: string };
+};
+
+const transformCopyPointArgumentNames = transformCopyDeclarationArguments.flatMap(argument =>
+  "type" in argument && argument.type === "point" ? [argument.name] : []);
+const transformCopyPointArgumentKeys = new Set<string>(transformCopyPointArgumentNames);
+
+export const ordinaryTransformCopyHeadFor = (authored: ParseDslResult, index: number) => {
+  const statement = authored.statements[index];
+  if (statement?.kind !== "extract" || statement.declaration !== "transformCopy") return null;
+  let enclosing = statement.enclosing;
+  while (enclosing) {
+    const owner = authored.statements[enclosing.statementIndex];
+    if (owner?.kind !== "group") return null;
+    enclosing = owner.enclosing;
+  }
+  const names = new Set(statement.parts.map(part => part.name));
+  if (!statement.parts.length || names.size !== statement.parts.length ||
+      statement.parts.some(part => part.kind !== "source" || !part.nameSpan) ||
+      transformCopyPointArgumentNames.some(key => statement.attrs.filter(attribute => attribute.key === key).length > 1)) return null;
+  return statement;
+};
+
+/** Only the Source-only copy head owns these point slots and named part values. */
+export const transformCopyUnassignedSlotsFor = (
+  authored: ParseDslResult, index: number
+): TransformCopyUnassignedSlot[] => {
+  const statement = ordinaryTransformCopyHeadFor(authored, index);
+  if (!statement) return [];
+  const targets: TransformCopyUnassignedSlot[] = [];
+  const collect = (label: string, value: string, logicalSpan: TransformCopyUnassignedSlot["logicalSpan"],
+    physicalSpan: DslPhysicalSpan | null | undefined,
+    geometryInterface: TransformCopyUnassignedSlot["geometryInterface"], structuredSlot?: TransformCopyUnassignedSlot["structuredSlot"]) => {
+    if (value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return true;
+    const range = physicalSpan?.segments[0];
+    if (!range || physicalSpan.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
+        authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return false;
+    targets.push({ label, logicalSpan, physicalSpan, range, geometryInterface, role: "geometry", ...(structuredSlot ? { structuredSlot } : {}) });
+    return true;
+  };
+  for (const attribute of statement.attrs) {
+    if (!transformCopyPointArgumentKeys.has(attribute.key)) continue;
+    if (!collect(attribute.key, attribute.value, { start: attribute.valueStart, end: attribute.valueEnd },
+      attribute.physicalSpan, "point")) return [];
+  }
+  for (const [ordinal, part] of statement.parts.entries()) {
+    if (part.kind !== "source" || !collect("parts", part.source, part.sourceSpan, part.sourcePhysicalSpan,
+      "path", { index: ordinal, field: "source", name: part.name })) return [];
+  }
+  return targets;
+};
 
 export const UNASSIGNED_GEOMETRY_REFERENCE_CODE = "unassigned-geometry-reference";
 

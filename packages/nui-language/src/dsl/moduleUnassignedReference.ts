@@ -1,6 +1,7 @@
-import type { DslModuleArgument, DslStatement, ParseDslResult } from "./dslTypes";
+import type { DslModuleArgument, DslStatement, DslStructuredReferenceMarker, ParseDslResult } from "./dslTypes";
 import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "./moduleRuntimeContext";
-import { unassignedReferenceForOrdinaryArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslUnassignedReference";
+import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
+import { structuredReferenceMarkersFor, transformCopyUnassignedSlotsFor, unassignedReferenceForOrdinaryArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslUnassignedReference";
 
 export type GraphUnassignedReferenceTarget = {
   label: string;
@@ -9,7 +10,7 @@ export type GraphUnassignedReferenceTarget = {
   geometryInterface: "point" | "line" | "path";
   role: "geometry" | "endpoint";
   range: { from: number; to: number };
-  structuredSlot?: { index: number; field?: "point" };
+  structuredSlot?: { index: number; field?: "point" | "source"; name?: string };
   exampleInstanceIds?: readonly string[];
 };
 
@@ -78,6 +79,21 @@ export const resolveModuleUnassignedArguments = (
   });
 };
 
+const structuredGraphTargets = (
+  authored: ParseDslResult,
+  label: string,
+  markers: readonly DslStructuredReferenceMarker[],
+  exampleInstanceIds?: readonly string[]
+): GraphUnassignedReferenceTarget[] => markers.flatMap(marker => {
+  const physicalSpan = marker.physicalSpan;
+  const range = physicalSpan.segments[0];
+  if (physicalSpan.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
+      !range || authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
+  return [{ label, logicalSpan: marker.span, physicalSpan, geometryInterface: marker.geometryInterface,
+    role: "geometry", range, structuredSlot: { index: marker.index, field: marker.field },
+    ...(exampleInstanceIds ? { exampleInstanceIds } : {}) }];
+});
+
 /** Resolve only a private authored drawable slot inside the definition
  * of at least one exact direct same-file Example instance. */
 export const resolveExampleModuleUnassignedReferences = (
@@ -92,6 +108,10 @@ export const resolveExampleModuleUnassignedReferences = (
   const exampleInstanceIds = statementId ? exampleInstancesForBodyStatement(authored, root, statement, statementId) : [];
   if (!exampleInstanceIds?.length) return [];
   return statement.attrs.flatMap((attribute) => {
+    const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
+    const structured = logical && structuredReferenceMarkersFor(statement, attribute,
+      span => physicalSpanForLogicalRange(authored.sourceMap, logical, span));
+    if (structured?.length) return structuredGraphTargets(authored, attribute.key, structured, exampleInstanceIds);
     const marker = unassignedReferenceForOrdinaryArgument(statement, attribute);
     const physicalSpan = attribute.physicalSpan;
     const range = physicalSpan?.segments[0];
@@ -137,15 +157,8 @@ const resolveOrdinaryGraphUnassignedReferences = (
       context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed.sourceMap !== authored.sourceMap ||
       statement?.kind !== "element" || root.statements[index] !== statement) return [];
   return statement.attrs.flatMap(attribute => {
-    if (attribute.structuredReferenceMarkers?.length) return attribute.structuredReferenceMarkers.flatMap(marker => {
-      const physicalSpan = marker.physicalSpan;
-      const range = physicalSpan.segments[0];
-      if (physicalSpan.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
-          !range || authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
-      return [{ label: attribute.key, logicalSpan: marker.span,
-        physicalSpan, geometryInterface: marker.geometryInterface, role: "geometry" as const, range,
-        structuredSlot: { index: marker.index, field: marker.field } }];
-    });
+    if (attribute.structuredReferenceMarkers?.length)
+      return structuredGraphTargets(authored, attribute.key, attribute.structuredReferenceMarkers);
     const marker = attribute.unassignedReference;
     const physicalSpan = attribute.physicalSpan;
     const range = physicalSpan?.segments[0];
@@ -156,11 +169,23 @@ const resolveOrdinaryGraphUnassignedReferences = (
   });
 };
 
+const resolveTransformCopyUnassignedReferences = (
+  authored: ParseDslResult, context: ModuleRuntimeContext, index: number
+): GraphUnassignedReferenceTarget[] => {
+  const root = context.documentFor(context.rootDocumentId);
+  if (!root || root.source !== context.graph.rootSource || !context.graph.valid || context.analysis.graph !== context.graph ||
+      context.graph.rootSource.sourceRevision !== authored.sourceRevision ||
+      context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed.sourceMap !== authored.sourceMap ||
+      root.statements[index] !== authored.statements[index] || !root.statementIdByStatementIndex.has(index)) return [];
+  return transformCopyUnassignedSlotsFor(authored, index);
+};
+
 export const resolveGraphUnassignedReferences = (
   authored: ParseDslResult, context: ModuleRuntimeContext, index: number
 ): GraphUnassignedReferenceTarget[] => {
   switch (authored.statements[index]?.kind) {
     case "moduleInstance": return resolveModuleUnassignedArguments(authored, context, index);
+    case "extract": return resolveTransformCopyUnassignedReferences(authored, context, index);
     case "element": return (authored.statements[index] as Extract<DslStatement, { kind: "element" }>).attrs.some(attr => attr.unassignedReference || attr.structuredReferenceMarkers?.length)
       ? resolveOrdinaryGraphUnassignedReferences(authored, context, index)
       : resolveExampleModuleUnassignedReferences(authored, context, index);

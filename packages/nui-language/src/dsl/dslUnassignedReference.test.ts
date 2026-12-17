@@ -191,3 +191,19 @@ describe("#2570 typed structured reference occurrences", () => {
     expect(compiled.diagnostics.map(item => item.code), JSON.stringify(compiled.diagnostics.map(item => item.code))).toContain(code);
   });
 });
+
+it("#2570 a transformCopy with a single unfinished named value never publishes formal Output", async () => {
+  const { compileDslDocument } = await import("./dslDocument");
+  const source = fixture + [
+    "line A = segment(start: (0,0), end: (10,0))",
+    "point From = coordinate(x: 0, y: 0)",
+    "transformCopy Copy(startPoint: From, parts: [Top: A, Bottom: <?>])"
+  ].join("\n");
+  for (const sourcePurpose of ["authoring", "formal-output"] as const) {
+    const result = compileDslDocument(source, { sourcePurpose, sourceRevision: 18 });
+    expect(result.document).toBeNull();
+    expect(result.unassignedReferenceDraft).toBeUndefined();
+    expect(result.diagnostics.find(diagnostic => diagnostic.code === "unassigned-geometry-reference")?.physicalSpan)
+      .toMatchObject({ sourceRevision: 18, segments: [{ from: source.indexOf(token), to: source.indexOf(token) + 3 }] });
+  }
+});

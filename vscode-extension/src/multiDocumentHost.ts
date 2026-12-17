@@ -4,8 +4,9 @@ import {
   type CanvasErrorShape, type CanvasShapeHistory
 } from "../../src/model/canvasOccurrencePresentation";
 import type { StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
-import type { EvaluationResult } from "../../src/types/geometry";
-import type { PreparedRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
+import type { ElementId, EvaluationResult } from "../../src/types/geometry";
+import { prepareRustEvaluation, type PreparedRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
+import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { createHash } from "node:crypto";
 import { constants as fileFlags, realpathSync, type BigIntStats } from "node:fs";
@@ -2029,7 +2030,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   async verifyUnassignedReferencePickCompletion(document: vscode.TextDocument, edit: {
     range: { from: number; to: number }; replacement: string;
-  }): Promise<boolean> {
+  }, evaluateCompletedCopy?: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
     const current = await this.currentRootSemanticStateFor(document);
     if (!current?.isCurrent() || !this.options.semanticRootCompiler) return false;
     const { graph, compiled } = current;
@@ -2061,10 +2062,63 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);
-    return Boolean(completed && completed.moduleRuntimeContext?.graph === next &&
-      (remaining.length === 0 ? completed.document && !completed.diagnostics.some(item => item.severity === "error")
-        : completed.unassignedReferenceDraft && JSON.stringify(remainingMarkers(completed)) === JSON.stringify(remaining)) &&
-      current.isCurrent() && valid());
+    if (!completed || completed.moduleRuntimeContext?.graph !== next ||
+        !(remaining.length === 0 ? completed.document && !completed.diagnostics.some(item => item.severity === "error")
+          : completed.unassignedReferenceDraft && JSON.stringify(remainingMarkers(completed)) === JSON.stringify(remaining)) ||
+        !current.isCurrent() || !valid()) return false;
+
+    const execution = completed.unassignedReferenceDraft?.compiled ?? completed;
+    if (!isLastGoodDslDocument(execution)) return false;
+    const previouslyExcluded = compiled.unassignedReferenceDraft.excludedStatementIds;
+    const releasedIds = new Set<string>();
+    const releasedElements = new Set<ElementId>();
+    const copyElements: ElementId[] = [];
+    for (const id of previouslyExcluded) {
+      const index = execution.statementMap.statementIndexByStatementId?.get(id);
+      if (index === undefined) continue;
+      const statement = execution.statements[index];
+      if (!statement) return false;
+      releasedIds.add(id);
+      const elementId = execution.statementMap.elementIdByStatementIndex.get(index);
+      if (elementId) releasedElements.add(elementId);
+      if (statement.kind === "element" && statement.extractPart?.declaration === "transformCopy") {
+        if (!elementId) return false;
+        copyElements.push(elementId);
+      }
+    }
+    // No new Copy output is published while one of its proved inputs remains
+    // draft-only. Ordinary marker edits still use only the previous compiler gate.
+    if (!copyElements.length) return true;
+    const executionContext = execution.moduleRuntimeContext;
+    const evaluationGraph = executionContext?.graph;
+    if (!evaluateCompletedCopy || !executionContext?.valid || !evaluationGraph?.valid ||
+        evaluationGraph.rootSource !== next.rootSource || evaluationGraph.rootSource.kind !== "root-current" ||
+        executionContext.rootDocumentId !== evaluationGraph.rootDocumentId ||
+        execution.spans.sourceMap.source !== next.rootSource.normalizedSource ||
+        execution.spans.sourceMap.sourceRevision !== next.rootSource.sourceRevision ||
+        execution.statementMap.sourceRevision !== next.rootSource.sourceRevision ||
+        evaluationGraph.dependencyFingerprints !== next.dependencyFingerprints) return false;
+    // A valid import-free root has no graph Canvas publication after the last
+    // marker, but this same checked compile can still prepare a private evaluation.
+    const prepared = this.options.canvasRuntimeProjector?.({
+      graph: next, compiled: completed, graphRevision: current.graphRevision
+    })?.preparedRustEvaluation ?? prepareRustEvaluation(execution.document.elements, buildEvaluationOptions({
+      compiledDocument: execution, evaluationLimitIndex: execution.document.evaluationLimitIndex
+    }));
+    if (!prepared.rustEligible) return false;
+    try {
+      const evaluated = await evaluateCompletedCopy(prepared);
+      const enabled = evaluated.effectiveEnabledElementIds;
+      const observed = evaluated.evaluatedElementIds;
+      const exact = () => current.isCurrent() && valid();
+      return Boolean(enabled && observed &&
+        !evaluated.errors.some(error => releasedElements.has(error.elementId)) &&
+        !evaluated.geometryValueErrors?.some(error => releasedIds.has(error.occurrence.sourceStatementId)) &&
+        copyElements.every(id => observed.has(id) && (!enabled.has(id) || evaluated.computedGeometry.has(id))) &&
+        exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact());
+    } catch {
+      return false;
+    }
   }
 
   /**
