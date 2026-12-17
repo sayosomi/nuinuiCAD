@@ -1772,6 +1772,118 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(useCadUiStore.getState()).toMatchObject(selectionBefore);
   });
 
+  it.each([
+    { pub: false, imported: false }, { pub: true, imported: false }, { pub: true, imported: true }
+  ])("#2562 confirmed Example overlap publishes owner proof (public $pub; saved import $imported)", async ({ pub, imported }) => {
+    const uri = "file:///root.nui";
+    const rootId = documentIdFromHost(uri);
+    const sourceRevision = 17;
+    const graphRevision = 43;
+    const requestId = 83;
+    const source = [
+      "nui 1", ...(imported ? ['import "./parts.nui" as parts'] : []), "point Subject = coordinate(x: 3, y: 4)",
+      "module Face() {", "  group box {", "    point Subject = coordinate(x: 3, y: 4)", "  }",
+      ...(pub ? ["  export { Public: box::Subject }"] : []),
+      "}", "example {", "  instance Preview = Face()", ...(imported ? ["  instance Other = parts::External()"] : []), "}", ""
+    ].join("\n");
+    useCadDocumentStore.getState().replaceTextDocument(source, {
+      currentFilePath: null, dirtySinceSave: false, stagedRootScalarReferenceRoles: true
+    });
+    const doc = useCadDocumentStore.getState();
+    let compiled = doc.doc;
+    let presentation: VscodeMultiDocumentCanvasRuntimePresentation | null = null;
+    if (imported) {
+      const graph = await buildMultiDocumentImportGraph({
+        root: { kind: "root-current", documentId: rootId, normalizedSource: source, sourceRevision },
+        declarationContributors: [moduleDeclarationContributor],
+        loader: { async loadSavedDependency() {
+          return { status: "loaded", snapshot: {
+            kind: "dependency-saved", documentId: documentIdFromHost("file:///parts.nui"),
+            savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:2562-parts"),
+            normalizedSource: "nui 1\nexport module External() {\n  point ExternalPoint = coordinate(x: 60, y: 4)\n}"
+          } };
+        } }
+      });
+      const root = graph.nodes.get(rootId)!;
+      const current = compileDslDocument(source, {
+        preparsed: root.artifact.parsed, assignedStatementIds: root.artifact.statementIdByStatementIndex,
+        sourceRevision, stagedRootScalarReferenceRoles: true,
+        moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+      });
+      expect(graph.valid).toBe(true);
+      if (!isLastGoodDslDocument(current)) throw new Error("Expected compiled graph");
+      compiled = current;
+      const snapshot = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision });
+      if (!snapshot) throw new Error("Missing Canvas graph");
+      presentation = canvasRuntimePresentationFor(JSON.parse(JSON.stringify(snapshot)));
+    }
+    if (!compiled) throw new Error("Missing local compiled document");
+    expect(compiled.diagnostics).toEqual([]);
+    const elements = compiled.document.elements;
+    const evaluation = evaluateElementsReference(elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: undefined
+    }));
+    const owned = elements.find(element => element.name === "Subject" &&
+      compiled.moduleMaterialization?.originByRuntimeElementId.get(element.id)?.kind === "moduleBody");
+    const ordinary = elements.find(element => element.name === "Subject" && element.id !== owned?.id);
+    if (!owned || !ordinary) throw new Error("Missing overlapping same-name authored and materialized points");
+    expect(evaluation.computedGeometry.get(owned.id)).toMatchObject({ kind: "point", x: 3, y: 4 });
+    const post = vi.fn<(message: CanvasReferenceCopyFromWebview) => void>();
+    const canvasRef = createRef<VSCodeDrawingCanvasHandle>();
+    const view = render(<VSCodeDrawingCanvas
+      ref={canvasRef}
+      evaluation={evaluation}
+      evaluationState={evaluationState(evaluation, imported ? graphRevision : doc.compiledDocumentRevision, imported ? graphRevision : doc.compiledDocumentRevision)}
+      canvasFocusRef={createRef<HTMLDivElement>()}
+      documentVersion={5}
+      hostRootDocumentId={uri}
+      feedbackGraphIdentity={imported ? { hostDocumentUri: uri, graphRevision, sourceRevision } : null}
+      multiDocumentRuntimePresentation={presentation}
+      canvasReferenceCopyEvaluationRequestId={imported ? requestId : null}
+      surfaceFeedbackIncarnationId="canvas-incarnation"
+      postCanonicalSourceText={vi.fn()}
+      postCanvasReferenceCopy={post}
+      isCanvasReferenceCopyAuthorityCurrent={identity => identity.normalizedSource === source}
+      currentReferencePickAuthorityFor={() => null}
+    />);
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const hit = worldToScreen({ x: 3, y: 4 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+    clickRenderedGeometry(viewport, { clientX: hit.x, clientY: hit.y });
+    const rows = [...viewport.querySelectorAll<HTMLButtonElement>(".canvas-overlap-candidate-menu--ordinary button")];
+    const ownedRow = rows.find(row => row.id === `canvas-overlap-candidate-${owned.id}`);
+    expect(rows.some(row => row.id === `canvas-overlap-candidate-${ordinary.id}`)).toBe(true);
+    expect(ownedRow).toBeDefined();
+    const active = rows.find(row => row.getAttribute("aria-selected") === "true")!;
+    if (active !== ownedRow) fireEvent.keyDown(active, { key: "ArrowDown" });
+    expect(ownedRow).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(ownedRow!, { key: "Enter" });
+    expect(viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")).toBeNull();
+    expect(useCadUiStore.getState().selectedElementId).toBe(owned.id);
+    await waitFor(() => expect(selectedCopyProofFor(post.mock.calls, owned.id)?.identity).toMatchObject({
+      runtimeElementId: owned.id, documentVersion: 5, incarnationId: "canvas-incarnation", normalizedSource: source,
+      ...(imported ? { graph: {
+        rootDocumentId: rootId, graphRevision, sourceRevision, evaluationRequestId: requestId,
+        sourceDocumentId: rootId,
+        sourceStatementId: compiled.moduleMaterialization?.originByRuntimeElementId.get(owned.id)?.sourceStatementId
+      } } : {})
+    }));
+    const proof = selectedCopyProofFor(post.mock.calls, owned.id)!;
+    expect(proof.localLeaves ?? []).toEqual([]); // no ordinary public candidate
+    const reference = { base: "box::Subject" };
+    const leaf = {
+      key: "Face:Subject", optionKey: "geometry", kind: "geometry", reference,
+      presentation: { kind: "geometry", label: "Subject", reference },
+      sourceText: "box::Subject", moduleDefinitionScope: "Face"
+    } satisfies import("./canvasReferenceCopy").CanvasReferenceCopyLeaf;
+    act(() => canvasRef.current?.receiveCanvasReferenceCopy?.({
+      type: "canvasReferenceCopyProofResult", generation: proof.generation, leaves: [leaf]
+    }));
+    fireEvent.contextMenu(viewport, { button: 2, clientX: hit.x, clientY: hit.y });
+    expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")).toMatchObject({
+      "nuinuiCAD.canvasCanCopyReference": true, "nuinuiCAD.canvasReferenceCopyGeneration": proof.generation
+    });
+  });
+
   it("#1761 uses a confirmed local frame for native copy and invalidates A→B→A before clipboard confirmation", async () => {
     useCadDocumentStore.getState().replaceTextDocument(baseline, { currentFilePath: null, dirtySinceSave: false, stagedRootScalarReferenceRoles: true });
     const before = useCadDocumentStore.getState();
