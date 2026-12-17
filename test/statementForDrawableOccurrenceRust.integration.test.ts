@@ -1,3 +1,7 @@
+import {
+  analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+  moduleDeclarationContributor, savedSourceFingerprintFromHost
+} from "@nuinuicad/nui-language/workspace";
 import { buildRecordImport } from "./issue1439Support";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { moduleRecordCollectionBinderFieldIdForPath } from "@nuinuicad/nui-language";
@@ -907,6 +911,202 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       presentation:{key:"diagnostic.record-reference-not-record",parameters:{name:"item"}},
       physicalSpan:expect.objectContaining({segments:[{from:source.lastIndexOf("item"),to:source.length}]})
     }));
+  });
+
+  describe("#2544 same-document Module optional whole geometry coalesce", () => {
+    const emittedPointsByInstance = (
+      fixture: EvaluationFixture, result: ReturnType<typeof evaluationPayloadToResult>, names: readonly string[]
+    ) => {
+      const doc = fixture.compiled!.doc;
+      const materialized = doc.moduleMaterialization!;
+      expect(materialized).toBeDefined();
+      const loopByName = new Map(names.map(name => {
+        // Start with the authored declaration, not the evaluator's row order
+        // or a display name reconstructed from a generated element.
+        const sourceIndex = doc.statements.findIndex(statement => statement.kind === "moduleInstance" && statement.name === name);
+        expect(sourceIndex, name).toBeGreaterThanOrEqual(0);
+        const statementId = doc.statementMap.statementIdByStatementIndex.get(sourceIndex);
+        expect(statementId, name).toBeDefined();
+        const owners = materialized.executionStatements.filter(item =>
+          item.origin?.kind === "moduleInstance" && item.sourceStatementId === statementId);
+        expect(owners, name).toHaveLength(1);
+        const owner = owners[0]!;
+        const loops = materialized.executionStatements.filter(item =>
+          item.type === "forGroup" && item.parentGroupId === owner.runtimeElementId);
+        expect(loops, name).toHaveLength(1);
+        const loop = loops[0]!;
+        expect(loop.origin?.instancePath, name).toEqual([statementId]);
+        const templates = materialized.executionStatements.filter(item => item.parentGroupId === loop.runtimeElementId && item.type === "offsetPoint");
+        expect(templates, name).toHaveLength(1);
+        return [name, { loopId: loop.runtimeElementId, templateId: templates[0]!.runtimeElementId }] as const;
+      }));
+      const knownLoops = new Set([...loopByName.values()].map(value => value.loopId));
+      expect(knownLoops.size).toBe(names.length);
+      expect(result.forGroupGeneratedRows.every(row => knownLoops.has(row.forGroupId))).toBe(true);
+      return Object.fromEntries([...loopByName].map(([name, { loopId, templateId }]) => [name,
+        result.forGroupGeneratedRows.filter(row => row.forGroupId === loopId).map(row => {
+          expect(row.templateElementId, name).toBe(templateId);
+          expect(row.occurrencePath.at(-1)?.templateForGroupId, name).toBe(loopId);
+          const value = result.computedGeometry.get(row.generatedElementId);
+          return [row.iterationIndex, value?.kind === "point" ? [value.x, value.y] : null];
+        })
+      ]));
+    };
+
+    it.each([
+      ["line", false], ["line", true], ["path", false], ["path", true]
+    ] as const)("evaluates each %s frame from the exact Module parameter (carry=%s)", async (type, carry) => {
+      const pair = (name: string, x: number, y: number) => [
+        `line ${type === "line" ? name : name + "Segment"} = segment(start: (0, ${y}), end: (${x}, ${y}))`,
+        ...(type === "path" ? [`path ${name} = from(source: ${name}Segment)`] : [])
+      ];
+      const forward = [[7, 1], [83, 89], [13, 2]];
+      const reverse = [[13, 2], [83, 89], [7, 1]];
+      const fixture = fixtureFromSource([
+        "nui 1", ...pair("A", 7, 1), ...pair("B", 13, 2),
+        `const before: ${type}?[] = [A, none, B]`,
+        `const after: ${type}?[] = [B, none, A]`,
+        `const empty: ${type}?[] = []`,
+        `module Scan(items: ${type}?[]) {`,
+        ...pair("Fallback", 83, 89).map(source => "  " + source),
+        `  const spare: ${type} = Fallback`,
+        `  for item in items${carry ? " carry count: number = 0" : ""} {`,
+        `    const selected: ${type} = item ?? spare`,
+        `    const alias: ${type} = selected`,
+        "    point Mark = offset(from: alias#end, dx: 0, dy: 0)",
+        ...(carry ? ["    next count = count + 1"] : []),
+        "  }",
+        "}",
+        "instance Forward = Scan(items: before)",
+        "instance Reverse = Scan(items: after)",
+        "instance Empty = Scan(items: empty)"
+      ].join("\n"), true);
+      expectCompiledWithoutErrors(fixture);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const options = optionsFor(fixture);
+      const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
+      const rustPayload = await rustStdio.evaluate(fixture.elements, options);
+      // Scalar-binding payload order is not semantic; compare the value
+      // associated with each exact instance-specific binding ID.
+      const stableBindings = (payload: typeof tsPayload) => normalizeParityPayload({
+        ...payload, computedScalarBindings: [...payload.computedScalarBindings ?? []]
+          .sort((a, b) => a.bindingId.localeCompare(b.bindingId))
+      });
+      expect(stableBindings(rustPayload)).toEqual(stableBindings(tsPayload));
+      for (const result of [tsPayload, rustPayload].map(payload => evaluationPayloadToResult(payload))) {
+        expect(emittedPointsByInstance(fixture, result, ["Forward", "Reverse", "Empty"])).toEqual({
+          Forward: forward.map((point, index) => [index, point]),
+          Reverse: reverse.map((point, index) => [index, point]),
+          Empty: []
+        });
+        expect(new Set(result.forGroupGeneratedRows.map(row => row.generatedElementId)).size).toBe(6);
+        expect(result.errors).toEqual([]);
+        expect(result.geometryValueErrors).toEqual([]);
+      }
+    });
+
+    it.each(["line", "path"] as const)("does not substitute the %s fallback for an unavailable named optional member", async type => {
+      const pair = (name: string, x: number, y: number) => [
+        `line ${type === "line" ? name : name + "Segment"} = segment(start: (0, ${y}), end: (${x}, ${y}))`,
+        ...(type === "path" ? [`path ${name} = from(source: ${name}Segment)`] : [])
+      ];
+      const fixture = fixtureFromSource([
+        "nui 1",
+        ...pair("A", 7, 1),
+        `const unavailable: ${type}? = none`,
+        `const entries: ${type}?[] = [unavailable]`,
+        `const present: ${type}?[] = [A, none]`,
+        `module Scan(items: ${type}?[]) {`,
+        ...pair("Fallback", 83, 89).map(source => "  " + source),
+        `  const spare: ${type} = Fallback`,
+        "  for item in items {",
+        `    const selected: ${type} = item ?? spare`,
+        "    point Mark = offset(from: selected#end, dx: 0, dy: 0)",
+        "  }", "}",
+        "instance Current = Scan(items: entries)",
+        "instance Separate = Scan(items: present)"
+      ].join("\n"), true);
+      expectCompiledWithoutErrors(fixture);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const { reference, rust } = await evaluateBoth(fixture);
+      for (const result of [reference, rust]) {
+        expect(emittedPointsByInstance(fixture, result, ["Current", "Separate"])).toEqual({
+          Current: [[0, null]],
+          Separate: [[0, [7, 1]], [1, [83, 89]]]
+        });
+        expect(result.geometryValueErrors.length + result.errors.length).toBeGreaterThan(0);
+      }
+    });
+    it.each(["line", "path"] as const)("evaluates a failing %s fallback only for an explicit none", async type => {
+      const program = (member: "A" | "none") => [
+        "nui 1",
+        `line ${type === "line" ? "A" : "Source"} = segment(start: (0, 1), end: (7, 1))`,
+        ...(type === "path" ? ["path A = from(source: Source)"] : []),
+        `const entries: ${type}?[] = [${member}]`,
+        `module Scan(items: ${type}?[]) {`,
+        `  line ${type === "line" ? "Fallback" : "FallbackSource"} = segment(start: (0, 4), end: (15, 4))`,
+        ...(type === "path" ? ["  path Fallback = from(source: FallbackSource)"] : []),
+        `  const spare: ${type} = Fallback`,
+        "  for item in items {",
+        `    const selected: ${type} = item ?? (if ((1 / 0) == 0) { spare } else { spare })`,
+        "    point Mark = offset(from: selected#end, dx: 0, dy: 0)",
+        "  }", "}",
+        "instance Current = Scan(items: entries)"
+      ].join("\n");
+      for (const member of ["A", "none"] as const) {
+        const fixture = fixtureFromSource(program(member), true);
+        expectCompiledWithoutErrors(fixture);
+        expect(isRustEligibleFixture(fixture)).toBe(true);
+        const { reference, rust } = await evaluateBoth(fixture);
+        for (const result of [reference, rust]) {
+          expect(result.forGroupGeneratedRows).toHaveLength(1);
+          const id = result.forGroupGeneratedRows[0]!.generatedElementId;
+          if (member === "A") {
+            expect(result.computedGeometry.get(id)).toMatchObject({ kind: "point", x: 7, y: 1 });
+            expect(result.geometryValueErrors).toEqual([]);
+            expect(result.errors).toEqual([]);
+          } else {
+            expect(result.computedGeometry.has(id)).toBe(false);
+            expect(result.geometryValueErrors.length + result.errors.length).toBeGreaterThan(0);
+          }
+        }
+      }
+    });
+    it.each(["line", "path"] as const)("does not broaden %s to nested binders or a saved external Module", async type => {
+      const originalDefinition = [
+        `export module Scan(items: ${type}?[]) {`,
+        `  line ${type === "line" ? "L" : "Segment"} = segment(start: (0, 0), end: (20, 0))`,
+        ...(type === "path" ? ["  path L = from(source: Segment)"] : []),
+        "  for item in items {",
+        `    const selected: ${type} = item ?? L`,
+        "    point Mark = offset(from: selected#end, dx: 0, dy: 0)",
+        "  }", "}"
+      ];
+      const nested = [
+        "nui 1", ...originalDefinition.slice(0, -5),
+        "  group Nested {", ...originalDefinition.slice(-5, -1).map(line => "  " + line), "  }", "}"
+      ].join("\n");
+      const nestedResult = compileFreshCanonicalText(nested, true).currentCompiled;
+      expect(nestedResult.diagnostics).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: "module-geometry-type-mismatch", severity: "error" })
+      ]));
+      const file = documentIdFromHost("file:///module-2544.nui");
+      const graph = await buildMultiDocumentImportGraph({
+        root: { kind: "root-current", documentId: documentIdFromHost("file:///root-2544.nui"), sourceRevision: 1,
+          normalizedSource: `nui 1\nimport "./module-2544.nui" as lib\nconst input: ${type}?[] = [none]\ninstance Imported = lib::Scan(items: input)\n` },
+        declarationContributors: [moduleDeclarationContributor],
+        stagedAuthoredEndpoint: true,
+        loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+          kind: "dependency-saved", documentId: file, normalizedSource: ["nui 1", ...originalDefinition].join("\n"),
+          savedSourceFingerprint: savedSourceFingerprintFromHost("dependency-2544")
+        } }) }
+      });
+      const semantic = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
+      expect(semantic.valid).toBe(false);
+      expect(semantic.diagnostics).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: "module-semantic-invalid", presentation: { key: "diagnostic.module-geometry-type-mismatch", parameters: { target: "item" } }, location: expect.objectContaining({ source: expect.objectContaining({ documentId: file, kind: "dependency-saved" }) }) })
+      ]));
+    });
   });
 
   describe("#2538 root optional whole geometry coalesce", () => {
