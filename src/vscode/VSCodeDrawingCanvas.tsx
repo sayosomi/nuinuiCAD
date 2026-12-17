@@ -66,7 +66,7 @@ import {
 } from "./surfaceFeedbackProtocol";
 import { useRevisionCoherentCanvasPresentation } from "../components/canvasRevisionPresentation";
 import { buildModuleModelPatch, geometryDragSourceProofFor, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { projectIncompleteReferencePickCandidate, terminalGeometryHoleForPickRequest, projectIndependentReferencePickBrowseCandidate } from "./referencePickCandidateProjection";
+import { hasUnassignedReferenceDiagnostics, projectIncompleteReferencePickCandidate, terminalGeometryHoleForPickRequest, projectIndependentReferencePickBrowseCandidate } from "./referencePickCandidateProjection";
 import { referencePickCanvasEvaluationFor } from "./referencePickCanvasSession";
 import { VscodeDragPreviewScheduler } from "./vscodeDragPreviewScheduler";
 import type { VscodeCanvasRibbonPositions } from "./vscodeCanvasRibbonConfig";
@@ -157,6 +157,7 @@ type VSCodeDrawingCanvasProps = {
   surfaceFeedbackIncarnationId?: string;
   canvasUpdateTerminal?: "failed" | "unavailable" | null;
   compilerFailureMessage?: string | null;
+  authoringDraft?: LastGoodDslDocument;
   suppressUnverifiedGeometry?: boolean;
   canvasFocusRef: RefObject<HTMLDivElement | null>;
   postCanonicalSourceText: (
@@ -264,6 +265,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     surfaceFeedbackIncarnationId = VSCODE_SURFACE_FEEDBACK_INCARNATION_ID,
     canvasUpdateTerminal = null,
     compilerFailureMessage = null,
+    authoringDraft,
     suppressUnverifiedGeometry = false,
     canvasFocusRef,
     postCanonicalSourceText,
@@ -310,7 +312,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     onFinishCoordinatePointCreation,
     postCoordinatePointCreationClick
   }, ref) {
-    const compilerEditingBlocked = Boolean(compilerFailureMessage || suppressUnverifiedGeometry || runtimePresentation?.evaluationOnly);
+    const compilerEditingBlocked = Boolean(authoringDraft || compilerFailureMessage || suppressUnverifiedGeometry || runtimePresentation?.evaluationOnly);
     const drawingCanvasRef = useRef<DrawingCanvasHandle>(null);
     const runtimePresentationForRoot = runtimePresentation?.rootDocumentId === hostRootDocumentId
       ? runtimePresentation
@@ -388,11 +390,13 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       rootOnlySourceElementIds.size === rootOnlyRuntimeElementIds.size &&
       [...rootOnlyRuntimeElementIds].every((elementId) => rootOnlySourceElementIds.has(elementId))
     );
+    const graphAuthoringDraft = Boolean(runtimePresentationForRoot?.unassignedReferenceDraft &&
+      runtimePresentationForRoot.evaluationOnly && !staleCanvasPresentation);
     const rejectedRootOnlyPresentation = Boolean(
-      runtimePresentation?.rootOnly && (!runtimePresentationForRoot || !rootOnlySourceAuthorityIsCurrent)
+      runtimePresentation?.rootOnly && (!runtimePresentationForRoot || (!graphAuthoringDraft && !rootOnlySourceAuthorityIsCurrent))
     );
     const multiDocumentRuntimePresentation = runtimePresentationForRoot && (
-      !runtimePresentationForRoot.rootOnly || rootOnlySourceAuthorityIsCurrent
+      !runtimePresentationForRoot.rootOnly || rootOnlySourceAuthorityIsCurrent || graphAuthoringDraft
     ) ? runtimePresentationForRoot : null;
     const stalePresentationIsCurrent = Boolean(
       staleCanvasPresentation?.status === "ready" &&
@@ -433,7 +437,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         .filter((element) => !canonicalIds.has(element.id))
         .map((element) => element.id));
     }, [canonicalElements, multiDocumentRuntimePresentation, sourceMatchesLastGoodDocument, sourceText]);
-    const presentationCompiledDocumentRevision = multiDocumentRuntimePresentation?.graphRevision ?? compiledDocumentRevision;
+    const presentationCompiledDocumentRevision = multiDocumentRuntimePresentation?.graphRevision ??
+      authoringDraft?.spans.sourceMap.sourceRevision ?? compiledDocumentRevision;
     const graphSourceEditing = multiDocumentRuntimePresentation?.sourceEditing;
     const graphSourceEditingIsCurrent = Boolean(
       !staleCanvasPresentation &&
@@ -643,13 +648,15 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       graphRootDocumentId: multiDocumentRuntimePresentation?.rootDocumentId,
       canvasModuleMaterialization: multiDocumentRuntimePresentation?.moduleMaterialization,
       resolveImageSourceUrl,
-      elements: suppressUnverifiedGeometry || rejectedRootOnlyPresentation ? [] : multiDocumentRuntimePresentation?.elements ?? elements,
-      canonicalElements: suppressUnverifiedGeometry || rejectedRootOnlyPresentation ? [] : multiDocumentRuntimePresentation?.elements ?? canonicalElements,
+      elements: suppressUnverifiedGeometry || rejectedRootOnlyPresentation ? [] :
+        multiDocumentRuntimePresentation?.elements ?? authoringDraft?.document.elements ?? elements,
+      canonicalElements: suppressUnverifiedGeometry || rejectedRootOnlyPresentation ? [] :
+        multiDocumentRuntimePresentation?.elements ?? authoringDraft?.document.elements ?? canonicalElements,
       compiledDocument: suppressUnverifiedGeometry
         ? undefined
         : multiDocumentRuntimePresentation
         ? multiDocumentRuntimePresentation.sourceEditing?.compiled
-        : rejectedRootOnlyPresentation ? undefined : compiledDocument,
+        : rejectedRootOnlyPresentation ? undefined : authoringDraft ?? compiledDocument,
       evaluationLimitIndex: presentationEvaluationLimitIndex,
       moduleSemanticContext,
       canvasLayerSourceDocuments: suppressUnverifiedGeometry ? [] : multiDocumentRuntimePresentation?.layerSourceDocuments ?? [],
@@ -658,6 +665,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         : multiDocumentRuntimePresentation?.revealMaterialization ??
           (multiDocumentRuntimePresentation ? undefined : moduleMaterialization)
     }), [
+      authoringDraft,
       resolveImageSourceUrl,
       canonicalElements,
       compiledDocument,
@@ -730,13 +738,17 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       evaluation: suppressUnverifiedGeometry || rejectedGraphPresentation ? EMPTY_CANVAS_EVALUATION : evaluation,
       compiledDocumentRevision: presentationCompiledDocumentRevision,
       evaluationState: suppressUnverifiedGeometry && !waitingForReleaseHost ? undefined : evaluationState,
-      holdLastStable: Boolean(waitingForReleaseHost) || waitingForReleaseEvaluation || (!suppressUnverifiedGeometry && (stalePresentationIsCurrent || (rejectedGraphPresentation && !rejectedRootOnlyPresentation) || (multiDocumentRuntimePresentation
-        ? evaluationState?.evaluation !== evaluation || Boolean(graphSourceEditing && !graphSourceEditingIsCurrent)
-        : holdLastStableCanvasPresentation))),
+      holdLastStable: !authoringDraft && !graphAuthoringDraft && (Boolean(waitingForReleaseHost) || waitingForReleaseEvaluation ||
+        (!suppressUnverifiedGeometry && (stalePresentationIsCurrent || (rejectedGraphPresentation && !rejectedRootOnlyPresentation) ||
+          (multiDocumentRuntimePresentation
+            ? evaluationState?.evaluation !== evaluation || Boolean(graphSourceEditing && !graphSourceEditingIsCurrent)
+            : holdLastStableCanvasPresentation)))),
       allowCoherentPinnedCurrent: !suppressUnverifiedGeometry && stalePresentationIsCurrent,
-      retainLastStable: Boolean(waitingForReleaseHost) || (!rejectedRootOnlyPresentation && !suppressUnverifiedGeometry),
-      scopeKey: hostRootDocumentId ? JSON.stringify([hostRootDocumentId, hostDocumentEpoch]) : undefined,
-      awaitingGraph: awaitingHostGraph,
+      retainLastStable: !authoringDraft && !graphAuthoringDraft && (Boolean(waitingForReleaseHost) || (!rejectedRootOnlyPresentation && !suppressUnverifiedGeometry)),
+      scopeKey: authoringDraft || graphAuthoringDraft
+        ? JSON.stringify([hostRootDocumentId, hostDocumentEpoch, "authoringDraft"])
+        : hostRootDocumentId ? JSON.stringify([hostRootDocumentId, hostDocumentEpoch]) : undefined,
+      awaitingGraph: !authoringDraft && !graphAuthoringDraft && awaitingHostGraph,
       ...(!runtimePresentation && hostRootDocumentId ? { localOccurrenceScope: {
         rootDocumentId: hostRootDocumentId,
         sourceRevision: currentSourceRevision,
@@ -1255,12 +1267,13 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       if (!evaluateReferencePickCandidate) return null;
       const terminalHole = terminalGeometryHoleForPickRequest({ ...current, request });
       const targetCandidate = projectIncompleteReferencePickCandidate({ ...current, request });
-      if (terminalHole && !targetCandidate) return null;
+      const explicitDraft = hasUnassignedReferenceDiagnostics(current.compiled);
+      if ((terminalHole || explicitDraft) && !targetCandidate) return null;
       let compiled = targetCandidate ?? projectIndependentReferencePickBrowseCandidate(current);
       if (!compiled) return null;
       let evaluation = await evaluateReferencePickCandidate(compiled);
       let browseOnly = !targetCandidate;
-      if (evaluation.errors.length && targetCandidate && !terminalHole) {
+      if (evaluation.errors.length && targetCandidate && !terminalHole && !explicitDraft) {
         compiled = projectIndependentReferencePickBrowseCandidate({ ...current, evaluation, evaluationIsCurrent: true });
         if (!compiled) return null;
         evaluation = await evaluateReferencePickCandidate(compiled);
@@ -1968,7 +1981,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       postCanvasCommit: postCanvasCommit ?? (() => undefined),
       presentation: canvasPresentationAdapter,
       currentSelectionGeneration,
-      canStart: () => !suppressUnverifiedGeometry && !compilerFailureMessage && !staleCanvasPresentation && !coordinatePointCreationActive && !(
+      canStart: () => !compilerEditingBlocked && !staleCanvasPresentation && !coordinatePointCreationActive && !(
         useCadUiStore.getState().activePickModeSession || referencePickActiveRef.current
       )
     });

@@ -180,6 +180,7 @@ export const resolveModuleExportTable = <T, D>(
   const targetIds = new Set<string>();
   let invalid = false;
   for (const [entryIndex, entry] of block.entries.entries()) {
+    if (entry.unassignedDraftExcluded) continue;
     const isLayer = entry.layerKeywordSpan !== undefined;
     if (isLayer !== (entry.publicLayerKeywordSpan !== undefined)) {
       invalid = true;

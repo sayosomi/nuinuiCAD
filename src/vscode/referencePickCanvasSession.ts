@@ -579,21 +579,43 @@ export const startVscodeReferencePickCanvasSession = ({
   }
   if (!target || !request.targetProof) return { session: null, result: rejected("stale") };
 
+  const authoringDraft = candidateSnapshot &&
+    candidateSnapshot.compiled === compiled.unassignedReferenceDraft?.compiled &&
+    candidateSnapshot.source.normalizedSource === source.normalizedSource &&
+    candidateSnapshot.source.sourceRevision === source.sourceRevision;
   const temporaryTarget = candidateSnapshot && sameSavedCandidateSources(compiled, candidateSnapshot.compiled)
     ? proveTemporarilyCompletedExtract({ target, currentCompiled: compiled, canvasSnapshot: candidateSnapshot }) : null;
-  const candidateTarget = candidateSnapshot
+  const candidateTarget = candidateSnapshot && !authoringDraft
     ? temporaryTarget ?? reanchorReferencePickTargetToCanvasSnapshot({ target, currentCompiled: compiled, canvasSnapshot: candidateSnapshot }) ??
       reanchorInsertedReferencePickTargetToCanvasSnapshot({ target, currentCompiled: compiled, canvasSnapshot: candidateSnapshot })
     : target;
   if (!candidateTarget) return { session: null, result: rejected("stale") };
-  const candidateCompiled = candidateSnapshot
+  const graphDraft = authoringDraft && candidateSnapshot && compiled.graphUnassignedReferenceTargets
+    ? candidateSnapshot.compiled : undefined;
+  const scopedMarkers = graphDraft ? compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex) : undefined;
+  const markedSlot = scopedMarkers?.find(marker => marker.range.from === target.range.from && marker.range.to === target.range.to)
+    ?? scopedMarkers?.[0];
+  const exampleInstances = markedSlot?.exampleInstanceIds && new Set(markedSlot.exampleInstanceIds);
+  const candidateCompiled = authoringDraft && candidateSnapshot
+    ? { ...compiled, document: candidateSnapshot.compiled.document,
+        ...(graphDraft ? {
+          moduleMaterialization: graphDraft.moduleMaterialization,
+          moduleGeometryRuntime: graphDraft.moduleGeometryRuntime
+        } : {}) }
+    : candidateSnapshot
     ? candidateCompiledForReferencePickTarget(candidateSnapshot.compiled, candidateTarget)
     : compiled;
   const candidateEvaluation = candidateSnapshot?.evaluation ?? evaluation;
   const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
     target: candidateTarget, stagedAuthoredMembers: authoredRoles })
-    .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true);
+    .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true)
+    .filter(candidate => {
+      if (!exampleInstances) return true;
+      const origin = graphDraft?.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
+      return origin?.kind === "moduleBody" && origin.sourceDocumentId === compiled.moduleRuntimeContext?.rootDocumentId &&
+        origin.instancePath.length === 1 && exampleInstances.has(origin.instancePath[0]!);
+    });
   const authorizedCandidateReferences = referencePickCandidateReferences(candidates);
   if (candidateSnapshot && !candidateSnapshot.terminalGraphRoot && proveTerminalTangentLineHole(source, compiled, target)) {
     const first = authorizedCandidateReferences[0];

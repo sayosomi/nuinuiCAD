@@ -119,6 +119,8 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
   partialEvaluation?: true;
   /** Compiler errors leave this graph without source mutation authority. */
   evaluationOnly?: true;
+  /** Fresh, independently proved geometry outside an unassigned reference closure. */
+  unassignedReferenceDraft?: true;
   /** Uses the exact compiled Host root and Rust input without Module materialization. */
   rootOnly?: true;
   graphRevision: number;
@@ -162,6 +164,8 @@ export type VscodeMultiDocumentRevealMaterialization = {
 export type VscodeMultiDocumentCanvasRuntimePresentation = {
   rootOnly?: true;
   evaluationOnly?: true;
+  /** Fresh, independently proved geometry outside an unassigned reference closure. */
+  unassignedReferenceDraft?: true;
   graphRevision: number;
   rootDocumentId: string;
   rootSourceRevision: number;
@@ -528,18 +532,21 @@ export const isProvenVscodeMissingSegmentPickTarget = (compiled: CompiledDslDocu
  * consumed by the VS Code Canvas. This is deliberately the only production
  * runtime projection; the Webview never rebuilds the graph or compiler state.
  */
-export const projectVscodeMultiDocumentCanvasRuntime = ({
+const projectCanvasRuntime = ({
   graph,
   compiled,
-  graphRevision
+  graphRevision,
+  unassignedDraft = false
 }: {
   graph: MultiDocumentImportGraph<unknown>;
   compiled: CompiledDslDocument;
   graphRevision: number;
+  unassignedDraft?: boolean;
 }): VscodeMultiDocumentCanvasRuntimeSnapshot | null => {
   if (!graph.valid || graph.rootSource.kind !== "root-current") return null;
-  const evaluationOnly = hasIsolatedRootTransformCopyFailure(compiled.moduleRuntimeContext, compiled.diagnostics);
-  if (evaluationOnly
+  const isolatedFailure = hasIsolatedRootTransformCopyFailure(compiled.moduleRuntimeContext, compiled.diagnostics);
+  const evaluationOnly = unassignedDraft || isolatedFailure;
+  if (isolatedFailure
     ? (compiled.bindingIssueDiagnostics ?? []).some(diagnostic => diagnostic.severity === "error")
     : hasGatingError(compiled)) return null;
   const document = exactLastGoodDocument(compiled);
@@ -574,7 +581,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
   });
   const requiresModuleRuntime = hasCrossDocumentMaterialization || hasImportedInstance;
   const requiresRootOnlyRuntime = hasImportedNominalRecordDependency(graph, compiled);
-  if (!requiresModuleRuntime && (!requiresRootOnlyRuntime || evaluationOnly)) return null;
+  if (!requiresModuleRuntime && (!requiresRootOnlyRuntime || evaluationOnly) && !unassignedDraft) return null;
 
   const provenMissingSegmentEndpoints = requiresModuleRuntime
     ? provenMissingSegmentEndpointsFor(document, graph)
@@ -600,7 +607,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
     document: document.document
   });
 
-  if (!requiresModuleRuntime) {
+  if (!requiresModuleRuntime && (!unassignedDraft || !materialization)) {
     const sourceEditing = serializeSourceEditingDocument(document);
     if (
       !sourceEditing ||
@@ -610,6 +617,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
     ) return null;
     return {
       rootOnly: true,
+      ...(unassignedDraft ? { partialEvaluation: true, evaluationOnly: true, unassignedReferenceDraft: true } : {}),
       graphRevision,
       rootDocumentId: String(graph.rootDocumentId),
       rootSourceRevision: graph.rootSource.sourceRevision,
@@ -618,7 +626,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
         instanceBaseGeometrySnapshots: [],
         layerSourceDocuments: [rootLayerSourceDocument],
         origins: [],
-        sourceEditing,
+        ...(!unassignedDraft ? { sourceEditing } : {}),
         ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
         sourceOwnership
       }
@@ -630,6 +638,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
   return {
     ...(provenMissingSegmentEndpoints?.size || evaluationOnly ? { partialEvaluation: true } : {}),
     ...(evaluationOnly ? { evaluationOnly: true } : {}),
+    ...(unassignedDraft ? { unassignedReferenceDraft: true } : {}),
     graphRevision,
     rootDocumentId: String(graph.rootDocumentId),
     rootSourceRevision: graph.rootSource.sourceRevision,
@@ -673,6 +682,18 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
       }
     }
   };
+};
+
+export const projectVscodeMultiDocumentCanvasRuntime = (
+  input: Omit<Parameters<typeof projectCanvasRuntime>[0], "unassignedDraft">
+): VscodeMultiDocumentCanvasRuntimeSnapshot | null => {
+  const draft = input.compiled.unassignedReferenceDraft?.compiled;
+  if (!draft) return projectCanvasRuntime(input);
+  const original = input.compiled.moduleRuntimeContext;
+  const graph = draft.moduleRuntimeContext?.graph;
+  if (!original || original.graph !== input.graph || !graph || graph.rootSource !== input.graph.rootSource ||
+      graph.dependencyFingerprints !== input.graph.dependencyFingerprints) return null;
+  return projectCanvasRuntime({ graph, compiled: draft, graphRevision: input.graphRevision, unassignedDraft: true });
 };
 
 /**
@@ -760,6 +781,8 @@ export const canvasRuntimePresentationFor = (
   return {
     ...(snapshot.rootOnly ? { rootOnly: true as const } : {}),
     ...(snapshot.evaluationOnly ? { evaluationOnly: true as const } : {}),
+    ...(snapshot.unassignedReferenceDraft && snapshot.evaluationOnly && snapshot.partialEvaluation
+      ? { unassignedReferenceDraft: true as const } : {}),
     graphRevision: snapshot.graphRevision,
     rootDocumentId: snapshot.rootDocumentId,
     rootSourceRevision: snapshot.rootSourceRevision,
