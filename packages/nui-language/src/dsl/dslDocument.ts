@@ -1868,9 +1868,10 @@ export const compileDslDocument = (
   const optionalGeometryIterationSourceFor = (
     valueId: string,
     geometryType: import("./moduleGeometryRuntime").OptionalGeometryIterationSource["geometryType"],
-    seen = new Set<string>()
+    seen = new Set<string>(),
+    sources = optionalGeometryIterationSources
   ): import("./moduleGeometryRuntime").OptionalGeometryIterationSource | null => {
-    const prepared = optionalGeometryIterationSources.get(valueId);
+    const prepared = sources.get(valueId);
     if (prepared) return prepared.geometryType === geometryType ? prepared : null;
     if (seen.has(valueId)) return null;
     const semantic = sourceLexicalNamespace?.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(valueId);
@@ -1879,7 +1880,7 @@ export const compileDslDocument = (
     const value = semantic?.value;
     if (!value) return null;
     const source: import("./moduleGeometryRuntime").OptionalGeometryIterationSource | null = value.kind === "alias"
-      ? optionalGeometryIterationSourceFor(value.targetValueId, geometryType, new Set([...seen, valueId]))
+      ? optionalGeometryIterationSourceFor(value.targetValueId, geometryType, new Set([...seen, valueId]), sources)
       : value.kind === "literal" ? {
           geometryType,
           members: value.members.map(member => {
@@ -1895,7 +1896,7 @@ export const compileDslDocument = (
             return { kind: "unavailable" };
           })
         } : null;
-    if (source) optionalGeometryIterationSources.set(valueId, source);
+    if (source) sources.set(valueId, source);
     return source;
   };
   type GeometryCollectionCarrySourceResolution = {
@@ -5476,12 +5477,22 @@ export const compileDslDocument = (
     }
     if (moduleScalarCompilation.materializedForGroupCollectionSourcesByElementId.size > 0) {
       const iterationSources = moduleScalarCompilation.materializedForGroupCollectionSourcesByElementId;
+      const rootPlans = new Map<string, import("./moduleGeometryRuntime").OptionalGeometryIterationSource>();
       compiled = {
         ...compiled,
         elements: compiled.elements.map((element) => {
           if (element.type !== "forGroup") return element;
           const metadata = iterationSources.get(element.id);
-          return metadata ? { ...element, ...metadata } : element;
+          if (!metadata) return element;
+          const { rootOptionalPointArgumentValueId, ...iterationSource } = metadata;
+          if (rootOptionalPointArgumentValueId !== undefined) {
+            // A named Module parameter owns a distinct runtime collection ID.
+            // Publish the resolved root plan under that exact ID, not a local name
+            // or a scalar cardinality. Missing targets stay unavailable.
+            const source = optionalGeometryIterationSourceFor(rootOptionalPointArgumentValueId, "point", new Set(), rootPlans);
+            if (source) optionalGeometryIterationSources.set(iterationSource.iterationSourceValueId, source);
+          }
+          return { ...element, ...iterationSource };
         })
       };
     }
