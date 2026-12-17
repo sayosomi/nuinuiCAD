@@ -26,13 +26,40 @@ pub(crate) enum PreparedGeometryMembers {
     Optional(Vec<OptionalGeometryIterationMember>),
 }
 
+#[cfg(test)]
+thread_local! {
+    static OBSERVED_OPTIONAL_GEOMETRY_INSTALLS: std::cell::RefCell<Option<Vec<(usize, String)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 impl PreparedGeometryMembers {
     pub(crate) fn take_target(&mut self, index: usize) -> Option<GeometryInputTarget> {
         match self {
             Self::Ordinary(members) => members.get_mut(index).and_then(Option::take),
-            Self::Optional(members) => members
-                .get_mut(index)
-                .and_then(OptionalGeometryIterationMember::take_target),
+            Self::Optional(members) => {
+                let member = members.get_mut(index)?;
+                #[cfg(test)]
+                OBSERVED_OPTIONAL_GEOMETRY_INSTALLS.with_borrow_mut(|trace| {
+                    if let Some(trace) = trace {
+                        let observed = match member {
+                            OptionalGeometryIterationMember::Some(target) => {
+                                match target.as_ref() {
+                                    GeometryInputTarget::Drawable { element_id, .. } => {
+                                        element_id.clone()
+                                    }
+                                    _ => "some".to_owned(),
+                                }
+                            }
+                            OptionalGeometryIterationMember::None => "none".to_owned(),
+                            OptionalGeometryIterationMember::Unavailable => {
+                                "unavailable".to_owned()
+                            }
+                        };
+                        trace.push((index, observed));
+                    }
+                });
+                member.take_target()
+            }
         }
     }
 }
@@ -1016,6 +1043,54 @@ mod tests {
         )
         .is_none());
         assert_eq!(state.errors[0].missing_dependency_id, "source");
+    }
+
+    #[test]
+    fn optional_geometry_tags_reach_live_generic_and_ordered_binder_installs() {
+        use super::OBSERVED_OPTIONAL_GEOMETRY_INSTALLS;
+        use crate::evaluation::evaluate_document;
+        // Stdio inputs captured from the actual compiler, with one explicit
+        // unavailable injection at the prepared-member boundary per case.
+        let wires: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../test/fixtures/issue-2497/optional-frame-wires.json"
+        ))
+        .unwrap();
+        for (ordered, mut wire) in wires.into_iter().enumerate() {
+            assert_eq!(wire.get("bindingVersions").is_some(), ordered == 1);
+            let entries = wire["geometryCollectionNodes"].as_array_mut().unwrap();
+            let source = entries
+                .iter_mut()
+                .find(|entry| entry.get("optionalIterationSource").is_some())
+                .unwrap();
+            let members = source["optionalIterationSource"]["members"]
+                .as_array_mut()
+                .unwrap();
+            let first = members[0]["target"]["elementId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let last = members[3]["target"]["elementId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert_ne!(first, last);
+            members[2] = json!({"kind":"unavailable"});
+            OBSERVED_OPTIONAL_GEOMETRY_INSTALLS.with_borrow_mut(|trace| *trace = Some(Vec::new()));
+            let evaluated = evaluate_document(serde_json::from_value(wire).unwrap());
+            let observed =
+                OBSERVED_OPTIONAL_GEOMETRY_INSTALLS.with_borrow_mut(|trace| trace.take().unwrap());
+            let result = evaluated.expect("compiled fixture must be an actual runnable evaluation");
+            assert!(result.errors.is_empty());
+            assert_eq!(
+                observed,
+                vec![
+                    (0, first),
+                    (1, "none".to_owned()),
+                    (2, "unavailable".to_owned()),
+                    (3, last)
+                ]
+            );
+        }
     }
 
     fn range_element(min: f64, max: f64, step: f64) -> Value {

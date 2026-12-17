@@ -1,3 +1,4 @@
+import * as optionalIterationMembers from "../src/geometry/optionalIterationMembers";
 import { renderHook, waitFor } from "@testing-library/react";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -463,6 +464,80 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
         expect(occurrencePointsFor(fixture, result, elementNamed(fixture, "RightMark").id)
           .map(({ point }) => point.x)).toEqual([47, 47, 47]);
         expect(result.errors).toEqual([]);
+      }
+    });
+
+    it.each([false, true])("keeps exact tagged members up to the live TS binder install (ordered=%s)", ordered => {
+      const fixture = fixtureFromSource([
+        "nui 1", "point A = coordinate(x: 1, y: 2)", "point B = coordinate(x: 10, y: 20)",
+        "const items: point?[] = [A, none, none, B]",
+        ordered ? "for item in items carry marker: number = 0 {" : "for item in items {",
+        "  point Mark = coordinate(x: 43, y: 0)", ...(ordered ? ["  next marker = marker + 1"] : []), "}"
+      ].join("\n"), true);
+      const options = optionsFor(fixture);
+      const loop = fixture.elements.find(element => element.type === "forGroup");
+      if (loop?.type !== "forGroup" || !loop.iterationSourceValueId) throw new Error("missing exact collection source");
+      const source = options.optionalGeometryIterationSources?.get(loop.iterationSourceValueId);
+      if (!source) throw new Error("missing compiler frame plan");
+      const sources = new Map(options.optionalGeometryIterationSources);
+      sources.set(loop.iterationSourceValueId, { ...source, members: source.members.map((member, index) =>
+        index === 2 ? { kind: "unavailable" } : member) });
+      const spy = vi.spyOn(optionalIterationMembers, "optionalIterationMemberAt");
+      try {
+        const payload = evaluateElementsReferencePayload(fixture.elements, { ...options, optionalGeometryIterationSources: sources });
+        const observed: [number, string][] = [];
+        for (const [callIndex, result] of spy.mock.results.entries()) {
+          const index = spy.mock.calls[callIndex]?.[1];
+          if (index === undefined || result.type !== "return") throw new Error("binder did not return its prepared member");
+          const member = result.value;
+          const actual = member?.kind === "some" && member.target.kind === "drawable"
+            ? member.target.elementId : member?.kind ?? "missing";
+          // Ordered execution may access the same frame for the drawable and
+          // for commit. It must see the same identity every time.
+          if (observed.at(-1)?.[0] === index) expect(observed.at(-1)?.[1]).toBe(actual);
+          else observed.push([index, actual]);
+        }
+        expect(observed).toEqual([[0, elementNamed(fixture, "A").id], [1, "none"],
+          [2, "unavailable"], [3, elementNamed(fixture, "B").id]]);
+        expect(payload.errors).toEqual([]);
+      } finally { spy.mockRestore(); }
+    });
+
+    it("does not confuse a whole absent source with a present empty frame", async () => {
+      const fixture = fixtureFromSource([
+        "nui 1", "const items: point?[] = []",
+        "for item in items {", "  point Mark = coordinate(x: 43, y: 0)", "}"
+      ].join("\n"), true);
+      const options = optionsFor(fixture);
+      const original = buildRustEvaluationInput(fixture.elements, options);
+      const available = await evaluateBoth(fixture);
+      for (const result of [available.reference, available.rust]) {
+        expect(result.errors).toEqual([]);
+        expect(result.forGroupGeneratedRows).toEqual([]);
+      }
+      const loop = fixture.elements.find(element => element.type === "forGroup");
+      if (loop?.type !== "forGroup" || !loop.iterationSourceValueId) throw new Error("missing empty data source");
+      const id = loop.iterationSourceValueId;
+      // Same compiled owner, but the source descriptor is whole absent, not
+      // a present empty optional member vector.
+      const wire = structuredClone(original);
+      wire.geometryCollectionNodes = [{ collectionValueId: id, value: { kind: "none" } }];
+      if (wire.scalarProgram?.collectionValues) {
+        Object.assign(wire.scalarProgram, {
+          collectionValues: wire.scalarProgram.collectionValues.filter(value => value.valueId !== id)
+        });
+      }
+      const scalarProgram = options.scalarProgram ? { ...options.scalarProgram,
+        collectionValues: options.scalarProgram.collectionValues?.filter(value => value.valueId !== id)
+      } : undefined;
+      const absent = [
+        evaluateElementsReferencePayload(fixture.elements, { ...options, scalarProgram,
+          optionalGeometryIterationSources: undefined, geometryCollectionNodesByValueId: new Map([[id, { kind: "none" }]]) }),
+        await rustStdio.evaluateInput(wire)
+      ];
+      for (const payload of absent) {
+        expect(payload.errors).toEqual(expect.arrayContaining([expect.objectContaining({ missingDependencyId: id })]));
+        expect(payload.forGroupGeneratedRows ?? []).toEqual([]);
       }
     });
 

@@ -1,3 +1,4 @@
+import { optionalIterationMemberAt } from "./optionalIterationMembers";
 import { readDslLocalLoopCondition } from "@nuinuicad/nui-language";
 import { localLoopAncestorIds, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
 import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
@@ -2755,6 +2756,13 @@ export const evaluateElements = (
       let iterationValueOverrides: readonly ScalarEvaluation[] | undefined;
       let iterationRecordFieldOverrides: readonly ReadonlyMap<BindingId, ScalarEvaluation>[] | undefined;
       let iterationGeometryMembersForLoop: readonly (Exclude<GeometryInputTarget, { kind: "collectionIndex" | "collectionValue" | "geometryValueMap" }> | undefined)[] | undefined;
+      let optionalGeometryMembersForLoop: import("@nuinuicad/nui-language").OptionalGeometryIterationSource | undefined;
+      const hasGeometryMembers = () => iterationGeometryMembersForLoop !== undefined || optionalGeometryMembersForLoop !== undefined;
+      const geometryMemberAt = (index: number) => {
+        if (!optionalGeometryMembersForLoop) return iterationGeometryMembersForLoop?.[index];
+        const member = optionalIterationMemberAt(optionalGeometryMembersForLoop, index);
+        return member?.kind === "some" ? member.target : undefined;
+      };
       if (forGroupElement.iterationSource && forGroupElement.iterationSourceValueId && forGroupElement.iterationElementValueType) {
         const sourceOrder = options.scalarExecutionPositionByElementId?.get((sourceElement ?? element).id) ??
           options.statementInfoByElementId?.get((sourceElement ?? element).id)?.statementIndex ?? 0;
@@ -2813,9 +2821,8 @@ export const evaluateElements = (
           if (recordMembers.some((fields) => fields.size > 0)) iterationRecordFieldOverrides = recordMembers;
         }
         const geometryCollectionNode = options.geometryCollectionNodesByValueId?.get(forGroupElement.iterationSourceValueId);
-        const iterationGeometryMembers = preparedOptional
-          ? preparedOptional.members.map(member => member.kind === "some" ? member.target : undefined)
-          : geometryCollectionNode ? iterationValues.map((index) => {
+        optionalGeometryMembersForLoop = preparedOptional;
+        const iterationGeometryMembers = !preparedOptional && geometryCollectionNode ? iterationValues.map((index) => {
             const target = resolveGeometryCollectionMemberForNode(
               geometryCollectionNode,
               index,
@@ -3132,7 +3139,7 @@ export const evaluateElements = (
             ? resolveGeometryTargetForEvaluation(resolvedTarget, carry.nextSourceOrder, lookupBinding, snapshot)
             : undefined;
           if (next && next.kind !== "unavailable") nextValues.set(carry.bindingId, next);
-          else if (iterationGeometryMembersForLoop &&
+          else if (hasGeometryMembers() &&
             resolvedTarget?.kind === "geometryValueForBinder" &&
             resolvedTarget.binderId === iterationBindingId) {
             // A failed collection member consumes this iteration's geometry
@@ -3394,8 +3401,8 @@ export const evaluateElements = (
             }
           } : {}),
           onIterationStart: (iterationIndex) => {
-            if (iterationGeometryMembersForLoop) {
-              const member = iterationGeometryMembersForLoop[iterationIndex];
+            if (hasGeometryMembers()) {
+              const member = geometryMemberAt(iterationIndex);
               if (member) activeGeometryMembersByBinderId.set(iterationBindingId, member);
               else activeGeometryMembersByBinderId.delete(iterationBindingId);
             }
@@ -3419,7 +3426,7 @@ export const evaluateElements = (
                 }
                 generatedInputValues.set(JSON.stringify([element.id, context.iterationIndex]), values);
               }
-              return withGeometryBinder(iterationBindingId, iterationGeometryMembersForLoop?.[context.iterationIndex], () => {
+              return withGeometryBinder(iterationBindingId, geometryMemberAt(context.iterationIndex), () => {
                 commitGeometryCollectionCarries();
                 return commitGeometryCarries(incomingBindings);
               });
@@ -3469,7 +3476,7 @@ export const evaluateElements = (
           runtimeElements.push(generatedElement);
           runtimeElementsById.set(generatedElement.id, generatedElement);
           pushGeneratedVisibilityState(generatedElement, templateElement, element);
-          withGeometryBinder(iterationBindingId, iterationGeometryMembersForLoop?.[context.iterationIndex], () => {
+          withGeometryBinder(iterationBindingId, geometryMemberAt(context.iterationIndex), () => {
             evaluateRuntimeElement(
               generatedElement,
               templateElement,
@@ -3483,7 +3490,7 @@ export const evaluateElements = (
         });
         // Ordered scalar declarations run before their generated drawable.
         // Keep the same active member for the whole iteration, including Exit.
-        const outcome = iterationGeometryMembersForLoop
+        const outcome = hasGeometryMembers()
           ? withGeometryBinder(iterationBindingId, undefined, runOrderedForGroup)
           : runOrderedForGroup();
         const completion = outcome === "completed" ? "complete" : "aborted";
@@ -3541,7 +3548,7 @@ export const evaluateElements = (
             onStableCache: peek => { peekSelectedBinding = peek; }
           });
         }
-        withGeometryBinder(iterationBindingId, iterationGeometryMembersForLoop?.[iterationIndex], () => {
+        withGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), () => {
           for (const generatedElement of generatedElements) {
             const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
             if (!templateElementId || !ownedTemplateIds.has(templateElementId)) continue;
