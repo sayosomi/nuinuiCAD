@@ -1703,6 +1703,47 @@ it.each([
   }
 );
 
+describe.each([
+  ["line L = polar(start: (0, 0), angle: 0, length: 10)", "L", "Line length"],
+  ["arc A = arc(center: (0, 0), radius: 10, start: 0, end: 180)", "A", "Arc length"],
+  ["curve B = bezier(start: (0, 4), end: (12, 4))", "B", "Curve length"],
+  ["line C = polyline(points: [(0, 4), (5, 5), (12, 4)], closed: false)", "C", "Path length"],
+  ["line J = join(paths: [L0, L1], closed: false)", "J", "Path length"],
+  ["line O = offset(sources: [L0], distance: 2, side: @left)", "O", "Path length"]
+] as const)("#2200 S12 existing rows for bare %s", (definition, source, lengthKind) => {
+  it.each(["intersection", "onLine"] as const)("through %s in the registered Rust Host", async form => {
+    const use = form === "intersection"
+      ? `point Use = intersection(line1: ${source}, line2: V)` : `point Use = onLine(from: ${source}, distance: 3)`;
+    const lines = ["nui 1", "line L0 = segment(start: (0, 2), end: (6, 2))",
+      "line L1 = segment(start: (6, 2), end: (12, 2))", "line V = segment(start: (3, -10), end: (3, 15))", definition, use];
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true);
+      request.mockImplementation(input => rust.evaluateInput(input));
+      fixture.editor.selection.active = { line: 4, character: definition.indexOf(` ${source} `) + 1 };
+      await run();
+      const original = pickers.at(-1)!;
+      const rows = original.items.map(item => [item.label, item.description]);
+      expect(rows[0]?.[1]).toBe(`= ${lengthKind}`);
+      original.select(0);
+      original.accept();
+      const raw = mocks.clipboard.mock.lastCall?.[0];
+      expect(typeof raw).toBe("string");
+      fixture.editor.selection.active = { line: 5, character: use.indexOf(form === "intersection" ? "line1: " : "from: ") +
+        (form === "intersection" ? "line1: ".length : "from: ".length) };
+      await run();
+      const operand = pickers.at(-1)!;
+      expect(operand.items.map(item => [item.label, item.description])).toEqual(rows);
+      operand.select(0);
+      operand.accept();
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(raw);
+      expect(request.mock.calls.every(([input]) => input.inspectionSelector === undefined)).toBe(true);
+    } finally { await rust.dispose(); }
+  });
+});
+
 it("#2200 localizes result rows and forbids fallback, cancelled, or stale copy", async () => {
   const line = "line L = segment(start: (0, 0), end: Operand)";
   const source = ["nui 1", "point Operand = coordinate(x: 4, y: 6)", line].join("\n");

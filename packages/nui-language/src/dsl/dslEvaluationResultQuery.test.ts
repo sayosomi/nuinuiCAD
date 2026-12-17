@@ -2981,3 +2981,20 @@ it("#2200 S11 distinguishes equal-coordinate paths and requires the selected end
   expect(read("::G::P", wrongScope)).toBeNull();
   expect(read("G::P", wrongScope)).toEqual(local);
 });
+
+it("#2200 S12 admits bare ordinary arc inputs without admitting qualified arcs, explicit endpoints or split", () => {
+  const rows = ["nui 1", "group G {", "  arc A = arc(center: (0, 0), radius: 10, start: 0, end: 180)",
+    "  line V = segment(start: (3, -10), end: (3, 15))",
+    "  point Good = intersection(line1: A, line2: V)",
+    "  point Qualified = intersection(line1: ::G::A, line2: V)",
+    "  point Explicit = onLine(from: A#end, distance: 3)",
+    "  line S = split(source: V, at: (3, 0))", "  point SplitUse = onLine(from: S, distance: 3)", "}"];
+  const doc = compileDslDocument(rows.join("\r\n"));
+  const read = (line: number, spelling: string) => queryDslOrdinaryConstructionOperandEvaluationResult(doc, {
+    line, character: rows[line]!.indexOf(spelling) + spelling.length
+  });
+  expect(read(4, "line1: A")).toMatchObject({ consumerForm: "intersection-line", publicationKind: "arcLine" });
+  expect(read(5, "::G::A")).toBeNull();
+  expect(read(6, "A#end")).toBeNull();
+  expect(read(8, "from: S")).toBeNull();
+});

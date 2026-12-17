@@ -8385,3 +8385,56 @@ it("#2200 S11 projects qualified operands of the existing point construction slo
     }
   } finally { await rust.dispose(); }
 });
+
+it("#2200 S12 projects each proven kind for both consumer forms in actual TS and Rust", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const [definition, name, kind, length] of [
+      ["line L = polar(start: (0, 0), angle: 0, length: 10)", "L", "line", 10],
+      ["arc A = arc(center: (0, 0), radius: 10, start: 0, end: 180)", "A", "arcLine", 10 * Math.PI],
+      ["curve B = bezier(start: (0, 4), end: (12, 4))", "B", "bezierCurve", 29.25],
+      ["line C = polyline(points: [(0, 4), (5, 5), (12, 4)], closed: false)", "C", "polyline", Math.sqrt(26) + Math.sqrt(50)],
+      ["line J = join(paths: [L0, L1], closed: false)", "J", "joinedPath", 12],
+      ["line O = offset(sources: [L0], distance: 2, side: @left)", "O", "offsetLine", 6]
+    ] as const) {
+      const intersection = `point Cross = intersection(line1: ${name}, line2: V)`;
+      const onLine = `point At = onLine(from: ${name}, distance: 3)`;
+      const source = ["nui 1", "line L0 = segment(start: (0, 2), end: (6, 2))",
+        "line L1 = segment(start: (6, 2), end: (12, 2))", "line V = segment(start: (3, -10), end: (3, 15))",
+        definition, intersection, onLine];
+      const fixture = fixtureFromSource(source.join("\r\n"), true);
+      expect(fixture.compiled!.diagnostics).toEqual([]);
+      const options = optionsFor(fixture);
+      for (const disabled of name === "A" ? [false, true] : [false]) {
+        const elements = disabled ? fixture.elements.map(element => element.name === name
+          ? { ...element, enabled: false, activity: "disabled" as const } : element) : fixture.elements;
+        const results = [evaluateElementsReferencePayload(elements, options),
+          await rust.evaluateInput(buildRustEvaluationInput(elements, options))];
+        for (const payload of results) {
+          const evaluation = evaluationPayloadToResult(payload);
+          for (const [line, key, form] of [[5, "line1: ", "intersection-line"], [6, "from: ", "onLine-line"]] as const) {
+            const target = queryDslOrdinaryConstructionOperandEvaluationResult(fixture.compiled!.doc, {
+              line, character: source[line]!.indexOf(key) + key.length
+            });
+            if (target?.consumerForm !== form) throw new Error("missing canonical ordinary input");
+            expect(target.publicationKind).toBe(kind);
+            const rows = ordinaryLineOperandEvaluationResultRows(evaluation, target);
+            if (disabled) {
+              expect(rows).toBeNull();
+              continue;
+            }
+            expect(rows?.[0]?.value).toBeCloseTo(length, 4);
+            expect(rows).toEqual(drawableEvaluationResultRows(evaluation, target.lineId, [kind]));
+            const terminal = evaluation.preMutationGeometry?.get(target.elementId);
+            if (!terminal) throw new Error("expected the current consumer terminal");
+            expect(terminal.kind).toBe("point");
+            const wrongKind = new Map(evaluation.computedGeometry).set(target.lineId, { ...terminal, elementId: target.lineId });
+            expect(ordinaryLineOperandEvaluationResultRows({ ...evaluation, computedGeometry: wrongKind }, target)).toBeNull();
+          }
+        }
+      }
+    }
+  } finally { await rust.dispose(); }
+});

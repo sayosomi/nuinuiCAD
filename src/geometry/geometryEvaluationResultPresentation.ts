@@ -192,14 +192,14 @@ const drawablePointOperandRows = (evaluation: EvaluationResult, elementId: strin
 export const ordinaryLineOperandEvaluationResultRows = (
   evaluation: EvaluationResult, target: DslOrdinaryLineOperandEvaluationResultTarget
 ): readonly DrawableResultRow[] | null => {
-  const { elementId, lineId } = target;
+  const { elementId, lineId, publicationKind } = target;
   if (!currentDrawable(evaluation, elementId, ["point"])) return null;
   const terminal = evaluation.preMutationGeometry?.get(elementId);
   if (terminal?.kind !== "point" || terminal.elementId !== elementId ||
       !Number.isFinite(terminal.x) || !Number.isFinite(terminal.y)) return null;
   // The mandatory operands are proven by the compiler slot and its required
   // edge. The successful terminal proves the slot resolved, not its line shape.
-  return drawableEvaluationResultRows(evaluation, lineId, ["line"]);
+  return drawableEvaluationResultRows(evaluation, lineId, [publicationKind]);
 };
 
 const otherConstructionPointOperandRows = (

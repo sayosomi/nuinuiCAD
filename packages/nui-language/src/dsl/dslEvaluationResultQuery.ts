@@ -2003,6 +2003,27 @@ export type DslSegmentPointOperandEvaluationResultTarget = DslPointEvaluationRes
 export type DslOrdinaryLineOperandEvaluationResultTarget = DslPointEvaluationResultTarget & {
   consumerForm: "intersection-line" | "onLine-line";
   lineId: string;
+  publicationKind: Extract<DslDrawableEvaluationPublicationKind,
+    "line" | "arcLine" | "bezierCurve" | "polyline" | "joinedPath" | "offsetLine">;
+};
+
+// A single, invariant publication kind is required. More general line-like
+// constructions (including split) may publish a different kind and are not
+// admitted from the ordinary operand slot alone.
+const ordinaryLinearOperandPublication = (source: CadElement, bareName: boolean):
+  DslOrdinaryLineOperandEvaluationResultTarget["publicationKind"] | null => {
+  if (source.type === "line") return "line";
+  if (!bareName) return null;
+  switch (source.type) {
+    case "angleLengthLine": case "arcLine": case "bezierCurve": case "polyline": case "joinedPath": case "offsetLine": {
+      const kinds = drawablePublicationKinds(source);
+      if (kinds?.length !== 1) return null;
+      const [kind] = kinds;
+      return kind === "line" || kind === "arcLine" || kind === "bezierCurve" ||
+        kind === "polyline" || kind === "joinedPath" || kind === "offsetLine" ? kind : null;
+    }
+    default: return null;
+  }
 };
 
 const ordinaryOperandConstructions = [
@@ -2378,25 +2399,27 @@ export const queryDslOrdinaryConstructionOperandEvaluationResult = (
     // generally resolved Source endpoint and must prove that specific slot.
     if (implicitLineStart ? (reference.role !== "lineEndpointReference" || reference.resolution !== "invalid" || target !== null)
       : (form.construction !== "intersection" || reference.role !== "lineReference" || reference.resolution !== "resolved" ||
-        target?.kind !== "sourceGeometry" || target.category !== "line" || target.geometryKind !== "line" ||
+        target?.kind !== "sourceGeometry" || target.geometryKind !== "line" ||
         target.pointKey !== undefined || target.stagePath?.length !== 1 || target.stagePath[0] !== "final")) return null;
     const lookup = resolveOrdinaryOperandDeclaration(compiled, namespace, index, path, revision);
     if (!lookup) return null;
     const { statementIndex: sourceIndex, statementId, statement: declaration } = lookup;
-    if (compiled.statements[sourceIndex] !== declaration ||
-        (target?.kind === "sourceGeometry" && (target.statementIndex !== sourceIndex || target.statementId !== statementId)) ||
-        declaration.kind !== "element" || declaration.exported || declaration.extractPart || declaration.opensBlock) return null;
-    const line = proveOrdinaryDrawableOwner(compiled, sourceIndex, "line", revision, declaration.construction);
+    if (compiled.statements[sourceIndex] !== declaration || declaration.kind !== "element" ||
+        declaration.exported || declaration.extractPart || declaration.opensBlock ||
+        (target?.kind === "sourceGeometry" && (target.statementIndex !== sourceIndex || target.statementId !== statementId ||
+          target.category !== declaration.category))) return null;
+    const line = proveOrdinaryDrawableOwner(compiled, sourceIndex, declaration.category, revision, declaration.construction);
     const source = compiled.sourceElementsByStatementIndex.get(sourceIndex);
+    const publicationKind = source && ordinaryLinearOperandPublication(source, !path.absolute && path.segments.length === 1);
     const destination = compiled.sourceElementsByStatementIndex.get(index);
     const inputs = compiled.geometryInputTargetsByElementId?.get(owner.elementId);
-    if (!line || line.statementId !== statementId || source?.type !== "line" ||
+    if (!line || line.statementId !== statementId || !publicationKind ||
         !hasRequiredFinalOperand(compiled, owner.elementId, index, line.elementId, sourceIndex)) return null;
     if (implicitLineStart ? (destination?.type !== "lineDivisionPoint" || destination.endpoint.endpointKey !== "start" ||
         destination.endpoint.lineId !== line.elementId || !!inputs?.size)
       : (destination?.type !== "intersectionPoint" ||
         (endpoint === "line1" ? destination.line1Id : destination.line2Id) !== line.elementId || inputs?.has(key))) return null;
-    return { elementId: owner.elementId, lineId: line.elementId,
+    return { elementId: owner.elementId, lineId: line.elementId, publicationKind,
       consumerForm: implicitLineStart ? "onLine-line" : "intersection-line",
       statementIndex: index, sourceRevision: revision, token, offset };
   }
