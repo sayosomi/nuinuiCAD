@@ -1,4 +1,3 @@
-import { forGroupGeneratedElementId } from "./forGroupExpansion";
 import { readDslLocalLoopCondition } from "@nuinuicad/nui-language";
 import { localLoopAncestorIds, localLoopMemberTypeMatches, localLoopMemberMatches, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, orderedRecordInspectionRootMatches, geometryInspectionRootMatches, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
 import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
@@ -45,6 +44,7 @@ import { resolveMirrorCopyGroupPaint, type MirrorCopyPreviewEvaluationContext } 
 import type { MirrorCopyPreview } from "./evaluationTypes";
 import {
   expandForGroupIteration,
+  forGroupGeneratedElementId,
   forGroupRangeValues,
   forGroupOwnedTemplateElements,
   forGroupTemplateDescendantIds,
@@ -3150,8 +3150,8 @@ export const evaluateElements = (
       const moduleInstanceId = localLoopRequest?.moduleInstanceId;
       const generatedModuleOuter = moduleInstanceId && localLoopAncestors?.length === 1 &&
         !localLoopRequest.collection ? localLoopAncestors[0] : undefined;
-      const outerStep = ancestorOccurrencePath[0];
-      const outerVariable = ancestorIterationVariables[0];
+      const outerStep = generatedModuleOuter ? ancestorOccurrencePath[0] : undefined;
+      const outerVariable = generatedModuleOuter ? ancestorIterationVariables[0] : undefined;
       const remappedModuleFrame = generatedModuleOuter && outerStep?.templateForGroupId === generatedModuleOuter &&
         ancestorOccurrencePath.length === 1 && ancestorIterationVariables.length === 1 &&
         outerVariable?.bindingId === `binding:iteration:${generatedModuleOuter}` &&

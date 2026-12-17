@@ -2518,12 +2518,21 @@ it("#2154 shows one record-field row and copies only its value on the registered
   expect(mocks.clipboard).toHaveBeenCalledTimes(6);
 });
 
-describe.each(["root", "D1 local Module"])("#2468 actual Source picker lifecycle for %s ranges", lane => {
+describe.each(["root", "D1 local Module", "D4 generated Module"])("#2468 actual Source picker lifecycle for %s ranges", lane => {
   const module = lane !== "root";
-  const loop = ["for i in range(min: 0, max: 44, step: 1) {",
+  const generated = lane === "D4 generated Module";
+  const loop = ["for i in range(min: 0, max: " + (generated ? 14 : 44) + ", step: 1) {",
     "  const v: number = i * 0 + 12", "  point P = coordinate(x: v, y: 0)", "}"];
   const source = ["nui 1", ...(module ? ["module Mark() {", ...loop.map(line => `  ${line}`),
-    "}", "instance One = Mark()"] : loop)].join("\n");
+    "}", ...(generated ? [
+      "for j in range(min: 0, max: 2, step: 1) {", "  instance One = Mark()", "}"
+    ] : ["instance One = Mark()"])] : loop)].join("\n");
+  const occurrenceDetail = (index: number) => {
+    if (!generated) return "Iteration " + (index + 1) + " (" + index + ")";
+    const outer = Math.floor(index / 15);
+    const inner = index % 15;
+    return "Iteration " + (outer + 1) + " / " + (inner + 1) + " (" + outer + " / " + inner + ")";
+  };
   const constCaret = module ? { line: 3, character: 10 } : { line: 2, character: 8 };
 
   it("opens 20 duplicate occurrences, appends pages without re-evaluating, and copies only the raw selected value", async () => {
@@ -2532,19 +2541,19 @@ describe.each(["root", "D1 local Module"])("#2468 actual Source picker lifecycle
     await run();
     const picker = pickers[0]!;
     expect(picker.items).toHaveLength(21);
-    expect(picker.items[0]).toMatchObject({ label: "12", description: "= i * 0 + 12", detail: "Iteration 1 (0)" });
-    expect(picker.items[19]).toMatchObject({ label: "12", detail: "Iteration 20 (19)" });
+    expect(picker.items[0]).toMatchObject({ label: "12", description: "= i * 0 + 12", detail: occurrenceDetail(0) });
+    expect(picker.items[19]).toMatchObject({ label: "12", detail: occurrenceDetail(19) });
     expect(picker.items[20]).toEqual({ label: "More…", alwaysShow: true });
     picker.select(20);
     picker.accept();
     expect(pickers).toHaveLength(1);
     expect(picker.items).toHaveLength(41);
-    expect(picker.activeItems[0]).toMatchObject({ label: "12", detail: "Iteration 21 (20)" });
+    expect(picker.activeItems[0]).toMatchObject({ label: "12", detail: occurrenceDetail(20) });
     expect(mocks.clipboard).not.toHaveBeenCalled();
     picker.select(40);
     picker.accept();
     expect(picker.items).toHaveLength(45);
-    expect(picker.activeItems[0]).toMatchObject({ label: "12", detail: "Iteration 41 (40)" });
+    expect(picker.activeItems[0]).toMatchObject({ label: "12", detail: occurrenceDetail(40) });
     expect(request).toHaveBeenCalledOnce();
     picker.select(44);
     picker.accept();
@@ -2565,7 +2574,8 @@ describe.each(["root", "D1 local Module"])("#2468 actual Source picker lifecycle
         ...(scenario === "forged terminal" ? {
           rows: output.localLoopInspectionResult.rows.map(row => ({ ...row, route: "generic", terminal: "retired" }))
         } : { selector: { ...output.localLoopInspectionResult.selector,
-          ...(module ? { moduleInstanceId: "other-instance" } : { requiresExecutionOrdering: true }) } })
+          ...(generated ? { ancestor: { ownerId: "other-outer" } } :
+            module ? { moduleInstanceId: "other-instance" } : { requiresExecutionOrdering: true }) } })
       } };
     });
     await run();
@@ -2873,7 +2883,10 @@ it.each([
   } finally { await rust.dispose(); }
 });
 
-it("#2468 D4 shows the generated call-site's ordered frames in one native picker", async () => {
+it.each([
+  { token: "selected", labels: ["12", "13", "22", "23"], expression: "i + tag * 10 + 12" },
+  { token: "tag", labels: ["0", "0", "1", "1"], expression: "tag" },
+])("#2468 D4 shows $token across the generated call-site in one native picker", async ({ token, labels, expression }) => {
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
@@ -2885,11 +2898,11 @@ it("#2468 D4 shows the generated call-site's ordered frames in one native picker
       "for j in range(min: 0, max: 1, step: 1) {", "  instance Is = Mark(tag: j)", "}"
     ].join("\n"), "en", true, true, true);
     request.mockImplementation(input => rust.evaluateInput(input));
-    fixture.editor.selection.active = { line: 3, character: declaration.indexOf("selected") };
+    fixture.editor.selection.active = { line: 3, character: declaration.indexOf(token) };
     await run();
     const picker = pickers[0]!;
-    expect(picker.items).toMatchObject(["12", "13", "22", "23"].map((label, index) => ({
-      label, description: "= i + tag * 10 + 12",
+    expect(picker.items).toMatchObject(labels.map((label, index) => ({
+      label, description: "= " + expression,
       detail: `Iteration ${Math.floor(index / 2) + 1} / ${index % 2 + 1} (${Math.floor(index / 2)} / ${index % 2})`
     })));
     expect(request).toHaveBeenCalledOnce();
@@ -2899,7 +2912,7 @@ it("#2468 D4 shows the generated call-site's ordered frames in one native picker
     expect(mocks.clipboard).not.toHaveBeenCalled();
     picker.select(2);
     picker.accept();
-    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("22");
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(labels[2]);
   } finally { await rust.dispose(); }
 });
 

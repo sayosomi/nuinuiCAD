@@ -4786,6 +4786,65 @@ describe("#2468 C3/D authored ancestry and Module admission boundaries", () => {
       token: "selected:", occurrences: [[["0.0", [12, 0]], ["0.1", [13, 0]]], [["1.0", [22, 1]], ["1.1", [23, 1]]]] },
   ] as const;
 
+  it.each([
+    { lane: "no outer frames (reversed bounds)", outer: -1, inner: 1, expression: "12", rows: [] },
+    { lane: "no inner frames (reversed bounds)", outer: 1, inner: -1, expression: "12", rows: [] },
+    { lane: "single", outer: 0, inner: 0, expression: "12", rows: [[[0, 0], 12]] },
+    { lane: "equal values", outer: 1, inner: 1, expression: "12",
+      rows: [[[0, 0], 12], [[0, 1], 12], [[1, 0], 12], [[1, 1], 12]] },
+    { lane: "failed selected expression in two completed inner loops", outer: 1, inner: 2, expression: "12 / (i - 1)",
+      rows: [[[0, 0], -12], [[0, 2], 12], [[1, 0], -12], [[1, 2], 12]], failed: true },
+  ])("D4 checks $lane against actual outer and inner terminal receipts",
+    async ({ outer, inner, expression, rows, failed = false }) => {
+      const lines = [
+        "nui 1", "module Mark(tag: number) {",
+        "  for i in range(min: 0, max: " + inner + ", step: 1) {",
+        "    const selected: number = " + expression,
+        "    point P = coordinate(x: selected, y: tag)", "  }", "}",
+        "for j in range(min: 0, max: " + outer + ", step: 1) {",
+        "  instance Is = Mark(tag: j)", "}"
+      ];
+      const fixture = fixtureFromSource(lines.join("\n"), true);
+      const options = optionsFor(fixture);
+      expect(fixture.compiled?.diagnostics).toEqual([]);
+      expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+      const target = queryDslLocalRangeInspectionSite(fixture.compiled!.doc, {
+        line: 3, character: lines[3]!.indexOf("selected")
+      });
+      expect(target).toMatchObject({
+        moduleInstanceId: expect.any(String), ancestor: { ownerId: expect.any(String) },
+        selected: { kind: "const-name" }
+      });
+      const inspection = { ...options, localLoopInspectionSelector: localLoopInspectionSelectorFor(target!) };
+      const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+      if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+      const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+      try {
+        const observed = [evaluateElementsReferencePayload(fixture.elements, inspection),
+          await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, inspection))];
+        if (outer < 0 || inner < 0) {
+          // The ascending numeric range cannot be empty. Reversed bounds
+          // must preserve the ordinary error without publishing any receipt.
+          const ordinary = [evaluateElementsReferencePayload(fixture.elements, options),
+            await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))];
+          expect(ordinary[0].errors).not.toHaveLength(0);
+          expect(ordinary[1].errors).not.toHaveLength(0);
+          expect(observed).toEqual(ordinary);
+          for (const payload of observed) expect(payload).not.toHaveProperty("localLoopInspectionResult");
+          return;
+        }
+        for (const payload of observed) {
+          if (!failed) expect(payload.errors).toEqual([]);
+          const receipt = evaluationPayloadToResult(payload).localLoopInspectionResult;
+          expect(receipt).toMatchObject({ status: "complete", failed, unreached: false });
+          expect(receipt?.rows.map(row => [row.path?.map(step => step.ordinal), row.value])).toEqual(
+            rows.map(([path, value]) => [path, { kind: "number", value }])
+          );
+        }
+      } finally { await rust.dispose(); }
+    }
+  );
+
   it.each(localMatrix)("$lane preserves actual ordinary values and ancestry across Source admission",
     async ({ lane, lines, token, occurrences }) => {
       const fixture = fixtureFromSource(lines.join("\n"), true);
