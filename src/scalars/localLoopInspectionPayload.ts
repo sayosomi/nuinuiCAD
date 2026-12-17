@@ -142,7 +142,9 @@ export type ModuleLoopInspectionBatchSelector = {
 
 /** One selected authored expression, addressed in distinct direct, ordered
  * runtime owners. The evaluator must still prove each live frame and commit. */
-export const parseModuleLoopInspectionBatchSelector = (value: unknown): ModuleLoopInspectionBatchSelector | undefined => {
+export const parseModuleLoopInspectionBatchSelector = (
+  value: unknown, allowSameParent = false
+): ModuleLoopInspectionBatchSelector | undefined => {
   if (!record(value) || !shape(value, ["kind", "instances"]) || value.kind !== "module-instances" ||
       !Array.isArray(value.instances) || value.instances.length === 0 || value.instances.length > 256) return undefined;
   const owners = new Set<string>();
@@ -153,7 +155,8 @@ export const parseModuleLoopInspectionBatchSelector = (value: unknown): ModuleLo
   const versions = new Set<string>();
   const bindings = new Set<string>();
   let remaining = maxBytes - bytes({kind: "module-instances", instances: []});
-  let outerSeen = false;
+  let generatedOuter: string | undefined;
+  let generatedCount = 0;
   const result: ModuleLoopSelector[] = [];
   for (const entry of value.instances) {
     const candidate = parseLocalLoopInspectionSelector(entry);
@@ -161,7 +164,8 @@ export const parseModuleLoopInspectionBatchSelector = (value: unknown): ModuleLo
     const prior = result.at(-1)?.selected;
     const base = result[0]?.selected;
     if (!candidate?.moduleInstanceId ||
-        (candidate.ancestor && (outerSeen || candidate.ancestor.lineage)) ||
+        (candidate.ancestor && (candidate.ancestor.lineage || generatedCount >= 2 ||
+          generatedOuter !== undefined && generatedOuter !== candidate.ancestor.ownerId)) ||
         !selected || selected.kind === "condition" || !natural(selected.sourceOrder) ||
         owners.has(candidate.ownerStatementId) || elements.has(candidate.ownerElementId) ||
         instances.has(candidate.moduleInstanceId) || scopes.has(candidate.scopeId) ||
@@ -179,7 +183,10 @@ export const parseModuleLoopInspectionBatchSelector = (value: unknown): ModuleLo
           })))) return undefined;
     remaining -= bytes(candidate) + (result.length ? 1 : 0);
     if (remaining < 0) return undefined;
-    outerSeen ||= !!candidate.ancestor;
+    if (candidate.ancestor) {
+      generatedOuter = candidate.ancestor.ownerId;
+      generatedCount++;
+    }
     owners.add(candidate.ownerStatementId);
     elements.add(candidate.ownerElementId);
     instances.add(candidate.moduleInstanceId);
@@ -191,6 +198,9 @@ export const parseModuleLoopInspectionBatchSelector = (value: unknown): ModuleLo
     }
     result.push({...candidate, moduleInstanceId: candidate.moduleInstanceId, selected:{...selected,sourceOrder:selected.sourceOrder}});
   }
+  if (generatedCount === 2 && (!allowSameParent || result.length !== 3 ||
+      result[1]!.ancestor === undefined ||
+      result.some(instance => instance.selected.kind === "binder" || instance.selected.valueType !== "number"))) return undefined;
   return {kind: "module-instances", instances: result};
 };
 
@@ -316,7 +326,8 @@ export const parseModuleLoopInspectionBatchResult = (value: unknown): ModuleLoop
       typeof value.unreached !== "boolean" || typeof value.failed !== "boolean" ||
       !natural(value.nodeCount) || value.nodeCount > maxNodes || !Array.isArray(value.results)) return undefined;
   const selector = parseModuleLoopInspectionBatchSelector(value.selector);
-  if (!selector || value.results.length !== selector.instances.length) return undefined;
+  if (!selector || selector.instances.filter(instance => instance.ancestor).length > 1 ||
+      value.results.length !== selector.instances.length) return undefined;
   let remainingBytes = maxBytes - bytes({...value, results: []}) - (value.results.length - 1);
   let rows = 0, nodes = 0, truncated = false, failed = false, unreached = false;
   const results: LocalLoopInspectionResult[] = [];

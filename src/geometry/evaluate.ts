@@ -695,6 +695,8 @@ export const evaluateElements = (
     options.moduleMaterialization && instanceSnapshots.length <= 256
     ? options.moduleLoopInspectionBatchSelector : undefined;
   const batchCapture = batchSelector ? createModuleLoopInspectionBatchCapture(batchSelector) : undefined;
+  const generatedBatchMembers = batchSelector?.instances.filter(member => member.ancestor);
+  const siblingBatchOuter = generatedBatchMembers?.length === 2 ? generatedBatchMembers[0]?.ancestor?.ownerId : undefined;
   const batchByLoop = batchCapture && batchSelector
     ? new Map(batchSelector.instances.flatMap(member => [
       [member.ownerElementId,member] as const,
@@ -737,6 +739,7 @@ export const evaluateElements = (
   let localLoopInvocations = 0;
   let nestedLoop: ReturnType<typeof createNestedNumericLoopInspection>;
   let activeBatchNested: ReturnType<NonNullable<typeof batchCapture>["beginNested"]>;
+  let activeSiblingBatch: ReturnType<NonNullable<typeof batchCapture>["beginSiblings"]>;
   let nestedParentInvocations = 0;
   const conditionRequest = localLoopRequest?.selected.kind === "condition" ? localLoopRequest.selected : undefined;
   const reachIndex: Parameters<typeof createLocalLoopExpressionProbe>[3] | undefined =
@@ -3288,8 +3291,10 @@ export const evaluateElements = (
         : undefined;
       if (nestedPath && depth === 0 && requestedLoop && ++nestedParentInvocations === 1) {
         if (batchMember) {
-          activeBatchNested = batchCapture?.beginNested(batchMember);
-          nestedLoop = activeBatchNested?.nested;
+          if (batchMember.ancestor?.ownerId !== siblingBatchOuter) {
+            activeBatchNested = batchCapture?.beginNested(batchMember);
+            nestedLoop = activeBatchNested?.nested;
+          }
         } else nestedLoop = createNestedNumericLoopInspection(requestedLoop);
       }
       const requestedMemberType = requestedLoop?.collection?.valueType;
@@ -3341,6 +3346,13 @@ export const evaluateElements = (
       const geometrySelection = geometryWitness && actualGeometryCollection
         ? { bindingId: iterationBindingId, geometryKind: geometryWitness.geometryKind } : undefined;
       const beginLocalLoopCapture = (route: "generic" | "ordered") => {
+        if (nestedPath && siblingBatchOuter && batchMember?.ancestor?.ownerId === siblingBatchOuter) {
+          if (depth === 0) {
+            activeSiblingBatch = batchCapture?.beginSiblings(siblingBatchOuter, route, iterationValues.length);
+            return activeSiblingBatch?.parent;
+          }
+          return observeLocalRange ? activeSiblingBatch?.child(batchMember, nestedPath, route, iterationValues.length) : undefined;
+        }
         if (nestedPath && (ancestorDepth >= 0 || observeLocalRange)) {
           const capture = nestedLoop?.begin(nestedPath, route, iterationValues.length);
           if (observeLocalRange && conditionRequest && capture) {
@@ -3649,8 +3661,11 @@ export const evaluateElements = (
         if (batchMember) {
           const result = localLoopCapture?.finish(completion);
           if (batchMember.ancestor?.ownerId === sourceForGroup.id) {
-            activeBatchNested?.retire(result);
-            activeBatchNested = undefined;
+            if (siblingBatchOuter === sourceForGroup.id) activeSiblingBatch = undefined;
+            else {
+              activeBatchNested?.retire(result);
+              activeBatchNested = undefined;
+            }
           }
         } else if (localLoopCapture && (nestedPath || localLoopInvocations === 1)) {
           localLoopInspectionResult = localLoopCapture.finish(completion);

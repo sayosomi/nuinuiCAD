@@ -135,13 +135,16 @@ export const localLoopInspectionResultShellBytes = (selector: LocalLoopInspectio
  */
 export const createLocalLoopInspectionCapture = (
   selector: LocalLoopInspectionSelector,
-  prepared: { route: Route; iterationCount?: number },
+  prepared: { route: Route; iterationCount?: number; ordinalOffset?: number },
   limits = { rows: rowLimit, nodes: nodeLimit, bytes: byteLimit }
 ) => {
   if (!natural(limits.rows) || limits.rows > rowLimit ||
       !natural(limits.nodes) || limits.nodes > nodeLimit ||
       !natural(limits.bytes) || limits.bytes > byteLimit) return undefined;
-  if ((selector.moduleInstanceId && prepared.route !== "ordered") ||
+  const ordinalOffset = prepared.ordinalOffset ?? 0;
+  if (!natural(ordinalOffset) || (ordinalOffset !== 0 && !selector.ancestor) ||
+      (prepared.iterationCount !== undefined && !natural(ordinalOffset + prepared.iterationCount)) ||
+      (selector.moduleInstanceId && prepared.route !== "ordered") ||
       (prepared.iterationCount !== undefined && !natural(prepared.iterationCount)) ||
       (prepared.iterationCount === undefined && !selector.ancestor) || (prepared.route === "ordered" && !selector.requiresExecutionOrdering) ||
       bytesOf(selector) > byteLimit) return undefined;
@@ -223,7 +226,7 @@ export const createLocalLoopInspectionCapture = (
         return;
       }
       const row: LocalLoopInspectionRow = {
-        ...witness, ordinal, binder, nodes, ...(member ? { member } : {}),
+        ...witness, ordinal: ordinal + ordinalOffset, binder, nodes, ...(member ? { member } : {}),
         ...(ancestry ? { path: [...ancestry.prefix, { ordinal: ancestry.innerOrdinal, binder }] } : {}),
         value: outcome.value
       };
