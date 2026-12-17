@@ -1968,9 +1968,12 @@ const directGeneratedRangeForModuleCall = (compiled: CompiledDslDocument, callIn
   return { ownerId };
 };
 
-const selectDefinitionInstance = (
-  compiled: CompiledDslDocument, definition: ModuleDefinitionSemantic, acceptDirectGeneratedRange = false
-): { path: readonly string[]; ids: readonly string[] } | null => {
+type DefinitionInstanceMetadata = { origin: ModuleOrigin; instance: ModuleInstanceSemantic; path: readonly string[] };
+type ProvenDefinitionInstance = { path: readonly string[]; ids: readonly string[] };
+
+const definitionInstanceMetadata = (
+  compiled: CompiledDslDocument, definition: ModuleDefinitionSemantic
+) => {
   const materialization = compiled.moduleMaterialization;
   const runtime = compiled.moduleRuntimeContext;
   const semantic = compiled.moduleSemanticAnalysis;
@@ -1979,9 +1982,8 @@ const selectDefinitionInstance = (
   // Only this explicit definition-local query reads that bounded metadata.
   const snapshots = materialization.instanceBaseGeometrySnapshots;
   if (snapshots.length > maxModuleInspectionInstances) return null;
-  type InstanceMetadata = { origin: ModuleOrigin; instance: ModuleInstanceSemantic; path: readonly string[] };
-  const metadata = new Map<string, InstanceMetadata>();
-  let selected: readonly string[] | undefined;
+  const metadata = new Map<string, DefinitionInstanceMetadata>();
+  const matches: (readonly string[])[] = [];
   for (const snapshot of snapshots) {
     const { instanceId, instancePath: path } = snapshot;
     const origin = materialization.originByRuntimeElementId.get(instanceId);
@@ -2004,13 +2006,19 @@ const selectDefinitionInstance = (
     metadata.set(instanceId, { origin, instance, path });
     if (runtime ? sameQualifiedIdentity(callee.definitionIdentity, definition.identity)
       : callee.definitionStatementId === definition.statementId) {
-      if (selected) return null;
-      selected = path;
+      matches.push(path);
     }
   }
-  if (!selected) return null;
+  return { metadata, matches, snapshotCount: snapshots.length };
+};
+
+const proveDefinitionInstancePath = (
+  compiled: CompiledDslDocument, metadata: ReadonlyMap<string, DefinitionInstanceMetadata>,
+  selected: readonly string[], snapshotCount: number, acceptDirectGeneratedRange: boolean
+): ProvenDefinitionInstance | null => {
+  const runtime = compiled.moduleRuntimeContext;
   const ids: string[] = [];
-  let parent: InstanceMetadata | undefined;
+  let parent: DefinitionInstanceMetadata | undefined;
   for (let depth = 1; depth <= selected.length; depth++) {
     const prefix = selected.slice(0, depth);
     const id = materializedRuntimeElementId("moduleInstance", prefix);
@@ -2024,7 +2032,7 @@ const selectDefinitionInstance = (
     const boundary = ordinaryModuleBoundary(doc?.sourceLexicalNamespace ?? compiled.sourceLexicalNamespace, instance.statementIndex);
     const caller = boundary?.definitionIndex != null ? sourceIds?.get(boundary.definitionIndex) : null;
     const directGenerated = acceptDirectGeneratedRange && !runtime && depth === 1 && selected.length === 1 &&
-      snapshots.length === 1 && directGeneratedRangeForModuleCall(compiled, instance.statementIndex);
+      snapshotCount === 1 && directGeneratedRangeForModuleCall(compiled, instance.statementIndex);
     if ((!boundary && !directGenerated) || sourceStatements[instance.statementIndex]?.kind !== "moduleInstance" ||
         sourceIds?.get(instance.statementIndex) !== instance.statementId ||
         !sameRuntimePath(runtime ? runtime.runtimePathForInstance(prefix.slice(0, -1), instance)
@@ -2041,6 +2049,17 @@ const selectDefinitionInstance = (
     parent = current;
   }
   return { path: selected, ids };
+};
+
+// Non-loop Module inspection retains its exact-one-instance requirement.
+const selectDefinitionInstance = (
+  compiled: CompiledDslDocument, definition: ModuleDefinitionSemantic, acceptDirectGeneratedRange = false
+): ProvenDefinitionInstance | null => {
+  const candidates = definitionInstanceMetadata(compiled, definition);
+  const selected = candidates?.matches.length === 1 ? candidates.matches[0] : undefined;
+  return candidates && selected
+    ? proveDefinitionInstancePath(compiled, candidates.metadata, selected, candidates.snapshotCount, acceptDirectGeneratedRange)
+    : null;
 };
 
 const queryModuleLocal = (compiled: CompiledDslDocument, site: NonNullable<ReturnType<typeof locateCaret>>,
