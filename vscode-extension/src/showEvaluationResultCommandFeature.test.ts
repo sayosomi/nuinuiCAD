@@ -1772,6 +1772,39 @@ it.each([[false, 2, "Base#start", "0", "0"], [true, 2, "Base#start", "0", "0"],
   }
 );
 
+describe.each(["line", "path"] as const)("#2200 S14 pure required %s value", type => {
+  it.each([
+    [6, "Beam#start", ["(0, 3)", "0", "3"], "(0, 3)"],
+    [7, "Beam", ["10 mm", "(0, 3)", "(10, 3)"], "10"],
+    [8, "Beam#end", ["(10, 3)", "10", "3"], "(10, 3)"]
+  ] as const)("reads the exact operand through actual registered Rust Host at line %s", async (line, name, labels, copy) => {
+    const source = ["nui 1", "line Equal = segment(start: (0, 3), end: (10, 3))", "point Seed = coordinate(x: 0, y: 3)",
+      "line V = segment(start: (3, 0), end: (3, 15))", `const Beam: ${type} = segment(start: Seed, end: (10, 3))`,
+      `const Twin: ${type} = segment(start: (0, 3), end: (10, 3))`, "line Use = segment(start: Beam#start, end: (13, 5))",
+      "point Cross = intersection(line1: Beam, line2: V)", "point At = onLine(from: Beam#end, distance: 2)"];
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const { fixture, run, request, pickers } = setup(source.join("\r\n"), "en", true);
+      request.mockImplementation(input => rust.evaluateInput(input));
+      const first = source[line]!.indexOf(name);
+      for (const offset of [0, 2, name.length]) {
+        fixture.editor.selection.active = { line, character: first + offset };
+        await run();
+        const picker = pickers.at(-1)!;
+        const actual = picker.items.map(item => item.label);
+        expect(name.includes("#") ? actual : actual.slice(0, 3)).toEqual(labels);
+        picker.select(0);
+        picker.accept();
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(copy);
+      }
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(request.mock.calls.every(([input]) => input.inspectionSelector === undefined)).toBe(true);
+    } finally { await rust.dispose(); }
+  });
+});
+
 it("#2200 localizes result rows and forbids fallback, cancelled, or stale copy", async () => {
   const line = "line L = segment(start: (0, 0), end: Operand)";
   const source = ["nui 1", "point Operand = coordinate(x: 4, y: 6)", line].join("\n");

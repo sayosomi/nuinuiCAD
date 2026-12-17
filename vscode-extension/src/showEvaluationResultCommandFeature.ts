@@ -640,7 +640,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
           : target.kind === "directConstruction"
             ? directConstructionEvaluationResultRows(evaluated.evaluation, target.value)
             : target.kind === "ordinaryOperand"
-              ? "lineId" in target.value
+              ? "publicationKind" in target.value
                 ? ordinaryLineOperandEvaluationResultRows(evaluated.evaluation, target.value)
                 : segmentPointOperandEvaluationResultRows(evaluated.evaluation, target.value)
               : "source" in target.value

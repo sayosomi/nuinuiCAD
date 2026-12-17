@@ -8297,7 +8297,7 @@ it("#2200 S9 reads the two ordinary line operands only after successful real TS 
         for (const [name, length] of [["L", 100], ["V", 20]] as const) {
           const target = queryDslOrdinaryConstructionOperandEvaluationResult(fixture.compiled!.doc,
             { line: 3, character: use.indexOf(name) });
-          if (target?.consumerForm !== "intersection-line") throw new Error("missing exact line operand");
+          if (target?.consumerForm !== "intersection-line" || !target.lineId) throw new Error("missing exact drawable line operand");
           const terminal = evaluation.preMutationGeometry?.get(target.elementId);
           const rows = ordinaryLineOperandEvaluationResultRows(evaluation, target);
           if (disabled) {
@@ -8418,7 +8418,7 @@ it("#2200 S12 projects each proven kind for both consumer forms in actual TS and
             const target = queryDslOrdinaryConstructionOperandEvaluationResult(fixture.compiled!.doc, {
               line, character: source[line]!.indexOf(key) + key.length
             });
-            if (target?.consumerForm !== form) throw new Error("missing canonical ordinary input");
+            if (target?.consumerForm !== form || !target.lineId) throw new Error("missing canonical ordinary drawable input");
             expect(target.publicationKind).toBe(kind);
             const rows = ordinaryLineOperandEvaluationResultRows(evaluation, target);
             if (disabled) {
@@ -8481,6 +8481,57 @@ it("#2200 S13 reads the exact final, base and prefix line endpoint in actual TS 
               if (!publication) throw new Error("expected the exact prefix publication");
               const layer = new Map(evaluation.transformationStageGeometry).set(key, { ...publication, elementId: "same-coordinates-but-other-line" });
               expect(segmentPointOperandEvaluationResultRows({ ...evaluation, transformationStageGeometry: layer }, target)).toBeNull();
+            }
+          }
+        }
+      }
+    }
+  } finally { await rust.dispose(); }
+});
+
+it("#2200 S14 requires the actual pure line occurrence and successful consumer in real TS and Rust", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const type of ["line", "path"]) {
+      const source = ["nui 1", "line Equal = segment(start: (0, 3), end: (10, 3))", "point Seed = coordinate(x: 0, y: 3)",
+        "line V = segment(start: (3, 0), end: (3, 15))", `const Beam: ${type} = segment(start: Seed, end: (10, 3))`,
+        `const Twin: ${type === "line" ? "path" : "line"} = segment(start: (0, 3), end: (10, 3))`,
+        "line Use = segment(start: Beam#start, end: (13, 5))", "point Cross = intersection(line1: Beam, line2: V)",
+        "point At = onLine(from: Beam#end, distance: 2)"];
+      const fixture = fixtureFromSource(source.join("\r\n"), true);
+      expect(fixture.compiled!.diagnostics).toEqual([]);
+      const doc = fixture.compiled!.doc;
+      const beam = doc.statementMap!.statementIdByStatementIndex!.get(4)!;
+      const twin = doc.statementMap!.statementIdByStatementIndex!.get(5)!;
+      const key = geometryValueOccurrenceKey({ sourceStatementId: beam, instancePath: [] });
+      const otherKey = geometryValueOccurrenceKey({ sourceStatementId: twin, instancePath: [] });
+      for (const disabled of [false, true]) {
+        const options = optionsFor(fixture);
+        const elements = disabled ? fixture.elements.map(element => element.name === "Seed"
+          ? { ...element, enabled: false, activity: "disabled" as const } : element) : fixture.elements;
+        const results = [evaluateElementsReferencePayload(elements, options),
+          await rust.evaluateInput(buildRustEvaluationInput(elements, options))];
+        for (const payload of results) {
+          const evaluation = evaluationPayloadToResult(payload);
+          const other = evaluation.computedGeometryValues?.get(otherKey);
+          expect(other?.value.kind).toBe("line");
+          for (const [line, spelling, firstValue] of [[6, "Beam#start", [0, 3]], [7, "Beam", 10], [8, "Beam#end", [10, 3]]] as const) {
+            const target = queryDslOrdinaryConstructionOperandEvaluationResult(doc, { line, character: source[line]!.indexOf(spelling) });
+            if (!target || !("lineOccurrence" in target) || !target.lineOccurrence) throw new Error("expected typed value proof");
+            expect(target.lineOccurrence.sourceStatementId).toBe(beam);
+            const read = (input: typeof evaluation) => "publicationKind" in target
+              ? ordinaryLineOperandEvaluationResultRows(input, target) : segmentPointOperandEvaluationResultRows(input, target);
+            if (disabled) {
+              expect(evaluation.computedGeometryValues?.get(key)).toBeUndefined();
+              expect(read(evaluation)).toBeNull();
+            } else {
+              expect(read(evaluation)?.[0]?.value).toEqual(firstValue);
+              const actual = evaluation.computedGeometryValues?.get(key);
+              if (!actual || !other) throw new Error("expected both distinct line occurrences");
+              const wrong = new Map(evaluation.computedGeometryValues).set(key, { occurrence: other.occurrence, value: actual.value });
+              expect(read({ ...evaluation, computedGeometryValues: wrong })).toBeNull();
             }
           }
         }

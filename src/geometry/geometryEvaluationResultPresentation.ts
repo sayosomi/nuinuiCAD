@@ -1,7 +1,7 @@
 import type { DslDirectConstructionEvaluationResultTarget, DslOrdinaryLineOperandEvaluationResultTarget, DslMaterializedLinearOperandEvaluationResultTarget, DslMaterializedPointOperandEvaluationResultTarget, DslSegmentPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
 import { geometryValueOccurrenceKey, transformationStageKey, type GeometryValueOccurrence, type DslDrawableEvaluationPublicationKind } from "@nuinuicad/nui-language";
 import { computedReferencePathValue } from "./numericExpressionsRuntime";
-import type { ComputedGeometry, ComputedGeometryValueArcLine, ComputedGeometryValuePolyline, EvaluationResult } from "./evaluationTypes";
+import type { ComputedGeometry, ComputedGeometryValueArcLine, ComputedGeometryValueLine, ComputedGeometryValuePolyline, EvaluationResult } from "./evaluationTypes";
 
 type PointResultRow =
   | { field: "coordinates"; value: readonly [number, number] }
@@ -54,7 +54,7 @@ const numberField = (field: NumericField, value: NumericCellValue, optional?: tr
 const lengthField = (lengthKind: GeometryLengthKind, value: number): ProjectionCell =>
   ({ field: "length", value, lengthKind });
 
-type ProjectableValuePath = ComputedGeometryValueArcLine | ComputedGeometryValuePolyline;
+type ProjectableValuePath = ComputedGeometryValueLine | ComputedGeometryValueArcLine | ComputedGeometryValuePolyline;
 
 const pathDirections = (geometry: ComputedGeometry | ProjectableValuePath): ProjectionCell[] => [
   numberField("startAngleDeg", () => computedReferencePathValue(geometry, "startAngleDeg"), true),
@@ -189,16 +189,23 @@ const drawablePointOperandRows = (evaluation: EvaluationResult, elementId: strin
     point.x === input.x && point.y === input.y ? pointRows(point.x, point.y) : null;
 };
 
+const successfulPointConstruction = (evaluation: EvaluationResult, elementId: string): boolean => {
+  if (!currentDrawable(evaluation, elementId, ["point"])) return false;
+  const terminal = evaluation.preMutationGeometry?.get(elementId);
+  return terminal?.kind === "point" && terminal.elementId === elementId &&
+    Number.isFinite(terminal.x) && Number.isFinite(terminal.y);
+};
+
 export const ordinaryLineOperandEvaluationResultRows = (
   evaluation: EvaluationResult, target: DslOrdinaryLineOperandEvaluationResultTarget
 ): readonly DrawableResultRow[] | null => {
-  const { elementId, lineId, publicationKind } = target;
-  if (!currentDrawable(evaluation, elementId, ["point"])) return null;
-  const terminal = evaluation.preMutationGeometry?.get(elementId);
-  if (terminal?.kind !== "point" || terminal.elementId !== elementId ||
-      !Number.isFinite(terminal.x) || !Number.isFinite(terminal.y)) return null;
-  // The mandatory operands are proven by the compiler slot and its required
-  // edge. The successful terminal proves the slot resolved, not its line shape.
+  const { elementId, lineId, lineOccurrence, publicationKind } = target;
+  if (!successfulPointConstruction(evaluation, elementId)) return null;
+  // The successful consumer proves mandatory input resolution, not line shape.
+  if (lineOccurrence) {
+    const value = currentOrdinaryGeometryValue(evaluation, lineOccurrence);
+    return value?.kind === "line" ? projectedRows(value) : null;
+  }
   return drawableEvaluationResultRows(evaluation, lineId, [publicationKind]);
 };
 
@@ -268,15 +275,24 @@ export const segmentPointOperandEvaluationResultRows = (
   evaluation: EvaluationResult, target: DslSegmentPointOperandEvaluationResultTarget
 ): readonly PointResultRow[] | null => {
   if (target.consumerForm === "onLine-endpoint") {
-    const { elementId, derived } = target;
-    if (!currentDrawable(evaluation, elementId, ["point"])) return null;
-    const terminal = evaluation.preMutationGeometry?.get(elementId);
-    if (terminal?.kind !== "point" || terminal.elementId !== elementId ||
-        !Number.isFinite(terminal.x) || !Number.isFinite(terminal.y)) return null;
-    // The mandatory exact endpoint was fenced by the compile and its stage
-    // edge. The successful construction is not the source of the coordinates.
-    const point = evaluatedSourceEndpoint(evaluation, derived);
+    if (!successfulPointConstruction(evaluation, target.elementId)) return null;
+    const point = evaluatedSourceEndpoint(evaluation, target.derived);
     return point ? pointRows(point.x, point.y) : null;
+  }
+  if (target.consumerForm === "immutable-line-endpoint") {
+    const { elementId, endpoint, lineOccurrence, pointKey } = target;
+    const value = currentOrdinaryGeometryValue(evaluation, lineOccurrence);
+    if (value?.kind !== "line") return null;
+    const point = value[pointKey];
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+    if (endpoint === "from") return successfulPointConstruction(evaluation, elementId) ? pointRows(point.x, point.y) : null;
+    if (!currentDrawable(evaluation, elementId, ["line"])) return null;
+    const terminal = evaluation.preMutationGeometry?.get(elementId);
+    if (terminal?.kind !== "line" || terminal.elementId !== elementId ||
+        (endpoint === "start" ? terminal.startPointId : terminal.endPointId) !== null) return null;
+    const input = terminal[endpoint];
+    return input?.kind === "point" && input.elementId === `${elementId}:${endpoint}` &&
+      input.x === point.x && input.y === point.y ? pointRows(point.x, point.y) : null;
   }
   if (target.consumerForm) return otherConstructionPointOperandRows(evaluation, target);
   const { elementId, endpoint, pointId, occurrence, derived } = target;
@@ -310,15 +326,19 @@ const isExactRootOccurrence = (occurrence: GeometryValueOccurrence, sourceStatem
   occurrence.sourceStatementId === sourceStatementId && occurrence.instancePath.length === 0 &&
   occurrence.mappedMemberIndex === undefined && occurrence.runtimeGeneration === undefined;
 
-const currentImmutablePoint = (evaluation: EvaluationResult, occurrence: GeometryValueOccurrence) => {
+const currentOrdinaryGeometryValue = (evaluation: EvaluationResult, occurrence: GeometryValueOccurrence) => {
   const id = occurrence.sourceStatementId;
   if (!id || !isExactRootOccurrence(occurrence, id)) return null;
   const entry = evaluation.computedGeometryValues?.get(geometryValueOccurrenceKey(occurrence));
-  if (!entry || !isExactRootOccurrence(entry.occurrence, id) || entry.value.kind !== "point" ||
-      !Number.isFinite(entry.value.x) || !Number.isFinite(entry.value.y)) return null;
+  if (!entry || !isExactRootOccurrence(entry.occurrence, id)) return null;
   const errors = evaluation.geometryValueErrors;
   if (errors && (errors.length > maximumErrors || errors.some(error => isExactRootOccurrence(error.occurrence, id)))) return null;
   return entry.value;
+};
+
+const currentImmutablePoint = (evaluation: EvaluationResult, occurrence: GeometryValueOccurrence) => {
+  const value = currentOrdinaryGeometryValue(evaluation, occurrence);
+  return value?.kind === "point" && Number.isFinite(value.x) && Number.isFinite(value.y) ? value : null;
 };
 
 export const immutablePointEvaluationResultRows = (

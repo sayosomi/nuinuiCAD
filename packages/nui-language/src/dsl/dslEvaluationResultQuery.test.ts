@@ -3029,3 +3029,39 @@ it("#2200 S13 requires the exact source-use phase, override and authored endpoin
   elements.set(after.statementIndex, { ...destination, endpoint: { ...destination.endpoint, endpointKey: "start" } });
   expect(read(5, { ...doc, sourceElementsByStatementIndex: elements })).toBeNull();
 });
+
+it("#2200 S14 refuses the same-shaped const with a different declared type or occurrence", () => {
+  const lines = ["nui 1", "line Equal = segment(start: (0, 3), end: (10, 3))",
+    "line V = segment(start: (3, 0), end: (3, 15))", "const Beam: path = segment(start: (0, 3), end: (10, 3))",
+    "const Twin: line = segment(start: (0, 3), end: (10, 3))",
+    "point Cross = intersection(line1: Beam, line2: V)", "line Use = segment(start: Beam#start, end: (13, 5))",
+    "point At = onLine(from: Beam#end, distance: 2)", "const Alias: path = Equal",
+    "point Aliased = onLine(from: Alias#end, distance: 2)"];
+  const doc = compiled(lines.join("\r\n"), true);
+  const read = (line: number, text: string, input = doc) => queryDslOrdinaryConstructionOperandEvaluationResult(input, {
+    line, character: lines[line]!.indexOf(text) + text.length
+  });
+  const beam = doc.statementMap!.statementIdByStatementIndex!.get(3)!;
+  const twin = doc.statementMap!.statementIdByStatementIndex!.get(4)!;
+  expect(beam).not.toBe(twin);
+  for (const [line, spelling, key] of [[5, "Beam", "line1Id"], [6, "Beam#start", "startPoint"], [7, "Beam#end", "endpoint"]] as const) {
+    const target = read(line, spelling);
+    expect(target).toMatchObject({ lineOccurrence: { sourceStatementId: beam, instancePath: [] } });
+    const overrides = new Map(doc.geometryInputTargetsByElementId);
+    const originals = overrides.get(target!.elementId);
+    const selected = originals?.get(key);
+    if (!selected || !("kind" in selected) || selected.kind !== "geometryValue") throw new Error("missing canonical value slot");
+    for (const mutate of [
+      { ...selected, occurrence: { ...selected.occurrence, sourceStatementId: twin } },
+      { ...selected, geometryType: "line" as const }
+    ]) {
+      overrides.set(target!.elementId, new Map(originals).set(key, mutate));
+      expect(read(line, spelling, { ...doc, geometryInputTargetsByElementId: overrides })).toBeNull();
+    }
+    const graph = doc.typedDependencyGraph!;
+    const directByEndpointId = new Map(graph.directByEndpointId);
+    directByEndpointId.delete(`element:${target!.elementId}`);
+    expect(read(line, spelling, { ...doc, typedDependencyGraph: { ...graph, directByEndpointId } })).toBeNull();
+  }
+  expect(read(9, "Alias#end")).toBeNull();
+});
